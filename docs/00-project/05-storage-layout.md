@@ -122,7 +122,7 @@ unencrypted.
 | `blocklists/<source-id>.bin`     | One source's compiled set, and the record of the body it came from | No                                          | The source is fetched again: nothing else says what the body beside it is | No     |
 | `blocklists/<source-id>.body`    | That body, as this server read it                                 | No                                          | It is fetched again from the source URL                       | No     |
 | `blocklists/attempts.toml`       | Per source: when it was last asked, what happened, and which body a gate refused | No | Every source reads as never checked until the next pass, and the history goes: the time of the last success and the checksum an `accept` would name | No     |
-| `cache/cache-v1.bin`             | A cache snapshot                                                  | No                                          | Nothing. The cache fills again                                | No     |
+| `cache/snapshot.bin`             | The answer cache at the last write: names, records, denials, and the wall-clock time each expires. No failure, no tailored answer, no client | No | Nothing. The next start is a cold one | No |
 | `secrets/dnssec/<zone-id>/`      | Zone signing keys                                                 | Yes                                         | The zone cannot be signed, and the parent's DS record changes | Yes    |
 | `pki/acme/`                      | ACME account key, certificates, private keys                      | No                                          | New certificates are ordered                                  | Yes    |
 | `cluster/node-key.pem`           | This node's identity                                              | No                                          | The node joins the cluster again as a new member              | Yes    |
@@ -217,6 +217,7 @@ One writer per file, with one exception at the end of this section:
 | Zone journals      | the zone engine                                                           |
 | `leases.sqlite`    | the DHCP engine                                                           |
 | `telemetry.sqlite` | the telemetry writer task (batched)                                       |
+| `cache/snapshot.bin` | the snapshot task of the binary, one job at a time                      |
 | `auth.sqlite`      | the auth manager                                                          |
 | `control.sqlite`   | the command applier                                                       |
 

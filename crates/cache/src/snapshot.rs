@@ -177,6 +177,26 @@ pub enum SnapshotProblem {
     Repeated,
 }
 
+impl SnapshotProblem {
+    /// The `reason` label of `dns_cache_snapshot_refused_total`.
+    pub fn label(&self) -> &'static str {
+        match self {
+            Self::NotASnapshot => "not_a_snapshot",
+            Self::Version { .. } => "version",
+            Self::Short { .. } => "short",
+            Self::Checksum => "checksum",
+            Self::Trailing { .. } => "trailing",
+            Self::NotWire => "not_wire",
+            Self::NotItsOwn => "not_its_own",
+            Self::Unholdable => "unholdable",
+            Self::MoreTimeThanStored => "more_time_than_stored",
+            Self::Kind { .. } => "kind",
+            Self::Validation { .. } => "validation",
+            Self::Repeated => "repeated",
+        }
+    }
+}
+
 /// The bytes of a snapshot.
 ///
 /// The values of each block are written in ascending order of type, which the decoder holds a

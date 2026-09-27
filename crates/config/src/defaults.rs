@@ -190,6 +190,14 @@ const NODE: &str = r#"#: node.toml - what this machine does.
 
 # outbound_addresses = []
 
+#: How often the answer cache is written to disk, in minutes, so a restart
+#: starts with the names the house already asked for. 0 turns this off and
+#: deletes the file. A longer interval writes less, which matters on an SD card.
+#:
+#: Between 0 and 1440 minutes.
+
+# cache_snapshot_minutes = 15
+
 #: }}}
 "#;
 
@@ -1207,7 +1215,7 @@ mod tests {
         // added to a raw type and left `None` in `From` never reaches the text,
         // so it matches a file that never documents it. Counting the settings
         // makes adding one a deliberate act. Update the numbers when you do.
-        assert_eq!(keys(&uncomment(ConfigFile::Node.default_text())).len(), 9);
+        assert_eq!(keys(&uncomment(ConfigFile::Node.default_text())).len(), 10);
         // `root_hints` is not among the 38. Its default is the list built into the server, which
         // has no spelling in the file, so the file documents it in prose and `From` leaves it out.
         // That is the blind spot above, taken on purpose, and the manual's row for it is held by

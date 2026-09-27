@@ -64,6 +64,25 @@ pub const PREFETCH_SKIPPED: &str = "dns_cache_prefetch_skipped_total";
 /// (`06-advanced-cache/02-prefetch.md`).
 pub const PREFETCH_LATE: &str = "dns_cache_prefetch_late_total";
 
+/// Writes of the cache snapshot, labelled `outcome`: `written` or `failed`
+/// (`06-advanced-cache/03-persistent-cache.md`).
+pub const SNAPSHOT_WRITES: &str = "dns_cache_snapshot_writes_total";
+
+/// The size of the last snapshot written, in bytes.
+pub const SNAPSHOT_BYTES: &str = "dns_cache_snapshot_bytes";
+
+/// Unix time of the last snapshot write that succeeded. A graph of it is how an operator sees a
+/// disk that stopped taking writes.
+pub const SNAPSHOT_LAST_WRITE: &str = "dns_cache_snapshot_last_write_timestamp_seconds";
+
+/// Snapshots a load refused, labelled `reason`: one per kind of `SnapshotProblem`, `too_large`,
+/// `clock_behind`, and `identity` for a file another configuration wrote.
+pub const SNAPSHOT_REFUSED: &str = "dns_cache_snapshot_refused_total";
+
+/// What a restore did, labelled `result`: `restored`, `expired`, `denial_dropped`,
+/// `not_admitted` and `flushed`.
+pub const RESTORED: &str = "dns_cache_restored_total";
+
 /// Bytes the entries and the shards' own tables account for.
 ///
 /// The **accounted** number, which undercounts: it counts what the entries
@@ -87,6 +106,9 @@ mod tests {
         REFRESHES,
         PREFETCH_SKIPPED,
         PREFETCH_LATE,
+        SNAPSHOT_WRITES,
+        SNAPSHOT_REFUSED,
+        RESTORED,
     ];
     const ALL: &[&str] = &[
         HITS,
@@ -99,6 +121,11 @@ mod tests {
         REFRESHES,
         PREFETCH_SKIPPED,
         PREFETCH_LATE,
+        SNAPSHOT_WRITES,
+        SNAPSHOT_BYTES,
+        SNAPSHOT_LAST_WRITE,
+        SNAPSHOT_REFUSED,
+        RESTORED,
         ENTRIES,
         BYTES,
     ];
@@ -116,7 +143,7 @@ mod tests {
             assert!(name.ends_with("_total"), "{name} is a counter");
         }
         // A gauge is a number that goes up and down, so it carries no `_total`.
-        for name in [ENTRIES, BYTES] {
+        for name in [ENTRIES, BYTES, SNAPSHOT_BYTES, SNAPSHOT_LAST_WRITE] {
             assert!(!name.ends_with("_total"), "{name} is a gauge");
         }
     }
@@ -147,5 +174,13 @@ mod tests {
         assert_eq!(REFRESHES, "dns_cache_refreshes_total");
         assert_eq!(PREFETCH_SKIPPED, "dns_cache_prefetch_skipped_total");
         assert_eq!(PREFETCH_LATE, "dns_cache_prefetch_late_total");
+        assert_eq!(SNAPSHOT_WRITES, "dns_cache_snapshot_writes_total");
+        assert_eq!(SNAPSHOT_BYTES, "dns_cache_snapshot_bytes");
+        assert_eq!(
+            SNAPSHOT_LAST_WRITE,
+            "dns_cache_snapshot_last_write_timestamp_seconds"
+        );
+        assert_eq!(SNAPSHOT_REFUSED, "dns_cache_snapshot_refused_total");
+        assert_eq!(RESTORED, "dns_cache_restored_total");
     }
 }

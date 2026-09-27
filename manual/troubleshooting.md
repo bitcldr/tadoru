@@ -694,6 +694,26 @@ resolution mode. An answer from the old upstreams is not an answer from the new 
 server stops using what it cached under them. The next queries go to the new upstreams. This is
 expected, and nothing needs to change.
 
+## A start with an empty cache although a snapshot is there
+
+The server loads `cache/snapshot.bin` after a start, and a file it refuses costs one start with
+an empty cache. The start itself goes on, and the next write replaces the file. The log says
+why, and the counter `dns_cache_snapshot_refused_total` counts it by `reason`:
+
+```
+INFO the cache snapshot was written under another configuration, so the cache starts cold
+WARN the cache snapshot was refused, so the cache starts cold problem="does not match its own checksum, so it is not the file this server wrote"
+WARN the clock reads earlier than the cache snapshot was written, so the cache starts cold
+WARN the cache snapshot is larger than this cache can hold, so the cache starts cold
+```
+
+The first is ordinary. An edit to an upstream, a `[[forward]]`, the resolution mode or the
+rebinding settings while the server was stopped changes what an answer means. So the old answers
+are not used. The second covers every file this build cannot read. A disk that damaged the file
+is one cause, and a file another version wrote is another. The third is a machine with no
+real-time clock that starts at a saved or zero time. Set the clock, or let the time service set
+it before the server starts. The fourth is a file from a machine with a larger cache.
+
 ## A warning that a reply changed the case of the question
 
 The log says `a server's reply changed the case of the question`, and it names the server and
