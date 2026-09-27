@@ -13,6 +13,7 @@
 //!
 //! See `docs/01-wire-format-and-transports/07-request-pipeline.md`.
 
+mod identity;
 pub mod rate;
 pub mod scoped;
 pub mod telemetry;
@@ -546,71 +547,31 @@ impl Policy {
     /// map stop being found, which is the property ADR-004 buys
     /// (`04-blocking-and-first-deploy/12-reverse-forwarding.md`).
     fn cache_generation_after(running: &Self, settings: &Settings) -> Generation {
-        let protection_arrived = !running.settings.rebinding.is_on() && settings.rebinding.is_on();
-        let inside_moved = running.settings.rebinding.inside() != settings.rebinding.inside()
-            || running.settings.rebinding.nat64() != settings.rebinding.nat64();
-        // The map rather than the list, so writing the same entries in another order keeps the
-        // cache. A route is decided by the longest matching suffix, which no order changes, and
-        // throwing the cache away for an edit that changed nothing is what review found for
-        // `rebind_allow` in feature 11.
+        // The settings an answer depends on are one value, `AnswerIdentity`, which a snapshot
+        // carries as well, so the live rule and the snapshot read one list (ADR-040). Two rules
+        // stay here, because the identity cannot hold them. A new store of zone cuts has forgotten
+        // the cuts that stop a denial's reach, and it is known by its pointer alone. And turning
+        // the rebinding check off moves nothing, because it stores nothing a server with it on
+        // would refuse, while turning it on does.
         //
-        // `rebind_protection` is in the key as well, because it decides what is stored. An entry
-        // the cache took while a suffix was exempt is an answer the check refuses once the exemption
-        // goes, and a lookup reads the cache without reading the rule. That is the same reason the
-        // global setting moves it. `dnssec` is not in the key: nothing reads it yet, so it cannot
-        // change an answer, and phase 07 adds it when that stops being true.
-        let map_of = |settings: &Settings| {
-            let mut entries: Vec<(String, Vec<std::net::SocketAddr>, bool)> = settings
-                .forwards
-                .iter()
-                .map(|forward| {
-                    (
-                        forward.suffix().to_string(),
-                        forward.to(),
-                        forward.rebind_protection(),
-                    )
-                })
-                .collect();
-            entries.sort();
-            entries
+        // What the identity reads, and why each one, is the history of this function: the mode as
+        // well as the upstreams, because a forwarded NXDOMAIN carries no proof and the recursive
+        // mode lets a denial answer the names below it; the hints, another root; the minimisation
+        // mode, because `strict` stores a denial `relaxed` would have tested first; the map of
+        // `[[forward]]` entries and each one's `rebind_protection`; the bits of a client's address
+        // that go out; and the lists that decide what the rebinding check refuses. Each was found
+        // by review.
+        let before = identity::AnswerIdentity::of(&running.settings);
+        let after = identity::AnswerIdentity::of(settings);
+        let store = |settings: &Settings| {
+            settings
+                .recurse
+                .as_ref()
+                .map(|walk| Arc::as_ptr(walk.delegations()))
         };
-        // The mode as well as the list. A forwarded NXDOMAIN carries no proof of which zone said
-        // it, and the recursive mode lets a denial answer the names below it, so an entry stored
-        // under one mode is not an answer under the other. The hints and the store of zone cuts
-        // are part of the walk's identity too. New hints are another root, whose names can answer
-        // differently, and a new store has forgotten the cuts that stop a denial's reach. Review
-        // found both, and a flush on a rare edit costs less than a rule about which edits matter.
-        // The minimisation mode too, because `strict` stores a denial of a shortened name that
-        // `relaxed` would have tested with the whole name first. Found by review.
-        // The suffixes that never hear a client's subnet as well, sorted so another order of the
-        // same list keeps the cache. A tailored answer stored for a name under a suffix that is
-        // now excluded is not an answer the new list allows. Found by review.
-        let recursing = |settings: &Settings| {
-            settings.recurse.as_ref().map(|walk| {
-                let mut excluded: Vec<String> = walk
-                    .subnet_exclusions()
-                    .iter()
-                    .map(|suffix| suffix.to_string().to_ascii_lowercase())
-                    .collect();
-                excluded.sort();
-                (
-                    walk.hints().to_vec(),
-                    Arc::as_ptr(walk.delegations()),
-                    walk.minimiser(),
-                    excluded,
-                )
-            })
-        };
-        // The bits of a client's address that go out, because they decide which network a
-        // tailored answer is stored under and which answer is plain. An entry stored under /24 is
-        // not an answer for a server that now sends /16 or nothing
-        // (`05-recursive-resolver/08-ecs.md`).
-        if running.settings.forwarding.upstreams == settings.forwarding.upstreams
-            && running.settings.subnets.send() == settings.subnets.send()
-            && recursing(&running.settings) == recursing(settings)
-            && map_of(&running.settings) == map_of(settings)
-            && !protection_arrived
-            && !inside_moved
+        if after.answers_as(&before)
+            && store(&running.settings) == store(settings)
+            && !after.protection_arrived_after(&before)
         {
             return running.cache_generation;
         }
@@ -1120,6 +1081,58 @@ impl DnsService {
     /// stored at.
     pub fn cache_generation(&self) -> Generation {
         self.policy.load().cache_generation
+    }
+
+    /// The bytes of a snapshot of the answer cache, under the configuration identity of the policy
+    /// running now (`06-advanced-cache/03-persistent-cache.md`).
+    ///
+    /// One load of the policy gives the generation and the identity, so the two cannot disagree.
+    /// `since` is the moment `store_names` last came on, so nothing asked while it was off reaches
+    /// the file.
+    pub fn cache_snapshot(&self, since: Option<Instant>) -> Vec<u8> {
+        let policy = self.policy.load();
+        let identity = identity::AnswerIdentity::of(&policy.settings).to_bytes();
+        self.cache
+            .write_snapshot(policy.cache_generation, identity, since)
+    }
+
+    /// File a snapshot's names into the answer cache, where it was written under the configuration
+    /// running now (`06-advanced-cache/03-persistent-cache.md`).
+    ///
+    /// One load of the policy gives the identity and the generation. The file's identity is compared
+    /// byte for byte, and not as a hash, because two configurations that collide would share their
+    /// answers (ADR-040). In the recursive mode every denial of a whole name is dropped, because the
+    /// store of zone cuts starts empty, and a restored NXDOMAIN would then reach below a cut the
+    /// walk no longer knows. `going` answers false where a flush happened since the restore began.
+    pub fn restore_cache(
+        &self,
+        bytes: &[u8],
+        going: impl FnMut() -> bool,
+    ) -> Result<CacheRestore, RestoreProblem> {
+        let policy = self.policy.load();
+        let mut read = cache::snapshot::decode(bytes).map_err(RestoreProblem::Unreadable)?;
+        if read.identity != identity::AnswerIdentity::of(&policy.settings).to_bytes() {
+            return Err(RestoreProblem::OtherConfiguration);
+        }
+        let mut dropped = 0;
+        if policy.settings.recurse.is_some() {
+            for block in &mut read.blocks {
+                let before = block.values.len();
+                block
+                    .values
+                    .retain(|saved| !matches!(saved.held, cache::snapshot::Held::NoName { .. }));
+                dropped += before - block.values.len();
+            }
+            read.blocks.retain(|block| !block.values.is_empty());
+        }
+        let restored = self
+            .cache
+            .restore(&read, policy.cache_generation, going)
+            .map_err(|_| RestoreProblem::ClockBehind)?;
+        Ok(CacheRestore {
+            restored,
+            denials_dropped: dropped,
+        })
     }
 
     /// Forward what this server cannot answer, as `forwarding` describes.
@@ -3349,6 +3362,28 @@ enum Cost {
     /// This server's own: no socket left, a forward whose deadline passed before any attempt, the
     /// cap on resolutions, or the table of questions in flight full.
     Machine,
+}
+
+/// What a restore of the answer cache did (`06-advanced-cache/03-persistent-cache.md`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct CacheRestore {
+    pub restored: cache::Restored,
+    /// Denials of a whole name left out in the recursive mode.
+    pub denials_dropped: usize,
+}
+
+/// Why a snapshot of the answer cache was not restored. Each one is a cold start and a log line.
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+pub enum RestoreProblem {
+    /// The file does not read.
+    #[error("the file {0}")]
+    Unreadable(cache::snapshot::SnapshotProblem),
+    /// The file was written under a configuration that answers differently.
+    #[error("the file was written under another configuration of what an answer depends on")]
+    OtherConfiguration,
+    /// The wall clock reads earlier than the write.
+    #[error("the clock reads earlier than the moment the file was written")]
+    ClockBehind,
 }
 
 /// Why a leader was not admitted.
@@ -16178,7 +16213,7 @@ mod tests {
         /// An upstream that answers its first `answers` questions with an address of a two second
         /// lifetime, or NXDOMAIN for `gone.example.com`, and SERVFAIL after them. It counts what it
         /// is asked.
-        async fn counting(answers: usize) -> (Upstream, Arc<AtomicUsize>) {
+        pub(super) async fn counting(answers: usize) -> (Upstream, Arc<AtomicUsize>) {
             let socket = tokio::net::UdpSocket::bind(("127.0.0.1", 0)).await.unwrap();
             let local = socket.local_addr().unwrap();
             let asked = Arc::new(AtomicUsize::new(0));
@@ -16356,6 +16391,268 @@ mod tests {
             tokio::time::sleep(Duration::from_millis(1_200)).await;
             assert_eq!(ask(&service, WWW).await.rcode(), Rcode::NOERROR);
             assert_eq!(settled(&asked).await, 1, "one of two spent is half");
+        }
+    }
+
+    /// The cache snapshot through the pipeline: the identity and the restore
+    /// (`06-advanced-cache/03-persistent-cache.md`).
+    mod snapshots {
+        use super::*;
+
+        fn upstream_at(port: u16) -> Upstream {
+            Upstream::udp([SocketAddr::from(([192, 0, 2, 1], port))])
+        }
+
+        fn forwarding_to(upstream: Upstream) -> Settings {
+            Settings {
+                forwarding: Forwarding::to(vec![upstream]),
+                ..settings()
+            }
+        }
+
+        /// The same settings give the same bytes, and each setting the identity holds changes them.
+        #[test]
+        fn the_identity_is_the_settings_an_answer_depends_on() {
+            let one = identity::AnswerIdentity::of(&forwarding_to(upstream_at(53)));
+            let again = identity::AnswerIdentity::of(&forwarding_to(upstream_at(53)));
+            assert_eq!(one.to_bytes(), again.to_bytes());
+            let other = identity::AnswerIdentity::of(&forwarding_to(upstream_at(54)));
+            assert_ne!(one.to_bytes(), other.to_bytes(), "another upstream");
+            let sending = identity::AnswerIdentity::of(&Settings {
+                subnets: ariadne_core::SubnetPolicy::new(
+                    Some(ariadne_core::SendBits { v4: 24, v6: 56 }),
+                    false,
+                    Vec::new(),
+                ),
+                ..forwarding_to(upstream_at(53))
+            });
+            assert_ne!(one.to_bytes(), sending.to_bytes(), "a subnet goes out");
+            let later = identity::AnswerIdentity::of(&Settings {
+                deadline: Duration::from_secs(9),
+                failure_ttl: Ttl::new(5).unwrap(),
+                ..forwarding_to(upstream_at(53))
+            });
+            assert_eq!(
+                one.to_bytes(),
+                later.to_bytes(),
+                "a deadline decides no answer"
+            );
+
+            // Each other field, and each order rule. Found by review.
+            let base = forwarding_to(upstream_at(53));
+            let bytes = |settings: &Settings| identity::AnswerIdentity::of(settings).to_bytes();
+            let walk = |hints: Vec<std::net::IpAddr>, mode| {
+                resolver::Iteration::new(
+                    resolver::UpstreamClient::new(),
+                    Arc::new(resolver::Delegations::default()),
+                    resolver::Limits::default(),
+                )
+                .with_hints(hints)
+                .with_minimiser(resolver::Minimiser::new(mode))
+            };
+            let hint = |last: u8| std::net::IpAddr::from([192, 0, 2, last]);
+            let recursing = |hints, mode| Settings {
+                recurse: Some(walk(hints, mode)),
+                ..base.clone()
+            };
+            let relaxed = bytes(&recursing(vec![hint(1), hint(2)], resolver::Mode::Relaxed));
+            assert_ne!(relaxed, bytes(&base), "the recursive mode");
+            assert_ne!(
+                relaxed,
+                bytes(&recursing(vec![hint(2), hint(1)], resolver::Mode::Relaxed)),
+                "the hints keep their order"
+            );
+            assert_ne!(
+                relaxed,
+                bytes(&recursing(vec![hint(1), hint(2)], resolver::Mode::Strict)),
+                "the minimisation mode"
+            );
+            let router = |port| SocketAddr::from(([192, 168, 1, 1], port));
+            let forwarding = |forwards: Vec<ariadne_core::Forward>| Settings {
+                forwards: ariadne_core::Forwards::of(forwards),
+                ..base.clone()
+            };
+            let two = bytes(&forwarding(vec![
+                forward_to("home.lan", router(53)),
+                forward_to("iot.lan", router(54)),
+            ]));
+            assert_eq!(
+                two,
+                bytes(&forwarding(vec![
+                    forward_to("iot.lan", router(54)),
+                    forward_to("home.lan", router(53)),
+                ])),
+                "the map of forwards, in any order"
+            );
+            assert_ne!(
+                two,
+                bytes(&forwarding(vec![
+                    forward_to("home.lan", router(55)),
+                    forward_to("iot.lan", router(54)),
+                ])),
+                "a destination"
+            );
+            let off = Settings {
+                rebinding: ariadne_core::Rebinding::new(false, Vec::new(), Vec::new(), Vec::new()),
+                ..base.clone()
+            };
+            assert_ne!(bytes(&base), bytes(&off), "the rebinding switch");
+        }
+
+        /// A snapshot restores into a new service with the same configuration, which then answers
+        /// from it, and a service with another configuration refuses it.
+        #[tokio::test]
+        async fn a_snapshot_restores_under_the_same_configuration_alone() {
+            let (upstream, asked) = prefetching::counting(usize::MAX).await;
+            let first = DnsService::new().built_with(forwarding_to(upstream.clone()));
+            let mut out = Vec::new();
+            let query = query_for(b"\x03www\x07example\x03com\x00", RecordType::A);
+            first
+                .handle(&query, context(Transport::Udp), &mut out)
+                .await;
+            assert_eq!(asked.load(Ordering::SeqCst), 1);
+            let bytes = first.cache_snapshot(None);
+
+            let second = DnsService::new().built_with(forwarding_to(upstream.clone()));
+            let restored = second
+                .restore_cache(&bytes, || true)
+                .expect("the same configuration");
+            assert_eq!(restored.restored.filed, 1, "{restored:?}");
+            let mut out = Vec::new();
+            second
+                .handle(&query, context(Transport::Udp), &mut out)
+                .await;
+            assert_eq!(Message::parse(&out).unwrap().rcode(), Rcode::NOERROR);
+            assert_eq!(
+                asked.load(Ordering::SeqCst),
+                1,
+                "answered from the restored cache"
+            );
+
+            let elsewhere = DnsService::new().built_with(forwarding_to(upstream_at(99)));
+            assert_eq!(
+                elsewhere.restore_cache(&bytes, || true),
+                Err(RestoreProblem::OtherConfiguration)
+            );
+        }
+
+        /// In the recursive mode a denial of a whole name is dropped, because the store of zone
+        /// cuts starts empty and the denial would reach below a cut nobody knows.
+        #[test]
+        fn the_recursive_mode_drops_denials_of_a_name() {
+            let walk = resolver::Iteration::new(
+                resolver::UpstreamClient::new(),
+                Arc::new(resolver::Delegations::default()),
+                resolver::Limits::default(),
+            );
+            let recursing = Settings {
+                recurse: Some(walk),
+                ..settings()
+            };
+            let first = DnsService::new().built_with(recursing.clone());
+            let generation = first.cache_generation();
+            let soa = Record::new(
+                Name::from_text("example.com").unwrap(),
+                Class::IN,
+                Ttl::new(300).unwrap(),
+                RData::Soa(dns_proto::Soa {
+                    mname: Name::from_text("ns.example.com").unwrap(),
+                    rname: Name::from_text("root.example.com").unwrap(),
+                    serial: 1,
+                    refresh: 7200,
+                    retry: 3600,
+                    expire: 604_800,
+                    minimum: 300,
+                }),
+            );
+            let now = Instant::now();
+            let denial = |name: &str, rtype| ariadne_core::NegativeAnswer {
+                name: Name::from_text(name).unwrap(),
+                class: Class::IN,
+                rtype,
+                denial: ariadne_core::Denial::new(soa.clone()),
+                ttl: Ttl::new(300).unwrap(),
+            };
+            assert!(
+                first
+                    .cache
+                    .deny(generation, &denial("gone.example.com", None), now)
+            );
+            // A NODATA and a positive answer, which the restore keeps. Found by review.
+            assert!(first.cache.deny(
+                generation,
+                &denial("www.example.com", Some(RecordType::MX)),
+                now
+            ));
+            let set = RecordSet::new(vec![Record::new(
+                Name::from_text("www.example.com").unwrap(),
+                Class::IN,
+                Ttl::new(300).unwrap(),
+                RData::A([192, 0, 2, 9].into()),
+            )])
+            .unwrap();
+            assert!(first.cache.insert(generation, set, now));
+            let bytes = first.cache_snapshot(None);
+            let second = DnsService::new().built_with(recursing);
+            let restored = second
+                .restore_cache(&bytes, || true)
+                .expect("the same configuration");
+            assert_eq!(restored.denials_dropped, 1, "{restored:?}");
+            assert_eq!(
+                restored.restored.filed, 1,
+                "the name with the set and the NODATA"
+            );
+            let key = ariadne_core::CacheKey::new(
+                Name::from_text("www.example.com").unwrap(),
+                Class::IN,
+                second.cache_generation(),
+            );
+            let later = Instant::now();
+            assert!(second.cache.get(&key, RecordType::A, later).is_some());
+            assert!(second.cache.get(&key, RecordType::MX, later).is_some());
+        }
+
+        /// A reload that moves the generation during a restore leaves the restored names under the
+        /// old one, where no lookup finds them, as ADR-004 says of any old generation. Found by
+        /// review.
+        #[tokio::test]
+        async fn a_reload_during_a_restore_leaves_it_under_the_old_generation() {
+            let (upstream, asked) = prefetching::counting(usize::MAX).await;
+            let first = DnsService::new().built_with(forwarding_to(upstream.clone()));
+            let query = query_for(b"\x03www\x07example\x03com\x00", RecordType::A);
+            let mut out = Vec::new();
+            first
+                .handle(&query, context(Transport::Udp), &mut out)
+                .await;
+            let bytes = first.cache_snapshot(None);
+
+            let second = DnsService::new().built_with(forwarding_to(upstream.clone()));
+            let mut reloaded = false;
+            second
+                .restore_cache(&bytes, || {
+                    if !reloaded {
+                        reloaded = true;
+                        second.reload(
+                            2,
+                            Settings {
+                                forwarding: Forwarding::to(vec![upstream.clone(), upstream_at(7)]),
+                                ..settings_of(&second)
+                            },
+                        );
+                    }
+                    true
+                })
+                .expect("the configuration matched when the restore began");
+            let before = asked.load(Ordering::SeqCst);
+            let mut out = Vec::new();
+            second
+                .handle(&query, context(Transport::Udp), &mut out)
+                .await;
+            assert_eq!(
+                asked.load(Ordering::SeqCst),
+                before + 1,
+                "the restored answer was under the old generation"
+            );
         }
     }
 }
