@@ -64,4 +64,10 @@ name = "client_subnet_parse"
 path = "fuzz_targets/client_subnet_parse.rs"
 test = false
 doc = false
+
+[[bin]]
+name = "canonical_write"
+path = "fuzz_targets/canonical_write.rs"
+test = false
+doc = false
 bench = false
