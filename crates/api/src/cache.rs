@@ -128,12 +128,17 @@ pub enum EntryKind {
     Failed,
 }
 
-/// Whether a value was checked with DNSSEC. `unchecked` for every value until this server
-/// validates.
+/// What DNSSEC says of a value. `unchecked` where validation is off, and the four states of RFC
+/// 4035 otherwise. `secure`: a chain of signed keys runs to the value. `insecure`: no chain can.
+/// `bogus`: a chain has to, and it is broken. `indeterminate`: the server cannot decide now.
 #[derive(Debug, Serialize, utoipa::ToSchema)]
 #[serde(rename_all = "kebab-case")]
 pub enum ValidationState {
     Unchecked,
+    Secure,
+    Insecure,
+    Bogus,
+    Indeterminate,
 }
 
 /// One value the cache holds at the name, for one type.
@@ -591,6 +596,10 @@ fn unusable_flush(detail: String) -> Problem {
 fn view_of(survey: Survey, names: bool, clients: bool) -> CacheView {
     let validation = |validation: ariadne_core::Validation| match validation {
         ariadne_core::Validation::Unchecked => ValidationState::Unchecked,
+        ariadne_core::Validation::Secure => ValidationState::Secure,
+        ariadne_core::Validation::Insecure(_) => ValidationState::Insecure,
+        ariadne_core::Validation::Bogus(_) => ValidationState::Bogus,
+        ariadne_core::Validation::Indeterminate(_) => ValidationState::Indeterminate,
     };
     let entries = survey
         .entries
