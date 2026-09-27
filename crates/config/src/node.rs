@@ -77,12 +77,23 @@ pub struct Node {
     udp_workers: Workers,
     exclude_ports: Vec<std::ops::RangeInclusive<u16>>,
     outbound_addresses: Vec<IpAddr>,
+    cache_snapshot_minutes: u32,
 }
 
 impl Node {
     /// The source ports no query goes out from. Empty leaves the operating system to pick.
     pub fn exclude_ports(&self) -> &[std::ops::RangeInclusive<u16>] {
         &self.exclude_ports
+    }
+
+    /// How often the answer cache is written to disk, or `None` where the snapshot is off
+    /// (`06-advanced-cache/03-persistent-cache.md`). Node-local, because what it trades is a
+    /// property of one machine: a node on an SD card wants a longer interval than one on a disk.
+    pub fn cache_snapshot(&self) -> Option<std::time::Duration> {
+        match self.cache_snapshot_minutes {
+            0 => None,
+            minutes => Some(std::time::Duration::from_secs(u64::from(minutes) * 60)),
+        }
     }
 
     /// The addresses a query goes out from. Empty leaves the operating system to pick
@@ -156,15 +167,25 @@ impl Node {
     /// this range per listening address (`ariadne/tests/packaging.rs`).
     pub const WORKERS: (u32, u32) = (0, 256);
 
+    /// Minutes between two writes of the cache snapshot. A day at the top, and zero is off.
+    const SNAPSHOT_MINUTES: (u32, u32) = (0, 1_440);
+
     /// Every setting whose prose in the default file must state a range, and
     /// the range it must state. Read by the test that checks the words against
     /// the numbers.
     #[cfg(test)]
-    pub(crate) const DOCUMENTED_RANGES: &'static [(&'static str, u64, u64)] = &[(
-        "udp_workers",
-        Self::WORKERS.0 as u64,
-        Self::WORKERS.1 as u64,
-    )];
+    pub(crate) const DOCUMENTED_RANGES: &'static [(&'static str, u64, u64)] = &[
+        (
+            "udp_workers",
+            Self::WORKERS.0 as u64,
+            Self::WORKERS.1 as u64,
+        ),
+        (
+            "cache_snapshot_minutes",
+            Self::SNAPSHOT_MINUTES.0 as u64,
+            Self::SNAPSHOT_MINUTES.1 as u64,
+        ),
+    ];
 
     /// Read, parse and validate the file.
     pub fn read(path: &Path) -> Result<Self, ConfigError> {
@@ -304,6 +325,16 @@ impl Node {
             None => defaults.outbound_addresses,
             Some(entries) => source_addresses(file, &entries)?,
         };
+        let cache_snapshot_minutes = match raw.cache_snapshot_minutes {
+            None => defaults.cache_snapshot_minutes,
+            Some(minutes) => check::in_range(
+                file,
+                "cache_snapshot_minutes",
+                minutes,
+                Self::SNAPSHOT_MINUTES,
+                " minutes",
+            )?,
+        };
 
         Ok(Self {
             listen,
@@ -315,6 +346,7 @@ impl Node {
             udp_workers,
             exclude_ports,
             outbound_addresses,
+            cache_snapshot_minutes,
         })
     }
 }
@@ -340,6 +372,9 @@ impl Default for Node {
             // The kernel chooses, by the rules of RFC 6724, which is right on a machine with one
             // address of each family.
             outbound_addresses: Vec::new(),
+            // A crash loses at most this much of the cache, and a homelab cache of a few
+            // mebibytes costs some hundreds of mebibytes a day written at this interval.
+            cache_snapshot_minutes: 15,
         }
     }
 }
@@ -562,6 +597,7 @@ impl From<&Node> for raw::Node {
                     .map(ToString::to_string)
                     .collect(),
             ),
+            cache_snapshot_minutes: Some(node.cache_snapshot_minutes),
         }
     }
 }
