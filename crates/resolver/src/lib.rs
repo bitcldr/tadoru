@@ -1,6 +1,7 @@
 pub mod assemble;
 pub mod cacheable;
 pub mod case;
+pub mod chain;
 pub mod client;
 pub mod delegation;
 pub mod delegations;
@@ -23,6 +24,7 @@ pub mod walk;
 pub use assemble::{CachedAnswer, Due, assemble, assemble_reaching, assemble_stale, due_at};
 pub use cacheable::{Cacheable, cacheable};
 pub use case::CaseMarks;
+pub use chain::{Above, Chain, Heard, Link, Proved};
 pub use client::{Exchange, UpstreamClient};
 pub use delegation::{Delegation, Known, Signer, Source};
 pub use delegations::Delegations;
