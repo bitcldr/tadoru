@@ -432,6 +432,32 @@ The store also keeps a single flight per chain question, the shape of `resolver:
 clients that ask fifty new names under one cold zone send one DNSKEY question for it, not fifty.
 The priming of `02-root-priming.md` does the same for the root.
 
+What was built, in `crates/resolver/src/chain.rs`:
+
+- `Chain::insert(apex, link, lives, above, now)` takes what proved the link as `above`:
+  `Above::Anchor`, or `Above::Zone` with the parent whose DS set or denial the chase read. The link
+  ends no later than the link of that parent. A link whose parent is not held live, or is not above
+  `apex`, is refused, because nothing bounds it. The store holds the rule "a link never outlives
+  the link above it", so a chase cannot forget it.
+- The store also holds the order of the chain, which review asked for. A Secure link, and an
+  `Inside` link, need a Secure parent, because the parent's keys signed the proof. An Insecure link
+  needs a parent that is not Bogus. Nothing hangs under an `Inside` link, because its name is not
+  a zone. A Secure link holds the DNSKEY set of its own apex, and an `Inside` link names the parent
+  in `above`.
+- `Chain::get` answers a `Proved`: the link behind an `Arc`, and its `expires_at`. A Secure link
+  holds a DNSKEY set, and each answer that the zone judges reads it, so the store does not copy it.
+- A Bogus link lives `Chain::MOST_FAILURE`, 300 seconds, at most, whatever the caller asks. An
+  `Inside` link must name a zone above its own name.
+- One link takes an eighth of a shard at most. The smallest shard is 128 kibibytes, so the largest
+  link is a DNSKEY set of some twenty RSA keys of 4096 bits.
+- `Chain::ask` is the single flight. It keys the question with DO and CD set, and hands every waiter
+  the same `Heard`, which is the reply or `None`. `Chain::FLIGHTS`, 256, bounds the distinct chain
+  questions in flight on one route. The leader stores what its chase proved before it finishes the
+  flight, and a waiter reads the store before it judges the reply. So the waiters share the link
+  through the store, and the machine still hears replies, not links. Review asked for the flight to
+  hand the link instead. That was rejected, because `Chase::hear` reads a reply, and a DS reply
+  proves no link until the DNSKEY question after it is answered too.
+
 ### One machine, two drivers
 
 ADR-044 records this section and the routing of chain questions below it.
@@ -1022,7 +1048,7 @@ The order is the build order. Each line is one commit.
 - [x] `resolver::cacheable` attaching the RRSIG records at each set it keeps. A signature over a set
       that is not kept stays behind, as a record of a type nobody asked for does. A question for the
       RRSIG type keeps nothing.
-- [ ] `resolver::Chain` and `Link`, with the lifetimes above, a byte bound, shards and eviction, and
+- [x] `resolver::Chain` and `Link`, with the lifetimes above, a byte bound, shards and eviction, and
       a single flight per chain question. The flood test that holds the bound.
 - [ ] `Chase` with `Speaker`, `Chased`, `Trust` and `Verdict`: establishing a zone by the five steps,
       with this file's faults, and judging each kind of set above. Every rule a test with
