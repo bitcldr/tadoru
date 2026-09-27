@@ -25,6 +25,8 @@ tokio = { workspace = true, features = ["time", "sync"] }
 tracing.workspace = true
 metrics.workspace = true
 arc-swap.workspace = true
+# Why a restore of the cache snapshot was refused, which the binary turns into a log line.
+thiserror.workspace = true
 # The alias chain a query log row carries, which is a list of names in one column
 # (`04-blocking-and-first-deploy/08-cname-cloaking.md`).
 serde_json.workspace = true

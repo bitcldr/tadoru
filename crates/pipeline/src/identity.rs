@@ -1,0 +1,181 @@
+//! The configuration a cached answer depends on, as a value (ADR-040,
+//! `06-advanced-cache/03-persistent-cache.md`).
+//!
+//! `Generation` is a counter in memory, and every start begins it again, so the number an entry
+//! carries says nothing about which configuration stored it. A snapshot carries this instead, and
+//! a load compares it byte for byte with the running one. `Policy::cache_generation_after` compares
+//! the same value, so the snapshot and the live rule read one list of settings.
+
+use std::net::{IpAddr, SocketAddr};
+
+use ariadne_core::{IpNet, SendBits};
+
+use crate::Settings;
+
+/// The number of the byte form. A later build that adds a field writes another number, and the
+/// comparison refuses the file.
+const FORM: u8 = 1;
+
+/// Each setting that decides whether a cached answer is still an answer.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct AnswerIdentity {
+    /// The upstreams, in the order the live rule compares them.
+    upstreams: Vec<String>,
+    /// The bits of a client's address that go out (`05-recursive-resolver/08-ecs.md`).
+    send: Option<SendBits>,
+    /// The recursive mode: the hints in written order, the minimisation mode, and the suffixes
+    /// that never hear a client's subnet, sorted and lowercase.
+    recurse: Option<(Vec<IpAddr>, String, Vec<String>)>,
+    /// The `[[forward]]` map: suffix, destinations and `rebind_protection`, sorted by suffix.
+    forwards: Vec<(String, Vec<SocketAddr>, bool)>,
+    /// The rebinding switch, and the two lists that decide what it refuses.
+    rebinding: bool,
+    inside: Vec<IpNet>,
+    nat64: Vec<IpNet>,
+}
+
+impl AnswerIdentity {
+    /// The identity of `settings`.
+    ///
+    /// The destructure names every field and has no `..`. A field added to `Settings` then fails
+    /// to compile here until somebody decides whether it decides an answer, which is the one guard
+    /// against the snapshot and the live rule drifting apart. The fields left out, and why:
+    /// deadlines, lifetimes and limits change when an answer is fetched, not what it is; blocking,
+    /// client groups and clients run on each answer as a query arrives, because the cache is
+    /// policy-neutral (ADR-015); local zones answer before the cache is read (ADR-004); and nothing
+    /// stored depends on the log settings or on `recursion`, which says who may ask.
+    pub(crate) fn of(settings: &Settings) -> Self {
+        let Settings {
+            deadline: _,
+            recurse,
+            failure_ttl: _,
+            stale_wait: _,
+            stale_reset_ttl: _,
+            prefetch: _,
+            forwarding,
+            store_names: _,
+            store_clients: _,
+            blocking: _,
+            recursion: _,
+            rates: _,
+            subnets,
+            max_resolutions: _,
+            forwards,
+            rebinding,
+            clients: _,
+            groups: _,
+            zones: _,
+        } = settings;
+        let upstreams = forwarding
+            .upstreams
+            .iter()
+            .map(|upstream| format!("{upstream:?}"))
+            .collect();
+        let recurse = recurse.as_ref().map(|walk| {
+            let mut excluded: Vec<String> = walk
+                .subnet_exclusions()
+                .iter()
+                .map(|suffix| suffix.to_string().to_ascii_lowercase())
+                .collect();
+            excluded.sort();
+            (
+                walk.hints().to_vec(),
+                format!("{:?}", walk.minimiser()),
+                excluded,
+            )
+        });
+        // The map rather than the list, so writing the same entries in another order keeps the
+        // cache. A route is decided by the longest matching suffix, which no order changes.
+        let mut forwards: Vec<(String, Vec<SocketAddr>, bool)> = forwards
+            .iter()
+            .map(|forward| {
+                (
+                    forward.suffix().to_string().to_ascii_lowercase(),
+                    forward.to(),
+                    forward.rebind_protection(),
+                )
+            })
+            .collect();
+        forwards.sort();
+        Self {
+            upstreams,
+            send: subnets.send(),
+            recurse,
+            forwards,
+            rebinding: rebinding.is_on(),
+            inside: rebinding.inside().to_vec(),
+            nat64: rebinding.nat64().to_vec(),
+        }
+    }
+
+    /// Whether two identities decide the same answers, leaving out the rebinding switch. Turning
+    /// the check off stores nothing a server with it on would refuse, so the live rule moves no
+    /// generation for it. Turning it on does, and the caller tests that apart.
+    pub(crate) fn answers_as(&self, other: &Self) -> bool {
+        self.upstreams == other.upstreams
+            && self.send == other.send
+            && self.recurse == other.recurse
+            && self.forwards == other.forwards
+            && self.inside == other.inside
+            && self.nat64 == other.nat64
+    }
+
+    /// Whether `self` turns the rebinding check on where `before` had it off.
+    pub(crate) fn protection_arrived_after(&self, before: &Self) -> bool {
+        self.rebinding && !before.rebinding
+    }
+
+    /// The canonical bytes: the number of the form, then each field in the order above. Every text
+    /// and list is written with its length in front, so no two identities write the same bytes.
+    /// The switch is in the bytes, so a load is stricter than the live rule: a file written with
+    /// the check off is refused with it on, and the reverse, which costs one cold start after a
+    /// rare edit.
+    pub(crate) fn to_bytes(&self) -> Vec<u8> {
+        let mut out = vec![FORM];
+        let text = |out: &mut Vec<u8>, text: &str| {
+            out.extend_from_slice(&(text.len() as u32).to_le_bytes());
+            out.extend_from_slice(text.as_bytes());
+        };
+        let count = |out: &mut Vec<u8>, n: usize| out.extend_from_slice(&(n as u32).to_le_bytes());
+        count(&mut out, self.upstreams.len());
+        for upstream in &self.upstreams {
+            text(&mut out, upstream);
+        }
+        match self.send {
+            None => out.push(0),
+            Some(bits) => out.extend_from_slice(&[1, bits.v4, bits.v6]),
+        }
+        match &self.recurse {
+            None => out.push(0),
+            Some((hints, minimiser, excluded)) => {
+                out.push(1);
+                count(&mut out, hints.len());
+                for hint in hints {
+                    text(&mut out, &hint.to_string());
+                }
+                text(&mut out, minimiser);
+                count(&mut out, excluded.len());
+                for suffix in excluded {
+                    text(&mut out, suffix);
+                }
+            }
+        }
+        count(&mut out, self.forwards.len());
+        for (suffix, to, protected) in &self.forwards {
+            text(&mut out, suffix);
+            count(&mut out, to.len());
+            for destination in to {
+                text(&mut out, &destination.to_string());
+            }
+            out.push(u8::from(*protected));
+        }
+        out.push(u8::from(self.rebinding));
+        for list in [&self.inside, &self.nat64] {
+            count(&mut out, list.len());
+            for net in list {
+                text(&mut out, &net.to_string());
+            }
+        }
+        out
+    }
+}
