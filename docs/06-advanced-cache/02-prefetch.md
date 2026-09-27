@@ -453,14 +453,17 @@ The waste is one refresh at the end of a name's popular period, and no more.
 
 "Asked in this life" needs one new flag. `last_used` counts milliseconds and starts at the moment
 of the write. So a hit in that same millisecond reads as no hit at all. `Cached` gains `asked`
-instead, an `AtomicBool` that a write sets false and a hit through `Cache::get` sets true. The hit
-loads it first and stores only where it is false, so a popular entry costs no second write per hit.
+instead, an `AtomicBool` that a write sets false. `Cache::mark_asked` sets it true, and the pipeline
+calls it after a client's hit, for the type asked and an alias at the name asked. It loads the flag
+first and stores only where it is false, so a popular entry costs no second write per hit. The plan
+set it inside `Cache::get`, but the walk and the second reads of a query read through `get` too.
+Review found a first query marking an alias just before the late counter read it.
 An entry restored by `03-persistent-cache.md` starts with `asked` false, as any new write does. So
 it counts as asked only once a client of this process asks for it.
 
-A new `Cache::peek` answers what `get` answers, the `Hit` with its value, and adds the claim and
-`asked`. The value is what tells a positive link from a denial. It also holds the target of an
-alias, so the chain walk below needs it. It counts nothing and touches nothing. A check that raised
+A new `Cache::peek` answers the times of an entry, whether it is positive, the target where it is an
+alias, the claim and `asked`. It copies no record set, because it runs on a miss. The plan had it
+answer the whole `Hit`, and review found that copy on every miss. It counts nothing and touches nothing. A check that raised
 the count makes every name look asked. It also answers an entry past its TTL that the cache still
 holds, because the late counter below reads one.
 
@@ -643,17 +646,18 @@ one sentence: a refresh writes no row, so the upstream sees more queries than th
 - [x] `dns_cache_prefetch_skipped_total` with its two labels, and `trigger="prefetch"` on
       `dns_cache_refreshes_total`.
 - [x] `manual/query-log.md` says a refresh writes no row.
-- [ ] `asked` on `Cached`: false on every write, and set by a hit through `Cache::get` with a load
-      first and a store only where it is false.
-- [ ] `Cache::peek`, which answers the `Hit` that `get` answers with the claim and `asked` beside
-      it, and counts and touches nothing. It answers an entry past its TTL that the cache still
+- [x] `asked` on `Cached`: false on every write, and set by `Cache::mark_asked` after a client's
+      hit, with a load first and a store only where it is false.
+- [x] `Cache::peek`, which answers the times, the kind and an alias target of an entry with the
+      claim and `asked` beside them, and counts and touches nothing. It answers an entry past its TTL that the cache still
       holds, because the late counter reads one.
-- [ ] `resolver::due_at`: the chain walk of `assemble` with `peek`, answering the earliest due
+- [x] `resolver::due_at`: the chain walk of `assemble` with `peek`, answering the earliest due
       moment, whether the first link was asked, and the first positive link past its TTL.
-- [ ] `dns_cache_prefetch_late_total`, counted where the plain cache misses and `due_at` finds a
+- [x] `dns_cache_prefetch_late_total`, counted where the plain cache misses and `due_at` finds a
       positive link past its TTL that was eligible and asked in its life. Only while prefetch is on.
 - [ ] Measure the late misses against all misses on the homelab deployment for a week, with hit
       prefetch on, and write the numbers in `docs/99-reference/benchmarks.md` with the commit hash.
+      (needs a week of the homelab deployment with this build.)
       The tasks below wait on that number. Where it is small, they are deleted with the number as
       the reason, and `00-phase.md` loses auto prefetch.
 - [ ] `prefetch::Watch`, bounded at 4096, entered at a write by `fetch` where the entry is eligible
