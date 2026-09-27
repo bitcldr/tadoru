@@ -673,7 +673,8 @@ one sentence: a refresh writes no row, so the upstream sees more queries than th
 - [ ] `prefetch_auto` in `server.toml`, off by default, with its row in `manual/configuration.md`.
 - [ ] A reload that turns `store_names` on clears the auto list.
 - [ ] `trigger="auto"` on `dns_cache_refreshes_total`, and the gauge `dns_cache_prefetch_watched`.
-- [ ] `docs/99-reference/glossary.md`: an entry for prefetch, and one for auto prefetch.
+- [x] `docs/99-reference/glossary.md`: an entry for prefetch.
+- [ ] `docs/99-reference/glossary.md`: an entry for auto prefetch, with the auto list.
 
 ## Testing
 
