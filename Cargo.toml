@@ -103,6 +103,12 @@ tokio-rustls = { version = "0.26", default-features = false, features = [
   "tls12",
 ] }
 rustls-native-certs = "0.8"
+# The DNSSEC signature check and the DS digest (ADR-046,
+# `07-dnssec-validation/02-signature-validation.md`). The version `rustls` locks, so the build holds
+# one ring. `crates/resolver/src/crypto.rs` is the only file that names it.
+# `alloc` is what RSA needs, and nothing else is asked for. `rustls` turns on the defaults of the same
+# ring, so the build holds them anyway. This line says what the check needs.
+ring = { version = "0.17", default-features = false, features = ["alloc"] }
 # A certificate for the tests of that fetch, which need a server they can trust. Development
 # only.
 rcgen = "0.14"

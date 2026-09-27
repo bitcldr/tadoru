@@ -503,9 +503,10 @@ fn digest(digest_type: DigestType, data: &[u8]) -> Option<Digest>;
 The rules of `read`:
 
 - **RSA.** Read the exponent length, then the exponent, then the modulus. A zero leading byte in
-  either is `Malformed`, which is the rule of RFC 3110. A modulus outside 1024 to 4096 bits is
-  `KeySize`. An exponent past 2 to the power 33 is `Malformed`, because ring refuses one. An
-  exponent that large is also a key no signer makes.
+  either is `Malformed`, which is the rule of RFC 3110. So is the three-byte length form with a
+  length under 256, which RFC 3110 keeps for longer exponents. A modulus outside 1024 to 4096 bits
+  is `KeySize`. An exponent under 3, an even exponent, and one above 2 to the power 33 less one are
+  `Malformed`, because ring refuses each. Refused at the read, such a key spends no crypto call.
 - **ECDSA.** Exactly 64 or 96 bytes, with the `0x04` byte put in front. Whether the point is on the
   curve is ring's test, in the crypto call.
 - **Ed25519.** Exactly 32 bytes.
@@ -981,7 +982,7 @@ measured choices. The blocking pool is the safe choice until there is a measurem
 
 ## Tasks
 
-- [ ] `ring = "0.17"` in the workspace `Cargo.toml`, with a comment naming this file, and in
+- [x] `ring = "0.17"` in the workspace `Cargo.toml`, with a comment naming this file, and in
       `crates/resolver/Cargo.toml`. `cargo tree` shows one ring, the one `rustls` locks.
 - [x] `Name::write_canonical` and `Name::canonical_cmp` in `crates/dns-proto/src/canonical.rs`, with
       the example order of RFC 4034 section 6.1 as a test of hand-written names.
@@ -1001,15 +1002,18 @@ measured choices. The blocking pool is the safe choice until there is a measurem
       `01-chain-of-trust.md`). They landed with the typed records of that file.
 - [x] `Dnskey::key_tag` by RFC 4034 appendix B, tested on the published root keys, 20326 and 19036,
       and on the keys of RFC 5702 section 6 and RFC 6605 section 6 (needs the typed DNSKEY).
-- [ ] `crypto.rs`: `PublicKey::read` and `PublicKey::verify` for RSA, ECDSA and Ed25519, and
+- [x] `crypto.rs`: `PublicKey::read` and `PublicKey::verify` for RSA, ECDSA and Ed25519, and
       `digest` for SHA-1, SHA-256 and SHA-384. The only file that names ring, and a test that greps
       the crate for `ring::` elsewhere.
-- [ ] Test vectors that pass: RFC 5702 section 6.2 (RSA/SHA-512, 1024 bits), RFC 6605 section 6
+- [x] Test vectors that pass: RFC 5702 section 6.2 (RSA/SHA-512, 1024 bits), RFC 6605 section 6
       (P-256 and P-384), RFC 8080 section 6.1 (Ed25519). Each with one bit of the signature flipped,
       which fails. RFC 5702 section 6.1 uses a 512-bit key, which reads as `KeySize`. An RSA/SHA-256
       vector of 2048 bits comes from the root zone, captured with its time fixed. An RSA/SHA-1
-      vector comes from a zone signed for the test.
-- [ ] `Support` and `Sha1`, with a test over every algorithm number and every digest type from 0 to
+      vector comes from a zone signed for the test. The two Ed25519 vectors are the ones verified
+      erratum 4935 corrects: the signatures RFC 8080 prints cover a label count of 3, which is
+      wrong for `example.com`. The captures are in `crates/resolver/testdata/dnssec/`, and the
+      RSA/SHA-1 set is signed with a key openssl made, which is not kept.
+- [x] `Support` and `Sha1`, with a test over every algorithm number and every digest type from 0 to
       255 against the two tables.
 - [ ] `CandidateKeys::new`, the sorted keys and the `Unusable` reasons, each reason with a test.
 - [ ] `CandidateKeys::match_ds` and `match_anchor`, with the DS examples of RFC 4034 section 5.4
@@ -1021,7 +1025,8 @@ measured choices. The blocking pool is the safe choice until there is a measurem
 - [ ] The signed data of RFC 4035 section 5.3.2: the sort, the duplicates, the original TTL and the
       wildcard owner. Its test compares the bytes with a hand-written literal for a two-record set.
 - [ ] `ZoneKeys::verify` with the five steps in their order, `Verified` with its TTL and its
-      expansion, and `Unverified` with the furthest reason.
+      expansion, and `Unverified` with the furthest reason. The same commit removes the
+      `dead_code` allowance on `mod crypto` in `crates/resolver/src/lib.rs`.
 - [ ] `CandidateKeys::authenticate` building `ZoneKeys`, the revoked key refused there, and
       `CandidateKeys::revocation` for `04-trust-anchors.md`.
 - [ ] `CryptoLimits`, `CryptoBudget` and `Limit`, reserved before each call, and the resolution that
