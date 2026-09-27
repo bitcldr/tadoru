@@ -161,19 +161,26 @@ The answer, for a name the cache holds something at:
   carries its SOA as text, because the SOA is where its TTL came from.
 - `does_not_exist` is the name-wide NXDOMAIN at this name, with its TTL and its SOA.
 - `denied_by` names the closest name above this one that holds a live NXDOMAIN. That denial
-  answers this name too (RFC 8020), and a browse that left it out explains nothing.
+  answers this name too (RFC 8020), and a browse that left it out explains nothing. It is named
+  only where the walk answers the name from it: in the recursive mode, not under a `[[forward]]`,
+  and with no cut the walk knows between the two. The forwarding mode reads the name alone, so it
+  names none. The walk also stops at a DNAME between the two. The browse does not look for one,
+  because reading a DNAME through `Cache::get` marks the entry as used.
 - `tailored` holds the answers stored per network. `network` is absent where `store_clients` is
   off, as the privacy section below says.
 - `delegation` is the cut at this exact name, where the delegation store holds one. It is absent
-  in the forwarding mode, which has no walk.
+  in the forwarding mode, which has no walk. Each server shows its live addresses alone, because a
+  dead address set is glue the walk no longer uses.
 - `below` lists the labels directly below this name that hold something in any of the three
   stores, in the canonical order of [RFC 4034](https://datatracker.ietf.org/doc/html/rfc4034)
-  section 6.1. `names` counts the names at or below that label. `more` is the `after` value for the
+  section 6.1. `names` counts the names at or below that label. A name two stores hold counts once. `more` is the `after` value for the
   next page, or `null` for the last page.
 - `totals` covers each store whole. `older` counts names of an older cache generation. No query
   reaches those, and they stay until eviction or their TTL removes them (ADR-004).
 - `stale` comes from `01-serve-stale.md`. That file decides what makes an entry stale and how long
-  a stale entry lives. This route writes the flag and nothing else. Until 01 lands it is `false`.
+  a stale entry lives. This route writes the flag and nothing else. A stale entry shows the stale
+  answer TTL, which is what a client gets. Where stale data and a live failure of one type stand
+  together, the entry shows the stale data, for the same reason.
 - `validation` is `unchecked` for every entry until phase 07 adds the other values.
 
 `kind`, `validation` and the store names are schema enums, not strings with the words in a comment.
@@ -235,8 +242,9 @@ The answer says what went:
 { "flushed": { "answers": 3, "tailored": 1, "delegations": 1 } }
 ```
 
-`answers` counts names, of every generation. `tailored` counts tailored answers. `delegations`
-counts cuts.
+`answers` counts names, of every generation and class. A name above the one flushed that lost its
+denial or its DNAME counts too, because the flush changed it. `tailored` counts tailored answers.
+`delegations` counts cuts.
 
 | Status | When                                                                  |
 | ------ | --------------------------------------------------------------------- |
@@ -307,8 +315,9 @@ that rule for the switch. So a request travels over a channel:
 
 - `ariadne_core::cached` holds the plain data both ends need: `Flush`, `Flushed`, and `Survey`
   with its parts. No tokio and no serde, which `core` has neither of.
-- `DnsService::flush(&self, &Flush, now) -> Flushed` and
-  `DnsService::survey(&self, &Name, Page, now) -> Survey` do the work, from one load of the policy.
+- `DnsService::flush(&self, &Flush) -> Flushed` and
+  `DnsService::survey(&self, &Name, &Page, now) -> Survey` do the work, from one load of the policy.
+  A flush needs no clock, because it removes what is there whatever its age.
 - `api::CacheControl` wraps a `tokio::sync::mpsc::Sender<CacheAsk>`. A `CacheAsk` carries the
   request and a `oneshot::Sender` for the reply. `ApiState` gains `cache: Option<CacheControl>`.
   `None` answers 503, the same as `blocking` does with no refresh task behind it.
@@ -338,7 +347,11 @@ holding the three stores itself fails in a quiet way. The delegation store is re
 and a pointer the API holds then names a store nothing reads. Every flush of it succeeds and
 changes nothing.
 
-Each store gets the same two methods: `flush(&Flush) -> usize` and `survey(...)`. `Cache` has
+Each store gets the same two methods: `flush(&Flush) -> usize` and `survey(...)`. Each `survey`
+adds the names it holds below the browsed name to one `BelowCounts` the caller passes, or to none
+where the caller passes none. So the three stores fill one count of labels, and no store takes a
+flag. The two privacy switches are applied in `DnsService::survey`, which is the one place that
+reads them: no count at all with `store_names` off, and no network with `store_clients` off. `Cache` has
 `insert`, `deny`, `fail` and `get` already, and `flush` is the one new verb. `Scoped` and
 `Delegations` use it in the same sense. Inside a shard a flush goes through `Shard::remove`, the
 path eviction uses. That keeps `names` and `sample` in step and gives the bytes back. A flush does
@@ -347,6 +360,12 @@ not count in `dns_cache_evictions_total`, so that counter keeps meaning memory p
 A flush removes a name in every generation, because an entry of an older generation is memory that
 answers nobody. A browse shows the current generation alone, from `DnsService::cache_generation`,
 and counts the rest as `older`.
+
+The shard of a name comes from a hash of the name alone, so every generation and class of a name
+lives in one shard. The key holds the generation, though, and the cache keeps no list of the
+generations in use. So a flush of one name walks the keys of that one shard to find each of them.
+A browse shows the class IN alone, which is the one class the route asks about. It reads the cache
+without touching an entry, so a browse does not make a name look used to eviction.
 
 The forwarding mode has no walk, so the store the binary keeps for a later switch is not reached. A
 flush in that mode cannot reach it either. So a generation that turns recursion on builds a new,
@@ -393,7 +412,21 @@ so the same rule covers it.
 
 The rule drops the writes of every resolution in flight, for any flush. A resolution lasts four
 seconds at most, and a flush is rare, so the cost is a few answers asked again. A counter per name
-costs a map that a flood can fill. The test on each write is one relaxed atomic load.
+costs a map that a flood can fill. The test on each write is one atomic load.
+
+What was built. `DnsService::fetch` reads the count before it forwards. The walk reads it again at
+the start of `Iteration::resolve`, from the same counter, which `build_ordinary` lends it with
+`Iteration::with_flushes`. A flush moves the count twice. The first move comes before it removes
+anything, so a write that the test lets through lands before the removal, and the removal takes it.
+The second comes after, so a resolution that started during the removal, and read a cut the removal
+had not reached yet, is dropped too. That makes the second read in the walk safe: whenever it
+reads, before, during or after a flush, only a read after the flush stores. Each write asks again
+just before it runs. The test runs before the write takes the store's lock, so one window stays: a flush that moves the count and passes that
+store between the test and the lock lets one answer through. The window is one lock acquisition,
+and a second flush removes what it let through. Priming is outside the rule. It writes the root's
+cut alone, from the root's own servers, and the root does not move. A restore of the snapshot reads
+the same count, and asks it again just before it takes the lock for each name. It stops there
+where a flush ran since it began.
 
 The cache generation does not do this job. The generation says which configuration produced an
 answer (ADR-004). A flush of one name has no use for it. A flush of everything that moved it leaves
@@ -505,20 +538,21 @@ without a change of their own.
 
 ## Tasks
 
-- [ ] `ariadne_core::cached`: `Flush`, `Flushed`, `Survey` and its parts, as plain data.
+- [x] `ariadne_core::cached`: `Flush`, `Flushed`, `Survey` and its parts, as plain data.
 - [x] `RData` text in `dns-proto`: the RFC 1035 section 5.1 form for each known type, and the
       RFC 3597 section 5 form for the rest.
 - [x] A test in `zone` that reads each written record back to the same record.
-- [ ] `Cache::flush` and `Cache::survey`, through `Shard::remove`, one shard lock at a time, every
+- [x] `Cache::flush` and `Cache::survey`, through `Shard::remove`, one shard lock at a time, every
       generation for a flush and the current one for a survey.
-- [ ] A flush of a name, with or without `below`, also removes each name-wide denial and each DNAME
+- [x] A flush of a name, with or without `below`, also removes each name-wide denial and each DNAME
       above it, and the closest cut above it unless that is the root's.
-- [ ] `ariadne_core::Flushes`: a flush moves it, each resolution reads it at its start, and each
+- [x] `ariadne_core::Flushes`: a flush moves it, each resolution reads it at its start, and each
       write of that resolution to the three stores is dropped where it moved. `resolver::Iteration`
       gets it for the walk's own writes.
-- [ ] `Scoped::flush` and `Scoped::survey`, with the network left out where `store_clients` is off.
-- [ ] `Delegations::flush` and `Delegations::survey`. A flush of everything removes the root's cut.
-- [ ] `DnsService::flush` and `DnsService::survey`, from one load of the policy, with the privacy
+- [x] `Scoped::flush` and `Scoped::survey`, with the network left out where `store_clients` is off.
+      `DnsService::survey` leaves it out, where both switches are read.
+- [x] `Delegations::flush` and `Delegations::survey`. A flush of everything removes the root's cut.
+- [x] `DnsService::flush` and `DnsService::survey`, from one load of the policy, with the privacy
       switches read from that policy.
 - [ ] A generation that turns recursion on builds a new delegation store, in `settings_for`.
 - [ ] `api::CacheControl`, `ApiState::cache`, and the task in the binary that answers it.
@@ -530,8 +564,8 @@ without a change of their own.
 - [ ] `kind`, `validation` and the store names as schema enums.
 - [ ] The log line of a flush at `warn`, with the caller, the reach and the counts, and the name only
       where `store_names` is on.
-- [ ] The two counters, and the `reach` and `store` labels as constants.
-- [ ] `stale` on each entry (needs `01-serve-stale.md`).
+- [x] The two counters, and the `reach` and `store` labels as constants.
+- [x] `stale` on each entry.
 - [ ] No flushed entry loaded by a later start, confirmed by the snapshot task before the flush
       answers, and 500 where it cannot confirm (needs `03-persistent-cache.md`).
 - [ ] The peer credential for both routes (needs a decision that extends ADR-025, as ADR-031 and
@@ -606,8 +640,10 @@ without a change of their own.
 - **Every generation goes.** A name held under two generations is removed from both.
 - **A failure goes, and the next query goes upstream.** A cached SERVFAIL, a flush, and an upstream
   that now answers gives the answer.
-- **The accounting stays right.** After a flush of everything, `len` and `accounted_bytes` are zero,
-  and inserts fill the cache to its budget again. That catches a `sample` list out of step.
+- **The accounting stays right.** After a flush of everything, `len` is zero and `accounted_bytes`
+  is what an empty cache accounts for, because the counting table keeps its size. Inserts fill the
+  cache to its budget again. After each partial flush, the byte count and the `sample` list agree
+  with the names held.
 - **A flush is not an eviction.** `dns_cache_evictions_total` does not move, and
   `dns_cache_flushed_total` does.
 - **A flush in the forwarding mode reaches no walk**, and a later switch to recursion starts from an

@@ -76,6 +76,10 @@ pub struct Iteration {
     /// query met. A denial carries no address and no alias, so nothing written here can reach a
     /// client past the rebinding test, which is why the walk writes nothing else to this cache.
     cache: Option<(Arc<Cache>, Generation)>,
+    /// How many flushes ran, which the pipeline lends so a walk that started before a flush stores
+    /// nothing after it (`06-advanced-cache/04-cache-api.md`). Priming is outside the rule: it
+    /// writes the root's cut alone, from the root's own servers, and the root does not move.
+    flushes: Option<Arc<ariadne_core::Flushes>>,
     /// Where a query to one address goes. Every name server listens on port 53, and a test sends
     /// the query to a server of its own instead.
     #[cfg(any(test, feature = "test-routes"))]
@@ -248,6 +252,7 @@ impl Iteration {
             minimiser: Minimiser::default(),
             disbelieved: Arc::default(),
             cache: None,
+            flushes: None,
             #[cfg(any(test, feature = "test-routes"))]
             routes: Vec::new(),
         }
@@ -362,6 +367,21 @@ impl Iteration {
         self
     }
 
+    /// The same, dropping each write of a walk that started before a flush the count shows.
+    #[must_use]
+    pub fn with_flushes(mut self, flushes: Arc<ariadne_core::Flushes>) -> Self {
+        self.flushes = Some(flushes);
+        self
+    }
+
+    /// Whether `walk` may still write: no count was lent, or no flush ran since it started.
+    fn unflushed(&self, walk: &Walk) -> bool {
+        match (&self.flushes, walk.seen()) {
+            (Some(flushes), Some(seen)) => !flushes.since(seen),
+            _ => true,
+        }
+    }
+
     /// How much of the name each server on the way down is told.
     pub const fn minimiser(&self) -> Minimiser {
         self.minimiser
@@ -392,7 +412,8 @@ impl Iteration {
         request: &Request<'_>,
         deadline: Instant,
     ) -> Result<Message<'static>, IterationError> {
-        let mut walk = Walk::new(self.limits);
+        let seen = self.flushes.as_ref().map(|flushes| flushes.seen());
+        let mut walk = Walk::new(self.limits).seeing(seen);
         let resolved = self.walk(&mut walk, request, deadline).await?;
         let mut reply = reply_of(request, resolved);
         // The widest SCOPE a server returned to the client subnet option, carried back on the
@@ -474,7 +495,7 @@ impl Iteration {
                             .await?
                         {
                             Short::Referred(below) => {
-                                zone = self.descend(below, zone.apex(), &effective, qtype);
+                                zone = self.descend(walk, below, zone.apex(), &effective, qtype);
                                 base = zone.apex().clone();
                             }
                             Short::Stop => shortening = false,
@@ -534,7 +555,7 @@ impl Iteration {
                             break effective;
                         }
                         Step::Referred(child) => {
-                            zone = self.descend(child, zone.apex(), &effective, qtype);
+                            zone = self.descend(walk, child, zone.apex(), &effective, qtype);
                             base = zone.apex().clone();
                         }
                         // `ask` answers a whole query with one of the five above and nothing else.
@@ -633,7 +654,7 @@ impl Iteration {
         Ok(match step {
             Step::Referred(below) => Short::Referred(below),
             Step::StopShortening(Intermediate::NoData(denial)) => {
-                self.remember(&denial, Some(self.minimiser.qtype()));
+                self.remember(walk, &denial, Some(self.minimiser.qtype()));
                 Short::Stop
             }
             Step::StopShortening(Intermediate::Records(records)) => {
@@ -662,7 +683,7 @@ impl Iteration {
                 // of this resolution is spent. Only `strict` stores it, because `relaxed` has
                 // already disbelieved one denial and does not trust the next as far as the cache.
                 if self.minimiser.mode() == Mode::Strict {
-                    self.remember(&denial, None);
+                    self.remember(walk, &denial, None);
                 }
                 Short::Gone(denial)
             }
@@ -698,12 +719,15 @@ impl Iteration {
     /// Store a denial a shortened query met, under the name that went out, where it has an SOA to
     /// give it a lifetime (RFC 2308 section 5). `rtype` is the type it denies, or `None` for a
     /// name that does not exist.
-    fn remember(&self, denial: &Denial, rtype: Option<RecordType>) {
+    fn remember(&self, walk: &Walk, denial: &Denial, rtype: Option<RecordType>) {
         let (Some((cache, generation)), Some(ttl), Some(record)) =
             (&self.cache, negative_ttl(denial), soa_of(denial))
         else {
             return;
         };
+        if !self.unflushed(walk) {
+            return;
+        }
         let answer = NegativeAnswer {
             name: denial.name.clone(),
             class: Class::IN,
@@ -723,12 +747,18 @@ impl Iteration {
     /// the parent.
     fn descend(
         &self,
+        walk: &Walk,
         child: Delegation,
         told_by: &Name<'_>,
         effective: &Name<'_>,
         qtype: RecordType,
     ) -> Delegation {
         let now = std::time::Instant::now();
+        // Where a flush ran since the walk started, the referral is not stored, and the walk goes
+        // on with it as it arrived.
+        if !self.unflushed(walk) {
+            return child;
+        }
         self.delegations.insert(child.clone(), told_by, now);
         match self.delegations.closest(effective, qtype, now) {
             Some(known) if known.apex().is_subdomain_of(child.apex()) => known,
@@ -1079,7 +1109,7 @@ impl Iteration {
         }
         // Only the real question marks a zone. A zone silent for a shortened name can answer the
         // whole one, and the fallback of the `relaxed` mode asks exactly that. Found by review.
-        if query == Query::Whole && silence.is_whole() {
+        if query == Query::Whole && silence.is_whole() && self.unflushed(walk) {
             let now = std::time::Instant::now();
             self.delegations
                 .fail(zone.apex(), zone.servers().value(), now, self.failure);
@@ -1474,7 +1504,8 @@ impl Iteration {
         if matches!(
             step,
             Step::Answered { .. } | Step::Denied { .. } | Step::Restart { .. }
-        ) && let Some(own) = own_servers(reply, asked, arrived)
+        ) && self.unflushed(walk)
+            && let Some(own) = own_servers(reply, asked, arrived)
         {
             self.delegations.insert(own, zone.apex(), arrived);
         }
@@ -1621,7 +1652,9 @@ impl Iteration {
                 .collect();
             // The whole set is kept, the addresses the walk never sends to included, because it is
             // what the zone says now and it replaces an older copy. Found by review.
-            if let (Some(answered_by), Some(set)) = (answered_by, RecordSet::new(found)) {
+            if let (Some(answered_by), Some(set)) = (answered_by, RecordSet::new(found))
+                && self.unflushed(walk)
+            {
                 let now = std::time::Instant::now();
                 let expires_at = now
                     .checked_add(Duration::from_secs(u64::from(set.ttl().seconds())))
@@ -2180,6 +2213,48 @@ mod tests {
             })
         }))
         .await
+    }
+
+    /// A walk that started before a flush answers, and stores nothing it learned after the flush:
+    /// the referral the root sent after the count moved is not kept. A walk that starts after the
+    /// flush stores as usual (`06-advanced-cache/04-cache-api.md`).
+    #[tokio::test]
+    async fn a_walk_in_flight_stores_nothing_after_a_flush() {
+        let flushes = Arc::new(ariadne_core::Flushes::default());
+        let once = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let (moving, first) = (Arc::clone(&flushes), Arc::clone(&once));
+        let root = FakeServer::serve(Box::new(move |query| {
+            // The flush lands while the root answers the first walk.
+            if !first.swap(true, Ordering::SeqCst) {
+                moving.moved();
+            }
+            Some(referral(
+                query,
+                "example.com",
+                &[("ns1.example.com", Some(ip(3)))],
+            ))
+        }))
+        .await;
+        let example = example_com().await;
+        let mut namespace = Namespace::new(&[(ip(1), &root), (ip(3), &example)], Limits::default());
+        namespace.iteration = namespace.iteration.clone().with_flushes(flushes);
+
+        let reply = namespace
+            .resolve("www.example.com", RecordType::A)
+            .await
+            .unwrap();
+        assert_eq!(reply.rcode(), Rcode::NOERROR, "the walk still answers");
+        let cut = name("example.com");
+        assert!(
+            !namespace.iteration.delegations().is_cut(&cut),
+            "a referral from after the flush was kept"
+        );
+
+        namespace
+            .resolve("www.example.com", RecordType::A)
+            .await
+            .unwrap();
+        assert!(namespace.iteration.delegations().is_cut(&cut));
     }
 
     /// Three cuts deep in two referrals and one answer, and a second name in the same zone in one
