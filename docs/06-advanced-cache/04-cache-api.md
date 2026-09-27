@@ -387,8 +387,10 @@ in turn in the same way. A name alone is one shard of the answer cache and one o
 store. `below` and `all` walk every shard.
 
 For 200,000 names over 16 shards, one shard is about 12,500 names. At about 100 nanoseconds a name,
-a shard holds its lock for about a millisecond. That number is an estimate, and a task below
-measures it.
+a shard holds its lock for about a millisecond. That was the estimate. The measurement in
+`docs/99-reference/benchmarks.md` found a worst-case browse holding a shard for up to about 5 ms,
+at about 750 nanoseconds a name. The first flush of everything held a shard for up to 6.5 ms while
+it freed each entry. So `Shard::clear` now moves the names out under the lock and frees them after.
 
 One browse runs at a time, and one flush at a time, each with its own permit in `ApiState`. A
 second one answers 429. The permits are separate so that a viewer who browses in a loop cannot hold
@@ -592,7 +594,7 @@ without a change of their own.
       it, and which routes the socket's uid can call.
 - [x] `manual/troubleshooting.md`: a name that answers the old address, a failure that stays after
       the upstream is back, and a flush during an outage that takes the stale answers away.
-- [ ] The time a browse and a flush of everything hold each shard, at 200,000 names, in
+- [x] The time a browse and a flush of everything hold each shard, at 200,000 names, in
       `docs/99-reference/benchmarks.md`.
 
 ## Testing
