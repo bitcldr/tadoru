@@ -11,7 +11,7 @@ the files the server is reading, and `blocklist import`, because nothing serves
 
 ```
 ariadne [--data-dir DIR] [--config-dir DIR] [--state-dir DIR] [--runtime-dir DIR]
-        [config|accounts|blocklist|blocking|regex-test|health|backup|restore] ...
+        [config|accounts|blocklist|blocking|cache|regex-test|health|backup|restore] ...
 ```
 
 ## The flags every command takes
@@ -46,6 +46,8 @@ one command's own.
 | `blocklist refresh` | Works. The server makes the pass                                |
 | `blocklist accept`  | Works. The same way                                             |
 | `regex-test`        | Works. Both forms read only, and neither takes a lock           |
+| `cache show`        | Needs it. The cache is in the server's memory                   |
+| `cache flush`       | Needs it, except `--all`, which then deletes the snapshot       |
 | `health`            | Needs it. It reads the running server over the socket           |
 | `backup`            | Works. With the lock where it is free, and live where it is not |
 | `restore`           | Refused. It replaces what the server is reading                 |
@@ -373,6 +375,46 @@ timed disable longer than a day is refused, with the bound in the message.
 
 None of these three has an offline form. The switch lives in the memory of a running server
 and nothing else. A server that is not running has no switch for a command to reach.
+
+## `ariadne cache`
+
+Show what the cache holds at a name, or flush it, on a server that is running. Both go through the
+socket as your own user, so on the machine they need no token.
+
+```bash
+# What the cache holds at a name, and the labels below it that hold something.
+ariadne cache show example.com
+
+# The next page of labels, after the one the last page ended on.
+ariadne cache show com --limit 100 --after example
+
+# The server's own answer, for a script.
+ariadne cache show example.com --json
+
+# Flush one name, or a name and every name below it.
+ariadne cache flush www.example.com
+ariadne cache flush example.com --below
+
+# Flush everything.
+ariadne cache flush --all
+```
+
+| Command       | Argument                         | Options                                |
+| ------------- | -------------------------------- | -------------------------------------- |
+| `cache show`  | A name, or none for the root `.` | `--limit N`, `--after LABEL`, `--json` |
+| `cache flush` | A name, or none with `--all`     | `--below`, `--all`                     |
+
+`--limit` takes 1 to 1000 labels, and it is 100 where it is left out. A longer list goes on over
+more pages, and each page ends with the `--after` of the next one.
+
+A flush also removes what answers the name from above: a denial of a name above it, and the
+closest zone cut above it, unless that cut is the root's. So a domain that moved to a new provider
+is asked about again at its new name servers. The command prints how many names, tailored answers
+and zone cuts went.
+
+With no server running, `cache show` and `cache flush NAME` are refused, because no cache is in
+memory. `cache flush --all` then takes the state root's lock and deletes the snapshot on disk, so
+the next start begins with an empty cache.
 
 ## `ariadne health`
 

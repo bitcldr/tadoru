@@ -581,13 +581,12 @@ without a change of their own.
 - [x] No flushed entry loaded by a later start, confirmed by the snapshot task before the flush
       answers, and 500 where it cannot confirm.
 - [x] The peer credential for both routes, which ADR-041 decided.
-- [ ] `ariadne cache show` and `ariadne cache flush`, through the socket, refused with no server.
-- [ ] `ariadne cache flush --all` with no server removes the snapshot under the state root's lock
-      (needs `03-persistent-cache.md`).
+- [x] `ariadne cache show` and `ariadne cache flush`, through the socket, refused with no server.
+- [x] `ariadne cache flush --all` with no server removes the snapshot under the state root's lock.
 - [ ] A flush that reaches every node of a cluster (needs `12-clustering/04-gossip-purge.md`).
 - [x] The paths in `routes::PATHS`, and `manual/api.md` generated again with
       `ARIADNE_WRITE_API_REFERENCE=1 cargo test -p api reference`.
-- [ ] `manual/cli.md`: the `cache` commands, their flags, and their rows in the table of what needs
+- [x] `manual/cli.md`: the `cache` commands, their flags, and their rows in the table of what needs
       the server stopped.
 - [x] `manual/accounts.md`: the role table says a `viewer` reads the cache and an `operator` flushes
       it, and which routes the socket's uid can call.

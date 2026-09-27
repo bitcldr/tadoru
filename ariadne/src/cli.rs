@@ -176,6 +176,37 @@ pub enum BlockingCommand {
     Status,
 }
 
+/// What a cache command asks for.
+#[derive(Debug, Clone, clap::Subcommand)]
+pub enum CacheCommand {
+    /// Show what the cache holds at a name, and which labels below it hold something.
+    Show {
+        /// The name to look at. The root, `.`, where it is left out.
+        name: Option<String>,
+        /// The most labels to list below the name, from 1 to 1000. 100 where it is left out.
+        #[arg(long, value_name = "N")]
+        limit: Option<u32>,
+        /// List the labels after this one, which the page before names.
+        #[arg(long, value_name = "LABEL")]
+        after: Option<String>,
+        /// Print the server's own answer, for a script to read.
+        #[arg(long)]
+        json: bool,
+    },
+    /// Remove entries from the cache: one name, a name and every name below it, or everything.
+    Flush {
+        /// The name to flush.
+        #[arg(required_unless_present = "all", conflicts_with = "all")]
+        name: Option<String>,
+        /// Flush every name below the name as well.
+        #[arg(long, requires = "name", conflicts_with = "all")]
+        below: bool,
+        /// Flush everything. With the server stopped, this deletes the snapshot on disk.
+        #[arg(long)]
+        all: bool,
+    },
+}
+
 /// What a backup or a restore is asked for.
 #[derive(Debug, Clone, clap::Subcommand)]
 pub enum ArchiveCommand {
@@ -1050,6 +1081,235 @@ fn blocking_online(
         return Err(answer.problem());
     }
     say_switch(&answer.body)
+}
+
+/// Show or flush the cache of the server on this runtime directory.
+///
+/// Both go through the socket, with the connection's own uid, so they need no token on the
+/// machine. With no server answering, `flush --all` deletes the snapshot on disk under the state
+/// root's lock, which is the cold start that command asks for. Every other form is refused, because
+/// no cache is in memory (`06-advanced-cache/04-cache-api.md`).
+pub fn cache(command: CacheCommand, roots: &Roots) -> std::process::ExitCode {
+    let outcome = match answering(roots) {
+        Ok(Some(server)) => cache_online(&server, command),
+        Ok(None) => cache_offline(roots, &command),
+        Err(problem) => Err(problem),
+    };
+    match outcome {
+        Ok(()) => std::process::ExitCode::SUCCESS,
+        Err(problem) => {
+            eprintln!("ariadne cache: {problem}");
+            std::process::ExitCode::FAILURE
+        }
+    }
+}
+
+fn cache_offline(roots: &Roots, command: &CacheCommand) -> Result<(), String> {
+    match command {
+        CacheCommand::Flush { all: true, .. } => {
+            let _claim = claim(
+                roots,
+                "Nothing answers on the socket, so another command holds it. Wait for that \
+                 command to end, then run this again",
+            )?;
+            match crate::snapshots::delete_under(&roots.state.path) {
+                true => {
+                    println!(
+                        "no server is running, so the snapshot on disk is deleted. The next start \
+                         begins with an empty cache"
+                    );
+                    Ok(())
+                }
+                false => Err(String::from(
+                    "the snapshot on disk could not be deleted. Delete cache/snapshot.bin under \
+                     the state root by hand",
+                )),
+            }
+        }
+        _ => Err(String::from(
+            "no server is answering on this runtime directory, and the cache is in the memory of \
+             a running server. Only `flush --all` works without one",
+        )),
+    }
+}
+
+fn cache_online(server: &crate::socket::Running, command: CacheCommand) -> Result<(), String> {
+    match command {
+        CacheCommand::Show {
+            name,
+            limit,
+            after,
+            json,
+        } => {
+            let mut route = String::from("/api/cache");
+            let mut sep = '?';
+            for (key, value) in [
+                ("name", name),
+                ("limit", limit.map(|limit| limit.to_string())),
+                ("after", after),
+            ] {
+                if let Some(value) = value {
+                    route.push(sep);
+                    route.push_str(key);
+                    route.push('=');
+                    route.push_str(&query_value(&value));
+                    sep = '&';
+                }
+            }
+            let answer = asking(server.read(&route))?;
+            if !answer.ok() {
+                return Err(answer.problem());
+            }
+            if json {
+                println!("{}", answer.body);
+                return Ok(());
+            }
+            say_cache(&answer.body)
+        }
+        CacheCommand::Flush { name, below, all } => {
+            let body = match (all, name) {
+                (true, _) => serde_json::json!({ "all": true }),
+                (false, Some(name)) => serde_json::json!({ "name": name, "below": below }),
+                (false, None) => return Err(String::from("name a name to flush, or --all")),
+            };
+            let answer =
+                asking(server.change("POST", "/api/cache/flush", &body.to_string(), None))?;
+            if !answer.ok() {
+                return Err(answer.problem());
+            }
+            let answered: serde_json::Value = serde_json::from_str(&answer.body)
+                .map_err(|error| format!("the server's answer is not a flush's counts: {error}"))?;
+            // Each count is required. An answer that lacks one is not read as zero, because a
+            // flush that says it removed nothing when nobody knows is the wrong direction.
+            let count = |store: &str| {
+                answered["flushed"][store].as_u64().ok_or_else(|| {
+                    format!(
+                        "the server's answer has no count of {store}: {}",
+                        answer.body
+                    )
+                })
+            };
+            println!(
+                "flushed {} names, {} tailored answers and {} zone cuts",
+                count("answers")?,
+                count("tailored")?,
+                count("delegations")?
+            );
+            Ok(())
+        }
+    }
+}
+
+/// A value for a query string, with every byte outside the unreserved set of RFC 3986 section 2.3
+/// written as `%XX`.
+fn query_value(text: &str) -> String {
+    let mut out = String::new();
+    for byte in text.bytes() {
+        match byte {
+            b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'.' | b'_' | b'~' => {
+                out.push(char::from(byte));
+            }
+            other => out.push_str(&format!("%{other:02X}")),
+        }
+    }
+    out
+}
+
+/// Print a browse the way a person reads it: the name, each entry, the cut, and the labels below.
+fn say_cache(body: &str) -> Result<(), String> {
+    let answered: serde_json::Value = serde_json::from_str(body)
+        .map_err(|error| format!("the server's answer is not a browse of the cache: {error}"))?;
+    let text = |value: &serde_json::Value| value.as_str().unwrap_or("").to_string();
+    let empty = Vec::new();
+    let list = |value: &serde_json::Value| value.as_array().unwrap_or(&empty).clone();
+    println!("{}", text(&answered["name"]));
+    let stale = |entry: &serde_json::Value| match entry["stale"].as_bool() {
+        Some(true) => " stale",
+        _ => "",
+    };
+    // Every value is `unchecked` until the server validates, so only another word is printed.
+    let checked = |entry: &serde_json::Value| match entry["validation"].as_str() {
+        Some("unchecked") | None => String::new(),
+        Some(other) => format!(" {other}"),
+    };
+    for entry in list(&answered["entries"]) {
+        println!(
+            "  {:<6} {:<10} {}s{}{}",
+            text(&entry["type"]),
+            text(&entry["kind"]),
+            entry["ttl"],
+            stale(&entry),
+            checked(&entry)
+        );
+        for record in list(&entry["records"]) {
+            println!("    {}", text(&record));
+        }
+        if entry["soa"].is_string() {
+            println!("    {}", text(&entry["soa"]));
+        }
+    }
+    if answered["does_not_exist"].is_object() {
+        let denied = &answered["does_not_exist"];
+        println!("  does not exist, {}s{}", denied["ttl"], stale(denied));
+        println!("    {}", text(&denied["soa"]));
+    }
+    if answered["denied_by"].is_string() {
+        println!("  denied by {}", text(&answered["denied_by"]));
+    }
+    for tailored in list(&answered["tailored"]) {
+        let network = match tailored["network"].as_str() {
+            Some(network) => format!(" for {network}"),
+            None => String::new(),
+        };
+        println!(
+            "  {} tailored{network}, {}s",
+            text(&tailored["type"]),
+            tailored["ttl"]
+        );
+        for record in list(&tailored["records"]) {
+            println!("    {}", text(&record));
+        }
+    }
+    if answered["delegation"].is_object() {
+        let cut = &answered["delegation"];
+        let failing = match cut["failing"].as_bool() {
+            Some(true) => ", failing",
+            _ => "",
+        };
+        println!("  zone cut, {}s{failing}", cut["ttl"]);
+        for server in list(&cut["servers"]) {
+            let addresses: Vec<String> = list(&server["addresses"]).iter().map(text).collect();
+            println!("    {} {}", text(&server["name"]), addresses.join(" "));
+        }
+    }
+    match answered["names_hidden"].as_bool() {
+        Some(true) => println!("  names below are hidden, because store_names is off"),
+        _ => {
+            let below = list(&answered["below"]);
+            if !below.is_empty() {
+                println!("  below:");
+            }
+            for label in below {
+                println!("    {:<24} {}", text(&label["label"]), label["names"]);
+            }
+            if answered["more"].is_string() {
+                println!("  more: --after {}", text(&answered["more"]));
+            }
+        }
+    }
+    let totals = &answered["totals"];
+    println!(
+        "  in all: {} names ({} older) in {} bytes, {} tailored answers in {} bytes, {} zone cuts \
+         in {} bytes",
+        totals["answers"]["names"],
+        totals["answers"]["older"],
+        totals["answers"]["bytes"],
+        totals["tailored"]["answers"],
+        totals["tailored"]["bytes"],
+        totals["delegations"]["cuts"],
+        totals["delegations"]["bytes"]
+    );
+    Ok(())
 }
 
 /// Say what one pattern does to the names after it, reading no file.
@@ -5851,5 +6111,46 @@ mod tests {
 
         let problem = read_passphrase(Some(&file)).expect_err("that file is empty");
         assert!(problem.contains("empty"), "{problem}");
+    }
+
+    /// A query value keeps the unreserved bytes and writes every other one as `%XX`.
+    #[test]
+    fn a_query_value_is_percent_encoded() {
+        assert_eq!(query_value("www.example-1.com"), "www.example-1.com");
+        assert_eq!(query_value("a b&c=d"), "a%20b%26c%3Dd");
+        assert_eq!(query_value(r"a\;b"), "a%5C%3Bb");
+        assert_eq!(query_value("."), ".");
+    }
+
+    /// With no server answering, `flush --all` deletes the snapshot where it takes the state root's
+    /// lock, and it is refused where something else holds the lock. Every other form is refused.
+    #[test]
+    fn an_offline_flush_needs_the_state_root_to_itself() {
+        let (_dir, roots) = adopted();
+        let directory = roots.state.path.join("cache");
+        std::fs::create_dir_all(&directory).unwrap();
+        let file = directory.join("snapshot.bin");
+        std::fs::write(&file, b"old").unwrap();
+        let all = CacheCommand::Flush {
+            name: None,
+            below: false,
+            all: true,
+        };
+
+        let held = Owner::take(&roots.state.path).unwrap();
+        let refused = cache_offline(&roots, &all).expect_err("the lock is held");
+        assert!(refused.contains("another command holds it"), "{refused}");
+        assert!(file.exists(), "a refusal deleted the file");
+        drop(held);
+
+        let show = CacheCommand::Show {
+            name: None,
+            limit: None,
+            after: None,
+            json: false,
+        };
+        assert!(cache_offline(&roots, &show).is_err());
+        cache_offline(&roots, &all).expect("the lock is free");
+        assert!(!file.exists());
     }
 }
