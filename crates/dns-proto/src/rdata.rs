@@ -548,7 +548,7 @@ impl<'a> RData<'a> {
             Self::Minfo { rmailbx, emailbx } => rmailbx.wire_len() + emailbx.wire_len(),
             Self::Srv { target, .. } => target.wire_len(),
             Self::Dnskey(key) => key.public_key().len(),
-            Self::Rrsig(sig) => sig.signer_name().wire_len() + sig.signature().len(),
+            Self::Rrsig(sig) => sig.heap_size(),
             Self::Ds(ds) => ds.digest().len(),
             Self::Unknown(unknown) => unknown.data().len(),
         }
