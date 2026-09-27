@@ -581,7 +581,8 @@ Each set is judged on its own:
 - **A question of type ANY.** Every set at the name is judged, and the answer is Secure only where
   all of them are (RFC 6840 section 4.2). Nothing of it is cached, as today.
 - **A question of type RRSIG.** Nobody signs a signature record, so Chase judges nothing. The answer
-  goes to the client with AD clear, as `Unchecked`. It is not cached, which is the rule today.
+  goes to the client with AD clear, as `Unchecked`. It is not cached. `resolver::cacheable` refuses
+  it as it refuses ANY. Review found that the first version kept it as a set of the RRSIG type.
 
 A question in a zone under a negative trust anchor, or under a `[[forward]]` with
 `dnssec = "insecure"`, starts no chase. Every set is `Insecure(Unsigned::Operator)`. A validating
@@ -1018,7 +1019,9 @@ The order is the build order. Each line is one commit.
       numbers written in this file. Measured on 2026-09-27: `RecordSet` and `Value` went from 56 to
       72 bytes, `Cached` from 88 to 104, `NameEntry` from 160 to 176 and `Held` from 176 to 192. That
       is the 16 bytes of an empty box on every set. The flood tests pass unchanged.
-- [ ] `resolver::cacheable` attaching the RRSIG records at each set it keeps.
+- [x] `resolver::cacheable` attaching the RRSIG records at each set it keeps. A signature over a set
+      that is not kept stays behind, as a record of a type nobody asked for does. A question for the
+      RRSIG type keeps nothing.
 - [ ] `resolver::Chain` and `Link`, with the lifetimes above, a byte bound, shards and eviction, and
       a single flight per chain question. The flood test that holds the bound.
 - [ ] `Chase` with `Speaker`, `Chased`, `Trust` and `Verdict`: establishing a zone by the five steps,
