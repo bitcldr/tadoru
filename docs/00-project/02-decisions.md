@@ -1282,3 +1282,335 @@ Decided 2026-09-26, with the design of `06-advanced-cache/04-cache-api.md`.
   - A flush acts on one node. Phase 12 owns reaching the others.
   - When a TCP listener arrives with TLS (ADR-018), this does not travel with it, for ADR-025's
     reason.
+
+## ADR-042: DNSSEC validation is on by default in both modes, behind one switch
+
+Decided 2026-09-27, with the design of `07-dnssec-validation/01-chain-of-trust.md`.
+
+- **Context:** The exit criteria of phase 07 ask for validation on the walk, on forwarders and on
+  conditional forwarders. Many home routers strip signatures or refuse EDNS. A validator that breaks
+  every signed name there needs a way off in one edit. ADR-009 made forwarding the recommended mode
+  until this phase.
+- **Decision:** `dnssec_validation` in `server.toml`, true by default. False gives the behavior of
+  phase 06 exactly: the client's DO and CD bits go upstream, and a query with either bit goes past
+  the cache. A check at start and at each reload asks each forwarding route for a signed name. The
+  health endpoint reports an upstream that strips signatures. The server never turns validation
+  off by itself. `resolution = "forward"` stays the default. Making the walk the default needs its
+  own ADR, after the differential run against Unbound.
+- **Consequences:**
+  - The setting moves the cache generation and joins `AnswerIdentity` (ADR-040).
+  - An upstream that strips signatures makes every signed name SERVFAIL. The health endpoint and
+    `manual/troubleshooting.md` name that cause, and the switch is the way out.
+
+## ADR-043: Every query the server sends asks for signatures and for unvalidated data (supersedes part of `02-forwarder-and-cache/01-upstream-client.md`)
+
+Decided 2026-09-27, with the design of `07-dnssec-validation/01-chain-of-trust.md`.
+
+- **Context:** Phase 02 copied the client's DO and CD bits upstream, and a query with either bit
+  skipped the cache, because the upstream gave each combination another answer. RFC 4035 section
+  3.2.1 says a validating resolver MUST set DO. RFC 6840 section 5.9 recommends CD on every upstream
+  query, so the upstream's own validation cannot hide the data this server judges.
+- **Decision:** with validation on, every outgoing query carries DO and CD and leaves AD clear,
+  whether a client or the chain of trust asked it. The client's DO, CD and AD travel to the response
+  writer as `Asked`, and shape the response alone. The EDNS fallback never runs, and a refusal of
+  EDNS counts as a failed attempt.
+- **Consequences:**
+  - One single flight and one cache entry serve all four combinations of DO and CD. The bypass of
+    phase 02 ends, and the planned `fetched_with_do` flag is not needed.
+  - A forged FORMERR cannot downgrade a signed name to a query without EDNS.
+  - A zone whose every server refuses EDNS stops resolving, which is the position of DNS Flag Day
+    2019.
+
+## ADR-044: Validation is one machine with no IO and two drivers, and a chain question follows the route of the zone that holds its answer
+
+Decided 2026-09-27, with the design of `07-dnssec-validation/01-chain-of-trust.md`.
+
+- **Context:** The chain of trust needs DS and DNSKEY answers. The walk asks the zone's own servers,
+  and a forwarder asks its upstreams. A `[[forward]]` answers for the names below its suffix, and the
+  public tree answers for the cut above it. With a split horizon, one route can prove something about
+  a zone that is not true on another route.
+- **Decision:** `resolver::Chase` judges one answer and asks for the DS, DNSKEY and SOA questions it
+  needs, with no IO. The walk and `Forwarder::forward` drive it. `Policy::chain_route` routes a DS
+  question by the name one label above its owner, and every other chain question by its owner. Each
+  route keeps its own `Chain` store of proved links, and every store is rebuilt where the cache
+  generation moves. One chase asks 24 chain questions at most. A signer must not sit above a cut the
+  stores already know.
+- **Consequences:**
+  - Every rule is testable with hand-written messages, as the reader of `step.rs` is.
+  - The transports of phase 08 get validation with no new code.
+  - `Trust::chains` is a closure rather than a trait (ADR-006).
+
+## ADR-045: A signature lives in its record set, and a Bogus answer is a failure entry that holds the whole answer
+
+Decided 2026-09-27, with the design of `07-dnssec-validation/01-chain-of-trust.md`.
+
+- **Context:** RFC 4035 section 4.5 caches an answer with its DNSSEC records as one entry. Sections
+  4.7 and 3.2.2 keep a bad cache whose data goes to a client with CD set alone. RFC 9520 section 3.4
+  asks for a validation failure to be cached. Serve-stale must not serve Bogus data, or a Secure set
+  past its signatures (`06-advanced-cache/01-serve-stale.md`).
+- **Decision:**
+  - The RRSIG records of a set live inside `RecordSet`, in a private box.
+  - A write takes `Kept`, which cannot hold Bogus, and a Secure set with no signature is refused. The
+    one exception is a CNAME made from a DNAME.
+  - A Bogus answer is `Value::Bogus(Box<BadAnswer>)` in `NameEntry::failures`, at the question. It
+    lives `failure_ttl`, or `stale_reset_ttl` where stale data stands behind it.
+  - A Secure set's TTL is capped by the four limits of RFC 4035 section 5.3.3, after the
+    `minimum_ttl` clamp. Its stale window ends at its earliest signature expiration.
+  - Indeterminate is cached for 30 seconds at most. The snapshot writes neither Bogus nor
+    Indeterminate.
+- **Consequences:**
+  - The CNAME rule of the cache needs no exception for RRSIG records.
+  - A refresh that comes back Bogus serves the stale Secure answer.
+  - `get_or_stale` takes the wall-clock time.
+  - Each set costs 16 more bytes, and the flood test measures that.
+
+## ADR-046: DNSSEC signatures are checked with ring, and Ed448 waits for a stable RustCrypto crate (extends ADR-037)
+
+Decided 2026-09-27, with the design of `07-dnssec-validation/02-signature-validation.md`.
+
+- **Context:** Phase 07 validates RSA (algorithms 5, 7, 8 and 10), ECDSA P-256 and P-384 (13 and
+  14) and EdDSA (15 and 16), and computes DS digests of SHA-1, SHA-256 and SHA-384. ADR-001 and
+  ADR-037 allow ring or RustCrypto. ring 0.17 is in the build already, through rustls, and it holds
+  every one of these but Ed448. RustCrypto's `ed448-goldilocks` has had pre-releases alone since
+  version 0.14. The IANA registry lists Ed448 as RECOMMENDED for validation, not MUST. RFC 5702
+  allows 512-bit keys for algorithm 8, and ring does not check a key under 1024 bits.
+- **Decision:**
+  - ring checks every supported algorithm and computes every DS digest.
+    `crates/resolver/src/crypto.rs` is the one file that names it.
+  - An RSA key of 1024 to 4096 bits is checked. A key outside that range is `KeySize`, and a DS that
+    names such a key makes the zone Bogus. That fails closed on purpose, because an Insecure zone
+    takes any unsigned answer.
+  - Ed448 is unsupported, so a zone signed with Ed448 alone is Insecure (RFC 4035 section 5.2).
+- **Consequences:**
+  - One crypto crate serves both TLS and DNSSEC.
+  - An Ed448 zone answers without AD. A task waits for a stable `ed448-goldilocks` and an ADR that
+    names it.
+  - A zone with an RSA key under 1024 bits is SERVFAIL until a negative trust anchor covers it. The
+    RFC index records the deviation from RFC 5702.
+
+## ADR-047: SHA-1 signing algorithms are Insecure by default, and one setting validates them (RFC 9905)
+
+Decided 2026-09-27, with the design of `07-dnssec-validation/02-signature-validation.md`.
+
+- **Context:** RFC 9905 pulls two ways. An implementation MUST keep validation of algorithms 5 and
+  7, and an operator MUST treat them as unsupported. The registry still lists them as RECOMMENDED for
+  validation. Section 4 tells an operator how to keep validation where the platform dropped SHA-1. So
+  code for 5 and 7 with no switch has no caller.
+- **Decision:** `dnssec_sha1 = "insecure"`, the default, or `"validate"`, in `server.toml`.
+  - Under `insecure`, a key of algorithm 5 or 7 is unusable, and a zone whose DS set names no other
+    supported algorithm is Insecure.
+  - A zone with a supported DS path keeps that path, and a set there with a SHA-1 signature alone is
+    Bogus. Reading RFC 9905 per response lets an on-path attacker strip the strong signatures.
+  - DS digest type 1 is outside the setting. The rule of RFC 4509 section 3, extended to SHA-384,
+    drops a SHA-1 DS record where a stronger digest is present.
+  - The setting joins `AnswerIdentity` and moves the cache generation.
+- **Consequences:**
+  - The default follows the RFC. A zone signed with SHA-1 alone answers without AD.
+  - The setting is one row in `manual/configuration.md`, and a change to it makes the next start
+    cold.
+
+## ADR-048: One resolution spends at most 128 signature checks, 16 of them failed, 8 per set, and 2400 NSEC3 hash calls (KeyTrap)
+
+Decided 2026-09-27, with the designs of `07-dnssec-validation/02-signature-validation.md` and
+`03-denial-of-existence.md`.
+
+- **Context:** KeyTrap (CVE-2023-50387) multiplies colliding key tags by many signatures into
+  billions of checks, and CVE-2023-50868 does the same with NSEC3 hashing. RFC 6840 section 5.4
+  recommends trying every signature before a set is Bogus. Phase 05 bounds a resolution to 64
+  queries (RFC 9520 section 3).
+- **Decision:**
+  - `CryptoLimits { per_set: 8, calls: 128, failures: 16, hashes: 2400 }`, spent from one
+    `CryptoBudget` per resolution, carried in `Walk`, and one per forwarded question. `hashes` counts
+    SHA-1 calls, `iterations + 1` for each NSEC3 hash.
+  - A call is reserved before it is made. A signature skipped for its type, its key, its time or its
+    length costs nothing, and the check stops at the first success.
+  - A spent bound makes the set `Bogus(Fault::Budget)`, cached as a failure. It carries EDE 6, with
+    the limit named in the extra text, and the counter `dns_dnssec_crypto_limits_total{limit}` names
+    it too. The chain keeps no key and no zone conclusion from it, so a later resolution with the
+    keys cached can pass. A signature check never charges `hashes`, and a hash never charges
+    `calls`.
+  - The checks run on the blocking pool of tokio, until a benchmark on the Pi shows a set of one
+    check under 100 µs at the 99th percentile.
+- **Consequences:**
+  - A set with more than 8 failing signatures before a good one is Bogus. That deviates from RFC 6840
+    section 5.4, and the RFC index records it.
+  - The worst case is about 64 ms of CPU on a Pi per hostile resolution. That is an estimate, and a
+    benchmark task measures it.
+
+## ADR-049: Aggressive use of validated NSEC and NSEC3 is on by default, in a store keyed by zone and route (RFC 8198)
+
+Decided 2026-09-27, with the design of `07-dnssec-validation/03-denial-of-existence.md`.
+
+- **Context:** RFC 8198 section 7 updates RFC 4035 section 4.5: a validator answers the names that
+  validated NSEC, NSEC3 and wildcard records prove, until their TTL or their signatures end. About two
+  thirds of root queries get NXDOMAIN, and a flood of random names costs one resolution per name. The
+  answer cache is a hash map by name, so it cannot find a record that covers a name it is not stored
+  under. A span answers names nobody asked about. So a span proved on the default route must not
+  deny a name an operator sent to a `[[forward]]`.
+- **Decision:** `aggressive_nsec` in `server.toml`, on by default, and read only where validation is
+  on.
+  - Only the records of a proof that holds fill `cache::Spans`, a store apart inside `Cache`. That is
+    `Proven`, or `OptOut` for matches alone.
+  - The store is keyed by zone apex and `Via`, the route the proof came by, and carries the cache
+    generation.
+  - A span lives the least of its TTL, the time left on its signature, the SOA TTL and MINIMUM, and
+    10800 seconds. Each read also compares the wall clock with the signature expiration.
+  - The store gets a sixteenth of `cache_bytes`, and one zone a quarter of that. A zone past its
+    share is dropped whole.
+  - Spans have no stale window, are not in the snapshot, and are never read at or below an active
+    negative trust anchor.
+- **Consequences:**
+  - A flood of names inside one proved gap costs one upstream query.
+  - A name a zone just added stays NXDOMAIN here for up to three hours, or the zone's SOA MINIMUM. A
+    flush of the name, or `aggressive_nsec = false`, ends that.
+  - A flush of a name drops the spans of every zone at or above it.
+  - The answer cache gives a sixteenth of its bytes to spans while validation is on.
+
+## ADR-050: NSEC3 past 150 iterations is Insecure (deviation from RFC 9276 section 4)
+
+Decided 2026-09-27, with the design of `07-dnssec-validation/03-denial-of-existence.md`.
+
+- **Context:** RFC 9276 section 3.2 allows Insecure or SERVFAIL for NSEC3 with more than zero
+  iterations. It asks for the signature check before Insecure, and for EDE 27. Section 4 recommends
+  one point where Insecure and SERVFAIL start together. A band that is Insecure below a higher
+  SERVFAIL point leaves the zones in the band open to forgery. Unbound, the acceptance bar of this
+  phase, marks more than 150 iterations Insecure by default.
+- **Decision:** `MAX_ITERATIONS` is 150. Past it, the proof stops before any hash, and after the
+  NSEC3's signature holds the answer is `Insecure(Unsigned::Iterations)` with EDE 27. Hashing below
+  it spends from the `hashes` bound of ADR-048, and synthesis from spans gets 64 calls per lookup and
+  declines past them.
+- **Consequences:**
+  - A zone signed with more than 150 iterations answers without AD, and it is open to a forged
+    denial, as an unsigned zone is, its unsigned children included. The zone's own count chose that.
+  - The RFC index row of RFC 9276 names the deviation from section 4. The first differential run
+    against Unbound shows its default.
+
+## ADR-051: A negative trust anchor is a list of its own with an end time, and an insecure forward is never one (supersedes part of `04-blocking-and-first-deploy/12-reverse-forwarding.md` and a note of `07-dnssec-validation/00-phase.md`)
+
+Decided 2026-09-27, with the design of `07-dnssec-validation/04-trust-anchors.md`.
+
+- **Context:** The phase file left open whether a negative trust anchor (NTA) is a `[[forward]]` with
+  no destination or a list of its own. RFC 7646 asks that an NTA has a limited life, a week at most,
+  and ends by itself. It also asks for a check of the name while the NTA stands, and a flush at its
+  end.
+  `ariadne_core::Forward` requires a destination by its type (ADR-011). A route and an NTA are two
+  different matches by longest suffix. Nobody knows whether the public tree signs a suffix at the
+  moment a file is read. So an end time that only the signed case needs cannot be checked there.
+- **Decision:**
+  - `[[negative_trust_anchor]]` in `server.toml`, with `suffix`, `until` (a TOML date and time with
+    an offset), `note` (255 bytes at most) and `probe` (true by default). At most 32 entries. The
+    root, a repeated suffix, and a suffix at or inside an operator's zone are refused.
+  - The write path refuses an `until` in the past or more than 7 days ahead, for a new or changed
+    entry alone, and never at start. An entry past its `until` does nothing.
+  - The NTA task publishes the active set. At a start it publishes, then flushes the tree of the
+    name. At an end or a lift it flushes, publishes, and flushes again.
+  - The probe asks for the SOA of the suffix every 5 minutes, past every NTA and every insecure
+    forward, and in the recursive mode it asks each known server of the zone. A lift lives in memory.
+  - EDE 33 is added where the server answers, never cached. A covered query goes out with CD set.
+  - `[[forward]]` with `dnssec = "insecure"` states a private zone or a split horizon for good. It is
+    never an NTA and never carries EDE 33, and its `note` is not sent to a client.
+- **Consequences:**
+  - The configuration gains one check that reads the clock, on the write path alone.
+  - An operator who wants a route and an NTA writes two entries.
+  - The `dnssec` word of a forward joins its tuple in `AnswerIdentity` (extends ADR-040).
+  - The Conditional Forwarder zone of phase 09 takes the same split.
+
+## ADR-052: The root trust anchor is built in and tracked in a file of the node that no backup carries (extends ADR-040)
+
+Decided 2026-09-27, with the design of `07-dnssec-validation/04-trust-anchors.md`.
+
+- **Context:** KSK-2024 signs the root from 2026-10-11, and one build runs for years on a Pi. The
+  30-day hold-down of RFC 5011 is wall-clock time, and NTP has no authentication. A revocation is
+  permanent, and an old copy of the state can bring back a revoked key. RFC 5011 section 5 deletes a
+  trust point whose every anchor is revoked.
+- **Decision:**
+  - `resolver::anchors::ROOT_ANCHORS` holds whole DNSKEY records, with the date ranges of RFC 9718,
+    and is refreshed as `ROOT_HINTS` is.
+  - `STATE_ROOT/trust-anchors.toml` is written by the anchor task alone. At start the file wins for
+    every key it knows, a built-in key it does not know is added as Valid, and a key past its
+    `validUntil` moves to Removed. A damaged file is renamed aside, and the server starts from the
+    build. No backup carries the file, and a restore leaves it where it is.
+  - The hold-down counts monotonic time, plus one refresh interval at most after a restart. A pending
+    key starts again where every anchor that introduced it is revoked.
+  - A revocation writes the file, then publishes the anchors, then flushes the whole cache. The
+    snapshot header carries the anchors, and a load refuses a mismatch.
+  - No key that matches fails closed. `Deleted`, reached by revoking the last trusted key alone, fails
+    open to Indeterminate.
+- **Consequences:**
+  - The storage layout gains a row. A restore onto a new machine starts from that machine's built-in
+    keys.
+  - Each revocation costs one cold cache, and each change of anchors one cold start.
+  - The hold-down takes longer on a server that restarts often or goes offline.
+
+## ADR-053: The clock gate reads the clock and never sets it, and an untrusted clock takes validation off for the time servers alone
+
+Decided 2026-09-27, with the design of `07-dnssec-validation/05-clock-sanity-gate.md`.
+
+- **Context:** A Raspberry Pi with no real-time clock starts with a clock earlier than the true time,
+  so every current signature reads as not yet valid (RFC 4035 section 5.3.1). The time client
+  resolves its server names through this server, so strict validation keeps the clock from ever
+  being set. Setting the clock needs `CAP_SYS_TIME` and trusts time with no authentication, and the
+  phase file rejects that. Forgiving the signature times for every name lets a replayed old DS denial
+  make a zone Insecure. Then any name in it can be forged. The kernel's sync flag is out of
+  reach, because `rustix` 1.1 does not expose `adjtimex` and `unsafe_code` is denied.
+- **Decision:**
+  - The gate reads three facts. The floor is built into the binary: the earlier of
+    `SOURCE_DATE_EPOCH` and the build machine's clock, less one day. The witness is a file that says
+    a time client set the clock since boot. The third is the monotonic time since start. The floor
+    wins over the witness.
+  - Four verdicts, in `ariadne_core::clock::Clock`: `Wrong`, `Unconfirmed`, `Synchronized` and
+    `Assumed`. The grace window only gets shorter while the server runs.
+  - While the verdict is `Wrong` or `Unconfirmed`, the names in `clock_grace_names` are answered
+    unvalidated, with AD clear and EDE 5. Every other name the gate stops gets SERVFAIL with EDE 14.
+    Under `Unconfirmed` other names are still validated, and a failure on the times alone is
+    `Indeterminate(Undecided::Clock)` rather than Bogus.
+  - `clock_grace_names`, `clock_grace_minutes` and `clock_synchronized_file` are in `node.toml`, and
+    none of them moves the cache generation.
+- **Consequences:**
+  - The deviation from RFC 4035 section 5.3.1 is held to the names of the time servers. The time
+    client already trusts NTP with no authentication, so validating those names protected nothing.
+  - While the clock is `Wrong`, every other name fails loudly, and each such answer lives 30 seconds.
+  - A floor in the future stops validation. The earlier of two times and the margin of one day make
+    that rare.
+  - The unit must never be ordered after `time-sync.target`. The witness file gives way to the
+    kernel's flag once `rustix` exposes `adjtimex`.
+
+## ADR-054: An Extended DNS Error is worked out for each answer, never stored and never relayed
+
+Decided 2026-09-27, with the design of `07-dnssec-validation/06-extended-dns-errors.md`.
+
+- **Context:** A code says three kinds of thing: what the data is (the validation state and its
+  reason, which the cache stores already), how the answer was read (stale, blocked, refused), and
+  what policy was in force (the NTAs and the lists). Stored option bytes repeat the stored state, and
+  a change of policy leaves them out of date. RFC 8914 section 3 lets a forwarder drop an upstream's code.
+  Section 6 says a code has no authentication and MUST NOT change processing. This server asks its
+  upstreams with CD set (ADR-043), so they send no codes about DNSSEC.
+- **Decision:** the cache and the snapshot hold no code. Each answer works out its codes from the
+  folded validation state of the answer, how it was read, and the NTAs and lists of the running
+  revision with the NTAs its resolution passed. No code from an upstream or an authoritative server
+  reaches a client.
+- **Consequences:**
+  - A cached answer and a fresh one carry the same validation code, and a change of policy reaches
+    the very next answer.
+  - The snapshot format does not change for this.
+  - The reason a filtering upstream gives, such as code 17, stops at this server. The answer itself
+    still arrives.
+
+## ADR-055: The truncating writer gives up the extra text, then the options, before any record
+
+Decided 2026-09-27, with the design of `07-dnssec-validation/06-extended-dns-errors.md`.
+
+- **Context:** `write_within` reserves room for the OPT record first and never drops it, so an EDE
+  option costs answer records today. A long code 33 text can make the write fail, and the client gets
+  SERVFAIL. RFC 8914 section 3 says to drop EDE options before other data, and to set TC where an
+  option is dropped. The NTA draft asks for text on every code 33 where one response carries more
+  than one.
+- **Decision:** `dns-proto` writes in three steps: the message whole, then each text cut to the
+  prefix its sender marked (`with_kept`, which is the suffix for code 33 and nothing for other
+  codes), then no EDE options at all. TC is set in the third step and not in the second.
+  `write_within` returns `Written`, which says which step it took.
+- **Consequences:**
+  - An explanation never costs a record and never causes a SERVFAIL.
+  - A client loses the text before it loses the code. In the rare third step, a complete answer can
+    carry TC and cost the client a retry over TCP.
+  - Every caller of `write_within` reads the field of `Written` it needs.

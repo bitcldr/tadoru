@@ -53,7 +53,8 @@ Rules:
 ## Work order
 
 Phases are the numbered `docs/` directories; work them in directory-name order.
-Current phase: **04 (blocking, client groups, first deploy)**.
+Current phase: **07 (DNSSEC validation)**. Phases 05 and 06 are done. Phase 04 keeps a few open
+tasks that wait for a second machine or a release, and `docs/README.md` names them.
 
 ## Change workflow
 

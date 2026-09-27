@@ -153,6 +153,13 @@ Phase 07 reads this setting rather than inventing a rule of its own.
 
 ### A note beside `insecure`, which phase 07 publishes
 
+Superseded in part by ADR-051, from the design of `07-dnssec-validation/04-trust-anchors.md`. An
+insecure forward is never a negative trust anchor. It states for good that a suffix has no chain to
+the root, such as a private zone or a split horizon. So nothing is disclosed for it. Phase 07 sends
+Extended DNS Error 33 for an entry of `[[negative_trust_anchor]]` alone, which has an end time as
+RFC 7646 asks. The `note` below stays in the file and in the API, and no client gets it. The rest of
+this section records the plan as it was.
+
 The section above rules out an automatic negative trust anchor. One entry written by hand
 is a different thing. `dnssec = "insecure"` on a name in the public tree is a negative
 trust anchor, whatever it was written for. The operator turned validation off for a name
