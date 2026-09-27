@@ -1077,6 +1077,10 @@ fn build_settings(snapshot: &config::Snapshot, walking: &Walking) -> pipeline::S
     // (`04-blocking-and-first-deploy/11-first-deploy-safety.md`).
     let recursion = snapshot.node.recursion().clone();
     pipeline::Settings {
+        // The defaults until `stale_max_wait_ms` and `stale_reset_ttl` reach `server.toml`. The
+        // cache keeps no stale window yet, so neither is read.
+        stale_wait: pipeline::DnsService::DEFAULT_STALE_WAIT,
+        stale_reset_ttl: pipeline::DnsService::DEFAULT_STALE_RESET_TTL,
         // What this revision blocks. The operator's own entries travel here compiled, and the
         // sources are named with the fingerprint of the settings they were named under, so a
         // request never reads a set built for settings nobody is running

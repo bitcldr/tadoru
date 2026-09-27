@@ -167,6 +167,14 @@ pub struct Settings {
     /// How long a resolution failure is remembered, so an upstream outage does
     /// not become a flood this server aims at itself.
     pub failure_ttl: Ttl,
+    /// How long a query with stale data behind it waits for a refresh before the stale answer goes
+    /// out (RFC 8767, `06-advanced-cache/01-serve-stale.md`). The window itself lives on the cache,
+    /// which the sweep reads it from.
+    pub stale_wait: Duration,
+    /// How long a failed refresh with stale data behind it is remembered. While it lives, the
+    /// stale answer goes out at once with no refresh, which is the failure recheck timer of RFC
+    /// 8767 section 5 (ADR-038).
+    pub stale_reset_ttl: Ttl,
     pub forwarding: Forwarding,
     /// Whether a query log row may carry the name that was asked for.
     ///
@@ -428,6 +436,8 @@ impl Default for Settings {
             deadline: DnsService::DEFAULT_DEADLINE,
             recurse: None,
             failure_ttl: DnsService::DEFAULT_FAILURE_TTL,
+            stale_wait: DnsService::DEFAULT_STALE_WAIT,
+            stale_reset_ttl: DnsService::DEFAULT_STALE_RESET_TTL,
             forwarding: Forwarding::to(Vec::new()),
             store_names: true,
             store_clients: true,
@@ -1232,6 +1242,16 @@ impl DnsService {
         self.cache = cache;
         self
     }
+
+    /// How long a query with stale data behind it waits for a refresh, 1.8 seconds as RFC 8767
+    /// section 5 suggests.
+    pub const DEFAULT_STALE_WAIT: Duration = Duration::from_millis(1_800);
+
+    /// How long a failed refresh with stale data behind it is remembered.
+    pub const DEFAULT_STALE_RESET_TTL: Ttl = match Ttl::new(30) {
+        Some(ttl) => ttl,
+        None => Ttl::ZERO,
+    };
 
     /// How long a resolution failure is remembered.
     #[must_use]
@@ -2346,8 +2366,30 @@ impl DnsService {
         if !bypass && let Some(answer) = self.tailored(request, policy, asker) {
             return answer;
         }
-        if !bypass && let Some(answer) = self.cached(request, policy, forwarder) {
-            return answer;
+        // The plain cache, counted here rather than inside the read, so a stale answer counts once,
+        // in its own counter, and not as a hit or a miss as well (`06-advanced-cache/01-serve-stale.md`).
+        let mut stale = None;
+        if !bypass {
+            match self.look(request, policy, forwarder) {
+                Some(found) if found.negative() != Some("failed") => {
+                    return from_cache(counted_hit(found), Source::Cache);
+                }
+                // A failure holds the question. Stale data behind it answers at once, with no
+                // refresh: that is the failure recheck timer of RFC 8767 section 5.
+                Some(failure) => {
+                    if let Some(old) = self.stale(request, policy) {
+                        counter!(cache::telemetry::STALE_SERVED, "reason" => "held").increment(1);
+                        return from_cache(old, Source::Stale);
+                    }
+                    return from_cache(counted_hit(failure), Source::Cache);
+                }
+                None => {
+                    stale = self.stale(request, policy);
+                    if stale.is_none() {
+                        counter!(cache::telemetry::MISSES).increment(1);
+                    }
+                }
+            }
         }
 
         // Nothing cached, so somebody has to ask. Whoever gets here first does
@@ -2373,7 +2415,23 @@ impl DnsService {
                 "scope" => "prefix",
             )
             .increment(1);
+            // A prefix the suppression holds gets the stale answer, and starts no refresh.
+            if let Some(old) = stale {
+                counter!(
+                    cache::telemetry::REFRESHES,
+                    "trigger" => "stale",
+                    "outcome" => "refused",
+                )
+                .increment(1);
+                counter!(cache::telemetry::STALE_SERVED, "reason" => "refused").increment(1);
+                return from_cache(old, Source::Stale);
+            }
             return Answer::code(Rcode::SERVFAIL);
+        }
+        if let Some(old) = stale {
+            return self
+                .race(forwarder, request, policy, client, asker, old)
+                .await;
         }
         let answer = self
             .resolve_new(forwarder, request, policy, client, asker, bypass)
@@ -2422,13 +2480,122 @@ impl DnsService {
                 if !bypass && let Some(answer) = self.tailored(&request, policy, asker) {
                     return answer;
                 }
-                if !bypass && let Some(answer) = self.cached(&request, policy, forwarder) {
-                    return answer;
+                // A failure found here reads stale data the way `resolve` does, or a waiter that
+                // subscribed a moment late got SERVFAIL where every other client got the stale
+                // answer.
+                if !bypass && let Some(found) = self.look(&request, policy, forwarder) {
+                    if found.negative() != Some("failed") {
+                        return from_cache(counted_hit(found), Source::Cache);
+                    }
+                    if let Some(old) = self.stale(&request, policy) {
+                        counter!(cache::telemetry::STALE_SERVED, "reason" => "held").increment(1);
+                        return from_cache(old, Source::Stale);
+                    }
+                    return from_cache(counted_hit(found), Source::Cache);
                 }
                 received(answer.recv().await)
             }
             Refresh::Refused(refusal) => refused(refusal),
         }
+    }
+
+    /// A query with stale data behind it: a refresh started or joined, and a wait of
+    /// `stale_wait` for it (RFC 8767 section 5, `06-advanced-cache/01-serve-stale.md`).
+    ///
+    /// Three outcomes. A refresh that answers inside the wait answers the client, and `fetch`
+    /// already wrote it to the cache. A refresh that fails inside the wait sends the stale answer
+    /// at once, rather than waiting out the rest. And where the wait ends first, the cache is read
+    /// once more, because the leader writes the cache before it sends. Without an answer there, the
+    /// stale one goes out, and the refresh runs on in its own task.
+    ///
+    /// A refresh that does not start, because the client is past a limit or the server is at its
+    /// cap, sends the stale answer with no refresh. A stale answer is from the cache, and a client
+    /// past its limit is still answered from the cache.
+    async fn race(
+        &self,
+        forwarder: &Arc<Forwarder>,
+        request: &Request<'_>,
+        policy: &Arc<Policy>,
+        client: std::net::IpAddr,
+        asker: Option<scoped::Asker>,
+        old: resolver::CachedAnswer,
+    ) -> Answer<'static> {
+        let until = tokio::time::Instant::now() + policy.settings.stale_wait;
+        let request = request.clone().into_owned();
+        let served = |reason: &'static str| {
+            counter!(cache::telemetry::STALE_SERVED, "reason" => reason).increment(1);
+            from_cache(old.clone(), Source::Stale)
+        };
+        let mut answer = match self.refresh(
+            forwarder,
+            &request,
+            policy,
+            false,
+            Trigger::Stale { client },
+        ) {
+            Refresh::Leader(answer) | Refresh::Waiter(answer) => answer,
+            Refresh::Refused(refusal) => {
+                // The side effects a refusal has on a query with no stale data: the limit noted,
+                // the capacity counted, and a prefix that found the server full held off for a
+                // second. Only the answer differs. Found by review.
+                match refusal {
+                    Refusal::Limited(over) => note_limited(over),
+                    Refusal::Capacity | Refusal::Full => {
+                        if matches!(refusal, Refusal::Capacity) {
+                            counter!(telemetry::CAPACITY_REFUSED).increment(1);
+                        }
+                        if !policy.settings.rates.bypasses(client) {
+                            self.suppressed
+                                .hold(client, &request.question, Instant::now());
+                        }
+                    }
+                }
+                counter!(
+                    cache::telemetry::REFRESHES,
+                    "trigger" => "stale",
+                    "outcome" => "refused",
+                )
+                .increment(1);
+                return served("refused");
+            }
+        };
+        match tokio::time::timeout_at(until, answer.recv()).await {
+            Ok(Ok(fetched)) if refreshes(&fetched) => {
+                counter!(cache::telemetry::MISSES).increment(1);
+                (*fetched).clone()
+            }
+            Ok(_) => served("failed"),
+            Err(_) => {
+                if let Some(answer) = self.tailored(&request, policy, asker) {
+                    return answer;
+                }
+                match self.look(&request, policy, forwarder) {
+                    Some(found) if found.negative() != Some("failed") => {
+                        from_cache(counted_hit(found), Source::Cache)
+                    }
+                    _ => served("waited"),
+                }
+            }
+        }
+    }
+
+    /// The stale answer for `request` from the plain cache, where serve-stale is on and the cache
+    /// holds one (`06-advanced-cache/01-serve-stale.md`).
+    ///
+    /// The plain cache alone. The network-aware store of `05-recursive-resolver/08-ecs.md` keeps no
+    /// stale window, so a stale answer covers every client and goes out with SCOPE 0. An answer
+    /// whose every link is fresh is not stale, so it is `None` here: the fresh reads own it.
+    fn stale(&self, request: &Request<'_>, policy: &Policy) -> Option<resolver::CachedAnswer> {
+        if self.cache.stale_limits().window() == Ttl::ZERO {
+            return None;
+        }
+        resolver::assemble_stale(
+            &self.cache,
+            &request.question,
+            policy.cache_generation,
+            Instant::now(),
+        )
+        .filter(|found| found.freshness == cache::Freshness::Stale)
     }
 
     /// A resolution of one question, started or joined, with nobody obliged to wait for it
@@ -2486,6 +2653,20 @@ impl DnsService {
                 let suppressible = !policy.settings.rates.bypasses(client);
                 tokio::spawn(async move {
                     let fetched = service.fetch(&forwarder, &request, bypass, policy).await;
+                    // A plain miss is counted by the miss counter, so only a stale refresh is
+                    // counted here. `02-prefetch.md` adds its own triggers to the same counter.
+                    if let Trigger::Stale { .. } = trigger {
+                        let outcome = match refreshes(&fetched) {
+                            true => "refreshed",
+                            false => "failed",
+                        };
+                        counter!(
+                            cache::telemetry::REFRESHES,
+                            "trigger" => "stale",
+                            "outcome" => outcome,
+                        )
+                        .increment(1);
+                    }
                     // The leader's own prefix is held off before the flight closes, the way the
                     // cache is written before it. A query from that prefix arriving between the
                     // two otherwise walked again. Found by review. Each waiter holds its own
@@ -2552,13 +2733,30 @@ impl DnsService {
         // took. An answer behind an alias is a chain of them, and an operator
         // reading a hit ratio means "how many queries did this save", not "how
         // many map lookups succeeded".
+        match self.look(request, policy, forwarder) {
+            Some(found) => Some(from_cache(counted_hit(found), Source::Cache)),
+            None => {
+                counter!(cache::telemetry::MISSES).increment(1);
+                None
+            }
+        }
+    }
+
+    /// What the plain cache holds for `request`, fresh, and counted nowhere. The caller counts it
+    /// where it chooses the answer, so a query moves one of the cache counters and not three.
+    fn look(
+        &self,
+        request: &Request<'_>,
+        policy: &Policy,
+        forwarder: &Forwarder,
+    ) -> Option<resolver::CachedAnswer> {
         // A name the walk answers reads a denial of a name above as well (RFC 8020), stopped at the
         // cuts the walk knows. Only such a name, and not every name of the recursive mode: a name
         // under a `[[forward]]` goes to that forward, and a denial the walk cached for its parent
         // says nothing about what the router there holds. Review found the first version reading
         // the reach for every route. A forwarded NXDOMAIN carries no proof of the zone that said
         // it, so the forwarding mode reads the name alone.
-        let found = match &forwarder.walk {
+        match &forwarder.walk {
             Some(walk) => resolver::assemble_reaching(
                 &self.cache,
                 &request.question,
@@ -2572,36 +2770,7 @@ impl DnsService {
                 policy.cache_generation,
                 Instant::now(),
             ),
-        };
-        let Some(cached) = found else {
-            counter!(cache::telemetry::MISSES).increment(1);
-            return None;
-        };
-
-        counter!(cache::telemetry::HITS).increment(1);
-        if let Some(kind) = cached.negative() {
-            counter!(cache::telemetry::NEGATIVE_HITS, "kind" => kind).increment(1);
         }
-        // The records carry what is left of their time to live, not what
-        // arrived (RFC 2181 section 8), so every cache downstream expires in
-        // step with this one. A denial comes back with its own response code
-        // and the SOA that says how long it is good for.
-        Some(Answer {
-            rcode: cached.rcode,
-            records: cached.records,
-            source: Source::Cache,
-            upstream: None,
-            authorities: cached.authorities,
-            // Already remembered, which is how it came to be here.
-            cacheable: Vec::new(),
-            denial: None,
-            failed: false,
-            authoritative: false,
-            blocked: None,
-            limited: false,
-            costly: None,
-            scope: 0,
-        })
     }
 
     /// Ask upstream and remember what comes back.
@@ -2710,13 +2879,26 @@ impl DnsService {
         // fast SERVFAIL from one upstream must never beat a slower real answer
         // from another, and it does not, because this is written after the
         // resolution gave up rather than after an attempt did.
-        if answer.failed
+        //
+        // With stale data behind the question, a failed refresh writes the failure recheck entry of
+        // RFC 8767 section 5 instead, for `stale_reset_ttl`. While it lives, the stale answer goes
+        // out at once. That covers a walk that spent a budget or its deadline on this question,
+        // which phase 05 does not cache, because the entry sends no client SERVFAIL, it sends them
+        // the stale answer. A failure of the machine is left to the prefix, because the entry is
+        // shared, and one client that spent the socket budget would otherwise stop every refresh
+        // it touched, for everybody (ADR-038).
+        let lifetime = match (self.stale(request, &policy).is_some(), answer.costly) {
+            (true, Some(Cost::Machine)) => None,
+            (true, _) => (!refreshes(&answer)).then_some(policy.settings.stale_reset_ttl),
+            (false, _) => answer.failed.then_some(policy.settings.failure_ttl),
+        };
+        if let Some(lifetime) = lifetime
             && self.cache.fail(
                 policy.cache_generation,
                 request.question.name.clone().into_owned(),
                 request.question.qclass,
                 request.question.qtype,
-                policy.settings.failure_ttl,
+                lifetime,
                 arrived,
             )
         {
@@ -3063,7 +3245,6 @@ enum Trigger {
     /// A client asked, and waits with no bound.
     Query { client: std::net::IpAddr },
     /// A client asked, found stale data, and waits `stale_max_wait_ms` at most.
-    #[allow(dead_code)]
     Stale { client: std::net::IpAddr },
 }
 
@@ -3074,6 +3255,55 @@ impl Trigger {
             Self::Query { client } | Self::Stale { client } => client,
         }
     }
+}
+
+/// A cache hit, counted: a hit, and a negative hit of its kind where it is one.
+fn counted_hit(found: resolver::CachedAnswer) -> resolver::CachedAnswer {
+    counter!(cache::telemetry::HITS).increment(1);
+    if let Some(kind) = found.negative() {
+        counter!(cache::telemetry::NEGATIVE_HITS, "kind" => kind).increment(1);
+    }
+    found
+}
+
+/// The answer a client gets from what the cache holds.
+///
+/// The records carry what is left of their time to live, not what arrived (RFC 2181 section 8),
+/// so every cache downstream expires in step with this one. A denial comes back with its own
+/// response code and the SOA that says how long it is good for. A stale answer carries the stale
+/// answer time to live on every stale link, which the cache gave it.
+fn from_cache(found: resolver::CachedAnswer, source: Source) -> Answer<'static> {
+    Answer {
+        rcode: found.rcode,
+        records: found.records,
+        source,
+        upstream: None,
+        authorities: found.authorities,
+        // Already remembered, which is how it came to be here.
+        cacheable: Vec::new(),
+        denial: None,
+        failed: false,
+        authoritative: false,
+        blocked: None,
+        limited: false,
+        costly: None,
+        scope: 0,
+    }
+}
+
+/// Whether an answer refreshes the question it answers (RFC 8767 section 4,
+/// `06-advanced-cache/01-serve-stale.md`).
+///
+/// NOERROR or NXDOMAIN, and not a failure, a costly failure or a refusal by a limit. Whether the
+/// cache stored it does not matter: the client gets a current answer either way. The response code
+/// is read here rather than trusted from `failed`, because a walk's reply comes back as an answer
+/// whatever its code. REFUSED does not refresh, although RFC 8767 section 6 allows it: every
+/// upstream refusing this server is an outage from the client's side.
+fn refreshes(answer: &Answer<'_>) -> bool {
+    matches!(answer.rcode, Rcode::NOERROR | Rcode::NXDOMAIN)
+        && !answer.failed
+        && answer.costly.is_none()
+        && !answer.limited
 }
 
 /// What a query waiting with no bound is told, from what its resolution sent.
@@ -15446,6 +15676,221 @@ mod tests {
                     .is_none(),
                 "a failed priming was cached as the name's failure"
             );
+        }
+    }
+
+    /// Serve-stale, end to end through `resolve` (`06-advanced-cache/01-serve-stale.md`).
+    mod stale {
+        use super::*;
+        use std::sync::atomic::AtomicU8;
+
+        /// What the upstream does with the next query.
+        const ANSWER: u8 = 0;
+        const SILENT: u8 = 1;
+        const FAIL: u8 = 2;
+
+        /// An upstream that answers an address with a lifetime of one second, stays silent, or
+        /// answers SERVFAIL, as `mode` says, and counts every query it receives.
+        async fn switchable(address: [u8; 4]) -> (Upstream, Arc<AtomicU8>, Arc<AtomicUsize>) {
+            let socket = tokio::net::UdpSocket::bind(("127.0.0.1", 0)).await.unwrap();
+            let local = socket.local_addr().unwrap();
+            let mode = Arc::new(AtomicU8::new(ANSWER));
+            let asked = Arc::new(AtomicUsize::new(0));
+            let (reading, counting) = (Arc::clone(&mode), Arc::clone(&asked));
+            let answered = Arc::new(std::sync::Mutex::new(address));
+            tokio::spawn(async move {
+                let mut buffer = vec![0u8; 4096];
+                while let Ok((len, from)) = socket.recv_from(&mut buffer).await {
+                    counting.fetch_add(1, Ordering::SeqCst);
+                    let query = Message::parse(&buffer[..len]).unwrap();
+                    let mut reply = Message::response_to(&query, 1232).into_owned();
+                    match reading.load(Ordering::SeqCst) {
+                        SILENT => continue,
+                        FAIL => reply.set_rcode(Rcode::SERVFAIL),
+                        _ => reply.answers.push(Record {
+                            name: query.questions[0].name.clone().into_owned(),
+                            class: Class::IN,
+                            ttl: Ttl::new(1).unwrap(),
+                            rdata: RData::A((*answered.lock().unwrap()).into()),
+                        }),
+                    }
+                    let mut out = Vec::new();
+                    reply.write(&mut out).unwrap();
+                    let _ = socket.send_to(&out, from).await;
+                }
+            });
+            (Upstream::udp([local]), mode, asked)
+        }
+
+        /// A service forwarding to `upstream`, with serve-stale on where `on` says and a wait of 200
+        /// milliseconds. The forwarder makes one attempt of 100 milliseconds, so a failed refresh
+        /// ends inside the wait rather than retrying past it.
+        fn serving_stale(upstream: Upstream, on: bool) -> DnsService {
+            serving_stale_within(upstream, on, Duration::from_millis(100))
+        }
+
+        /// The same, with one attempt of `attempt`. A second or longer outlasts the wait, so the
+        /// wait ends first.
+        fn serving_stale_within(upstream: Upstream, on: bool, attempt: Duration) -> DnsService {
+            let resolution = Resolution::new(
+                resolver::UpstreamClient::new().with_timeout(attempt),
+                resolver::RetryPolicy {
+                    deadline: attempt + Duration::from_millis(50),
+                    max_retries: 0,
+                    ..resolver::RetryPolicy::default()
+                },
+            );
+            let service = DnsService::new().built_with(Settings {
+                forwarding: Forwarding {
+                    resolution,
+                    ..Forwarding::to(vec![upstream])
+                },
+                stale_wait: Duration::from_millis(200),
+                ..settings()
+            });
+            let stale = match on {
+                true => {
+                    cache::StaleLimits::new(Ttl::new(60).unwrap(), Ttl::new(30).unwrap()).unwrap()
+                }
+                false => cache::StaleLimits::OFF,
+            };
+            service
+                .cache
+                .reload(TtlLimits::default(), stale, Cache::DEFAULT_BYTES);
+            service
+        }
+
+        async fn ask(service: &DnsService) -> Message<'static> {
+            let mut out = Vec::new();
+            service
+                .handle(
+                    &query_for(b"\x03www\x07example\x03com\x00", RecordType::A),
+                    context(Transport::Udp),
+                    &mut out,
+                )
+                .await;
+            Message::parse(&out).unwrap().into_owned()
+        }
+
+        fn address_in(reply: &Message<'_>) -> Option<(std::net::Ipv4Addr, u32)> {
+            reply.answers.iter().find_map(|record| match record.rdata {
+                RData::A(address) => Some((address, record.ttl.seconds())),
+                _ => None,
+            })
+        }
+
+        /// An upstream outage: the answer expired, the upstream went silent, and the client gets
+        /// the old address with the stale answer lifetime once the wait ends.
+        #[tokio::test]
+        async fn an_outage_is_answered_stale_after_the_wait() {
+            let (upstream, mode, _) = switchable([192, 0, 2, 7]).await;
+            let service = serving_stale_within(upstream, true, Duration::from_secs(2));
+            assert_eq!(ask(&service).await.rcode(), Rcode::NOERROR);
+            tokio::time::sleep(Duration::from_millis(1_100)).await;
+            mode.store(SILENT, Ordering::SeqCst);
+
+            let started = Instant::now();
+            let reply = ask(&service).await;
+            assert_eq!(reply.rcode(), Rcode::NOERROR);
+            assert_eq!(address_in(&reply), Some(([192, 0, 2, 7].into(), 30)));
+            // The wait of 200 milliseconds ran out, and the attempt of two seconds did not.
+            let took = started.elapsed();
+            assert!(
+                took >= Duration::from_millis(200) && took < Duration::from_secs(1),
+                "{took:?}"
+            );
+        }
+
+        /// A refresh that fails inside the wait sends the stale answer at once, and writes the
+        /// recheck entry, so the next query is answered stale with no query upstream.
+        #[tokio::test]
+        async fn a_failed_refresh_is_answered_stale_and_held() {
+            let (upstream, mode, asked) = switchable([192, 0, 2, 7]).await;
+            let service = serving_stale(upstream, true);
+            assert_eq!(ask(&service).await.rcode(), Rcode::NOERROR);
+            tokio::time::sleep(Duration::from_millis(1_100)).await;
+            mode.store(FAIL, Ordering::SeqCst);
+
+            let started = Instant::now();
+            let reply = ask(&service).await;
+            assert_eq!(address_in(&reply), Some(([192, 0, 2, 7].into(), 30)));
+            // The SERVFAIL ended the wait early rather than the 200 milliseconds running out.
+            assert!(
+                started.elapsed() < Duration::from_millis(200),
+                "{:?}",
+                started.elapsed()
+            );
+            let after_refresh = asked.load(Ordering::SeqCst);
+            let held = ask(&service).await;
+            assert_eq!(address_in(&held), Some(([192, 0, 2, 7].into(), 30)));
+            assert_eq!(
+                asked.load(Ordering::SeqCst),
+                after_refresh,
+                "the recheck entry held the question"
+            );
+        }
+
+        /// A refresh that answers inside the wait answers the client, fresh.
+        #[tokio::test]
+        async fn a_refresh_inside_the_wait_answers_fresh() {
+            let (upstream, _, asked) = switchable([192, 0, 2, 7]).await;
+            let service = serving_stale(upstream, true);
+            assert_eq!(ask(&service).await.rcode(), Rcode::NOERROR);
+            tokio::time::sleep(Duration::from_millis(1_100)).await;
+
+            let reply = ask(&service).await;
+            assert_eq!(address_in(&reply), Some(([192, 0, 2, 7].into(), 1)));
+            assert_eq!(asked.load(Ordering::SeqCst), 2);
+        }
+
+        /// A query with DNSSEC OK goes past the cache in both directions, so it never gets a stale
+        /// answer. Found by review.
+        #[tokio::test]
+        async fn a_query_with_dnssec_ok_never_gets_a_stale_answer() {
+            let (upstream, mode, _) = switchable([192, 0, 2, 7]).await;
+            let service = serving_stale(upstream, true);
+            assert_eq!(ask(&service).await.rcode(), Rcode::NOERROR);
+            tokio::time::sleep(Duration::from_millis(1_100)).await;
+            mode.store(FAIL, Ordering::SeqCst);
+            let mut out = Vec::new();
+            service
+                .handle(
+                    &query_with_dnssec(b"\x03www\x07example\x03com\x00", RecordType::A),
+                    context(Transport::Udp),
+                    &mut out,
+                )
+                .await;
+            assert_eq!(Message::parse(&out).unwrap().rcode(), Rcode::SERVFAIL);
+        }
+
+        /// With serve-stale off, an outage is SERVFAIL, as it was.
+        #[tokio::test]
+        async fn with_serve_stale_off_an_outage_is_servfail() {
+            let (upstream, mode, _) = switchable([192, 0, 2, 7]).await;
+            let service = serving_stale(upstream, false);
+            assert_eq!(ask(&service).await.rcode(), Rcode::NOERROR);
+            tokio::time::sleep(Duration::from_millis(1_100)).await;
+            mode.store(FAIL, Ordering::SeqCst);
+            assert_eq!(ask(&service).await.rcode(), Rcode::SERVFAIL);
+        }
+
+        /// A server at its cap answers stale and starts no refresh.
+        #[tokio::test]
+        async fn at_the_cap_the_answer_is_stale_and_nothing_is_asked() {
+            let (upstream, _, asked) = switchable([192, 0, 2, 7]).await;
+            let service = serving_stale(upstream, true);
+            assert_eq!(ask(&service).await.rcode(), Rcode::NOERROR);
+            tokio::time::sleep(Duration::from_millis(1_100)).await;
+            let settings = Settings {
+                max_resolutions: 0,
+                ..settings_of(&service)
+            };
+            service.reload(2, settings);
+            let before = asked.load(Ordering::SeqCst);
+
+            let reply = ask(&service).await;
+            assert_eq!(address_in(&reply), Some(([192, 0, 2, 7].into(), 30)));
+            assert_eq!(asked.load(Ordering::SeqCst), before, "no refresh started");
         }
     }
 }
