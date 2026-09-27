@@ -565,7 +565,8 @@ without a change of their own.
 - [x] `Delegations::flush` and `Delegations::survey`. A flush of everything removes the root's cut.
 - [x] `DnsService::flush` and `DnsService::survey`, from one load of the policy, with the privacy
       switches read from that policy.
-- [ ] A generation that turns recursion on builds a new delegation store, in `settings_for`.
+- [x] A generation that turns recursion on builds a new delegation store, in `settings_for`,
+      through `needs_new_store`.
 - [x] `api::CacheControl`, `ApiState::cache`, and the task in the binary that answers it.
 - [x] `GET /api/cache` with `name`, `limit` and `after`, one browse at a time, and the statuses above.
       The handler reads both privacy switches again before it answers.
