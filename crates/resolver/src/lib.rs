@@ -3,9 +3,6 @@ pub mod cacheable;
 pub mod case;
 pub mod chain;
 pub mod client;
-// Only the tests call the crypto yet. `ZoneKeys::verify` of `02-signature-validation.md` is the
-// first caller, and its commit removes this allowance.
-#[cfg_attr(not(test), allow(dead_code))]
 mod crypto;
 pub mod delegation;
 pub mod delegations;
@@ -21,6 +18,7 @@ pub mod request;
 pub mod resolution;
 pub mod selection;
 pub mod serial_time;
+pub mod signature;
 pub mod step;
 pub mod subnet;
 pub mod telemetry;
@@ -38,7 +36,9 @@ pub use error::UpstreamError;
 pub use health::{DEFAULT_ALPHA_PERCENT, UpstreamHealth};
 pub use inflight::{Admitted, InFlight, Joined, Leader};
 pub use iterate::{Iteration, IterationError};
-pub use keys::{Sha1, Support, Unusable};
+pub use keys::{
+    CandidateKeys, DsMatch, EntryKeys, Sha1, Support, Unmatched, UnsupportedWhy, Unusable, ZoneKeys,
+};
 pub use minimise::{Minimiser, Mode};
 pub use ports::PortSet;
 pub use priming::{DEFAULT_RETRY_FLOOR, PrimingError, ROOT_HINTS, Refused, primed};
@@ -46,6 +46,7 @@ pub use request::{Recursion, Request, Sending};
 pub use resolution::{Resolution, RetryPolicy, is_failure_code};
 pub use selection::{Family, ServerHealth};
 pub use serial_time::{SerialTime, Window};
+pub use signature::{CryptoBudget, CryptoLimits, Expansion, Limit, Unverified, Verified};
 pub use step::{Asked, Denial, DenialKind, Intermediate, Query, Reading, Step, Useless};
 pub use upstream::{Upstream, UpstreamAddress, UpstreamProtocol};
 pub use walk::{Bound, Limits, Spent, Walk};
