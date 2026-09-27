@@ -307,6 +307,7 @@ crates/dns-proto/src/canonical.rs   the canonical form and order of RFC 4034 sec
 crates/resolver/src/crypto.rs       the only file that names ring: keys, signatures, digests
 crates/resolver/src/keys.rs         the keys of one zone, the key tag lookup, the DS match
 crates/resolver/src/signature.rs    one check of one set, its outcome, and the bounds
+crates/resolver/src/serial_time.rs  the 32-bit time of a signature, in serial order
 ```
 
 `signature.rs` and `keys.rs` do no IO (input and output) and take no lock. They take the time as an
@@ -752,10 +753,20 @@ impl SerialTime {
     pub const fn from_unix(seconds: u64) -> Self;
     /// `None` where the two are exactly 2 to the power 31 apart, which RFC 1982 leaves undefined.
     pub fn serial_cmp(self, other: Self) -> Option<core::cmp::Ordering>;
-    /// The seconds from `self` forward to `later`.
-    pub const fn until(self, later: Self) -> u32;
+    /// Where `self` stands against a validity window. It fails closed: no order is outside.
+    pub fn window(self, inception: Self, expiration: Self) -> Window;
+}
+
+pub enum Window {
+    Open { left: u32 },
+    NotYet,
+    Ended,
 }
 ```
+
+Step 4 reads `window` and nothing else, which review asked for. A caller that compares two
+`Option<Ordering>` values by hand can let the undefined case through. And `until` alone counts the
+long way round for a reversed order. So `until` is private, and nothing gives the number back.
 
 `SerialTime` does not implement `Ord`. Serial order is not transitive over the whole circle, and an
 `Ord` lets a sort produce nonsense. An undefined comparison fails step 4, so a signature at that
@@ -984,7 +995,7 @@ measured choices. The blocking pool is the safe choice until there is a measurem
       variant and each legacy type. It holds three properties. It never panics. The canonical form
       of a parsed canonical form is the same bytes. Two payloads that differ only in the case of a
       listed name write the same bytes.
-- [ ] `SerialTime` with `serial_cmp` and `until`, and tests across the wrap in 2106 and at the
+- [x] `SerialTime` with `serial_cmp` and `until`, and tests across the wrap in 2106 and at the
       undefined distance.
 - [x] `Algorithm` and `DigestType` constants and their `Display` (needs the types from
       `01-chain-of-trust.md`). They landed with the typed records of that file.
