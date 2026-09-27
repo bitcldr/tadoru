@@ -1052,8 +1052,13 @@ The order is the build order. Each line is one commit.
       a single flight per chain question. The flood test that holds the bound.
 - [ ] `Chase` with `Speaker`, `Chased`, `Trust` and `Verdict`: establishing a zone by the five steps,
       with this file's faults, and judging each kind of set above. Every rule a test with
-      hand-written messages and fixed keys. Signatures wait on `02-signature-validation.md`, and
-      the tests before it use a validator that the test controls.
+      hand-written messages and fixed keys. It needs four parts that other files own:
+      `ZoneKeys` and `CandidateKeys` from `02-signature-validation.md`, the proof readers of
+      `03-denial-of-existence.md`, `Anchors` from `04-trust-anchors.md`, and `Wall` from
+      `05-clock-sanity-gate.md`. The first plan built
+      this against a validator that the test controls. That validator exists only for tests, and the
+      real check replaces it. So the leaf tasks of those four files come first. This task follows
+      them, with the real parts.
 - [ ] The budget of 24 chain questions, and `Chased::Unresolvable` past it.
 - [ ] `Step::read` keeping the DS set, its RRSIG and the no-DS proof of a referral. `Signer` holds
       `Known<RecordSet>` with its own lifetimes, `Signer::Unsigned` names its field `evidence`, and `Delegation::live` reads an expired one as
