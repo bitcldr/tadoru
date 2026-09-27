@@ -332,6 +332,28 @@ impl<'a> Rrsig<'a> {
     /// section 3.1.7 forbids a sender to compress it, and RFC 3597 section 4 forbids a pointer into
     /// a type a receiver can hold opaque.
     pub(crate) fn write(&self, out: &mut Vec<u8>) {
+        self.write_fixed(out);
+        self.signer_name.write(out);
+        out.extend_from_slice(&self.signature);
+    }
+
+    /// The payload in canonical form: the Signer's Name in lowercase (RFC 4034 section 6.2, and RFC
+    /// 6840 section 5.1, which keeps RRSIG on the list).
+    pub(crate) fn write_canonical(&self, out: &mut Vec<u8>) {
+        self.write_signed_fields(out);
+        out.extend_from_slice(&self.signature);
+    }
+
+    /// The fields the signature covers: the payload without the Signature field, with the Signer's
+    /// Name in canonical form. That is the first part of the signed data (RFC 4034 section
+    /// 3.1.8.1).
+    pub fn write_signed_fields(&self, out: &mut Vec<u8>) {
+        self.write_fixed(out);
+        self.signer_name.write_canonical(out);
+    }
+
+    /// The fields before the Signer's Name, which have one form only.
+    fn write_fixed(&self, out: &mut Vec<u8>) {
         out.extend_from_slice(&self.type_covered.value().to_be_bytes());
         out.push(self.algorithm.0);
         out.push(self.labels);
@@ -339,8 +361,6 @@ impl<'a> Rrsig<'a> {
         out.extend_from_slice(&self.signature_expiration.to_be_bytes());
         out.extend_from_slice(&self.signature_inception.to_be_bytes());
         out.extend_from_slice(&self.key_tag.to_be_bytes());
-        self.signer_name.write(out);
-        out.extend_from_slice(&self.signature);
     }
 }
 
