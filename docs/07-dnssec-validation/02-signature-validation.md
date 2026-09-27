@@ -965,7 +965,7 @@ measured choices. The blocking pool is the safe choice until there is a measurem
 
 - [ ] `ring = "0.17"` in the workspace `Cargo.toml`, with a comment naming this file, and in
       `crates/resolver/Cargo.toml`. `cargo tree` shows one ring, the one `rustls` locks.
-- [ ] `Name::write_canonical` and `Name::canonical_cmp` in `crates/dns-proto/src/canonical.rs`, with
+- [x] `Name::write_canonical` and `Name::canonical_cmp` in `crates/dns-proto/src/canonical.rs`, with
       the example order of RFC 4034 section 6.1 as a test of hand-written names.
 - [ ] `RData::write_canonical` over every typed variant, the legacy layouts, DNAME and A6. HINFO and
       every other unknown type written as they arrived.
@@ -977,8 +977,8 @@ measured choices. The blocking pool is the safe choice until there is a measurem
       listed name write the same bytes.
 - [ ] `SerialTime` with `serial_cmp` and `until`, and tests across the wrap in 2106 and at the
       undefined distance.
-- [ ] `Algorithm` and `DigestType` constants and their `Display` (needs the types from
-      `01-chain-of-trust.md`).
+- [x] `Algorithm` and `DigestType` constants and their `Display` (needs the types from
+      `01-chain-of-trust.md`). They landed with the typed records of that file.
 - [ ] `Dnskey::key_tag` by RFC 4034 appendix B, tested on the published root keys, 20326 and 19036,
       and on the keys of RFC 5702 section 6 and RFC 6605 section 6 (needs the typed DNSKEY).
 - [ ] `crypto.rs`: `PublicKey::read` and `PublicKey::verify` for RSA, ECDSA and Ed25519, and
