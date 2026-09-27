@@ -418,8 +418,10 @@ name = "cache"
 version = "0.1.0"
 dependencies = [
  "ariadne-core",
+ "blake3",
  "dns-proto",
  "metrics",
+ "thiserror",
 ]
 
 [[package]]

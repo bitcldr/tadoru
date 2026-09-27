@@ -57,6 +57,7 @@ poisons whatever caches the value downstream.
 | `pipeline`      | `DnsService::handle` with the transport and the server's UDP limit taken from the input: a dropped query writes nothing, an answer parses, echoes the id and the question, and fits the budget | done |
 | `read_line`     | One line of a blocklist, in each of the formats the reader knows: a rule or a refusal, and never a panic                                                        | done           |
 | `artifact_decode` | A compiled artifact's bytes: the decoder either gives a revision or refuses, and a checksum mismatch never reads past the buffer                              | done           |
+| `snapshot_decode` | A cache snapshot's bytes, half of them sealed with a correct checksum: the decoder gives a snapshot or refuses, and a snapshot it gives writes back to exactly its input (`06-advanced-cache/03-persistent-cache.md`) | done |
 | `zone_read`     | `Zone::read` on arbitrary text, with the apex chosen by the first byte. The lookup is then held record by record to what the zone holds, rather than to a second lookup | done           |
 | `step_read`     | `Step::read` on a reply, with the kind of query and the zone asked chosen by the first byte. A referral goes strictly deeper with in-bailiwick glue alone. Every other outcome holds records inside the zone asked, and the alias count stays inside the bound | done |
 

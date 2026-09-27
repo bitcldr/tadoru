@@ -14,6 +14,7 @@
 
 mod shard;
 mod sketch;
+pub mod snapshot;
 pub mod telemetry;
 
 use std::collections::HashMap;

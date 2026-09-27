@@ -472,9 +472,9 @@ ownership table gains a row: `cache/snapshot.bin`, written by the snapshot task 
 
 ## Tasks
 
-- [ ] `cache::snapshot`: `encode`, `decode` and `SnapshotProblem`, with the eight rules of the
+- [x] `cache::snapshot`: `encode`, `decode` and `SnapshotProblem`, with the eight rules of the
       decoder, and `blake3` in `crates/cache/Cargo.toml`.
-- [ ] The new `description` of the `cache` crate, in the same commit.
+- [x] The new `description` of the `cache` crate, in the same commit.
 - [ ] `Cache::write_snapshot`, one shard at a time under its read lock, writing only the current
       generation and capping what is left at `ttl`.
 - [ ] `Cache::restore`, with each rule of "How it is loaded", and `Cache::snapshot_limit`.
@@ -503,10 +503,15 @@ ownership table gains a row: `cache/snapshot.bin`, written by the snapshot task 
       flush and the counter from `04-cache-api.md`, which comes after this file in the feature
       order). The rest of the snapshot task ships first. Until 04 lands, no flush exists, so no rule
       is missing.
-- [ ] The fuzz target `snapshot_decode` in `crates/cache/fuzz/`, with the seeds written by the
+- [x] The fuzz target `snapshot_decode` in `crates/cache/fuzz/`, with the seeds written by the
       encoder: `ARIADNE_WRITE_FUZZ_SEEDS=1 cargo test -p cache seeds`.
-- [ ] `crates/cache/tests/regressions.rs`, which replays `fuzz/regressions/snapshot_decode/`.
-- [ ] The target in the matrix of `.github/workflows/ci.yml` and `fuzz-scheduled.yml`, in the target
+- [ ] The fuzz target restoring each accepted name into a small cache and finding every value
+      there, with `Cache::restore`.
+- [x] `crates/cache/tests/regressions.rs`, which replays `fuzz/regressions/snapshot_decode/`.
+      Its first two inputs were written by the encoder, because each needs a correct checksum: a
+      name count of `u32::MAX`, and a name that points at itself. A minute of fuzzing, 4.2 million
+      runs, found no crash.
+- [x] The target in the matrix of `.github/workflows/ci.yml` and `fuzz-scheduled.yml`, in the target
       list of `AGENTS.md`, and in the table of `01-wire-format-and-transports/08-fuzzing.md`.
 - [ ] `manual/configuration.md`: the row for `cache_snapshot_minutes`.
 - [ ] `manual/query-log.md`: `store_names = false` also deletes the cache snapshot.
