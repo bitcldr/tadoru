@@ -10,6 +10,7 @@ use std::net::IpAddr;
 use std::sync::{Mutex, MutexGuard};
 use std::time::Instant;
 
+use ariadne_core::cached::{BelowNames, Flush, TailoredAnswer, TailoredTotals};
 use ariadne_core::{Generation, IpNet, Prefetch, RecordSet};
 use dns_proto::{Class, Name, RecordType, Ttl};
 
@@ -211,21 +212,85 @@ impl Scoped {
                 found.expires.saturating_duration_since(now),
             )
         }) && !std::mem::replace(&mut found.claimed, true);
-        let spent = u32::try_from(now.saturating_duration_since(found.arrived).as_secs())
-            .unwrap_or(u32::MAX);
-        let records = found
-            .sets
-            .iter()
-            .flat_map(|set| {
-                let left = set.ttl().seconds().saturating_sub(spent);
-                set.to_records(Ttl::new(left).unwrap_or(Ttl::ZERO))
-            })
-            .collect();
+        let (_, records) = found.left(now);
         Some(Found {
             records,
             scope: found.stored.prefix(),
             claimed,
         })
+    }
+
+    /// Remove the tailored answers `flush` asks for, in every generation, class and family, and say
+    /// how many went (`06-advanced-cache/04-cache-api.md`). A tailored answer is an answer section
+    /// alone, so nothing here answers a name from above it.
+    pub fn flush(&self, flush: &Flush) -> usize {
+        let doomed = |name: &Name<'_>| match flush {
+            Flush::All => true,
+            Flush::Name(flushed) => name == flushed,
+            Flush::Below(flushed) => name.is_subdomain_of(flushed),
+        };
+        let mut held = lock(&self.held);
+        let (mut count, mut bytes) = (0, 0);
+        held.entries.retain(|key, networks| {
+            let keep = !doomed(&key.name);
+            if !keep {
+                count += networks.len();
+                bytes += networks.iter().map(|gone| gone.bytes).sum::<usize>();
+            }
+            keep
+        });
+        held.count -= count;
+        held.bytes -= bytes;
+        count
+    }
+
+    /// The live tailored answers at `name` for `generation` in the class IN, each with its network,
+    /// and each name below it that holds one counted into `below` where the caller passes one
+    /// (`06-advanced-cache/04-cache-api.md`). The caller leaves the network out where
+    /// `store_clients` is off. It reads the store and changes nothing.
+    pub fn survey(
+        &self,
+        name: &Name<'_>,
+        generation: Generation,
+        now: Instant,
+        below: Option<&mut BelowNames>,
+    ) -> (Vec<TailoredAnswer>, TailoredTotals) {
+        let held = lock(&self.held);
+        let current = |key: &Key| key.generation == generation && key.qclass == Class::IN;
+        let mut answers = Vec::new();
+        for (key, networks) in &held.entries {
+            if !current(key) || key.name != *name {
+                continue;
+            }
+            for tailored in networks.iter().filter(|tailored| tailored.expires > now) {
+                let (ttl, records) = tailored.left(now);
+                answers.push(TailoredAnswer {
+                    rtype: key.qtype,
+                    network: Some(tailored.stored),
+                    ttl,
+                    records,
+                });
+            }
+        }
+        answers.sort_by_key(|answer| {
+            (
+                answer.rtype.value(),
+                answer.network.map(|net| net.to_string()),
+            )
+        });
+        if let Some(below) = below {
+            let live = held.entries.iter().filter(|(key, networks)| {
+                current(key) && networks.iter().any(|tailored| tailored.expires > now)
+            });
+            for (key, _) in live {
+                below.add(name, &key.name);
+            }
+        }
+        let totals = TailoredTotals {
+            answers: held.count,
+            bytes: held.bytes,
+        };
+        (answers, totals)
     }
 
     /// How many tailored answers the store holds.
@@ -235,6 +300,24 @@ impl Scoped {
 
     pub fn is_empty(&self) -> bool {
         self.len() == 0
+    }
+}
+
+impl Tailored {
+    /// The shortest time to live that is left, and the records each with what is left of its own.
+    fn left(&self, now: Instant) -> (Ttl, Vec<dns_proto::Record<'static>>) {
+        let spent = u32::try_from(now.saturating_duration_since(self.arrived).as_secs())
+            .unwrap_or(u32::MAX);
+        let records = self
+            .sets
+            .iter()
+            .flat_map(|set| {
+                let left = set.ttl().seconds().saturating_sub(spent);
+                set.to_records(Ttl::new(left).unwrap_or(Ttl::ZERO))
+            })
+            .collect();
+        let shortest = self.stored_ttl.seconds().saturating_sub(spent);
+        (Ttl::new(shortest).unwrap_or(Ttl::ZERO), records)
     }
 }
 
@@ -543,5 +626,98 @@ mod tests {
             Some((net("93.184.0.0/16"), Match::ExactSource(16))),
             "SOURCE below the maximum and SCOPE longer"
         );
+    }
+
+    /// A flush takes the tailored answers of a name, of a tree, or of everything, in every
+    /// generation, and the counts follow.
+    #[test]
+    fn a_flush_takes_what_it_names_and_the_counts_follow() {
+        let store = Scoped::default();
+        let now = Instant::now();
+        put(
+            &store,
+            "198.51.100.0/24",
+            Match::Inside,
+            [192, 0, 2, 1],
+            now,
+        );
+        put(&store, "203.0.113.0/24", Match::Inside, [192, 0, 2, 2], now);
+        let other = name("a.b.example.com");
+        for generation in [Generation::INITIAL, Generation::new(1)] {
+            store.insert(
+                &other,
+                RecordType::A,
+                Class::IN,
+                generation,
+                net("198.51.100.0/24"),
+                Match::Inside,
+                vec![set([192, 0, 2, 3], 300)],
+                now,
+            );
+        }
+        assert_eq!(store.len(), 4);
+        assert_eq!(store.flush(&Flush::Name(name("www.example.com"))), 2);
+        assert_eq!(store.len(), 2);
+        assert_eq!(store.flush(&Flush::Below(name("b.example.com"))), 2);
+        assert!(store.is_empty());
+        assert_eq!(lock(&store.held).bytes, 0);
+        put(
+            &store,
+            "198.51.100.0/24",
+            Match::Inside,
+            [192, 0, 2, 1],
+            now,
+        );
+        assert_eq!(store.flush(&Flush::All), 1);
+        assert!(store.is_empty());
+    }
+
+    /// A browse shows each live answer at the name with its network and what is left of its time
+    /// to live, and counts each name below once, whatever it holds answers for.
+    #[test]
+    fn a_browse_shows_the_answers_and_counts_each_name_below_once() {
+        let store = Scoped::default();
+        let now = Instant::now();
+        put(
+            &store,
+            "198.51.100.0/24",
+            Match::Inside,
+            [192, 0, 2, 1],
+            now,
+        );
+        for (qtype, stored) in [
+            (RecordType::A, "198.51.100.0/24"),
+            (RecordType::AAAA, "2001:db8::/48"),
+        ] {
+            store.insert(
+                &name("a.www.example.com"),
+                qtype,
+                Class::IN,
+                Generation::INITIAL,
+                net(stored),
+                Match::Inside,
+                vec![set([192, 0, 2, 3], 300)],
+                now,
+            );
+        }
+        let later = now + std::time::Duration::from_secs(100);
+        let mut below = BelowNames::new();
+        let (answers, totals) = store.survey(
+            &name("www.example.com"),
+            Generation::INITIAL,
+            later,
+            Some(&mut below),
+        );
+        let [answer] = answers.as_slice() else {
+            panic!("{answers:?}");
+        };
+        assert_eq!(answer.network, Some(net("198.51.100.0/24")));
+        assert_eq!(answer.ttl.seconds(), 200);
+        assert_eq!(answer.records[0].ttl.seconds(), 200);
+        let a = ariadne_core::cached::Label::new(b"a").unwrap();
+        assert_eq!(below.names_under(&a), 1);
+        assert_eq!(totals.answers, 3);
+        let (older, _) = store.survey(&name("www.example.com"), Generation::new(1), later, None);
+        assert!(older.is_empty(), "another generation is not shown");
     }
 }

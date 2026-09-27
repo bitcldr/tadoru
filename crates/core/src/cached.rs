@@ -1,0 +1,435 @@
+//! What a flush of the cache asks for and removes, and what a browse of it reads, as plain data
+//! (`06-advanced-cache/04-cache-api.md`).
+//!
+//! Here because two crates that do not depend on each other both need it. The query path does the
+//! work, and the API answers with it. No tokio and no serde, which this crate has neither of.
+
+use std::collections::{BTreeMap, HashSet};
+use std::fmt;
+use std::net::IpAddr;
+use std::ops::Bound;
+use std::sync::atomic::{AtomicU64, Ordering};
+
+use dns_proto::{Name, Record, RecordType, Ttl};
+
+use crate::IpNet;
+use crate::value::Validation;
+
+/// What a flush removes.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Flush {
+    /// The entries at one name, and what answers it from above: a denial of a name above it, a
+    /// DNAME above it, and the closest cut above it.
+    Name(Name<'static>),
+    /// One name and every name below it, and what answers it from above.
+    Below(Name<'static>),
+    /// Everything, the root's cut too.
+    All,
+}
+
+/// How much a flush removed, per store.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct Flushed {
+    /// Names of the answer cache, of every generation.
+    pub answers: usize,
+    /// Tailored answers, each for one network.
+    pub tailored: usize,
+    /// Zone cuts of the delegation store.
+    pub delegations: usize,
+}
+
+/// How many flushes this server ran, so a resolution that started before one stores nothing
+/// after it (`06-advanced-cache/04-cache-api.md`).
+///
+/// A flush does not stop a resolution in flight, and that resolution can bring back what the flush
+/// removed. A walk that read the old cut of a domain before the flush asks the old provider, and
+/// its answer arrives after. So each resolution takes a [`Seen`] at its start, and each write it
+/// makes is dropped where the count moved since.
+///
+/// A flush moves the count twice. Once before it removes anything, so a write the test lets
+/// through lands before the removal and goes with it. And once after, so a resolution that started
+/// while the removal ran, and read a cut the removal had not reached yet, is dropped too. A
+/// resolution that starts after the flush reads only what the flush left.
+///
+/// The test runs before the write takes the store's lock. A flush that moves the count and then
+/// passes that store in the moment between the two lets one answer through. The window is one lock
+/// acquisition, and a second flush removes what it let through.
+#[derive(Debug, Default)]
+pub struct Flushes(AtomicU64);
+
+/// The count of [`Flushes`] one resolution started under.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Seen(u64);
+
+impl Flushes {
+    /// The count now, for a resolution that starts.
+    pub fn seen(&self) -> Seen {
+        Seen(self.0.load(Ordering::Acquire))
+    }
+
+    /// Move the count. A flush calls it before it removes anything and again after.
+    pub fn moved(&self) {
+        self.0.fetch_add(1, Ordering::AcqRel);
+    }
+
+    /// Whether a flush ran since `seen`, so a write of that resolution is dropped.
+    pub fn since(&self, seen: Seen) -> bool {
+        self.0.load(Ordering::Acquire) != seen.0
+    }
+}
+
+/// One label, in lowercase, so labels that differ in case alone are one label. The order is the
+/// canonical order of RFC 4034 section 6.1, which for one label is the order of its bytes.
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct Label(Vec<u8>);
+
+impl Label {
+    /// The label, where it is 1 to 63 bytes long (RFC 1035 section 2.3.4).
+    pub fn new(bytes: &[u8]) -> Option<Self> {
+        (1..=63)
+            .contains(&bytes.len())
+            .then(|| Self(bytes.to_ascii_lowercase()))
+    }
+
+    pub fn as_bytes(&self) -> &[u8] {
+        &self.0
+    }
+}
+
+/// The master file form of the label, escaped as a name is (RFC 1035 section 5.1).
+impl fmt::Display for Label {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        Name::fmt_label(f, &self.0)
+    }
+}
+
+/// What a value of one type at a name says: the `kind` of an entry in a browse, with what each
+/// kind carries.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Kind {
+    /// Records, each with the time to live that is left.
+    Records(Vec<Record<'static>>),
+    /// The name holds nothing of this type (RFC 2308 section 2.2). The SOA says where the time to
+    /// live came from, and carries what is left.
+    NoRecords { soa: Record<'static> },
+    /// Asking did not work (RFC 9520 section 3.2).
+    Failed,
+}
+
+/// One value the answer cache holds at a name.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Entry {
+    pub rtype: RecordType,
+    pub kind: Kind,
+    /// What is left, which is what a client is told. For a stale value, the stale answer time to
+    /// live, which is what a client is told of one.
+    pub ttl: Ttl,
+    /// Past its time to live, and kept for serve-stale (`01-serve-stale.md`).
+    pub stale: bool,
+    pub validation: Validation,
+}
+
+/// The denial of a whole name (RFC 2308 section 2.1).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct NameDenied {
+    /// The SOA of the denial, with the time to live that is left.
+    pub soa: Record<'static>,
+    pub ttl: Ttl,
+    pub stale: bool,
+    pub validation: Validation,
+}
+
+/// How much the answer cache holds, whole.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct AnswerTotals {
+    /// Names of the current generation.
+    pub names: usize,
+    /// Names of an older generation. No query reaches them, and they stay until eviction or
+    /// their time to live removes them.
+    pub older: usize,
+    /// The bytes the cache accounts for.
+    pub bytes: usize,
+}
+
+/// What the answer cache holds at one name of the current generation, and below it.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Answers {
+    /// One per type, in the order of the type number.
+    pub entries: Vec<Entry>,
+    pub does_not_exist: Option<NameDenied>,
+    /// The closest name above that holds a live denial of the whole name, which answers this name
+    /// too (RFC 8020).
+    pub denied_by: Option<Name<'static>>,
+    pub totals: AnswerTotals,
+}
+
+/// The names below a browsed name, by the label directly below it. Each store adds the names it
+/// holds, and a name two stores hold counts once, so the three stores fill one count.
+#[derive(Debug, Default)]
+pub struct BelowNames {
+    labels: BTreeMap<Label, HashSet<Name<'static>>>,
+}
+
+impl BelowNames {
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// Count `name` under the label directly below `browsed`, where it is strictly below it.
+    pub fn add(&mut self, browsed: &Name<'_>, name: &Name<'_>) {
+        if name == browsed || !name.is_subdomain_of(browsed) {
+            return;
+        }
+        let label = name
+            .label_count()
+            .checked_sub(browsed.label_count() + 1)
+            .and_then(|at| name.labels().nth(at))
+            .and_then(Label::new);
+        let Some(label) = label else {
+            return;
+        };
+        let names = self.labels.entry(label).or_default();
+        if !names.contains(name) {
+            names.insert(name.clone().into_owned());
+        }
+    }
+
+    /// How many names are counted under `label`.
+    pub fn names_under(&self, label: &Label) -> usize {
+        self.labels.get(label).map_or(0, HashSet::len)
+    }
+
+    /// One page of the labels, in the canonical order of RFC 4034 section 6.1, and the `after` of
+    /// the next page where another label follows this one.
+    pub fn page(&self, page: &Page) -> (Vec<Below>, Option<Label>) {
+        let after = match &page.after {
+            Some(after) => Bound::Excluded(after),
+            None => Bound::Unbounded,
+        };
+        let mut listed = self.labels.range((after, Bound::Unbounded));
+        let below: Vec<Below> = listed
+            .by_ref()
+            .take(page.limit)
+            .map(|(label, names)| Below {
+                label: label.clone(),
+                names: names.len(),
+            })
+            .collect();
+        let more = match listed.next() {
+            Some(_) => below.last().map(|last| last.label.clone()),
+            None => None,
+        };
+        (below, more)
+    }
+}
+
+/// One answer stored for one network (RFC 7871 section 7.3).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TailoredAnswer {
+    pub rtype: RecordType,
+    /// The network the answer is stored under. `None` where `store_clients` is off, because a
+    /// network stored for a client subnet comes from a client's address.
+    pub network: Option<IpNet>,
+    /// What is left of the shortest time to live among the records.
+    pub ttl: Ttl,
+    /// The records, each with the time to live that is left.
+    pub records: Vec<Record<'static>>,
+}
+
+/// How much the store of tailored answers holds, whole.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct TailoredTotals {
+    pub answers: usize,
+    /// The bytes the store holds against its own bound: the records and the names. Not the tables
+    /// that hold them, which the bound does not count.
+    pub bytes: usize,
+}
+
+/// The servers of one zone cut, as the delegation store of the recursive mode holds them.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Cut {
+    /// What is left of the NS set's time to live. Zero where it died, which a cut outlives.
+    pub ttl: Ttl,
+    /// Whether every server of the zone is known to fail now (RFC 9520 section 3.2).
+    pub failing: bool,
+    pub servers: Vec<CutServer>,
+}
+
+/// One server of a cut, and the addresses the store holds for it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CutServer {
+    pub name: Name<'static>,
+    pub addresses: Vec<IpAddr>,
+}
+
+/// How much the delegation store holds, whole.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct CutTotals {
+    pub cuts: usize,
+    pub bytes: usize,
+}
+
+/// Which labels below a name one browse lists.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Page {
+    limit: usize,
+    after: Option<Label>,
+}
+
+impl Page {
+    /// The most labels one page lists.
+    pub const MOST: usize = 1000;
+    /// The labels one page lists where the caller does not say.
+    pub const DEFAULT: usize = 100;
+
+    /// A page of `limit` labels after `after`, or `None` where `limit` is outside 1 to
+    /// [`Page::MOST`].
+    pub fn new(limit: usize, after: Option<Label>) -> Option<Self> {
+        (1..=Self::MOST)
+            .contains(&limit)
+            .then_some(Self { limit, after })
+    }
+
+    /// The most labels listed.
+    pub fn limit(&self) -> usize {
+        self.limit
+    }
+
+    /// The label the page starts after.
+    pub fn after(&self) -> Option<&Label> {
+        self.after.as_ref()
+    }
+}
+
+/// One label below a browsed name, and how many names at or below it hold something.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Below {
+    pub label: Label,
+    pub names: usize,
+}
+
+/// How much each store holds, whole.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct Totals {
+    pub answers: AnswerTotals,
+    pub tailored: TailoredTotals,
+    pub delegations: CutTotals,
+}
+
+/// What the three stores hold at one name, and which labels below it hold something
+/// (`06-advanced-cache/04-cache-api.md`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Survey {
+    pub name: Name<'static>,
+    pub entries: Vec<Entry>,
+    pub does_not_exist: Option<NameDenied>,
+    pub denied_by: Option<Name<'static>>,
+    pub tailored: Vec<TailoredAnswer>,
+    /// The cut at this exact name. `None` in the forwarding mode, which has no walk.
+    pub delegation: Option<Cut>,
+    /// The labels of this page, in the canonical order of RFC 4034 section 6.1. Empty where
+    /// `names_hidden` is set.
+    pub below: Vec<Below>,
+    /// The `after` of the next page, or `None` for the last page.
+    pub more: Option<Label>,
+    /// Whether `store_names` is off, so the browse names no name the caller did not send.
+    pub names_hidden: bool,
+    pub totals: Totals,
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used, clippy::expect_used)]
+mod tests {
+    use super::*;
+
+    /// A label keeps no case, sorts by its bytes, and is 1 to 63 bytes long.
+    #[test]
+    fn a_label_is_lowercase_and_sorts_by_its_bytes() {
+        assert_eq!(Label::new(b"WWW"), Label::new(b"www"));
+        assert!(Label::new(b"a").unwrap() < Label::new(b"aa").unwrap());
+        assert!(Label::new(b"aa").unwrap() < Label::new(b"b").unwrap());
+        assert!(Label::new(b"").is_none());
+        assert!(Label::new(&[b'a'; 64]).is_none());
+        assert_eq!(Label::new(b"a;b").unwrap().to_string(), r"a\;b");
+    }
+
+    fn name(text: &str) -> Name<'static> {
+        Name::from_text(text).unwrap()
+    }
+
+    /// A name counts once under the label directly below the browsed name, however many stores
+    /// add it, and the browsed name itself and a name beside it do not count.
+    #[test]
+    fn a_name_counts_once_under_its_label() {
+        let browsed = name("example");
+        let mut below = BelowNames::new();
+        for text in [
+            "a.example",
+            "A.example",
+            "b.x.example",
+            "c.x.example",
+            "example",
+            "other",
+        ] {
+            below.add(&browsed, &name(text));
+        }
+        let x = Label::new(b"x").unwrap();
+        assert_eq!(below.names_under(&Label::new(b"a").unwrap()), 1);
+        assert_eq!(below.names_under(&x), 2);
+        let (page, more) = below.page(&Page::new(Page::MOST, None).unwrap());
+        assert_eq!(page.len(), 2);
+        assert!(more.is_none());
+    }
+
+    /// Pages join up: two labels a page over three give two and a `more`, then the third and no
+    /// `more`.
+    #[test]
+    fn pages_join_up() {
+        let browsed = name("example");
+        let mut below = BelowNames::new();
+        for text in ["c.example", "a.example", "b.example"] {
+            below.add(&browsed, &name(text));
+        }
+        let (first, more) = below.page(&Page::new(2, None).unwrap());
+        let labels: Vec<String> = first.iter().map(|below| below.label.to_string()).collect();
+        assert_eq!(labels, ["a", "b"]);
+        let (second, last) = below.page(&Page::new(2, more).unwrap());
+        let labels: Vec<String> = second.iter().map(|below| below.label.to_string()).collect();
+        assert_eq!(labels, ["c"]);
+        assert!(last.is_none());
+    }
+
+    /// A seen count holds until a flush moves it, and stays moved.
+    #[test]
+    fn a_flush_moves_what_a_resolution_saw() {
+        let flushes = Flushes::default();
+        let seen = flushes.seen();
+        assert!(!flushes.since(seen));
+        flushes.moved();
+        assert!(flushes.since(seen));
+        assert!(!flushes.since(flushes.seen()));
+    }
+
+    /// A resolution that starts while a flush removes reads the count of the first move, so the
+    /// second move drops it as well, and one that starts after the flush stores.
+    #[test]
+    fn a_resolution_that_starts_during_a_flush_is_dropped() {
+        let flushes = Flushes::default();
+        flushes.moved();
+        let during = flushes.seen();
+        flushes.moved();
+        assert!(flushes.since(during));
+        assert!(!flushes.since(flushes.seen()));
+    }
+
+    /// A page lists 1 to 1000 labels, and a limit outside that is no page.
+    #[test]
+    fn a_page_lists_one_to_a_thousand_labels() {
+        assert!(Page::new(0, None).is_none());
+        assert!(Page::new(Page::MOST + 1, None).is_none());
+        assert_eq!(
+            Page::new(Page::MOST, None).map(|page| page.limit()),
+            Some(1000)
+        );
+    }
+}

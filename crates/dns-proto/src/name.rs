@@ -550,32 +550,41 @@ impl core::hash::Hash for Name<'_> {
     }
 }
 
-/// Presentation format (RFC 1035 section 5.1): labels joined by dots, with
-/// dots, backslashes, and non-printable bytes escaped. Always ends in a dot
-/// because names are absolute.
-///
-/// The bytes a master file reads as something else are escaped too: a quote, a
-/// parenthesis, a semicolon, and `@` and `$`. So a name written here reads back
-/// as the same name from a zone file.
+/// Presentation format (RFC 1035 section 5.1): labels joined by dots, each
+/// written by [`Name::fmt_label`]. Always ends in a dot because names are
+/// absolute.
 impl fmt::Display for Name<'_> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         if self.is_root() {
             return f.write_str(".");
         }
         for label in self.labels() {
-            for &byte in label {
-                match byte {
-                    b'.' => f.write_str("\\.")?,
-                    b'\\' => f.write_str("\\\\")?,
-                    b'"' | b'(' | b')' | b';' | b'@' | b'$' => {
-                        f.write_char('\\')?;
-                        f.write_char(char::from(byte))?;
-                    }
-                    0x21..=0x7E => f.write_char(byte as char)?,
-                    other => write!(f, "\\{other:03}")?,
-                }
-            }
+            Self::fmt_label(f, label)?;
             f.write_char('.')?;
+        }
+        Ok(())
+    }
+}
+
+impl Name<'_> {
+    /// One label in presentation format (RFC 1035 section 5.1): a dot, a
+    /// backslash and the bytes outside printable ASCII escaped.
+    ///
+    /// The bytes a master file reads as something else are escaped too: a
+    /// quote, a parenthesis, a semicolon, and `@` and `$`. So a name written
+    /// here reads back as the same name from a zone file.
+    pub fn fmt_label(out: &mut impl fmt::Write, label: &[u8]) -> fmt::Result {
+        for &byte in label {
+            match byte {
+                b'.' => out.write_str("\\.")?,
+                b'\\' => out.write_str("\\\\")?,
+                b'"' | b'(' | b')' | b';' | b'@' | b'$' => {
+                    out.write_char('\\')?;
+                    out.write_char(char::from(byte))?;
+                }
+                0x21..=0x7E => out.write_char(char::from(byte))?,
+                other => write!(out, "\\{other:03}")?,
+            }
         }
         Ok(())
     }
