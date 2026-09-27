@@ -599,29 +599,31 @@ one sentence: a refresh writes no row, so the upstream sees more queries than th
 
 ## Tasks
 
-- [ ] `ariadne_core::Prefetch` with the trigger share, the minimum TTL and the auto switch, and
-      `Prefetch::due` tested on milliseconds. `Settings` holds `Option<Prefetch>`, and `None` is
-      off.
-- [ ] `prefetch_trigger_percent` in `server.toml`, 0 to 50 and 10 by default, with zero turning both
+- [x] `ariadne_core::Prefetch` with the trigger share and the minimum TTL, and `Prefetch::due`
+      tested on milliseconds. `Settings` holds `Option<Prefetch>`, and `None` is off.
+- [ ] The auto switch on `Prefetch`, with `prefetch_auto`, which the measurement below gates.
+- [x] `prefetch_trigger_percent` in `server.toml`, 0 to 50 and 10 by default, with zero turning both
       triggers off. Its row in `manual/configuration.md`, in the same commit.
-- [ ] `prefetch_minimum_ttl` in `server.toml`, 1 to 86400 seconds and 10 by default, refused above
+- [x] `prefetch_minimum_ttl` in `server.toml`, 1 to 86400 seconds and 10 by default, refused above
       `maximum_ttl`. Its row in `manual/configuration.md`, in the same commit.
-- [ ] `Hit` gains the stored TTL and the expiry, so the trigger reads a hit without a second lookup.
-- [ ] The claim: a flag on `Cached`, false on every write, and `Cache::claim`, which takes the
+- [x] `Hit` gains the stored TTL and the expiry, so the trigger reads a hit without a second lookup.
+- [x] The claim: a flag on `Cached`, false on every write, and `Cache::claim`, which takes the
       expiry of the hit it claims for. It answers true once per entry, only while the entry is live,
       and only for that entry. It runs under the shard's read lock.
-- [ ] `resolver::assemble` and `assemble_reaching` take the rule, remember the first link of the
+- [x] `resolver::assemble` and `assemble_reaching` take the rule, remember the first link of the
       chain that is due, and claim it only where the whole answer is positive. `CachedAnswer` says
       whether it claimed. The read of the RD clear path and the second read of a waiter pass no
       rule.
-- [ ] `RateTable::start_prefetch`: both keys tested under half of the resolutions a minute and half
+- [x] `RateTable::start_prefetch`: both keys tested under half of the resolutions a minute and half
       of the resolutions in flight, before any charge, and a refusal that sets no `warned` bit. An
       admission charges what `start_resolution` charges, under the same lock.
-- [ ] `Trigger::Prefetch { client }` and `Trigger::Auto` in the refresh of `01-serve-stale.md`,
-      with the permits of the table above and the five requirements. (needs `DnsService::refresh`
-      from `01-serve-stale.md`).
-- [ ] The hit trigger in `DnsService::resolve`, after a hit in `tailored` or `cached`. It calls
+- [x] `Trigger::Prefetch { client }` in the refresh of `01-serve-stale.md`, with the permits of the
+      table above and the five requirements. A leader nobody waits on finishes through
+      `Leader::finish_unwatched`, so it is not counted as abandoned.
+- [ ] `Trigger::Auto`, with the auto list below.
+- [x] The hit trigger in `DnsService::resolve`, after a hit in the plain cache. It calls
       `refresh` with `Trigger::Prefetch` and the client, and drops the receiver.
+- [ ] The same trigger after a hit in `tailored`, with the task on `Tailored` below.
 - [ ] A failed prefetch writes what the table in the Design section says: nothing for a live
       entry, the stale rule of `01-serve-stale.md` for a plain entry that went stale, and nothing in
       either store for a tailored entry.
@@ -632,9 +634,9 @@ one sentence: a refresh writes no row, so the upstream sees more queries than th
       SOURCE, in the same commit as the task above.
 - [ ] `docs/00-project/03-rfc-index.md`: RFC 7871 moves from `partial` to `done` in that commit,
       where nothing else in `08-ecs.md` is still open. That file then says the refresh landed.
-- [ ] `dns_cache_prefetch_skipped_total` with its two labels, and `trigger="prefetch"` on
+- [x] `dns_cache_prefetch_skipped_total` with its two labels, and `trigger="prefetch"` on
       `dns_cache_refreshes_total`.
-- [ ] `manual/query-log.md` says a refresh writes no row.
+- [x] `manual/query-log.md` says a refresh writes no row.
 - [ ] `asked` on `Cached`: false on every write, and set by a hit through `Cache::get` with a load
       first and a store only where it is false.
 - [ ] `Cache::peek`, which answers the `Hit` that `get` answers with the claim and `asked` beside

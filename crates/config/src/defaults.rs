@@ -456,6 +456,21 @@ const SERVER: &str = r#"#: server.toml - how this server resolves.
 
 # stale_max_wait_ms = 1800
 
+#: How much of an answer's time to live is left, in percent, where a query for
+#: it refreshes it before it expires. A popular name then never expires in the
+#: cache. 0 turns this off.
+#:
+#: Between 0 and 50.
+
+# prefetch_trigger_percent = 10
+
+#: The shortest time to live an answer needs to be refreshed before it expires.
+#: It must not exceed maximum_ttl.
+#:
+#: Between 1 and 86400 seconds.
+
+# prefetch_minimum_ttl = 10
+
 #: }}}
 
 #: Rebinding {{{
@@ -1193,13 +1208,13 @@ mod tests {
         // so it matches a file that never documents it. Counting the settings
         // makes adding one a deliberate act. Update the numbers when you do.
         assert_eq!(keys(&uncomment(ConfigFile::Node.default_text())).len(), 9);
-        // `root_hints` is not among the 36. Its default is the list built into the server, which
+        // `root_hints` is not among the 38. Its default is the list built into the server, which
         // has no spelling in the file, so the file documents it in prose and `From` leaves it out.
         // That is the blind spot above, taken on purpose, and the manual's row for it is held by
         // `raw::the_manual_names_every_setting`.
         assert_eq!(
             keys(&uncomment(ConfigFile::Server.default_text())).len(),
-            36
+            38
         );
         assert!(
             ConfigFile::Server.default_text().contains("root_hints = ["),
