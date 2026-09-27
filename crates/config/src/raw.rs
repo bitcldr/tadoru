@@ -207,6 +207,12 @@ pub struct Server {
     /// How long a query waits for a refresh before it gets the stale answer, in milliseconds.
     /// 0 to 1800, and 1800 by default. 0 sends the stale answer at once and refreshes behind it.
     pub stale_max_wait_ms: Option<u32>,
+    /// The share of an answer's time to live left, in percent, where a hit refreshes it before it
+    /// expires. 0 to 50, and 10 by default. 0 turns prefetch off.
+    pub prefetch_trigger_percent: Option<u32>,
+    /// The shortest time to live an answer needs, in seconds, to be refreshed before it expires.
+    /// 1 to 86400, and 10 by default. It must not exceed `maximum_ttl`.
+    pub prefetch_minimum_ttl: Option<u32>,
     /// Whether an answer from outside that points at a private address is refused. On by
     /// default. It is what stops a name on the internet becoming a way to reach the router.
     pub rebind_protection: Option<bool>,

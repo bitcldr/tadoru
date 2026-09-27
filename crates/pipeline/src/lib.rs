@@ -175,6 +175,11 @@ pub struct Settings {
     /// stale answer goes out at once with no refresh, which is the failure recheck timer of RFC
     /// 8767 section 5 (ADR-038).
     pub stale_reset_ttl: Ttl,
+    /// When a hit refreshes a cached answer before it expires, or `None` where prefetch is off
+    /// (`06-advanced-cache/02-prefetch.md`). Off in the default here, so a test that counts
+    /// upstream queries counts the ones it caused. The server builds it from `server.toml`, where
+    /// it is on by default.
+    pub prefetch: Option<ariadne_core::Prefetch>,
     pub forwarding: Forwarding,
     /// Whether a query log row may carry the name that was asked for.
     ///
@@ -438,6 +443,7 @@ impl Default for Settings {
             failure_ttl: DnsService::DEFAULT_FAILURE_TTL,
             stale_wait: DnsService::DEFAULT_STALE_WAIT,
             stale_reset_ttl: DnsService::DEFAULT_STALE_RESET_TTL,
+            prefetch: None,
             forwarding: Forwarding::to(Vec::new()),
             store_names: true,
             store_clients: true,
@@ -2370,8 +2376,13 @@ impl DnsService {
         // in its own counter, and not as a hit or a miss as well (`06-advanced-cache/01-serve-stale.md`).
         let mut stale = None;
         if !bypass {
-            match self.look(request, policy, forwarder) {
+            match self.look(request, policy, forwarder, policy.settings.prefetch) {
                 Some(found) if found.negative() != Some("failed") => {
+                    // This read claimed the one prefetch of a due link's life, so the question is
+                    // refreshed behind the answer (`06-advanced-cache/02-prefetch.md`).
+                    if found.claimed {
+                        self.prefetch(forwarder, request, policy, client);
+                    }
                     return from_cache(counted_hit(found), Source::Cache);
                 }
                 // A failure holds the question. Stale data behind it answers at once, with no
@@ -2483,7 +2494,7 @@ impl DnsService {
                 // A failure found here reads stale data the way `resolve` does, or a waiter that
                 // subscribed a moment late got SERVFAIL where every other client got the stale
                 // answer.
-                if !bypass && let Some(found) = self.look(&request, policy, forwarder) {
+                if !bypass && let Some(found) = self.look(&request, policy, forwarder, None) {
                     if found.negative() != Some("failed") {
                         return from_cache(counted_hit(found), Source::Cache);
                     }
@@ -2497,6 +2508,42 @@ impl DnsService {
             }
             Refresh::Refused(refusal) => refused(refusal),
         }
+    }
+
+    /// Refresh `request` behind the answer a hit found due, paid for by `client`, and wait for
+    /// nothing (`06-advanced-cache/02-prefetch.md`).
+    ///
+    /// The client's own request, which is the query its miss sends, so it discloses nothing the
+    /// miss does not, and a miss of the same request joins it in the single flight. A refusal is
+    /// counted as a skipped prefetch and nowhere else: nothing was dropped, so no rate limit line
+    /// and no rate limit counter.
+    fn prefetch(
+        &self,
+        forwarder: &Arc<Forwarder>,
+        request: &Request<'_>,
+        policy: &Arc<Policy>,
+        client: std::net::IpAddr,
+    ) {
+        let request = request.clone().into_owned();
+        let skipped = match self.refresh(
+            forwarder,
+            &request,
+            policy,
+            false,
+            Trigger::Prefetch { client },
+        ) {
+            Refresh::Leader(_) => return,
+            Refresh::Waiter(_) => "joined",
+            Refresh::Refused(Refusal::Spent | Refusal::Limited(_)) => "limited",
+            Refresh::Refused(Refusal::Capacity) => "capacity",
+            Refresh::Refused(Refusal::Full) => "busy",
+        };
+        counter!(
+            cache::telemetry::PREFETCH_SKIPPED,
+            "trigger" => "prefetch",
+            "reason" => skipped,
+        )
+        .increment(1);
     }
 
     /// A query with stale data behind it: a refresh started or joined, and a wait of
@@ -2540,7 +2587,7 @@ impl DnsService {
                 // second. Only the answer differs. Found by review.
                 match refusal {
                     Refusal::Limited(over) => note_limited(over),
-                    Refusal::Capacity | Refusal::Full => {
+                    Refusal::Capacity | Refusal::Full | Refusal::Spent => {
                         if matches!(refusal, Refusal::Capacity) {
                             counter!(telemetry::CAPACITY_REFUSED).increment(1);
                         }
@@ -2564,12 +2611,22 @@ impl DnsService {
                 counter!(cache::telemetry::MISSES).increment(1);
                 (*fetched).clone()
             }
-            Ok(_) => served("failed"),
+            // A costly failure holds this client's prefix off, as it holds a waiter's that asked
+            // with no stale data. A prefetch leader holds none, because no client asked. Found by
+            // review.
+            Ok(Ok(fetched)) => {
+                if fetched.costly.is_some() && !policy.settings.rates.bypasses(client) {
+                    self.suppressed
+                        .hold(client, &request.question, Instant::now());
+                }
+                served("failed")
+            }
+            Ok(Err(_)) => served("failed"),
             Err(_) => {
                 if let Some(answer) = self.tailored(&request, policy, asker) {
                     return answer;
                 }
-                match self.look(&request, policy, forwarder) {
+                match self.look(&request, policy, forwarder, None) {
                     Some(found) if found.negative() != Some("failed") => {
                         from_cache(counted_hit(found), Source::Cache)
                     }
@@ -2631,6 +2688,19 @@ impl DnsService {
                     .map_err(Refusal::Limited)?;
                 Ok((running, permit))
             }
+            // Half the cap and half the client's budget, so a refresh nobody waits on never
+            // refuses a query somebody waits on (ADR-039).
+            Trigger::Prefetch { client } => {
+                let running = self
+                    .capacity
+                    .start(policy.settings.max_resolutions / 2)
+                    .ok_or(Refusal::Capacity)?;
+                let permit = self
+                    .rates
+                    .start_prefetch(client, &policy.settings.rates, Instant::now())
+                    .ok_or(Refusal::Spent)?;
+                Ok((running, permit))
+            }
         });
         match joined {
             Err(refusal) => Refresh::Refused(refusal),
@@ -2650,19 +2720,21 @@ impl DnsService {
                 // answer the leader fetched under one generation.
                 let policy = Arc::clone(policy);
                 let client = trigger.client();
-                let suppressible = !policy.settings.rates.bypasses(client);
+                let suppressible = trigger.waited_on() && !policy.settings.rates.bypasses(client);
                 tokio::spawn(async move {
-                    let fetched = service.fetch(&forwarder, &request, bypass, policy).await;
-                    // A plain miss is counted by the miss counter, so only a stale refresh is
-                    // counted here. `02-prefetch.md` adds its own triggers to the same counter.
-                    if let Trigger::Stale { .. } = trigger {
+                    let fetched = service
+                        .fetch(&forwarder, &request, bypass, policy, trigger)
+                        .await;
+                    // A plain miss is counted by the miss counter, so only a refresh is counted
+                    // here, by what triggered it.
+                    if let Some(label) = trigger.refresh_label() {
                         let outcome = match refreshes(&fetched) {
                             true => "refreshed",
                             false => "failed",
                         };
                         counter!(
                             cache::telemetry::REFRESHES,
-                            "trigger" => "stale",
+                            "trigger" => label,
                             "outcome" => outcome,
                         )
                         .increment(1);
@@ -2680,7 +2752,10 @@ impl DnsService {
                     // question is forgotten after it, which is what lets a
                     // late waiter find the answer rather than wait for one
                     // that has already gone.
-                    leader.finish(Arc::new(fetched));
+                    match trigger.waited_on() {
+                        true => leader.finish(Arc::new(fetched)),
+                        false => leader.finish_unwatched(Arc::new(fetched)),
+                    }
                     // The client's place among its resolutions in flight comes back when the
                     // resolution ends, whether or not that client is still waiting.
                     drop(resolving);
@@ -2733,7 +2808,7 @@ impl DnsService {
         // took. An answer behind an alias is a chain of them, and an operator
         // reading a hit ratio means "how many queries did this save", not "how
         // many map lookups succeeded".
-        match self.look(request, policy, forwarder) {
+        match self.look(request, policy, forwarder, None) {
             Some(found) => Some(from_cache(counted_hit(found), Source::Cache)),
             None => {
                 counter!(cache::telemetry::MISSES).increment(1);
@@ -2749,6 +2824,7 @@ impl DnsService {
         request: &Request<'_>,
         policy: &Policy,
         forwarder: &Forwarder,
+        prefetch: Option<ariadne_core::Prefetch>,
     ) -> Option<resolver::CachedAnswer> {
         // A name the walk answers reads a denial of a name above as well (RFC 8020), stopped at the
         // cuts the walk knows. Only such a name, and not every name of the recursive mode: a name
@@ -2762,12 +2838,14 @@ impl DnsService {
                 &request.question,
                 policy.cache_generation,
                 walk.delegations(),
+                prefetch,
                 Instant::now(),
             ),
             None => assemble(
                 &self.cache,
                 &request.question,
                 policy.cache_generation,
+                prefetch,
                 Instant::now(),
             ),
         }
@@ -2790,6 +2868,7 @@ impl DnsService {
         request: &Request<'_>,
         bypass: bool,
         policy: Arc<Policy>,
+        trigger: Trigger,
     ) -> Answer<'static> {
         let answer = forwarder.forward(request).await;
         // The rebinding check reads the answer as it arrived, because a volunteered record with a
@@ -2887,7 +2966,17 @@ impl DnsService {
         // the stale answer. A failure of the machine is left to the prefix, because the entry is
         // shared, and one client that spent the socket budget would otherwise stop every refresh
         // it touched, for everybody (ADR-038).
+        //
+        // A failed prefetch behind an entry still inside its time to live writes nothing: the live
+        // entry stays and answers (`06-advanced-cache/02-prefetch.md`). One that outlasted the
+        // entry takes the stale rule above.
+        let prefetched_live = matches!(trigger, Trigger::Prefetch { .. })
+            && !refreshes(&answer)
+            && self
+                .look(request, &policy, forwarder, None)
+                .is_some_and(|found| found.negative() != Some("failed"));
         let lifetime = match (self.stale(request, &policy).is_some(), answer.costly) {
+            _ if prefetched_live => None,
             (true, Some(Cost::Machine)) => None,
             (true, _) => (!refreshes(&answer)).then_some(policy.settings.stale_reset_ttl),
             (false, _) => answer.failed.then_some(policy.settings.failure_ttl),
@@ -3223,6 +3312,9 @@ enum Refusal {
     /// Too many distinct questions are in flight, which is the bound of the single flight
     /// (`02-forwarder-and-cache/04-request-coalescing.md`).
     Full,
+    /// The payer of a prefetch spent the first half of its resolution budget, which is all a
+    /// prefetch may spend (ADR-039). Counted as a skipped prefetch and nowhere else.
+    Spent,
 }
 
 /// A resolution of one question, started or joined by [`DnsService::refresh`]. The variants carry
@@ -3246,13 +3338,35 @@ enum Trigger {
     Query { client: std::net::IpAddr },
     /// A client asked, found stale data, and waits `stale_max_wait_ms` at most.
     Stale { client: std::net::IpAddr },
+    /// A client's hit found the entry due, and the client pays. Nobody waits
+    /// (`06-advanced-cache/02-prefetch.md`).
+    Prefetch { client: std::net::IpAddr },
 }
 
 impl Trigger {
-    /// The client whose query caused the work, and whose prefix a costly failure holds off.
+    /// The client whose query caused the work.
     fn client(self) -> std::net::IpAddr {
         match self {
-            Self::Query { client } | Self::Stale { client } => client,
+            Self::Query { client } | Self::Stale { client } | Self::Prefetch { client } => client,
+        }
+    }
+
+    /// Whether a client waits on this resolution. A costly failure of one that nobody waits on
+    /// holds no prefix, because no client asked (`06-advanced-cache/02-prefetch.md`).
+    fn waited_on(self) -> bool {
+        match self {
+            Self::Query { .. } | Self::Stale { .. } => true,
+            Self::Prefetch { .. } => false,
+        }
+    }
+
+    /// The label on `dns_cache_refreshes_total`, or `None` for a plain miss, which the miss
+    /// counter counts.
+    fn refresh_label(self) -> Option<&'static str> {
+        match self {
+            Self::Query { .. } => None,
+            Self::Stale { .. } => Some("stale"),
+            Self::Prefetch { .. } => Some("prefetch"),
         }
     }
 }
@@ -3341,7 +3455,7 @@ fn refused(refusal: Refusal) -> Answer<'static> {
         }
         // Too many distinct questions at once. Refusing is the answer: a queue here is memory a
         // client chooses the size of. It is this server at capacity, which is a costly failure.
-        Refusal::Full => Answer {
+        Refusal::Full | Refusal::Spent => Answer {
             costly: Some(Cost::Machine),
             ..Answer::code(Rcode::SERVFAIL)
         },
@@ -15950,6 +16064,194 @@ mod tests {
             let reply = ask(&service).await;
             assert_eq!(address_in(&reply), Some(([192, 0, 2, 7].into(), 30)));
             assert_eq!(asked.load(Ordering::SeqCst), before, "no refresh started");
+        }
+    }
+
+    /// Hit prefetch, end to end through `resolve` (`06-advanced-cache/02-prefetch.md`).
+    mod prefetching {
+        use super::*;
+
+        /// An upstream that answers its first `answers` questions with an address of a two second
+        /// lifetime, or NXDOMAIN for `gone.example.com`, and SERVFAIL after them. It counts what it
+        /// is asked.
+        async fn counting(answers: usize) -> (Upstream, Arc<AtomicUsize>) {
+            let socket = tokio::net::UdpSocket::bind(("127.0.0.1", 0)).await.unwrap();
+            let local = socket.local_addr().unwrap();
+            let asked = Arc::new(AtomicUsize::new(0));
+            let counted = Arc::clone(&asked);
+            tokio::spawn(async move {
+                let mut buffer = vec![0u8; 4096];
+                while let Ok((len, from)) = socket.recv_from(&mut buffer).await {
+                    let number = counted.fetch_add(1, Ordering::SeqCst);
+                    let query = Message::parse(&buffer[..len]).unwrap();
+                    let mut reply = Message::response_to(&query, 1232).into_owned();
+                    let name = query.questions[0].name.clone().into_owned();
+                    if number >= answers {
+                        reply.set_rcode(Rcode::SERVFAIL);
+                    } else if name.to_string().starts_with("gone.") {
+                        reply.set_rcode(Rcode::NXDOMAIN);
+                        reply.authorities.push(Record {
+                            name: Name::from_text("example.com").unwrap(),
+                            class: Class::IN,
+                            ttl: Ttl::new(2).unwrap(),
+                            rdata: RData::Soa(dns_proto::Soa {
+                                mname: Name::from_text("ns.example.com").unwrap(),
+                                rname: Name::from_text("root.example.com").unwrap(),
+                                serial: 1,
+                                refresh: 7200,
+                                retry: 3600,
+                                expire: 604_800,
+                                minimum: 2,
+                            }),
+                        });
+                    } else {
+                        reply.answers.push(Record {
+                            name,
+                            class: Class::IN,
+                            ttl: Ttl::new(2).unwrap(),
+                            rdata: RData::A([192, 0, 2, 9].into()),
+                        });
+                    }
+                    let mut out = Vec::new();
+                    reply.write(&mut out).unwrap();
+                    let _ = socket.send_to(&out, from).await;
+                }
+            });
+            (Upstream::udp([local]), asked)
+        }
+
+        /// Due in the last half of a two second life, and serve-stale off so an expiry is plain.
+        fn prefetching(
+            upstream: Upstream,
+            on: bool,
+            rates: ariadne_core::RateLimits,
+        ) -> DnsService {
+            // One attempt, so a SERVFAIL ends a refresh rather than retrying it.
+            let resolution = Resolution::new(
+                resolver::UpstreamClient::new().with_timeout(Duration::from_millis(200)),
+                resolver::RetryPolicy {
+                    deadline: Duration::from_millis(250),
+                    max_retries: 0,
+                    ..resolver::RetryPolicy::default()
+                },
+            );
+            DnsService::new().built_with(Settings {
+                forwarding: Forwarding {
+                    resolution,
+                    ..Forwarding::to(vec![upstream])
+                },
+                prefetch: on
+                    .then(|| ariadne_core::Prefetch::new(50, Ttl::new(1).unwrap()))
+                    .flatten(),
+                rates,
+                ..settings()
+            })
+        }
+
+        async fn ask(service: &DnsService, wire: &[u8]) -> Message<'static> {
+            let mut out = Vec::new();
+            service
+                .handle(
+                    &query_for(wire, RecordType::A),
+                    context(Transport::Udp),
+                    &mut out,
+                )
+                .await;
+            Message::parse(&out).unwrap().into_owned()
+        }
+
+        const WWW: &[u8] = b"\x03www\x07example\x03com\x00";
+
+        /// Wait up to a second for the upstream to have heard `count` questions.
+        async fn heard(asked: &AtomicUsize, count: usize) -> usize {
+            let until = Instant::now() + Duration::from_secs(1);
+            while asked.load(Ordering::SeqCst) < count && Instant::now() < until {
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+            asked.load(Ordering::SeqCst)
+        }
+
+        /// Wait a moment for any refresh a hit started, and answer the count it settled on.
+        async fn settled(asked: &AtomicUsize) -> usize {
+            tokio::time::sleep(Duration::from_millis(200)).await;
+            asked.load(Ordering::SeqCst)
+        }
+
+        /// A hit in the due window answers from the cache and refreshes behind it. The refreshed
+        /// entry then answers past the old one's end.
+        #[tokio::test]
+        async fn a_due_hit_refreshes_behind_a_cached_answer() {
+            let (upstream, asked) = counting(usize::MAX).await;
+            let service = prefetching(upstream, true, ariadne_core::RateLimits::off());
+            assert_eq!(ask(&service, WWW).await.rcode(), Rcode::NOERROR);
+            tokio::time::sleep(Duration::from_millis(1_200)).await;
+
+            assert_eq!(ask(&service, WWW).await.rcode(), Rcode::NOERROR);
+            assert_eq!(heard(&asked, 2).await, 2, "the due hit refreshed");
+            // Past the end of the first answer, and inside the refreshed one's first half.
+            tokio::time::sleep(Duration::from_millis(900)).await;
+            assert_eq!(ask(&service, WWW).await.rcode(), Rcode::NOERROR);
+            assert_eq!(settled(&asked).await, 2, "the refreshed entry answered");
+        }
+
+        /// One prefetch per life. The refresh fails, so the same entry stays live and claimed, and
+        /// a second due hit starts nothing. The entry it reads is the one the claim is on, not one a
+        /// refresh replaced. Found by review.
+        #[tokio::test]
+        async fn a_second_due_hit_in_one_life_starts_nothing() {
+            let (upstream, asked) = counting(1).await;
+            let service = prefetching(upstream, true, ariadne_core::RateLimits::off());
+            assert_eq!(ask(&service, WWW).await.rcode(), Rcode::NOERROR);
+            tokio::time::sleep(Duration::from_millis(1_100)).await;
+
+            assert_eq!(ask(&service, WWW).await.rcode(), Rcode::NOERROR);
+            assert_eq!(
+                settled(&asked).await,
+                2,
+                "the due hit refreshed, and it failed"
+            );
+            let again = ask(&service, WWW).await;
+            assert_eq!(
+                again.rcode(),
+                Rcode::NOERROR,
+                "the live entry still answers"
+            );
+            assert_eq!(settled(&asked).await, 2, "the claim held");
+        }
+
+        /// With prefetch off, a hit in the same window asks nothing.
+        #[tokio::test]
+        async fn with_prefetch_off_a_hit_asks_nothing() {
+            let (upstream, asked) = counting(usize::MAX).await;
+            let service = prefetching(upstream, false, ariadne_core::RateLimits::off());
+            assert_eq!(ask(&service, WWW).await.rcode(), Rcode::NOERROR);
+            tokio::time::sleep(Duration::from_millis(1_200)).await;
+            assert_eq!(ask(&service, WWW).await.rcode(), Rcode::NOERROR);
+            assert_eq!(settled(&asked).await, 1);
+        }
+
+        /// A denial is never refreshed early.
+        #[tokio::test]
+        async fn a_denial_is_not_prefetched() {
+            let (upstream, asked) = counting(usize::MAX).await;
+            let service = prefetching(upstream, true, ariadne_core::RateLimits::off());
+            let gone = b"\x04gone\x07example\x03com\x00";
+            assert_eq!(ask(&service, gone).await.rcode(), Rcode::NXDOMAIN);
+            tokio::time::sleep(Duration::from_millis(1_200)).await;
+            assert_eq!(ask(&service, gone).await.rcode(), Rcode::NXDOMAIN);
+            assert_eq!(settled(&asked).await, 1);
+        }
+
+        /// A client that spent half its resolutions a minute gets its hit, and no prefetch starts.
+        #[tokio::test]
+        async fn a_client_past_half_its_budget_starts_no_prefetch() {
+            let (upstream, asked) = counting(usize::MAX).await;
+            let rates = ariadne_core::RateLimits::new(1_000, Vec::new()).with_resolutions(2, 10);
+            let service = prefetching(upstream, true, rates);
+            assert_eq!(ask(&service, WWW).await.rcode(), Rcode::NOERROR);
+            tokio::time::sleep(Duration::from_millis(1_200)).await;
+            assert_eq!(ask(&service, WWW).await.rcode(), Rcode::NOERROR);
+            assert_eq!(settled(&asked).await, 1, "one of two spent is half");
         }
     }
 }

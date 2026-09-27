@@ -1082,6 +1082,7 @@ fn build_settings(snapshot: &config::Snapshot, walking: &Walking) -> pipeline::S
         stale_wait: settings.stale_max_wait(),
         stale_reset_ttl: Ttl::new(settings.stale_reset_ttl())
             .unwrap_or(pipeline::DnsService::DEFAULT_STALE_RESET_TTL),
+        prefetch: settings.prefetch(),
         // What this revision blocks. The operator's own entries travel here compiled, and the
         // sources are named with the fingerprint of the settings they were named under, so a
         // request never reads a set built for settings nobody is running

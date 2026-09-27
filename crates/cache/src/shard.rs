@@ -324,6 +324,11 @@ impl Shard {
             .get_or_stale(rtype, now, window, tick)
     }
 
+    /// The entry under `rtype` at a name, live or not, for the prefetch claim.
+    pub(crate) fn entry_of(&self, key: &CacheKey, rtype: RecordType) -> Option<&Cached> {
+        self.names.get(key)?.entry.typed(rtype)
+    }
+
     pub(crate) fn denial(&self, key: &CacheKey, now: Instant, tick: u64) -> Option<&Cached> {
         self.names.get(key)?.entry.denial(now, tick)
     }
