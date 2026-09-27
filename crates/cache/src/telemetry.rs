@@ -58,6 +58,12 @@ pub const REFRESHES: &str = "dns_cache_refreshes_total";
 /// (`06-advanced-cache/02-prefetch.md`).
 pub const PREFETCH_SKIPPED: &str = "dns_cache_prefetch_skipped_total";
 
+/// Misses auto prefetch would have prevented: a miss whose chain reaches a positive, eligible link
+/// past its time to live that a client asked for in its life. Counted while prefetch is on. The
+/// measurement that decides whether auto prefetch is built reads it
+/// (`06-advanced-cache/02-prefetch.md`).
+pub const PREFETCH_LATE: &str = "dns_cache_prefetch_late_total";
+
 /// Bytes the entries and the shards' own tables account for.
 ///
 /// The **accounted** number, which undercounts: it counts what the entries
@@ -80,6 +86,7 @@ mod tests {
         STALE_SERVED,
         REFRESHES,
         PREFETCH_SKIPPED,
+        PREFETCH_LATE,
     ];
     const ALL: &[&str] = &[
         HITS,
@@ -91,6 +98,7 @@ mod tests {
         STALE_SERVED,
         REFRESHES,
         PREFETCH_SKIPPED,
+        PREFETCH_LATE,
         ENTRIES,
         BYTES,
     ];
@@ -138,5 +146,6 @@ mod tests {
         assert_eq!(STALE_SERVED, "dns_cache_stale_served_total");
         assert_eq!(REFRESHES, "dns_cache_refreshes_total");
         assert_eq!(PREFETCH_SKIPPED, "dns_cache_prefetch_skipped_total");
+        assert_eq!(PREFETCH_LATE, "dns_cache_prefetch_late_total");
     }
 }

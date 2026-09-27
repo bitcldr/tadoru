@@ -20,7 +20,7 @@ pub mod telemetry;
 pub mod upstream;
 pub mod walk;
 
-pub use assemble::{CachedAnswer, assemble, assemble_reaching, assemble_stale};
+pub use assemble::{CachedAnswer, Due, assemble, assemble_reaching, assemble_stale, due_at};
 pub use cacheable::{Cacheable, cacheable};
 pub use case::CaseMarks;
 pub use client::{Exchange, UpstreamClient};
