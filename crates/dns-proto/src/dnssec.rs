@@ -274,6 +274,11 @@ impl<'a> Rrsig<'a> {
         self.type_covered
     }
 
+    /// The bytes this signature owns beyond its own size: the Signer's Name and the signature.
+    pub fn heap_size(&self) -> usize {
+        self.signer_name.wire_len() + self.signature.len()
+    }
+
     pub fn algorithm(&self) -> Algorithm {
         self.algorithm
     }

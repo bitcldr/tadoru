@@ -790,13 +790,13 @@ pub struct RecordSet {
     /// The RRSIG records over this set, each with Type Covered equal to `rtype`,
     /// at the same owner and class. Empty for an unsigned set, and an empty box
     /// allocates nothing.
-    signatures: Box<[RData<'static>]>,
+    signatures: Box<[Rrsig<'static>]>,
 }
 
 impl RecordSet {
     /// The same set with these signatures, or `None` where one of them does not
-    /// cover it.
-    pub fn signed(self, signatures: Vec<Record<'static>>) -> Option<Self>;
+    /// cover it. The TTL of the set falls to the smallest TTL of its signatures.
+    pub fn with_signatures(self, signatures: Vec<Record<'static>>) -> Option<Self>;
     /// The signatures as records, with the TTL a client is told.
     pub fn signature_records(&self, ttl: Ttl) -> Vec<Record<'static>>;
 }
@@ -807,6 +807,12 @@ signatures expire together. `NameEntry` never holds an RRSIG type beside a CNAME
 of `02-forwarder-and-cache/02-l1-cache.md` needs no exception. And the snapshot carries the
 signatures as part of the set, as `03-persistent-cache.md` asked. A box rather than a `Vec` saves
 8 bytes on every set. The flood test measures the whole cost, as it did for `NameEntry::failures`.
+
+What was built differs from the first plan in three points, and review asked for each. The box holds
+`Rrsig` rather than `RData`, so nothing but a signature can be in it. The method is
+`with_signatures`, the name `06-rust-style.md` gives a setter that consumes the value. And the set
+keeps no TTL per signature. Its own TTL falls to the smallest signature TTL instead, because RFC 4035
+section 5.3.3 counts that TTL in the lifetime of the set.
 
 `resolver::cacheable` attaches the signatures. It already follows the alias chain through the reply,
 so it takes the RRSIG records at each owner it keeps, of the type it keeps. `Denial` gains the proof
@@ -1007,9 +1013,11 @@ The order is the build order. Each line is one commit.
       `rdata_parse`, `record_parse` and `message_parse` fuzz targets.
 - [x] `Validation` with the five variants, `Unsigned`, `Fault` with this file's variants, `Undecided`,
       and `Validation::weakest`, with a test over every pair.
-- [ ] `RecordSet::signed`, `RecordSet::signature_records` and the `signatures` box. `heap_size`
+- [x] `RecordSet::with_signatures`, `RecordSet::signature_records` and the `signatures` box. `heap_size`
       counts it. The flood test and the size of the shard's `Held` measured before and after, and the
-      numbers written in this file.
+      numbers written in this file. Measured on 2026-09-27: `RecordSet` and `Value` went from 56 to
+      72 bytes, `Cached` from 88 to 104, `NameEntry` from 160 to 176 and `Held` from 176 to 192. That
+      is the 16 bytes of an empty box on every set. The flood tests pass unchanged.
 - [ ] `resolver::cacheable` attaching the RRSIG records at each set it keeps.
 - [ ] `resolver::Chain` and `Link`, with the lifetimes above, a byte bound, shards and eviction, and
       a single flight per chain question. The flood test that holds the bound.
