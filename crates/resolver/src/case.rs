@@ -150,6 +150,12 @@ fn restore_record(record: &mut Record<'static>, asked: &Name<'_>) {
                 *mail = restored;
             }
         }
+        // A server that compresses the Signer's Name points it at the question, which carries the
+        // random case. Found by review.
+        RData::Rrsig(signature) => {
+            let restored = in_case(signature.signer_name(), asked);
+            *signature = signature.clone().with_signer_name(restored);
+        }
         _ => {}
     }
 }
@@ -455,6 +461,40 @@ mod tests {
         assert!(
             matches!(&reply.answers[1].rdata, RData::Cname(target) if target.eq_exact(&name("cdn.www.example.com")))
         );
+    }
+
+    /// The Signer's Name of an RRSIG is put back too, because a server that compresses it points it
+    /// at the question, which carries the random case.
+    #[test]
+    fn a_signers_name_is_put_back() {
+        let asked = question("www.example.com");
+        let outbound = name("wWw.ExAmple.cOM");
+        let mut bytes = reply_bytes(&outbound);
+        let Read::Reply(mut reply) = read_reply(&mut bytes, 7, &asked, &outbound, true) else {
+            panic!("a reply to our query");
+        };
+        let signature = dns_proto::Rrsig::new(
+            RecordType::A,
+            dns_proto::Algorithm::ECDSAP256SHA256,
+            3,
+            60,
+            9,
+            1,
+            7,
+            name("wWw.ExAmple.cOM"),
+            vec![0xAA; 64],
+        );
+        reply.answers.push(Record::new(
+            name("wWw.ExAmple.cOM"),
+            Class::IN,
+            Ttl::new(60).unwrap(),
+            RData::Rrsig(signature),
+        ));
+        restore(&mut reply, &asked.name);
+        let Some(RData::Rrsig(restored)) = reply.answers.last().map(|record| &record.rdata) else {
+            panic!("{reply:?}");
+        };
+        assert!(restored.signer_name().eq_exact(&name("www.example.com")));
     }
 
     /// A reply whose question name is compressed is not ours, so the overwrite never runs on a span
