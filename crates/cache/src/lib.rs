@@ -22,7 +22,7 @@ use std::collections::hash_map::RandomState;
 use std::hash::BuildHasher;
 use std::sync::RwLock;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use ariadne_core::{CacheKey, Denial, Generation, NegativeAnswer, RecordSet, Validation, Value};
 use dns_proto::{Class, Name, RecordType};
@@ -453,6 +453,59 @@ impl NameEntry {
         Some((entry, freshness))
     }
 
+    /// The values a snapshot writes: the data of each type and the denial, live or inside the
+    /// stale window, and never a failure (`06-advanced-cache/03-persistent-cache.md`). `kept` says
+    /// which entries to write, which is where the caller applies the window and the moment
+    /// `store_names` came on.
+    fn saved(
+        &self,
+        mut kept: impl FnMut(Option<RecordType>, &Cached) -> Option<snapshot::Saved>,
+    ) -> Vec<snapshot::Saved> {
+        let slots = self
+            .types
+            .iter()
+            .map(|(rtype, entry)| (Some(*rtype), entry))
+            .chain(self.denial.as_ref().map(|entry| (None, entry)));
+        slots
+            .filter_map(|(slot, entry)| kept(slot, entry))
+            .collect()
+    }
+
+    /// Whether the name holds data: an entry of a type, or a denial. A name with failures alone
+    /// holds none, which is what a restore reads to know it may file beside them.
+    fn holds_data(&self) -> bool {
+        !self.types.is_empty() || self.denial.is_some()
+    }
+
+    /// File a restored value beside what the name holds, without the rules of an ordinary write:
+    /// under `slot`, or as the denial of the name where `slot` is `None`. The failures stay,
+    /// because they are newer than the file, and the restored value stands behind them as the
+    /// stale answer. Both marks of `02-prefetch.md` start clear, as for any write.
+    fn restore(
+        &mut self,
+        slot: Option<RecordType>,
+        value: Value,
+        ttl: Ttl,
+        expires_at: Instant,
+        tick: u64,
+    ) {
+        let cached = Cached {
+            value,
+            expires_at,
+            ttl,
+            validation: Validation::default(),
+            last_used: AtomicU64::new(tick),
+            claimed: AtomicBool::new(false),
+            asked: AtomicBool::new(false),
+        };
+        match slot {
+            Some(rtype) => {
+                self.types.insert(rtype, cached);
+            }
+            None => self.denial = Some(cached),
+        }
+    }
+
     /// The entry stored under `rtype`, live or not. The prefetch claim reads it.
     fn typed(&self, rtype: RecordType) -> Option<&Cached> {
         self.types.get(&rtype)
@@ -582,6 +635,69 @@ pub struct Peek {
     pub asked: bool,
 }
 
+/// What a restore did, name by name (`06-advanced-cache/03-persistent-cache.md`).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct Restored {
+    /// Names filed.
+    pub filed: usize,
+    /// Names left alone, because they held data an answer after the start brought.
+    pub kept: usize,
+    /// Values past the stale window, or at a moment the clock cannot give.
+    pub expired: usize,
+    /// Names admission or the size limit refused.
+    pub not_admitted: usize,
+    /// Names not reached, because a flush stopped the restore.
+    pub flushed: usize,
+}
+
+/// Why a whole snapshot was refused at the restore.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
+pub enum RestoreRefusal {
+    /// The wall clock reads earlier than the write, which a machine with no real-time clock does at
+    /// a start. Every expiry in the file would be read against the wrong moment.
+    #[error("the clock reads earlier than the moment the snapshot was written")]
+    ClockBehind,
+}
+
+/// The wall-clock seconds of `at`, by its distance from the pair `now` and `wall`, rounded down.
+fn wall_seconds(at: Instant, now: Instant, wall: Duration) -> i64 {
+    let moment = match at.checked_duration_since(now) {
+        Some(ahead) => wall.saturating_add(ahead),
+        None => wall.saturating_sub(now.saturating_duration_since(at)),
+    };
+    i64::try_from(moment.as_secs()).unwrap_or(i64::MAX)
+}
+
+/// The monotonic expiry and the stored time to live of a restored value, or `None` where it is
+/// past the stale window or at a moment the clock cannot give.
+fn restored_expiry(
+    saved: &snapshot::Saved,
+    now: Instant,
+    wall: Duration,
+    window: Duration,
+    maximum: Ttl,
+) -> Option<(Instant, Ttl)> {
+    let expires = Duration::from_secs(u64::try_from(saved.expires).ok()?);
+    let ttl = saved.ttl.min(maximum);
+    match expires.checked_sub(wall) {
+        // Live: what is left, rounded down against the exact wall clock, and never more than the
+        // running ceiling allows.
+        Some(left) => {
+            let left = Duration::from_secs(left.as_secs().min(u64::from(ttl.seconds())));
+            Some((now.checked_add(left)?, ttl))
+        }
+        // Past its time to live: it keeps its place in the window, so the window ends where it
+        // ended before the stop.
+        None => {
+            let ago = wall.saturating_sub(expires);
+            if ago >= window {
+                return None;
+            }
+            Some((now.checked_sub(ago)?, ttl))
+        }
+    }
+}
+
 /// The cache.
 ///
 /// Cheap to share: the shards are behind their own locks, so two threads
@@ -687,6 +803,185 @@ impl Cache {
     /// The TTL bounds in force right now.
     pub fn limits(&self) -> TtlLimits {
         TtlLimits::from_bits(self.limits.load(Ordering::Relaxed))
+    }
+
+    /// The largest snapshot a load reads, in bytes: four times the budget this cache runs with
+    /// (`06-advanced-cache/03-persistent-cache.md`). The shard count times the budget of one shard,
+    /// and not the setting, because a small setting on many cores gives a larger cache.
+    pub fn snapshot_limit(&self) -> u64 {
+        let shard = match self.shards.first().map(RwLock::read) {
+            Some(Ok(shard)) => shard.budget(),
+            Some(Err(poisoned)) => poisoned.into_inner().budget(),
+            None => 0,
+        };
+        (shard as u64)
+            .saturating_mul(self.shards.len() as u64)
+            .saturating_mul(4)
+    }
+
+    /// The bytes of a snapshot of `generation`, one shard at a time under its read lock
+    /// (`06-advanced-cache/03-persistent-cache.md`).
+    ///
+    /// Lookups run beside the walk, and an insert into a shard waits for the walk of that shard
+    /// alone. The wall clock and the monotonic clock are read once, as a pair, and each expiry
+    /// becomes wall-clock seconds by its distance from that pair, rounded down. What is left is
+    /// capped at the stored time to live, because an entry inserted during the walk expires later
+    /// than the pair allows. A value past the stale window, a failure, and an entry that arrived
+    /// before `since` stay out. `since` is the moment `store_names` last came on, so no name asked
+    /// while it was off reaches the disk.
+    pub fn write_snapshot(
+        &self,
+        generation: Generation,
+        identity: Vec<u8>,
+        since: Option<Instant>,
+    ) -> Vec<u8> {
+        // The wall clock first. A pause between the two reads then makes the wall moment earlier
+        // than the monotonic one, so an entry loses the pause rather than gaining it. Found by
+        // review.
+        let wall = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap_or(Duration::ZERO);
+        let now = Instant::now();
+        let written = i64::try_from(wall.as_secs()).unwrap_or(i64::MAX);
+        let window = self.stale_limits().span();
+        let tick = self.tick(now);
+        let mut blocks = Vec::new();
+        for shard in &self.shards {
+            let shard = match shard.read() {
+                Ok(shard) => shard,
+                Err(poisoned) => poisoned.into_inner(),
+            };
+            shard.blocks(
+                generation,
+                &mut blocks,
+                |slot, entry| {
+                    if !entry.within(now, window) {
+                        return None;
+                    }
+                    let arrived = entry
+                        .expires_at
+                        .checked_sub(Duration::from_secs(u64::from(entry.ttl.seconds())));
+                    if let (Some(since), Some(arrived)) = (since, arrived)
+                        && arrived < since
+                    {
+                        return None;
+                    }
+                    let held = match &entry.value {
+                        Value::Positive(set) => snapshot::Held::Records(set.clone()),
+                        Value::NoRecordsOfThisType(denial) => snapshot::Held::NoRecords {
+                            rtype: slot?,
+                            soa: denial.soa.clone(),
+                        },
+                        Value::NameDoesNotExist(denial) => snapshot::Held::NoName {
+                            soa: denial.soa.clone(),
+                        },
+                        Value::Failed => return None,
+                    };
+                    let expires = wall_seconds(entry.expires_at, now, wall)
+                        .min(written.saturating_add(i64::from(entry.ttl.seconds())));
+                    Some(snapshot::Saved {
+                        held,
+                        ttl: entry.ttl,
+                        expires,
+                        validation: entry.validation,
+                    })
+                },
+                tick,
+            );
+        }
+        snapshot::encode(&snapshot::Snapshot {
+            written,
+            identity,
+            blocks,
+        })
+    }
+
+    /// File each name of `snapshot` under `generation` (`06-advanced-cache/03-persistent-cache.md`).
+    ///
+    /// The rules, in the order of that file. A clock behind the write refuses the whole file. A name
+    /// that holds data here is left alone, because an answer that arrived after the start is newer.
+    /// A name with failures alone takes the file's values beside them. A live value keeps what is
+    /// left, capped by the running `maximum_ttl`, and the running `minimum_ttl` does not apply. A
+    /// value past its time to live keeps its place in the stale window, and one past the window is
+    /// counted `expired`. The admission count and the last use come back. Admission and the size
+    /// limit apply as to any insert. `going` answers false where a flush happened, and the restore
+    /// then stops and counts the rest `flushed`.
+    pub fn restore(
+        &self,
+        snapshot: &snapshot::Snapshot,
+        generation: Generation,
+        mut going: impl FnMut() -> bool,
+    ) -> Result<Restored, RestoreRefusal> {
+        let now = Instant::now();
+        let wall = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap_or(Duration::ZERO);
+        if (wall.as_secs() as i128) < i128::from(snapshot.written) {
+            return Err(RestoreRefusal::ClockBehind);
+        }
+        let window = self.stale_limits().span();
+        let maximum = self.limits().maximum;
+        let tick = self.tick(now);
+        let mut restored = Restored::default();
+        for (at, block) in snapshot.blocks.iter().enumerate() {
+            if !going() {
+                restored.flushed = snapshot.blocks.len() - at;
+                break;
+            }
+            // The decoder refuses a block the cache could not hold, and a snapshot built by hand
+            // passed no decoder. So the rule is asked again here. Found by review.
+            if !snapshot::holdable(block) {
+                restored.not_admitted += 1;
+                continue;
+            }
+            let mut values = Vec::new();
+            for saved in &block.values {
+                let Some((expires_at, ttl)) = restored_expiry(saved, now, wall, window, maximum)
+                else {
+                    restored.expired += 1;
+                    continue;
+                };
+                let (slot, value) = match &saved.held {
+                    snapshot::Held::Records(set) => {
+                        (Some(set.rtype()), Value::Positive(set.clone()))
+                    }
+                    snapshot::Held::NoRecords { rtype, soa } => (
+                        Some(*rtype),
+                        Value::NoRecordsOfThisType(Box::new(Denial::new(soa.clone()))),
+                    ),
+                    snapshot::Held::NoName { soa } => (
+                        None,
+                        Value::NameDoesNotExist(Box::new(Denial::new(soa.clone()))),
+                    ),
+                };
+                values.push((slot, value, ttl, expires_at));
+            }
+            if values.is_empty() {
+                continue;
+            }
+            let key = CacheKey::new(block.name.clone(), block.class, generation);
+            let hash = self.counted(&key);
+            let idle_tick = tick.saturating_sub(u64::from(block.idle).saturating_mul(1_000));
+            let mut shard = match self.shard_for(&key).write() {
+                Ok(shard) => shard,
+                Err(poisoned) => poisoned.into_inner(),
+            };
+            if shard.holds_data(&key) {
+                restored.kept += 1;
+                continue;
+            }
+            for _ in 0..block.wanted {
+                shard.record(hash);
+            }
+            // The last use comes back as the restore's moment less the idle time, so the eviction
+            // sample still finds the cold names first. The shard itself works at the real moment.
+            let filed = shard.restore(key, hash, values, Moment { now, window, tick }, idle_tick);
+            match filed {
+                true => restored.filed += 1,
+                false => restored.not_admitted += 1,
+            }
+        }
+        Ok(restored)
     }
 
     /// The stale window and answer time to live in force right now.
@@ -1125,6 +1420,7 @@ impl Cache {
 #[allow(clippy::unwrap_used, clippy::expect_used)]
 mod tests {
     use super::*;
+    use crate::snapshot;
     use ariadne_core::{Denial, Generation, NegativeAnswer};
     use dns_proto::{Class, Name, RData, Record};
     use std::net::Ipv4Addr;
@@ -2941,6 +3237,290 @@ mod tests {
                 .expect("held")
                 .asked,
             "a write starts unasked"
+        );
+    }
+
+    /// A cache with a stale window of a minute, and one of `shards` shards and `bytes`.
+    fn snapshot_cache() -> Cache {
+        stale_cache()
+    }
+
+    /// Fill a cache with a set, a NODATA, a denial of a name and an alias, all asked for.
+    fn filled(cache: &Cache, now: Instant) {
+        assert!(miss_then_insert(cache, addresses(EXAMPLE, 300, 2), now));
+        cache.record(&key(EXAMPLE));
+        assert!(deny_type(cache, EXAMPLE, RecordType::MX, 120, now));
+        let gone = host(40);
+        cache.record(&key(&gone));
+        assert!(deny_name(cache, &gone, 200, now));
+        let aliased = host(41);
+        cache.record(&key(&aliased));
+        assert!(cache.insert(Generation::INITIAL, alias(&aliased, 300), now));
+    }
+
+    fn restore_into(bytes: &[u8]) -> (Cache, Restored) {
+        let read = snapshot::decode(bytes).expect("a file this build wrote");
+        let fresh = snapshot_cache();
+        let restored = fresh
+            .restore(&read, Generation::INITIAL, || true)
+            .expect("the clock is not behind");
+        (fresh, restored)
+    }
+
+    /// Every kind of value survives a write and a restore, with the time it had left, and the name
+    /// keeps the admission count it earned.
+    #[test]
+    fn a_snapshot_restores_every_kind_of_value() {
+        let cache = snapshot_cache();
+        let now = Instant::now();
+        filled(&cache, now);
+        let bytes = cache.write_snapshot(Generation::INITIAL, b"identity".to_vec(), None);
+        let (fresh, restored) = restore_into(&bytes);
+        assert_eq!(restored.filed, 3, "{restored:?}");
+        let later = Instant::now();
+        let a = fresh
+            .get(&key(EXAMPLE), RecordType::A, later)
+            .expect("the set");
+        assert!(a.set().is_some() && a.ttl.seconds() >= 298, "{a:?}");
+        let mx = fresh
+            .get(&key(EXAMPLE), RecordType::MX, later)
+            .expect("the NODATA");
+        assert!(matches!(mx.value, Value::NoRecordsOfThisType(_)));
+        let gone = fresh
+            .get(&key(&host(40)), RecordType::A, later)
+            .expect("the denial");
+        assert!(matches!(gone.value, Value::NameDoesNotExist(_)));
+        assert!(
+            fresh
+                .get(&key(&host(41)), RecordType::CNAME, later)
+                .is_some()
+        );
+        assert_eq!(
+            fresh.times_asked(&key(EXAMPLE)),
+            cache.times_asked(&key(EXAMPLE)),
+            "the admission count came back"
+        );
+    }
+
+    /// A failure, an older generation and a value past the window stay out of the file.
+    #[test]
+    fn failures_old_generations_and_dead_values_are_not_written() {
+        let cache = snapshot_cache();
+        let now = Instant::now();
+        assert!(fail(&cache, EXAMPLE, RecordType::A, 30, now));
+        assert!(cache.insert(Generation::new(9), addresses(&host(1), 300, 1), now));
+        let read = snapshot::decode(&cache.write_snapshot(Generation::INITIAL, Vec::new(), None))
+            .expect("a file");
+        assert!(read.blocks.is_empty(), "{read:?}");
+    }
+
+    /// A name that holds data is left alone, and a name that holds failures alone takes the file's
+    /// data beside them, which then stands behind the failure as the stale answer.
+    #[test]
+    fn a_restore_leaves_data_alone_and_files_beside_a_failure() {
+        let cache = snapshot_cache();
+        let now = Instant::now();
+        filled(&cache, now);
+        let read = snapshot::decode(&cache.write_snapshot(Generation::INITIAL, Vec::new(), None))
+            .expect("a file");
+
+        let fresh = snapshot_cache();
+        assert!(miss_then_insert(&fresh, addresses(EXAMPLE, 60, 1), now));
+        assert!(fail(&fresh, &host(40), RecordType::A, 30, now));
+        let restored = fresh.restore(&read, Generation::INITIAL, || true).unwrap();
+        assert_eq!(restored.kept, 1, "{restored:?}");
+        let a = fresh
+            .get(&key(EXAMPLE), RecordType::A, now)
+            .expect("the newer set");
+        assert_eq!(a.stored.seconds(), 60, "the answer after the start stayed");
+        let held = fresh
+            .get(&key(&host(40)), RecordType::A, now)
+            .expect("the failure");
+        assert!(
+            matches!(held.value, Value::Failed),
+            "the newer failure stays"
+        );
+        assert!(
+            fresh.shards[0].read().unwrap().holds_data(&key(&host(40))),
+            "the file's denial stands behind it"
+        );
+    }
+
+    /// A value past its time to live keeps its place in the stale window, and one past the window
+    /// is skipped and counted.
+    #[test]
+    fn a_restore_keeps_the_stale_window() {
+        let cache = snapshot_cache();
+        let now = Instant::now();
+        let mut read = snapshot::decode(&{
+            assert!(miss_then_insert(&cache, addresses(EXAMPLE, 300, 1), now));
+            cache.write_snapshot(Generation::INITIAL, Vec::new(), None)
+        })
+        .unwrap();
+        // Expired twenty seconds ago, inside the minute of the window; and a second name past it.
+        let mut dead = read.blocks[0].clone();
+        dead.name = name(&host(7));
+        dead.values[0].held = snapshot::Held::Records(addresses(&host(7), 300, 1));
+        read.blocks[0].values[0].expires = read.written - 20;
+        dead.values[0].expires = read.written - 120;
+        read.blocks.push(dead);
+
+        let fresh = snapshot_cache();
+        let restored = fresh.restore(&read, Generation::INITIAL, || true).unwrap();
+        assert_eq!((restored.filed, restored.expired), (1, 1), "{restored:?}");
+        let later = Instant::now();
+        assert!(fresh.get(&key(EXAMPLE), RecordType::A, later).is_none());
+        let stale = fresh
+            .get_or_stale(&key(EXAMPLE), RecordType::A, later)
+            .expect("the stale answer");
+        assert_eq!(stale.freshness, Freshness::Stale);
+        // The window ends where it ended before the stop: a minute after the expiry, which was
+        // twenty seconds before the load. Found by review.
+        let gone = later + Duration::from_secs(41);
+        assert!(
+            fresh
+                .get_or_stale(&key(EXAMPLE), RecordType::A, gone)
+                .is_none()
+        );
+        let inside = later + Duration::from_secs(38);
+        assert!(
+            fresh
+                .get_or_stale(&key(EXAMPLE), RecordType::A, inside)
+                .is_some()
+        );
+    }
+
+    /// A clock that reads earlier than the write refuses the whole file.
+    #[test]
+    fn a_clock_behind_the_write_refuses_the_file() {
+        let cache = snapshot_cache();
+        let mut read =
+            snapshot::decode(&cache.write_snapshot(Generation::INITIAL, Vec::new(), None)).unwrap();
+        read.written += 3_600;
+        assert_eq!(
+            snapshot_cache().restore(&read, Generation::INITIAL, || true),
+            Err(RestoreRefusal::ClockBehind)
+        );
+    }
+
+    /// The running ceiling caps a restored entry, and the running floor does not raise one.
+    #[test]
+    fn the_running_maximum_caps_a_restored_entry() {
+        let cache = snapshot_cache();
+        let now = Instant::now();
+        assert!(miss_then_insert(&cache, addresses(EXAMPLE, 3_000, 1), now));
+        let read =
+            snapshot::decode(&cache.write_snapshot(Generation::INITIAL, Vec::new(), None)).unwrap();
+        let on = StaleLimits::new(Ttl::new(60).unwrap(), Ttl::new(30).unwrap()).unwrap();
+        let fresh = Cache::with_shards(
+            1,
+            TtlLimits {
+                minimum: Ttl::new(5_000).unwrap(),
+                maximum: Ttl::new(600).unwrap(),
+            },
+            on,
+            Cache::DEFAULT_BYTES,
+        );
+        fresh.restore(&read, Generation::INITIAL, || true).unwrap();
+        let hit = fresh
+            .get(&key(EXAMPLE), RecordType::A, now)
+            .expect("restored");
+        assert!(
+            hit.ttl.seconds() <= 600 && hit.stored.seconds() == 600,
+            "{hit:?}"
+        );
+        // The expiry was capped, not only the time a hit reports. Found by review.
+        let past = Instant::now() + Duration::from_secs(601);
+        assert!(fresh.get(&key(EXAMPLE), RecordType::A, past).is_none());
+    }
+
+    /// A block the cache could not hold is refused by the restore too, where a snapshot was built
+    /// by hand rather than decoded. Found by review.
+    #[test]
+    fn a_restore_refuses_a_block_the_cache_could_not_hold() {
+        let cache = snapshot_cache();
+        let now = Instant::now();
+        filled(&cache, now);
+        let mut read =
+            snapshot::decode(&cache.write_snapshot(Generation::INITIAL, Vec::new(), None)).unwrap();
+        let denial = read
+            .blocks
+            .iter()
+            .flat_map(|block| &block.values)
+            .find(|saved| matches!(saved.held, snapshot::Held::NoName { .. }))
+            .cloned()
+            .unwrap();
+        let with_a_set = read
+            .blocks
+            .iter_mut()
+            .find(|block| block.name == name(EXAMPLE))
+            .unwrap();
+        with_a_set.values.push(denial);
+        let restored = snapshot_cache()
+            .restore(&read, Generation::INITIAL, || true)
+            .unwrap();
+        assert_eq!(restored.not_admitted, 1, "{restored:?}");
+    }
+
+    /// A flush stops the restore, and the rest is counted as flushed.
+    #[test]
+    fn a_flush_stops_the_restore() {
+        let cache = snapshot_cache();
+        let now = Instant::now();
+        filled(&cache, now);
+        let read =
+            snapshot::decode(&cache.write_snapshot(Generation::INITIAL, Vec::new(), None)).unwrap();
+        let mut left = 1;
+        let restored = snapshot_cache()
+            .restore(&read, Generation::INITIAL, || {
+                let going = left > 0;
+                left -= 1;
+                going
+            })
+            .unwrap();
+        assert_eq!((restored.filed, restored.flushed), (1, 2), "{restored:?}");
+    }
+
+    /// What arrived before `store_names` came on stays out of the file.
+    #[test]
+    fn what_arrived_before_store_names_came_on_is_not_written() {
+        let cache = snapshot_cache();
+        let now = Instant::now();
+        assert!(miss_then_insert(&cache, addresses(EXAMPLE, 300, 1), now));
+        let read = snapshot::decode(&cache.write_snapshot(
+            Generation::INITIAL,
+            Vec::new(),
+            Some(Instant::now() + Duration::from_secs(1)),
+        ))
+        .unwrap();
+        assert!(read.blocks.is_empty());
+    }
+
+    /// The limit is four times the budget the cache runs with, and a cache full of its smallest
+    /// entries writes a file under half of it.
+    #[test]
+    fn a_full_cache_of_small_entries_fits_under_half_the_limit() {
+        let cache = Cache::with_shards(
+            2,
+            TtlLimits::default(),
+            StaleLimits::OFF,
+            Cache::MIN_SHARD_BYTES,
+        );
+        assert_eq!(
+            cache.snapshot_limit(),
+            4 * 2 * Cache::MIN_SHARD_BYTES as u64
+        );
+        let now = Instant::now();
+        for n in 0..4_000 {
+            let wire = host(n);
+            miss_then_insert(&cache, addresses(&wire, 300, 1), now);
+        }
+        let bytes = cache.write_snapshot(Generation::INITIAL, Vec::new(), None);
+        assert!(
+            (bytes.len() as u64) < cache.snapshot_limit() / 2,
+            "{} bytes against a limit of {}",
+            bytes.len(),
+            cache.snapshot_limit()
         );
     }
 

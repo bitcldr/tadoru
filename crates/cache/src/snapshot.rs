@@ -325,6 +325,25 @@ pub fn decode(bytes: &[u8]) -> Result<Snapshot, SnapshotProblem> {
     })
 }
 
+/// Whether `block` is one the cache could hold: one value at least, one per type, a denial of the
+/// name and a positive alias each alone, and every value about the block's name and class.
+pub(crate) fn holdable(block: &Block) -> bool {
+    let mut types: Vec<u16> = Vec::new();
+    for saved in &block.values {
+        let rtype = saved.held.rtype();
+        if types.contains(&rtype) || !saved.belongs_to(&block.name, block.class) {
+            return false;
+        }
+        types.push(rtype);
+    }
+    let alone = block.values.iter().any(|saved| match &saved.held {
+        Held::NoName { .. } => true,
+        Held::Records(set) => set.rtype() == RecordType::CNAME,
+        Held::NoRecords { .. } => false,
+    });
+    !block.values.is_empty() && !(alone && block.values.len() > 1)
+}
+
 /// A cursor over the checked body.
 struct Reader<'a> {
     body: &'a [u8],

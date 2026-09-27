@@ -475,9 +475,9 @@ ownership table gains a row: `cache/snapshot.bin`, written by the snapshot task 
 - [x] `cache::snapshot`: `encode`, `decode` and `SnapshotProblem`, with the eight rules of the
       decoder, and `blake3` in `crates/cache/Cargo.toml`.
 - [x] The new `description` of the `cache` crate, in the same commit.
-- [ ] `Cache::write_snapshot`, one shard at a time under its read lock, writing only the current
+- [x] `Cache::write_snapshot`, one shard at a time under its read lock, writing only the current
       generation and capping what is left at `ttl`.
-- [ ] `Cache::restore`, with each rule of "How it is loaded", and `Cache::snapshot_limit`.
+- [x] `Cache::restore`, with each rule of "How it is loaded", and `Cache::snapshot_limit`.
 - [ ] `AnswerIdentity::of` with an exhaustive destructure of `Settings`, and
       `AnswerIdentity::to_bytes`.
 - [ ] `Policy::cache_generation_after` rewritten on top of `AnswerIdentity`, with its existing
@@ -498,14 +498,14 @@ ownership table gains a row: `cache/snapshot.bin`, written by the snapshot task 
 - [ ] `telemetry.sqlite` and its journal files created at mode 0600, and an existing file moved to
       it at start. A change to the query log of phase 04, decided with this file.
 - [ ] The five metrics in `cache::telemetry`.
-- [ ] The stale rules of the restore (waits on `StaleLimits` from `01-serve-stale.md`).
+- [x] The stale rules of the restore (waits on `StaleLimits` from `01-serve-stale.md`).
 - [ ] The deletion after a flush, and the restore stopping on `ariadne_core::Flushes` (needs the
       flush and the counter from `04-cache-api.md`, which comes after this file in the feature
       order). The rest of the snapshot task ships first. Until 04 lands, no flush exists, so no rule
       is missing.
 - [x] The fuzz target `snapshot_decode` in `crates/cache/fuzz/`, with the seeds written by the
       encoder: `ARIADNE_WRITE_FUZZ_SEEDS=1 cargo test -p cache seeds`.
-- [ ] The fuzz target restoring each accepted name into a small cache and finding every value
+- [x] The fuzz target restoring each accepted name into a small cache and finding every value
       there, with `Cache::restore`.
 - [x] `crates/cache/tests/regressions.rs`, which replays `fuzz/regressions/snapshot_decode/`.
       Its first two inputs were written by the encoder, because each needs a correct checksum: a
