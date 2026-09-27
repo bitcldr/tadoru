@@ -4782,7 +4782,7 @@ impl Reached<'_> {
     /// A signature of a set that is not in the answer at all stays for nobody either, which review
     /// found on the second reading.
     fn signs_a_set_that_stays(&self, record: &Record<'_>, answer: &[Record<'_>]) -> bool {
-        let Some(covered) = covered_type(&record.rdata) else {
+        let Some(covered) = type_covered(&record.rdata) else {
             return false;
         };
         answer.iter().any(|signed| {
@@ -4814,16 +4814,15 @@ fn dname_rewrite(rdata: &RData<'_>) -> Option<Name<'static>> {
     (end == unknown.data().len()).then(|| target.into_owned())
 }
 
-/// The type a signature covers, read out of the first field of its payload.
+/// The type a signature covers (RFC 4034 section 3.1.1), or `None` for a record that is not one.
 ///
-/// RFC 4034 section 3.1 puts the covered type first, in two octets. Phase 07 holds the rest of the
-/// record, and this reads the one field the answer scrub needs.
-fn covered_type(rdata: &RData<'_>) -> Option<RecordType> {
-    let RData::Unknown(unknown) = rdata else {
-        return None;
-    };
-    let first: [u8; 2] = unknown.data().get(..2)?.try_into().ok()?;
-    Some(RecordType::new(u16::from_be_bytes(first)))
+/// A signature is `RData::Rrsig`, typed since phase 07, and never `RData::Unknown`: the parser
+/// types every record of the type, and `UnknownRdata::new` refuses it.
+fn type_covered(rdata: &RData<'_>) -> Option<RecordType> {
+    match rdata {
+        RData::Rrsig(signature) => Some(signature.type_covered()),
+        _ => None,
+    }
 }
 
 /// The chain of an answer, walked by CNAME owner from the question's name.
@@ -8907,20 +8906,25 @@ mod tests {
         }
     }
 
-    /// A signature over the records of `covered` at `owner`.
-    ///
-    /// The payload is the covered type and nothing else, because no code reads further into one
-    /// yet. Phase 07 holds the whole record (`crates/dns-proto/src/record_type.rs`).
+    /// A signature over the records of `covered` at `owner`. The scrub reads the covered type
+    /// alone, so the other fields hold any value.
     fn signature_over(owner: &str, covered: RecordType) -> Record<'static> {
+        let signature = dns_proto::Rrsig::new(
+            covered,
+            dns_proto::Algorithm::ECDSAP256SHA256,
+            2,
+            300,
+            2,
+            1,
+            7,
+            name_of(owner),
+            vec![0xAA; 64],
+        );
         Record {
             name: name_of(owner),
             class: Class::IN,
             ttl: Ttl::new(300).expect("a lifetime this test wrote"),
-            rdata: RData::Unknown(
-                dns_proto::UnknownRdata::new(RecordType::RRSIG, &covered.value().to_be_bytes())
-                    .expect("a payload this test wrote")
-                    .into_owned(),
-            ),
+            rdata: RData::Rrsig(signature),
         }
     }
 

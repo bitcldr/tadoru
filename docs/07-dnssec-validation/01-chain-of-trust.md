@@ -209,8 +209,8 @@ pub struct Rrsig<'a> {
     algorithm: Algorithm,
     labels: u8,
     original_ttl: u32,
-    expiration: u32,
-    inception: u32,
+        signature_expiration: u32,
+    signature_inception: u32,
     key_tag: u16,
     signer_name: Name<'a>,
     signature: Cow<'a, [u8]>,
@@ -242,16 +242,19 @@ impl DnskeyFlags {
 ```
 
 The field names follow the rule in `06-rust-style.md` for the wire crates. Each is the RFC's field
-name, in lower case. `expiration` and `inception` drop the "Signature" that every RRSIG field
-carries in the RFC. `signer_name` keeps "name", because the record also holds a signature.
+name, in lower case, so `signature_expiration` and `signature_inception` keep the word the RFC gives
+them. The plan dropped it, and review held the fields to the rule. That rule lets a reader of RFC 4034
+section 3.1 find each field by its name.
 
 Two names here are the names the whole phase uses. The algorithm number is `dns_proto::Algorithm`,
 and `02-signature-validation.md` and `04-trust-anchors.md` use that type. The Signer's Name of an
 RRSIG is read with `Rrsig::signer_name()`, and every file of the phase calls that accessor.
 
-The fields are private, and each record has one accessor per field. A constructor takes every field
-and answers `None` where the record cannot exist. That is an RRSIG whose Type Covered is a
-question-only type or OPT. A DNSKEY with a Protocol other than 3 still parses and round-trips. RFC
+The fields are private, and each record has one accessor per field. A constructor takes every field.
+The parser reads the layout and nothing more, so a record a validator cannot use still reads: an
+RRSIG over a question-only type or OPT, and a key or a digest of no bytes. The plan refused those,
+and review found that one such record in a referral then cost the whole reply. A DNSKEY with a
+Protocol other than 3 still parses and round-trips as well. RFC
 4034 section 2.1.2 makes such a key invalid for validation rather than the record malformed, so
 Chase uses no such key.
 
@@ -260,9 +263,8 @@ Chase uses no such key.
 
 Three rules come from the wire:
 
-- **Every byte is accounted for.** The parser refuses a payload shorter than the fixed fields. It
-  also refuses a DS digest or a DNSKEY key of zero bytes. A payload that does not read is a
-  `ProtoError`, as it is for every typed variant.
+- **Every byte is accounted for.** The parser refuses a payload shorter than the fixed fields. A
+  payload that does not read is a `ProtoError`, as it is for every typed variant.
 - **The Signer's Name is read with compression and written without it.** RFC 4034 section 3.1.7
   forbids compression on the sending side and is silent about a receiver. The parser reads a name the
   way it reads the target of an NS record. `RData::write_compressed` writes it in full and records
@@ -276,6 +278,16 @@ Three rules come from the wire:
 targets `rdata_parse`, `record_parse` and `message_parse` gain seeds of each type. The round-trip
 property of RFC 3597 still holds for an unknown algorithm or digest type, because the payload keeps
 every byte.
+
+What was built, in `dns-proto/src/dnssec.rs`. The text form follows RFC 4034 sections 2.2, 3.2 and 5.3: the numbers, then the key or the signature in
+base64 and the digest in hexadecimal. The two times of an RRSIG print as `YYYYMMDDHHmmSS` in UTC,
+the form the RFC's own examples use. `RecordType` gains `DNSKEY`, and DS, RRSIG and DNSKEY join the
+table of names. So each prints and reads by its mnemonic rather than as `TYPE43`. The answer scrub
+of the pipeline read the covered type of an RRSIG out of `RData::Unknown`. That read `None` for
+every typed signature, which dropped the signatures of a forwarded answer, so `type_covered` in `pipeline`
+reads `Rrsig::type_covered` now. The case restore of `05-recursive-resolver/04-case-randomization.md`
+puts the Signer's Name back as well, through `Rrsig::with_signer_name`. A server that compresses
+that name points it at the question, which carries the random case.
 
 NSEC, NSEC3 and NSEC3PARAM are typed by `03-denial-of-existence.md`. CDS and CDNSKEY
 ([RFC 7344](https://datatracker.ietf.org/doc/html/rfc7344)) have the layouts of DS and DNSKEY. They
@@ -977,12 +989,12 @@ Each row is an interface. The shape is this file's proposal, and the owner decid
 
 The order is the build order. Each line is one commit.
 
-- [ ] `Algorithm`, `DigestType` and `DnskeyFlags` in `dns-proto`, with the known values as associated
+- [x] `Algorithm`, `DigestType` and `DnskeyFlags` in `dns-proto`, with the known values as associated
       constants, a `Display` that names them, and the three flag accessors.
-- [ ] `RData::Dnskey`, `RData::Ds` and `RData::Rrsig`, parsed and written, with private fields, one
+- [x] `RData::Dnskey`, `RData::Ds` and `RData::Rrsig`, parsed and written, with private fields, one
       accessor per field and a constructor that refuses what cannot exist. `UnknownRdata::new`
       refuses the three types. The Signer's Name is read with compression and written without it.
-- [ ] Tests of the three records against hand-written bytes from RFC 4034 sections 2.3, 3.3 and 5.4,
+- [x] Tests of the three records against hand-written bytes from RFC 4034 sections 2.3, 3.3 and 5.4,
       a record of each with an unknown algorithm that round-trips, and seeds of each type in the
       `rdata_parse`, `record_parse` and `message_parse` fuzz targets.
 - [ ] `Validation` with the five variants, `Unsigned`, `Fault` with this file's variants, `Undecided`,

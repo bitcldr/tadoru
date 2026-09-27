@@ -19,6 +19,7 @@ use std::borrow::Cow;
 use std::net::{Ipv4Addr, Ipv6Addr};
 
 use crate::compress::NameOffsets;
+use crate::dnssec::{Algorithm, DigestType, Dnskey, DnskeyFlags, Ds, Rrsig};
 use crate::{Name, ProtoError, RecordType};
 
 /// A resource record's payload, parsed for the types we know and preserved
@@ -62,6 +63,12 @@ pub enum RData<'a> {
         port: u16,
         target: Name<'a>,
     },
+    /// A zone's public key (RFC 4034 section 2).
+    Dnskey(Dnskey<'a>),
+    /// A signature over one record set (RFC 4034 section 3).
+    Rrsig(Rrsig<'a>),
+    /// A digest of a child zone's key, held by the parent (RFC 4034 section 5).
+    Ds(Ds<'a>),
     /// Any type we do not parse. OPT is *not* among them. It is refused at every
     /// construction point, because it is message metadata and not record data.
     /// `Message` routes it to `Edns` instead.
@@ -199,6 +206,9 @@ const fn is_typed(rtype: RecordType) -> bool {
             | RecordType::TXT
             | RecordType::SRV
             | RecordType::MINFO
+            | RecordType::DNSKEY
+            | RecordType::RRSIG
+            | RecordType::DS
     ) || is_mail_name(rtype)
 }
 
@@ -350,6 +360,9 @@ impl fmt::Display for RData<'_> {
                 }
                 Ok(())
             }
+            Self::Dnskey(key) => write!(f, "{key}"),
+            Self::Rrsig(sig) => write!(f, "{sig}"),
+            Self::Ds(ds) => write!(f, "{ds}"),
             Self::Unknown(unknown) => {
                 write!(f, "\\# {}", unknown.data().len())?;
                 if !unknown.data().is_empty() {
@@ -451,6 +464,49 @@ impl<'a> RData<'a> {
                 port: reader.u16()?,
                 target: reader.name()?,
             },
+            RecordType::DNSKEY => {
+                let flags = DnskeyFlags::new(reader.u16()?);
+                let [protocol, algorithm] = reader.array::<2>()?;
+                Self::Dnskey(Dnskey::new(
+                    flags,
+                    protocol,
+                    Algorithm::new(algorithm),
+                    reader.rest(),
+                ))
+            }
+            RecordType::RRSIG => {
+                let type_covered = RecordType::new(reader.u16()?);
+                let [algorithm, labels] = reader.array::<2>()?;
+                let original_ttl = reader.u32()?;
+                let signature_expiration = reader.u32()?;
+                let signature_inception = reader.u32()?;
+                let key_tag = reader.u16()?;
+                // Read the way the target of an NS record is read, pointer and all. RFC 4034
+                // section 3.1.7 binds the sender alone, and the check reads the name in full
+                // whatever form it arrived in.
+                let signer_name = reader.name()?;
+                Self::Rrsig(Rrsig::new(
+                    type_covered,
+                    Algorithm::new(algorithm),
+                    labels,
+                    original_ttl,
+                    signature_expiration,
+                    signature_inception,
+                    key_tag,
+                    signer_name,
+                    reader.rest(),
+                ))
+            }
+            RecordType::DS => {
+                let key_tag = reader.u16()?;
+                let [algorithm, digest_type] = reader.array::<2>()?;
+                Self::Ds(Ds::new(
+                    key_tag,
+                    Algorithm::new(algorithm),
+                    DigestType::new(digest_type),
+                    reader.rest(),
+                ))
+            }
             // Everything else, preserved byte for byte. Constructed directly
             // rather than through `UnknownRdata::new`. Reaching this arm already
             // proves the type has no typed variant, and the check above ruled
@@ -491,6 +547,9 @@ impl<'a> RData<'a> {
             Self::MailName(mail) => mail.name().wire_len(),
             Self::Minfo { rmailbx, emailbx } => rmailbx.wire_len() + emailbx.wire_len(),
             Self::Srv { target, .. } => target.wire_len(),
+            Self::Dnskey(key) => key.public_key().len(),
+            Self::Rrsig(sig) => sig.signer_name().wire_len() + sig.signature().len(),
+            Self::Ds(ds) => ds.digest().len(),
             Self::Unknown(unknown) => unknown.data().len(),
         }
     }
@@ -531,6 +590,9 @@ impl<'a> RData<'a> {
                 port,
                 target: target.into_owned(),
             },
+            Self::Dnskey(key) => RData::Dnskey(key.into_owned()),
+            Self::Rrsig(sig) => RData::Rrsig(sig.into_owned()),
+            Self::Ds(ds) => RData::Ds(ds.into_owned()),
             Self::Unknown(unknown) => RData::Unknown(unknown.into_owned()),
         }
     }
@@ -549,6 +611,9 @@ impl<'a> RData<'a> {
             Self::MailName(mail) => mail.record_type(),
             Self::Minfo { .. } => RecordType::MINFO,
             Self::Srv { .. } => RecordType::SRV,
+            Self::Dnskey(_) => RecordType::DNSKEY,
+            Self::Rrsig(_) => RecordType::RRSIG,
+            Self::Ds(_) => RecordType::DS,
             Self::Unknown(unknown) => unknown.record_type(),
         }
     }
@@ -610,6 +675,9 @@ impl<'a> RData<'a> {
                 // allowed a pointer can aim at it.
                 target.write_uncompressed(out, offsets);
             }
+            Self::Dnskey(key) => key.write(out),
+            Self::Rrsig(sig) => sig.write(out),
+            Self::Ds(ds) => ds.write(out),
             Self::Unknown(unknown) => out.extend_from_slice(unknown.data()),
         }
     }
