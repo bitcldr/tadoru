@@ -464,10 +464,9 @@ impl CandidateKeys {
     pub fn revocation(
         &self,
         anchor: &Dnskey<'_>,
-        set: &RecordSet,
         now: SerialTime,
         budget: &mut CryptoBudget,
-    ) -> bool;
+    ) -> Result<bool, Limit>;
 }
 ```
 
@@ -586,12 +585,12 @@ names the key size. A key over 4096 bits is past the limit of RFC 5702 section 2
 impl CandidateKeys {
     /// Which keys of this set the DS set `ds` names, by RFC 4034 section 5.2 and RFC 6840
     /// section 5.2. `ds` is authenticated already: the parent's keys verified it.
-    pub fn match_ds(&self, ds: &RecordSet) -> DsMatch;
+    pub fn match_ds(self, ds: &RecordSet) -> DsMatch;
 
     /// The same for a trust anchor given as DNSKEY records rather than DS records. A key matches
     /// only where its owner, algorithm and whole public key equal the anchor's. The key tag is
     /// never enough, because two keys can share one.
-    pub fn match_anchor(&self, anchors: &[Dnskey<'_>]) -> DsMatch;
+    pub fn match_anchor(self, anchors: &[Dnskey<'_>]) -> DsMatch;
 }
 
 pub enum DsMatch {
@@ -607,10 +606,10 @@ pub enum DsMatch {
 pub enum UnsupportedWhy { Algorithm(Algorithm), Digest(DigestType) }
 pub enum Unmatched { NoKey, DigestMismatch, NotZoneKey, Revoked, KeySize, Malformed, Algorithm }
 
-/// The keys of a candidate set that a DS or an anchor matched, as positions in that set. Only
-/// `CandidateKeys::match_ds` and `match_anchor` build one, so `authenticate` never takes a key
-/// nobody matched.
-pub struct EntryKeys { keys: Vec<usize> }
+/// A candidate set with the keys a DS or an anchor matched in it. The matches consume the
+/// candidates, so the positions cannot be read against another set, and `authenticate` never takes
+/// a key nobody matched.
+pub struct EntryKeys { candidates: CandidateKeys, keys: Vec<usize> }
 ```
 
 The steps:
@@ -667,13 +666,12 @@ impl ZoneKeys {
     ) -> Result<Verified, Unverified>;
 }
 
-impl CandidateKeys {
-    /// Authenticate the DNSKEY set these keys came from. A signature counts only where its key is
-    /// one of `entry` (RFC 4035 section 5.3.1, and RFC 4035 section 5.2 for the DS link).
+impl EntryKeys {
+    /// Authenticate the DNSKEY set the candidates came from. A signature counts only where its key
+    /// is one the DS or the anchor matched (RFC 4035 section 5.3.1, and RFC 4035 section 5.2 for the
+    /// DS link).
     pub fn authenticate(
         self,
-        set: &RecordSet,
-        entry: &EntryKeys,
         now: SerialTime,
         budget: &mut CryptoBudget,
     ) -> Result<(ZoneKeys, Verified), Unverified>;
@@ -774,6 +772,15 @@ Review of what was built found eight holes, and each is closed in the code:
 - The usable keys of one tag and algorithm sort before the unusable ones, so a signature finds them
   with a binary search. Without this, hundreds of revoked keys of one tag cost every signature a
   scan.
+
+Review of `authenticate` and `revocation` found five more. `CandidateKeys` keeps the DNSKEY set
+it was read from, so neither call takes a set. A caller cannot check one set and take the keys of
+another. The matches consume the candidates and return `EntryKeys` with them inside, so the
+positions of one set cannot mark the keys of another. `revocation` answers `Err(Limit)` where a
+bound ended the check. Signatures planted before the real one can spend the set's calls, and a
+"no" keeps a revoked anchor in use. `check` tests the signer before it looks for keys. And
+`revocation` tries every revoked key with the anchor's public key, because two can differ in their
+other flags.
 
 `authenticate` runs the same steps with two changes. The owner of the set is the zone. And the
 signature must be by one of `entry`, which holds the keys the DS or the anchor matched. On success
@@ -1067,7 +1074,7 @@ measured choices. The blocking pool is the safe choice until there is a measurem
 - [x] `ZoneKeys::verify` with the five steps in their order, `Verified` with its TTL and its
       expansion, and `Unverified` with the furthest reason. The same commit removes the
       `dead_code` allowance on `mod crypto` in `crates/resolver/src/lib.rs`.
-- [ ] `CandidateKeys::authenticate` building `ZoneKeys`, the revoked key refused there, and
+- [x] `CandidateKeys::authenticate` building `ZoneKeys`, the revoked key refused there, and
       `CandidateKeys::revocation` for `04-trust-anchors.md`.
 - [ ] `CryptoLimits`, `CryptoBudget` and `Limit`, reserved before each call, and the resolution that
       stops validating after a bound (needs `Walk` to carry them, from `01-chain-of-trust.md`).
@@ -1079,7 +1086,7 @@ measured choices. The blocking pool is the safe choice until there is a measurem
 - [ ] The callers run `verify`, `authenticate` and `revocation` on `spawn_blocking`, with the keys
       behind an `Arc` and the budget moved in and back (needs the callers in
       `01-chain-of-trust.md`).
-- [ ] The KeyTrap test: a zone built by the test with 64 keys of one tag and 64 signatures. The set
+- [x] The KeyTrap test: a zone built by the test with 64 keys of one tag and 64 signatures. The set
       ends `Spent(PerSet)` after 8 calls to ring, and a resolution of eight such sets makes at most
       16 failed calls.
 - [ ] The fuzz target `signature_check` in `crates/resolver/fuzz`. It reads a DNSKEY set, an RRSIG

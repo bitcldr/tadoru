@@ -67,6 +67,7 @@ pub enum Unusable {
 
 /// One key of a DNSKEY set, read once, however many signatures or DS records name it.
 #[derive(Debug)]
+#[cfg_attr(test, derive(Clone))]
 pub(crate) struct Key {
     pub(crate) tag: u16,
     pub(crate) algorithm: Algorithm,
@@ -105,6 +106,7 @@ impl Key {
 /// The keys of one DNSKEY set, before anything proved the set. Only its own signatures are checked
 /// with these.
 #[derive(Debug)]
+#[cfg_attr(test, derive(Clone))]
 pub struct CandidateKeys {
     zone: Name<'static>,
     class: Class,
@@ -114,6 +116,9 @@ pub struct CandidateKeys {
     /// Sorted by the tag and then the algorithm, so a signature finds its keys with a binary search.
     /// A hostile set of hundreds of keys costs one sort, rather than one scan per signature.
     keys: Vec<Key>,
+    /// The DNSKEY set the keys came from, with its signatures. `authenticate` checks this set and no
+    /// other, so a caller cannot verify one set and take the keys of another.
+    set: RecordSet,
 }
 
 impl CandidateKeys {
@@ -157,6 +162,7 @@ impl CandidateKeys {
             class: set.class(),
             support,
             keys,
+            set: set.clone(),
         })
     }
 
@@ -187,7 +193,7 @@ impl CandidateKeys {
     /// is insecure. Where a DS of SHA-256 or SHA-384 is left, every DS of SHA-1 is dropped too, which
     /// is RFC 4509 section 3. Each key's digest is computed once per digest type, so a hostile DS set
     /// cannot make one hash run twice. With no entry key, the answer is the nearest miss.
-    pub fn match_ds(&self, ds: &RecordSet) -> DsMatch {
+    pub fn match_ds(self, ds: &RecordSet) -> DsMatch {
         let support = self.support;
         if ds.rtype() != RecordType::DS || *ds.name() != self.zone || ds.class() != self.class {
             return DsMatch::Unmatched(Unmatched::NoKey);
@@ -250,7 +256,10 @@ impl CandidateKeys {
         }
         match entry.is_empty() {
             true => DsMatch::Unmatched(miss),
-            false => DsMatch::Matched(EntryKeys { keys: entry }),
+            false => DsMatch::Matched(EntryKeys {
+                candidates: self,
+                keys: entry,
+            }),
         }
     }
 
@@ -264,7 +273,7 @@ impl CandidateKeys {
     /// It never answers `Unsupported`. An operator named these anchors, so a set they cannot prove
     /// fails closed, whatever the reason (`04-trust-anchors.md`). An anchor of an algorithm this
     /// server does not support matches as `Unmatched::Algorithm` at the most.
-    pub fn match_anchor(&self, anchors: &[Dnskey<'_>]) -> DsMatch {
+    pub fn match_anchor(self, anchors: &[Dnskey<'_>]) -> DsMatch {
         let mut entry = Vec::new();
         let mut miss = Unmatched::NoKey;
         for anchor in anchors {
@@ -281,7 +290,10 @@ impl CandidateKeys {
         }
         match entry.is_empty() {
             true => DsMatch::Unmatched(miss),
-            false => DsMatch::Matched(EntryKeys { keys: entry }),
+            false => DsMatch::Matched(EntryKeys {
+                candidates: self,
+                keys: entry,
+            }),
         }
     }
 }
@@ -299,6 +311,24 @@ impl CandidateKeys {
         let named = self.named(tag, algorithm);
         let usable = self.keys[named.clone()].partition_point(Key::usable);
         named.start..named.start + usable
+    }
+
+    /// The positions of the keys with the algorithm and the public key of `anchor` and the Revoke
+    /// flag set. Usually one. Two can differ in their other flags, and so in their tags.
+    pub(crate) fn revoked_twins(&self, anchor: &Dnskey<'_>) -> Vec<usize> {
+        (0..self.keys.len())
+            .filter(|at| {
+                let key = &self.keys[*at];
+                key.revoked
+                    && key.algorithm == anchor.algorithm()
+                    && key.public_key() == anchor.public_key()
+            })
+            .collect()
+    }
+
+    /// The DNSKEY set the keys came from.
+    pub(crate) fn set(&self) -> &RecordSet {
+        &self.set
     }
 
     /// The class of the set the keys came from.
@@ -329,7 +359,8 @@ impl ZoneKeys {
 }
 
 /// What a DS set or an anchor says about the keys of one DNSKEY set.
-#[derive(Debug, PartialEq, Eq)]
+#[derive(Debug)]
+#[cfg_attr(test, derive(PartialEq))]
 pub enum DsMatch {
     /// At least one supported DS names a usable key of this set, and its digest matches.
     Matched(EntryKeys),
@@ -387,15 +418,29 @@ impl Unmatched {
     }
 }
 
-/// The keys of a candidate set that a DS or an anchor matched, as positions in that set. Only
-/// `CandidateKeys::match_ds` and `match_anchor` build one, so a later step never takes a key nobody
-/// matched.
-#[derive(Debug, PartialEq, Eq)]
+/// A candidate set with the keys a DS or an anchor matched in it. The matches consume the
+/// candidates and give them back inside this, so the positions cannot be read against another set.
+/// `EntryKeys::authenticate` is the next and only step.
+#[derive(Debug)]
 pub struct EntryKeys {
+    pub(crate) candidates: CandidateKeys,
     keys: Vec<usize>,
 }
 
+/// For the tests alone: two matches are equal where they matched the same positions.
+#[cfg(test)]
+impl PartialEq for EntryKeys {
+    fn eq(&self, other: &Self) -> bool {
+        self.keys == other.keys
+    }
+}
+
 impl EntryKeys {
+    /// The positions of the keys that matched.
+    pub(crate) fn positions(&self) -> &[usize] {
+        &self.keys
+    }
+
     /// How many keys matched.
     pub fn len(&self) -> usize {
         self.keys.len()
@@ -624,15 +669,18 @@ mod candidate_tests {
             hex("D4B7D520E7BB5F0F67674A0CCEB1E3E0614B93C4F9E99B8383F6A1E4469DA50A"),
         );
         for ds in [sha1, sha256] {
-            let found = key.match_ds(&ds_set("dskey.example.com", vec![ds]));
-            assert_eq!(found, DsMatch::Matched(EntryKeys { keys: vec![0] }));
+            let found = key.clone().match_ds(&ds_set("dskey.example.com", vec![ds]));
+            assert!(
+                matches!(&found, DsMatch::Matched(entry) if entry.positions() == [0]),
+                "{found:?}"
+            );
         }
         let strict = keys(
             "dskey.example.com",
             vec![dnskey(256, 3, Algorithm::RSASHA1, base64(DSKEY))],
             Support::default(),
         );
-        let strict = strict.match_ds(&ds_set(
+        let strict = strict.clone().match_ds(&ds_set(
             "dskey.example.com",
             vec![Ds::new(
                 60485,
@@ -667,7 +715,7 @@ mod candidate_tests {
                 "72d7b62976ce06438e9c0bf319013cf801f09ecc84b8d7e9495f27e305c6a9b0563a9b5f4d288405c3008a946df983d6",
             ),
         );
-        let found = read.match_ds(&ds_set("example.net", vec![ds]));
+        let found = read.clone().match_ds(&ds_set("example.net", vec![ds]));
         assert!(matches!(found, DsMatch::Matched(_)));
     }
 
@@ -688,9 +736,13 @@ mod candidate_tests {
             hex("2BB183AF5F22588179A53B0A98631FAD1A292118"),
         );
         let wrong = Ds::new(60485, Algorithm::RSASHA1, DigestType::SHA256, vec![0; 32]);
-        let found = key.match_ds(&ds_set("dskey.example.com", vec![sha1.clone(), wrong]));
+        let found = key
+            .clone()
+            .match_ds(&ds_set("dskey.example.com", vec![sha1.clone(), wrong]));
         assert_eq!(found, DsMatch::Unmatched(Unmatched::DigestMismatch));
-        let alone = key.match_ds(&ds_set("dskey.example.com", vec![sha1]));
+        let alone = key
+            .clone()
+            .match_ds(&ds_set("dskey.example.com", vec![sha1]));
         assert!(
             matches!(alone, DsMatch::Matched(_)),
             "SHA-1 alone still counts"
@@ -711,7 +763,7 @@ mod candidate_tests {
             DigestType::GOST,
             vec![0; 32],
         );
-        let found = key.match_ds(&ds_set("example.com", vec![gost]));
+        let found = key.clone().match_ds(&ds_set("example.com", vec![gost]));
         assert_eq!(
             found,
             DsMatch::Unsupported(UnsupportedWhy::Digest(DigestType::GOST))
@@ -759,7 +811,7 @@ mod candidate_tests {
         for (key, reason) in cases {
             let ds = ds_for("example.com", &key, DigestType::SHA256);
             let read = keys("example.com", vec![key], support);
-            let found = read.match_ds(&ds_set("example.com", vec![ds]));
+            let found = read.clone().match_ds(&ds_set("example.com", vec![ds]));
             assert_eq!(found, DsMatch::Unmatched(reason));
         }
     }
@@ -778,16 +830,18 @@ mod candidate_tests {
             vec![0; 32],
         );
         assert_eq!(
-            read.match_ds(&ds_set("example.com", vec![stranger])),
+            read.clone()
+                .match_ds(&ds_set("example.com", vec![stranger])),
             DsMatch::Unmatched(Unmatched::NoKey)
         );
         let elsewhere = ds_for("example.org", &key, DigestType::SHA256);
         assert_eq!(
-            read.match_ds(&ds_set("example.com", vec![elsewhere])),
+            read.clone()
+                .match_ds(&ds_set("example.com", vec![elsewhere])),
             DsMatch::Unmatched(Unmatched::DigestMismatch)
         );
         assert!(matches!(
-            read.match_ds(&ds_set(
+            read.clone().match_ds(&ds_set(
                 "example.com",
                 vec![ds_for("example.com", &key, DigestType::SHA256)]
             ),),
@@ -813,15 +867,19 @@ mod candidate_tests {
         let read = keys("example.com", vec![twin.clone(), first.clone()], support);
         assert_eq!(read.named(tag, Algorithm::ED25519).len(), 2);
 
-        let DsMatch::Matched(entry) = read.match_anchor(std::slice::from_ref(&first)) else {
+        let DsMatch::Matched(entry) = read.clone().match_anchor(std::slice::from_ref(&first))
+        else {
             panic!("the anchor names its key");
         };
         assert_eq!(entry.len(), 1);
-        assert_eq!(read.keys[entry.keys[0]].public_key(), first.public_key());
+        assert_eq!(
+            read.keys[entry.positions()[0]].public_key(),
+            first.public_key()
+        );
 
         let other = dnskey(257, 3, Algorithm::ED25519, ed25519(77));
         assert_eq!(
-            read.match_anchor(&[other]),
+            read.clone().match_anchor(&[other]),
             DsMatch::Unmatched(Unmatched::NoKey)
         );
     }
@@ -834,7 +892,10 @@ mod candidate_tests {
         let anchor = dnskey(257, 3, Algorithm::ED25519, ed25519(3));
         assert_ne!(zone_key.key_tag(), anchor.key_tag());
         let read = keys("example.com", vec![zone_key], Support::default());
-        assert!(matches!(read.match_anchor(&[anchor]), DsMatch::Matched(_)));
+        assert!(matches!(
+            read.clone().match_anchor(&[anchor]),
+            DsMatch::Matched(_)
+        ));
     }
 
     /// Anchors fail closed. An anchor of an algorithm this server does not support names no key it
@@ -845,7 +906,7 @@ mod candidate_tests {
         let ed448 = dnskey(257, 3, Algorithm::ED448, vec![1; 57]);
         let read = keys("example.com", vec![ed448.clone()], Support::default());
         assert_eq!(
-            read.match_anchor(&[ed448]),
+            read.clone().match_anchor(&[ed448]),
             DsMatch::Unmatched(Unmatched::Algorithm)
         );
         let empty = keys(
@@ -854,7 +915,7 @@ mod candidate_tests {
             Support::default(),
         );
         assert_eq!(
-            empty.match_anchor(&[]),
+            empty.clone().match_anchor(&[]),
             DsMatch::Unmatched(Unmatched::NoKey)
         );
     }
@@ -867,16 +928,16 @@ mod candidate_tests {
         let good = ds_for("example.com", &key, DigestType::SHA256);
         let elsewhere = ds_set("example.org", vec![good.clone()]);
         assert_eq!(
-            read.match_ds(&elsewhere),
+            read.clone().match_ds(&elsewhere),
             DsMatch::Unmatched(Unmatched::NoKey)
         );
         let addresses = set("example.com", vec![RData::A([192, 0, 2, 1].into())]);
         assert_eq!(
-            read.match_ds(&addresses),
+            read.clone().match_ds(&addresses),
             DsMatch::Unmatched(Unmatched::NoKey)
         );
         assert!(matches!(
-            read.match_ds(&ds_set("example.com", vec![good])),
+            read.clone().match_ds(&ds_set("example.com", vec![good])),
             DsMatch::Matched(_)
         ));
     }
