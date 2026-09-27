@@ -356,6 +356,13 @@ DNSKEY, DS and NSEC3 hold no name.
   check reports the signature as malformed rather than guessing.
 - Every other unknown type writes its bytes as they arrived, as RFC 3597 section 7 says.
 
+Each name on the list is read from the payload alone, because an `Unknown` payload is kept apart from
+its message. A pointer in it aims at the payload's own bytes, and it reads a name the sender never
+wrote. So the writer refuses a name that holds a pointer, with `ProtoError::PointerInPayload`. The
+parser already rebuilt the names of the legacy types in full, so only a DNAME or an A6 can meet this.
+An A6 prefix longer than 128 bits is `ProtoError::A6PrefixTooLong`. On an error the buffer is as it
+was.
+
 HINFO is not on the list, which is the correction of RFC 6840 section 5.1. It is `Unknown` in this
 crate, and it holds no name, so it writes its bytes.
 
@@ -967,10 +974,12 @@ measured choices. The blocking pool is the safe choice until there is a measurem
       `crates/resolver/Cargo.toml`. `cargo tree` shows one ring, the one `rustls` locks.
 - [x] `Name::write_canonical` and `Name::canonical_cmp` in `crates/dns-proto/src/canonical.rs`, with
       the example order of RFC 4034 section 6.1 as a test of hand-written names.
-- [ ] `RData::write_canonical` over every typed variant, the legacy layouts, DNAME and A6. HINFO and
+- [x] `RData::write_canonical` over every typed variant, the legacy layouts, DNAME and A6. HINFO and
       every other unknown type written as they arrived.
 - [ ] `RData::write_canonical` for the typed DNSSEC variants (needs the typed records from
-      `01-chain-of-trust.md`, and the NSEC type from `03-denial-of-existence.md`).
+      `01-chain-of-trust.md`, and the NSEC type from `03-denial-of-existence.md`). RRSIG, DNSKEY
+      and DS landed with the task above, because the writer matches every variant. NSEC and NSEC3
+      wait on their types.
 - [ ] The fuzz target `canonical_write` in `crates/dns-proto/fuzz`, with seeds from each typed
       variant and each legacy type. It holds three properties. It never panics. The canonical form
       of a parsed canonical form is the same bytes. Two payloads that differ only in the case of a
