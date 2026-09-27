@@ -1,6 +1,6 @@
 //! What the cache holds for one name.
 
-use dns_proto::{Class, Name, RData, Record, RecordType, Ttl};
+use dns_proto::{Class, Name, RData, Record, RecordType, Rrsig, Ttl};
 
 /// The records at one name, of one type, in one class.
 ///
@@ -29,6 +29,12 @@ pub struct RecordSet {
     /// One payload per record. Empty is not a valid set, so the constructor
     /// refuses it.
     rdata: Vec<RData<'static>>,
+    /// The RRSIG records over this set, each at its owner and class and covering its type
+    /// (`07-dnssec-validation/01-chain-of-trust.md`). Empty for an unsigned set, and an empty box
+    /// allocates nothing. A box rather than a `Vec`, because a set never grows its signatures after
+    /// it is built, and the box is 8 bytes smaller on every set. The type is `Rrsig` rather than
+    /// `RData`, so nothing but a signature can be here.
+    signatures: Box<[Rrsig<'static>]>,
 }
 
 impl RecordSet {
@@ -69,7 +75,62 @@ impl RecordSet {
             rtype,
             ttl,
             rdata,
+            signatures: Box::default(),
         })
+    }
+
+    /// The same set with these signatures, or `None` where one of them is not an RRSIG over this
+    /// set: another owner, another class, or another type covered. A signature that repeats one
+    /// already given is dropped, as `new` drops a repeated record.
+    ///
+    /// The TTL of the set falls to the smallest TTL of its signatures. A set and its signatures
+    /// expire together, and RFC 4035 section 5.3.3 counts the TTL of the RRSIG in the lifetime of
+    /// the set. The signatures replace any the set had. What each one proves is not asked here. The
+    /// check of `07-dnssec-validation/02-signature-validation.md` asks that.
+    pub fn with_signatures(self, signatures: Vec<Record<'static>>) -> Option<Self> {
+        let mut ttl = self.ttl;
+        let mut kept: Vec<Rrsig<'static>> = Vec::with_capacity(signatures.len());
+        for record in signatures {
+            if record.name != self.name || record.class != self.class {
+                return None;
+            }
+            let RData::Rrsig(rrsig) = record.rdata else {
+                return None;
+            };
+            if rrsig.type_covered() != self.rtype {
+                return None;
+            }
+            ttl = ttl.min(record.ttl);
+            if !kept.contains(&rrsig) {
+                kept.push(rrsig);
+            }
+        }
+        Some(Self {
+            ttl,
+            signatures: kept.into_boxed_slice(),
+            ..self
+        })
+    }
+
+    /// The RRSIG records over this set, in the order they arrived. Empty for an unsigned set.
+    pub fn signatures(&self) -> &[Rrsig<'static>] {
+        &self.signatures
+    }
+
+    /// The signatures as records, with the TTL a client must be told, beside the records of
+    /// [`RecordSet::to_records`].
+    pub fn signature_records(&self, ttl: Ttl) -> Vec<Record<'static>> {
+        self.signatures
+            .iter()
+            .map(|rrsig| {
+                Record::new(
+                    self.name.clone(),
+                    self.class,
+                    ttl,
+                    RData::Rrsig(rrsig.clone()),
+                )
+            })
+            .collect()
     }
 
     /// The name every record in the set is at.
@@ -136,6 +197,8 @@ impl RecordSet {
                 .iter()
                 .map(dns_proto::RData::heap_size)
                 .sum::<usize>()
+            + self.signatures.len() * size_of::<Rrsig<'static>>()
+            + self.signatures.iter().map(Rrsig::heap_size).sum::<usize>()
     }
 }
 
@@ -335,6 +398,143 @@ impl Validation {
 #[allow(clippy::unwrap_used, clippy::expect_used)]
 mod tests {
     use super::*;
+
+    /// One RRSIG record over `covered` at `owner`, with a signature of `length` bytes.
+    fn signature(
+        owner: &str,
+        class: Class,
+        covered: RecordType,
+        ttl: u32,
+        length: usize,
+    ) -> Record<'static> {
+        let rrsig = Rrsig::new(
+            covered,
+            dns_proto::Algorithm::ED25519,
+            2,
+            300,
+            9,
+            1,
+            u16::try_from(length).unwrap(),
+            Name::from_text("example.com").unwrap(),
+            vec![0xAB; length],
+        );
+        Record::new(
+            Name::from_text(owner).unwrap(),
+            class,
+            Ttl::new(ttl).unwrap(),
+            RData::Rrsig(rrsig),
+        )
+    }
+
+    fn addresses() -> RecordSet {
+        RecordSet::new(vec![Record::new(
+            Name::from_text("www.example.com").unwrap(),
+            Class::IN,
+            Ttl::new(300).unwrap(),
+            RData::A(Ipv4Addr::new(192, 0, 2, 1)),
+        )])
+        .unwrap()
+    }
+
+    /// A set takes the signatures over it at any case of its owner, drops a repeat, and answers them
+    /// as records with the TTL given. Its TTL falls to the smallest of theirs.
+    #[test]
+    fn a_set_holds_the_signatures_over_it() {
+        let unsigned = addresses();
+        assert!(unsigned.signatures().is_empty());
+        let signed = unsigned
+            .with_signatures(vec![
+                signature("WWW.example.com", Class::IN, RecordType::A, 300, 64),
+                signature("www.example.com", Class::IN, RecordType::A, 120, 32),
+                signature("www.example.com", Class::IN, RecordType::A, 300, 64),
+            ])
+            .expect("signatures over the set");
+        assert_eq!(signed.signatures().len(), 2, "the repeat is dropped");
+        assert_eq!(signed.ttl().seconds(), 120, "the smallest signature TTL");
+        let records = signed.signature_records(Ttl::new(42).unwrap());
+        assert_eq!(records.len(), 2);
+        assert!(records.iter().all(|record| record.ttl.seconds() == 42));
+        assert!(
+            records
+                .iter()
+                .all(|record| record.record_type() == RecordType::RRSIG)
+        );
+        assert_eq!(
+            signed.to_records(Ttl::new(42).unwrap()).len(),
+            1,
+            "records alone"
+        );
+    }
+
+    /// New signatures replace the old ones rather than join them.
+    #[test]
+    fn signatures_replace_the_ones_before() {
+        let first = addresses()
+            .with_signatures(vec![signature(
+                "www.example.com",
+                Class::IN,
+                RecordType::A,
+                300,
+                64,
+            )])
+            .unwrap();
+        let second = first
+            .with_signatures(vec![signature(
+                "www.example.com",
+                Class::IN,
+                RecordType::A,
+                300,
+                32,
+            )])
+            .unwrap();
+        assert_eq!(second.signatures().len(), 1);
+        assert_eq!(second.signatures()[0].signature().len(), 32);
+    }
+
+    /// A record that is not a signature over this set refuses the whole list: another owner, another
+    /// class, another type covered, or no RRSIG at all.
+    #[test]
+    fn a_signature_over_another_set_is_refused() {
+        let cases = [
+            signature("mail.example.com", Class::IN, RecordType::A, 300, 64),
+            signature("www.example.com", Class::CH, RecordType::A, 300, 64),
+            signature("www.example.com", Class::IN, RecordType::AAAA, 300, 64),
+            Record::new(
+                Name::from_text("www.example.com").unwrap(),
+                Class::IN,
+                Ttl::new(300).unwrap(),
+                RData::A(Ipv4Addr::new(192, 0, 2, 9)),
+            ),
+        ];
+        for wrong in cases {
+            let good = signature("www.example.com", Class::IN, RecordType::A, 300, 64);
+            assert!(
+                addresses()
+                    .with_signatures(vec![good, wrong.clone()])
+                    .is_none(),
+                "{wrong:?}"
+            );
+        }
+    }
+
+    /// The heap count grows with the bytes a signature holds, not with the count alone.
+    #[test]
+    fn the_heap_counts_the_signature_bytes() {
+        let with = |length| {
+            addresses()
+                .with_signatures(vec![signature(
+                    "www.example.com",
+                    Class::IN,
+                    RecordType::A,
+                    300,
+                    length,
+                )])
+                .unwrap()
+                .heap_size()
+        };
+        assert_eq!(with(256) - with(16), 240);
+        assert!(with(16) > addresses().heap_size());
+    }
 
     /// Every state, with every reason.
     fn every_state() -> Vec<Validation> {
