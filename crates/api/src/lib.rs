@@ -21,6 +21,7 @@
 #![allow(clippy::result_large_err)]
 
 pub mod auth;
+pub mod cache;
 pub mod problem;
 pub mod reference;
 pub mod routes;
@@ -82,6 +83,12 @@ pub struct ApiState {
     /// list current. `pipeline` holds the other end of the same pointer
     /// (`04-blocking-responses.md`).
     pub switch: Arc<arc_swap::ArcSwap<ariadne_core::Switch>>,
+    /// The channel to the task that browses and flushes the cache (`06-advanced-cache/04-cache-api.md`).
+    ///
+    /// `None` where nothing answers it, which is a build of the API without the query path behind
+    /// it: the tests here, and any caller that mounts the router on its own. Both routes then
+    /// answer 503, the same as a report about blocking with no refresh task behind it.
+    pub cache: Option<cache::CacheControl>,
 }
 
 /// The two things a report about blocking reads, both without a lock.
@@ -613,6 +620,7 @@ pub(crate) mod testing {
             query_log: None,
             blocking: None,
             switch: Arc::new(arc_swap::ArcSwap::from_pointee(ariadne_core::Switch::On)),
+            cache: None,
         };
         (dir, state, manager, token)
     }
@@ -758,6 +766,7 @@ pub(crate) mod testing {
             blocking: None,
             queries: Some(Arc::new(telemetry.store)),
             switch: Arc::new(arc_swap::ArcSwap::from_pointee(ariadne_core::Switch::On)),
+            cache: None,
         };
         (dir, state, manager, whole.expose().to_string(), writer)
     }

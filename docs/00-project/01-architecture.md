@@ -47,6 +47,9 @@ Dependency rules that prevent cycles (from external review):
   query path can name. The zones arrive compiled, so a lookup there is a map read. `zone` never
   depends on `pipeline`.
 - `api` and `cluster` both produce commands; neither calls the other.
+- `api` depends on `dns-proto`, the pure leaf, for the cache routes: a name read from a request and
+  a record written as text (`06-advanced-cache/04-cache-api.md`). It still never depends on
+  `pipeline`. A request for the query path travels over a channel the binary answers.
 - `dhcpd` requests DNS record changes through an application-level coordinator in the
   binary crate, not by depending on `zone`.
 - The request pipeline lives in its own crate; `server` only adapts bytes from a

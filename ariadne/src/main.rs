@@ -4,6 +4,7 @@
 //! wires the crates together, and runs. See `docs/00-project/01-architecture.md`.
 
 mod accounts;
+mod cache_routes;
 mod cli;
 mod listeners;
 mod snapshots;
@@ -744,6 +745,15 @@ fn start(args: &Args) -> Result<(), Box<dyn std::error::Error>> {
         api::setup::Setup::NotNeeded => {}
     }
 
+    // The two cache routes, answered on the query path. The flush has the snapshot task delete the
+    // file, so it goes through that task's handle (`06-advanced-cache/04-cache-api.md`).
+    let (cache_control, cache_asks) = api::cache::CacheControl::channel();
+    runtime.spawn(cache_routes::answer(
+        service.clone(),
+        snapshots.deleter(),
+        cache_asks,
+    ));
+
     let outcome = runtime.block_on(run(
         Serving {
             live: &live,
@@ -754,6 +764,7 @@ fn start(args: &Args) -> Result<(), Box<dyn std::error::Error>> {
             compiled: &compiled,
             switch: &switch,
             loaded,
+            cache: cache_control,
         },
         &roots.runtime.path,
         stopping,
@@ -1426,6 +1437,8 @@ struct Serving<'a> {
     /// restart can be about a body that never reached the disk
     /// (`04-blocking-and-first-deploy/02-atomic-list-compilation.md`).
     loaded: std::collections::BTreeMap<blocklist::SourceId, i64>,
+    /// The API's end of the channel the cache routes travel over.
+    cache: api::cache::CacheControl,
 }
 
 async fn run(
@@ -1442,6 +1455,7 @@ async fn run(
         compiled,
         switch,
         loaded,
+        cache,
     } = serving;
     let snapshot = live.snapshot();
     let listen = snapshot
@@ -1524,6 +1538,7 @@ async fn run(
             refresher: Some(Arc::clone(&refresher)),
         }),
         switch: Arc::clone(switch),
+        cache: Some(cache),
     };
     // Outside the refresh-task block below, because the switch exists whether or not anything
     // is keeping a list current.
