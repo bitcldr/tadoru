@@ -298,6 +298,12 @@ fn sync_directory(directory: &Path) -> std::io::Result<()> {
     Ok(())
 }
 
+/// Delete the file under `state_root` and answer whether it is gone, for `ariadne cache flush
+/// --all` with the server stopped. The caller holds the state root's lock, so no task writes it.
+pub(crate) fn delete_under(state_root: &Path) -> bool {
+    delete(&state_root.join(DIRECTORY))
+}
+
 /// After the runtime stopped, and with it every writer of the configuration: delete the file where
 /// the revision in force turned the snapshot off after the task ended.
 pub(crate) fn settle(live: &config::Live, state_root: &Path) {
