@@ -157,10 +157,26 @@ is written while it is live, or inside the stale window that the running `StaleL
 - **The store of zone cuts (`resolver::Delegations`).** See "The recursive mode".
 - **Anything in flight.** A single-flight slot, and the claim `02-prefetch.md` keeps on an entry,
   belong to this process. A restored entry starts unclaimed, as any new write does.
-- **Answers stored while `store_names` was off.** The task keeps the moment the switch last came
-  on. The encoder skips an entry that arrived before it, and the moment of arrival is `expires_at`
-  less `ttl`. So no name the house asked while the switch was off reaches the disk. A start with
-  the switch on has no such moment, because the file it loaded was written with the switch on.
+- **Answers stored while `store_names` was off.** `DnsService::cache_snapshot` writes nothing while
+  the switch is off. After a reload turns it on, the encoder skips each entry that arrived at or before a
+  moment. The moment of arrival is `expires_at` less `ttl`. So no name the house asked while
+  the switch was off reaches the disk. A start with the switch on has no such moment, because the
+  file it loaded was written with the switch on.
+
+  The moment comes from the life of the policies that ran with the switch off. `reload` keeps a
+  weak pointer to each one it replaces. A fetch task holds the policy it started under until it
+  ends. It can store its answer long after the query that started it gave up. So while one of
+  those policies lives, no snapshot is written, because an answer can arrive during the walk. The first snapshot that finds
+  them all gone sets the moment to now, which is after the last of their answers arrived. That
+  costs the answers of the first minutes after the switch came on, until each one is fetched again.
+
+  The pipeline keeps the moment, and not the snapshot task, for two reasons found by review. The
+  swap of the policy is the moment the switch takes effect, and the task wakes later. And
+  `config::Live::changed` gives the latest revision only, so the task can miss an off and an on
+  that come close together. So `reload` also counts each time it turns the switch off, in
+  `DnsService::names_turned_off`. The task deletes the file where the count moved, and a write
+  whose count moved before its rename stops there. One lock covers the swap in `reload` and the read
+  of the policy in `cache_snapshot`.
 
 The encoder walks one shard at a time, under that shard's read lock. Lookups run beside it. An insert
 into that shard waits for the walk of that shard alone.
@@ -178,16 +194,23 @@ allows, so the encoder caps what is left at `ttl`. Rule 6 of the decoder depends
   before `runtime.shutdown_timeout(STOPPING)`. The listeners still answer while it runs. It has a
   deadline of its own, `SNAPSHOT_STOPPING`, 3 seconds. Together with the 5 seconds of `STOPPING`,
   a stop stays inside the 10 seconds that `docker stop` waits before it kills the process. A write
-  that misses its deadline is abandoned before the rename, and the previous file stays.
+  that is not ready to rename by its deadline is abandoned, and the previous file stays. The
+  deadline does not cover the rename and the `fsync` of the directory that follows it. A periodic
+  write that is running as the stop arrives has no deadline. It ends with a whole file, or the
+  process exit leaves the previous one.
 - **After each flush**, which `04-cache-api.md` owns. See "A flush" below.
-- **Never while the feature is off.** Zero minutes or `store_names = false` turns it off. The task
-  then deletes the file at the start, and at the revision that turned it off.
+- **Never while the feature is off.** Zero minutes or `store_names = false` turns it off. The file
+  is then deleted at the start, before the task runs, and at the revision that turned it off. A
+  stop whose revision turned it off during the final write deletes the file after that write.
 
 The task wakes on its timer and on each new revision, which `config::Live::changed` signals. So a
-revision that turns the feature off deletes the file at once, rather than at the next tick.
+revision that turns the feature off deletes the file at once, rather than at the next tick. The
+timer is a moment on the clock, and a revision moves it only where the interval changed. So a
+stream of revisions does not put the next write off.
 
 A write is the sequence the storage layout requires. The bytes go to `cache/snapshot.bin.tmp`,
-then `fsync`, then a rename over `cache/snapshot.bin`, then an `fsync` of the directory. A crash at
+then `fsync`, then a rename over `cache/snapshot.bin`, then an `fsync` of the directory. The first
+write also creates `cache/`, and syncs the state root that holds it. A crash at
 any step leaves the old file or the new one, and never half of one. The next write replaces a
 temporary file that a crash left.
 
@@ -485,19 +508,22 @@ ownership table gains a row: `cache/snapshot.bin`, written by the snapshot task 
 - [x] `DnsService::cache_snapshot` and `DnsService::restore_cache`, each from one load of the
       policy.
 - [x] The recursive mode drops name-wide denials on restore.
-- [ ] The snapshot task in the binary: the timer, the wake on a new revision, the write sequence, and
+- [x] The snapshot task in the binary: the timer, the wake on a new revision, the write sequence, and
       the deletion while off.
-- [ ] The write at the stop, before `runtime.shutdown_timeout(STOPPING)`, with its own deadline
+- [x] The write at the stop, before `runtime.shutdown_timeout(STOPPING)`, with its own deadline
       `SNAPSHOT_STOPPING`.
-- [ ] One job at a time in the snapshot task, and the deletion a flush waits for.
-- [ ] The moment `store_names` last came on, and the encoder skipping what arrived before it.
-- [ ] The load after the first commit, on a blocking thread, with the size refused before the read.
-- [ ] `cache_snapshot_minutes` in `crates/config/src/raw.rs` and in the commented default
+- [x] One job at a time in the snapshot task. The deletion a flush waits for comes with the
+      flush of `04-cache-api.md`, in the task below.
+- [x] The moment `store_names` last came on, and the encoder skipping what arrived before it.
+- [x] The load after the first commit, on a blocking thread, with the size refused before the read.
+- [x] `cache_snapshot_minutes` in `crates/config/src/raw.rs` and in the commented default
       `node.toml`, 0 to 1440, 15 by default.
-- [ ] The snapshot file written at mode 0600.
-- [ ] `telemetry.sqlite` and its journal files created at mode 0600, and an existing file moved to
-      it at start. A change to the query log of phase 04, decided with this file.
-- [ ] The five metrics in `cache::telemetry`.
+- [x] The snapshot file written at mode 0600.
+- [x] `telemetry.sqlite` and its journal files created at mode 0600, and an existing file moved to
+      it at start. A change to the query log of phase 04, decided with this file. It held already:
+      `state::open` narrows every state database to 0600 at each start, and SQLite gives its
+      journal files the mode of the database.
+- [x] The five metrics in `cache::telemetry`.
 - [x] The stale rules of the restore (waits on `StaleLimits` from `01-serve-stale.md`).
 - [ ] The deletion after a flush, and the restore stopping on `ariadne_core::Flushes` (needs the
       flush and the counter from `04-cache-api.md`, which comes after this file in the feature
@@ -513,20 +539,20 @@ ownership table gains a row: `cache/snapshot.bin`, written by the snapshot task 
       runs, found no crash.
 - [x] The target in the matrix of `.github/workflows/ci.yml` and `fuzz-scheduled.yml`, in the target
       list of `AGENTS.md`, and in the table of `01-wire-format-and-transports/08-fuzzing.md`.
-- [ ] `manual/configuration.md`: the row for `cache_snapshot_minutes`.
-- [ ] `manual/query-log.md`: `store_names = false` also deletes the cache snapshot.
-- [ ] `manual/backup.md`: the archive does not hold the snapshot. A restore leaves the file on the
+- [x] `manual/configuration.md`: the row for `cache_snapshot_minutes`.
+- [x] `manual/query-log.md`: `store_names = false` also deletes the cache snapshot.
+- [x] `manual/backup.md`: the archive does not hold the snapshot. A restore leaves the file on the
       machine, and the next start loads it only under the same answer rules.
-- [ ] `manual/install.md`: where the file lands, and that deleting it while the server is stopped
+- [x] `manual/install.md`: where the file lands, and that deleting it while the server is stopped
       costs one cold start.
-- [ ] `manual/troubleshooting.md`: each refusal in "What a load refuses", with its log line, and the
+- [x] `manual/troubleshooting.md`: each refusal in "What a load refuses", with its log line, and the
       clock case.
-- [ ] `docs/00-project/05-storage-layout.md`: the new row and the write ownership row.
+- [x] `docs/00-project/05-storage-layout.md`: the new row and the write ownership row.
 - [x] `docs/00-project/02-decisions.md`: the ADR for the configuration identity, which is
       ADR-040.
-- [ ] `docs/99-reference/glossary.md`: "cache snapshot", apart from the configuration snapshot that
+- [x] `docs/99-reference/glossary.md`: "cache snapshot", apart from the configuration snapshot that
       `arc_swap` publishes. The two share a word and nothing else.
-- [ ] The time to write a full cache of `Cache::DEFAULT_BYTES`, and the longest hold of one shard
+- [x] The time to write a full cache of `Cache::DEFAULT_BYTES`, and the longest hold of one shard
       lock, in `docs/99-reference/benchmarks.md`.
 
 ## Testing

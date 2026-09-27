@@ -74,6 +74,9 @@ pub struct Node {
     /// operating system. An address this machine does not hold is refused where the revision
     /// becomes active.
     pub outbound_addresses: Option<Vec<String>>,
+    /// How often the answer cache is written to disk, in minutes, so a restart starts warm.
+    /// 0 to 1440, and 15 by default. 0 turns the snapshot off and deletes the file.
+    pub cache_snapshot_minutes: Option<u32>,
 }
 
 /// One entry of `exclude_ports`: a port, or a range written as `"low-high"`.

@@ -108,6 +108,10 @@ Turning one off stops new rows carrying that value. What is not written cannot l
 through a backup, not through a stolen disk, and not through a route somebody adds in two
 years.
 
+`store_names` off also turns the cache snapshot off and deletes its file, because the file holds
+the names the house asked. When the setting comes back on, the next snapshot leaves out every
+answer that arrived while it was off.
+
 Each of the two covers every column that holds the same fact. `store_clients` off leaves out
 the address, the client name and the group together. A row that says `kids-tablet` still says
 which machine asked, and a group of one machine says it again. `store_names` off leaves out

@@ -32,6 +32,7 @@ because every setting in it is about this machine's own network.
 | `rate_bypass`        | `[]`                 | Up to 64 entries   | Clients no rate limit applies to, such as a monitoring box     |
 | `ecs_trust`          | `[]`                 | Up to 64 entries   | Senders whose client subnet option this server honours         |
 | `outbound_addresses` | `[]`                 | Up to 64 addresses | Addresses of this machine that queries go out from             |
+| `cache_snapshot_minutes` | `15`             | 0 to 1440 minutes | How often the cache is written to disk. `0` is off and deletes the file |
 
 An entry is an IP address, with a port after it or left out to default to 5300. Six
 kinds of entry are refused, each for its own reason. A name needs the resolver this file

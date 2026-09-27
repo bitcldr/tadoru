@@ -19,7 +19,7 @@ pub mod scoped;
 pub mod telemetry;
 
 use std::net::SocketAddr;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex, PoisonError, Weak};
 
 use arc_swap::ArcSwap;
 use std::time::{Duration, Instant};
@@ -147,6 +147,52 @@ pub struct DnsService {
     scoped: Arc<scoped::Scoped>,
     /// How many resolutions run at once, kept across a reload (`09-outbound-network.md`).
     capacity: Arc<rate::Capacity>,
+    /// What a cache snapshot needs to know about `store_names`
+    /// (`06-advanced-cache/03-persistent-cache.md`). `reload` holds the lock across its swap, and
+    /// `cache_snapshot` holds it across its read of the policy.
+    names: Arc<Mutex<NamesKept>>,
+}
+
+/// Which answers a cache snapshot may hold, as `store_names` goes off and on.
+#[derive(Debug, Default)]
+struct NamesKept {
+    /// Each replaced policy that ran with `store_names` off, while something still holds it. A
+    /// fetch task holds the policy it started under until it ends, and it can store its answer
+    /// long after the query that started it gave up. So while one of these lives, an answer to a
+    /// name asked with the switch off can still arrive.
+    off: Vec<Weak<Policy>>,
+    /// The first moment a snapshot may hold an answer from. Set by the first snapshot that finds
+    /// `off` empty, which is after the last of those answers arrived.
+    since: Option<Instant>,
+    /// How many times a reload turned `store_names` off. The snapshot task compares it, because a
+    /// revision signal can merge an off and an on that come close together.
+    turned_off: u64,
+}
+
+/// What a snapshot taken now may hold.
+#[derive(Debug, PartialEq, Eq)]
+enum Kept {
+    /// A policy that ran with `store_names` off is still held, so an answer it fetched can still
+    /// arrive, even during the walk of a snapshot. No snapshot is written.
+    Waiting,
+    /// Every answer that arrived from this moment, or every answer where it is `None`.
+    From(Option<Instant>),
+}
+
+impl NamesKept {
+    /// Drop each policy nobody holds any more, and move `since` to now where that empties `off`.
+    /// Then say what a snapshot taken now may hold.
+    fn settle(&mut self, now: Instant) -> Kept {
+        let waiting = !self.off.is_empty();
+        self.off.retain(|off| off.strong_count() > 0);
+        if !self.off.is_empty() {
+            return Kept::Waiting;
+        }
+        if waiting {
+            self.since = Some(now);
+        }
+        Kept::From(self.since)
+    }
 }
 
 /// The settings a generation gives the query path.
@@ -986,6 +1032,7 @@ impl DnsService {
             suppressed: Arc::default(),
             scoped: Arc::default(),
             capacity: Arc::default(),
+            names: Arc::default(),
         }
     }
 
@@ -1087,13 +1134,34 @@ impl DnsService {
     /// running now (`06-advanced-cache/03-persistent-cache.md`).
     ///
     /// One load of the policy gives the generation and the identity, so the two cannot disagree.
-    /// `since` is the moment `store_names` last came on, so nothing asked while it was off reaches
-    /// the file.
-    pub fn cache_snapshot(&self, since: Option<Instant>) -> Vec<u8> {
+    ///
+    /// `None` while `store_names` is off, because the file holds the names the house asked. `None`
+    /// also while a policy that ran with it off is still held, because a fetch that policy started
+    /// can still store an answer. After that, the snapshot leaves out every answer that arrived
+    /// before the first snapshot that found them all gone.
+    pub fn cache_snapshot(&self) -> Option<Vec<u8>> {
+        let mut names = self.names.lock().unwrap_or_else(PoisonError::into_inner);
         let policy = self.policy.load();
+        if !policy.settings.store_names {
+            return None;
+        }
+        let Kept::From(since) = names.settle(Instant::now()) else {
+            return None;
+        };
         let identity = identity::AnswerIdentity::of(&policy.settings).to_bytes();
-        self.cache
-            .write_snapshot(policy.cache_generation, identity, since)
+        Some(
+            self.cache
+                .write_snapshot(policy.cache_generation, identity, since),
+        )
+    }
+
+    /// How many times a reload turned `store_names` off in this run. A snapshot task that sees it
+    /// move deletes the file, even where the switch is on again by the time it looks.
+    pub fn names_turned_off(&self) -> u64 {
+        self.names
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .turned_off
     }
 
     /// File a snapshot's names into the answer cache, where it was written under the configuration
@@ -1206,7 +1274,14 @@ impl DnsService {
     /// the measurements away would send the next queries to whichever upstream
     /// comes first in the list rather than to the one answering fastest.
     pub fn reload(&self, revision: u64, settings: Settings) {
-        let running = self.policy.load();
+        let mut names = self.names.lock().unwrap_or_else(PoisonError::into_inner);
+        let running = self.policy.load_full();
+        names.settle(Instant::now());
+        if !running.settings.store_names {
+            names.off.push(Arc::downgrade(&running));
+        } else if !settings.store_names {
+            names.turned_off += 1;
+        }
 
         // Kept when nothing it was measured against changed. The upstream list
         // and the alpha are two of those. So is the timeout: a sample of an
@@ -16511,7 +16586,7 @@ mod tests {
                 .handle(&query, context(Transport::Udp), &mut out)
                 .await;
             assert_eq!(asked.load(Ordering::SeqCst), 1);
-            let bytes = first.cache_snapshot(None);
+            let bytes = first.cache_snapshot().expect("store_names is on");
 
             let second = DnsService::new().built_with(forwarding_to(upstream.clone()));
             let restored = second
@@ -16533,6 +16608,119 @@ mod tests {
             assert_eq!(
                 elsewhere.restore_cache(&bytes, || true),
                 Err(RestoreProblem::OtherConfiguration)
+            );
+        }
+
+        /// An answer that arrived while `store_names` was off never reaches a snapshot. With the
+        /// switch off there is no snapshot, and after a reload turns it on the name stays out. A
+        /// name asked after that reaches the next one.
+        #[tokio::test]
+        async fn an_answer_from_while_names_were_off_stays_out_of_the_snapshot() {
+            let (upstream, asked) = prefetching::counting(usize::MAX).await;
+            let on = forwarding_to(upstream);
+            let off = Settings {
+                store_names: false,
+                ..on.clone()
+            };
+            let service = DnsService::new().built_with(on.clone());
+            service.reload(1, off);
+            let query = query_for(b"\x03www\x07example\x03com\x00", RecordType::A);
+            let mut out = Vec::new();
+            service
+                .handle(&query, context(Transport::Udp), &mut out)
+                .await;
+            assert_eq!(asked.load(Ordering::SeqCst), 1);
+            assert!(
+                service.cache_snapshot().is_none(),
+                "a snapshot with names off"
+            );
+
+            service.reload(2, on);
+            assert_eq!(service.names_turned_off(), 1);
+            let bytes = service.cache_snapshot().expect("store_names is on");
+            let read = cache::snapshot::decode(&bytes).expect("a snapshot");
+            assert!(read.blocks.is_empty(), "{} names", read.blocks.len());
+
+            let later = query_for(b"\x05later\x07example\x03com\x00", RecordType::A);
+            let mut out = Vec::new();
+            service
+                .handle(&later, context(Transport::Udp), &mut out)
+                .await;
+            let bytes = service.cache_snapshot().expect("store_names is on");
+            let read = cache::snapshot::decode(&bytes).expect("a snapshot");
+            let names: Vec<String> = read
+                .blocks
+                .iter()
+                .map(|block| block.name.to_string())
+                .collect();
+            assert_eq!(names, ["later.example.com."], "{names:?}");
+        }
+
+        /// A fetch that started with `store_names` off and outlives its query stores its answer
+        /// after a reload turned the switch on. No snapshot is written while it runs, and the one
+        /// after it ends leaves its name out.
+        #[tokio::test]
+        async fn a_fetch_from_while_names_were_off_that_ends_late_stays_out() {
+            let (upstream, asked) =
+                super::slow_upstream(Duration::from_millis(600), [192, 0, 2, 1]).await;
+            let on = forwarding_to(upstream);
+            let off = Settings {
+                store_names: false,
+                deadline: Duration::from_millis(100),
+                ..on.clone()
+            };
+            let service = DnsService::new().built_with(on.clone());
+            service.reload(1, off);
+            let query = query_for(b"\x04late\x07example\x03com\x00", RecordType::A);
+            let mut out = Vec::new();
+            service
+                .handle(&query, context(Transport::Udp), &mut out)
+                .await;
+            assert_eq!(asked.load(Ordering::SeqCst), 1);
+            service.reload(2, on);
+            assert!(
+                service.cache_snapshot().is_none(),
+                "a snapshot while the fetch runs"
+            );
+
+            let began = Instant::now();
+            let mut bytes = None;
+            while bytes.is_none() && began.elapsed() < Duration::from_secs(5) {
+                tokio::time::sleep(Duration::from_millis(20)).await;
+                bytes = service.cache_snapshot();
+            }
+            let read = cache::snapshot::decode(&bytes.expect("a snapshot once the fetch ended"))
+                .expect("a snapshot");
+            assert!(read.blocks.is_empty(), "{} names", read.blocks.len());
+
+            // The late answer is in the cache, so the snapshot left it out rather than missed it.
+            let mut out = Vec::new();
+            service
+                .handle(&query, context(Transport::Udp), &mut out)
+                .await;
+            assert_eq!(Message::parse(&out).unwrap().rcode(), Rcode::NOERROR);
+            assert_eq!(asked.load(Ordering::SeqCst), 1, "answered from the cache");
+        }
+
+        /// While a policy that ran with `store_names` off is still held, as a fetch task holds the
+        /// one it started under, no snapshot is written. The first snapshot after the last holder
+        /// lets go starts the moment from there.
+        #[test]
+        fn a_held_off_policy_keeps_every_answer_out() {
+            let service = DnsService::new();
+            let off = service.policy.load_full();
+            let mut names = NamesKept::default();
+            names.off.push(Arc::downgrade(&off));
+            let first = Instant::now();
+            assert_eq!(names.settle(first), Kept::Waiting);
+            assert_eq!(names.since, None);
+            drop(off);
+            drop(service);
+            let second = first + Duration::from_secs(1);
+            assert_eq!(names.settle(second), Kept::From(Some(second)));
+            assert_eq!(
+                names.settle(second + Duration::from_secs(5)),
+                Kept::From(Some(second))
             );
         }
 
@@ -16592,7 +16780,7 @@ mod tests {
             )])
             .unwrap();
             assert!(first.cache.insert(generation, set, now));
-            let bytes = first.cache_snapshot(None);
+            let bytes = first.cache_snapshot().expect("store_names is on");
             let second = DnsService::new().built_with(recursing);
             let restored = second
                 .restore_cache(&bytes, || true)
@@ -16624,7 +16812,7 @@ mod tests {
             first
                 .handle(&query, context(Transport::Udp), &mut out)
                 .await;
-            let bytes = first.cache_snapshot(None);
+            let bytes = first.cache_snapshot().expect("store_names is on");
 
             let second = DnsService::new().built_with(forwarding_to(upstream.clone()));
             let mut reloaded = false;
