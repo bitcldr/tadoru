@@ -184,6 +184,13 @@ pub struct Cached {
     /// write stores a new `Cached`. Swapped under the shard's read lock, so a
     /// hit stays on it. A stale read ignores it.
     claimed: AtomicBool,
+    /// Whether a client's hit read this entry in its life, which the late counter of
+    /// `06-advanced-cache/02-prefetch.md` reads. False on every write, and set by
+    /// [`Cache::mark_asked`] alone: every other read, the walk's among them, leaves it. The mark
+    /// loads it first and stores only where it is false, so a popular entry costs no second write
+    /// per hit. Not the timestamp in `last_used`, because a hit in the millisecond of the write
+    /// reads as none there.
+    asked: AtomicBool,
 }
 
 impl Cached {
@@ -334,6 +341,7 @@ impl NameEntry {
                 // every newcomer the first thing evicted.
                 last_used: AtomicU64::new(tick),
                 claimed: AtomicBool::new(false),
+                asked: AtomicBool::new(false),
             },
         );
     }
@@ -355,6 +363,7 @@ impl NameEntry {
             validation: Validation::default(),
             last_used: AtomicU64::new(tick),
             claimed: AtomicBool::new(false),
+            asked: AtomicBool::new(false),
         };
         match self
             .failures
@@ -381,6 +390,7 @@ impl NameEntry {
             validation: Validation::default(),
             last_used: AtomicU64::new(tick),
             claimed: AtomicBool::new(false),
+            asked: AtomicBool::new(false),
         });
     }
 
@@ -549,6 +559,26 @@ impl Hit {
             _ => None,
         }
     }
+}
+
+/// What [`Cache::peek`] finds: the times of an entry, whether it is positive, the target where it
+/// is an alias, and the two flags of prefetch.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Peek {
+    /// Whether the entry holds records, rather than a denial or a failure.
+    pub positive: bool,
+    /// The one target of an alias, where the entry is a positive CNAME set of one record.
+    pub target: Option<dns_proto::Name<'static>>,
+    /// Whether the entry is inside its time to live.
+    pub live: bool,
+    /// The time to live it was stored with.
+    pub stored: Ttl,
+    /// When its time to live ends.
+    pub expires_at: Instant,
+    /// Whether a prefetch was started in its life.
+    pub claimed: bool,
+    /// Whether a client's hit read it in its life.
+    pub asked: bool,
 }
 
 /// The cache.
@@ -945,6 +975,60 @@ impl Cache {
             entry.is_live(now)
                 && entry.expires_at == expires_at
                 && !entry.claimed.swap(true, Ordering::Relaxed)
+        })
+    }
+
+    /// Mark the live entries of `rtypes` at a name as asked for by a client in their life
+    /// (`06-advanced-cache/02-prefetch.md`). The pipeline calls it after a client's hit, for the name
+    /// the client asked: the type asked for, and an alias there. Not inside `get`, because the walk
+    /// and the second reads of a query read through `get` too, and a mark there counted a name as
+    /// asked the moment a first query reached it. Found by review.
+    pub fn mark_asked(&self, key: &CacheKey, rtypes: &[RecordType], now: Instant) {
+        let shard = match self.shard_for(key).read() {
+            Ok(shard) => shard,
+            Err(poisoned) => poisoned.into_inner(),
+        };
+        for rtype in rtypes {
+            if let Some(entry) = shard.entry_of(key, *rtype)
+                && entry.is_live(now)
+                && !entry.asked.load(Ordering::Relaxed)
+            {
+                entry.asked.store(true, Ordering::Relaxed);
+            }
+        }
+    }
+
+    /// What the cache holds under one type at one name, live or past its time to live, with the
+    /// claim and whether a client asked for it in its life (`06-advanced-cache/02-prefetch.md`).
+    ///
+    /// It counts nothing and touches nothing: a look that counted would make every name look
+    /// asked. It answers an entry past its time to live that the cache still holds, because the
+    /// late counter reads one. It copies no record set, only the times and the target of an alias,
+    /// because it runs on a miss. Found by review.
+    pub fn peek(&self, key: &CacheKey, rtype: RecordType, now: Instant) -> Option<Peek> {
+        let shard = match self.shard_for(key).read() {
+            Ok(shard) => shard,
+            Err(poisoned) => poisoned.into_inner(),
+        };
+        shard.entry_of(key, rtype).map(|entry| {
+            let set = match &entry.value {
+                Value::Positive(set) => Some(set),
+                _ => None,
+            };
+            Peek {
+                positive: set.is_some(),
+                target: set.filter(|set| set.count() == 1).and_then(|set| {
+                    match set.rdata().first() {
+                        Some(dns_proto::RData::Cname(target)) => Some(target.clone().into_owned()),
+                        _ => None,
+                    }
+                }),
+                live: entry.is_live(now),
+                stored: entry.ttl,
+                expires_at: entry.expires_at,
+                claimed: entry.claimed.load(Ordering::Relaxed),
+                asked: entry.asked.load(Ordering::Relaxed),
+            }
         })
     }
 
@@ -2816,6 +2900,46 @@ mod tests {
         assert!(
             !short.claim(&key(EXAMPLE), RecordType::A, hit.expires_at, past),
             "an entry past its time to live cannot be claimed"
+        );
+    }
+
+    /// A client's hit marks an entry asked through `mark_asked`, a read through `get` does not, and
+    /// a peek sees an expired entry without marking or touching it.
+    #[test]
+    fn mark_asked_marks_and_a_peek_counts_nothing() {
+        let cache = stale_cache();
+        let now = Instant::now();
+        assert!(miss_then_insert(&cache, addresses(EXAMPLE, 10, 1), now));
+        let peeked = cache.peek(&key(EXAMPLE), RecordType::A, now).expect("held");
+        assert!(!peeked.asked, "a peek is not a hit");
+        assert!(cache.get(&key(EXAMPLE), RecordType::A, now).is_some());
+        assert!(
+            !cache
+                .peek(&key(EXAMPLE), RecordType::A, now)
+                .expect("held")
+                .asked,
+            "a read through get marks nothing"
+        );
+        cache.mark_asked(&key(EXAMPLE), &[RecordType::A, RecordType::CNAME], now);
+        assert!(
+            cache
+                .peek(&key(EXAMPLE), RecordType::A, now)
+                .expect("held")
+                .asked
+        );
+
+        let later = now + Duration::from_secs(20);
+        let expired = cache
+            .peek(&key(EXAMPLE), RecordType::A, later)
+            .expect("still held");
+        assert!(!expired.live && expired.positive);
+        assert!(cache.insert(Generation::INITIAL, addresses(EXAMPLE, 10, 1), later));
+        assert!(
+            !cache
+                .peek(&key(EXAMPLE), RecordType::A, later)
+                .expect("held")
+                .asked,
+            "a write starts unasked"
         );
     }
 

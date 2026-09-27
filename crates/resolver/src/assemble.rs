@@ -134,6 +134,76 @@ pub fn assemble_stale(
     lookup(cache, question, generation, Read::Stale, now)
 }
 
+/// What the prefetch rule sees in the chain a question reaches (`06-advanced-cache/02-prefetch.md`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Due {
+    /// The earliest moment any link of the chain comes due, or `None` where no link is eligible.
+    pub at: Option<Instant>,
+    /// Whether a client asked for the first link, the name asked for, in its life.
+    pub asked: bool,
+    /// Whether the chain reaches a positive, eligible link past its time to live. Such a link is a
+    /// miss auto prefetch would have prevented.
+    pub expired: bool,
+}
+
+/// The chain walk of [`assemble`] over `Cache::peek`, which counts and touches nothing and sees an
+/// entry past its time to live that the cache still holds.
+///
+/// Read where the plain cache misses, for the late counter. One peek at the question's name alone
+/// misses a live alias whose target expired, so the walk follows the chain.
+pub fn due_at(
+    cache: &Cache,
+    question: &Question<'_>,
+    generation: Generation,
+    rule: Prefetch,
+    now: Instant,
+) -> Option<Due> {
+    let mut wanted = question.name.clone().into_owned();
+    let mut due = Due {
+        at: None,
+        asked: false,
+        expired: false,
+    };
+    let mut first = true;
+    let mut seen: Vec<Name<'static>> = Vec::new();
+    let note = |peeked: &cache::Peek, first: bool, due: &mut Due| {
+        if first {
+            due.asked = peeked.asked;
+        }
+        if !peeked.positive || !rule.eligible(peeked.stored) {
+            return;
+        }
+        let share = u64::from(peeked.stored.seconds()) * 1_000 * u64::from(rule.percent()) / 100;
+        let starts = peeked
+            .expires_at
+            .checked_sub(std::time::Duration::from_millis(share))
+            .unwrap_or(peeked.expires_at);
+        due.at = Some(due.at.map_or(starts, |at| at.min(starts)));
+        if !peeked.live {
+            due.expired = true;
+        }
+    };
+    for _ in 0..=MAX_HOPS {
+        let key = CacheKey::new(wanted.clone(), question.qclass, generation);
+        if let Some(peeked) = cache.peek(&key, question.qtype, now) {
+            note(&peeked, first, &mut due);
+            return Some(due);
+        }
+        let peeked = cache.peek(&key, RecordType::CNAME, now)?;
+        note(&peeked, first, &mut due);
+        first = false;
+        let Some(target) = peeked.target else {
+            return Some(due);
+        };
+        if target == wanted || seen.contains(&target) {
+            return Some(due);
+        }
+        seen.push(wanted);
+        wanted = target;
+    }
+    Some(due)
+}
+
 /// Which data a lookup reads.
 #[derive(Debug, Clone, Copy)]
 enum Read<'a> {
@@ -460,6 +530,37 @@ mod tests {
             },
             now,
         ));
+    }
+
+    /// The late counter's walk: a positive, eligible link past its time to live, asked for in its
+    /// life, is a miss auto prefetch would have prevented. A live alias whose target expired counts,
+    /// and a name nobody asked for does not (`06-advanced-cache/02-prefetch.md`).
+    #[test]
+    fn due_at_finds_an_expired_link_a_client_asked_for() {
+        let rule = Prefetch::new(10, Ttl::new(10).unwrap()).unwrap();
+        let cache = stale_cache();
+        let now = Instant::now();
+        store(&cache, alias(WWW, CDN, 300), now);
+        store(&cache, address(CDN, 7, 20), now);
+        let asked = question(WWW, RecordType::A);
+        assert!(assemble(&cache, &asked, Generation::INITIAL, None, now).is_some());
+        let first = CacheKey::new(name(WWW), Class::IN, Generation::INITIAL);
+        cache.mark_asked(&first, &[RecordType::A, RecordType::CNAME], now);
+
+        let later = now + Duration::from_secs(25);
+        let due = due_at(&cache, &asked, Generation::INITIAL, rule, later).expect("a chain");
+        assert!(due.asked, "the alias was marked by a client's hit");
+        assert!(due.expired, "the target is past its time to live");
+        assert_eq!(
+            due.at,
+            Some(now + Duration::from_secs(18)),
+            "the target is due first"
+        );
+
+        let unasked = question(EDGE, RecordType::A);
+        store(&cache, address(EDGE, 8, 20), now);
+        let due = due_at(&cache, &unasked, Generation::INITIAL, rule, later).expect("a name");
+        assert!(due.expired && !due.asked, "nobody asked for it in its life");
     }
 
     fn stale_cache() -> Cache {
