@@ -24,6 +24,7 @@ use std::sync::{Arc, Mutex, PoisonError, Weak};
 use arc_swap::ArcSwap;
 use std::time::{Duration, Instant};
 
+use ariadne_core::cached;
 use ariadne_core::{ClientName, Generation, NegativeAnswer, Observed, RecordSet};
 use cache::{Cache, TtlLimits};
 use metrics::{counter, histogram};
@@ -151,6 +152,10 @@ pub struct DnsService {
     /// (`06-advanced-cache/03-persistent-cache.md`). `reload` holds the lock across its swap, and
     /// `cache_snapshot` holds it across its read of the policy.
     names: Arc<Mutex<NamesKept>>,
+    /// How many flushes ran, outside the policy so a reload keeps it. Each resolution reads it at
+    /// its start, and the walk of the recursive mode reads the same one
+    /// (`06-advanced-cache/04-cache-api.md`).
+    flushes: Arc<ariadne_core::Flushes>,
 }
 
 /// Which answers a cache snapshot may hold, as `store_names` goes off and on.
@@ -907,10 +912,15 @@ fn build_ordinary(
     settings: &Settings,
     keep: Option<&Forwarder>,
     (cache, generation): (&Arc<Cache>, Generation),
+    flushes: &Arc<ariadne_core::Flushes>,
 ) -> Option<Arc<Forwarder>> {
     match &settings.recurse {
         Some(walk) => Some(Arc::new(Forwarder {
-            walk: Some(walk.clone().caching(Arc::clone(cache), generation)),
+            walk: Some(
+                walk.clone()
+                    .caching(Arc::clone(cache), generation)
+                    .with_flushes(Arc::clone(flushes)),
+            ),
             ..forwarder_of(&settings.forwarding, None)
         })),
         None => build_forwarder(&settings.forwarding, keep),
@@ -1033,6 +1043,7 @@ impl DnsService {
             scoped: Arc::default(),
             capacity: Arc::default(),
             names: Arc::default(),
+            flushes: Arc::default(),
         }
     }
 
@@ -1164,6 +1175,114 @@ impl DnsService {
             .turned_off
     }
 
+    /// Remove what `flush` asks for from the three stores: the answer cache, the tailored answers,
+    /// and the zone cuts of the walk in force (`06-advanced-cache/04-cache-api.md`).
+    ///
+    /// One load of the policy, because only the policy knows which delegation store is current: the
+    /// binary replaces it where its budget or its hints change. The forwarding mode has no walk, so
+    /// it flushes no cut. Each store counts what it removed, and the counters take the counts.
+    pub fn flush(&self, flush: &cached::Flush) -> cached::Flushed {
+        // Before anything goes, so a write the resolutions in flight still make lands before the
+        // removal and goes with it. And once more after, below.
+        self.flushes.moved();
+        let policy = self.policy.load();
+        let flushed = cached::Flushed {
+            answers: self.cache.flush(flush),
+            tailored: self.scoped.flush(flush),
+            delegations: policy
+                .settings
+                .recurse
+                .as_ref()
+                .map_or(0, |walk| walk.delegations().flush(flush)),
+        };
+        let reach = match flush {
+            cached::Flush::Name(_) => cache::telemetry::REACH_NAME,
+            cached::Flush::Below(_) => cache::telemetry::REACH_BELOW,
+            cached::Flush::All => cache::telemetry::REACH_ALL,
+        };
+        counter!(cache::telemetry::FLUSHES, "reach" => reach).increment(1);
+        for (store, count) in [
+            (cache::telemetry::STORE_ANSWERS, flushed.answers),
+            (cache::telemetry::STORE_TAILORED, flushed.tailored),
+            (cache::telemetry::STORE_DELEGATIONS, flushed.delegations),
+        ] {
+            counter!(cache::telemetry::FLUSHED, "store" => store).increment(count as u64);
+        }
+        // A resolution that started while the removal ran read the count of the first move, and it
+        // can have read a cut the removal had not reached yet. The second move drops its writes as
+        // well. A resolution that starts after this reads only what the flush left.
+        self.flushes.moved();
+        flushed
+    }
+
+    /// What the three stores hold at `name`, and one page of the labels below it
+    /// (`06-advanced-cache/04-cache-api.md`).
+    ///
+    /// One load of the policy gives the generation, the walk and both privacy switches, the same
+    /// reading a query row takes. With `store_names` off no label below is listed, because a browse
+    /// never names a name the caller did not send. With `store_clients` off no tailored answer
+    /// names its network, because that network comes from a client's address.
+    pub fn survey(&self, name: &Name<'_>, page: &cached::Page, now: Instant) -> cached::Survey {
+        let policy = self.policy.load();
+        let settings = &policy.settings;
+        let mut counted = cached::BelowNames::new();
+        let mut below = settings.store_names.then_some(&mut counted);
+        let answers = self
+            .cache
+            .survey(name, policy.cache_generation, now, below.as_deref_mut());
+        let (mut tailored, tailored_totals) =
+            self.scoped
+                .survey(name, policy.cache_generation, now, below.as_deref_mut());
+        if !settings.store_clients {
+            for answer in &mut tailored {
+                answer.network = None;
+            }
+        }
+        let (delegation, delegation_totals) = match &settings.recurse {
+            Some(walk) => walk.delegations().survey(name, now, below),
+            None => (None, cached::CutTotals::default()),
+        };
+        // A denial above answers this name only where the walk answers the name, which is not in
+        // the forwarding mode and not under a `[[forward]]`. The walk reads the reach up to the
+        // first cut it knows (RFC 8020), and so does this.
+        let walked = settings
+            .recurse
+            .as_ref()
+            .filter(|_| policy.forward_for(name).is_none());
+        let denied_by = walked.and_then(|walk| {
+            let denier = answers.denied_by?;
+            let delegations = walk.delegations();
+            let mut at = Some(name.clone().into_owned());
+            while let Some(here) = at {
+                if delegations.is_cut(&here) {
+                    return None;
+                }
+                if here == denier {
+                    return Some(denier);
+                }
+                at = here.parent().map(Name::into_owned);
+            }
+            None
+        });
+        let (below, more) = counted.page(page);
+        cached::Survey {
+            name: name.clone().into_owned(),
+            entries: answers.entries,
+            does_not_exist: answers.does_not_exist,
+            denied_by,
+            tailored,
+            delegation,
+            below,
+            more,
+            names_hidden: !settings.store_names,
+            totals: cached::Totals {
+                answers: answers.totals,
+                tailored: tailored_totals,
+                delegations: delegation_totals,
+            },
+        }
+    }
+
     /// File a snapshot's names into the answer cache, where it was written under the configuration
     /// running now (`06-advanced-cache/03-persistent-cache.md`).
     ///
@@ -1171,12 +1290,17 @@ impl DnsService {
     /// byte for byte, and not as a hash, because two configurations that collide would share their
     /// answers (ADR-040). In the recursive mode every denial of a whole name is dropped, because the
     /// store of zone cuts starts empty, and a restored NXDOMAIN would then reach below a cut the
-    /// walk no longer knows. `going` answers false where a flush happened since the restore began.
+    /// walk no longer knows.
+    ///
+    /// The restore stops before the next name where `going` answers false, or where a flush ran
+    /// since it began. A name a flush removed then never comes back from the file
+    /// (`06-advanced-cache/04-cache-api.md`).
     pub fn restore_cache(
         &self,
         bytes: &[u8],
-        going: impl FnMut() -> bool,
+        mut going: impl FnMut() -> bool,
     ) -> Result<CacheRestore, RestoreProblem> {
+        let seen = self.flushes.seen();
         let policy = self.policy.load();
         let mut read = cache::snapshot::decode(bytes).map_err(RestoreProblem::Unreadable)?;
         if read.identity != identity::AnswerIdentity::of(&policy.settings).to_bytes() {
@@ -1195,7 +1319,9 @@ impl DnsService {
         }
         let restored = self
             .cache
-            .restore(&read, policy.cache_generation, going)
+            .restore(&read, policy.cache_generation, || {
+                going() && !self.flushes.since(seen)
+            })
             .map_err(|_| RestoreProblem::ClockBehind)?;
         Ok(CacheRestore {
             restored,
@@ -1245,7 +1371,12 @@ impl DnsService {
         self.policy = Arc::new(ArcSwap::from_pointee(Policy {
             revision: running.revision,
             cache_generation,
-            forwarder: build_ordinary(&settings, None, (&self.cache, cache_generation)),
+            forwarder: build_ordinary(
+                &settings,
+                None,
+                (&self.cache, cache_generation),
+                &self.flushes,
+            ),
             by_suffix: build_suffix_forwarders(&settings, None),
             asking: Arc::new(InFlight::new(InFlight::<()>::DEFAULT_LIMIT)),
             settings,
@@ -1299,6 +1430,7 @@ impl DnsService {
             &settings,
             unchanged.map(Arc::as_ref),
             (&self.cache, cache_generation),
+            &self.flushes,
         );
         // The same rule per suffix, matched by suffix rather than by place in the file
         // (`04-blocking-and-first-deploy/12-reverse-forwarding.md`).
@@ -3008,6 +3140,9 @@ impl DnsService {
         policy: Arc<Policy>,
         trigger: Trigger,
     ) -> Answer<'static> {
+        // Read before the resolution starts, so a flush while it runs drops what it stores below
+        // (`06-advanced-cache/04-cache-api.md`). The walk reads the same count at its own start.
+        let seen = self.flushes.seen();
         let answer = forwarder.forward(request).await;
         // The rebinding check reads the answer as it arrived, because a volunteered record with a
         // private address in it is what says this upstream is hostile. A refusal for the whole
@@ -3042,6 +3177,11 @@ impl DnsService {
         // would enter a one second answer into the cache already expired after
         // a two second upstream.
         let arrived = Instant::now();
+        // A flush since this resolution started drops every write below. The answer can come from a
+        // cut or a server the flush removed, and storing it would undo the flush. The clients that
+        // asked still get it, and the SCOPE they are told is the same either way.
+        // Asked again before each write, so the time between two writes is not a window as well.
+        let unflushed = || !self.flushes.since(seen);
         // An answer a server tailored to the client's network goes to the network-aware store,
         // under the network the rules of RFC 7871 section 7.3.1 decide, and not to the plain cache.
         // A denial is not network-specific, which section 7.4 asks a resolver to assume, so it goes
@@ -3068,7 +3208,9 @@ impl DnsService {
                     false => RecordSet::new(set.to_records(limits.clamp(set.ttl()))),
                 })
                 .collect();
-            if let Some(sets) = bounded {
+            if let Some(sets) = bounded
+                && unflushed()
+            {
                 self.scoped.insert(
                     &request.question.name,
                     request.question.qtype,
@@ -3083,12 +3225,14 @@ impl DnsService {
             answer.scope = stored.prefix();
         } else {
             answer.scope = 0;
-            for set in &answer.cacheable {
+            for set in answer.cacheable.iter().filter(|_| unflushed()) {
                 self.cache
                     .insert(policy.cache_generation, set.clone(), arrived);
             }
         }
-        if let Some(denial) = &answer.denial {
+        if let Some(denial) = &answer.denial
+            && unflushed()
+        {
             self.cache.deny(policy.cache_generation, denial, arrived);
         }
         // Only when the **whole** resolution failed, which is what the
@@ -3118,6 +3262,7 @@ impl DnsService {
             (false, _) => answer.failed.then_some(policy.settings.failure_ttl),
         };
         if let Some(lifetime) = lifetime
+            && unflushed()
             && self.cache.fail(
                 policy.cache_generation,
                 request.question.name.clone().into_owned(),
@@ -15197,7 +15342,7 @@ mod tests {
         /// A root on loopback that holds every name: it primes with one server at [`ROOT`], answers
         /// an address for any A question, denies anything under `gone.test`, and fails anything
         /// under `broken.test`. It counts the questions that are not the priming one.
-        async fn fake_root() -> (SocketAddr, Arc<AtomicUsize>) {
+        pub(super) async fn fake_root() -> (SocketAddr, Arc<AtomicUsize>) {
             let socket = tokio::net::UdpSocket::bind(("127.0.0.1", 0)).await.unwrap();
             let local = socket.local_addr().unwrap();
             let asked = Arc::new(AtomicUsize::new(0));
@@ -15261,7 +15406,7 @@ mod tests {
         }
 
         /// A service in the recursive mode, whose walk primes from the fake root.
-        fn recursing(root: SocketAddr) -> DnsService {
+        pub(super) fn recursing(root: SocketAddr) -> DnsService {
             recursing_within(root, resolver::Limits::default())
         }
 
@@ -16803,6 +16948,43 @@ mod tests {
         /// A reload that moves the generation during a restore leaves the restored names under the
         /// old one, where no lookup finds them, as ADR-004 says of any old generation. Found by
         /// review.
+        /// A flush during the load stops it before the next name, so no name the flush removed comes
+        /// back from the file, and the count says the rest were flushed.
+        #[tokio::test]
+        async fn a_flush_during_a_restore_stops_it() {
+            let (upstream, _) = prefetching::counting(usize::MAX).await;
+            let first = DnsService::new().built_with(forwarding_to(upstream.clone()));
+            for wire in [
+                &b"\x03www\x07example\x03com\x00"[..],
+                b"\x04mail\x07example\x03com\x00",
+            ] {
+                let mut out = Vec::new();
+                first
+                    .handle(
+                        &query_for(wire, RecordType::A),
+                        context(Transport::Udp),
+                        &mut out,
+                    )
+                    .await;
+            }
+            let bytes = first.cache_snapshot().expect("store_names is on");
+
+            let second = DnsService::new().built_with(forwarding_to(upstream));
+            let mut flushed = false;
+            let restored = second
+                .restore_cache(&bytes, || {
+                    if !flushed {
+                        flushed = true;
+                        second.flush(&cached::Flush::All);
+                    }
+                    true
+                })
+                .expect("the same configuration");
+            assert_eq!(restored.restored.filed, 0, "{restored:?}");
+            assert_eq!(restored.restored.flushed, 2, "{restored:?}");
+            assert!(second.cache.is_empty());
+        }
+
         #[tokio::test]
         async fn a_reload_during_a_restore_leaves_it_under_the_old_generation() {
             let (upstream, asked) = prefetching::counting(usize::MAX).await;
@@ -16840,6 +17022,355 @@ mod tests {
                 asked.load(Ordering::SeqCst),
                 before + 1,
                 "the restored answer was under the old generation"
+            );
+        }
+    }
+
+    /// The flush and the browse of the three stores, through `DnsService`
+    /// (`06-advanced-cache/04-cache-api.md`).
+    mod browsing {
+        use super::*;
+        use ariadne_core::cached::{Flush, Label, Page};
+
+        fn at(text: &str) -> Name<'static> {
+            Name::from_text(text).unwrap()
+        }
+
+        fn addresses_at(text: &str) -> RecordSet {
+            RecordSet::new(vec![Record::new(
+                at(text),
+                Class::IN,
+                Ttl::new(300).unwrap(),
+                RData::A([192, 0, 2, 1].into()),
+            )])
+            .unwrap()
+        }
+
+        fn serving(settings: Settings, names: &[&str]) -> DnsService {
+            let service = DnsService::new().built_with(settings);
+            let now = Instant::now();
+            for text in names {
+                assert!(
+                    service
+                        .cache
+                        .insert(service.cache_generation(), addresses_at(text), now)
+                );
+            }
+            service
+        }
+
+        fn tailor(service: &DnsService, text: &str) {
+            service.scoped.insert(
+                &at(text),
+                RecordType::A,
+                Class::IN,
+                service.cache_generation(),
+                ariadne_core::IpNet::parse("198.51.100.0/24").unwrap(),
+                scoped::Match::Inside,
+                vec![addresses_at(text)],
+                Instant::now(),
+            );
+        }
+
+        fn page(limit: usize, after: Option<&[u8]>) -> Page {
+            Page::new(limit, after.and_then(Label::new)).unwrap()
+        }
+
+        /// Pages join up: three labels at two a page give two and a `more`, then the third and no
+        /// `more`.
+        #[test]
+        fn pages_join_up() {
+            let service = serving(settings(), &["a.example", "b.example", "c.x.example"]);
+            let now = Instant::now();
+            let first = service.survey(&at("example"), &page(2, None), now);
+            let listed: Vec<String> = first
+                .below
+                .iter()
+                .map(|below| below.label.to_string())
+                .collect();
+            assert_eq!(listed, ["a", "b"]);
+            let more = first.more.clone().expect("a next page");
+            let second = service.survey(&at("example"), &Page::new(2, Some(more)).unwrap(), now);
+            let listed: Vec<String> = second
+                .below
+                .iter()
+                .map(|below| below.label.to_string())
+                .collect();
+            assert_eq!(listed, ["x"]);
+            assert!(second.more.is_none());
+            assert!(
+                first.delegation.is_none(),
+                "the forwarding mode has no walk"
+            );
+        }
+
+        /// With `store_names` off a browse names no name the caller did not send, and the exact
+        /// name still answers, and the totals still count.
+        #[test]
+        fn with_names_off_no_name_leaves_that_the_caller_did_not_send() {
+            let quiet = Settings {
+                store_names: false,
+                ..settings()
+            };
+            let service = serving(quiet, &["www.example.com", "mail.example.com"]);
+            tailor(&service, "tailored.example.com");
+            let now = Instant::now();
+            let root = service.survey(&Name::root(), &page(100, None), now);
+            assert!(root.names_hidden);
+            assert!(root.below.is_empty() && root.more.is_none());
+            assert_eq!(root.totals.answers.names, 2);
+            // Nothing at the root itself, so the only names a browse of the root could carry are below.
+            // The route's own test reads the whole body for them.
+            assert!(
+                root.entries.is_empty() && root.tailored.is_empty(),
+                "{root:?}"
+            );
+            assert!(
+                root.denied_by.is_none() && root.delegation.is_none(),
+                "{root:?}"
+            );
+            assert_eq!(root.totals.tailored.answers, 1);
+            let exact = service.survey(&at("www.example.com"), &page(100, None), now);
+            assert_eq!(exact.entries.len(), 1);
+        }
+
+        /// With `store_clients` off a tailored answer shows no network, and it is still shown.
+        #[test]
+        fn with_clients_off_no_network_is_shown() {
+            let quiet = Settings {
+                store_clients: false,
+                ..settings()
+            };
+            let service = serving(quiet, &[]);
+            tailor(&service, "www.example.com");
+            let survey = service.survey(&at("www.example.com"), &page(100, None), Instant::now());
+            let [answer] = survey.tailored.as_slice() else {
+                panic!("{survey:?}");
+            };
+            assert!(answer.network.is_none());
+            let open = serving(settings(), &[]);
+            tailor(&open, "www.example.com");
+            let survey = open.survey(&at("www.example.com"), &page(100, None), Instant::now());
+            assert!(survey.tailored[0].network.is_some());
+        }
+
+        /// A denial above is named where the walk would answer the name from it, and not in the
+        /// forwarding mode, which reads the name alone.
+        #[tokio::test]
+        async fn a_denial_above_is_named_where_the_walk_reads_it() {
+            let (root, _) = super::recursing::fake_root().await;
+            let walking = super::recursing::recursing(root);
+            let forwarding = serving(settings(), &[]);
+            let now = Instant::now();
+            for service in [&walking, &forwarding] {
+                let soa = Record::new(
+                    at("example.test"),
+                    Class::IN,
+                    Ttl::new(300).unwrap(),
+                    RData::Soa(dns_proto::Soa {
+                        mname: at("ns.example.test"),
+                        rname: at("admin.example.test"),
+                        serial: 1,
+                        refresh: 3600,
+                        retry: 600,
+                        expire: 86400,
+                        minimum: 300,
+                    }),
+                );
+                let denied = NegativeAnswer {
+                    name: at("example.test"),
+                    class: Class::IN,
+                    rtype: None,
+                    denial: ariadne_core::Denial::new(soa),
+                    ttl: Ttl::new(300).unwrap(),
+                };
+                assert!(service.cache.deny(service.cache_generation(), &denied, now));
+            }
+            let name = at("www.example.test");
+            let walked = walking.survey(&name, &page(100, None), now);
+            assert_eq!(walked.denied_by, Some(at("example.test")));
+            let forwarded = forwarding.survey(&name, &page(100, None), now);
+            assert_eq!(forwarded.denied_by, None);
+        }
+
+        /// A resolution in flight when a flush runs answers its client and stores nothing, and the
+        /// next one stores as usual.
+        #[tokio::test]
+        async fn a_resolution_in_flight_stores_nothing_after_a_flush() {
+            let (upstream, asked) = slow_upstream(Duration::from_millis(300), [192, 0, 2, 7]).await;
+            let service = DnsService::new().built_with(Settings {
+                forwarding: Forwarding::to(vec![upstream]),
+                ..settings()
+            });
+            let mut wire = Vec::new();
+            at("www.example.com").write(&mut wire);
+            let query = query_for(&wire, RecordType::A);
+            let asking = {
+                let (service, query) = (service.clone(), query.clone());
+                tokio::spawn(async move {
+                    let mut out = Vec::new();
+                    service
+                        .handle(&query, context(Transport::Udp), &mut out)
+                        .await;
+                    out
+                })
+            };
+            while asked.load(Ordering::Relaxed) == 0 {
+                tokio::time::sleep(Duration::from_millis(5)).await;
+            }
+            service.flush(&Flush::Name(at("www.example.com")));
+            let out = asking.await.unwrap();
+            assert_eq!(Message::parse(&out).unwrap().rcode(), Rcode::NOERROR);
+            assert!(
+                service.cache.is_empty(),
+                "the answer was stored after the flush"
+            );
+
+            let mut out = Vec::new();
+            service
+                .handle(&query, context(Transport::Udp), &mut out)
+                .await;
+            assert!(
+                !service.cache.is_empty(),
+                "a resolution after the flush stores"
+            );
+            assert_eq!(asked.load(Ordering::Relaxed), 2);
+        }
+
+        /// A counter per labelled name, for the tests that read what a flush counted.
+        #[derive(Default)]
+        struct Tally {
+            counts: std::sync::Mutex<
+                std::collections::HashMap<String, Arc<std::sync::atomic::AtomicU64>>,
+            >,
+        }
+
+        impl Tally {
+            fn of(&self, name: &str, label: Option<(&str, &str)>) -> u64 {
+                let key = match label {
+                    Some((key, value)) => format!("{name}{{{key}={value}}}"),
+                    None => String::from(name),
+                };
+                self.counts
+                    .lock()
+                    .unwrap()
+                    .get(&key)
+                    .map_or(0, |count| count.load(Ordering::Relaxed))
+            }
+        }
+
+        impl metrics::Recorder for Tally {
+            fn describe_counter(
+                &self,
+                _key: metrics::KeyName,
+                _unit: Option<metrics::Unit>,
+                _description: metrics::SharedString,
+            ) {
+            }
+
+            fn describe_gauge(
+                &self,
+                _key: metrics::KeyName,
+                _unit: Option<metrics::Unit>,
+                _description: metrics::SharedString,
+            ) {
+            }
+
+            fn describe_histogram(
+                &self,
+                _key: metrics::KeyName,
+                _unit: Option<metrics::Unit>,
+                _description: metrics::SharedString,
+            ) {
+            }
+
+            fn register_counter(
+                &self,
+                key: &metrics::Key,
+                _metadata: &metrics::Metadata<'_>,
+            ) -> metrics::Counter {
+                let labels: Vec<String> = key
+                    .labels()
+                    .map(|label| format!("{}={}", label.key(), label.value()))
+                    .collect();
+                let name = match labels.is_empty() {
+                    true => key.name().to_string(),
+                    false => format!("{}{{{}}}", key.name(), labels.join(",")),
+                };
+                let mut counts = self.counts.lock().unwrap();
+                let count = counts.entry(name).or_default();
+                metrics::Counter::from_arc(Arc::clone(count))
+            }
+
+            fn register_gauge(
+                &self,
+                _key: &metrics::Key,
+                _metadata: &metrics::Metadata<'_>,
+            ) -> metrics::Gauge {
+                metrics::Gauge::noop()
+            }
+
+            fn register_histogram(
+                &self,
+                _key: &metrics::Key,
+                _metadata: &metrics::Metadata<'_>,
+            ) -> metrics::Histogram {
+                metrics::Histogram::noop()
+            }
+        }
+
+        /// One flush reaches the three stores: an answer, a tailored answer and the root's cut the
+        /// walk primed. A browse after it shows none of them. The flush counters move, and the
+        /// eviction counter does not, so it keeps meaning memory pressure.
+        ///
+        /// A plain test rather than `#[tokio::test]`, because the recorder is installed for this
+        /// thread and the runtime has to run inside it.
+        #[test]
+        fn a_flush_reaches_every_store_and_is_not_an_eviction() {
+            let tally = Tally::default();
+            let runtime = tokio::runtime::Builder::new_current_thread()
+                .enable_all()
+                .build()
+                .expect("a runtime");
+            metrics::with_local_recorder(&tally, || {
+                runtime.block_on(async {
+                    let (root, _) = super::recursing::fake_root().await;
+                    let service = super::recursing::recursing(root);
+                    let mut wire = Vec::new();
+                    at("www.example.test").write(&mut wire);
+                    let reply =
+                        answer_as(&service, &query_for(&wire, RecordType::A), "192.0.2.10").await;
+                    assert_eq!(reply.rcode(), Rcode::NOERROR);
+                    tailor(&service, "www.example.test");
+                    let now = Instant::now();
+                    let before = service.survey(&Name::root(), &page(100, None), now);
+                    assert!(
+                        before.delegation.is_some(),
+                        "the walk primed the root's cut"
+                    );
+
+                    let flushed = service.flush(&Flush::All);
+                    assert!(flushed.answers >= 1, "{flushed:?}");
+                    assert_eq!(flushed.tailored, 1);
+                    assert!(flushed.delegations >= 1, "{flushed:?}");
+
+                    let after = service.survey(&Name::root(), &page(100, None), now);
+                    assert!(after.below.is_empty(), "{after:?}");
+                    assert!(after.delegation.is_none());
+                    assert_eq!(after.totals.answers.names, 0);
+                    assert_eq!(after.totals.tailored.answers, 0);
+                    assert_eq!(after.totals.delegations.cuts, 0);
+                });
+            });
+            use cache::telemetry as t;
+            assert_eq!(tally.of(t::FLUSHES, Some(("reach", t::REACH_ALL))), 1);
+            assert_eq!(tally.of(t::FLUSHED, Some(("store", t::STORE_TAILORED))), 1);
+            assert!(tally.of(t::FLUSHED, Some(("store", t::STORE_ANSWERS))) >= 1);
+            assert!(tally.of(t::FLUSHED, Some(("store", t::STORE_DELEGATIONS))) >= 1);
+            assert_eq!(
+                tally.of(t::EVICTIONS, None),
+                0,
+                "a flush is not an eviction"
             );
         }
     }

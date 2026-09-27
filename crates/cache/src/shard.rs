@@ -9,8 +9,9 @@ use std::collections::HashMap;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
+use ariadne_core::cached::BelowNames;
 use ariadne_core::{CacheKey, Denial, RecordSet};
-use dns_proto::{RecordType, Ttl};
+use dns_proto::{Class, Name, RecordType, Ttl};
 use metrics::counter;
 
 use crate::sketch::Sketch;
@@ -399,6 +400,96 @@ impl Shard {
         })
     }
 
+    /// Remove every name `doomed` picks, and say how many went. Through [`Shard::remove`], the path
+    /// eviction takes, so the sample list and the bytes stay in step, and without the eviction
+    /// counter, which is for memory pressure alone.
+    pub(crate) fn flush_where(&mut self, doomed: impl Fn(&CacheKey) -> bool) -> usize {
+        let keys: Vec<Arc<CacheKey>> = self
+            .names
+            .keys()
+            .filter(|key| doomed(key))
+            .map(Arc::clone)
+            .collect();
+        for key in &keys {
+            self.remove(key);
+        }
+        keys.len()
+    }
+
+    /// Take the denial of the whole name and the DNAME out of each key of `name`, and say how many
+    /// keys lost one. A key left with nothing goes whole.
+    pub(crate) fn trim_above(&mut self, name: &Name<'_>) -> usize {
+        let keys: Vec<Arc<CacheKey>> = self
+            .names
+            .keys()
+            .filter(|key| key.name == *name)
+            .map(Arc::clone)
+            .collect();
+        let mut trimmed = 0;
+        for key in &keys {
+            let Some(held) = self.names.get_mut(key) else {
+                continue;
+            };
+            let before = held.entry.heap_size();
+            if !held.entry.trim_above() {
+                continue;
+            }
+            trimmed += 1;
+            let after = held.entry.heap_size();
+            let empty = held.entry.is_empty();
+            self.entry_bytes = self
+                .entry_bytes
+                .saturating_sub(before.saturating_sub(after));
+            if empty {
+                self.remove(key);
+            }
+        }
+        trimmed
+    }
+
+    /// Remove every name, and give the tables back, and say how many went.
+    pub(crate) fn clear(&mut self) -> usize {
+        let count = self.names.len();
+        self.names = HashMap::new();
+        self.sample = Vec::new();
+        self.entry_bytes = 0;
+        count
+    }
+
+    /// The entry of one key, for a browse.
+    pub(crate) fn entry(&self, key: &CacheKey) -> Option<&NameEntry> {
+        self.names.get(key).map(|held| &held.entry)
+    }
+
+    /// Add each name of `generation` in the class IN strictly below `name` that a browse shows.
+    pub(crate) fn count_below(
+        &self,
+        name: &Name<'_>,
+        generation: ariadne_core::Generation,
+        now: Instant,
+        window: Duration,
+        out: &mut BelowNames,
+    ) {
+        for (key, held) in &self.names {
+            if key.generation == generation
+                && key.class == Class::IN
+                && held.entry.shows(now, window)
+            {
+                out.add(name, &key.name);
+            }
+        }
+    }
+
+    /// How many names are of `generation`, and how many of another.
+    pub(crate) fn generations(&self, generation: ariadne_core::Generation) -> (usize, usize) {
+        let current = self
+            .names
+            .keys()
+            .filter(|key| key.generation == generation)
+            .count();
+        (current, self.names.len() - current)
+    }
+
     /// The entry under `rtype` at a name, live or not, for the prefetch claim.
     pub(crate) fn entry_of(&self, key: &CacheKey, rtype: RecordType) -> Option<&Cached> {
         self.names.get(key)?.entry.typed(rtype)
@@ -428,6 +519,24 @@ impl Shard {
         self.names
             .get(key)
             .is_some_and(|held| held.entry.holds(rtype))
+    }
+
+    /// Whether the byte count and the sample list agree with the names held: the bytes are the sum
+    /// of each entry and key, and each key sits in the list at the slot its entry records. For the
+    /// tests of every path that removes part of a shard.
+    #[cfg(test)]
+    pub(crate) fn in_step(&self) -> bool {
+        let bytes: usize = self
+            .names
+            .iter()
+            .map(|(key, held)| held.entry.heap_size() + key.heap_size())
+            .sum();
+        let slots = self.names.iter().all(|(key, held)| {
+            self.sample
+                .get(held.slot)
+                .is_some_and(|listed| Arc::ptr_eq(listed, key))
+        });
+        bytes == self.entry_bytes && self.sample.len() == self.names.len() && slots
     }
 
     pub(crate) fn accounted_bytes(&self) -> usize {

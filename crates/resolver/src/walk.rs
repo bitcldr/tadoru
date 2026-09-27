@@ -104,6 +104,10 @@ pub struct Walk {
     /// replies is held to the most specific network any of them named
     /// (`05-recursive-resolver/08-ecs.md`).
     subnet_scope: Option<u8>,
+    /// The count of flushes this resolution started under, where the walk is given the count
+    /// (`06-advanced-cache/04-cache-api.md`). A write the walk makes after the count moved is
+    /// dropped.
+    seen: Option<ariadne_core::Seen>,
 }
 
 impl Walk {
@@ -115,7 +119,20 @@ impl Walk {
             fell_back: false,
             sent: Vec::new(),
             subnet_scope: None,
+            seen: None,
         }
+    }
+
+    /// The same, started under the count of flushes `seen`.
+    #[must_use]
+    pub fn seeing(mut self, seen: Option<ariadne_core::Seen>) -> Self {
+        self.seen = seen;
+        self
+    }
+
+    /// The count of flushes this resolution started under.
+    pub fn seen(&self) -> Option<ariadne_core::Seen> {
+        self.seen
     }
 
     /// Record the SCOPE a server returned to this resolution's client subnet option. Zero where

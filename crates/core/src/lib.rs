@@ -5,6 +5,7 @@
 //! reverse). See docs/00-project/01-architecture.md.
 pub mod account;
 pub mod blocked;
+pub mod cached;
 pub mod client;
 pub mod command;
 pub mod destination;
@@ -25,6 +26,7 @@ pub mod verifier;
 
 pub use account::{Role, check_display, check_name};
 pub use blocked::Blocked;
+pub use cached::{Flushes, Seen};
 pub use client::{
     ClientId, ClientName, Clients, GroupId, GroupName, NameProblem, NotAdded, WrittenTwice,
 };
