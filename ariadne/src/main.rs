@@ -1023,6 +1023,24 @@ struct Walking {
     case_marks: Arc<resolver::CaseMarks>,
 }
 
+/// Whether a generation needs a new store of zone cuts: another budget, other hints, or a walk that
+/// starts again after a generation that forwarded.
+///
+/// The last one is for a flush (`06-advanced-cache/04-cache-api.md`). The forwarding mode has no
+/// walk, so a flush then cannot reach the store kept for a later switch back, and a cut from before
+/// the flush would come back with it. A new, empty store costs one priming and a few referrals, on
+/// a change an operator makes rarely.
+fn needs_new_store(
+    walking: &Walking,
+    budget: usize,
+    hints: &[std::net::IpAddr],
+    recurses: bool,
+) -> bool {
+    walking.delegations.budget() != budget
+        || walking.hints != hints
+        || (recurses && walking.previous.is_none())
+}
+
 /// What each group blocks, from the two files of one generation.
 ///
 /// The keys are built here because this is the one place that reads both files:
@@ -1313,7 +1331,8 @@ impl Reload {
         };
         let server = &snapshot.server;
         let hints = hints_of(server);
-        if walking.delegations.budget() != server.delegation_bytes() || walking.hints != hints {
+        let recurses = *server.resolving() == config::Resolving::Recurse;
+        if needs_new_store(&walking, server.delegation_bytes(), &hints, recurses) {
             walking.delegations = Arc::new(resolver::Delegations::new(server.delegation_bytes()));
             walking.hints = hints;
         }
@@ -2079,5 +2098,35 @@ mod tests {
         reload
             .bind_for(&allowed)
             .expect("the socket alone is served");
+    }
+
+    /// A walk that starts again after a generation that forwarded gets a new store, and a walk
+    /// that goes on keeps the one it has.
+    #[test]
+    fn a_switch_back_to_recursion_starts_a_new_store_of_cuts() {
+        let mut walking = Walking::default();
+        let budget = walking.delegations.budget();
+        let hints = walking.hints.clone();
+        assert!(
+            needs_new_store(&walking, budget, &hints, true),
+            "no walk ran before"
+        );
+        assert!(
+            !needs_new_store(&walking, budget, &hints, false),
+            "forwarding keeps it"
+        );
+        walking.previous = Some(resolver::Iteration::new(
+            resolver::UpstreamClient::new(),
+            Arc::clone(&walking.delegations),
+            resolver::Limits::default(),
+        ));
+        assert!(
+            !needs_new_store(&walking, budget, &hints, true),
+            "a walk that goes on keeps it"
+        );
+        assert!(
+            needs_new_store(&walking, budget + 1, &hints, true),
+            "another budget"
+        );
     }
 }
