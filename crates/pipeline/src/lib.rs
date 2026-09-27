@@ -2393,6 +2393,20 @@ impl DnsService {
                     if found.claimed {
                         self.prefetch(forwarder, request, policy, client);
                     }
+                    // A client asked for this name in the entry's life, which the late counter of
+                    // `02-prefetch.md` reads. Only here, after a client's hit.
+                    if policy.settings.prefetch.is_some() {
+                        let key = ariadne_core::CacheKey::new(
+                            request.question.name.clone().into_owned(),
+                            request.question.qclass,
+                            policy.cache_generation,
+                        );
+                        self.cache.mark_asked(
+                            &key,
+                            &[request.question.qtype, RecordType::CNAME],
+                            Instant::now(),
+                        );
+                    }
                     return from_cache(counted_hit(found), Source::Cache);
                 }
                 // A failure holds the question. Stale data behind it answers at once, with no
@@ -2405,6 +2419,7 @@ impl DnsService {
                     return from_cache(counted_hit(failure), Source::Cache);
                 }
                 None => {
+                    self.note_late(request, policy);
                     stale = self.stale(request, policy);
                     if stale.is_none() {
                         counter!(cache::telemetry::MISSES).increment(1);
@@ -2643,6 +2658,26 @@ impl DnsService {
                     _ => served("waited"),
                 }
             }
+        }
+    }
+
+    /// Count a miss auto prefetch would have prevented, where prefetch is on
+    /// (`06-advanced-cache/02-prefetch.md`). The cache still holds the expired entry of such a
+    /// miss, because expiry is lazy and serve-stale keeps it for the stale window.
+    fn note_late(&self, request: &Request<'_>, policy: &Policy) {
+        let Some(rule) = policy.settings.prefetch else {
+            return;
+        };
+        let late = resolver::due_at(
+            &self.cache,
+            &request.question,
+            policy.cache_generation,
+            rule,
+            Instant::now(),
+        )
+        .is_some_and(|due| due.asked && due.expired);
+        if late {
+            counter!(cache::telemetry::PREFETCH_LATE).increment(1);
         }
     }
 
