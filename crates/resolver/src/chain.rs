@@ -1,0 +1,939 @@
+//! What the chain of trust proved, one zone at a time, bounded.
+//!
+//! A map from the apex of a zone to its [`Link`]: the keys the chain validated there, or the reason
+//! no chain reaches it. It is apart from the answer cache, as [`crate::Delegations`] is, because
+//! nothing in it is served to a client and a link is about a zone rather than about one question.
+//! See `docs/07-dnssec-validation/01-chain-of-trust.md`.
+//!
+//! A hostile namespace writes into this store, because any zone can make a validator ask for the
+//! keys of a zone below it. So the store has a byte budget, and a link past its share of a shard is
+//! refused rather than stored.
+
+use std::collections::HashMap;
+use std::hash::{BuildHasher, RandomState};
+use std::sync::atomic::{AtomicU32, AtomicU64, Ordering};
+use std::sync::{Arc, RwLock, RwLockReadGuard, RwLockWriteGuard};
+use std::time::{Duration, Instant};
+
+use ariadne_core::{Fault, RecordSet, Unsigned};
+use dns_proto::{Message, Name, Question, RecordType};
+
+use crate::inflight::{InFlight, Joined};
+use crate::request::Request;
+
+/// How many entries an eviction looks at before choosing one, for the reason
+/// [`crate::Delegations`] gives.
+const SAMPLE: usize = 8;
+
+/// How much of a shard one link may occupy, as a divisor of its budget. A shard of the smallest
+/// size then holds several of the largest links it takes.
+const LARGEST_SHARE: usize = 8;
+
+/// What the chain proved about one zone.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Link {
+    /// The apex DNSKEY set, validated by the parent's DS set or by an anchor.
+    Secure { keys: RecordSet },
+    /// No chain reaches this zone. Every zone below it is Insecure too, unless an anchor below it
+    /// starts a new chain (RFC 4035 section 5.2).
+    Insecure(Unsigned),
+    /// The chain has to reach this zone and does not.
+    Bogus(Fault),
+    /// This name is not a cut. Its records are in the zone at `apex`.
+    Inside { apex: Name<'static> },
+}
+
+impl Link {
+    /// The bytes this link owns beyond its own size.
+    fn heap_size(&self) -> usize {
+        match self {
+            Self::Secure { keys } => keys.heap_size(),
+            Self::Inside { apex } => apex.wire_len(),
+            Self::Insecure(_) | Self::Bogus(_) => 0,
+        }
+    }
+}
+
+/// What proved a link: an anchor, or the link of the zone above it.
+#[derive(Debug, Clone, Copy)]
+pub enum Above<'a> {
+    /// A trust anchor at the zone itself (`04-trust-anchors.md`). Nothing above bounds the link.
+    Anchor,
+    /// The parent zone whose DS set or denial the chase read, with the keys of its link.
+    Zone(&'a Name<'a>),
+}
+
+impl Link {
+    /// Whether this link can hang under `parent`. The chain runs down from an anchor through
+    /// Secure links. A Secure zone, and a name proved inside its parent, need a Secure parent,
+    /// whose keys signed the proof. An Insecure zone needs a parent that is not Bogus: a Secure
+    /// one that proved no DS, or an Insecure one it inherits from. A Bogus zone can hang under
+    /// anything a chase can reach. An `Inside` name is not a zone, so nothing hangs under it.
+    fn follows(&self, parent: &Self) -> bool {
+        match (self, parent) {
+            (_, Self::Inside { .. }) => false,
+            (Self::Secure { .. } | Self::Inside { .. }, parent) => {
+                matches!(parent, Self::Secure { .. })
+            }
+            (Self::Insecure(_), parent) => !matches!(parent, Self::Bogus(_)),
+            (Self::Bogus(_), _) => true,
+        }
+    }
+}
+
+/// A live link, and until when it holds.
+#[derive(Debug, Clone)]
+pub struct Proved {
+    link: Arc<Link>,
+    expires_at: Instant,
+}
+
+impl Proved {
+    pub fn link(&self) -> &Link {
+        &self.link
+    }
+
+    /// When the link dies. A link below this one, and an answer this link judged, lives no longer.
+    pub fn expires_at(&self) -> Instant {
+        self.expires_at
+    }
+}
+
+/// What a chain question got, handed to everybody who waited on it: the reply, or `None` where no
+/// reply came.
+pub type Heard = Option<Arc<Message<'static>>>;
+
+/// The links one route learned.
+///
+/// One store per route, because a link that one route learned says nothing true about a zone that
+/// another route answers for with other keys. That is split horizon.
+#[derive(Debug)]
+pub struct Chain {
+    shards: Vec<RwLock<Shard>>,
+    /// Where the entries' timestamps count from, so a use can be stored in an atomic.
+    origin: Instant,
+    /// Seeded once, per store, and randomly, for the reason [`crate::Delegations`] gives.
+    hasher: RandomState,
+    /// The budget it was built with.
+    bytes: usize,
+    /// One DNSKEY or DS question in flight per zone, however many answers wait for it.
+    asking: Arc<InFlight<Heard>>,
+}
+
+impl Chain {
+    /// The budget of the ordinary route.
+    ///
+    /// A root DNSKEY set with its signature accounts for about 1 kilobyte, so this holds some four
+    /// thousand zones. That is more than a homelab validates in a day.
+    pub const DEFAULT_BYTES: usize = 4 * 1024 * 1024;
+
+    /// The budget of each `[[forward]]` route. Such a route answers for the zones under one name,
+    /// so it holds far fewer links than the ordinary route.
+    pub const FORWARD_BYTES: usize = 512 * 1024;
+
+    /// The longest a Bogus link lives, however long the caller asks for. RFC 9520 section 3.2 sets
+    /// five minutes as the most for a remembered failure, and `failure_ttl` has the same bound.
+    pub const MOST_FAILURE: Duration = Duration::from_secs(300);
+
+    /// How many distinct chain questions one route asks at once. A chain question waits on the
+    /// network, and this bounds what a flood of new zones can hold open.
+    pub const FLIGHTS: usize = 256;
+
+    /// The smallest budget a shard is given. A shard of this size takes a link of 16 kibibytes,
+    /// which is a DNSKEY set of some twenty RSA keys of 4096 bits with their signatures.
+    const MIN_SHARD_BYTES: usize = 128 * 1024;
+
+    /// The shard count when the machine cannot say how many cores it has.
+    const FALLBACK_SHARDS: usize = 8;
+
+    /// A store sized for this machine, with `bytes` to spend.
+    pub fn new(bytes: usize) -> Self {
+        let cores = std::thread::available_parallelism()
+            .map_or(Self::FALLBACK_SHARDS, std::num::NonZeroUsize::get);
+        Self::with_shards(cores.next_power_of_two(), bytes)
+    }
+
+    /// The same, with the shard count named. Fewer shards than asked for where the budget cannot
+    /// give each one the smallest share, as [`crate::Delegations`] does.
+    fn with_shards(shards: usize, bytes: usize) -> Self {
+        let fit = (bytes / Self::MIN_SHARD_BYTES).max(1);
+        let fit = 1 << (usize::BITS - 1 - fit.leading_zeros());
+        let shards = shards.max(1).next_power_of_two().min(fit);
+        let budget = (bytes / shards).max(Self::MIN_SHARD_BYTES);
+        Self {
+            shards: (0..shards)
+                .map(|_| RwLock::new(Shard::new(budget)))
+                .collect(),
+            origin: Instant::now(),
+            hasher: RandomState::new(),
+            bytes,
+            asking: Arc::new(InFlight::quiet(Self::FLIGHTS)),
+        }
+    }
+
+    /// The budget this store was built with.
+    pub fn budget(&self) -> usize {
+        self.bytes
+    }
+
+    /// Store what the chain proved about the zone at `apex`, for `lives` from `now`.
+    ///
+    /// `above` says what proved it. A link never outlives the link above it, so the new one ends no
+    /// later than that one. A parent whose keys roll then takes the links of its children with it.
+    /// The store refuses a link that breaks the chain, so a chase cannot store one by mistake:
+    ///
+    /// - The parent is not held live, or is not above `apex`. Nothing then bounds the link.
+    /// - The parent's link cannot carry this one, which [`Link::follows`] says.
+    /// - A Secure link whose keys are not the DNSKEY set at `apex`.
+    /// - An `Inside` link whose zone is not the parent named in `above`.
+    ///
+    /// A Bogus link lives [`Self::MOST_FAILURE`] at most. Answers whether the link is held
+    /// afterwards.
+    pub fn insert(
+        &self,
+        apex: Name<'static>,
+        link: Link,
+        lives: Duration,
+        above: Above<'_>,
+        now: Instant,
+    ) -> bool {
+        let fits = match (&link, above) {
+            (Link::Secure { keys }, _) => {
+                keys.rtype() == RecordType::DNSKEY && *keys.name() == apex
+            }
+            (Link::Inside { apex: zone }, Above::Zone(parent)) => zone == parent,
+            (Link::Inside { .. }, Above::Anchor) => false,
+            (Link::Insecure(_) | Link::Bogus(_), _) => true,
+        };
+        if !fits {
+            return false;
+        }
+        let lives = match link {
+            Link::Bogus(_) => lives.min(Self::MOST_FAILURE),
+            _ => lives,
+        };
+        let mut expires_at = now + lives;
+        if let Above::Zone(parent) = above {
+            if !strictly_below(&apex, parent) {
+                return false;
+            }
+            let Some(held) = self.get(parent, now) else {
+                return false;
+            };
+            if !link.follows(held.link()) {
+                return false;
+            }
+            expires_at = expires_at.min(held.expires_at);
+        }
+        if expires_at <= now {
+            return false;
+        }
+        let tick = self.tick(now);
+        let mut shard = self.write(&apex);
+        shard.put(apex, link, expires_at, now, tick)
+    }
+
+    /// The live link at `apex`, where the store holds one.
+    pub fn get(&self, apex: &Name<'_>, now: Instant) -> Option<Proved> {
+        let tick = self.tick(now);
+        let apex = apex.clone().into_owned();
+        self.read(&apex).live(&apex, now, tick)
+    }
+
+    /// Join the single flight of one chain question, which a driver asks with DO and CD set.
+    ///
+    /// Fifty answers under one cold zone then send one DNSKEY question for it, not fifty. The
+    /// leader asks, and it stores what its chase proved **before** it hands the reply to
+    /// [`crate::Leader::finish`]. A waiter reads the store first when it wakes, so the link one
+    /// chase proved is not proved again by each waiter. It hears the reply only where the store
+    /// holds nothing yet. A waiter whose channel closes with nothing on it joined between the send
+    /// and the end of the flight, and it reads the store for the same reason. That is the order
+    /// `resolver::inflight` asks of the answer cache.
+    pub fn ask(&self, question: &Question<'_>) -> Joined<Heard> {
+        let request = Request {
+            dnssec_ok: true,
+            checking_disabled: true,
+            ..Request::new(question.clone().into_owned())
+        };
+        self.asking.join(&request)
+    }
+
+    /// How many zones the store holds, live or not.
+    pub fn len(&self) -> usize {
+        self.shards
+            .iter()
+            .map(|shard| lock_read(shard).zones.len())
+            .sum()
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.len() == 0
+    }
+
+    /// What the store accounts for, in bytes, over every shard: the entries and the tables that
+    /// hold them.
+    pub fn accounted_bytes(&self) -> usize {
+        self.shards
+            .iter()
+            .map(|shard| lock_read(shard).accounted_bytes())
+            .sum()
+    }
+
+    /// Milliseconds since this store was built. Saturating, because a moment before the store
+    /// existed is as old as anything can be.
+    fn tick(&self, now: Instant) -> u64 {
+        u64::try_from(now.saturating_duration_since(self.origin).as_millis()).unwrap_or(u64::MAX)
+    }
+
+    fn shard_for(&self, apex: &Name<'_>) -> &RwLock<Shard> {
+        // The count is a power of two, so the mask reaches every shard. The cast keeps the low
+        // bits, which are the ones the mask reads.
+        let index = (self.hasher.hash_one(apex) as usize) & (self.shards.len() - 1);
+        &self.shards[index]
+    }
+
+    fn read(&self, apex: &Name<'_>) -> RwLockReadGuard<'_, Shard> {
+        lock_read(self.shard_for(apex))
+    }
+
+    fn write(&self, apex: &Name<'_>) -> RwLockWriteGuard<'_, Shard> {
+        lock_write(self.shard_for(apex))
+    }
+}
+
+impl Default for Chain {
+    fn default() -> Self {
+        Self::new(Self::DEFAULT_BYTES)
+    }
+}
+
+/// Whether `name` is below `zone` and is not `zone` itself.
+fn strictly_below(name: &Name<'_>, zone: &Name<'_>) -> bool {
+    name != zone && name.is_subdomain_of(zone)
+}
+
+/// A read lock that survives a writer that panicked. The data is plain values, and a panic in the
+/// middle of an insert leaves a shard that is still a set of valid links.
+fn lock_read(shard: &RwLock<Shard>) -> RwLockReadGuard<'_, Shard> {
+    match shard.read() {
+        Ok(shard) => shard,
+        Err(poisoned) => poisoned.into_inner(),
+    }
+}
+
+/// A write lock that survives a writer that panicked, for the reason [`lock_read`] gives.
+fn lock_write(shard: &RwLock<Shard>) -> RwLockWriteGuard<'_, Shard> {
+    match shard.write() {
+        Ok(shard) => shard,
+        Err(poisoned) => poisoned.into_inner(),
+    }
+}
+
+/// One slice of the store, with its own lock and its own share of the budget.
+///
+/// `sample` holds the same keys as `zones`, so eviction can reach an entry without walking the
+/// map. Each entry records where its key sits, so removing one costs nothing. The two agree at all
+/// times, as they do in [`crate::Delegations`].
+#[derive(Debug)]
+struct Shard {
+    zones: HashMap<Arc<Name<'static>>, Held>,
+    sample: Vec<Arc<Name<'static>>>,
+    /// What the entries account for. The tables are measured on demand and added in
+    /// [`Shard::accounted_bytes`].
+    bytes: usize,
+    budget: usize,
+}
+
+#[derive(Debug)]
+struct Held {
+    link: Arc<Link>,
+    expires_at: Instant,
+    slot: usize,
+    /// What this entry accounts for, so replacing it gives back the right number.
+    bytes: usize,
+    /// When a chase last used it, in milliseconds since the store was built. Atomic, because a
+    /// lookup holds the read lock.
+    used: AtomicU64,
+    /// How many times a chase used it, saturating. What eviction reads first.
+    uses: AtomicU32,
+}
+
+impl Shard {
+    fn new(budget: usize) -> Self {
+        Self {
+            zones: HashMap::new(),
+            sample: Vec::new(),
+            bytes: 0,
+            budget,
+        }
+    }
+
+    /// The entries and the tables that hold them. The spare capacity of the map and of the sample
+    /// list is memory this shard owns.
+    fn accounted_bytes(&self) -> usize {
+        self.bytes
+            + self.zones.capacity() * size_of::<(Arc<Name<'static>>, Held)>()
+            + self.sample.capacity() * size_of::<Arc<Name<'static>>>()
+    }
+
+    fn live(&self, apex: &Name<'static>, now: Instant, tick: u64) -> Option<Proved> {
+        let held = self.zones.get(apex)?;
+        if held.expires_at <= now {
+            return None;
+        }
+        held.used.store(tick, Ordering::Relaxed);
+        // Saturating rather than wrapping, so the busiest zone is never the first one evicted.
+        let uses = held.uses.load(Ordering::Relaxed);
+        held.uses.store(uses.saturating_add(1), Ordering::Relaxed);
+        Some(Proved {
+            link: Arc::clone(&held.link),
+            expires_at: held.expires_at,
+        })
+    }
+
+    fn put(
+        &mut self,
+        apex: Name<'static>,
+        link: Link,
+        expires_at: Instant,
+        now: Instant,
+        tick: u64,
+    ) -> bool {
+        // The key and the link each sit in an allocation of their own, with the two counts of an
+        // `Arc`. The map and the sample list share the key, and their slots are in the tables.
+        let bytes = link.heap_size()
+            + apex.wire_len()
+            + size_of::<Link>()
+            + size_of::<Name<'static>>()
+            + 4 * size_of::<usize>();
+        if bytes > self.budget / LARGEST_SHARE {
+            return false;
+        }
+        match self.zones.get_mut(&apex) {
+            Some(held) => {
+                // A link that died is being replaced, so the uses it earned belong to what died.
+                if held.expires_at <= now {
+                    held.uses.store(0, Ordering::Relaxed);
+                }
+                self.bytes = self.bytes - held.bytes + bytes;
+                held.link = Arc::new(link);
+                held.expires_at = expires_at;
+                held.bytes = bytes;
+                held.used.store(tick, Ordering::Relaxed);
+            }
+            None => {
+                let key = Arc::new(apex.clone());
+                let slot = self.sample.len();
+                self.sample.push(Arc::clone(&key));
+                self.zones.insert(
+                    key,
+                    Held {
+                        link: Arc::new(link),
+                        expires_at,
+                        slot,
+                        bytes,
+                        used: AtomicU64::new(tick),
+                        uses: AtomicU32::new(0),
+                    },
+                );
+                self.bytes += bytes;
+            }
+        }
+        self.evict_to_budget(&apex, now, tick);
+        self.zones.contains_key(&apex)
+    }
+
+    /// Drop zones until the shard fits its budget, never the one just stored. The chase that
+    /// stored it is about to read it.
+    fn evict_to_budget(&mut self, keep: &Name<'static>, now: Instant, tick: u64) {
+        while self.accounted_bytes() > self.budget {
+            // A map does not give its buckets back when entries leave, so a shard far below what
+            // it once held is over its budget in empty buckets.
+            if self.zones.capacity() > 4 * self.zones.len().max(8) {
+                self.zones.shrink_to_fit();
+                self.sample.shrink_to_fit();
+                continue;
+            }
+            let Some(victim) = self.coldest(keep, now, tick) else {
+                self.zones.shrink_to_fit();
+                self.sample.shrink_to_fit();
+                return;
+            };
+            self.remove(&victim);
+        }
+    }
+
+    /// The least valuable of a sample of zones.
+    ///
+    /// A dead link goes first. Then the one used least often, then the deepest, then the least
+    /// recently used. A flood looks like this here: a hostile zone answers every name with a
+    /// delegation to a new signed zone below it, and each of those zones is used once. The zones a
+    /// network relies on, the root and the top-level domains first, are read by every chase that
+    /// goes through them, so the count of uses tells them apart.
+    fn coldest(&self, keep: &Name<'static>, now: Instant, tick: u64) -> Option<Arc<Name<'static>>> {
+        if self.sample.is_empty() {
+            return None;
+        }
+        let mut worst: Option<(Worth, &Arc<Name<'static>>)> = None;
+        for draw in 0..SAMPLE {
+            let key = &self.sample[self.draw(tick, draw) % self.sample.len()];
+            if **key == *keep {
+                continue;
+            }
+            let Some(held) = self.zones.get(key) else {
+                continue; // Cannot happen: the two are kept in step.
+            };
+            let value = (
+                held.expires_at > now,
+                held.uses.load(Ordering::Relaxed),
+                std::cmp::Reverse(key.label_count()),
+                held.used.load(Ordering::Relaxed),
+            );
+            if worst.as_ref().is_none_or(|(seen, _)| value < *seen) {
+                worst = Some((value, key));
+            }
+        }
+        // Eight draws can all land on the zone being kept where the shard holds only a few.
+        worst
+            .map(|(_, key)| key)
+            .or_else(|| self.sample.iter().find(|key| ***key != *keep))
+            .map(Arc::clone)
+    }
+
+    /// A number to index the sample list with, for the reason [`crate::Delegations`] gives.
+    fn draw(&self, tick: u64, draw: usize) -> usize {
+        let mut state = tick
+            .wrapping_mul(0x9E37_79B9_7F4A_7C15)
+            .wrapping_add(draw as u64)
+            .wrapping_add(self.zones.len() as u64);
+        state ^= state >> 33;
+        state = state.wrapping_mul(0xFF51_AFD7_ED55_8CCD);
+        state ^= state >> 29;
+        state as usize
+    }
+
+    /// Drop a zone and give its bytes back.
+    fn remove(&mut self, key: &Arc<Name<'static>>) {
+        let Some(held) = self.zones.remove(key) else {
+            return;
+        };
+        self.bytes -= held.bytes;
+        self.sample.swap_remove(held.slot);
+        // The last key moved into the hole, so the entry it names learns its new place.
+        if let Some(moved) = self.sample.get(held.slot)
+            && let Some(entry) = self.zones.get_mut(moved)
+        {
+            entry.slot = held.slot;
+        }
+    }
+}
+
+/// What eviction compares, lowest first: live, then used more often, then shallower, then more
+/// recently used.
+type Worth = (bool, u32, std::cmp::Reverse<usize>, u64);
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used, clippy::expect_used)]
+mod tests {
+    use super::*;
+    use dns_proto::{Algorithm, Class, Dnskey, DnskeyFlags, RData, Record, RecordType, Ttl};
+
+    fn name(text: &str) -> Name<'static> {
+        Name::from_text(text).expect("a name this test wrote")
+    }
+
+    /// A DNSKEY set at `apex` of `count` keys, each `length` bytes long.
+    fn keys(apex: &str, count: u8, length: usize) -> Link {
+        let records = (0..count)
+            .map(|n| {
+                let key = Dnskey::new(
+                    DnskeyFlags::new(0x0101),
+                    Dnskey::PROTOCOL,
+                    Algorithm::ED25519,
+                    vec![n; length],
+                );
+                Record::new(
+                    name(apex),
+                    Class::IN,
+                    Ttl::new(3600).unwrap(),
+                    RData::Dnskey(key),
+                )
+            })
+            .collect();
+        Link::Secure {
+            keys: RecordSet::new(records).unwrap(),
+        }
+    }
+
+    const HOUR: Duration = Duration::from_secs(3600);
+
+    fn insecure() -> Link {
+        Link::Insecure(Unsigned::Proved)
+    }
+
+    #[test]
+    fn a_link_is_held_until_it_expires() {
+        let now = Instant::now();
+        let chain = Chain::default();
+        assert!(chain.insert(name("."), keys(".", 2, 32), HOUR, Above::Anchor, now));
+
+        let found = chain.get(&name("."), now).expect("the root");
+        assert_eq!(*found.link(), keys(".", 2, 32));
+        assert_eq!(found.expires_at(), now + HOUR);
+        assert!(
+            chain.get(&name("."), now + HOUR).is_none(),
+            "dead at its end"
+        );
+        assert!(chain.get(&name("com"), now).is_none());
+    }
+
+    /// A link ends no later than the link above it, so a parent whose keys roll takes its
+    /// children with it.
+    #[test]
+    fn a_link_never_outlives_the_link_above_it() {
+        let now = Instant::now();
+        let chain = Chain::default();
+        let short = Duration::from_secs(60);
+        assert!(chain.insert(name("."), keys(".", 1, 32), short, Above::Anchor, now));
+        assert!(chain.insert(
+            name("com"),
+            keys("com", 1, 32),
+            HOUR,
+            Above::Zone(&name(".")),
+            now
+        ));
+        assert!(chain.insert(
+            name("example.com"),
+            insecure(),
+            HOUR,
+            Above::Zone(&name("com")),
+            now
+        ));
+
+        assert_eq!(
+            chain.get(&name("com"), now).unwrap().expires_at(),
+            now + short
+        );
+        let child = chain.get(&name("example.com"), now).unwrap();
+        assert_eq!(
+            child.expires_at(),
+            now + short,
+            "the root bounds the grandchild too"
+        );
+    }
+
+    /// A link whose parent the store does not hold has nothing that bounds it, and a parent that is
+    /// not above the zone proved nothing about it.
+    #[test]
+    fn a_link_with_no_live_parent_above_it_is_refused() {
+        let now = Instant::now();
+        let chain = Chain::default();
+        assert!(!chain.insert(
+            name("example.com"),
+            insecure(),
+            HOUR,
+            Above::Zone(&name("com")),
+            now
+        ));
+
+        assert!(chain.insert(name("com"), keys("com", 1, 32), HOUR, Above::Anchor, now));
+        assert!(!chain.insert(
+            name("example.org"),
+            insecure(),
+            HOUR,
+            Above::Zone(&name("com")),
+            now
+        ));
+        assert!(!chain.insert(
+            name("com"),
+            insecure(),
+            HOUR,
+            Above::Zone(&name("com")),
+            now
+        ));
+        let later = now + HOUR;
+        assert!(!chain.insert(
+            name("example.com"),
+            insecure(),
+            HOUR,
+            Above::Zone(&name("com")),
+            later
+        ));
+        assert!(chain.get(&name("example.com"), now).is_none());
+    }
+
+    /// RFC 9520 section 3.2 bounds a remembered failure to five minutes.
+    #[test]
+    fn a_bogus_link_lives_five_minutes_at_most() {
+        let now = Instant::now();
+        let chain = Chain::default();
+        let bogus = Link::Bogus(Fault::DsMismatch);
+        assert!(chain.insert(name("broken.test"), bogus, HOUR, Above::Anchor, now));
+        let held = chain.get(&name("broken.test"), now).unwrap();
+        assert_eq!(held.expires_at(), now + Chain::MOST_FAILURE);
+    }
+
+    /// An `Inside` link names the zone that holds its name, and that zone is the parent that proved
+    /// it, with keys. An anchor proves no such thing.
+    #[test]
+    fn an_inside_link_names_the_parent_that_proved_it() {
+        let now = Instant::now();
+        let chain = Chain::default();
+        let inside = |apex: &str| Link::Inside { apex: name(apex) };
+        let example = name("example.com");
+        assert!(chain.insert(
+            example.clone(),
+            keys("example.com", 1, 32),
+            HOUR,
+            Above::Anchor,
+            now
+        ));
+        let www = name("www.example.com");
+        assert!(chain.insert(
+            www.clone(),
+            inside("example.com"),
+            HOUR,
+            Above::Zone(&example),
+            now
+        ));
+        assert!(!chain.insert(www.clone(), inside("com"), HOUR, Above::Zone(&example), now));
+        assert!(!chain.insert(www, inside("example.com"), HOUR, Above::Anchor, now));
+        let deeper = name("a.www.example.com");
+        let under_inside = Above::Zone(&name("www.example.com"));
+        assert!(
+            !chain.insert(deeper, insecure(), HOUR, under_inside, now),
+            "nothing hangs under a name that is not a zone"
+        );
+    }
+
+    /// The chain runs down through Secure links. Keys under an Insecure or a Bogus parent were not
+    /// proved by anything, and an Insecure zone under a Bogus one would hide the failure.
+    #[test]
+    fn a_link_follows_only_a_parent_that_can_carry_it() {
+        let now = Instant::now();
+        let chain = Chain::default();
+        let (open, broken) = (name("open.test"), name("broken.test"));
+        assert!(chain.insert(open.clone(), insecure(), HOUR, Above::Anchor, now));
+        assert!(chain.insert(
+            broken.clone(),
+            Link::Bogus(Fault::DsMismatch),
+            HOUR,
+            Above::Anchor,
+            now
+        ));
+
+        let signed = |apex: &str| keys(apex, 1, 32);
+        let child = |apex: &str| name(apex);
+        assert!(!chain.insert(
+            child("a.open.test"),
+            signed("a.open.test"),
+            HOUR,
+            Above::Zone(&open),
+            now
+        ));
+        assert!(chain.insert(
+            child("b.open.test"),
+            insecure(),
+            HOUR,
+            Above::Zone(&open),
+            now
+        ));
+        assert!(!chain.insert(
+            child("a.broken.test"),
+            insecure(),
+            HOUR,
+            Above::Zone(&broken),
+            now
+        ));
+        let bogus = Link::Bogus(Fault::RrsigsMissing);
+        assert!(chain.insert(
+            child("b.broken.test"),
+            bogus,
+            HOUR,
+            Above::Zone(&broken),
+            now
+        ));
+    }
+
+    /// A Secure link holds the DNSKEY set of its own apex and nothing else.
+    #[test]
+    fn secure_keys_are_the_dnskey_set_of_the_apex() {
+        let now = Instant::now();
+        let chain = Chain::default();
+        assert!(!chain.insert(
+            name("example.com"),
+            keys("example.org", 1, 32),
+            HOUR,
+            Above::Anchor,
+            now
+        ));
+        let addresses = RecordSet::new(vec![Record::new(
+            name("example.com"),
+            Class::IN,
+            Ttl::new(300).unwrap(),
+            RData::A(std::net::Ipv4Addr::new(192, 0, 2, 1)),
+        )])
+        .unwrap();
+        let link = Link::Secure { keys: addresses };
+        assert!(!chain.insert(name("example.com"), link, HOUR, Above::Anchor, now));
+    }
+
+    #[test]
+    fn a_link_that_lives_no_time_is_not_stored() {
+        let now = Instant::now();
+        let chain = Chain::default();
+        assert!(!chain.insert(
+            name("."),
+            keys(".", 1, 32),
+            Duration::ZERO,
+            Above::Anchor,
+            now
+        ));
+        assert!(chain.is_empty());
+    }
+
+    /// A new link replaces the one it follows, and the bytes follow it.
+    #[test]
+    fn a_new_link_replaces_the_old_one() {
+        let now = Instant::now();
+        let chain = Chain::with_shards(1, 0);
+        assert!(chain.insert(name("."), keys(".", 4, 256), HOUR, Above::Anchor, now));
+        let large = chain.accounted_bytes();
+        assert!(chain.insert(name("."), keys(".", 1, 32), HOUR, Above::Anchor, now));
+        assert_eq!(chain.len(), 1);
+        assert_eq!(
+            *chain.get(&name("."), now).unwrap().link(),
+            keys(".", 1, 32)
+        );
+        assert!(chain.accounted_bytes() < large);
+    }
+
+    /// A DNSKEY set past the share one link may take of a shard is refused. The largest the
+    /// smallest shard takes is a set of some twenty RSA keys of 4096 bits.
+    #[test]
+    fn a_link_past_its_share_of_a_shard_is_refused() {
+        let now = Instant::now();
+        let chain = Chain::with_shards(1, 0);
+        assert!(chain.insert(name("."), keys(".", 20, 520), HOUR, Above::Anchor, now));
+        assert!(!chain.insert(
+            name("hostile.test"),
+            keys("hostile.test", 200, 520),
+            HOUR,
+            Above::Anchor,
+            now
+        ));
+    }
+
+    /// A namespace built to fill the store does not take it past its budget.
+    #[test]
+    fn the_byte_budget_holds_under_a_flood() {
+        let now = Instant::now();
+        let chain = Chain::with_shards(2, 0);
+        for n in 0..20_000 {
+            let zone = format!("z{n}.attacker.test");
+            chain.insert(name(&zone), keys(&zone, 1, 64), HOUR, Above::Anchor, now);
+        }
+
+        assert!(chain.accounted_bytes() <= 2 * Chain::MIN_SHARD_BYTES);
+        assert!(chain.len() > 100, "the store held almost nothing");
+        assert!(
+            chain.len() < 20_000,
+            "nothing was evicted, so the test proves nothing"
+        );
+    }
+
+    /// A flood of deep zones does not take the top of the tree. Each chase that stores a link reads
+    /// the link above it, so the root and `test` are used on every insert of the flood.
+    #[test]
+    fn the_top_of_the_tree_survives_a_flood_of_deep_zones() {
+        let now = Instant::now();
+        let chain = Chain::with_shards(1, 0);
+        assert!(chain.insert(name("."), keys(".", 2, 256), HOUR, Above::Anchor, now));
+        assert!(chain.insert(
+            name("com"),
+            keys("com", 1, 256),
+            HOUR,
+            Above::Zone(&name(".")),
+            now
+        ));
+        for _ in 0..3 {
+            chain.get(&name("com"), now);
+        }
+        for n in 0..20_000u64 {
+            let at = now + Duration::from_millis(n);
+            let zone = name(&format!("z{n}.attacker.test"));
+            chain.insert(zone, insecure(), HOUR, Above::Zone(&name(".")), at);
+        }
+
+        assert!(
+            chain.len() < 20_000,
+            "nothing was evicted, so the test proves nothing"
+        );
+        assert!(chain.get(&name("."), now).is_some(), "the root went");
+        assert!(chain.get(&name("com"), now).is_some(), "com went");
+    }
+
+    /// The map and the sample list stay in step through removals.
+    #[test]
+    fn the_sample_list_and_the_map_stay_in_step() {
+        let now = Instant::now();
+        let chain = Chain::with_shards(1, 0);
+        for n in 0..5_000 {
+            let zone = format!("z{n}.attacker.test");
+            chain.insert(name(&zone), keys(&zone, 1, 64), HOUR, Above::Anchor, now);
+        }
+
+        let shard = lock_read(&chain.shards[0]);
+        assert_eq!(shard.sample.len(), shard.zones.len());
+        for (key, held) in &shard.zones {
+            assert_eq!(*shard.sample[held.slot], **key);
+        }
+    }
+
+    #[test]
+    fn a_small_budget_is_not_multiplied_by_the_shard_count() {
+        assert_eq!(
+            Chain::with_shards(64, Chain::DEFAULT_BYTES).shards.len(),
+            32
+        );
+        assert_eq!(Chain::with_shards(32, Chain::FORWARD_BYTES).shards.len(), 4);
+        assert_eq!(Chain::with_shards(32, 1).shards.len(), 1);
+    }
+
+    /// One question in flight per chain question: the second answer that needs the same keys waits
+    /// for the first one's reply, and a question for another type or zone is its own flight.
+    #[test]
+    fn a_chain_question_is_asked_once() {
+        let chain = Chain::default();
+        let question = |apex: &str, qtype| Question {
+            name: name(apex),
+            qtype,
+            qclass: Class::IN,
+        };
+        let dnskey = question("example.com", RecordType::DNSKEY);
+        let Joined::Leader(leader) = chain.ask(&dnskey) else {
+            panic!("the first asks");
+        };
+        let Joined::Waiter(mut waiting) = chain.ask(&dnskey) else {
+            panic!("the second waits");
+        };
+        assert!(matches!(
+            chain.ask(&question("example.com", RecordType::DS)),
+            Joined::Leader(_)
+        ));
+        assert!(matches!(
+            chain.ask(&question("example.org", RecordType::DNSKEY)),
+            Joined::Leader(_)
+        ));
+
+        leader.finish(None);
+        assert!(
+            matches!(waiting.try_recv(), Ok(None)),
+            "the waiter hears the reply"
+        );
+        assert!(
+            matches!(chain.ask(&dnskey), Joined::Leader(_)),
+            "a finished question is gone"
+        );
+    }
+}
