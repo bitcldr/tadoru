@@ -420,6 +420,61 @@ impl RateTable {
         self.permit(client, limits, Cost::Resolution, off, now)
     }
 
+    /// Admit one prefetch paid for by `client`, or refuse it with nothing counted
+    /// (`06-advanced-cache/02-prefetch.md`, ADR-039).
+    ///
+    /// A prefetch spends only the first half of the client's resolution budget. Both keys, the
+    /// address and the prefix, are tested under half of the resolutions a minute and half of the
+    /// resolutions in flight before anything is charged, so a refusal here charges nothing and sets
+    /// no warning bit: the line of a real refusal later in the window still comes. Where both are
+    /// under half, the charge is what `start_resolution` charges, and it cannot reach a limit. A
+    /// client in `rate_bypass`, and limits that are off, pay nothing, as they pay nothing for a miss.
+    pub fn start_prefetch(
+        self: &Arc<Self>,
+        client: IpAddr,
+        limits: &RateLimits,
+        now: Instant,
+    ) -> Option<Permit> {
+        let budget = Budget::of(limits);
+        let off = budget.resolutions.is_none() && budget.in_flight.is_none();
+        if off || limits.bypasses(client) {
+            return Some(Permit::free(Cost::Resolution));
+        }
+        let address = Key::Address(client);
+        let prefix = Key::Prefix(prefix_of(client));
+        if !self.under_half(address, budget, now) || !self.under_half(prefix, budget, now) {
+            return None;
+        }
+        let held = self
+            .charge_both(client, Cost::Resolution, budget, now)
+            .ok()?;
+        Some(Permit {
+            table: Some(Arc::clone(self)),
+            cost: Cost::Resolution,
+            held,
+        })
+    }
+
+    /// Whether `key` has spent less than half of its resolutions a minute and of its resolutions in
+    /// flight. A key the table does not track has spent nothing.
+    fn under_half(&self, key: Key, budget: Budget, now: Instant) -> bool {
+        let mut keys = self.lock(key);
+        let below = |count: u32, limit: Option<u32>| limit.is_none_or(|limit| count < limit / 2);
+        let (spend, own) = match keys.spends.contains_key(&key) {
+            true => (keys.spends.get_mut(&key), budget.scaled(key)),
+            // A key the table has no room for is charged to the shared bucket with the limits of
+            // one address, so the test reads that bucket. The first version called it spent-nothing,
+            // and a refused charge there set the bucket's warning bit. Found by review.
+            false if keys.spends.len() >= keys.most => (Some(&mut keys.shared), budget),
+            false => return true,
+        };
+        let Some(spend) = spend else {
+            return true;
+        };
+        spend.roll(now);
+        below(spend.resolutions, own.resolutions) && below(spend.in_flight, own.in_flight)
+    }
+
     /// Admit one connection from `client`, or say which key refused it.
     ///
     /// The same shape as a resolution: the count of the window goes up, and so does the count

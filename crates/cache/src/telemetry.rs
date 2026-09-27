@@ -52,6 +52,12 @@ pub const STALE_SERVED: &str = "dns_cache_stale_served_total";
 /// miss counter counts it. The outcome is `refreshed`, `failed` or `refused`.
 pub const REFRESHES: &str = "dns_cache_refreshes_total";
 
+/// Prefetches that did not start, labelled by `trigger` and `reason`: `limited` where the payer's
+/// half of its budget is spent, `capacity` where the server's half is, `busy` where the table of
+/// questions in flight is full, and `joined` where a flight for that question is open already
+/// (`06-advanced-cache/02-prefetch.md`).
+pub const PREFETCH_SKIPPED: &str = "dns_cache_prefetch_skipped_total";
+
 /// Bytes the entries and the shards' own tables account for.
 ///
 /// The **accounted** number, which undercounts: it counts what the entries
@@ -73,6 +79,7 @@ mod tests {
         FAILURES,
         STALE_SERVED,
         REFRESHES,
+        PREFETCH_SKIPPED,
     ];
     const ALL: &[&str] = &[
         HITS,
@@ -83,6 +90,7 @@ mod tests {
         FAILURES,
         STALE_SERVED,
         REFRESHES,
+        PREFETCH_SKIPPED,
         ENTRIES,
         BYTES,
     ];
@@ -129,5 +137,6 @@ mod tests {
         assert_eq!(BYTES, "dns_cache_accounted_bytes");
         assert_eq!(STALE_SERVED, "dns_cache_stale_served_total");
         assert_eq!(REFRESHES, "dns_cache_refreshes_total");
+        assert_eq!(PREFETCH_SKIPPED, "dns_cache_prefetch_skipped_total");
     }
 }

@@ -20,7 +20,7 @@ use std::collections::HashMap;
 use std::collections::hash_map::RandomState;
 use std::hash::BuildHasher;
 use std::sync::RwLock;
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::time::{Duration, Instant};
 
 use ariadne_core::{CacheKey, Denial, Generation, NegativeAnswer, RecordSet, Validation, Value};
@@ -179,6 +179,11 @@ pub struct Cached {
     /// that races with another is not a problem here: both are timestamps of a
     /// real use, and either is a truthful answer.
     last_used: AtomicU64,
+    /// Whether a prefetch was started for this entry, which allows one per life
+    /// (`06-advanced-cache/02-prefetch.md`). False on every write, because a
+    /// write stores a new `Cached`. Swapped under the shard's read lock, so a
+    /// hit stays on it. A stale read ignores it.
+    claimed: AtomicBool,
 }
 
 impl Cached {
@@ -328,6 +333,7 @@ impl NameEntry {
                 // A new entry counts as just used. Starting at zero would make
                 // every newcomer the first thing evicted.
                 last_used: AtomicU64::new(tick),
+                claimed: AtomicBool::new(false),
             },
         );
     }
@@ -348,6 +354,7 @@ impl NameEntry {
             ttl,
             validation: Validation::default(),
             last_used: AtomicU64::new(tick),
+            claimed: AtomicBool::new(false),
         };
         match self
             .failures
@@ -373,6 +380,7 @@ impl NameEntry {
             ttl,
             validation: Validation::default(),
             last_used: AtomicU64::new(tick),
+            claimed: AtomicBool::new(false),
         });
     }
 
@@ -432,6 +440,11 @@ impl NameEntry {
             })?;
         entry.touch(tick);
         Some((entry, freshness))
+    }
+
+    /// The entry stored under `rtype`, live or not. The prefetch claim reads it.
+    fn typed(&self, rtype: RecordType) -> Option<&Cached> {
+        self.types.get(&rtype)
     }
 
     /// The name-wide denial alone, where it is live.
@@ -520,6 +533,12 @@ pub struct Hit {
     pub validation: Validation,
     /// `Fresh` from every reader but [`Cache::get_or_stale`].
     pub freshness: Freshness,
+    /// The time to live the entry was stored with, after the clamps, which is how
+    /// long it lives. The prefetch rule reads it (`06-advanced-cache/02-prefetch.md`).
+    pub stored: Ttl,
+    /// When the entry's time to live ends. The prefetch rule reads what is left,
+    /// and [`Cache::claim`] names the entry by it.
+    pub expires_at: Instant,
 }
 
 impl Hit {
@@ -866,6 +885,8 @@ impl Cache {
             ttl: entry.remaining(now),
             validation: entry.validation,
             freshness: Freshness::Fresh,
+            stored: entry.ttl,
+            expires_at: entry.expires_at,
         })
     }
 
@@ -895,7 +916,36 @@ impl Cache {
                 },
                 validation: entry.validation,
                 freshness,
+                stored: entry.ttl,
+                expires_at: entry.expires_at,
             })
+    }
+
+    /// Claim the one prefetch of an entry's life, and answer whether this call got it
+    /// (`06-advanced-cache/02-prefetch.md`).
+    ///
+    /// True once per entry, only while the entry is live, and only for the entry
+    /// the caller read: `expires_at` is the expiry of that hit, and another entry
+    /// at the same name and type answers false. Two writes with the same expiry
+    /// arrived at the same instant with the same time to live, so they are the
+    /// same answer, and a claim for one is right for the other. On the shard's
+    /// read lock, as the rest of a hit is.
+    pub fn claim(
+        &self,
+        key: &CacheKey,
+        rtype: RecordType,
+        expires_at: Instant,
+        now: Instant,
+    ) -> bool {
+        let shard = match self.shard_for(key).read() {
+            Ok(shard) => shard,
+            Err(poisoned) => poisoned.into_inner(),
+        };
+        shard.entry_of(key, rtype).is_some_and(|entry| {
+            entry.is_live(now)
+                && entry.expires_at == expires_at
+                && !entry.claimed.swap(true, Ordering::Relaxed)
+        })
     }
 
     /// The denial of the whole name, where the cache holds one that is live.
@@ -914,6 +964,8 @@ impl Cache {
             ttl: entry.remaining(now),
             validation: entry.validation,
             freshness: Freshness::Fresh,
+            stored: entry.ttl,
+            expires_at: entry.expires_at,
         })
     }
 
@@ -2718,6 +2770,53 @@ mod tests {
         assert!(matches!(hit.value, Value::NoRecordsOfThisType(_)));
         assert_eq!(hit.freshness, Freshness::Stale);
         assert_eq!(hit.ttl.seconds(), 30);
+    }
+
+    /// A hit carries the stored time to live and the expiry the prefetch rule
+    /// reads, and the claim of one entry answers true once, for that entry alone,
+    /// while it lives. A new write starts unclaimed.
+    #[test]
+    fn the_claim_is_once_per_entry_and_life() {
+        let cache = cache();
+        let now = Instant::now();
+        assert!(miss_then_insert(&cache, addresses(EXAMPLE, 300, 1), now));
+        let hit = cache.get(&key(EXAMPLE), RecordType::A, now).expect("a hit");
+        assert_eq!(hit.stored.seconds(), 300);
+        assert_eq!(hit.expires_at, now + Duration::from_secs(300));
+
+        assert!(cache.claim(&key(EXAMPLE), RecordType::A, hit.expires_at, now));
+        assert!(
+            !cache.claim(&key(EXAMPLE), RecordType::A, hit.expires_at, now),
+            "a second claim in one life"
+        );
+        let other = hit.expires_at + Duration::from_secs(1);
+        assert!(
+            !cache.claim(&key(EXAMPLE), RecordType::A, other, now),
+            "another entry"
+        );
+        assert!(
+            !cache.claim(&key(EXAMPLE), RecordType::MX, hit.expires_at, now),
+            "another type"
+        );
+
+        let later = now + Duration::from_secs(10);
+        assert!(cache.insert(Generation::INITIAL, addresses(EXAMPLE, 300, 1), later));
+        let fresh = cache
+            .get(&key(EXAMPLE), RecordType::A, later)
+            .expect("a hit");
+        assert!(
+            cache.claim(&key(EXAMPLE), RecordType::A, fresh.expires_at, later),
+            "a new write starts unclaimed"
+        );
+        // The same entry, asked after its time to live: nothing to claim.
+        let short = super::tests::cache();
+        assert!(miss_then_insert(&short, addresses(EXAMPLE, 10, 1), now));
+        let hit = short.get(&key(EXAMPLE), RecordType::A, now).expect("a hit");
+        let past = hit.expires_at + Duration::from_millis(1);
+        assert!(
+            !short.claim(&key(EXAMPLE), RecordType::A, hit.expires_at, past),
+            "an entry past its time to live cannot be claimed"
+        );
     }
 
     /// A failure's bytes are counted, it counts as a use of the name, and the

@@ -10,7 +10,7 @@
 
 use std::time::Instant;
 
-use ariadne_core::{CacheKey, Generation, Value};
+use ariadne_core::{CacheKey, Generation, Prefetch, Value};
 use cache::{Cache, Freshness};
 use dns_proto::{Name, Question, RData, Rcode, Record, RecordType, Ttl};
 
@@ -35,6 +35,9 @@ pub struct CachedAnswer {
     /// `Stale` where any link of the chain was past its time to live, which only
     /// [`assemble_stale`] builds (`06-advanced-cache/01-serve-stale.md`).
     pub freshness: Freshness,
+    /// Whether this read claimed the one prefetch of a link's life, so the caller refreshes the
+    /// question (`06-advanced-cache/02-prefetch.md`). Only a read given a rule claims.
+    pub claimed: bool,
 }
 
 impl CachedAnswer {
@@ -63,17 +66,25 @@ impl CachedAnswer {
 /// question about an address with an alias, and the client would have to ask
 /// again for the rest. The forward that follows fetches the whole chain, which
 /// is one exchange rather than two.
+///
+/// Where `prefetch` is given, the walk remembers the first link that is due and claims it where the
+/// whole answer turns out positive (`06-advanced-cache/02-prefetch.md`). A read on behalf of no
+/// client's question passes `None`.
 pub fn assemble(
     cache: &Cache,
     question: &Question<'_>,
     generation: Generation,
+    prefetch: Option<Prefetch>,
     now: Instant,
 ) -> Option<CachedAnswer> {
     lookup(
         cache,
         question,
         generation,
-        Read::Fresh { reach: None },
+        Read::Fresh {
+            reach: None,
+            prefetch,
+        },
         now,
     )
 }
@@ -89,6 +100,7 @@ pub fn assemble_reaching(
     question: &Question<'_>,
     generation: Generation,
     delegations: &Delegations,
+    prefetch: Option<Prefetch>,
     now: Instant,
 ) -> Option<CachedAnswer> {
     lookup(
@@ -97,6 +109,7 @@ pub fn assemble_reaching(
         generation,
         Read::Fresh {
             reach: Some(delegations),
+            prefetch,
         },
         now,
     )
@@ -125,8 +138,12 @@ pub fn assemble_stale(
 #[derive(Debug, Clone, Copy)]
 enum Read<'a> {
     /// Live data alone, counting each name for admission. Where `reach` is set, a denial of a name
-    /// above answers a name the chain ends at, which is the recursive mode.
-    Fresh { reach: Option<&'a Delegations> },
+    /// above answers a name the chain ends at, which is the recursive mode. Where `prefetch` is
+    /// set, the first due link is claimed for a positive answer.
+    Fresh {
+        reach: Option<&'a Delegations>,
+        prefetch: Option<Prefetch>,
+    },
     /// Live or stale data, counting nothing.
     Stale,
 }
@@ -141,6 +158,22 @@ fn lookup(
     let mut records: Vec<Record<'static>> = Vec::new();
     let mut wanted = question.name.clone().into_owned();
     let mut freshness = Freshness::Fresh;
+    // The first link found due, as the key and the type and the expiry that name its entry. Copied
+    // for a due link alone, which is rare, so an ordinary hit allocates nothing new.
+    let rule = match read {
+        Read::Fresh { prefetch, .. } => prefetch,
+        Read::Stale => None,
+    };
+    let mut due: Option<(CacheKey, RecordType, Instant)> = None;
+    let mut note_due = |key: &CacheKey, rtype: RecordType, hit: &cache::Hit| {
+        if let Some(rule) = rule
+            && due.is_none()
+            && hit.set().is_some()
+            && rule.due(hit.stored, hit.expires_at.saturating_duration_since(now))
+        {
+            due = Some((key.clone(), rtype, hit.expires_at));
+        }
+    };
     let get = |key: &CacheKey, rtype: RecordType| match read {
         Read::Fresh { .. } => cache.get(key, rtype, now),
         Read::Stale => cache.get_or_stale(key, rtype, now),
@@ -168,14 +201,21 @@ fn lookup(
             if hit.freshness == Freshness::Stale {
                 freshness = Freshness::Stale;
             }
+            note_due(&key, question.qtype, &hit);
             return Some(match hit.value {
+                // Claimed only here, where the whole answer is positive. A due alias whose target
+                // is a denial keeps its claim for a later answer that is positive.
                 Value::Positive(set) => {
                     records.extend(set.to_records(hit.ttl));
+                    let claimed = due.is_some_and(|(key, rtype, expires_at)| {
+                        cache.claim(&key, rtype, expires_at, now)
+                    });
                     CachedAnswer {
                         rcode: Rcode::NOERROR,
                         records,
                         authorities: Vec::new(),
                         freshness,
+                        claimed,
                     }
                 }
                 // The chain that reached the denial travels with it, because a
@@ -188,12 +228,14 @@ fn lookup(
                     records,
                     authorities: vec![with_ttl(denial.soa, hit.ttl)],
                     freshness,
+                    claimed: false,
                 },
                 Value::NoRecordsOfThisType(denial) => CachedAnswer {
                     rcode: Rcode::NOERROR,
                     records,
                     authorities: vec![with_ttl(denial.soa, hit.ttl)],
                     freshness,
+                    claimed: false,
                 },
                 // Nobody answered last time, and RFC 9520 section 3.2 says to
                 // suppress the query that would ask again. The chain that
@@ -204,6 +246,7 @@ fn lookup(
                     records: Vec::new(),
                     authorities: Vec::new(),
                     freshness,
+                    claimed: false,
                 },
             });
         }
@@ -218,6 +261,7 @@ fn lookup(
             // not climb.
             let Read::Fresh {
                 reach: Some(delegations),
+                ..
             } = read
             else {
                 return None;
@@ -228,11 +272,13 @@ fn lookup(
                 records,
                 authorities: vec![soa],
                 freshness,
+                claimed: false,
             });
         };
         if alias.freshness == Freshness::Stale {
             freshness = Freshness::Stale;
         }
+        note_due(&key, RecordType::CNAME, &alias);
         // One alias or none. A name with two of them is a reply the DNS does
         // not allow, and following one of two would answer half a question.
         let links = alias
@@ -435,7 +481,7 @@ mod tests {
         let later = now + Duration::from_secs(20);
         let asked = question(WWW, RecordType::A);
 
-        assert!(assemble(&cache, &asked, Generation::INITIAL, later).is_none());
+        assert!(assemble(&cache, &asked, Generation::INITIAL, None, later).is_none());
         let answer =
             assemble_stale(&cache, &asked, Generation::INITIAL, later).expect("a stale answer");
         assert_eq!(answer.freshness, Freshness::Stale);
@@ -454,7 +500,7 @@ mod tests {
         store(&cache, alias(WWW, CDN, 300), now);
         store(&cache, address(CDN, 7, 300), now);
         let asked = question(WWW, RecordType::A);
-        let fresh = assemble(&cache, &asked, Generation::INITIAL, now).expect("an answer");
+        let fresh = assemble(&cache, &asked, Generation::INITIAL, None, now).expect("an answer");
         let either = assemble_stale(&cache, &asked, Generation::INITIAL, now).expect("an answer");
         assert_eq!(fresh, either);
         assert_eq!(either.freshness, Freshness::Fresh);
@@ -477,7 +523,8 @@ mod tests {
             later,
         ));
         let asked = question(CDN, RecordType::A);
-        let fresh = assemble(&cache, &asked, Generation::INITIAL, later).expect("the failure");
+        let fresh =
+            assemble(&cache, &asked, Generation::INITIAL, None, later).expect("the failure");
         assert_eq!(fresh.rcode, Rcode::SERVFAIL);
         let stale = assemble_stale(&cache, &asked, Generation::INITIAL, later).expect("the data");
         assert_eq!(stale.rcode, Rcode::NOERROR);
@@ -499,6 +546,7 @@ mod tests {
             &cache,
             &question(WWW, RecordType::A),
             Generation::INITIAL,
+            None,
             now,
         )
         .expect("a denial is an answer");
@@ -526,6 +574,7 @@ mod tests {
             &cache,
             &question(WWW, RecordType::A),
             Generation::INITIAL,
+            None,
             now,
         )
         .expect("a denial is an answer");
@@ -549,6 +598,7 @@ mod tests {
             &cache,
             &question(WWW, RecordType::A),
             Generation::INITIAL,
+            None,
             later,
         )
         .expect("still denied");
@@ -570,6 +620,7 @@ mod tests {
             &cache,
             &question(WWW, RecordType::A),
             Generation::INITIAL,
+            None,
             now,
         )
         .expect("a hit");
@@ -592,6 +643,7 @@ mod tests {
             &cache,
             &question(WWW, RecordType::A),
             Generation::INITIAL,
+            None,
             now,
         )
         .expect("a hit");
@@ -614,6 +666,7 @@ mod tests {
             &cache,
             &question(WWW, RecordType::A),
             Generation::INITIAL,
+            None,
             now,
         )
         .expect("a hit");
@@ -635,6 +688,7 @@ mod tests {
                 &cache,
                 &question(WWW, RecordType::A),
                 Generation::INITIAL,
+                None,
                 now
             )
             .is_none()
@@ -659,6 +713,7 @@ mod tests {
             &cache,
             &question(WWW, RecordType::A),
             Generation::INITIAL,
+            None,
             later,
         )
         .expect("a hit");
@@ -683,6 +738,7 @@ mod tests {
                 &cache,
                 &question(WWW, RecordType::A),
                 Generation::INITIAL,
+                None,
                 later
             )
             .is_none()
@@ -701,6 +757,7 @@ mod tests {
             &cache,
             &question(WWW, RecordType::CNAME),
             Generation::INITIAL,
+            None,
             now,
         )
         .expect("a hit");
@@ -723,6 +780,7 @@ mod tests {
                 &cache,
                 &question(WWW, RecordType::A),
                 Generation::INITIAL,
+                None,
                 now
             )
             .is_none()
@@ -747,6 +805,7 @@ mod tests {
                 &cache,
                 &question(WWW, RecordType::A),
                 Generation::INITIAL,
+                None,
                 now
             )
             .is_none()
@@ -760,6 +819,7 @@ mod tests {
                 &cache,
                 &question(WWW, RecordType::A),
                 Generation::INITIAL,
+                None,
                 now
             )
             .is_some()
@@ -782,6 +842,7 @@ mod tests {
                 &cache,
                 &question(WWW, RecordType::A),
                 Generation::INITIAL,
+                None,
                 now
             )
             .is_some()
@@ -810,6 +871,7 @@ mod tests {
             &cache,
             &question(&hop(0), RecordType::A),
             Generation::INITIAL,
+            None,
             now,
         )
         .expect("every link was cached");
@@ -833,6 +895,7 @@ mod tests {
                 &cache,
                 &question(WWW, RecordType::A),
                 Generation::INITIAL,
+                None,
                 now
             )
             .is_none(),
@@ -852,7 +915,7 @@ mod tests {
         store(&cache, address(&hop(MAX_HOPS + 4), 1, 300), now);
 
         let asked = question(&hop(0), RecordType::A);
-        assert!(assemble(&cache, &asked, Generation::INITIAL, now).is_none());
+        assert!(assemble(&cache, &asked, Generation::INITIAL, None, now).is_none());
     }
 
     /// A generation the cache does not hold is a miss, whatever the names say.
@@ -868,6 +931,7 @@ mod tests {
                 &cache,
                 &question(WWW, RecordType::A),
                 Generation::new(1),
+                None,
                 now
             )
             .is_none()
@@ -942,6 +1006,7 @@ mod tests {
                 &asking("a.b.foo.example.com"),
                 Generation::INITIAL,
                 &Delegations::default(),
+                None,
                 now,
             )
             .expect("the denial reaches below");
@@ -961,13 +1026,13 @@ mod tests {
             let below = cut_at("b.foo.example.com", now);
             let question = asking("a.b.foo.example.com");
             assert_eq!(
-                assemble_reaching(&cache, &question, Generation::INITIAL, &below, now),
+                assemble_reaching(&cache, &question, Generation::INITIAL, &below, None, now),
                 None
             );
 
             let at = cut_at("a.b.foo.example.com", now);
             assert_eq!(
-                assemble_reaching(&cache, &question, Generation::INITIAL, &at, now),
+                assemble_reaching(&cache, &question, Generation::INITIAL, &at, None, now),
                 None
             );
         }
@@ -995,7 +1060,7 @@ mod tests {
             let question = asking("a.b.foo.example.com");
             let store = Delegations::default();
             assert_eq!(
-                assemble_reaching(&cache, &question, Generation::INITIAL, &store, now),
+                assemble_reaching(&cache, &question, Generation::INITIAL, &store, None, now),
                 None
             );
         }
@@ -1019,6 +1084,7 @@ mod tests {
                 &asking("www.example.com"),
                 Generation::INITIAL,
                 &Delegations::default(),
+                None,
                 now,
             )
             .expect("the denial reaches the end of the chain");
@@ -1047,6 +1113,7 @@ mod tests {
                 &asking("a.foo.example.com"),
                 Generation::INITIAL,
                 &Delegations::default(),
+                None,
                 now,
             );
 
@@ -1063,7 +1130,7 @@ mod tests {
 
             let question = asking("a.foo.example.com");
             assert_eq!(
-                assemble_reaching(&cache, &question, Generation::INITIAL, &store, now),
+                assemble_reaching(&cache, &question, Generation::INITIAL, &store, None, now),
                 None
             );
         }
@@ -1079,7 +1146,7 @@ mod tests {
             let question = asking("a.foo.example.com");
             let store = Delegations::default();
             assert_eq!(
-                assemble_reaching(&cache, &question, Generation::INITIAL, &store, now),
+                assemble_reaching(&cache, &question, Generation::INITIAL, &store, None, now),
                 None
             );
         }
