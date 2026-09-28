@@ -1417,6 +1417,8 @@ The order is the build order. Each line is one commit.
       builds a new `Chain` where it says yes. A link is an answer, so it lives as long as the
       answers of its generation. Review by Codex added three rules. A `[[forward]]` inside one the
       operator took out of validation gets no validator, because its chain runs through that name.
+      A later review found that `inside_insecure` read only the nearest covering entry. A validating
+      entry between the two let a deeper one validate. Now every covering entry counts.
       The store of a `[[forward]]` is kept where its forwarder is kept, so a reload that keeps the
       answers keeps the links that judged them. And the build script names its sources, so a build
       of changed code takes a new floor.
