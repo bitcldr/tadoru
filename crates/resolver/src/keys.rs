@@ -25,9 +25,24 @@ pub enum Sha1 {
     Validate,
 }
 
+impl Sha1 {
+    /// The word `dnssec_sha1` spells it with.
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Insecure => "insecure",
+            Self::Validate => "validate",
+        }
+    }
+}
+
 impl Support {
     pub const fn new(sha1: Sha1) -> Self {
         Self { sha1 }
+    }
+
+    /// What a signature of algorithm 5 or 7 proves here.
+    pub const fn sha1(self) -> Sha1 {
+        self.sha1
     }
 
     /// Whether a key or a signature of this algorithm can prove anything here. The table of
@@ -491,6 +506,18 @@ mod tests {
         assert_eq!(Sha1::default(), Sha1::Insecure);
         assert!(!Support::default().algorithm(Algorithm::RSASHA1));
         assert!(!Support::default().algorithm(Algorithm::RSASHA1_NSEC3_SHA1));
+    }
+
+    /// `dnssec_sha1` takes the words `[[forward]] dnssec` takes, so one vocabulary covers both.
+    #[test]
+    fn the_sha1_words_are_the_forward_words() {
+        for sha1 in [Sha1::Insecure, Sha1::Validate] {
+            assert!(
+                ariadne_core::Dnssec::WORDS.contains(&sha1.as_str()),
+                "{sha1:?}"
+            );
+            assert_eq!(Support::new(sha1).sha1(), sha1);
+        }
     }
 }
 

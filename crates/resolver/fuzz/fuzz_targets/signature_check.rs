@@ -3,7 +3,8 @@
 //! The first four bytes are the time the check runs at, as the 32-bit serial time of RFC 4034, and
 //! the rest is a reply. The DNSKEY records of its answer section are the key set, and every key is
 //! its own anchor, so a set whose own signature holds becomes the zone's keys. The first other set
-//! of the answer section is checked with them. Every revocation the set makes is read too.
+//! of the answer section is checked with them. Every revocation the set makes is read too. Each
+//! input runs twice, once under each `dnssec_sha1` word, so the SHA-1 algorithms reach the crypto.
 //!
 //! Besides never panicking, the check holds its bounds (ADR-048): no set spends more than
 //! `per_set` crypto calls, and no resolution more than `calls` in all or `failures` that failed.
@@ -13,7 +14,7 @@
 use ariadne_core::RecordSet;
 use dns_proto::{Message, RData, Record, RecordType};
 use libfuzzer_sys::fuzz_target;
-use resolver::{CandidateKeys, CryptoBudget, DsMatch, SerialTime, Support};
+use resolver::{CandidateKeys, CryptoBudget, DsMatch, SerialTime, Sha1, Support};
 
 fuzz_target!(|data: &[u8]| {
     let Some((time, bytes)) = data.split_first_chunk::<4>() else {
@@ -34,22 +35,24 @@ fuzz_target!(|data: &[u8]| {
     }) else {
         return;
     };
-    let Some(candidates) = CandidateKeys::new(&keys, Support::default()) else {
-        return;
-    };
-    let mut budget = CryptoBudget::default();
-    let limits = budget.limits();
-    check(&keys, candidates, &answers, now, &mut budget);
-    // After every path, the early returns included: an overspend in a revocation or in the key set
-    // is caught here as well.
-    assert!(
-        budget.calls() <= limits.calls,
-        "the resolution passed calls"
-    );
-    assert!(
-        budget.failures() <= limits.failures,
-        "the resolution passed failures"
-    );
+    for sha1 in [Sha1::Insecure, Sha1::Validate] {
+        let Some(candidates) = CandidateKeys::new(&keys, Support::new(sha1)) else {
+            continue;
+        };
+        let mut budget = CryptoBudget::default();
+        let limits = budget.limits();
+        check(&keys, candidates, &answers, now, &mut budget);
+        // After every path, the early returns included: an overspend in a revocation or in the key
+        // set is caught here as well.
+        assert!(
+            budget.calls() <= limits.calls,
+            "the resolution passed calls"
+        );
+        assert!(
+            budget.failures() <= limits.failures,
+            "the resolution passed failures"
+        );
+    }
 });
 
 /// Revocations, the key set, and the first other set, each held to `per_set`.

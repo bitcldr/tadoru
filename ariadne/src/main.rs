@@ -1221,7 +1221,10 @@ fn build_settings(snapshot: &config::Snapshot, walking: &Walking) -> pipeline::S
                 grace_names: snapshot.node.clock_grace_names().to_vec(),
                 // The active negative trust anchors, which `04-trust-anchors.md` publishes.
                 negative: ariadne_core::NegativeAnchors::default(),
-                support: resolver::Support::default(),
+                support: resolver::Support::new(match settings.dnssec_sha1() {
+                    config::Sha1::Insecure => resolver::Sha1::Insecure,
+                    config::Sha1::Validate => resolver::Sha1::Validate,
+                }),
                 failure_ttl: Duration::from_secs(u64::from(settings.failure_ttl())),
             })
         });
@@ -2096,9 +2099,10 @@ mod tests {
         assert!(guest.patterns.is_empty(), "a rule reached another group");
     }
 
-    /// `dnssec_validation` gives the query path a validator, with the gate this process built and
-    /// the grace names of `node.toml`. Off leaves it without one, and the server works as phase 06
-    /// did (`07-dnssec-validation/01-chain-of-trust.md`).
+    /// `dnssec_validation` gives the query path a validator, with the gate this process built,
+    /// the grace names of `node.toml` and the `dnssec_sha1` of `server.toml`. Off leaves it
+    /// without one, and the server works as phase 06 did
+    /// (`07-dnssec-validation/01-chain-of-trust.md`).
     #[test]
     fn the_dnssec_switch_gives_the_query_path_a_validator() {
         let snapshot = |text: &str| {
@@ -2129,6 +2133,15 @@ mod tests {
             Arc::ptr_eq(&validator.chain, &walking.chain),
             "the route's store"
         );
+
+        assert_eq!(
+            validator.support.sha1(),
+            resolver::Sha1::Insecure,
+            "RFC 9905"
+        );
+        let sha1 = build_settings(&snapshot("dnssec_sha1 = \"validate\"\n"), &walking);
+        let sha1 = sha1.dnssec.expect("validation is on by default");
+        assert_eq!(sha1.support.sha1(), resolver::Sha1::Validate);
 
         let off = build_settings(&snapshot("dnssec_validation = false\n"), &walking);
         assert!(off.dnssec.is_none());
