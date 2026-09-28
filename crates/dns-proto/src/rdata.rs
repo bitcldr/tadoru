@@ -26,7 +26,7 @@ use crate::{Name, ProtoError, RecordType};
 
 /// A resource record's payload, parsed for the types we know and preserved
 /// verbatim for the types we do not.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub enum RData<'a> {
     /// IPv4 address (RFC 1035 section 3.4.1).
     A(Ipv4Addr),
@@ -96,7 +96,7 @@ pub enum RData<'a> {
 /// The fields are private, and [`UnknownRdata::new`] refuses a type that has a
 /// typed variant. `Unknown` cannot carry a malformed A record past the
 /// parser and out through [`RData::write`].
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct UnknownRdata<'a> {
     rtype: RecordType,
     data: Cow<'a, [u8]>,
@@ -158,7 +158,7 @@ impl<'a> UnknownRdata<'a> {
 ///
 /// The fields are private so the type and the payload cannot disagree.
 /// [`UnknownRdata`] hides its own for the same reason.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct MailName<'a> {
     rtype: RecordType,
     name: Name<'a>,
@@ -224,7 +224,7 @@ const fn is_typed(rtype: RecordType) -> bool {
 }
 
 /// The fields of a start-of-authority record.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct Soa<'a> {
     /// Primary name server for the zone.
     pub mname: Name<'a>,
@@ -264,7 +264,7 @@ impl Soa<'_> {
 /// Kept as raw bytes with the strings validated to tile the payload exactly.
 /// A TXT record carries no names, so it is never compressed and can always
 /// borrow the message.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct TxtData<'a> {
     bytes: Cow<'a, [u8]>,
 }

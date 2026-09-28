@@ -37,6 +37,32 @@ pub struct RecordSet {
     signatures: Box<[Rrsig<'static>]>,
 }
 
+/// `items` with each repeat dropped, and the first copy in its place.
+///
+/// A set of a few items compares each with those kept, and builds no hash set. A longer one uses a
+/// hash set, because the comparison of each with each grows with the square of the count. A reply
+/// of 64 KiB holds some thousands of addresses in one set. Found by review.
+fn distinct<T: Eq + std::hash::Hash>(items: Vec<T>) -> Vec<T> {
+    const FEW: usize = 16;
+    if items.len() <= FEW {
+        let mut kept: Vec<T> = Vec::with_capacity(items.len());
+        for item in items {
+            if !kept.contains(&item) {
+                kept.push(item);
+            }
+        }
+        return kept;
+    }
+    let mut seen = std::collections::HashSet::with_capacity(items.len());
+    let first: Vec<bool> = items.iter().map(|item| seen.insert(item)).collect();
+    drop(seen);
+    items
+        .into_iter()
+        .zip(first)
+        .filter_map(|(item, first)| first.then_some(item))
+        .collect()
+}
+
 impl RecordSet {
     /// Build a set from records that share a name, class and type.
     ///
@@ -63,12 +89,7 @@ impl RecordSet {
             ttl = ttl.min(record.ttl);
         }
 
-        let mut rdata: Vec<RData<'static>> = Vec::with_capacity(records.len());
-        for record in records {
-            if !rdata.contains(&record.rdata) {
-                rdata.push(record.rdata);
-            }
-        }
+        let rdata = distinct(records.into_iter().map(|record| record.rdata).collect());
         Some(Self {
             name,
             class,
@@ -101,10 +122,9 @@ impl RecordSet {
                 return None;
             }
             ttl = ttl.min(record.ttl);
-            if !kept.contains(&rrsig) {
-                kept.push(rrsig);
-            }
+            kept.push(rrsig);
         }
+        let kept = distinct(kept);
         Some(Self {
             ttl,
             signatures: kept.into_boxed_slice(),
@@ -986,6 +1006,19 @@ mod tests {
         let set = RecordSet::new(vec![address(1, 300), address(2, 300), address(1, 60)]).unwrap();
         assert_eq!(set.count(), 2);
         assert_eq!(set.ttl().seconds(), 60, "the repeat still lowers the TTL");
+    }
+
+    /// A long set drops its repeats the same way, and keeps the first copy of each in its place.
+    #[test]
+    fn a_long_set_drops_its_repeats_in_order() {
+        let records: Vec<Record<'static>> = (0..200u32)
+            .map(|at| address(u8::try_from(at % 50).unwrap(), 300))
+            .collect();
+        let set = RecordSet::new(records).unwrap();
+        assert_eq!(set.count(), 50);
+        let expected: Vec<RData<'static>> =
+            (0..50u8).map(|last| address(last, 300).rdata).collect();
+        assert_eq!(set.rdata(), expected.as_slice());
     }
 
     #[test]

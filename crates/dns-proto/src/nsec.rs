@@ -13,7 +13,7 @@ use crate::record_type::RecordType;
 ///
 /// The bytes are kept as they arrived, so a record written back is the record that was read. The
 /// constructor checks the shape, so no accessor has to.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct TypeBitmap<'a>(Cow<'a, [u8]>);
 
 impl<'a> TypeBitmap<'a> {
@@ -146,6 +146,15 @@ impl PartialEq for Nsec<'_> {
 
 impl Eq for Nsec<'_> {}
 
+/// The hash reads the next name byte for byte, as equality does. The hash of `Name` folds case, so
+/// records that differ only in that case would all fall in one bucket.
+impl core::hash::Hash for Nsec<'_> {
+    fn hash<H: core::hash::Hasher>(&self, state: &mut H) {
+        self.next_domain_name.wire().hash(state);
+        self.type_bit_maps.hash(state);
+    }
+}
+
 impl Nsec<'_> {
     pub fn into_owned(self) -> Nsec<'static> {
         Nsec {
@@ -191,7 +200,7 @@ impl Nsec3Hash {
 
 /// NSEC3 (RFC 5155 section 3.2). The fields are private, because the salt and the hash each have a
 /// length the wire bounds.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct Nsec3<'a> {
     hash_algorithm: Nsec3Hash,
     flags: u8,
@@ -303,7 +312,7 @@ impl fmt::Display for Nsec3<'_> {
 
 /// NSEC3PARAM (RFC 5155 section 4.2): the parameters a zone's own servers hash with. A validator
 /// does not read it.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct Nsec3Param<'a> {
     hash_algorithm: Nsec3Hash,
     flags: u8,

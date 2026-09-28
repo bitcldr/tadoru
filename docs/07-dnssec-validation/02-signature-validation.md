@@ -761,7 +761,9 @@ only makes the set leave the cache sooner.
 Review of what was built found eight holes, and each is closed in the code:
 
 - A signature of the wrong length fails before a call is reserved. Without this, eight short
-  signatures spent `per_set`, and a good ninth one never reached ring.
+  signatures spent `per_set`, and a good ninth one never reached ring. A later review found that
+  the signed data was still built first, which is one copy of the set per signature. It is now
+  built after the first key whose length matches, once the call is reserved.
 - Step 2 also needs the label count at least the signer's. Without this, `example.com` can sign a
   wildcard at `*.com`.
 - A set of another class than the keys is `NoKey`.
@@ -774,6 +776,13 @@ Review of what was built found eight holes, and each is closed in the code:
 - The usable keys of one tag and algorithm sort before the unusable ones, so a signature finds them
   with a binary search. Without this, hundreds of revoked keys of one tag cost every signature a
   scan.
+
+A review of the release found two more. A bound of zero calls let one call through, because the
+charge came before the test. `CryptoBudget::reserve` now tests first. And a set dropped its repeats
+by a comparison of each with each, which grows with the square of the count. `RecordSet::new`,
+`RecordSet::with_signatures` and the signers of `judge_set` use a hash set past 16 items. So the
+record data types of `dns-proto` derive `Hash`. `Nsec` hashes its next name byte for byte, as its
+equality reads it.
 
 Review of `authenticate` and `revocation` found five more. `CandidateKeys` keeps the DNSKEY set
 it was read from, so neither call takes a set. A caller cannot check one set and take the keys of
