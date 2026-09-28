@@ -215,13 +215,19 @@ fn denied(
         return Cacheable { sets, denial: None };
     };
 
+    // The records that can prove the denial, owned inside the zone of its SOA, with the signatures
+    // over that SOA. None of it is trusted here (`07-dnssec-validation/03-denial-of-existence.md`).
+    let zone = soa.name.clone();
+    let evidence = crate::evidence::denial_evidence(reply, &zone, Some(&zone)).unwrap_or_default();
+    let bare = Denial::new(soa);
+    let denial = bare.clone().with_evidence(evidence).unwrap_or(bare);
     Cacheable {
         sets,
         denial: Some(NegativeAnswer {
             name: terminal.clone().into_owned(),
             class: question.qclass,
             rtype,
-            denial: Denial::new(soa),
+            denial,
             ttl,
         }),
     }
@@ -397,6 +403,60 @@ mod tests {
     }
 
     const WWW: &[u8] = b"\x03www\x07example\x03com\x00";
+
+    /// A forwarded denial keeps its proof: the NSEC sets inside the zone of its SOA, with their
+    /// signatures, and the signatures over that SOA. An NSEC of another zone stays out.
+    #[test]
+    fn a_denial_keeps_its_proof() {
+        let question = question(WWW, RecordType::A);
+        let mut reply = reply(&question, vec![]);
+        reply.set_rcode(Rcode::NXDOMAIN);
+        let zone = b"\x07example\x03com\x00";
+        let soa = Record::new(
+            name(zone),
+            Class::IN,
+            Ttl::new(300).unwrap(),
+            RData::Soa(dns_proto::Soa {
+                mname: name(zone),
+                rname: name(zone),
+                serial: 1,
+                refresh: 1,
+                retry: 1,
+                expire: 1,
+                minimum: 300,
+            }),
+        );
+        reply.authorities.push(soa);
+        reply.authorities.push(signature(zone, RecordType::SOA, 1));
+        let nsec = |owner: &[u8]| {
+            Record::new(
+                name(owner),
+                Class::IN,
+                Ttl::new(300).unwrap(),
+                RData::Nsec(dns_proto::Nsec {
+                    next_domain_name: name(zone),
+                    type_bit_maps: dns_proto::TypeBitmap::from_types(&[RecordType::A]),
+                }),
+            )
+        };
+        reply
+            .authorities
+            .push(nsec(b"\x03abc\x07example\x03com\x00"));
+        reply.authorities.push(signature(
+            b"\x03abc\x07example\x03com\x00",
+            RecordType::NSEC,
+            2,
+        ));
+        reply
+            .authorities
+            .push(nsec(b"\x03abc\x07example\x03org\x00"));
+
+        let denial = cacheable(&reply, &question).denial.expect("a denial");
+        let evidence = denial.denial.evidence();
+        assert_eq!(evidence.sets().len(), 1);
+        assert_eq!(evidence.sets()[0].signatures().len(), 1);
+        assert_eq!(evidence.soa_signatures().len(), 1);
+    }
     const CDN: &[u8] = b"\x03cdn\x05other\x03com\x00";
     const BANK: &[u8] = b"\x04bank\x07example\x03com\x00";
 

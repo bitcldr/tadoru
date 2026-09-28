@@ -4635,7 +4635,8 @@ enum Rebound {
 /// question's, so such a question walks no chain at all, and a scrub against an empty walk takes
 /// out the alias the answer is built on.
 ///
-/// The authority and the additional sections are left alone. An SOA belongs to a zone above the
+/// The authority and the additional sections are left alone, but for the DNSSEC records a client
+/// without DO does not get. An SOA belongs to a zone above the
 /// name, and an address record for a mail exchange belongs to a name nobody asked for, so "the
 /// chain reached it" is the wrong question about them. Neither section is cached, apart from the
 /// SOA of a denial, which `resolver::cacheable` stores under the denied name.
@@ -4643,6 +4644,17 @@ fn without_volunteered<'a>(request: &Request<'_>, mut answer: Answer<'a>) -> Ans
     // Owned, because `chain_of` ties the question's lifetime to the records it walks and the
     // records here outlive the request. One name and one per hop, on the path that just waited
     // for an upstream.
+    // A client that did not set DO gets no DNSSEC record in the authority section (RFC 4035
+    // section 3.2.1). An upstream or a zone server can send them unasked, and the walk's reply
+    // carries the proof of every denial it read (`07-dnssec-validation/03-denial-of-existence.md`).
+    if !request.dnssec_ok {
+        answer.authorities.retain(|record| {
+            !matches!(
+                record.record_type(),
+                RecordType::RRSIG | RecordType::NSEC | RecordType::NSEC3
+            )
+        });
+    }
     let question = request.question.clone().into_owned();
     if question.qclass == Class::ANY {
         return answer;
@@ -13755,6 +13767,103 @@ mod tests {
                 .iter()
                 .all(|record| record.name.to_string() == "www.example.com."),
             "a record nobody asked about travelled with the DO bit set"
+        );
+    }
+
+    /// An upstream that answers every query with `rcode` and these authority records.
+    async fn denying_with(rcode: Rcode, authorities: Vec<Record<'static>>) -> Upstream {
+        let socket = tokio::net::UdpSocket::bind(("127.0.0.1", 0)).await.unwrap();
+        let local = socket.local_addr().unwrap();
+        tokio::spawn(async move {
+            let mut buffer = vec![0u8; 4096];
+            while let Ok((len, from)) = socket.recv_from(&mut buffer).await {
+                let query = Message::parse(&buffer[..len]).unwrap().into_owned();
+                let mut reply = Message::response_to(&query, 4096).into_owned();
+                reply.set_rcode(rcode);
+                reply.authorities = authorities.clone();
+                let mut out = Vec::new();
+                reply.write(&mut out).unwrap();
+                let _ = socket.send_to(&out, from).await;
+            }
+        });
+        Upstream::udp([local])
+    }
+
+    /// The proof of a denial reaches a client that set DO, and no other. RFC 4035 section 3.2.1
+    /// sends DNSSEC records to a request with the DO bit alone, and an upstream can send them
+    /// unasked in the authority section.
+    #[tokio::test]
+    async fn the_proof_of_a_denial_reaches_only_a_client_that_set_do() {
+        let soa = Record::new(
+            name_of("example.com"),
+            Class::IN,
+            Ttl::new(300).unwrap(),
+            RData::Soa(dns_proto::Soa {
+                mname: name_of("ns.example.com"),
+                rname: name_of("admin.example.com"),
+                serial: 1,
+                refresh: 1,
+                retry: 1,
+                expire: 1,
+                minimum: 300,
+            }),
+        );
+        let nsec = Record::new(
+            name_of("a.example.com"),
+            Class::IN,
+            Ttl::new(300).unwrap(),
+            RData::Nsec(dns_proto::Nsec {
+                next_domain_name: name_of("z.example.com"),
+                type_bit_maps: dns_proto::TypeBitmap::from_types(&[RecordType::A]),
+            }),
+        );
+        let authorities = vec![
+            soa,
+            signature_over("example.com", RecordType::SOA),
+            nsec,
+            signature_over("a.example.com", RecordType::NSEC),
+        ];
+        let types = |message: &Message<'_>| -> Vec<RecordType> {
+            message
+                .authorities
+                .iter()
+                .map(Record::record_type)
+                .collect()
+        };
+
+        let plain = housed(
+            ariadne_core::Rebinding::default(),
+            denying_with(Rcode::NXDOMAIN, authorities.clone()).await,
+        );
+        let message = answer_from(
+            &plain,
+            &query_for(&wire_of("www.example.com"), RecordType::A),
+        )
+        .await;
+        assert_eq!(message.rcode(), Rcode::NXDOMAIN);
+        assert_eq!(
+            types(&message),
+            [RecordType::SOA],
+            "no DNSSEC record without DO"
+        );
+
+        let signed = housed(
+            ariadne_core::Rebinding::default(),
+            denying_with(Rcode::NXDOMAIN, authorities).await,
+        );
+        let message = answer_from(
+            &signed,
+            &query_with_dnssec_ok(&wire_of("www.example.com"), RecordType::A),
+        )
+        .await;
+        assert_eq!(
+            types(&message),
+            [
+                RecordType::SOA,
+                RecordType::RRSIG,
+                RecordType::NSEC,
+                RecordType::RRSIG
+            ]
         );
     }
 

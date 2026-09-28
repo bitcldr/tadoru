@@ -340,6 +340,20 @@ impl Evidence {
         self.sets.is_empty() && self.soa_signatures.is_empty()
     }
 
+    /// Every record, as the authority section of a reply carries them: each set and its signatures,
+    /// at the set's own TTL, then the signatures over the SOA.
+    pub fn to_records(&self) -> Vec<Record<'static>> {
+        self.sets
+            .iter()
+            .flat_map(|set| {
+                let mut records = set.to_records(set.ttl());
+                records.extend(set.signature_records(set.ttl()));
+                records
+            })
+            .chain(self.soa_signatures.iter().cloned())
+            .collect()
+    }
+
     /// The bytes it owns, the tables that hold the sets and the signatures included.
     pub fn heap_size(&self) -> usize {
         self.sets.capacity() * size_of::<RecordSet>()
