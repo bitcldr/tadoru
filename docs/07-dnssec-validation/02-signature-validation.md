@@ -1089,7 +1089,7 @@ measured choices. The blocking pool is the safe choice until there is a measurem
 - [x] The KeyTrap test: a zone built by the test with 64 keys of one tag and 64 signatures. The set
       ends `Spent(PerSet)` after 8 calls to ring, and a resolution of eight such sets makes at most
       16 failed calls.
-- [ ] The fuzz target `signature_check` in `crates/resolver/fuzz`. It reads a DNSKEY set, an RRSIG
+- [x] The fuzz target `signature_check` in `crates/resolver/fuzz`. It reads a DNSKEY set, an RRSIG
       set and a set from one input, and holds that the check never panics and never passes its
       bounds. Its seeds are written by the tests, the way `step_read`'s are.
 - [ ] `dnssec_sha1` in `server.toml`, read in `crates/config/src/raw.rs` with the two words, carried
