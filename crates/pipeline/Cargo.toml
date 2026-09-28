@@ -34,7 +34,7 @@ serde_json.workspace = true
 [dev-dependencies]
 tempfile.workspace = true
 # The walk's test routing, so a test serves a root on loopback (`crates/resolver/src/iterate.rs`).
-resolver = { workspace = true, features = ["test-routes"] }
+resolver = { workspace = true, features = ["test-routes", "test-signing"] }
 tokio = { workspace = true, features = ["macros", "rt"] }
 
 [lints]

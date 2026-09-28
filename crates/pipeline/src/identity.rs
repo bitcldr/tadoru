@@ -65,6 +65,9 @@ impl AnswerIdentity {
             clients: _,
             groups: _,
             zones: _,
+            // Nothing sets it yet. The `dnssec_validation` setting joins the identity in the task of
+            // the snapshot at version 2, in `07-dnssec-validation/01-chain-of-trust.md`.
+            dnssec: _,
         } = settings;
         let upstreams = forwarding
             .upstreams

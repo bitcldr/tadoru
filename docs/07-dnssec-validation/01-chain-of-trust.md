@@ -793,6 +793,21 @@ A chain question goes to `Forwarder::forward` directly, not through `DnsService:
 client, reads no cache, writes no answer cache, and joins the single flight of `Chain` rather than
 the one of client questions.
 
+What was built: `Settings::dnssec` holds the `resolver::Validator`, and nothing sets it until the
+`dnssec_validation` setting lands. Its chain store is the ordinary route's, and each `[[forward]]`
+gets a clone with a store of its own, of `Chain::FORWARD_BYTES`. `Forwarder::forward` takes the
+`Policy`, which routes the chain questions. A chain question goes out through
+`Forwarder::ask_chain`, which asks the upstreams or the walk and judges nothing, so no chase starts
+another. `Answer::validation` carries the state. A chain that cannot be built answers SERVFAIL,
+costly for the question and not cached. A reply with a failure code is not judged.
+
+Review by Codex added four rules. A chain question the forwarder sends to the walk goes through
+`Iteration::resolve_unjudged`, so no second chase starts with budgets of its own. The resolution
+and the chase of its reply share one deadline. A waiter whose flight ended with nothing joins it
+again, twice at most, before it asks on its own. And a zone whose parent another route's store
+holds hangs under that link, with `Above::Held`. A private zone under a signed public name is the
+case: the forward's store holds the zone, and the ordinary store holds its parent.
+
 The transport is not part of any of this. `Chase` reads a parsed reply, and the upstream client
 parses every reply the same way, over UDP and TCP today. Phase 08 adds DNS over TLS, HTTPS and QUIC
 to `UpstreamProtocol`, and a reply that arrives over them reaches the same `Chase`. The exit
@@ -1185,9 +1200,12 @@ The order is the build order. Each line is one commit.
 - [x] The priming query with DO, and a Bogus root NS set read as a useless reply. What was built
       is in "In the walk" above. A test on a loopback root holds it. A signed NS set primes, with
       DO on the query, and one signed by another key is refused.
-- [ ] The forwarding driver in `pipeline`: a chase in `Forwarder::forward`, chain questions routed by
+- [x] The forwarding driver in `pipeline`: a chase in `Forwarder::forward`, chain questions routed by
       `Policy::chain_route`, a DS question by the name one label above its owner, and each
-      `Forwarder` with its own `Arc<Chain>`.
+      `Forwarder` with its own `Arc<Chain>`. What was built is in "In the forwarding mode" above.
+      Two tests hold it: a forwarded answer judged Secure, and Bogus where a record changed, and
+      the route of each chain question with a store for each route. The feature `test-signing`
+      of `resolver` lends the signed test tree to the tests of `pipeline`.
 - [ ] `Request::to_query` setting DO and CD where validation is on. The client's bits carried as
       `Asked` to the writer. The comment on AD rewritten. The pipeline already strips RRSIG, NSEC and
       NSEC3 records from the authority section for a client without DO (RFC 4035 section 3.2.1).
@@ -1205,7 +1223,8 @@ The order is the build order. Each line is one commit.
 - [ ] `CachedAnswer::validation`, folded by `assemble`, `assemble_reaching` and `assemble_stale`.
 - [ ] `Answer::validation`, `Answer::failed` set for a Bogus answer, and the writer's table above:
       AD by the state and the client's DO or AD bit, SERVFAIL for Bogus with CD clear, and the data
-      with CD set.
+      with CD set. `Answer::validation` landed with the forwarding driver, and both drivers fill
+      it. Its commit removes the `dead_code` allowance on the field.
 - [ ] `Reached::keeps` reading the client's DO bit. A positive answer written with no authority
       records.
 - [ ] The DO and CD bypass removed from `DnsService::resolve` and from the RD-clear branch of

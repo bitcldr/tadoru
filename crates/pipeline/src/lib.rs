@@ -297,6 +297,11 @@ pub struct Settings {
     /// error case. Behind an `Arc` for the reason the two above are: every clone of the service
     /// and every query under this revision read one copy of the table.
     pub zones: Arc<zone::Zones>,
+    /// What answers are validated with, where DNSSEC validation is on
+    /// (`07-dnssec-validation/01-chain-of-trust.md`). `None` leaves it off, and the server works as
+    /// phase 06 did. Its chain store is the ordinary route's. Each `[[forward]]` gets a store of
+    /// its own, because a link one route proved says nothing true about another route's zone.
+    pub dnssec: Option<Arc<resolver::Validator>>,
 }
 
 impl Settings {
@@ -509,6 +514,7 @@ impl Default for Settings {
             clients: Arc::default(),
             groups: Arc::default(),
             zones: Arc::default(),
+            dnssec: None,
         }
     }
 }
@@ -776,6 +782,49 @@ impl Policy {
             None => Route::Upstream,
         }
     }
+
+    /// The route of one chain question: [`Policy::route`] read for its owner, or for a DS question
+    /// for the name one label above it, because DS is data of the parent (RFC 4035 section
+    /// 3.1.4.1). The two differ only where the owner is the suffix of a `[[forward]]`. So a DS
+    /// question for that apex goes to the ordinary route, and a DNSKEY question for it goes to the
+    /// forward's destination. That is the one split that proves a private zone under a signed
+    /// public name. `None` where a zone this server holds answers the name.
+    fn chain_route(&self, question: &Question<'_>) -> Option<&Arc<Forwarder>> {
+        let name = match question.qtype == RecordType::DS {
+            true => question
+                .name
+                .parent()
+                .map_or_else(Name::root, Name::into_owned),
+            false => question.name.clone().into_owned(),
+        };
+        let routed = Question {
+            name,
+            qtype: question.qtype,
+            qclass: question.qclass,
+        };
+        match self.route(&routed, true) {
+            Route::Forwarded(forwarder) => Some(forwarder),
+            Route::Upstream => self.forwarder.as_ref(),
+            Route::Zone(_) => None,
+        }
+    }
+
+    /// The chain store of the route that holds the zone at `apex`, which is the route of its
+    /// DNSKEY question. `fallback` where that route does not validate.
+    fn chain_store<'p>(
+        &'p self,
+        apex: &Name<'_>,
+        fallback: &'p resolver::Chain,
+    ) -> &'p resolver::Chain {
+        let question = Question {
+            name: apex.clone().into_owned(),
+            qtype: RecordType::DNSKEY,
+            qclass: Class::IN,
+        };
+        self.chain_route(&question)
+            .and_then(|forwarder| forwarder.validator.as_deref())
+            .map_or(fallback, |validator| &*validator.chain)
+    }
 }
 
 /// What answers one name.
@@ -859,12 +908,20 @@ fn build_suffix_forwarders(
                 }
                 Some(held.as_ref())
             });
+            // A store of its own: a link this route proves says nothing about another route's zone.
+            let validator = settings.dnssec.as_ref().map(|validator| {
+                Arc::new(resolver::Validator {
+                    chain: Arc::new(resolver::Chain::new(resolver::Chain::FORWARD_BYTES)),
+                    ..resolver::Validator::clone(validator)
+                })
+            });
             let client = Arc::new(Forwarder {
                 suffix: Some(forward.suffix().clone()),
                 exempt: match forward.rebind_protection() {
                     true => None,
                     false => Some(forward.suffix().clone()),
                 },
+                validator,
                 ..forwarder_of(&forwarding, keep)
             });
             (forward.clone(), client)
@@ -915,15 +972,31 @@ fn build_ordinary(
     flushes: &Arc<ariadne_core::Flushes>,
 ) -> Option<Arc<Forwarder>> {
     match &settings.recurse {
-        Some(walk) => Some(Arc::new(Forwarder {
-            walk: Some(
-                walk.clone()
-                    .caching(Arc::clone(cache), generation)
-                    .with_flushes(Arc::clone(flushes)),
-            ),
-            ..forwarder_of(&settings.forwarding, None)
-        })),
-        None => build_forwarder(&settings.forwarding, keep),
+        Some(walk) => {
+            let walk = walk
+                .clone()
+                .caching(Arc::clone(cache), generation)
+                .with_flushes(Arc::clone(flushes));
+            let walk = match &settings.dnssec {
+                Some(validator) => walk.with_validator(Arc::clone(validator)),
+                None => walk,
+            };
+            Some(Arc::new(Forwarder {
+                walk: Some(walk),
+                validator: settings.dnssec.clone(),
+                ..forwarder_of(&settings.forwarding, None)
+            }))
+        }
+        None => build_forwarder(&settings.forwarding, keep).map(|forwarder| {
+            match (&settings.dnssec, Arc::try_unwrap(forwarder)) {
+                (Some(validator), Ok(forwarder)) => Arc::new(Forwarder {
+                    validator: Some(Arc::clone(validator)),
+                    ..forwarder
+                }),
+                (_, Ok(forwarder)) => Arc::new(forwarder),
+                (_, Err(shared)) => shared,
+            }
+        }),
     }
 }
 
@@ -956,6 +1029,7 @@ fn forwarder_of(forwarding: &Forwarding, keep: Option<&Forwarder>) -> Forwarder 
         suffix: None,
         exempt: None,
         walk: None,
+        validator: None,
         resolution: forwarding.resolution.clone(),
         upstreams: forwarding.upstreams.clone(),
         health,
@@ -986,6 +1060,9 @@ struct Forwarder {
     /// The walk from the root, where this server recurses. `Some` only for the ordinary route, and
     /// then `upstreams` is empty and `resolution` gives the walk its deadline.
     walk: Option<resolver::Iteration>,
+    /// What this route validates with, with its own chain store, where validation is on. The
+    /// walk carries the same one inside `walk`.
+    validator: Option<Arc<resolver::Validator>>,
     resolution: Resolution,
     upstreams: Vec<Upstream>,
     /// How fast each of them has been answering. Read on every query and
@@ -3143,7 +3220,7 @@ impl DnsService {
         // Read before the resolution starts, so a flush while it runs drops what it stores below
         // (`06-advanced-cache/04-cache-api.md`). The walk reads the same count at its own start.
         let seen = self.flushes.seen();
-        let answer = forwarder.forward(request).await;
+        let answer = forwarder.forward(request, &policy).await;
         // The rebinding check reads the answer as it arrived, because a volunteered record with a
         // private address in it is what says this upstream is hostile. A refusal for the whole
         // answer beats a quiet drop of the record that earned it. So the scrub below runs after
@@ -3434,16 +3511,34 @@ impl Forwarder {
     /// that upstream, and the response template rebuilds all three for the
     /// client. What crosses over is the data: the response code, the answer
     /// records, and the authority section a negative answer needs.
-    async fn forward(&self, request: &Request<'_>) -> Answer<'static> {
+    ///
+    /// Where this route validates, the reply is judged by the chain of trust before `cacheable`
+    /// reads it (`07-dnssec-validation/01-chain-of-trust.md`). `policy` routes the chain questions.
+    async fn forward(&self, request: &Request<'_>, policy: &Policy) -> Answer<'static> {
         if let Some(walk) = &self.walk {
             return self.recurse(walk, request).await;
         }
+        // One deadline for the resolution and the chase of its reply.
+        let deadline = tokio::time::Instant::now() + self.resolution.deadline();
         match self
             .resolution
             .resolve(request, &self.upstreams, &self.health)
             .await
         {
             Ok(reply) => {
+                // A failure code carries nothing to judge.
+                let validation = match &self.validator {
+                    Some(validator) if !resolver::is_failure_code(reply.rcode()) => {
+                        match self
+                            .chase(validator, &reply, request, policy, deadline)
+                            .await
+                        {
+                            Some(verdict) => verdict.validation,
+                            None => return unvalidated(),
+                        }
+                    }
+                    _ => ariadne_core::Validation::Unchecked,
+                };
                 // A reply arrived, and it can still be a failure: every upstream
                 // answered SERVFAIL or REFUSED, and the last of those codes is
                 // what the client gets. That is a failed forward from the
@@ -3478,6 +3573,7 @@ impl Forwarder {
                     limited: false,
                     costly: None,
                     scope: 0,
+                    validation,
                 }
             }
             Err(error) => {
@@ -3508,6 +3604,131 @@ impl Forwarder {
 }
 
 impl Forwarder {
+    /// Judge a forwarded reply by the chain of trust, or `None` where the chain cannot be built.
+    ///
+    /// No zone is known, so the speaker is a resolver. Each chain question goes through the route
+    /// that holds its answer, which `Policy::chain_route` names, and joins the single flight of
+    /// that route's chain store. The leader hands the reply over only after its chase stored what
+    /// the reply proved, so a waiter that wakes reads the store first. The questions run inside
+    /// the resolution's deadline, and they take no permit of their own, because they run in the
+    /// task of the leader.
+    async fn chase(
+        &self,
+        validator: &resolver::Validator,
+        reply: &Message<'_>,
+        request: &Request<'_>,
+        policy: &Policy,
+        deadline: tokio::time::Instant,
+    ) -> Option<resolver::Verdict> {
+        use resolver::{Chased, Joined};
+        let system_time = std::time::SystemTime::now();
+        let wall = validator.wall(&request.question.name, system_time, Instant::now());
+        let anchors = validator.anchors.load();
+        let mut chase = resolver::Chase::new(reply, &request.question, resolver::Speaker::Resolver);
+        // Built for each step and dropped before any wait, because it borrows a closure that no
+        // other task may hold.
+        let step = |chase: &mut resolver::Chase| {
+            let chains = |zone: &Name<'_>| policy.chain_store(zone, &validator.chain);
+            let trust = resolver::Trust {
+                anchors: &anchors,
+                chains: &chains,
+                cuts: None,
+                wall,
+                negative: &validator.negative,
+                system_time,
+                support: validator.support,
+                failure_ttl: validator.failure_ttl,
+            };
+            chase.next(&trust, Instant::now())
+        };
+        // A step the leader already took, so it stored its links before it handed the reply on.
+        let mut taken: Option<Chased> = None;
+        loop {
+            if tokio::time::Instant::now() >= deadline {
+                return None;
+            }
+            let question = match taken.take().unwrap_or_else(|| step(&mut chase)) {
+                Chased::Ask(question) => question,
+                Chased::Done(verdict) => return Some(verdict),
+                Chased::Unresolvable => return None,
+            };
+            // A zone this server holds answers no chain question.
+            let Some(route) = policy.chain_route(&question) else {
+                chase.hear(&question, None);
+                continue;
+            };
+            let asked = || async {
+                tokio::time::timeout_at(deadline, route.ask_chain(&question))
+                    .await
+                    .ok()
+                    .flatten()
+                    .map(Arc::new)
+            };
+            let store = route
+                .validator
+                .as_ref()
+                .map_or(&validator.chain, |validator| &validator.chain);
+            // A waiter whose flight ended with nothing joins again, twice at most, and then asks
+            // on its own. So one failed leader does not send every waiter to the upstream.
+            let mut heard = None;
+            let mut led = None;
+            for _ in 0..3 {
+                match store.ask(&question) {
+                    Joined::Leader(leader) => {
+                        heard = asked().await;
+                        led = Some(leader);
+                        break;
+                    }
+                    Joined::Waiter(mut waiting) => {
+                        match tokio::time::timeout_at(deadline, waiting.recv()).await {
+                            Ok(Ok(Some(reply))) => {
+                                heard = Some(reply);
+                                break;
+                            }
+                            Ok(Ok(None) | Err(_)) => {}
+                            Err(_) => return None,
+                        }
+                    }
+                    // The flights are full. The question goes out on this resolution alone.
+                    Joined::Refused => break,
+                }
+            }
+            if heard.is_none() && led.is_none() {
+                heard = asked().await;
+            }
+            chase.hear(&question, heard.as_deref());
+            if let Some(leader) = led {
+                taken = Some(step(&mut chase));
+                leader.finish(heard);
+            }
+        }
+    }
+
+    /// The reply to one chain question from this route, with DO and CD set: from the upstreams,
+    /// or from the walk. `None` where no usable reply came. Nothing here judges it, because the
+    /// chase checks the sets it asked for itself. It reads no cache and writes none.
+    async fn ask_chain(&self, question: &Question<'static>) -> Option<Message<'static>> {
+        let request = Request {
+            dnssec_ok: true,
+            checking_disabled: true,
+            ..Request::new(question.clone())
+        };
+        match &self.walk {
+            Some(walk) => {
+                let deadline = tokio::time::Instant::now() + self.resolution.deadline();
+                walk.resolve_unjudged(&request, deadline).await.ok()
+            }
+            None => self
+                .resolution
+                .resolve(&request, &self.upstreams, &self.health)
+                .await
+                .ok()
+                .filter(|reply| !resolver::is_failure_code(reply.rcode())),
+        }
+    }
+}
+
+impl Forwarder {
     /// Walk to the answer, and turn it into one for the client the way a forwarded one is.
     ///
     /// The walk answers with a reply as a name server sends one, so `cacheable` reads it by the
@@ -3520,6 +3741,12 @@ impl Forwarder {
         let deadline = tokio::time::Instant::now() + self.resolution.deadline();
         match walk.resolve(request, deadline).await {
             Ok(walked) => {
+                let validation = walked
+                    .verdict
+                    .as_ref()
+                    .map_or(ariadne_core::Validation::Unchecked, |verdict| {
+                        verdict.validation
+                    });
                 let reply = walked.reply;
                 let kept = cacheable(&reply, &request.question);
                 // The SCOPE the servers returned to the client subnet option, which the walk
@@ -3532,6 +3759,7 @@ impl Forwarder {
                     .map_or(0, |option| option.scope());
                 Answer {
                     scope,
+                    validation,
                     rcode: reply.rcode(),
                     source: Source::Recursed,
                     upstream: None,
@@ -3686,6 +3914,15 @@ fn counted_hit(found: resolver::CachedAnswer) -> resolver::CachedAnswer {
     found
 }
 
+/// The answer where the chain of trust cannot be built: a chain question got no answer, or the
+/// chase spent its budget. SERVFAIL, costly for the question and not cached, because nothing was
+/// proved broken (`07-dnssec-validation/01-chain-of-trust.md`).
+fn unvalidated() -> Answer<'static> {
+    let mut answer = Answer::code(Rcode::SERVFAIL);
+    answer.costly = Some(Cost::Question);
+    answer
+}
+
 /// The answer a client gets from what the cache holds.
 ///
 /// The records carry what is left of their time to live, not what arrived (RFC 2181 section 8),
@@ -3708,6 +3945,7 @@ fn from_cache(found: resolver::CachedAnswer, source: Source) -> Answer<'static> 
         limited: false,
         costly: None,
         scope: 0,
+        validation: ariadne_core::Validation::Unchecked,
     }
 }
 
@@ -4116,6 +4354,12 @@ struct Answer<'a> {
     /// option: the length of the network a tailored answer is stored under, and 0 for an answer
     /// that covers every client (`05-recursive-resolver/08-ecs.md`).
     scope: u8,
+    /// The DNSSEC state of the answer, where a route validated it
+    /// (`07-dnssec-validation/01-chain-of-trust.md`). `Unchecked` for everything else.
+    // The writer's table of `01-chain-of-trust.md` is the first reader outside the tests, and its
+    // commit removes this allowance.
+    #[cfg_attr(not(test), allow(dead_code))]
+    validation: ariadne_core::Validation,
 }
 
 /// What a blocked answer tells the query log.
@@ -5133,6 +5377,7 @@ impl<'a> Answer<'a> {
             limited: false,
             costly: None,
             scope: 0,
+            validation: ariadne_core::Validation::Unchecked,
         }
     }
 
@@ -5249,6 +5494,7 @@ impl<'a> Answer<'a> {
             limited: false,
             costly: None,
             scope: 0,
+            validation: ariadne_core::Validation::Unchecked,
         }
     }
 
@@ -5287,6 +5533,7 @@ impl<'a> Answer<'a> {
             limited: false,
             costly: None,
             scope: 0,
+            validation: ariadne_core::Validation::Unchecked,
         }
     }
 }
@@ -10231,6 +10478,177 @@ mod tests {
         let upstream = fake_upstream(address).await;
         let socket = upstream.addresses[0].socket;
         (socket, upstream)
+    }
+
+    /// An upstream on loopback that answers each question from `table`, by lower-case name and
+    /// type, with AA clear as a resolver answers. Anything else is NXDOMAIN.
+    async fn scripted_upstream(
+        table: std::collections::HashMap<(String, RecordType), Vec<Record<'static>>>,
+    ) -> (Upstream, Arc<Mutex<Vec<(String, RecordType)>>>) {
+        let socket = tokio::net::UdpSocket::bind(("127.0.0.1", 0)).await.unwrap();
+        let local = socket.local_addr().unwrap();
+        let asked: Arc<Mutex<Vec<(String, RecordType)>>> = Arc::default();
+        let log = Arc::clone(&asked);
+        tokio::spawn(async move {
+            let mut buffer = vec![0u8; 4096];
+            while let Ok((len, from)) = socket.recv_from(&mut buffer).await {
+                let query = Message::parse(&buffer[..len]).unwrap();
+                let question = &query.questions[0];
+                let key = (question.name.to_string().to_lowercase(), question.qtype);
+                log.lock().unwrap().push(key.clone());
+                let mut reply = Message::response_to(&query, 1232).into_owned();
+                match table.get(&key) {
+                    Some(records) => reply.answers = records.clone(),
+                    None => reply.set_rcode(Rcode::NXDOMAIN),
+                }
+                let mut out = Vec::new();
+                reply.write(&mut out).unwrap();
+                let _ = socket.send_to(&out, from).await;
+            }
+        });
+        (Upstream::udp([local]), asked)
+    }
+
+    /// What a route validates with: `anchor` as the root's trust point, a clock a time client
+    /// set, and an empty chain store.
+    fn validating(anchor: resolver::TrustAnchors) -> Arc<resolver::Validator> {
+        let clock =
+            ariadne_core::ClockGate::new(std::time::UNIX_EPOCH, Instant::now(), Duration::ZERO);
+        clock.witness();
+        Arc::new(resolver::Validator {
+            anchors: Arc::new(resolver::Anchors::new(anchor)),
+            chain: Arc::new(resolver::Chain::default()),
+            clock: Arc::new(clock),
+            grace_names: Vec::new(),
+            negative: ariadne_core::NegativeAnchors::default(),
+            support: resolver::Support::default(),
+            failure_ttl: Duration::from_secs(60),
+        })
+    }
+
+    /// A signed root and a signed `example` behind one upstream, with `www.example` as the
+    /// records `www` gives, and a service that forwards there and validates.
+    async fn signed_forwarding(
+        www: impl FnOnce(&resolver::testing::Signed) -> Vec<Record<'static>>,
+    ) -> (DnsService, Arc<Mutex<Vec<(String, RecordType)>>>) {
+        let root = resolver::testing::Signed::around_now(".");
+        let example = resolver::testing::Signed::around_now("example");
+        let mut table = std::collections::HashMap::new();
+        table.insert((".".to_string(), RecordType::DNSKEY), root.key_set());
+        table.insert(
+            ("example.".to_string(), RecordType::DS),
+            root.sign(vec![example.ds()]),
+        );
+        table.insert(
+            ("example.".to_string(), RecordType::DNSKEY),
+            example.key_set(),
+        );
+        table.insert(("www.example.".to_string(), RecordType::A), www(&example));
+        let (upstream, asked) = scripted_upstream(table).await;
+        let settings = Settings {
+            forwarding: Forwarding::to(vec![upstream]),
+            dnssec: Some(validating(root.anchor())),
+            ..settings()
+        };
+        (DnsService::new().built_with(settings), asked)
+    }
+
+    fn a_record(owner: &str) -> Record<'static> {
+        Record {
+            name: Name::from_text(owner).unwrap(),
+            class: Class::IN,
+            ttl: Ttl::new(300).unwrap(),
+            rdata: RData::A([192, 0, 2, 7].into()),
+        }
+    }
+
+    /// The forwarding driver judges a forwarded answer: the root's keys by the anchor, the DS set
+    /// of `example` by them, and the keys of `example` by it. A record the signature does not
+    /// cover is Bogus.
+    #[tokio::test]
+    async fn a_forwarded_answer_is_judged() {
+        let request = Request::new(Question {
+            name: Name::from_text("www.example").unwrap(),
+            qtype: RecordType::A,
+            qclass: Class::IN,
+        });
+        let (service, asked) =
+            signed_forwarding(|example| example.sign(vec![a_record("www.example")])).await;
+        let policy = service.policy.load_full();
+        let forwarder = policy.forwarder.clone().unwrap();
+        let answer = forwarder.forward(&request, &policy).await;
+        assert_eq!(answer.validation, ariadne_core::Validation::Secure);
+        let chain: Vec<(String, RecordType)> = asked.lock().unwrap().clone();
+        assert_eq!(
+            chain.len(),
+            4,
+            "the answer and three chain questions: {chain:?}"
+        );
+
+        let (service, _) = signed_forwarding(|example| {
+            let mut signed = example.sign(vec![a_record("www.example")]);
+            signed[0] = Record {
+                rdata: RData::A([192, 0, 2, 99].into()),
+                ..signed[0].clone()
+            };
+            signed
+        })
+        .await;
+        let policy = service.policy.load_full();
+        let forwarder = policy.forwarder.clone().unwrap();
+        let answer = forwarder.forward(&request, &policy).await;
+        assert_eq!(
+            answer.validation,
+            ariadne_core::Validation::Bogus(ariadne_core::Fault::Signature)
+        );
+    }
+
+    /// A DS question for the apex of a `[[forward]]` goes to the ordinary route, because DS is data
+    /// of the parent. Every other chain question at or below the apex goes to the forward's
+    /// destination. And each route has a chain store of its own.
+    #[tokio::test]
+    async fn a_chain_question_follows_the_route_of_its_answer() {
+        let (router, _) = fake_router([10, 0, 0, 1]).await;
+        let upstream = fake_upstream([192, 0, 2, 1]).await;
+        let settings = Settings {
+            forwarding: Forwarding::to(vec![upstream]),
+            forwards: ariadne_core::Forwards::of(vec![forward_to("corp.example", router)]),
+            dnssec: Some(validating(resolver::TrustAnchors::built_in(
+                std::time::SystemTime::now(),
+            ))),
+            ..settings()
+        };
+        let service = DnsService::new().built_with(settings);
+        let policy = service.policy.load_full();
+        let question = |name: &str, qtype| Question {
+            name: Name::from_text(name).unwrap(),
+            qtype,
+            qclass: Class::IN,
+        };
+        let ordinary = policy.forwarder.clone().unwrap();
+        let forward = Arc::clone(&policy.by_suffix[0].1);
+        let route =
+            |name: &str, qtype| policy.chain_route(&question(name, qtype)).cloned().unwrap();
+        assert!(Arc::ptr_eq(
+            &route("corp.example", RecordType::DS),
+            &ordinary
+        ));
+        assert!(Arc::ptr_eq(
+            &route("corp.example", RecordType::DNSKEY),
+            &forward
+        ));
+        assert!(Arc::ptr_eq(
+            &route("x.corp.example", RecordType::DS),
+            &forward
+        ));
+        assert!(Arc::ptr_eq(
+            &route("example", RecordType::DNSKEY),
+            &ordinary
+        ));
+        // Each route proves its own links.
+        let store =
+            |forwarder: &Forwarder| Arc::clone(&forwarder.validator.as_ref().unwrap().chain);
+        assert!(!Arc::ptr_eq(&store(&forward), &store(&ordinary)));
     }
 
     /// One `[[forward]]`, as `config` would have checked it, with the rebinding check on.

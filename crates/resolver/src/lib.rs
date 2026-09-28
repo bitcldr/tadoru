@@ -36,6 +36,8 @@ pub use assemble::{CachedAnswer, Due, assemble, assemble_reaching, assemble_stal
 pub use cacheable::{Cacheable, cacheable};
 pub use case::CaseMarks;
 pub use chain::{Above, Chain, Heard, Link, Proved};
+#[cfg(any(test, feature = "test-signing"))]
+pub use chase::testing;
 pub use chase::{Chase, Chased, Judged, MOST_QUESTIONS, Speaker, Trust, Validator, Verdict};
 pub use client::{Exchange, UpstreamClient};
 pub use delegation::{Delegation, Known, Signer, Source};
