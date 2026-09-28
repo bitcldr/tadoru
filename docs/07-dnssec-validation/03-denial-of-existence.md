@@ -325,7 +325,10 @@ fail as `ProtoError::RdataLengthMismatch`, because the reader must use the whole
 master file form writes an NSEC3 salt in hex and its hash in base32hex, as RFC 5155 section 3.3
 gives them. One regression input per refused shape is in `fuzz/regressions/rdata_parse`, and a
 named test in `crates/dns-proto/tests/regressions.rs` holds each to its error. RFC 5155 is `partial` in the RFC
-index for this part. Its wire format landed, and the hash, the proofs and aggressive use did not.
+index. Its wire format, the hash and the proofs landed. Aggressive use, the answers a validator
+writes with them, and the Extended DNS Errors did not. RFC 7129 is `partial` for the same proofs,
+and RFC 9276 is `partial` for `MAX_ITERATIONS`, with the deviation from section 4 that ADR-050
+records.
 
 ### Evidence: what a reply carries
 
@@ -454,7 +457,8 @@ impl<'e> Plan<'e> {
     pub fn uses(&self) -> &[&'e RecordSet];
     /// The result, given what `ZoneKeys::verify` answered for each set of
     /// `uses`, in the same order.
-    pub fn finish(self, verified: &[Verified]) -> Result<Proof, Unproven>;
+    pub fn verify(self, keys: &ZoneKeys, now: SerialTime, budget: &mut CryptoBudget)
+        -> Result<Proof, Failure>;
 }
 ```
 
@@ -608,6 +612,24 @@ With the closest encloser found, the claims read:
 A NODATA claim tries the match first, then the wildcard, then the DS rule, and stops at the
 first that holds. The matching NSEC3 of a NODATA has NS set and SOA clear only for DS. For any
 other type, the parent does not speak for the name (RFC 6840 section 4.1).
+
+What was built, in `crates/resolver/src/denial.rs` and `crates/resolver/src/nsec3.rs`: the types,
+`plan`, `Plan::verify` and the match to `Validation` as above, with `Fault::NsecMissing` and
+`Fault::Budget` added to `core`. The tests hold every NSEC rule on a zone written for them. They
+hold every NSEC3 rule on the zone of RFC 5155 appendix A and the answers of its appendix B. The hashes
+of appendix A are the hash's own test. A reference search from the name up, which applies the
+same check of the encloser's record, agrees with the top-down search on each name tried. The memo
+of hashes is per proof for now.
+
+Review of what was built changed the plan in seven points. `Plan::verify` checks the sets of `uses`
+itself, with the keys of the plan's zone, and `finish` is private. Before this, a caller that passed the
+result of one set for another passed a proof. `Failure` says whether the sets did not prove the claim
+or a signature failed. A set expanded from a wildcard is refused, because a denial record is never
+synthesized. The parent's NSEC at a cut proves DS there and no other type. A denial set of two
+records is skipped as ambiguous. An NSEC3 owner for SHA-1 is exactly 32 characters. DS at the root
+is proved by the root zone itself. And a wildcard claim's encloser comes from the answer's own
+check, and it must be a proper ancestor of the name. The text above still reads `finish` where it
+describes the result of the verified sets.
 
 ### Opt-out and what it gives
 
@@ -1004,24 +1026,27 @@ this one ever differ, the test names the zone. The first run checks the limit.
       reads, and no denial group opens past 16. The pipeline strips RRSIG, NSEC and NSEC3 from the
       authority section for a client without DO. A denial replayed from the cache leaves its
       evidence out, rather than give it its old TTL again. Review found the last four.
-- [ ] `resolver::denial`: `Claim`, `Plan`, `Proof`, `Unproven`, the grouping by signer, and the
+- [x] `resolver::denial`: `Claim`, `Plan`, `Proof`, `Unproven`, the grouping by signer, and the
       match to `Validation` with `Unsigned::OptOut` and `Unsigned::Iterations` (needs `Validation`
       from `01-chain-of-trust.md`).
-- [ ] The NSEC rules, with the ancestor delegation and DNAME tests, the ENT case, and the DS rule for
+- [x] The NSEC rules, with the ancestor delegation and DNAME tests, the ENT case, and the DS rule for
       the parent's NSEC (needs `Name::canonical_cmp` and `Verified` from
       `02-signature-validation.md`).
-- [ ] `resolver::nsec3`: base32hex decoding, the hash, the filter of four steps, and the top-down
+- [x] `resolver::nsec3`: base32hex decoding, the hash, the filter of four steps, and the top-down
       closest encloser search. Test vectors from RFC 5155 appendix A (needs SHA-1 from
       `02-signature-validation.md`).
-- [ ] The NSEC3 rules of the table, the opt-out result, and `MAX_ITERATIONS` at 150.
+- [x] The NSEC3 rules of the table, the opt-out result, and `MAX_ITERATIONS` at 150.
 - [ ] 2400 calls in `CryptoLimits::hashes`, with `Limit::Hashes`, and the memo of recent hashes
-      (needs both from `02-signature-validation.md`).
+      (needs both from `02-signature-validation.md`). The bound and the charge landed with the
+      budget of that file and the NSEC3 proof: each hash charges its iterations and one more. The
+      memo is per proof today, inside `nsec3::Chain`. The memo per resolution waits on the
+      resolution that carries one budget, the walk driver of `01-chain-of-trust.md`.
 - [ ] A fuzz target `plan_denial` in `crates/resolver/fuzz/`. It builds claims and evidence from
       bytes, and asserts that `plan` never panics, never spends past its budget, and never names more
       than three sets in `uses`. Seeds from the RFC examples. The target list in `AGENTS.md` names it.
 - [ ] The lifetime of a proof, and a denial stored with the least of it, the RFC 2308 rule and the
       `Verified::ttl` of its SOA.
-- [ ] `plan`, the checks of `uses` and `finish` called at the four places of `01-chain-of-trust.md`
+- [ ] `plan` and `Plan::verify` called at the four places of `01-chain-of-trust.md`
       (needs that file's validation step).
 - [ ] `Iterator::shortened` believing a `Proven` denial of a shortened name in both modes, and
       never noting one in `Disbelieved`.
