@@ -49,10 +49,11 @@ impl Algorithm {
     }
 }
 
-/// The mnemonic of the IANA registry, or the number for one it does not name here.
-impl fmt::Display for Algorithm {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        let name = match *self {
+impl Algorithm {
+    /// The mnemonic of the IANA registry, or `None` for a number it does not name here. A label of
+    /// a metric reads this, so a known algorithm costs no allocation.
+    pub const fn mnemonic(self) -> Option<&'static str> {
+        Some(match self {
             Self::RSAMD5 => "RSAMD5",
             Self::DSA => "DSA",
             Self::RSASHA1 => "RSASHA1",
@@ -70,9 +71,18 @@ impl fmt::Display for Algorithm {
             Self::INDIRECT => "INDIRECT",
             Self::PRIVATEDNS => "PRIVATEDNS",
             Self::PRIVATEOID => "PRIVATEOID",
-            Self(other) => return write!(f, "{other}"),
-        };
-        f.write_str(name)
+            _ => return None,
+        })
+    }
+}
+
+/// The mnemonic of the IANA registry, or the number for one it does not name here.
+impl fmt::Display for Algorithm {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self.mnemonic() {
+            Some(name) => f.write_str(name),
+            None => write!(f, "{}", self.0),
+        }
     }
 }
 

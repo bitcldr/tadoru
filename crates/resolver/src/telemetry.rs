@@ -148,6 +148,16 @@ pub const PRIMINGS: &str = "dns_priming_attempts_total";
 /// names the addresses tried.
 pub const PRIMING_FAILURES: &str = "dns_priming_failures_total";
 
+/// Calls to the crypto library for a DNSSEC signature. Labelled by `algorithm`, the mnemonic of
+/// the IANA registry, and by `result`, `valid` or `invalid`. A signature skipped before the call is
+/// not counted, so this is the crypto work itself (`07-dnssec-validation/02-signature-validation.md`).
+pub const DNSSEC_CRYPTO_CALLS: &str = "dns_dnssec_crypto_calls_total";
+
+/// Bounds on the crypto work reached, one per set or resolution that reached one. Labelled by
+/// `limit`: `per_set`, `calls`, `failures` or `hashes` (ADR-048). A rising count is either a hostile
+/// zone or a limit set too low.
+pub const DNSSEC_CRYPTO_LIMITS: &str = "dns_dnssec_crypto_limits_total";
+
 #[cfg(test)]
 #[allow(clippy::unwrap_used, clippy::expect_used)]
 mod tests {
@@ -167,6 +177,8 @@ mod tests {
         ABANDONED,
         INFLIGHT_REFUSED,
         UPSTREAM_CHOSEN,
+        DNSSEC_CRYPTO_CALLS,
+        DNSSEC_CRYPTO_LIMITS,
     ];
     const ALL: &[&str] = &[
         UPSTREAM_QUERIES,
@@ -184,6 +196,8 @@ mod tests {
         INFLIGHT,
         UPSTREAM_CHOSEN,
         UPSTREAM_DURATION,
+        DNSSEC_CRYPTO_CALLS,
+        DNSSEC_CRYPTO_LIMITS,
     ];
 
     #[test]
@@ -247,5 +261,15 @@ mod tests {
         assert_eq!(ECS_UNSUPPORTED, "dns_ecs_unsupported_total");
         assert_eq!(MINIMISATION_FALLBACKS, "dns_minimisation_fallbacks_total");
         assert_eq!(PRIMING_FAILURES, "dns_priming_failures_total");
+        assert_eq!(DNSSEC_CRYPTO_CALLS, "dns_dnssec_crypto_calls_total");
+        assert_eq!(DNSSEC_CRYPTO_LIMITS, "dns_dnssec_crypto_limits_total");
+    }
+
+    /// The DNSSEC counters share one prefix, so a dashboard selects them together.
+    #[test]
+    fn the_dnssec_counters_share_a_prefix() {
+        for name in [DNSSEC_CRYPTO_CALLS, DNSSEC_CRYPTO_LIMITS] {
+            assert!(name.starts_with("dns_dnssec_"), "{name}");
+        }
     }
 }

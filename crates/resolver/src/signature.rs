@@ -7,8 +7,11 @@
 use ariadne_core::RecordSet;
 use dns_proto::{Algorithm, Dnskey, Name, ProtoError, Rrsig, Ttl};
 
+use metrics::counter;
+
 use crate::keys::{CandidateKeys, EntryKeys, ZoneKeys};
 use crate::serial_time::{SerialTime, Window};
+use crate::telemetry;
 
 /// The bounds on the crypto work of one resolution (ADR-048).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -43,6 +46,24 @@ pub enum Limit {
     Calls,
     Failures,
     Hashes,
+}
+
+impl Limit {
+    /// The name the counter and the Extended DNS Error text use.
+    pub const fn label(self) -> &'static str {
+        match self {
+            Self::PerSet => "per_set",
+            Self::Calls => "calls",
+            Self::Failures => "failures",
+            Self::Hashes => "hashes",
+        }
+    }
+}
+
+/// Count one bound reached.
+fn reached(limit: Limit) -> Limit {
+    counter!(telemetry::DNSSEC_CRYPTO_LIMITS, "limit" => limit.label()).increment(1);
+    limit
 }
 
 /// What one resolution spent on crypto calls. Shared by every set the resolution validates, the way
@@ -82,11 +103,20 @@ impl CryptoBudget {
             Some(total) if total <= self.limits.hashes => {
                 self.hashes = total;
                 if total == self.limits.hashes {
-                    self.stopped = Some(Limit::Hashes);
+                    self.latch(Limit::Hashes);
                 }
                 Ok(())
             }
-            _ => Err(*self.stopped.insert(Limit::Hashes)),
+            _ => Err(self.latch(Limit::Hashes)),
+        }
+    }
+
+    /// Stop the resolution's checks at `limit`, where nothing stopped them yet, and count it once.
+    /// A first reason is never replaced, so the operator reads the bound that was reached first.
+    fn latch(&mut self, limit: Limit) -> Limit {
+        match self.stopped {
+            Some(first) => first,
+            None => *self.stopped.insert(reached(limit)),
         }
     }
 
@@ -96,13 +126,13 @@ impl CryptoBudget {
             return Err(limit);
         }
         if made >= self.limits.per_set {
-            return Err(Limit::PerSet);
+            return Err(reached(Limit::PerSet));
         }
         self.calls += 1;
         // The bound latches the moment it is reached, so a later set that would spend no call is
         // spent too, rather than judged.
         if self.calls >= self.limits.calls {
-            self.stopped = Some(Limit::Calls);
+            self.latch(Limit::Calls);
         }
         Ok(())
     }
@@ -111,7 +141,7 @@ impl CryptoBudget {
     fn failed(&mut self) {
         self.failures += 1;
         if self.failures >= self.limits.failures {
-            self.stopped = Some(Limit::Failures);
+            self.latch(Limit::Failures);
         }
     }
 
@@ -407,9 +437,14 @@ fn check(
                 return Err(Unverified::Spent(limit));
             }
             made += 1;
+            let algorithm = rrsig.algorithm().mnemonic().unwrap_or("other");
             if public.verify(&data, rrsig.signature()) {
+                counter!(telemetry::DNSSEC_CRYPTO_CALLS, "algorithm" => algorithm, "result" => "valid")
+                    .increment(1);
                 return Ok(verified(set, rrsig, expiration, left));
             }
+            counter!(telemetry::DNSSEC_CRYPTO_CALLS, "algorithm" => algorithm, "result" => "invalid")
+                .increment(1);
             budget.failed();
             outcome = outcome.further(Unverified::Invalid);
         }
@@ -969,6 +1004,21 @@ mod tests {
             Unverified::NoKey
         );
         assert_eq!(budget.calls, 0);
+    }
+
+    /// The first bound reached is the one the budget keeps. The last allowed call reaching `calls`
+    /// and failing reaches `failures` too, and the stop stays `Calls`.
+    #[test]
+    fn the_first_bound_reached_stays() {
+        let mut budget = CryptoBudget::new(CryptoLimits {
+            calls: 1,
+            failures: 1,
+            ..CryptoLimits::default()
+        });
+        assert_eq!(budget.reserve(0), Ok(()));
+        budget.failed();
+        assert_eq!(budget.stopped(), Some(Limit::Calls));
+        assert_eq!(budget.reserve(0), Err(Limit::Calls));
     }
 
     /// A hash never charges `calls`, and a hash past the bound charges nothing and stops the checks.
