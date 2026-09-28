@@ -308,17 +308,32 @@ impl Chase {
     /// panic in `step` goes on in the caller. Where the runtime stops before the job starts, tokio
     /// drops the job and the chase with its budget. So this never returns, and the runtime drops
     /// the task that waits on it. No caller goes on with a fresh budget.
+    ///
+    /// `Err` where `deadline` passes before the step ends, so a full pool holds no resolution past
+    /// its deadline, and no permit or single flight with it. A step still in the queue is aborted,
+    /// and a step already running goes to its end with the chase. The `Err` holds a chase in its
+    /// place whose budget is spent, and the caller ends the resolution on its deadline. Found by
+    /// review.
     pub async fn next_blocking(
         self,
+        deadline: tokio::time::Instant,
         step: impl FnOnce(&mut Chase) -> Chased + Send + 'static,
-    ) -> (Chase, Chased) {
+    ) -> Result<(Chase, Chased), Chase> {
+        let speaker = self.speaker.clone();
         let mut chase = self;
-        let job = tokio::task::spawn_blocking(move || {
+        let mut job = tokio::task::spawn_blocking(move || {
             let chased = step(&mut chase);
             (chase, chased)
         });
-        match job.await {
-            Ok(stepped) => stepped,
+        let Ok(finished) = tokio::time::timeout_at(deadline, &mut job).await else {
+            // A job still in the queue never starts, so the queue does not outgrow the permits.
+            // A job already running cannot be stopped, and the pool bounds those. Found by review.
+            job.abort();
+            let late = Chase::sets(&[], Evidence::default(), speaker);
+            return Err(late.with_budget(CryptoBudget::spent()));
+        };
+        match finished {
+            Ok(stepped) => Ok(stepped),
             Err(error) => match error.try_into_panic() {
                 Ok(panic) => std::panic::resume_unwind(panic),
                 Err(_) => std::future::pending().await,
@@ -2358,13 +2373,15 @@ mod tests {
     async fn a_step_runs_off_the_worker() {
         let worker = std::thread::current().id();
         let chase = Chase::sets(&[], Evidence::default(), Speaker::Resolver);
+        let far = tokio::time::Instant::now() + Duration::from_secs(60);
         let (chase, chased) = chase
-            .next_blocking(move |chase| {
+            .next_blocking(far, move |chase| {
                 assert_ne!(std::thread::current().id(), worker);
                 chase.asked = 7;
                 Chased::Unresolvable
             })
-            .await;
+            .await
+            .unwrap();
         assert_eq!(chased, Chased::Unresolvable);
         assert_eq!(chase.asked, 7, "the chase the step changed came back");
     }
@@ -2373,11 +2390,32 @@ mod tests {
     #[tokio::test]
     async fn a_panic_in_a_step_reaches_the_caller() {
         let waiting = tokio::spawn(async {
+            let far = tokio::time::Instant::now() + Duration::from_secs(60);
             Chase::sets(&[], Evidence::default(), Speaker::Resolver)
-                .next_blocking(|_| panic!("in the step"))
+                .next_blocking(far, |_| panic!("in the step"))
                 .await
         });
         let panic = waiting.await.unwrap_err().into_panic();
         assert_eq!(panic.downcast_ref::<&str>(), Some(&"in the step"));
+    }
+
+    /// A step that is still running at the deadline gives the caller a chase whose budget is
+    /// spent, so a full pool holds no resolution past its deadline, and nothing goes on with a
+    /// fresh budget.
+    #[tokio::test]
+    async fn a_late_step_leaves_a_spent_budget() {
+        let (release, wait) = std::sync::mpsc::channel::<()>();
+        let deadline = tokio::time::Instant::now() + Duration::from_millis(50);
+        let late = Chase::sets(&[], Evidence::default(), Speaker::Resolver)
+            .next_blocking(deadline, move |_| {
+                let _ = wait.recv();
+                Chased::Unresolvable
+            })
+            .await
+            .unwrap_err();
+        release.send(()).unwrap();
+        let budget = late.into_budget();
+        assert_eq!(budget.stopped(), Some(crate::signature::Limit::Calls));
+        assert_eq!(budget.calls(), 0);
     }
 }

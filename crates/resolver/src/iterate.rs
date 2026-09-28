@@ -697,7 +697,7 @@ impl Iteration {
                                     from,
                                     deadline,
                                 )
-                                .await
+                                .await?
                             {
                                 Some((again, judged)) => (step, verdict) = (again, judged),
                                 None => judging.held = first,
@@ -849,11 +849,7 @@ impl Iteration {
                         let chase = chase_of_denial(&shortened, &denial, &[], zone.apex());
                         match self.validate(walk, judging, chase, &[], deadline).await {
                             Ok(verdict) => Some(verdict),
-                            Err(
-                                error @ (IterationError::DeadlineSpent
-                                | IterationError::NoSocketsLeft { .. }
-                                | IterationError::Spent(Bound::Queries | Bound::Lookups)),
-                            ) => return Err(error),
+                            Err(error) if ends_the_walk(&error) => return Err(error),
                             Err(_) => None,
                         }
                     }
@@ -894,7 +890,7 @@ impl Iteration {
                             from,
                             deadline,
                         );
-                        match again.await {
+                        match again.await? {
                             Some((Step::Denied { denial: again, .. }, Some(judged))) => {
                                 (denial, verdict) = (again, Some(judged));
                             }
@@ -1067,24 +1063,33 @@ impl Iteration {
         query: Query,
         from: IpAddr,
         deadline: Instant,
-    ) -> Option<(Step, Option<Verdict>)> {
+    ) -> Result<Option<(Step, Option<Verdict>)>, IterationError> {
         tracing::debug!(
             zone = %zone.apex(),
             server = %from,
             "a reply lacked the records its proof needs, so one more server is asked"
         );
-        let Heard { step, .. } = self
+        // An error that ends the walk goes on, so a deadline spent here is not the first reply
+        // kept. Any other error keeps the first reply. Found by review.
+        let Heard { step, .. } = match self
             .ask(walk, zone, asking, query, Some(from), deadline)
             .await
-            .ok()?;
-        let Some(chase) = chase_of_step(&step, &asking.question, zone.apex()) else {
-            return Some((step, None));
+        {
+            Ok(heard) => heard,
+            Err(error) if ends_the_walk(&error) => return Err(error),
+            Err(_) => return Ok(None),
         };
-        let verdict = self
+        let Some(chase) = chase_of_step(&step, &asking.question, zone.apex()) else {
+            return Ok(Some((step, None)));
+        };
+        match self
             .validate(walk, judging, chase, step_records(&step), deadline)
             .await
-            .ok()?;
-        Some((step, Some(verdict)))
+        {
+            Ok(verdict) => Ok(Some((step, Some(verdict)))),
+            Err(error) if ends_the_walk(&error) => Err(error),
+            Err(_) => Ok(None),
+        }
     }
 
     /// Ask the servers of `zone` until one says something the walk can act on.
@@ -1994,7 +1999,7 @@ impl Iteration {
             let delegations = Arc::clone(&self.delegations);
             let flushes = self.flushes.clone();
             let (wall, system_time, seen) = (judging.wall, judging.system_time, judging.seen);
-            chase.next_blocking(move |chase| {
+            chase.next_blocking(deadline, move |chase| {
                 let chains = |_: &Name<'_>| &*validator.chain;
                 let trust = Trust {
                     anchors: &anchors,
@@ -2020,11 +2025,13 @@ impl Iteration {
             }
             let next = match taken.take() {
                 Some(next) => next,
-                None => {
-                    let (back, next) = step(chase).await;
-                    chase = back;
-                    next
-                }
+                None => match step(chase).await {
+                    Ok((back, next)) => {
+                        chase = back;
+                        next
+                    }
+                    Err(late) => return (late, Err(IterationError::DeadlineSpent)),
+                },
             };
             let question = match next {
                 Chased::Ask(question) => question,
@@ -2044,7 +2051,14 @@ impl Iteration {
                     if Instant::now() >= deadline {
                         return (chase, Err(IterationError::DeadlineSpent));
                     }
-                    let (back, next) = step(chase).await;
+                    // A late step stored nothing yet, and the waiters judge the reply themselves.
+                    let (back, next) = match step(chase).await {
+                        Ok(stepped) => stepped,
+                        Err(late) => {
+                            leader.finish(Some(reply));
+                            return (late, Err(IterationError::DeadlineSpent));
+                        }
+                    };
                     chase = back;
                     taken = Some(next);
                     leader.finish(Some(reply));
@@ -2386,6 +2400,17 @@ fn reply_of(request: &Request<'_>, resolved: Resolved) -> Message<'static> {
 
 /// The chase of one step the walk took, from the zone `zone`, or `None` for a step that carries no
 /// answer: a referral, or a reply that said nothing.
+/// Whether `error` ends the whole walk, rather than the one proof that met it: the deadline, the
+/// sockets, or the bound on queries or lookups.
+fn ends_the_walk(error: &IterationError) -> bool {
+    matches!(
+        error,
+        IterationError::DeadlineSpent
+            | IterationError::NoSocketsLeft { .. }
+            | IterationError::Spent(Bound::Queries | Bound::Lookups)
+    )
+}
+
 fn chase_of_step(step: &Step, asked: &Question<'_>, zone: &Name<'static>) -> Option<Chase> {
     match step {
         Step::Answered { records, evidence } => {
