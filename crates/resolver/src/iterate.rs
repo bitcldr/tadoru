@@ -224,6 +224,9 @@ struct Judging {
     sets: Vec<Judged>,
     /// The crypto budget of the whole resolution, which every chase of it spends (ADR-048).
     budget: CryptoBudget,
+    /// The count of flushes this resolution started under, so a link it proves is dropped where a
+    /// flush ran since (`06-advanced-cache/04-cache-api.md`).
+    seen: Option<ariadne_core::Seen>,
     /// Each set the answer holds so far, by owner, class and type.
     held: std::collections::HashMap<(Name<'static>, Class, RecordType), RecordSet>,
 }
@@ -497,6 +500,7 @@ impl Iteration {
             let system_time = std::time::SystemTime::now();
             let now = std::time::Instant::now();
             Judging {
+                seen: walk.seen(),
                 wall: validator.wall(&request.question.name, system_time, now),
                 system_time,
                 validator: Arc::clone(validator),
@@ -1885,6 +1889,9 @@ impl Iteration {
                 system_time: judging.system_time,
                 support: validator.support,
                 failure_ttl: validator.failure_ttl,
+                // A link this resolution proves is dropped where a flush ran since it started,
+                // as every other write of it is (`06-advanced-cache/04-cache-api.md`).
+                seen: judging.seen.zip(self.flushes.as_deref()),
             };
             chase.next(&trust, std::time::Instant::now())
         };
@@ -2830,6 +2837,7 @@ mod tests {
     #[test]
     fn an_answer_refuses_a_second_copy_of_a_set() {
         let mut judging = Judging {
+            seen: None,
             wall: Wall::Implausible,
             system_time: std::time::SystemTime::now(),
             validator: validator(crate::anchors::TrustAnchors::built_in(

@@ -783,6 +783,22 @@ impl Policy {
         }
     }
 
+    /// Every chain store this policy holds: the ordinary route's, and one per `[[forward]]` that
+    /// validates (`07-dnssec-validation/01-chain-of-trust.md`).
+    fn chain_stores(&self) -> impl Iterator<Item = &resolver::Chain> {
+        let ordinary = self
+            .settings
+            .dnssec
+            .as_ref()
+            .map(|validator| &*validator.chain);
+        let forwards = self
+            .by_suffix
+            .iter()
+            .filter_map(|(_, forwarder)| forwarder.validator.as_ref())
+            .map(|validator| &*validator.chain);
+        ordinary.into_iter().chain(forwards)
+    }
+
     /// The route of one chain question: [`Policy::route`] read for its owner, or for a DS question
     /// for the name one label above it, because DS is data of the parent (RFC 4035 section
     /// 3.1.4.1). The two differ only where the owner is the suffix of a `[[forward]]`. So a DS
@@ -1317,6 +1333,9 @@ impl DnsService {
                 .recurse
                 .as_ref()
                 .map_or(0, |walk| walk.delegations().flush(flush)),
+            // Every store: the ordinary route's, and the one each `[[forward]]` proves its own
+            // links in (`07-dnssec-validation/01-chain-of-trust.md`).
+            links: policy.chain_stores().map(|chain| chain.flush(flush)).sum(),
         };
         let reach = match flush {
             cached::Flush::Name(_) => cache::telemetry::REACH_NAME,
@@ -1328,6 +1347,7 @@ impl DnsService {
             (cache::telemetry::STORE_ANSWERS, flushed.answers),
             (cache::telemetry::STORE_TAILORED, flushed.tailored),
             (cache::telemetry::STORE_DELEGATIONS, flushed.delegations),
+            (cache::telemetry::STORE_LINKS, flushed.links),
         ] {
             counter!(cache::telemetry::FLUSHED, "store" => store).increment(count as u64);
         }
@@ -3319,7 +3339,9 @@ impl DnsService {
         // Read before the resolution starts, so a flush while it runs drops what it stores below
         // (`06-advanced-cache/04-cache-api.md`). The walk reads the same count at its own start.
         let seen = self.flushes.seen();
-        let answer = forwarder.forward(request, &policy).await;
+        let answer = forwarder
+            .forward(request, &policy, Some((seen, &*self.flushes)))
+            .await;
         // The rebinding check reads the answer as it arrived, because a volunteered record with a
         // private address in it is what says this upstream is hostile. A refusal for the whole
         // answer beats a quiet drop of the record that earned it. So the scrub below runs after
@@ -3668,7 +3690,12 @@ impl Forwarder {
     ///
     /// Where this route validates, the reply is judged by the chain of trust before `cacheable`
     /// reads it (`07-dnssec-validation/01-chain-of-trust.md`). `policy` routes the chain questions.
-    async fn forward(&self, request: &Request<'_>, policy: &Policy) -> Answer<'static> {
+    async fn forward(
+        &self,
+        request: &Request<'_>,
+        policy: &Policy,
+        seen: Option<(ariadne_core::Seen, &ariadne_core::Flushes)>,
+    ) -> Answer<'static> {
         if let Some(walk) = &self.walk {
             return self.recurse(walk, request).await;
         }
@@ -3684,7 +3711,7 @@ impl Forwarder {
                 let verdict = match &self.validator {
                     Some(validator) if !resolver::is_failure_code(reply.rcode()) => {
                         match self
-                            .chase(validator, &reply, request, policy, deadline)
+                            .chase(validator, &reply, request, policy, seen, deadline)
                             .await
                         {
                             Some(verdict) => Some(verdict),
@@ -3775,6 +3802,7 @@ impl Forwarder {
         reply: &Message<'_>,
         request: &Request<'_>,
         policy: &Policy,
+        seen: Option<(ariadne_core::Seen, &ariadne_core::Flushes)>,
         deadline: tokio::time::Instant,
     ) -> Option<resolver::Verdict> {
         use resolver::{Chased, Joined};
@@ -3789,6 +3817,7 @@ impl Forwarder {
             let trust = resolver::Trust {
                 anchors: &anchors,
                 chains: &chains,
+                seen,
                 cuts: None,
                 wall,
                 negative: &validator.negative,
@@ -10934,7 +10963,7 @@ mod tests {
             signed_forwarding(|example| example.sign(vec![a_record("www.example")])).await;
         let policy = service.policy.load_full();
         let forwarder = policy.forwarder.clone().unwrap();
-        let answer = forwarder.forward(&request, &policy).await;
+        let answer = forwarder.forward(&request, &policy, None).await;
         assert_eq!(answer.validation(), ariadne_core::Validation::Secure);
         let chain: Vec<(String, RecordType)> = asked.lock().unwrap().clone();
         assert_eq!(
@@ -10954,7 +10983,7 @@ mod tests {
         .await;
         let policy = service.policy.load_full();
         let forwarder = policy.forwarder.clone().unwrap();
-        let answer = forwarder.forward(&request, &policy).await;
+        let answer = forwarder.forward(&request, &policy, None).await;
         assert_eq!(
             answer.validation(),
             ariadne_core::Validation::Bogus(ariadne_core::Fault::Signature)

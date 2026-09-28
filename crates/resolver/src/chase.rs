@@ -9,6 +9,7 @@ use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 use std::time::{Duration, Instant, SystemTime};
 
+use ariadne_core::cached::Seen;
 use ariadne_core::{
     ClockGate, Evidence, Fault, NegativeAnchors, RecordSet, Undecided, Unsigned, Validation,
 };
@@ -73,6 +74,10 @@ pub struct Trust<'a> {
     pub support: Support,
     /// How long a Bogus link lives, 1 to 300 seconds.
     pub failure_ttl: Duration,
+    /// The count of flushes this resolution started under, where the driver lends one. A link this
+    /// chase proves is not stored where a flush ran since, the rule every other store keeps
+    /// (`06-advanced-cache/04-cache-api.md`).
+    pub seen: Option<(Seen, &'a ariadne_core::Flushes)>,
 }
 
 /// What a driver validates with, built with each configuration generation. Cloned for each
@@ -758,7 +763,12 @@ impl Chase {
             Wall::Unconfirmed(_) => lives.min(INDETERMINATE_TTL),
             Wall::Checked(_) | Wall::Implausible => lives,
         };
-        if let Some(link) = link {
+        // A flush since this resolution started drops the link, as it drops every other write of
+        // such a resolution. The answer still goes to the clients that asked.
+        let flushed = trust
+            .seen
+            .is_some_and(|(seen, flushes)| flushes.since(seen));
+        if let Some(link) = link.filter(|_| !flushed) {
             // The parent's link from the store of the route that holds the parent, where that is
             // another store than this zone's.
             let elsewhere = parent.as_ref().and_then(|parent| {
@@ -1557,6 +1567,7 @@ mod tests {
                 system_time: UNIX_EPOCH + Duration::from_secs(u64::from(NOW)),
                 support: Support::default(),
                 failure_ttl: Duration::from_secs(60),
+                seen: None,
             };
             let now = Instant::now();
             let mut asked = Vec::new();
@@ -1598,6 +1609,45 @@ mod tests {
             answers,
             vec![],
         )
+    }
+
+    /// A flush since this chase started keeps its links out of the store, the rule every other
+    /// store keeps. The verdict still stands, so the clients that asked get the answer.
+    #[test]
+    fn a_flush_since_the_start_keeps_the_links_out() {
+        let world = World::new();
+        let flushes = ariadne_core::Flushes::default();
+        let seen = flushes.seen();
+        flushes.moved();
+        let reply = www(&world);
+        let mut chase = Chase::new(&reply, &reply.questions[0], Speaker::Resolver);
+        let lookup = |_: &Name<'_>| &world.chain;
+        let trust = Trust {
+            anchors: &world.anchors,
+            chains: &lookup,
+            cuts: None,
+            wall: world.wall,
+            negative: &world.negative,
+            system_time: UNIX_EPOCH + Duration::from_secs(u64::from(NOW)),
+            support: Support::default(),
+            failure_ttl: Duration::from_secs(60),
+            seen: Some((seen, &flushes)),
+        };
+        let now = Instant::now();
+        loop {
+            match chase.next(&trust, now) {
+                Chased::Ask(question) => {
+                    let heard = world.replies.get(&(question.name.clone(), question.qtype));
+                    chase.hear(&question, heard);
+                }
+                Chased::Done(verdict) => {
+                    assert_eq!(verdict.validation, Validation::Secure);
+                    break;
+                }
+                other => panic!("{other:?}"),
+            }
+        }
+        assert!(world.chain.is_empty(), "no link was stored");
     }
 
     /// A signed answer, cold: the root's keys by the anchor, the DS set of `example` by the root's
@@ -2084,6 +2134,7 @@ mod tests {
             system_time: UNIX_EPOCH + Duration::from_secs(u64::from(NOW)),
             support: Support::default(),
             failure_ttl: Duration::from_secs(60),
+            seen: None,
         };
         let now = Instant::now();
         let first = chase.next(&trust, now);
