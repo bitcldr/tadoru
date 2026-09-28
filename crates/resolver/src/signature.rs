@@ -92,6 +92,16 @@ impl CryptoBudget {
         }
     }
 
+    /// A budget that allows no call, for a resolution that lost its own at the deadline
+    /// (`Chase::next_blocking`). Nothing counts it, because no bound was reached, and the
+    /// resolution ends on its deadline before it reads the reason.
+    pub fn spent() -> Self {
+        Self {
+            stopped: Some(Limit::Calls),
+            ..Self::default()
+        }
+    }
+
     /// Reserve `count` SHA-1 calls for NSEC3 hashing. One hash of a name costs its iterations plus
     /// one. `Err` where the reservation passes `hashes`, and then nothing is charged and the
     /// resolution stops its checks. A hash never charges `calls`.

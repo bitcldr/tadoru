@@ -2525,6 +2525,7 @@ impl DnsService {
             // whatever the target turned out to be, and a client that asked for the name in the
             // zone gets the chain that explains the answer.
             return Answer {
+                arrived: None,
                 records: aliases.into_iter().chain(blocked.records).collect(),
                 authoritative: true,
                 ..blocked
@@ -2560,6 +2561,7 @@ impl DnsService {
             ..verdict
         });
         Answer {
+            arrived: None,
             rcode: chased.rcode,
             records: aliases.into_iter().chain(chased.records).collect(),
             // The authority section of the chased answer, so a negative one stays worth
@@ -2901,6 +2903,7 @@ impl DnsService {
         // the log.
         count_blocked(kind.label(), group, policy);
         Answer {
+            arrived: None,
             source: Source::Blocked,
             // Only where a row will carry it, the same as a blocked answer. Nothing in it is a
             // name, so `store_names` has no say: the origin word is the whole row.
@@ -3407,6 +3410,7 @@ impl DnsService {
         }
         counter!(cache::telemetry::HITS).increment(1);
         let answer = Answer {
+            arrived: None,
             records: found.records,
             source: Source::Cache,
             scope: found.scope,
@@ -3566,8 +3570,12 @@ impl DnsService {
         // it. A time to live counts down from when the answer was received
         // (RFC 1035 section 3.2.1), so measuring from when the query arrived
         // would enter a one second answer into the cache already expired after
-        // a two second upstream.
-        let arrived = Instant::now();
+        // a two second upstream. A forward takes it before the chase of its
+        // reply, so a chase that asks for seconds does not add them. A failure
+        // hold is this server's own lifetime, so it starts `now`, and a long
+        // chase does not spend it. Found by review.
+        let now = Instant::now();
+        let arrived = answer.arrived.unwrap_or(now);
         // A flush since this resolution started drops every write below. The answer can come from a
         // cut or a server the flush removed, and storing it would undo the flush. The clients that
         // asked still get it, and the SCOPE they are told is the same either way.
@@ -3692,7 +3700,7 @@ impl DnsService {
                     bad,
                     fault,
                     lifetime,
-                    arrived,
+                    now,
                 )
             {
                 counter!(cache::telemetry::FAILURES).increment(1);
@@ -3714,7 +3722,7 @@ impl DnsService {
                 request.question.qclass,
                 request.question.qtype,
                 lifetime,
-                arrived,
+                now,
             )
         {
             // Counted after the write, not before it. The cache can refuse an
@@ -3899,6 +3907,7 @@ impl Forwarder {
             .await
         {
             Ok(reply) => {
+                let arrived = Instant::now();
                 // A failure code carries nothing to judge.
                 let verdict = match &self.validator {
                     Some(validator) if !resolver::is_failure_code(reply.rcode()) => {
@@ -3926,7 +3935,11 @@ impl Forwarder {
                     counter!(telemetry::FORWARD_FAILURES, "reason" => "rejected").increment(1);
                 }
                 let kept = cacheable(&reply, &request.question);
+                // The client counts a time to live from when it gets the answer, so the seconds the
+                // chase took come off, as they come off in the cache. Found by review.
+                let spent = u32::try_from(arrived.elapsed().as_secs()).unwrap_or(u32::MAX);
                 Answer {
+                    arrived: Some(arrived),
                     rcode: reply.rcode(),
                     source: Source::Forwarded,
                     // Which upstream answered is not in the reply. `resolve`
@@ -3939,8 +3952,8 @@ impl Forwarder {
                     // A Bogus answer is a failed resolution to the failure cache and to
                     // serve-stale (`07-dnssec-validation/01-chain-of-trust.md`).
                     failed: failed || bogus(verdict.as_ref()),
-                    records: reply.answers,
-                    authorities: reply.authorities,
+                    records: aged(reply.answers, spent),
+                    authorities: aged(reply.authorities, spent),
                     // Never. We are repeating somebody else's answer, and AA
                     // would claim this server owns the zone.
                     authoritative: false,
@@ -4011,7 +4024,7 @@ impl Forwarder {
                 Arc::clone(policy),
             );
             let seen = seen.map(|(seen, flushes)| (seen, Arc::clone(flushes)));
-            chase.next_blocking(move |chase| {
+            chase.next_blocking(deadline, move |chase| {
                 let chains = |zone: &Name<'_>| policy.chain_store(zone, &validator.chain);
                 let trust = resolver::Trust {
                     anchors: &anchors,
@@ -4035,11 +4048,14 @@ impl Forwarder {
             }
             let next = match taken.take() {
                 Some(next) => next,
-                None => {
-                    let (back, next) = step(chase).await;
-                    chase = back;
-                    next
-                }
+                // A late step ends the chase, and the budget went with it.
+                None => match step(chase).await {
+                    Ok((back, next)) => {
+                        chase = back;
+                        next
+                    }
+                    Err(_) => return None,
+                },
             };
             let question = match next {
                 Chased::Ask(question) => question,
@@ -4092,7 +4108,11 @@ impl Forwarder {
             }
             chase.hear(&question, heard.as_deref());
             if let Some(leader) = led {
-                let (back, next) = step(chase).await;
+                // A late step stored nothing yet, and the waiters judge the reply themselves.
+                let Ok((back, next)) = step(chase).await else {
+                    leader.finish(heard);
+                    return None;
+                };
                 chase = back;
                 taken = Some(next);
                 leader.finish(heard);
@@ -4169,6 +4189,7 @@ impl Forwarder {
                     .and_then(Result::ok)
                     .map_or(0, |option| option.scope());
                 Answer {
+                    arrived: None,
                     scope,
                     verdict,
                     held: None,
@@ -4523,6 +4544,17 @@ fn written<'a>(
 /// The answer where the chain of trust cannot be built: a chain question got no answer, or the
 /// chase spent its budget. SERVFAIL, costly for the question and not cached, because nothing was
 /// proved broken (`07-dnssec-validation/01-chain-of-trust.md`).
+/// `records` with `seconds` taken off each time to live, and none below zero.
+fn aged(mut records: Vec<Record<'static>>, seconds: u32) -> Vec<Record<'static>> {
+    if seconds > 0 {
+        for record in &mut records {
+            record.ttl =
+                Ttl::new(record.ttl.seconds().saturating_sub(seconds)).unwrap_or(Ttl::ZERO);
+        }
+    }
+    records
+}
+
 fn unvalidated() -> Answer<'static> {
     let mut answer = Answer::code(Rcode::SERVFAIL);
     answer.costly = Some(Cost::Question);
@@ -4537,6 +4569,7 @@ fn unvalidated() -> Answer<'static> {
 /// answer time to live on every stale link, which the cache gave it.
 fn from_cache(found: resolver::CachedAnswer, source: Source) -> Answer<'static> {
     Answer {
+        arrived: None,
         rcode: found.rcode,
         records: found.records,
         source,
@@ -4598,6 +4631,7 @@ fn refused(refusal: Refusal) -> Answer<'static> {
         Refusal::Limited(over) => {
             note_limited(over);
             Answer {
+                arrived: None,
                 limited: true,
                 ..Answer::code(Rcode::REFUSED)
             }
@@ -4609,6 +4643,7 @@ fn refused(refusal: Refusal) -> Answer<'static> {
         Refusal::Capacity => {
             counter!(telemetry::CAPACITY_REFUSED).increment(1);
             Answer {
+                arrived: None,
                 costly: Some(Cost::Machine),
                 ..Answer::code(Rcode::SERVFAIL)
             }
@@ -4616,6 +4651,7 @@ fn refused(refusal: Refusal) -> Answer<'static> {
         // Too many distinct questions at once. Refusing is the answer: a queue here is memory a
         // client chooses the size of. It is this server at capacity, which is a costly failure.
         Refusal::Full | Refusal::Spent => Answer {
+            arrived: None,
             costly: Some(Cost::Machine),
             ..Answer::code(Rcode::SERVFAIL)
         },
@@ -4985,6 +5021,10 @@ struct Answer<'a> {
     /// A client with CD set reads it, and every other client gets the SERVFAIL this answer is
     /// (RFC 4035 section 3.2.2).
     held: Option<Box<ariadne_core::BadAnswer>>,
+    /// When the reply arrived from an upstream, taken before its chase. A time to live counts
+    /// from then (RFC 1035 section 3.2.1), so the time a chase takes comes off every record.
+    /// `None` where the store takes the time it runs, which the walk does. Found by review.
+    arrived: Option<Instant>,
 }
 
 /// What a blocked answer tells the query log.
@@ -6026,6 +6066,7 @@ impl<'a> Answer<'a> {
 
     fn code(rcode: Rcode) -> Self {
         Self {
+            arrived: None,
             rcode,
             records: Vec::new(),
             // Decided here, without asking anybody, which is what `local` means.
@@ -6144,6 +6185,7 @@ impl<'a> Answer<'a> {
         };
 
         Self {
+            arrived: None,
             rcode: Rcode::NOERROR,
             records,
             source: Source::Blocked,
@@ -6183,6 +6225,7 @@ impl<'a> Answer<'a> {
 
     fn authoritative(records: Vec<Record<'a>>) -> Self {
         Self {
+            arrived: None,
             rcode: Rcode::NOERROR,
             records,
             source: Source::Local,
@@ -6210,6 +6253,21 @@ mod tests {
     use super::*;
     use dns_proto::Edns;
     use std::sync::atomic::{AtomicUsize, Ordering};
+
+    /// The seconds a chase took come off each time to live the client gets, and a time to live
+    /// shorter than them becomes zero.
+    #[test]
+    fn aged_records_lose_the_seconds_spent() {
+        let short = Record {
+            ttl: Ttl::new(2).unwrap(),
+            ..a_record("short.example")
+        };
+        let after = aged(vec![a_record("www.example"), short], 3);
+        let left: Vec<u32> = after.iter().map(|record| record.ttl.seconds()).collect();
+        assert_eq!(left, [297, 0]);
+        let kept = aged(vec![a_record("www.example")], 0);
+        assert_eq!(kept[0].ttl.seconds(), 300);
+    }
 
     fn context(transport: Transport) -> QueryContext {
         QueryContext {
@@ -10833,6 +10891,7 @@ mod tests {
         let failed = service.cloaked(
             question,
             Answer {
+                arrived: None,
                 records: cloaked_chain(),
                 ..Answer::code(Rcode::SERVFAIL)
             },
@@ -10843,6 +10902,7 @@ mod tests {
         let succeeded = service.cloaked(
             question,
             Answer {
+                arrived: None,
                 records: cloaked_chain(),
                 ..Answer::code(Rcode::NOERROR)
             },
@@ -11274,8 +11334,11 @@ mod tests {
             signed_forwarding(|example| example.sign(vec![a_record("www.example")])).await;
         let policy = service.policy.load_full();
         let forwarder = policy.forwarder.clone().unwrap();
+        let before = Instant::now();
         let answer = forwarder.forward(&request, &policy, None).await;
         assert_eq!(answer.validation(), ariadne_core::Validation::Secure);
+        // Taken when the reply came, before the chase asked its three questions.
+        assert!(answer.arrived.is_some_and(|arrived| arrived >= before));
         let chain: Vec<(String, RecordType)> = asked.lock().unwrap().clone();
         assert_eq!(
             chain.len(),
