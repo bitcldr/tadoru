@@ -76,6 +76,27 @@ impl Delegation {
         })
     }
 
+    /// The same delegation with what the parent's reply said about signing at this cut, or `None`
+    /// where a DS set is not the DS set of this apex. The reader is the one caller that fills it.
+    pub(crate) fn with_signer(self, signer: Signer) -> Option<Self> {
+        if let Signer::Signed { ds } = &signer {
+            let set = ds.value();
+            if set.class() != Class::IN || set.rtype() != RecordType::DS || *set.name() != self.apex
+            {
+                return None;
+            }
+        }
+        Some(Self { signer, ..self })
+    }
+
+    /// The same delegation, with nothing known about signing at the cut.
+    pub(crate) fn without_signer(self) -> Self {
+        Self {
+            signer: Signer::Unknown,
+            ..self
+        }
+    }
+
     pub fn apex(&self) -> &Name<'static> {
         &self.apex
     }
@@ -135,6 +156,11 @@ impl Delegation {
         }
         for address in incoming.addresses {
             self.take_address(address, now);
+        }
+        // A DS set comes only from the parent, so every copy has one rank, and the newer copy of
+        // the evidence wins. `Unknown` says nothing, so it replaces nothing.
+        if incoming.signer.live(now) != Signer::Unknown {
+            self.signer = incoming.signer;
         }
         let servers = self.servers.value();
         self.addresses.retain(|known| {
@@ -203,7 +229,7 @@ impl Delegation {
             apex: self.apex.clone(),
             servers: self.servers.clone(),
             addresses,
-            signer: self.signer.clone(),
+            signer: self.signer.live(now),
         })
     }
 
@@ -226,8 +252,8 @@ impl Signer {
     pub(crate) fn heap_size(&self) -> usize {
         match self {
             Self::Unknown => 0,
-            Self::Signed { ds, signature } => ds.heap_size() + signature.heap_size(),
-            Self::Unsigned { evidence } => evidence.heap_size(),
+            Self::Signed { ds } => ds.value().heap_size(),
+            Self::Unsigned { evidence } => evidence.value().heap_size(),
         }
     }
 }
@@ -303,23 +329,41 @@ pub enum Source {
     Answer,
 }
 
-/// What this cut says about DNSSEC. Every value is `Unknown` in this phase, and phase 07 produces
-/// the other two (ADR-009).
+/// What this cut says about DNSSEC (ADR-009). The reader of a referral fills it from the authority
+/// section, which carries the child's DS set or the proof that it has none now that every walk query
+/// carries DO (`07-dnssec-validation/01-chain-of-trust.md`).
 ///
 /// A closed enum rather than an optional record set, because "there are no DS records" and
 /// "nobody looked" are different facts. A validator has to tell them apart, and an option cannot
 /// hold the proof that goes with the first one.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Signer {
-    /// Nobody looked yet.
+    /// Nobody looked yet, or what was learned died. The chase asks for the DS set.
     Unknown,
-    /// The parent published DS records, with the signature over them.
-    Signed { ds: RecordSet, signature: RecordSet },
+    /// The parent published DS records for the child, with their signatures inside the set, and
+    /// with the set's own lifetime. A DS set often lives an hour while its NS set lives two days.
+    Signed { ds: Known<RecordSet> },
     /// The parent's records that deny a DS set, whose check is not done yet
     /// (`07-dnssec-validation/03-denial-of-existence.md`). Named `evidence` and not `proof`,
     /// because `Proof` there is a result that passed. Several sets can be needed: an NSEC3 match
     /// and a second record for an opt-out span.
-    Unsigned { evidence: Evidence },
+    Unsigned { evidence: Known<Evidence> },
+}
+
+impl Signer {
+    /// This signer, or `Unknown` where what it holds died at `now`. Evidence, not a conclusion:
+    /// nothing trusts it until a chase checks it with the parent's keys.
+    pub(crate) fn live(&self, now: Instant) -> Self {
+        let expires_at = match self {
+            Self::Unknown => return Self::Unknown,
+            Self::Signed { ds } => ds.expires_at(),
+            Self::Unsigned { evidence } => evidence.expires_at(),
+        };
+        match expires_at > now {
+            true => self.clone(),
+            false => Self::Unknown,
+        }
+    }
 }
 
 #[cfg(test)]
@@ -328,6 +372,7 @@ mod tests {
     use super::*;
     use dns_proto::{Record, Ttl};
     use std::net::Ipv4Addr;
+    use std::time::Duration;
 
     fn name(text: &str) -> Name<'static> {
         Name::from_text(text).unwrap()
@@ -448,6 +493,79 @@ mod tests {
     /// The rank is the order RFC 2181 section 5.4.1 gives, so a comparison of two sources is the
     /// rule "a lower rank never replaces a higher one". The two authority-section ranks are apart,
     /// because only one of them is the zone speaking about its own servers.
+    fn ds_set(owner: &str) -> RecordSet {
+        let ds = dns_proto::Ds::new(
+            1,
+            dns_proto::Algorithm::ED25519,
+            dns_proto::DigestType::SHA256,
+            vec![7; 32],
+        );
+        RecordSet::new(vec![Record::new(
+            name(owner),
+            Class::IN,
+            Ttl::new(300).unwrap(),
+            RData::Ds(ds),
+        )])
+        .unwrap()
+    }
+
+    fn delegation() -> Delegation {
+        Delegation::new(
+            name("example.com"),
+            servers("example.com", "ns.example.net"),
+            vec![],
+        )
+        .unwrap()
+    }
+
+    /// A DS set is the child's own or none: another owner, or another type, is refused.
+    #[test]
+    fn a_signer_holds_the_ds_set_of_its_apex() {
+        let now = Instant::now();
+        let signed = |set: RecordSet| Signer::Signed {
+            ds: Known::new(set, now + Duration::from_secs(60), Source::Parent),
+        };
+        assert!(
+            delegation()
+                .with_signer(signed(ds_set("example.com")))
+                .is_some()
+        );
+        assert!(
+            delegation()
+                .with_signer(signed(ds_set("example.org")))
+                .is_none()
+        );
+        let not_ds = RecordSet::new(vec![Record::new(
+            name("example.com"),
+            Class::IN,
+            Ttl::new(300).unwrap(),
+            RData::A([192, 0, 2, 1].into()),
+        )])
+        .unwrap();
+        assert!(delegation().with_signer(signed(not_ds)).is_none());
+    }
+
+    /// A DS set dies before its NS set, and the delegation then reads as unsigned-unknown, so the
+    /// chase asks again. A merge takes a signer that says something, and keeps one over `Unknown`.
+    #[test]
+    fn a_signer_has_its_own_lifetime() {
+        let now = Instant::now();
+        let minute = Duration::from_secs(60);
+        let signed = Signer::Signed {
+            ds: Known::new(ds_set("example.com"), now + minute, Source::Parent),
+        };
+        let held = delegation().with_signer(signed.clone()).unwrap();
+        assert_eq!(held.live(now).unwrap().signer(), &signed);
+        let later = now + minute + minute;
+        assert_eq!(signed.live(later), Signer::Unknown);
+
+        let mut merged = delegation();
+        merged.absorb(held.clone(), now);
+        assert_eq!(merged.signer(), &signed, "an incoming signer is taken");
+        merged.absorb(delegation(), now);
+        assert_eq!(merged.signer(), &signed, "Unknown replaces nothing");
+    }
+
     #[test]
     fn the_sources_rank_in_the_order_rfc_2181_gives() {
         assert!(Source::Additional < Source::Parent);

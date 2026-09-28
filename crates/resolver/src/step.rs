@@ -12,10 +12,10 @@
 
 use std::time::{Duration, Instant};
 
-use ariadne_core::RecordSet;
+use ariadne_core::{Evidence, RecordSet};
 use dns_proto::{Class, Message, Name, RData, Rcode, Record, RecordType, Rewrite};
 
-use crate::delegation::{Delegation, Known, Source};
+use crate::delegation::{Delegation, Known, Signer, Source};
 
 /// How many aliases one reply can lead the walk through before the reader calls it broken.
 ///
@@ -653,11 +653,152 @@ fn referral(reply: &Message<'_>, asked: Asked<'_>, now: Instant) -> Step {
         .map(|set| Known::new(set.clone(), expiry(now, &set), Source::Additional))
         .collect();
     let servers = Known::new(set.clone(), expiry(now, &set), Source::Parent);
+    let signer = signer_of(reply, apex, asked.zone, now);
     // The rules above are the constructor's own, so a refusal here is a rule the two disagree on.
     // Saying nothing is the safe reading of that.
-    match Delegation::new(apex.clone().into_owned(), servers, addresses) {
+    let delegation = Delegation::new(apex.clone().into_owned(), servers, addresses)
+        .and_then(|delegation| delegation.with_signer(signer));
+    match delegation {
         Some(delegation) => Step::Referred(delegation),
         None => Step::Useless(Useless::NoServers),
+    }
+}
+
+/// What the authority section of a referral says about signing at the cut
+/// (`07-dnssec-validation/01-chain-of-trust.md`).
+///
+/// The child's DS set, with the signatures over it, where the parent sent one. Otherwise the sets
+/// that can prove it has none: the NSEC at the child's apex, which is the parent's NSEC of the
+/// delegation point (RFC 4035 section 5.2), and the NSEC3 sets. Otherwise nothing. None of it is
+/// trusted here: a chase checks it with the parent's keys. A server speaks for its own zone, so the
+/// sets are owned inside the zone asked, and in class IN.
+fn signer_of(reply: &Message<'_>, apex: &Name<'_>, zone: &Name<'_>, now: Instant) -> Signer {
+    let found = Found::of(reply, zone);
+    if let Some(ds) = found.set(apex, RecordType::DS) {
+        let expires_at = signed_expiry(now, &ds);
+        return Signer::Signed {
+            ds: Known::new(ds, expires_at, Source::Parent),
+        };
+    }
+    let proves_no_ds = |owner: &Name<'_>, rtype: RecordType| {
+        rtype == RecordType::NSEC3 || (rtype == RecordType::NSEC && owner == apex)
+    };
+    let sets: Vec<RecordSet> = found.denials(proves_no_ds);
+    let expires_at = sets.iter().map(|set| signed_expiry(now, set)).min();
+    match (Evidence::new(sets, vec![]), expires_at) {
+        (Some(evidence), Some(expires_at)) => Signer::Unsigned {
+            evidence: Known::new(evidence, expires_at, Source::Parent),
+        },
+        _ => Signer::Unknown,
+    }
+}
+
+/// When a set with signatures stops being usable: after its own TTL, and never later than the
+/// smallest original TTL of its signatures, from its arrival. The wire TTL is not signed, and the
+/// original TTL is (RFC 4035 section 5.3.3). An original TTL with its high bit set is zero (RFC
+/// 2181 section 8).
+pub(crate) fn signed_expiry(now: Instant, set: &RecordSet) -> Instant {
+    let original = set
+        .signatures()
+        .iter()
+        .map(|rrsig| match rrsig.original_ttl() {
+            ttl if ttl > dns_proto::Ttl::MAX => 0,
+            ttl => ttl,
+        })
+        .min();
+    let seconds = match original {
+        Some(original) => set.ttl().seconds().min(original),
+        None => set.ttl().seconds(),
+    };
+    now.checked_add(Duration::from_secs(u64::from(seconds)))
+        .unwrap_or(now)
+}
+
+/// The most NSEC and NSEC3 sets one reply gives as evidence. A proof names three at most; the rest is
+/// room for a zone with two chains during a change of salt. A reply past it keeps the first ones.
+const MOST_DENIAL_SETS: usize = 16;
+
+/// The records of an authority section in class IN, owned inside one zone, grouped once by owner
+/// and type, with the signatures of each group beside it.
+struct Found<'r> {
+    groups: Vec<Group<'r>>,
+}
+
+struct Group<'r> {
+    owner: &'r Name<'r>,
+    rtype: RecordType,
+    records: Vec<&'r Record<'r>>,
+    signatures: Vec<&'r Record<'r>>,
+}
+
+impl<'r> Found<'r> {
+    /// One pass over the section. A group is found by a search over the groups so far, which the
+    /// section's size bounds, and the evidence takes at most [`MOST_DENIAL_SETS`] of them.
+    fn of(reply: &'r Message<'r>, zone: &Name<'_>) -> Self {
+        let mut groups: Vec<Group<'r>> = Vec::new();
+        for record in &reply.authorities {
+            if record.class != Class::IN || !record.name.is_subdomain_of(zone) {
+                continue;
+            }
+            let (rtype, signature) = match &record.rdata {
+                RData::Rrsig(rrsig) => (rrsig.type_covered(), true),
+                _ => (record.record_type(), false),
+            };
+            let at = groups
+                .iter()
+                .position(|group| group.rtype == rtype && *group.owner == record.name);
+            let group = match at {
+                Some(at) => &mut groups[at],
+                None => {
+                    groups.push(Group {
+                        owner: &record.name,
+                        rtype,
+                        records: Vec::new(),
+                        signatures: Vec::new(),
+                    });
+                    let last = groups.len() - 1;
+                    &mut groups[last]
+                }
+            };
+            match signature {
+                true => group.signatures.push(record),
+                false => group.records.push(record),
+            }
+        }
+        Self { groups }
+    }
+
+    /// The set of `rtype` at `owner`, with its signatures.
+    fn set(&self, owner: &Name<'_>, rtype: RecordType) -> Option<RecordSet> {
+        let group = self
+            .groups
+            .iter()
+            .find(|group| group.rtype == rtype && group.owner == owner)?;
+        group.signed()
+    }
+
+    /// The NSEC and NSEC3 sets `wanted` picks, each with its signatures, the first
+    /// [`MOST_DENIAL_SETS`] of them.
+    fn denials(&self, wanted: impl Fn(&Name<'_>, RecordType) -> bool) -> Vec<RecordSet> {
+        self.groups
+            .iter()
+            .filter(|group| matches!(group.rtype, RecordType::NSEC | RecordType::NSEC3))
+            .filter(|group| wanted(group.owner, group.rtype))
+            .filter_map(Group::signed)
+            .take(MOST_DENIAL_SETS)
+            .collect()
+    }
+}
+
+impl Group<'_> {
+    fn signed(&self) -> Option<RecordSet> {
+        let owned = |records: &[&Record<'_>]| -> Vec<Record<'static>> {
+            records
+                .iter()
+                .map(|record| (*record).clone().into_owned())
+                .collect()
+        };
+        RecordSet::new(owned(&self.records))?.with_signatures(owned(&self.signatures))
     }
 }
 
@@ -1943,6 +2084,164 @@ mod tests {
     }
 
     /// A referral to the zone just asked is a loop, and one to a zone above it is a step back.
+    fn ds(owner: &str) -> Record<'static> {
+        let ds = dns_proto::Ds::new(
+            1234,
+            dns_proto::Algorithm::ED25519,
+            dns_proto::DigestType::SHA256,
+            vec![7; 32],
+        );
+        record(owner, RData::Ds(ds))
+    }
+
+    fn rrsig(owner: &str, covered: RecordType, signer: &str) -> Record<'static> {
+        let rrsig = dns_proto::Rrsig::new(
+            covered,
+            dns_proto::Algorithm::ED25519,
+            2,
+            300,
+            9,
+            1,
+            7,
+            name(signer),
+            vec![1; 64],
+        );
+        record(owner, RData::Rrsig(rrsig))
+    }
+
+    fn nsec(owner: &str, next: &str) -> Record<'static> {
+        let nsec = dns_proto::Nsec {
+            next_domain_name: name(next),
+            type_bit_maps: dns_proto::TypeBitmap::from_types(&[
+                RecordType::NS,
+                RecordType::RRSIG,
+                RecordType::NSEC,
+            ]),
+        };
+        record(owner, RData::Nsec(nsec))
+    }
+
+    /// A referral from `com` to `example.com`, with `extra` in the authority section.
+    fn referral_with(extra: Vec<Record<'static>>) -> Delegation {
+        let mut message = reply("www.example.com", RecordType::A, Rcode::NOERROR, false);
+        message
+            .authorities
+            .push(ns("example.com", "ns1.example.net"));
+        message.authorities.extend(extra);
+        referred(read(&message, "www.example.com", RecordType::A, "com"))
+    }
+
+    /// A referral from a signed parent carries the child's DS set with its signature, and the
+    /// delegation keeps both as `Signer::Signed`.
+    #[test]
+    fn a_referral_keeps_the_ds_set_of_the_child() {
+        let delegation = referral_with(vec![
+            ds("example.com"),
+            rrsig("example.com", RecordType::DS, "com"),
+        ]);
+        let Signer::Signed { ds } = delegation.signer() else {
+            panic!("the DS set: {:?}", delegation.signer());
+        };
+        assert_eq!(ds.value().name(), &name("example.com"));
+        assert_eq!(ds.value().signatures().len(), 1);
+        assert_eq!(ds.source(), Source::Parent);
+    }
+
+    /// With no DS set, the NSEC that can prove there is none is kept as evidence. One owned outside
+    /// the zone asked is not the parent's to give.
+    #[test]
+    fn a_referral_keeps_the_proof_of_no_ds() {
+        let delegation = referral_with(vec![
+            nsec("example.com", "fox.com"),
+            rrsig("example.com", RecordType::NSEC, "com"),
+            nsec("example.org", "zzz.org"),
+        ]);
+        let Signer::Unsigned { evidence } = delegation.signer() else {
+            panic!("the evidence: {:?}", delegation.signer());
+        };
+        let sets = evidence.value().sets();
+        assert_eq!(sets.len(), 1, "the NSEC outside com stays out");
+        assert_eq!(sets[0].signatures().len(), 1);
+    }
+
+    /// For a referral only the NSEC at the child's apex proves no DS, so another NSEC stays out.
+    /// Past sixteen sets, the rest stay out too.
+    #[test]
+    fn a_referral_keeps_the_nsec_of_the_apex_alone() {
+        let mut extra = vec![nsec("example.com", "fox.com"), nsec("a.com", "b.com")];
+        let only_other = referral_with(vec![nsec("a.com", "b.com")]);
+        assert_eq!(only_other.signer(), &Signer::Unknown, "no NSEC at the apex");
+        extra.push(rrsig("example.com", RecordType::NSEC, "com"));
+        let delegation = referral_with(extra);
+        let Signer::Unsigned { evidence } = delegation.signer() else {
+            panic!("the evidence: {:?}", delegation.signer());
+        };
+        assert_eq!(evidence.value().sets().len(), 1);
+        assert_eq!(evidence.value().sets()[0].name(), &name("example.com"));
+
+        let many: Vec<Record<'static>> = (0..20)
+            .map(|n| {
+                let nsec3 = dns_proto::Nsec3::new(
+                    dns_proto::Nsec3Hash::SHA1,
+                    0,
+                    0,
+                    vec![],
+                    vec![n; 20],
+                    dns_proto::TypeBitmap::from_types(&[RecordType::NS]),
+                )
+                .unwrap();
+                record(&format!("h{n}.com"), RData::Nsec3(nsec3))
+            })
+            .collect();
+        let capped = referral_with(many);
+        let Signer::Unsigned { evidence } = capped.signer() else {
+            panic!("the evidence: {:?}", capped.signer());
+        };
+        assert_eq!(evidence.value().sets().len(), 16);
+    }
+
+    /// The lifetime of kept evidence is capped by the original TTL of its signatures, which is
+    /// signed, rather than by the wire TTL alone, which is not.
+    #[test]
+    fn evidence_lives_no_longer_than_its_original_ttl() {
+        let mut ds_record = ds("example.com");
+        ds_record.ttl = ttl(3600);
+        let sig = {
+            let rrsig = dns_proto::Rrsig::new(
+                RecordType::DS,
+                dns_proto::Algorithm::ED25519,
+                2,
+                60,
+                9,
+                1,
+                7,
+                name("com"),
+                vec![1; 64],
+            );
+            let mut record = record("example.com", RData::Rrsig(rrsig));
+            record.ttl = ttl(3600);
+            record
+        };
+        let before = Instant::now();
+        let delegation = referral_with(vec![ds_record, sig]);
+        let Signer::Signed { ds } = delegation.signer() else {
+            panic!("the DS set");
+        };
+        let lives = ds.expires_at().saturating_duration_since(before);
+        assert!(lives <= Duration::from_secs(61), "{lives:?}");
+    }
+
+    /// A DS set at another owner is not the child's, and a referral with neither says nothing.
+    #[test]
+    fn a_referral_without_either_signer_says_nothing() {
+        assert_eq!(referral_with(vec![]).signer(), &Signer::Unknown);
+        let elsewhere = referral_with(vec![
+            ds("other.com"),
+            rrsig("other.com", RecordType::DS, "com"),
+        ]);
+        assert_eq!(elsewhere.signer(), &Signer::Unknown);
+    }
+
     #[test]
     fn a_referral_that_goes_no_deeper_is_refused() {
         for apex in ["example.com", "com", "."] {

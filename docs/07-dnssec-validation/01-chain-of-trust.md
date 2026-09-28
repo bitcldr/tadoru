@@ -553,6 +553,9 @@ cache. A client that asks for a DNSKEY set gets its own resolution, judged like 
    with `DnskeyMissing`.
 3. **The parent.** Otherwise Chase needs the DS evidence for Z. In the walk, the delegation of Z
    can hold it, which is `Signer` on the cut (the next section). Otherwise Chase asks for `Z DS`.
+   Evidence from the cut that fails its check is dropped from the store, and Chase asks `Z DS`
+   once more before it judges Z. So a forged referral does not hold a zone Bogus after the attacker
+   is gone.
 4. **The reply to `Z DS`**, which the parent side answers:
    - **A DS set.** Its signature names the parent P, so Chase establishes P first. P Insecure makes Z
      Insecure, whatever the DS set says. P Bogus makes Z Bogus. P Secure means the DS set is
@@ -658,8 +661,9 @@ a referral from a signed parent holds the child's DS set and its RRSIG. For a ch
 it holds the NSEC or NSEC3 records that prove the absence. `Step::read` keeps them, and
 `Delegation` stores them as `Signer`, which phase 05 reserved for this:
 
-- `Signer::Signed { ds, signature }` where the authority section holds a DS set for the child with
-  its RRSIG.
+- `Signer::Signed { ds }` where the authority section holds a DS set for the child. Its RRSIG
+  records are inside the set, where `RecordSet::with_signatures` puts them, so there is no second
+  set for the signature.
 - `Signer::Unsigned { evidence }` where it holds a denial for the child's DS. The records are
   unvalidated `Evidence`, which `03-denial-of-existence.md` defines. That file says which records it
   keeps, and it renames the field the same way.
@@ -1063,10 +1067,16 @@ The order is the build order. Each line is one commit.
       them, with the real parts. Its commit removes the `dead_code` allowance on
       `ZoneKeys::from_secure` in `crates/resolver/src/keys.rs`.
 - [ ] The budget of 24 chain questions, and `Chased::Unresolvable` past it.
-- [ ] `Step::read` keeping the DS set, its RRSIG and the no-DS proof of a referral. `Signer` holds
+- [x] `Step::read` keeping the DS set, its RRSIG and the no-DS proof of a referral. `Signer` holds
       `Known<RecordSet>` with its own lifetimes, `Signer::Unsigned` names its field `evidence`, and `Delegation::live` reads an expired one as
       `Unknown`. `Delegation::new` takes a `Signer`, and `Delegation::absorb` takes an incoming one
-      that is not `Unknown`.
+      that is not `Unknown`. What was built: `Delegation::with_signer` rather than a fourth
+      argument of `new`, the consuming setter of `06-rust-style.md`. It refuses a DS set that is
+      not the apex's. `Signer::Signed { ds }` holds the DS set with its signatures inside, and
+      `Signer::Unsigned { evidence }` holds `Known<Evidence>`. Review added four
+      bounds. A referral keeps the NSEC at the child's apex alone, with the NSEC3 sets. A reply
+      gives 16 sets at most. The signed original TTL caps the lifetime. And evidence too large for
+      its share of the store is left out, rather than the delegation refused.
 - [ ] The walk's driver: `Iteration` judging each reply it takes, chain questions as nested walks on
       the walk's budget, and `Iteration::resolve` answering with the `Verdict`.
 - [ ] `Iteration::remember` judging a denial before it writes it.
