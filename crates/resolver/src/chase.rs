@@ -299,6 +299,33 @@ impl Chase {
         Chased::Done(Verdict::of(sets))
     }
 
+    /// `step`, which calls [`Chase::next`], on the blocking pool of tokio, with the chase moved in
+    /// and back (`02-signature-validation.md`).
+    ///
+    /// A step makes the signature checks, and eight 4096-bit RSA checks hold a thread for some
+    /// milliseconds on a small machine. On a worker that thread would stop the tasks that read the
+    /// sockets. `step` owns what it reads, because a job of the blocking pool borrows nothing. A
+    /// panic in `step` goes on in the caller. Where the runtime stops before the job starts, tokio
+    /// drops the job and the chase with its budget. So this never returns, and the runtime drops
+    /// the task that waits on it. No caller goes on with a fresh budget.
+    pub async fn next_blocking(
+        self,
+        step: impl FnOnce(&mut Chase) -> Chased + Send + 'static,
+    ) -> (Chase, Chased) {
+        let mut chase = self;
+        let job = tokio::task::spawn_blocking(move || {
+            let chased = step(&mut chase);
+            (chase, chased)
+        });
+        match job.await {
+            Ok(stepped) => stepped,
+            Err(error) => match error.try_into_panic() {
+                Ok(panic) => std::panic::resume_unwind(panic),
+                Err(_) => std::future::pending().await,
+            },
+        }
+    }
+
     /// The reply to a chain question, or `None` where the question got no reply.
     pub fn hear(&mut self, asked: &Question<'_>, reply: Option<&Message<'_>>) {
         let key = (asked.name.clone().into_owned(), asked.qtype);
@@ -2323,5 +2350,34 @@ mod tests {
         };
         assert_eq!(verdict.validation, Validation::Bogus(Fault::Budget));
         assert!(world.chain.get(&name("example"), Instant::now()).is_none());
+    }
+
+    /// A step runs on a thread of the blocking pool, not on the worker that waits for it, and the
+    /// chase comes back with what the step did to it.
+    #[tokio::test(flavor = "current_thread")]
+    async fn a_step_runs_off_the_worker() {
+        let worker = std::thread::current().id();
+        let chase = Chase::sets(&[], Evidence::default(), Speaker::Resolver);
+        let (chase, chased) = chase
+            .next_blocking(move |chase| {
+                assert_ne!(std::thread::current().id(), worker);
+                chase.asked = 7;
+                Chased::Unresolvable
+            })
+            .await;
+        assert_eq!(chased, Chased::Unresolvable);
+        assert_eq!(chase.asked, 7, "the chase the step changed came back");
+    }
+
+    /// A panic in a step goes on in the task that waits for it.
+    #[tokio::test]
+    async fn a_panic_in_a_step_reaches_the_caller() {
+        let waiting = tokio::spawn(async {
+            Chase::sets(&[], Evidence::default(), Speaker::Resolver)
+                .next_blocking(|_| panic!("in the step"))
+                .await
+        });
+        let panic = waiting.await.unwrap_err().into_panic();
+        assert_eq!(panic.downcast_ref::<&str>(), Some(&"in the step"));
     }
 }
