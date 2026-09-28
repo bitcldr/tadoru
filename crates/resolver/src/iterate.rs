@@ -13,7 +13,7 @@ use std::pin::Pin;
 use std::sync::Arc;
 use std::time::Duration;
 
-use ariadne_core::{CacheKey, Generation, NegativeAnswer, RecordSet, Validation, Value};
+use ariadne_core::{CacheKey, Generation, Kept, NegativeAnswer, RecordSet, Validation, Value};
 use cache::Cache;
 use dns_proto::{
     Class, Message, Name, Opcode, Question, RData, Rcode, Record, RecordType, Rewrite, Ttl,
@@ -831,9 +831,8 @@ impl Iteration {
                     }
                     None => None,
                 };
-                if self.writable(verdict.as_ref()) {
-                    let most = verdict.as_ref().and_then(least_ttl);
-                    self.remember(walk, &denial, Some(self.minimiser.qtype()), most);
+                if let Some(kept) = self.writable(verdict.as_ref()) {
+                    self.remember(walk, &denial, Some(self.minimiser.qtype()), kept);
                 }
                 Short::Stop
             }
@@ -876,9 +875,8 @@ impl Iteration {
                 // proven one, because it has already disbelieved one denial and does not trust the
                 // next as far as the cache.
                 let stored = proven || self.minimiser.mode() == Mode::Strict;
-                if stored && self.writable(verdict.as_ref()) {
-                    let most = verdict.as_ref().and_then(least_ttl);
-                    self.remember(walk, &denial, None, most);
+                if stored && let Some(kept) = self.writable(verdict.as_ref()) {
+                    self.remember(walk, &denial, None, kept);
                 }
                 if let (Some(judging), Some(verdict)) = (judging, verdict) {
                     judging.sets.extend(verdict.sets);
@@ -921,16 +919,15 @@ impl Iteration {
     /// give it a lifetime (RFC 2308 section 5). `rtype` is the type it denies, or `None` for a
     /// name that does not exist.
     ///
-    /// A walk that validates judges the denial first, and [`Iteration::writable`] says whether
-    /// its state may be written. `most` is the lifetime its proof allows, which caps the RFC 2308
-    /// one, so the cache does not hold a denial past its signatures.
-    fn remember(&self, walk: &Walk, denial: &Denial, rtype: Option<RecordType>, most: Option<Ttl>) {
+    /// A walk that validates judges the denial first, and [`Iteration::writable`] gives the state
+    /// it is written with. The lifetime its proof allows caps the RFC 2308 one in the cache, so the
+    /// cache does not hold a denial past its signatures.
+    fn remember(&self, walk: &Walk, denial: &Denial, rtype: Option<RecordType>, kept: Kept) {
         let (Some((cache, generation)), Some(ttl), Some(record)) =
             (&self.cache, negative_ttl(denial), soa_of(denial))
         else {
             return;
         };
-        let ttl = most.map_or(ttl, |most| ttl.min(most));
         if !self.unflushed(walk) {
             return;
         }
@@ -950,21 +947,22 @@ impl Iteration {
             ttl,
             denial: proved.unwrap_or(bare),
         };
-        cache.deny(*generation, &answer, std::time::Instant::now());
+        cache.deny(*generation, &answer, kept, std::time::Instant::now());
     }
 
-    /// Whether a denial with this verdict may be written to the cache. Any, where the walk does
-    /// not validate. Otherwise a Secure or Insecure one alone: the cache holds no state yet, and
-    /// what it holds is served as data (`07-dnssec-validation/01-chain-of-trust.md`). A walk that
-    /// validates and judged nothing, which is a nested lookup, writes nothing.
-    fn writable(&self, verdict: Option<&Verdict>) -> bool {
+    /// The state a denial with this verdict is written to the cache with, or `None` where it is
+    /// not written. `Unchecked` where the walk does not validate. Otherwise its state with the
+    /// lifetime its proof allows, and nothing for Bogus, which only a failure entry holds
+    /// (`07-dnssec-validation/01-chain-of-trust.md`). A walk that validates and judged nothing,
+    /// which is a nested lookup, writes nothing.
+    fn writable(&self, verdict: Option<&Verdict>) -> Option<Kept> {
         match (&self.validator, verdict) {
-            (None, _) => true,
-            (Some(_), Some(verdict)) => matches!(
-                verdict.validation,
-                Validation::Secure | Validation::Insecure(_)
-            ),
-            (Some(_), None) => false,
+            (None, _) => Some(Kept::UNCHECKED),
+            (Some(_), Some(verdict)) => {
+                let kept = verdict.validation.kept()?;
+                Some(least_ttl(verdict).map_or(kept, |most| kept.with_ttl(most)))
+            }
+            (Some(_), None) => None,
         }
     }
 
@@ -2972,8 +2970,9 @@ mod tests {
         (root, zone, Namespace { iteration }, cache, log)
     }
 
-    /// What a walk writes to the cache: any denial where it does not validate, and otherwise a
-    /// Secure or Insecure one alone. A validating walk that judged nothing writes nothing.
+    /// What a walk writes to the cache: any denial where it does not validate, as `Unchecked`, and
+    /// otherwise each with its own state but Bogus. A validating walk that judged nothing writes
+    /// nothing.
     #[test]
     fn what_a_validating_walk_writes() {
         use ariadne_core::{Fault, Unsigned, Validation};
@@ -2986,15 +2985,20 @@ mod tests {
             Arc::new(Delegations::default()),
             Limits::default(),
         );
-        assert!(plain.writable(None));
+        assert_eq!(plain.writable(None), Some(Kept::UNCHECKED));
         let validating = plain.with_validator(validator(crate::anchors::TrustAnchors::built_in(
             std::time::SystemTime::now(),
         )));
-        assert!(validating.writable(Some(&judged(Validation::Secure))));
-        assert!(validating.writable(Some(&judged(Validation::Insecure(Unsigned::OptOut)))));
-        assert!(!validating.writable(Some(&judged(Validation::Bogus(Fault::NsecMissing)))));
-        assert!(!validating.writable(Some(&judged(Validation::Unchecked))));
-        assert!(!validating.writable(None), "a nested lookup");
+        let state = |validation| {
+            validating
+                .writable(Some(&judged(validation)))
+                .map(|kept| kept.validation())
+        };
+        assert_eq!(state(Validation::Secure), Some(Validation::Secure));
+        let opt_out = Validation::Insecure(Unsigned::OptOut);
+        assert_eq!(state(opt_out), Some(opt_out));
+        assert_eq!(state(Validation::Bogus(Fault::NsecMissing)), None);
+        assert_eq!(validating.writable(None), None, "a nested lookup");
     }
 
     /// A proven denial of a shortened name is believed in the `relaxed` mode: the whole name never
@@ -5194,6 +5198,7 @@ mod tests {
             cache.insert(
                 Generation::INITIAL,
                 RecordSet::new(vec![a("b.example.com", Ipv4Addr::new(203, 0, 113, 9))]).unwrap(),
+                ariadne_core::Kept::UNCHECKED,
                 std::time::Instant::now(),
             );
 
