@@ -1280,8 +1280,12 @@ The order is the build order. Each line is one commit.
       holds fold `Unchecked` into the answer they lead to. A stale answer sets no AD, until
       `get_or_stale` ends its window at its signatures. And a Bogus answer that a CD client read
       holds nothing off for the next one.
-- [ ] `Reached::keeps` reading the client's DO bit. A positive answer written with no authority
-      records.
+- [x] `Reached::keeps` reading the client's DO bit. A positive answer written with no authority
+      records. What was built: the scrub in `fetch` keeps the DNSSEC records whoever asked.
+      `written` takes the RRSIG, NSEC and NSEC3 records out for a client with DO clear. A question
+      for that type keeps its answer. So each client of one coalesced answer gets what its own
+      bit asks for, and a held Bogus answer keeps its signatures. A judged positive answer goes
+      out with no authority records. An answer with validation off keeps them, as in phase 06.
 - [ ] The DO and CD bypass removed from `DnsService::resolve` and from the RD-clear branch of
       `ask_elsewhere` where validation is on, and kept where it is off. The client's bits carried
       as `Asked` to the writer, and the outgoing `Request` with both bits set, so one query serves
