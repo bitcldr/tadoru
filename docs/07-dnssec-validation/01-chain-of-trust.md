@@ -714,8 +714,8 @@ not validate. The walk reads the wall clock once per answer, and one crypto budg
 chase of the resolution. Only the walk of the client's question judges. A nested lookup and a chain
 question pass no judgement, so a chain question is never judged by the ordinary path. A chain
 question goes out as a request with DO and CD set, and `Request::to_query` puts them on the wire
-in its own task below. The cache holds no state yet. So until `Iteration::remember` judges a
-denial, a walk that validates reads no cached denial of a shortened name, and writes none.
+in its own task below. The cache holds no state yet, so a walk that validates reads no cached
+denial of a shortened name. What it writes is below, under the denial the walk writes.
 
 **A referral carries the DS evidence.** Every walk query now carries DO. So the authority section of
 a referral from a signed parent holds the child's DS set and its RRSIG. For a child with no DS set,
@@ -743,6 +743,16 @@ the answer cache (`Iteration::remember`). With validation on, every write to the
 carries a state, so this denial is judged before the write. The same judgement lets the `relaxed`
 mode of `05-recursive-resolver/03-qname-minimization.md` believe a Secure denial, which that file
 asks for. `03-denial-of-existence.md` owns the proof.
+
+What was built: the cache holds no state yet, so a walk that validates writes a Secure or Insecure
+denial alone, and never a Bogus or Indeterminate one. `Iteration::writable` holds that rule, and the
+cache write of `Kept` replaces it with the state. A NODATA of a shortened name is not the client's
+answer, so a chain that fails there costs the write and not the resolution. The resolution's own
+bounds and its deadline still end it. An NXDOMAIN of a shortened name that is believed is the
+client's answer, so its sets join the verdict. A nested lookup judges nothing, so it writes
+nothing. The lifetime a Secure proof allows caps the RFC 2308 one, so the cache does not hold a
+denial past its signatures. Review by Codex found the crypto budget of a failed chase lost, which
+gave the resolution a fresh one. Every chase now gives its budget back on every exit.
 
 **Priming carries DO.** `02-root-priming.md` left that change to this phase. The priming query
 sets DO, and the root NS set is judged with the root anchor. A Bogus NS set is read as a useless
@@ -1159,7 +1169,9 @@ The order is the build order. Each line is one commit.
       signed them as one set. And the DNAME of a shortened query keeps its RRSIG.
 - [ ] A Bogus reply whose proof comes back `Missing` asks one more server of the zone, within the
       walk's budget (`03-denial-of-existence.md`).
-- [ ] `Iteration::remember` judging a denial before it writes it.
+- [x] `Iteration::remember` judging a denial before it writes it. What was built is in "In the
+      walk" above, with a test on loopback servers: a proven NXDOMAIN of a shortened name is
+      believed and stored, and an unproven one runs the fallback and is not stored.
 - [ ] The priming query with DO, and a Bogus root NS set read as a useless reply.
 - [ ] The forwarding driver in `pipeline`: a chase in `Forwarder::forward`, chain questions routed by
       `Policy::chain_route`, a DS question by the name one label above its owner, and each
