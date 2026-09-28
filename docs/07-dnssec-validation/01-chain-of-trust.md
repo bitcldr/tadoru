@@ -1044,6 +1044,21 @@ cache a DNSSEC story, and this is that story:
   the CD client gets.
 - The RD-clear branch of `DnsService::ask_elsewhere` reads the cache under the same rules.
 
+What was built: `bypassed` holds the rule, and the outgoing `Request` carries both bits set where
+validation is on. So the single flight of `Policy::asking` shares one query between every
+combination of the client bits. The reader of the cache gives each set its signatures. A denial gets
+its SOA and its proof. Each record carries the lifetime left of the entry. A CD query reads the failure entry
+of a Bogus answer, which travels as `CachedAnswer::held` and reaches the writer on `Answer::held`.
+Where stale data stands behind that entry, every client gets the stale answer, as phase 06 answers a
+held failure. That is the safer of the two, and a CD client asks again once the window ends.
+
+Review by Codex added four rules. Every record of the held answer lives as long as its entry and no
+longer. The store of tailored answers gives each set its signatures too. The alias of a zone here
+that leads outside sets the two bits as well, so it shares the flight. And the held answer reaches a
+CD client before the test of the names inside it. So it is tested as any other answer is.
+`denial_above` still answers with the SOA alone. Its evidence and its state are a task of
+`03-denial-of-existence.md`.
+
 `fetch` keeps its `bypass` argument, and it is false for every query where validation is on. It
 stays true for a query with DO or CD while validation is off. Nothing else changes in that mode, so
 the switch returns the behavior of phase 06 exactly.
@@ -1286,11 +1301,13 @@ The order is the build order. Each line is one commit.
       for that type keeps its answer. So each client of one coalesced answer gets what its own
       bit asks for, and a held Bogus answer keeps its signatures. A judged positive answer goes
       out with no authority records. An answer with validation off keeps them, as in phase 06.
-- [ ] The DO and CD bypass removed from `DnsService::resolve` and from the RD-clear branch of
+- [x] The DO and CD bypass removed from `DnsService::resolve` and from the RD-clear branch of
       `ask_elsewhere` where validation is on, and kept where it is off. The client's bits carried
       as `Asked` to the writer, and the outgoing `Request` with both bits set, so one query serves
       every combination. Every test of phases 02 to 06
-      still passes with validation off.
+      still passes with validation off. What was built is in "A query with DO or CD reads the cache"
+      above. Two tests hold it. Every combination of DO and CD reads one cached answer. And a CD
+      client reads the held answer of a Bogus name, where the next client gets SERVFAIL.
 - [ ] `Cache::get_or_stale` taking `wall`, and ending the window of a Secure set at its earliest
       Signature Expiration, and a test that a Bogus answer is served stale never. This closes the
       second phase 07 task of `06-advanced-cache/01-serve-stale.md`, and that file's task is ticked
