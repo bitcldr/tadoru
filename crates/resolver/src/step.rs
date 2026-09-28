@@ -54,8 +54,14 @@ pub struct Asked<'a> {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Step {
     /// A server of the zone answered for the name, with AA set. `records` is the answer as the
-    /// client reads it: each alias this reply led through, then the records of the type asked for.
-    Answered { records: Vec<Record<'static>> },
+    /// client reads it: each alias this reply led through, then the records of the type asked for,
+    /// each with the RRSIG records over it. `evidence` is the NSEC and NSEC3 sets of the authority
+    /// section, which prove a wildcard answer where a signature says it is one
+    /// (`07-dnssec-validation/03-denial-of-existence.md`).
+    Answered {
+        records: Vec<Record<'static>>,
+        evidence: Evidence,
+    },
     /// A zone further down, with the glue that survived the rules.
     Referred(Delegation),
     /// Follow this name and start again. `records` holds the aliases this reply led through, which
@@ -109,8 +115,13 @@ pub struct Denial {
     pub name: Name<'static>,
     pub kind: DenialKind,
     /// `None` where the server sent no SOA of that zone. Then the client gets the answer and the
-    /// cache gets nothing, because the lifetime comes from that record (RFC 2308 section 5).
+    /// cache gets nothing, because the lifetime comes from that record (RFC 2308 section 5). The
+    /// signatures over the SOA are inside the set.
     pub soa: Option<RecordSet>,
+    /// The NSEC and NSEC3 sets that can prove the denial, each with its signatures. Nothing in it is
+    /// trusted until the proof reader of `07-dnssec-validation/03-denial-of-existence.md` says what
+    /// it proves.
+    pub evidence: Evidence,
 }
 
 /// What a reply to a shortened query said about the outbound name, which the walk stores before it
@@ -205,6 +216,29 @@ impl Step {
             true => authoritative(reply, asked, now, &mut followed),
             false => referral(reply, asked, now),
         };
+        // Every record kept goes on with the signatures over it, so the walk's reply carries them
+        // to the cache and to a client that set DO.
+        let step = match step {
+            Self::Answered { records, evidence } => Self::Answered {
+                records: with_signatures(reply, records),
+                evidence,
+            },
+            Self::Restart { effective, records } => Self::Restart {
+                effective,
+                records: with_signatures(reply, records),
+            },
+            Self::Denied { denial, records } => Self::Denied {
+                denial,
+                records: with_signatures(reply, records),
+            },
+            Self::TooLong { records } => Self::TooLong {
+                records: with_signatures(reply, records),
+            },
+            Self::StopShortening(Intermediate::Records(records)) => {
+                Self::StopShortening(Intermediate::Records(with_signatures(reply, records)))
+            }
+            other => other,
+        };
         // A YXDOMAIN beside anything but an overflowing DNAME is a failure. A reason the reader
         // already found stays, because it says more than the code does.
         match step {
@@ -294,7 +328,10 @@ fn authoritative(
             }
             link.into_iter()
                 .for_each(|record| push_new(&mut records, record));
-            return Step::Answered { records };
+            return Step::Answered {
+                records,
+                evidence: evidence_in(reply, asked.zone),
+            };
         }
         // A chain that returns to a name it has been to is a loop, and one past the bound is a
         // chain the walk refuses anyway. The names it has been to are the owners of its CNAME
@@ -339,7 +376,10 @@ fn authoritative(
             return Step::StopShortening(Intermediate::Records(answer));
         }
         records.extend(answer);
-        return Step::Answered { records };
+        return Step::Answered {
+            records,
+            evidence: evidence_in(reply, asked.zone),
+        };
     }
 
     // An NS set with no SOA and nothing of this type is a referral, and RFC 2308 section 2.2 reads
@@ -372,10 +412,17 @@ fn authoritative(
         _ => DenialKind::NoData,
     };
     let soa = soa_of(reply, &effective, asked.zone, kind);
+    // From the zone of the SOA, which holds the denied name, rather than from the zone asked. A
+    // server of `com` that also answers for `example.com` must not attach its proof of `bank.com`.
+    let evidence = match &soa {
+        Some(soa) => evidence_in(reply, soa.name()),
+        None => Evidence::default(),
+    };
     let denial = Denial {
         name: effective,
         kind,
         soa,
+        evidence,
     };
     // At a shortened name, a NODATA says the name exists and holds nothing of the fixed type. That
     // proves the zone asked holds the name, so there is no cut there, and RFC 9156 section 3 has
@@ -583,7 +630,48 @@ fn soa_of(
             && record.name.is_subdomain_of(zone)
             && !(kind == DenialKind::NoName && record.name == *denied)
     })?;
-    RecordSet::new(vec![record.clone().into_owned()])
+    let signatures = reply
+        .authorities
+        .iter()
+        .filter(|signature| {
+            signature.class == record.class
+                && signature.name == record.name
+                && matches!(&signature.rdata, RData::Rrsig(rrsig) if rrsig.type_covered() == RecordType::SOA)
+        })
+        .map(|signature| signature.clone().into_owned())
+        .collect();
+    RecordSet::new(vec![record.clone().into_owned()])?.with_signatures(signatures)
+}
+
+/// The NSEC and NSEC3 sets of the authority section owned inside `zone`, each with its signatures.
+/// Empty where there are none.
+fn evidence_in(reply: &Message<'_>, zone: &Name<'_>) -> Evidence {
+    crate::evidence::denial_evidence(reply, zone, None).unwrap_or_default()
+}
+
+/// Each record of `records` with the RRSIG records of the answer section over it: at its owner, in
+/// its class, covering its type. A signature over a record nobody kept stays behind, and a
+/// signature already among the records is not added twice.
+fn with_signatures(reply: &Message<'_>, mut records: Vec<Record<'static>>) -> Vec<Record<'static>> {
+    let signatures: Vec<Record<'static>> = reply
+        .answers
+        .iter()
+        .filter(|signature| {
+            let RData::Rrsig(rrsig) = &signature.rdata else {
+                return false;
+            };
+            records.iter().any(|record| {
+                record.name == signature.name
+                    && record.class == signature.class
+                    && record.record_type() == rrsig.type_covered()
+            })
+        })
+        .map(|signature| signature.clone().into_owned())
+        .collect();
+    for signature in signatures {
+        push_new(&mut records, signature);
+    }
+    records
 }
 
 /// The referral, and the rules it has to pass.
@@ -673,7 +761,7 @@ fn referral(reply: &Message<'_>, asked: Asked<'_>, now: Instant) -> Step {
 /// trusted here: a chase checks it with the parent's keys. A server speaks for its own zone, so the
 /// sets are owned inside the zone asked, and in class IN.
 fn signer_of(reply: &Message<'_>, apex: &Name<'_>, zone: &Name<'_>, now: Instant) -> Signer {
-    let found = Found::of(reply, zone);
+    let found = crate::evidence::Found::of(reply, zone);
     if let Some(ds) = found.set(apex, RecordType::DS) {
         let expires_at = signed_expiry(now, &ds);
         return Signer::Signed {
@@ -712,94 +800,6 @@ pub(crate) fn signed_expiry(now: Instant, set: &RecordSet) -> Instant {
     };
     now.checked_add(Duration::from_secs(u64::from(seconds)))
         .unwrap_or(now)
-}
-
-/// The most NSEC and NSEC3 sets one reply gives as evidence. A proof names three at most; the rest is
-/// room for a zone with two chains during a change of salt. A reply past it keeps the first ones.
-const MOST_DENIAL_SETS: usize = 16;
-
-/// The records of an authority section in class IN, owned inside one zone, grouped once by owner
-/// and type, with the signatures of each group beside it.
-struct Found<'r> {
-    groups: Vec<Group<'r>>,
-}
-
-struct Group<'r> {
-    owner: &'r Name<'r>,
-    rtype: RecordType,
-    records: Vec<&'r Record<'r>>,
-    signatures: Vec<&'r Record<'r>>,
-}
-
-impl<'r> Found<'r> {
-    /// One pass over the section. A group is found by a search over the groups so far, which the
-    /// section's size bounds, and the evidence takes at most [`MOST_DENIAL_SETS`] of them.
-    fn of(reply: &'r Message<'r>, zone: &Name<'_>) -> Self {
-        let mut groups: Vec<Group<'r>> = Vec::new();
-        for record in &reply.authorities {
-            if record.class != Class::IN || !record.name.is_subdomain_of(zone) {
-                continue;
-            }
-            let (rtype, signature) = match &record.rdata {
-                RData::Rrsig(rrsig) => (rrsig.type_covered(), true),
-                _ => (record.record_type(), false),
-            };
-            let at = groups
-                .iter()
-                .position(|group| group.rtype == rtype && *group.owner == record.name);
-            let group = match at {
-                Some(at) => &mut groups[at],
-                None => {
-                    groups.push(Group {
-                        owner: &record.name,
-                        rtype,
-                        records: Vec::new(),
-                        signatures: Vec::new(),
-                    });
-                    let last = groups.len() - 1;
-                    &mut groups[last]
-                }
-            };
-            match signature {
-                true => group.signatures.push(record),
-                false => group.records.push(record),
-            }
-        }
-        Self { groups }
-    }
-
-    /// The set of `rtype` at `owner`, with its signatures.
-    fn set(&self, owner: &Name<'_>, rtype: RecordType) -> Option<RecordSet> {
-        let group = self
-            .groups
-            .iter()
-            .find(|group| group.rtype == rtype && group.owner == owner)?;
-        group.signed()
-    }
-
-    /// The NSEC and NSEC3 sets `wanted` picks, each with its signatures, the first
-    /// [`MOST_DENIAL_SETS`] of them.
-    fn denials(&self, wanted: impl Fn(&Name<'_>, RecordType) -> bool) -> Vec<RecordSet> {
-        self.groups
-            .iter()
-            .filter(|group| matches!(group.rtype, RecordType::NSEC | RecordType::NSEC3))
-            .filter(|group| wanted(group.owner, group.rtype))
-            .filter_map(Group::signed)
-            .take(MOST_DENIAL_SETS)
-            .collect()
-    }
-}
-
-impl Group<'_> {
-    fn signed(&self) -> Option<RecordSet> {
-        let owned = |records: &[&Record<'_>]| -> Vec<Record<'static>> {
-            records
-                .iter()
-                .map(|record| (*record).clone().into_owned())
-                .collect()
-        };
-        RecordSet::new(owned(&self.records))?.with_signatures(owned(&self.signatures))
-    }
 }
 
 /// The NS set a zone gave about itself in an authoritative reply, with the glue that goes with it.
@@ -1069,7 +1069,8 @@ mod tests {
         assert_eq!(
             step,
             Step::Answered {
-                records: vec![a("www.example.com", [192, 0, 2, 1])]
+                records: vec![a("www.example.com", [192, 0, 2, 1])],
+                evidence: Evidence::default(),
             }
         );
     }
@@ -1117,7 +1118,8 @@ mod tests {
                 records: vec![
                     a("www.example.com", [192, 0, 2, 1]),
                     aaaa("www.example.com")
-                ]
+                ],
+                evidence: Evidence::default(),
             }
         );
     }
@@ -1203,7 +1205,8 @@ mod tests {
         assert_eq!(
             step,
             Step::Answered {
-                records: vec![cname("www.example.com", "cdn.example.com")]
+                records: vec![cname("www.example.com", "cdn.example.com")],
+                evidence: Evidence::default(),
             }
         );
     }
@@ -1221,7 +1224,8 @@ mod tests {
         assert_eq!(
             step,
             Step::Answered {
-                records: vec![cname("www.example.com", "cdn.example.com")]
+                records: vec![cname("www.example.com", "cdn.example.com")],
+                evidence: Evidence::default(),
             }
         );
     }
@@ -1243,7 +1247,8 @@ mod tests {
                 records: vec![
                     cname("www.example.com", "cdn.example.com"),
                     a("cdn.example.com", [192, 0, 2, 1])
-                ]
+                ],
+                evidence: Evidence::default(),
             }
         );
     }
@@ -1386,7 +1391,7 @@ mod tests {
 
         let step = read(&message, "h0.example.com", RecordType::A, "example.com");
 
-        let Step::Answered { records } = step else {
+        let Step::Answered { records, .. } = step else {
             panic!("not an answer: {step:?}");
         };
         assert_eq!(records.len(), 13);
@@ -1477,7 +1482,8 @@ mod tests {
                     dname("old.example.com", "new.example.com"),
                     cname("www.old.example.com", "www.new.example.com"),
                     a("www.new.example.com", [192, 0, 2, 1]),
-                ]
+                ],
+                evidence: Evidence::default(),
             }
         );
     }
@@ -1494,7 +1500,8 @@ mod tests {
         assert_eq!(
             step,
             Step::Answered {
-                records: vec![a("example.com", [192, 0, 2, 1])]
+                records: vec![a("example.com", [192, 0, 2, 1])],
+                evidence: Evidence::default(),
             }
         );
     }
@@ -1599,7 +1606,8 @@ mod tests {
                     cname("www.a.example", "www.b.example"),
                     cname("www.b.example", "a.example"),
                     a("a.example", [192, 0, 2, 1]),
-                ]
+                ],
+                evidence: Evidence::default(),
             }
         );
     }
@@ -1722,7 +1730,8 @@ mod tests {
                 records: vec![
                     dname("example.com", "example.net"),
                     cname("www.example.com", "www.example.net"),
-                ]
+                ],
+                evidence: Evidence::default(),
             }
         );
     }
@@ -2119,6 +2128,103 @@ mod tests {
             ]),
         };
         record(owner, RData::Nsec(nsec))
+    }
+
+    /// A denial keeps its proof: the NSEC sets owned inside the zone asked, each with its
+    /// signatures, and the signatures over the SOA inside the SOA set. An NSEC of another zone is
+    /// not this server's to give.
+    #[test]
+    fn a_denial_keeps_its_proof() {
+        let mut message = reply("www.example.com", RecordType::A, Rcode::NXDOMAIN, true);
+        message.authorities.push(soa("example.com"));
+        message
+            .authorities
+            .push(rrsig("example.com", RecordType::SOA, "example.com"));
+        message
+            .authorities
+            .push(nsec("wiki.example.com", "xyz.example.com"));
+        message
+            .authorities
+            .push(rrsig("wiki.example.com", RecordType::NSEC, "example.com"));
+        message
+            .authorities
+            .push(nsec("a.example.org", "b.example.org"));
+        let Step::Denied { denial, .. } =
+            read(&message, "www.example.com", RecordType::A, "example.com")
+        else {
+            panic!("a denial");
+        };
+        assert_eq!(denial.soa.unwrap().signatures().len(), 1);
+        let sets = denial.evidence.sets();
+        assert_eq!(sets.len(), 1, "the NSEC of example.org stays out");
+        assert_eq!(sets[0].name(), &name("wiki.example.com"));
+        assert_eq!(sets[0].signatures().len(), 1);
+    }
+
+    /// The proof of a denial comes from the zone of its SOA. A server of `example.com` that also
+    /// answers for `sub.example.com` gives that zone's proof, and not an NSEC of its own zone.
+    #[test]
+    fn a_denial_takes_its_proof_from_the_zone_of_its_soa() {
+        let mut message = reply("www.sub.example.com", RecordType::A, Rcode::NXDOMAIN, true);
+        message.authorities.push(soa("sub.example.com"));
+        message
+            .authorities
+            .push(nsec("a.sub.example.com", "z.sub.example.com"));
+        message
+            .authorities
+            .push(nsec("bank.example.com", "car.example.com"));
+        let Step::Denied { denial, .. } = read(
+            &message,
+            "www.sub.example.com",
+            RecordType::A,
+            "example.com",
+        ) else {
+            panic!("a denial");
+        };
+        let owners: Vec<String> = denial
+            .evidence
+            .sets()
+            .iter()
+            .map(|set| set.name().to_string())
+            .collect();
+        assert_eq!(owners, ["a.sub.example.com."]);
+    }
+
+    /// An answer keeps the signatures over what it keeps, the alias included, and not the
+    /// signatures over a record it leaves behind. The NSEC sets beside it are its evidence.
+    #[test]
+    fn an_answer_keeps_the_signatures_over_it() {
+        let mut message = reply("www.example.com", RecordType::A, Rcode::NOERROR, true);
+        message
+            .answers
+            .push(cname("www.example.com", "web.example.com"));
+        message
+            .answers
+            .push(rrsig("www.example.com", RecordType::CNAME, "example.com"));
+        message.answers.push(a("web.example.com", [192, 0, 2, 1]));
+        message
+            .answers
+            .push(rrsig("web.example.com", RecordType::A, "example.com"));
+        message
+            .answers
+            .push(rrsig("web.example.com", RecordType::MX, "example.com"));
+        message
+            .authorities
+            .push(nsec("a.example.com", "z.example.com"));
+        let Step::Answered { records, evidence } =
+            read(&message, "www.example.com", RecordType::A, "example.com")
+        else {
+            panic!("an answer");
+        };
+        let signatures: Vec<RecordType> = records
+            .iter()
+            .filter_map(|record| match &record.rdata {
+                RData::Rrsig(rrsig) => Some(rrsig.type_covered()),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(signatures, [RecordType::CNAME, RecordType::A]);
+        assert_eq!(evidence.sets().len(), 1);
     }
 
     /// A referral from `com` to `example.com`, with `extra` in the authority section.

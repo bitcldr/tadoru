@@ -992,11 +992,18 @@ this one ever differ, the test names the zone. The first run checks the limit.
       bytes, inside the box of `Value`. `Value` stayed at 72, `NameEntry` at 176 and the shard's
       `Held` at 192. The flood tests pass unchanged.
 - [x] `Signer::Unsigned { evidence: Evidence }` in `resolver::delegation`.
-- [ ] The reader of `step.rs` keeping the NSEC, NSEC3 and RRSIG sets of a denial, of a referral
+- [x] The reader of `step.rs` keeping the NSEC, NSEC3 and RRSIG sets of a denial, of a referral
       without DS, and of an answer. `cacheable` in the forwarder keeping them for a denial. The
       referral part landed with the DS set of `01-chain-of-trust.md`: `Signer::Unsigned` holds the
-      NSEC and NSEC3 sets owned inside the zone asked. The denial, the answer and the forwarder
-      follow.
+      NSEC and NSEC3 sets owned inside the zone asked. A walk denial holds its SOA with the SOA's
+      signatures inside, and its NSEC and NSEC3 sets as `evidence`. An answer holds the RRSIG
+      records over each record it keeps, and its evidence. The walk's reply writes all of it, so
+      the cache and a client that set DO get it. A denial takes its sets from the zone of its SOA,
+      in the walk and in the forwarder. So a server of a parent cannot attach the proof of another
+      zone. The grouping is one pass through a map in `resolver::evidence`, of the types a proof
+      reads, and no denial group opens past 16. The pipeline strips RRSIG, NSEC and NSEC3 from the
+      authority section for a client without DO. A denial replayed from the cache leaves its
+      evidence out, rather than give it its old TTL again. Review found the last four.
 - [ ] `resolver::denial`: `Claim`, `Plan`, `Proof`, `Unproven`, the grouping by signer, and the
       match to `Validation` with `Unsigned::OptOut` and `Unsigned::Iterations` (needs `Validation`
       from `01-chain-of-trust.md`).
