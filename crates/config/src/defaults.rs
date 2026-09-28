@@ -198,6 +198,32 @@ const NODE: &str = r#"#: node.toml - what this machine does.
 
 # cache_snapshot_minutes = 15
 
+#: The names a time client on this network asks for, each with every name below
+#: it. They answer without DNSSEC validation while no time client has set the
+#: clock, so a machine with no clock battery can find the time and then validate
+#: everything else. Read the names from the time client's own configuration. An
+#: empty list leaves every signed name failing until the clock is set.
+#:
+#: Up to 64 names.
+
+# clock_grace_names = ["pool.ntp.org", "ntp.ubuntu.com", "time.cloudflare.com", "time.google.com", "time1.google.com", "time2.google.com", "time3.google.com", "time4.google.com", "time.apple.com", "time.windows.com", "time.nist.gov"]
+
+#: How long after a start the clock counts as unconfirmed where no time client
+#: has set it. A signature time that fails inside the window is read as this
+#: machine's clock rather than as a broken zone. 0 trusts the clock at once.
+#:
+#: Between 0 and 60 minutes.
+
+# clock_grace_minutes = 10
+
+#: The file whose presence says a time client set the clock since this machine
+#: booted. An absolute path, or an empty string where the time client writes
+#: none. systemd-timesyncd writes the file below, and the manual shows a unit
+#: that writes one for chrony. A file that never appears ends the window with
+#: the clock trusted, which an empty string does at once.
+
+# clock_synchronized_file = "/run/systemd/timesync/synchronized"
+
 #: }}}
 "#;
 
@@ -253,6 +279,13 @@ const SERVER: &str = r#"#: server.toml - how this server resolves.
 #: plain case for an hour. Turn it off only to debug a middlebox.
 
 # case_randomization = true
+
+#: Whether an answer is checked against the DNSSEC signatures of its zone, from
+#: the root's keys down. A name whose chain of signatures is broken answers
+#: SERVFAIL rather than with data somebody else wrote. Turn it off to rule
+#: validation out while debugging a name.
+
+# dnssec_validation = true
 
 #: How long a name server is left alone after it answered for a zone as though
 #: it did not hold it, which is called a lame server. It is left alone for that
@@ -1215,14 +1248,14 @@ mod tests {
         // added to a raw type and left `None` in `From` never reaches the text,
         // so it matches a file that never documents it. Counting the settings
         // makes adding one a deliberate act. Update the numbers when you do.
-        assert_eq!(keys(&uncomment(ConfigFile::Node.default_text())).len(), 10);
-        // `root_hints` is not among the 38. Its default is the list built into the server, which
+        assert_eq!(keys(&uncomment(ConfigFile::Node.default_text())).len(), 13);
+        // `root_hints` is not among the 39. Its default is the list built into the server, which
         // has no spelling in the file, so the file documents it in prose and `From` leaves it out.
         // That is the blind spot above, taken on purpose, and the manual's row for it is held by
         // `raw::the_manual_names_every_setting`.
         assert_eq!(
             keys(&uncomment(ConfigFile::Server.default_text())).len(),
-            38
+            39
         );
         assert!(
             ConfigFile::Server.default_text().contains("root_hints = ["),

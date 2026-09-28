@@ -78,6 +78,9 @@ pub struct Node {
     exclude_ports: Vec<std::ops::RangeInclusive<u16>>,
     outbound_addresses: Vec<IpAddr>,
     cache_snapshot_minutes: u32,
+    clock_grace_names: Vec<dns_proto::Name<'static>>,
+    clock_grace_minutes: u32,
+    clock_synchronized_file: Option<std::path::PathBuf>,
 }
 
 impl Node {
@@ -94,6 +97,23 @@ impl Node {
             0 => None,
             minutes => Some(std::time::Duration::from_secs(u64::from(minutes) * 60)),
         }
+    }
+
+    /// The names a time client asks for, which answer while the clock is not trusted
+    /// (`07-dnssec-validation/05-clock-sanity-gate.md`). Each covers every name below it.
+    pub fn clock_grace_names(&self) -> &[dns_proto::Name<'static>] {
+        &self.clock_grace_names
+    }
+
+    /// How long after a start the clock counts as unconfirmed with no witness. Zero trusts a clock
+    /// past the build floor at once.
+    pub fn clock_grace(&self) -> std::time::Duration {
+        std::time::Duration::from_secs(u64::from(self.clock_grace_minutes) * 60)
+    }
+
+    /// The file whose presence says a time client set the clock, or `None` where there is none.
+    pub fn clock_synchronized_file(&self) -> Option<&std::path::Path> {
+        self.clock_synchronized_file.as_deref()
     }
 
     /// The addresses a query goes out from. Empty leaves the operating system to pick
@@ -170,6 +190,19 @@ impl Node {
     /// Minutes between two writes of the cache snapshot. A day at the top, and zero is off.
     const SNAPSHOT_MINUTES: (u32, u32) = (0, 1_440);
 
+    /// Minutes the clock counts as unconfirmed after a start. Past an hour, a time client that has
+    /// not synchronized has another problem, and a longer window only keeps grace open longer.
+    const GRACE_MINUTES: (u32, u32) = (0, 60);
+
+    /// The longest window any revision may ask for. The binary starts its clock gate with this and
+    /// each revision shortens it, because the gate's deadline only moves earlier
+    /// (`07-dnssec-validation/05-clock-sanity-gate.md`).
+    pub const LONGEST_GRACE: std::time::Duration =
+        std::time::Duration::from_secs(Self::GRACE_MINUTES.1 as u64 * 60);
+
+    /// The most names a time client is given. Sixty-four is far more than any client asks for.
+    const MOST_GRACE_NAMES: usize = 64;
+
     /// Every setting whose prose in the default file must state a range, and
     /// the range it must state. Read by the test that checks the words against
     /// the numbers.
@@ -184,6 +217,11 @@ impl Node {
             "cache_snapshot_minutes",
             Self::SNAPSHOT_MINUTES.0 as u64,
             Self::SNAPSHOT_MINUTES.1 as u64,
+        ),
+        (
+            "clock_grace_minutes",
+            Self::GRACE_MINUTES.0 as u64,
+            Self::GRACE_MINUTES.1 as u64,
         ),
     ];
 
@@ -336,6 +374,25 @@ impl Node {
             )?,
         };
 
+        let clock_grace_names = match raw.clock_grace_names {
+            None => defaults.clock_grace_names,
+            Some(entries) => grace_names(file, &entries)?,
+        };
+        let clock_grace_minutes = match raw.clock_grace_minutes {
+            None => defaults.clock_grace_minutes,
+            Some(minutes) => check::in_range(
+                file,
+                "clock_grace_minutes",
+                minutes,
+                Self::GRACE_MINUTES,
+                " minutes",
+            )?,
+        };
+        let clock_synchronized_file = match raw.clock_synchronized_file {
+            None => defaults.clock_synchronized_file,
+            Some(text) => witness_file(file, &text)?,
+        };
+
         Ok(Self {
             listen,
             recursion,
@@ -347,6 +404,9 @@ impl Node {
             exclude_ports,
             outbound_addresses,
             cache_snapshot_minutes,
+            clock_grace_names,
+            clock_grace_minutes,
+            clock_synchronized_file,
         })
     }
 }
@@ -375,7 +435,92 @@ impl Default for Node {
             // A crash loses at most this much of the cache, and a homelab cache of a few
             // mebibytes costs some hundreds of mebibytes a day written at this interval.
             cache_snapshot_minutes: 15,
+            // The pools of Debian, Raspberry Pi OS and Fedora, the NTP Pool, the servers compiled
+            // into systemd-timesyncd, and the public servers most operating systems use. The Google
+            // entries are exact servers, because a subtree that large puts a whole company's names
+            // outside validation.
+            clock_grace_names: [
+                "pool.ntp.org",
+                "ntp.ubuntu.com",
+                "time.cloudflare.com",
+                "time.google.com",
+                "time1.google.com",
+                "time2.google.com",
+                "time3.google.com",
+                "time4.google.com",
+                "time.apple.com",
+                "time.windows.com",
+                "time.nist.gov",
+            ]
+            .iter()
+            .filter_map(|text| dns_proto::Name::from_text(text))
+            .collect(),
+            // A guess until the homelab measures a cold boot of the Raspberry Pi.
+            clock_grace_minutes: 10,
+            // The file systemd-timesyncd writes at its first synchronization after boot, in a
+            // directory the kernel clears at every boot. chrony writes none, and the manual shows a
+            // unit that creates one. One default on every platform, because the file is a fact
+            // about the machine rather than about the build: where it never appears, the window
+            // ends and the verdict is `Assumed`, which an empty string gives at once.
+            clock_synchronized_file: Some(std::path::PathBuf::from(
+                "/run/systemd/timesync/synchronized",
+            )),
         }
+    }
+}
+
+/// The names a time client asks for, each read as a name and not one that covers every name.
+fn grace_names(
+    file: &Path,
+    entries: &[String],
+) -> Result<Vec<dns_proto::Name<'static>>, ConfigError> {
+    if entries.len() > Node::MOST_GRACE_NAMES {
+        return Err(ConfigError::invalid(
+            file,
+            "clock_grace_names",
+            format!(
+                "names {} servers, and {} is the most a time client is given",
+                entries.len(),
+                Node::MOST_GRACE_NAMES
+            ),
+        ));
+    }
+    let mut names = Vec::with_capacity(entries.len());
+    for (at, text) in entries.iter().enumerate() {
+        let setting = format!("clock_grace_names[{at}]");
+        let name = dns_proto::Name::from_text(text).ok_or_else(|| {
+            ConfigError::invalid(file, &setting, format!("{text:?} is not a name"))
+        })?;
+        if name.is_root() {
+            return Err(ConfigError::invalid(
+                file,
+                &setting,
+                "is the root, which is every name, so no name would be validated",
+            ));
+        }
+        names.push(name);
+    }
+    Ok(names)
+}
+
+/// The witness file: an absolute path, or `None` for an empty string.
+///
+/// A relative path is refused, because what it names depends on the working directory of the
+/// process.
+fn witness_file(file: &Path, text: &str) -> Result<Option<std::path::PathBuf>, ConfigError> {
+    if text.is_empty() {
+        return Ok(None);
+    }
+    let path = std::path::PathBuf::from(text);
+    match path.is_absolute() {
+        true => Ok(Some(path)),
+        false => Err(ConfigError::invalid(
+            file,
+            "clock_synchronized_file",
+            format!(
+                "{text:?} is not an absolute path, and a relative one names another file from another directory"
+            ),
+        )),
     }
 }
 
@@ -598,6 +743,19 @@ impl From<&Node> for raw::Node {
                     .collect(),
             ),
             cache_snapshot_minutes: Some(node.cache_snapshot_minutes),
+            clock_grace_names: Some(
+                node.clock_grace_names
+                    .iter()
+                    .map(ToString::to_string)
+                    .collect(),
+            ),
+            clock_grace_minutes: Some(node.clock_grace_minutes),
+            clock_synchronized_file: Some(
+                node.clock_synchronized_file
+                    .as_ref()
+                    .map(|path| path.display().to_string())
+                    .unwrap_or_default(),
+            ),
         }
     }
 }
