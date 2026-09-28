@@ -1308,13 +1308,19 @@ The order is the build order. Each line is one commit.
       still passes with validation off. What was built is in "A query with DO or CD reads the cache"
       above. Two tests hold it. Every combination of DO and CD reads one cached answer. And a CD
       client reads the held answer of a Bogus name, where the next client gets SERVFAIL.
-- [ ] `Cache::get_or_stale` taking `wall`, and ending the window of a Secure set at its earliest
+- [x] `Cache::get_or_stale` taking `wall`, and ending the window of a Secure set at its earliest
       Signature Expiration, and a test that a Bogus answer is served stale never. This closes the
       second phase 07 task of `06-advanced-cache/01-serve-stale.md`, and that file's task is ticked
-      in the same commit.
-- [ ] A DO query served stale with its signatures, each TTL the stale answer TTL or the time left to
+      in the same commit. A Bogus answer is a failure entry, and a failure has no stale window, so
+      that half holds by construction. The comparison is serial time arithmetic in `cache`, because
+      `cache` cannot depend on `resolver`, where `SerialTime` lives. Review by Codex added two
+      rules. A Secure denial reads the signatures of its SOA and of its proof. And a Secure entry
+      with no signature of its own is not served stale, which is the CNAME a DNAME made: the
+      signature that covers it lives on the DNAME, in another entry.
+- [x] A DO query served stale with its signatures, each TTL the stale answer TTL or the time left to
       the earliest expiration, whichever is less. This closes the third phase 07 task of
-      `06-advanced-cache/01-serve-stale.md`.
+      `06-advanced-cache/01-serve-stale.md`. The reader of the cache gives every set its
+      signatures, and the cap of the stale TTL above holds them to the same lifetime.
 - [ ] The snapshot at version 2, by the six rules above. `AnswerIdentity` gains `dnssec_validation`
       and `dnssec_sha1`. The anchors in the header wait on `04-trust-anchors.md`, and the deferred
       load on `05-clock-sanity-gate.md`.
