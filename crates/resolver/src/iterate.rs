@@ -1969,63 +1969,84 @@ impl Iteration {
         if !judging.admit(records) {
             return Err(IterationError::AliasLoop);
         }
-        let mut chase = chase.with_budget(std::mem::take(&mut judging.budget));
-        let verdict = self.drive(walk, judging, &mut chase, deadline).await;
+        let chase = chase.with_budget(std::mem::take(&mut judging.budget));
+        let (chase, verdict) = self.drive(walk, judging, chase, deadline).await;
         // Back on every exit, so a chase that fails leaves no fresh budget behind it.
         judging.budget = chase.into_budget();
         verdict
     }
 
-    /// The loop of [`Iteration::validate`]: each step of the chase, and each chain question.
+    /// The loop of [`Iteration::validate`]: each step of the chase, and each chain question. The
+    /// chase comes back on every exit.
     async fn drive(
         &self,
         walk: &mut Walk,
         judging: &Judging,
-        chase: &mut Chase,
+        mut chase: Chase,
         deadline: Instant,
-    ) -> Result<Verdict, IterationError> {
+    ) -> (Chase, Result<Verdict, IterationError>) {
         let validator = Arc::clone(&judging.validator);
         let anchors = validator.anchors.load();
-        // Built for each step and dropped before any wait, because it borrows a closure that no
-        // other task may hold.
-        let step = |chase: &mut Chase| {
-            let chains = |_: &Name<'_>| &*validator.chain;
-            let trust = Trust {
-                anchors: &anchors,
-                chains: &chains,
-                cuts: Some(&self.delegations),
-                wall: judging.wall,
-                negative: &validator.negative,
-                system_time: judging.system_time,
-                support: validator.support,
-                failure_ttl: validator.failure_ttl,
-                // A link this resolution proves is dropped where a flush ran since it started,
-                // as every other write of it is (`06-advanced-cache/04-cache-api.md`).
-                seen: judging.seen.zip(self.flushes.as_deref()),
-            };
-            chase.next(&trust, std::time::Instant::now())
+        // Each step runs on the blocking pool, so it owns what it reads (`Chase::next_blocking`).
+        let step = |chase: Chase| {
+            let validator = Arc::clone(&validator);
+            let anchors = Arc::clone(&anchors);
+            let delegations = Arc::clone(&self.delegations);
+            let flushes = self.flushes.clone();
+            let (wall, system_time, seen) = (judging.wall, judging.system_time, judging.seen);
+            chase.next_blocking(move |chase| {
+                let chains = |_: &Name<'_>| &*validator.chain;
+                let trust = Trust {
+                    anchors: &anchors,
+                    chains: &chains,
+                    cuts: Some(&delegations),
+                    wall,
+                    negative: &validator.negative,
+                    system_time,
+                    support: validator.support,
+                    failure_ttl: validator.failure_ttl,
+                    // A link this resolution proves is dropped where a flush ran since it started,
+                    // as every other write of it is (`06-advanced-cache/04-cache-api.md`).
+                    seen: seen.zip(flushes.as_deref()),
+                };
+                chase.next(&trust, std::time::Instant::now())
+            })
         };
         // A step the leader already took, so it stored its links before it handed the reply on.
         let mut taken: Option<Chased> = None;
         loop {
             if Instant::now() >= deadline {
-                return Err(IterationError::DeadlineSpent);
+                return (chase, Err(IterationError::DeadlineSpent));
             }
-            let question = match taken.take().unwrap_or_else(|| step(chase)) {
-                Chased::Ask(question) => question,
-                Chased::Done(verdict) => return Ok(verdict),
-                Chased::Unresolvable => return Err(IterationError::Spent(Bound::Chain)),
+            let next = match taken.take() {
+                Some(next) => next,
+                None => {
+                    let (back, next) = step(chase).await;
+                    chase = back;
+                    next
+                }
             };
-            let reply = self
+            let question = match next {
+                Chased::Ask(question) => question,
+                Chased::Done(verdict) => return (chase, Ok(verdict)),
+                Chased::Unresolvable => return (chase, Err(IterationError::Spent(Bound::Chain))),
+            };
+            let reply = match self
                 .chain_flight(walk, &validator, &question, deadline)
-                .await?;
+                .await
+            {
+                Ok(reply) => reply,
+                Err(error) => return (chase, Err(error)),
+            };
             match reply {
                 Flight::Led(leader, reply) => {
                     chase.hear(&question, Some(&reply));
                     if Instant::now() >= deadline {
-                        return Err(IterationError::DeadlineSpent);
+                        return (chase, Err(IterationError::DeadlineSpent));
                     }
-                    taken = Some(step(chase));
+                    let (back, next) = step(chase).await;
+                    chase = back;
+                    taken = Some(next);
                     leader.finish(Some(reply));
                 }
                 Flight::Heard(reply) => chase.hear(&question, Some(&reply)),

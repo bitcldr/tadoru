@@ -12,7 +12,7 @@ ariadne-core.workspace = true
 arc-swap.workspace = true
 cache.workspace = true
 dns-proto.workspace = true
-tokio = { workspace = true, features = ["net", "time"] }
+tokio = { workspace = true, features = ["net", "rt", "time"] }
 tracing.workspace = true
 metrics.workspace = true
 rand.workspace = true
