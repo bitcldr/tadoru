@@ -203,9 +203,11 @@ fn a_stop_writes_the_snapshot_and_the_next_start_answers_from_it() {
     std::fs::create_dir_all(&config).expect("the config root can be made");
     std::fs::create_dir_all(&runtime).expect("the runtime root can be made");
     let listen = format!("127.0.0.1:{}", port());
+    // No grace window, so the clock gate trusts the clock at once and the snapshot task loads and
+    // writes from the start (`07-dnssec-validation/05-clock-sanity-gate.md`).
     std::fs::write(
         config.join("node.toml"),
-        format!("listen = [\"{listen}\"]\nmetrics_listen = \"\"\n"),
+        format!("listen = [\"{listen}\"]\nmetrics_listen = \"\"\nclock_grace_minutes = 0\n"),
     )
     .expect("node.toml can be written");
     let upstream = upstream();
@@ -318,9 +320,11 @@ fn the_cache_commands_reach_a_running_server_and_the_disk() {
     std::fs::create_dir_all(&config).expect("the config root can be made");
     std::fs::create_dir_all(&runtime).expect("the runtime root can be made");
     let listen = format!("127.0.0.1:{}", port());
+    // No grace window, so the clock gate trusts the clock at once and the snapshot task loads and
+    // writes from the start (`07-dnssec-validation/05-clock-sanity-gate.md`).
     std::fs::write(
         config.join("node.toml"),
-        format!("listen = [\"{listen}\"]\nmetrics_listen = \"\"\n"),
+        format!("listen = [\"{listen}\"]\nmetrics_listen = \"\"\nclock_grace_minutes = 0\n"),
     )
     .expect("node.toml can be written");
     let upstream = upstream();
