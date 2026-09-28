@@ -112,6 +112,13 @@ impl RecordSet {
         })
     }
 
+    /// The same set with this TTL, keeping its signatures. A rebuild from
+    /// [`RecordSet::to_records`] drops them.
+    #[must_use]
+    pub fn with_ttl(self, ttl: Ttl) -> Self {
+        Self { ttl, ..self }
+    }
+
     /// The RRSIG records over this set, in the order they arrived. Empty for an unsigned set.
     pub fn signatures(&self) -> &[Rrsig<'static>] {
         &self.signatures
@@ -415,6 +422,61 @@ pub enum Validation {
     Indeterminate(Undecided),
 }
 
+/// A state an ordinary cache write may store: any but Bogus, which only [`Validation::kept`]
+/// answers.
+///
+/// With the lifetime the chase allows a Secure set, which caps its TTL after the clamp, so no
+/// minimum lifts a set past its signatures (RFC 4035 section 5.3.3). And with a mark for the one
+/// Secure set that carries no signature of its own: a CNAME that a DNAME made (RFC 4035 section
+/// 3.2.3). The cache refuses every other Secure set with no signatures.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Kept {
+    validation: Validation,
+    ttl: Option<Ttl>,
+    synthesized: bool,
+}
+
+impl Kept {
+    /// What a server with validation off writes, and what phase 06 wrote everywhere.
+    pub const UNCHECKED: Self = Self {
+        validation: Validation::Unchecked,
+        ttl: None,
+        synthesized: false,
+    };
+
+    /// The same, living no longer than `ttl`.
+    #[must_use]
+    pub const fn with_ttl(self, ttl: Ttl) -> Self {
+        Self {
+            ttl: Some(ttl),
+            ..self
+        }
+    }
+
+    /// The same, marked as a set that a DNAME made, where `yes` says so.
+    #[must_use]
+    pub const fn with_synthesized(self, yes: bool) -> Self {
+        Self {
+            synthesized: yes,
+            ..self
+        }
+    }
+
+    pub const fn validation(&self) -> Validation {
+        self.validation
+    }
+
+    /// The most a write of this state may live, where the chase gave one.
+    pub const fn ttl(&self) -> Option<Ttl> {
+        self.ttl
+    }
+
+    /// Whether the set is one a DNAME made, and so carries no signature of its own.
+    pub const fn synthesized(&self) -> bool {
+        self.synthesized
+    }
+}
+
 /// How a set is known to be outside every chain of trust.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Unsigned {
@@ -483,6 +545,21 @@ impl Validation {
         match self.rank() <= other.rank() {
             true => self,
             false => other,
+        }
+    }
+
+    /// The state as an ordinary cache write may store it, or `None` for Bogus. A Bogus answer
+    /// goes to a failure entry alone, so no ordinary write can store one
+    /// (`07-dnssec-validation/01-chain-of-trust.md`).
+    #[must_use]
+    pub const fn kept(self) -> Option<Kept> {
+        match self {
+            Self::Bogus(_) => None,
+            validation => Some(Kept {
+                validation,
+                ttl: None,
+                synthesized: false,
+            }),
         }
     }
 

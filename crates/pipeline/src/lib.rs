@@ -3287,13 +3287,23 @@ impl DnsService {
             // `06-advanced-cache/02-prefetch.md`. A set with a lifetime of zero keeps the whole
             // answer out, which is RFC 2181 section 8, and a chain with a set left out is not an
             // answer.
+            // `with_ttl` keeps the signatures of each set, which the rebuild from its records
+            // dropped. The state of each set bounds it as it bounds the plain cache, and a Bogus
+            // answer is not stored here either.
             let limits = self.cache.limits();
             let bounded: Option<Vec<RecordSet>> = answer
                 .cacheable
                 .iter()
-                .map(|set| match set.ttl() == Ttl::ZERO {
-                    true => None,
-                    false => RecordSet::new(set.to_records(limits.clamp(set.ttl()))),
+                .map(|set| {
+                    let unsigned = set.signatures().is_empty();
+                    let kept = answer.kept(set.name(), set.class(), Some(set.rtype()), unsigned)?;
+                    match set.ttl() == Ttl::ZERO {
+                        true => None,
+                        false => {
+                            let ttl = cache::kept_ttl(limits.clamp(set.ttl()), kept);
+                            Some(set.clone().with_ttl(ttl))
+                        }
+                    }
                 })
                 .collect();
             if let Some(sets) = bounded
@@ -3313,15 +3323,24 @@ impl DnsService {
             answer.scope = stored.prefix();
         } else {
             answer.scope = 0;
+            // Each set with its own state. A Bogus one is not stored here: its failure entry is
+            // `Cache::fail_bogus` (`07-dnssec-validation/01-chain-of-trust.md`).
             for set in answer.cacheable.iter().filter(|_| unflushed()) {
-                self.cache
-                    .insert(policy.cache_generation, set.clone(), arrived);
+                let unsigned = set.signatures().is_empty();
+                if let Some(kept) =
+                    answer.kept(set.name(), set.class(), Some(set.rtype()), unsigned)
+                {
+                    self.cache
+                        .insert(policy.cache_generation, set.clone(), kept, arrived);
+                }
             }
         }
         if let Some(denial) = &answer.denial
             && unflushed()
+            && let Some(kept) = answer.kept(&denial.name, denial.class, denial.rtype, false)
         {
-            self.cache.deny(policy.cache_generation, denial, arrived);
+            self.cache
+                .deny(policy.cache_generation, denial, kept, arrived);
         }
         // Only when the **whole** resolution failed, which is what the
         // forwarder reports: every upstream tried, or the deadline spent. A
@@ -3538,17 +3557,17 @@ impl Forwarder {
         {
             Ok(reply) => {
                 // A failure code carries nothing to judge.
-                let validation = match &self.validator {
+                let verdict = match &self.validator {
                     Some(validator) if !resolver::is_failure_code(reply.rcode()) => {
                         match self
                             .chase(validator, &reply, request, policy, deadline)
                             .await
                         {
-                            Some(verdict) => verdict.validation,
+                            Some(verdict) => Some(verdict),
                             None => return unvalidated(),
                         }
                     }
-                    _ => ariadne_core::Validation::Unchecked,
+                    _ => None,
                 };
                 // A reply arrived, and it can still be a failure: every upstream
                 // answered SERVFAIL or REFUSED, and the last of those codes is
@@ -3584,7 +3603,7 @@ impl Forwarder {
                     limited: false,
                     costly: None,
                     scope: 0,
-                    validation,
+                    verdict,
                 }
             }
             Err(error) => {
@@ -3752,12 +3771,7 @@ impl Forwarder {
         let deadline = tokio::time::Instant::now() + self.resolution.deadline();
         match walk.resolve(request, deadline).await {
             Ok(walked) => {
-                let validation = walked
-                    .verdict
-                    .as_ref()
-                    .map_or(ariadne_core::Validation::Unchecked, |verdict| {
-                        verdict.validation
-                    });
+                let verdict = walked.verdict;
                 let reply = walked.reply;
                 let kept = cacheable(&reply, &request.question);
                 // The SCOPE the servers returned to the client subnet option, which the walk
@@ -3770,7 +3784,7 @@ impl Forwarder {
                     .map_or(0, |option| option.scope());
                 Answer {
                     scope,
-                    validation,
+                    verdict,
                     rcode: reply.rcode(),
                     source: Source::Recursed,
                     upstream: None,
@@ -3956,7 +3970,7 @@ fn from_cache(found: resolver::CachedAnswer, source: Source) -> Answer<'static> 
         limited: false,
         costly: None,
         scope: 0,
-        validation: ariadne_core::Validation::Unchecked,
+        verdict: None,
     }
 }
 
@@ -4365,12 +4379,9 @@ struct Answer<'a> {
     /// option: the length of the network a tailored answer is stored under, and 0 for an answer
     /// that covers every client (`05-recursive-resolver/08-ecs.md`).
     scope: u8,
-    /// The DNSSEC state of the answer, where a route validated it
-    /// (`07-dnssec-validation/01-chain-of-trust.md`). `Unchecked` for everything else.
-    // The writer's table of `01-chain-of-trust.md` is the first reader outside the tests, and its
-    // commit removes this allowance.
-    #[cfg_attr(not(test), allow(dead_code))]
-    validation: ariadne_core::Validation,
+    /// The DNSSEC state of each set of the answer, where a route validated it
+    /// (`07-dnssec-validation/01-chain-of-trust.md`). `None` for everything else.
+    verdict: Option<resolver::Verdict>,
 }
 
 /// What a blocked answer tells the query log.
@@ -5372,6 +5383,58 @@ pub const BLOCKED_TTL: Ttl = match Ttl::new(2) {
 };
 
 impl<'a> Answer<'a> {
+    /// The weakest state of the answer, or `Unchecked` where no route validated it.
+    // The writer's table of `01-chain-of-trust.md` is the first reader outside the tests, and its
+    // commit removes this allowance.
+    #[cfg_attr(not(test), allow(dead_code))]
+    fn validation(&self) -> ariadne_core::Validation {
+        self.verdict
+            .as_ref()
+            .map_or(ariadne_core::Validation::Unchecked, |verdict| {
+                verdict.validation
+            })
+    }
+
+    /// The state a cache write stores for the set or denial at `owner` of `rtype`, with the
+    /// lifetime the chase allows it, or `None` where it may not be stored: any part of a Bogus
+    /// answer. A set the chase judged has its own state. Anything else takes the weakest state of
+    /// the answer, with the least lifetime of any part. A denial of a shortened name in the walk is
+    /// such a case: the chase judged the name above the one the client asked for.
+    ///
+    /// A Secure CNAME with no signature of its own is one a DNAME made, because the chase makes
+    /// no other unsigned set Secure (RFC 4035 section 3.2.3). It is marked, so the cache takes it.
+    fn kept(
+        &self,
+        owner: &Name<'_>,
+        class: Class,
+        rtype: Option<RecordType>,
+        unsigned: bool,
+    ) -> Option<ariadne_core::Kept> {
+        let Some(verdict) = &self.verdict else {
+            return Some(ariadne_core::Kept::UNCHECKED);
+        };
+        // A Bogus answer is held whole by its failure entry, and none of its parts is written.
+        let whole = verdict.validation.kept()?;
+        let judged = verdict.sets.iter().find(|judged| {
+            judged.owner == *owner && judged.class == class && judged.rtype == rtype
+        });
+        let (kept, ttl) = match judged {
+            Some(judged) => (judged.validation.kept()?, judged.ttl),
+            None => (
+                whole,
+                verdict.sets.iter().filter_map(|judged| judged.ttl).min(),
+            ),
+        };
+        let kept = match ttl {
+            Some(ttl) => kept.with_ttl(ttl),
+            None => kept,
+        };
+        let synthesized = unsigned
+            && rtype == Some(RecordType::CNAME)
+            && kept.validation() == ariadne_core::Validation::Secure;
+        Some(kept.with_synthesized(synthesized))
+    }
+
     fn code(rcode: Rcode) -> Self {
         Self {
             rcode,
@@ -5388,7 +5451,7 @@ impl<'a> Answer<'a> {
             limited: false,
             costly: None,
             scope: 0,
-            validation: ariadne_core::Validation::Unchecked,
+            verdict: None,
         }
     }
 
@@ -5505,7 +5568,7 @@ impl<'a> Answer<'a> {
             limited: false,
             costly: None,
             scope: 0,
-            validation: ariadne_core::Validation::Unchecked,
+            verdict: None,
         }
     }
 
@@ -5544,7 +5607,7 @@ impl<'a> Answer<'a> {
             limited: false,
             costly: None,
             scope: 0,
-            validation: ariadne_core::Validation::Unchecked,
+            verdict: None,
         }
     }
 }
@@ -10588,7 +10651,7 @@ mod tests {
         let policy = service.policy.load_full();
         let forwarder = policy.forwarder.clone().unwrap();
         let answer = forwarder.forward(&request, &policy).await;
-        assert_eq!(answer.validation, ariadne_core::Validation::Secure);
+        assert_eq!(answer.validation(), ariadne_core::Validation::Secure);
         let chain: Vec<(String, RecordType)> = asked.lock().unwrap().clone();
         assert_eq!(
             chain.len(),
@@ -10609,8 +10672,53 @@ mod tests {
         let forwarder = policy.forwarder.clone().unwrap();
         let answer = forwarder.forward(&request, &policy).await;
         assert_eq!(
-            answer.validation,
+            answer.validation(),
             ariadne_core::Validation::Bogus(ariadne_core::Fault::Signature)
+        );
+    }
+
+    /// A forwarded answer goes to the cache with its state and its signatures, and a Bogus one
+    /// goes to the cache not at all.
+    #[tokio::test]
+    async fn a_judged_answer_is_stored_with_its_state() {
+        let key = |service: &DnsService| {
+            ariadne_core::CacheKey::new(
+                Name::from_text("www.example").unwrap(),
+                Class::IN,
+                service.cache_generation(),
+            )
+        };
+        let query = query_for(b"\x03www\x07example\x00", RecordType::A);
+
+        let (service, _) =
+            signed_forwarding(|example| example.sign(vec![a_record("www.example")])).await;
+        answer_from(&service, &query).await;
+        let hit = service
+            .cache
+            .get(&key(&service), RecordType::A, Instant::now())
+            .expect("the answer is stored");
+        assert_eq!(hit.validation, ariadne_core::Validation::Secure);
+        let ariadne_core::Value::Positive(set) = hit.value else {
+            panic!("a set")
+        };
+        assert_eq!(set.signatures().len(), 1, "with its signature");
+
+        let (service, _) = signed_forwarding(|example| {
+            let mut signed = example.sign(vec![a_record("www.example")]);
+            signed[0] = Record {
+                rdata: RData::A([192, 0, 2, 99].into()),
+                ..signed[0].clone()
+            };
+            signed
+        })
+        .await;
+        answer_from(&service, &query).await;
+        assert!(
+            service
+                .cache
+                .get(&key(&service), RecordType::A, Instant::now())
+                .is_none(),
+            "a Bogus answer is not stored"
         );
     }
 
@@ -12633,9 +12741,12 @@ mod tests {
             rdata: RData::A([198, 51, 100, 7].into()),
         }])
         .unwrap();
-        service
-            .cache()
-            .insert(service.cache_generation(), set, Instant::now());
+        service.cache().insert(
+            service.cache_generation(),
+            set,
+            ariadne_core::Kept::UNCHECKED,
+            Instant::now(),
+        );
 
         // A second client joins the question in flight and must not wait.
         let started = Instant::now();
@@ -17590,15 +17701,17 @@ mod tests {
                 denial: ariadne_core::Denial::new(soa.clone()),
                 ttl: Ttl::new(300).unwrap(),
             };
-            assert!(
-                first
-                    .cache
-                    .deny(generation, &denial("gone.example.com", None), now)
-            );
+            assert!(first.cache.deny(
+                generation,
+                &denial("gone.example.com", None),
+                ariadne_core::Kept::UNCHECKED,
+                now
+            ));
             // A NODATA and a positive answer, which the restore keeps. Found by review.
             assert!(first.cache.deny(
                 generation,
                 &denial("www.example.com", Some(RecordType::MX)),
+                ariadne_core::Kept::UNCHECKED,
                 now
             ));
             let set = RecordSet::new(vec![Record::new(
@@ -17608,7 +17721,11 @@ mod tests {
                 RData::A([192, 0, 2, 9].into()),
             )])
             .unwrap();
-            assert!(first.cache.insert(generation, set, now));
+            assert!(
+                first
+                    .cache
+                    .insert(generation, set, ariadne_core::Kept::UNCHECKED, now)
+            );
             let bytes = first.cache_snapshot().expect("store_names is on");
             let second = DnsService::new().built_with(recursing);
             let restored = second
@@ -17734,11 +17851,12 @@ mod tests {
             let service = DnsService::new().built_with(settings);
             let now = Instant::now();
             for text in names {
-                assert!(
-                    service
-                        .cache
-                        .insert(service.cache_generation(), addresses_at(text), now)
-                );
+                assert!(service.cache.insert(
+                    service.cache_generation(),
+                    addresses_at(text),
+                    ariadne_core::Kept::UNCHECKED,
+                    now
+                ));
             }
             service
         }
@@ -17868,7 +17986,12 @@ mod tests {
                     denial: ariadne_core::Denial::new(soa),
                     ttl: Ttl::new(300).unwrap(),
                 };
-                assert!(service.cache.deny(service.cache_generation(), &denied, now));
+                assert!(service.cache.deny(
+                    service.cache_generation(),
+                    &denied,
+                    ariadne_core::Kept::UNCHECKED,
+                    now
+                ));
             }
             let name = at("www.example.test");
             let walked = walking.survey(&name, &page(100, None), now);

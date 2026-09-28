@@ -129,6 +129,7 @@ impl Verdict {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Judged {
     pub owner: Name<'static>,
+    pub class: Class,
     /// `None` for the denial of a whole name.
     pub rtype: Option<RecordType>,
     pub validation: Validation,
@@ -334,9 +335,9 @@ impl Chase {
             });
         }
         let item = self.items[index].clone();
-        let (owner, rtype) = match &item {
-            Item::Set(set) => (set.name().clone(), Some(set.rtype())),
-            Item::Denial { name, qtype, .. } => (name.clone(), *qtype),
+        let (owner, class, rtype) = match &item {
+            Item::Set(set) => (set.name().clone(), set.class(), Some(set.rtype())),
+            Item::Denial { name, qtype, .. } => (name.clone(), Class::IN, *qtype),
         };
         // The operator took the name out of validation, or nothing can be judged: no question.
         let (validation, ttl) = if trust.negative.covering(&owner, trust.system_time).is_some() {
@@ -353,6 +354,7 @@ impl Chase {
         };
         let judged = Judged {
             owner,
+            class,
             rtype,
             validation,
             ttl,

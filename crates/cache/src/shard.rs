@@ -10,12 +10,12 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use ariadne_core::cached::BelowNames;
-use ariadne_core::{CacheKey, Denial, RecordSet};
+use ariadne_core::{CacheKey, Denial, RecordSet, Validation};
 use dns_proto::{Class, Name, RecordType, Ttl};
 use metrics::counter;
 
 use crate::sketch::Sketch;
-use crate::{Cached, NameEntry, telemetry};
+use crate::{Cached, NameEntry, Stored, telemetry};
 
 /// How many entries an eviction looks at before choosing one.
 ///
@@ -82,6 +82,7 @@ pub(crate) struct Incoming {
     /// The time to live after clamping, which is what the entry is stored with.
     pub(crate) ttl: Ttl,
     pub(crate) expires_at: Instant,
+    pub(crate) validation: Validation,
 }
 
 /// A negative answer, and what the shard needs to file it.
@@ -93,6 +94,7 @@ pub(crate) struct Denied {
     pub(crate) denial: Denial,
     pub(crate) ttl: Ttl,
     pub(crate) expires_at: Instant,
+    pub(crate) validation: Validation,
 }
 
 /// A question that could not be answered, and what the shard needs to file it.
@@ -162,10 +164,17 @@ impl Shard {
             hash,
             ttl,
             expires_at,
+            validation,
         } = incoming;
         let cost = Self::cost_of(set.heap_size(), key.heap_size());
+        let stored = Stored {
+            ttl,
+            expires_at,
+            tick: at.tick,
+            validation,
+        };
         self.store(key, hash, cost, at, |entry| {
-            entry.insert(set, ttl, expires_at, at.tick);
+            entry.insert(set, stored);
         })
     }
 
@@ -186,17 +195,22 @@ impl Shard {
             denial,
             ttl,
             expires_at,
+            validation,
         } = denied;
         let cost = Self::cost_of(denial.heap_size(), key.heap_size());
+        let stored = Stored {
+            ttl,
+            expires_at,
+            tick: at.tick,
+            validation,
+        };
         self.store(key, hash, cost, at, |entry| match rtype {
             Some(rtype) => entry.put(
                 rtype,
                 ariadne_core::Value::NoRecordsOfThisType(Box::new(denial)),
-                ttl,
-                expires_at,
-                at.tick,
+                stored,
             ),
-            None => entry.deny(denial, ttl, expires_at, at.tick),
+            None => entry.deny(denial, stored),
         })
     }
 
