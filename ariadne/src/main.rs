@@ -526,6 +526,10 @@ fn start(args: &Args) -> Result<(), Box<dyn std::error::Error>> {
     // (`07-dnssec-validation/05-clock-sanity-gate.md`). It is measured from the start of the
     // process either way.
     let clock = clock::gate(config::Node::LONGEST_GRACE);
+    // What the probe of each reload found about the signatures of each forwarding route. The commit
+    // path writes it and the health endpoint reads it
+    // (`07-dnssec-validation/01-chain-of-trust.md`).
+    let signatures: Arc<ariadne_core::Signatures> = Arc::default();
     {
         // The witness, watched from here rather than after the listeners, so the first answer of a
         // machine whose time client is quick reads `Synchronized` rather than `Unconfirmed`.
@@ -546,6 +550,8 @@ fn start(args: &Args) -> Result<(), Box<dyn std::error::Error>> {
         }),
         metrics: std::sync::OnceLock::new(),
         clock: Arc::clone(&clock),
+        signatures: Arc::clone(&signatures),
+        runtime: runtime.handle().clone(),
     });
 
     // Finish what the last run left half done, before anything else writes.
@@ -809,6 +815,7 @@ fn start(args: &Args) -> Result<(), Box<dyn std::error::Error>> {
             switch: &switch,
             loaded,
             cache: cache_control,
+            signatures: &signatures,
         },
         &roots.runtime.path,
         stopping,
@@ -1394,6 +1401,14 @@ struct Reload {
     /// How far the wall clock is trusted, which one gate answers for the life of the process. Each
     /// revision shortens its window (`07-dnssec-validation/05-clock-sanity-gate.md`).
     clock: Arc<ariadne_core::ClockGate>,
+    /// Which routes answer without the DNSSEC signatures, which the probe of each reload writes and
+    /// the health endpoint reads (`07-dnssec-validation/01-chain-of-trust.md`).
+    signatures: Arc<ariadne_core::Signatures>,
+    /// Where the probe of the routes runs.
+    ///
+    /// A commit can run on the thread that applied the first generation, which is outside the
+    /// runtime, so the handle travels with the reload rather than coming from the current task.
+    runtime: tokio::runtime::Handle,
     /// Where `/metrics` was installed, if it was.
     ///
     /// The exporter installs a process-wide recorder that can be installed once,
@@ -1523,6 +1538,16 @@ impl Reload {
         // change, and not on a path that has nothing to do with either. Found by
         // review.
 
+        // The probe of each route, after the pipeline took this generation's upstreams. It asks the
+        // network, so it runs in a task of its own: this function holds the write lock, and a slow
+        // upstream must not hold it (`07-dnssec-validation/01-chain-of-trust.md`).
+        {
+            let service = self.service.clone();
+            let found = Arc::clone(&self.signatures);
+            self.runtime
+                .spawn(async move { service.probe_signatures(&found).await });
+        }
+
         gauge!(telemetry::RUNNING_REVISION).set(revision_as_f64(snapshot.revision));
 
         tracing::info!(
@@ -1563,6 +1588,8 @@ struct Serving<'a> {
     loaded: std::collections::BTreeMap<blocklist::SourceId, i64>,
     /// The API's end of the channel the cache routes travel over.
     cache: api::cache::CacheControl,
+    /// What the probe of the last reload found about the signatures of each route.
+    signatures: &'a Arc<ariadne_core::Signatures>,
 }
 
 async fn run(
@@ -1580,6 +1607,7 @@ async fn run(
         switch,
         loaded,
         cache,
+        signatures,
     } = serving;
     let snapshot = live.snapshot();
     let listen = snapshot
@@ -1663,6 +1691,7 @@ async fn run(
         }),
         switch: Arc::clone(switch),
         cache: Some(cache),
+        signatures: Some(Arc::clone(signatures)),
     };
     // Outside the refresh-task block below, because the switch exists whether or not anything
     // is keeping a list current.
@@ -2200,6 +2229,8 @@ mod tests {
             walking: std::sync::Mutex::default(),
             metrics: std::sync::OnceLock::new(),
             clock: clock::gate(std::time::Duration::ZERO),
+            signatures: Arc::default(),
+            runtime: runtime.handle().clone(),
         };
 
         // A port the operating system just gave back, because a generation cannot

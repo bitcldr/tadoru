@@ -820,9 +820,33 @@ below.
 **An upstream that strips signatures** breaks every signed name. Some home routers do it, and so do
 some resolvers that do not support EDNS. Each such name is then Bogus with `RrsigsMissing`. So the
 server asks each forwarding route once, at start and at each reload: `. DNSKEY`, with DO and CD set.
-A reply with no RRSIG record marks that route on the health endpoint, and one log line names it. The
-server does not turn validation off by itself. A switch that an answer can flip is a downgrade an
-attacker can make.
+A reply that holds the keys and no RRSIG over them marks that route on the health endpoint, and one
+log line names it. The server does not turn validation off by itself. A switch that an answer can
+flip is a downgrade an attacker can make.
+
+Four rules keep the report honest.
+
+- Each route gets one of three outcomes, not two. A route that brought no key back is named apart
+  from one that stripped the signatures, in `no_answer`. It answered nothing, or a failure code, or a
+  reply with no DNSKEY record of the root. Nothing is known about such a route, and a router that
+  drops the probe must not read as a route that passed it, so `ok` is false while that list holds
+  anything.
+- The recursive route is not asked. It talks to the authoritative servers themselves, so there is no
+  middle box between it and the keys. It still counts as a route that validates.
+- The report carries the revision it came from, and an older probe cannot overwrite a newer report.
+  Two quick reloads have two probes in flight, and the slower one can be the older one.
+- The `dnssec` object of the health answer is absent where no route validates, and absent until the
+  first probe of a start finishes. An operator must not read `ok` from a server that validates
+  nothing.
+
+A signature over another type does not count. The probe looks for an RRSIG whose covered type is
+DNSKEY, on a record of the root in class IN. An upstream that strips the keys' own signature and
+leaves another one in the answer is still an upstream that strips it.
+
+The probe runs in a task of its own, after the commit installs the new upstreams. The commit holds
+the write lock, and a slow upstream must not hold it with the commit. `ariadne_core::Signatures`
+carries the report, because the pipeline writes it and the API reads it. The question does not count
+as a chain question, because a reload is not validation work.
 
 ### What goes out
 
@@ -1363,7 +1387,7 @@ The order is the build order. Each line is one commit.
 - [x] The `dnssec` column of the query log filled, and `manual/query-log.md` naming its five words.
       `Validation::word` is the one place a state becomes a word, and the API and the metric label
       read it too. `Fault::word` is the same for a fault.
-- [ ] The probe of each forwarding route for signatures, the health endpoint and the log line.
+- [x] The probe of each forwarding route for signatures, the health endpoint and the log line.
 - [x] The three counters, with the labels above. `DNSSEC_VALIDATIONS` and `DNSSEC_BOGUS` are
       counted where the answer is written, and `DNSSEC_CHAIN_QUESTIONS` in `Forwarder::ask_chain`.
       A Bogus answer writes its one `debug` line there as well.
@@ -1451,7 +1475,10 @@ signing is phase 11.
 - **A new upstream list builds new chain stores.** A link learned from one fixture is gone after a
   reload to another.
 - **The probe marks a stripping upstream.** A fixture that removes every RRSIG makes the health
-  endpoint name the route.
+  endpoint name the route, by `upstreams` for the ordinary route and by the suffix for a
+  `[[forward]]`. A fixture that brings no key back is named in `no_answer` instead. A fixture whose
+  only signature covers another type is a stripping upstream. The recursive route is asked nothing at
+  all, and an older probe cannot overwrite a newer report.
 
 **What the client gets, in `pipeline`.** Each test reads the response the writer built.
 
