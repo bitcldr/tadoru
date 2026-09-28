@@ -295,6 +295,8 @@ pub struct FlushCounts {
     pub tailored: usize,
     /// Zone cuts.
     pub delegations: usize,
+    /// Links of the chains of trust, which is what the signature check proved about a zone.
+    pub links: usize,
 }
 
 /// What a flush removed.
@@ -401,7 +403,7 @@ pub(crate) async fn browse(
     tag = "cache",
     request_body(content = FlushCache, description = "What to flush", example = json!({"name": "example.com", "below": true})),
     responses(
-        (status = 200, body = CacheFlushed, description = "The flush ran, and the answer counts what it removed", example = json!({"flushed": {"answers": 3, "tailored": 1, "delegations": 1}})),
+        (status = 200, body = CacheFlushed, description = "The flush ran, and the answer counts what it removed", example = json!({"flushed": {"answers": 3, "tailored": 1, "delegations": 1, "links": 2}})),
         (status = 400, body = Problem, content_type = "application/problem+json", description = "No body, or a body that is not JSON"),
         (status = 401, body = Problem, content_type = "application/problem+json", description = "No credentials, or credentials this server does not accept"),
         (status = 403, body = Problem, content_type = "application/problem+json", description = "A caller whose role does not include this"),
@@ -469,14 +471,15 @@ pub(crate) async fn flush(
         answers,
         tailored,
         delegations,
+        links,
     } = outcome.flushed;
     match name.filter(|_| named) {
         Some(name) => tracing::warn!(
-            caller = %caller.id, reach, %name, answers, tailored, delegations,
+            caller = %caller.id, reach, %name, answers, tailored, delegations, links,
             "the cache was flushed"
         ),
         None => tracing::warn!(
-            caller = %caller.id, reach, answers, tailored, delegations,
+            caller = %caller.id, reach, answers, tailored, delegations, links,
             "the cache was flushed"
         ),
     }
@@ -486,6 +489,7 @@ pub(crate) async fn flush(
                 answers,
                 tailored,
                 delegations,
+                links,
             },
         })
         .into_response(),
@@ -781,6 +785,7 @@ mod tests {
                             answers: 1,
                             tailored: 1,
                             delegations: 1,
+                            links: 1,
                         };
                         let _ = flush.reply.send(FlushOutcome { flushed, on_disk });
                     }
@@ -905,7 +910,7 @@ mod tests {
             assert_eq!(status, StatusCode::OK, "{body}: {answered}");
             assert_eq!(
                 answered,
-                r#"{"flushed":{"answers":1,"tailored":1,"delegations":1}}"#
+                r#"{"flushed":{"answers":1,"tailored":1,"delegations":1,"links":1}}"#
             );
         }
         for body in [

@@ -36,6 +36,9 @@ pub struct Flushed {
     pub tailored: usize,
     /// Zone cuts of the delegation store.
     pub delegations: usize,
+    /// Links of the chains of trust, in every store
+    /// (`07-dnssec-validation/01-chain-of-trust.md`).
+    pub links: usize,
 }
 
 /// How many flushes this server ran, so a resolution that started before one stores nothing
