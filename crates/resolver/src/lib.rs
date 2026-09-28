@@ -1,3 +1,4 @@
+pub mod anchors;
 pub mod assemble;
 pub mod cacheable;
 pub mod case;
@@ -28,6 +29,7 @@ pub mod telemetry;
 pub mod upstream;
 pub mod walk;
 
+pub use anchors::{AnchorKey, Anchors, BuiltIn, ROOT_ANCHORS, TrustAnchors};
 pub use assemble::{CachedAnswer, Due, assemble, assemble_reaching, assemble_stale, due_at};
 pub use cacheable::{Cacheable, cacheable};
 pub use case::CaseMarks;
