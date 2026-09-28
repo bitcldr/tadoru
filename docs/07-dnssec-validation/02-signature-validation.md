@@ -1064,10 +1064,10 @@ the part named here.
       the example order of RFC 4034 section 6.1 as a test of hand-written names.
 - [x] `RData::write_canonical` over every typed variant, the legacy layouts, DNAME and A6. HINFO and
       every other unknown type written as they arrived.
-- [ ] `RData::write_canonical` for the typed DNSSEC variants (needs the typed records from
+- [x] `RData::write_canonical` for the typed DNSSEC variants (needs the typed records from
       `01-chain-of-trust.md`, and the NSEC type from `03-denial-of-existence.md`). RRSIG, DNSKEY
-      and DS landed with the task above, because the writer matches every variant. NSEC and NSEC3
-      wait on their types.
+      and DS landed with the task above, because the writer matches every variant. NSEC, NSEC3 and
+      NSEC3PARAM landed with their types. An NSEC keeps the case of its Next Domain Name.
 - [x] The fuzz target `canonical_write` in `crates/dns-proto/fuzz`, with seeds from each typed
       variant and each legacy type. It holds three properties. It never panics. The canonical form
       of a parsed canonical form is the same bytes. Two payloads that differ only in the case of a
