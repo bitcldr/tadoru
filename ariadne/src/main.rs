@@ -742,6 +742,7 @@ fn start(args: &Args) -> Result<(), Box<dyn std::error::Error>> {
         service.clone(),
         Arc::clone(&cache),
         Arc::clone(&live),
+        Arc::clone(&clock),
         &roots.state.path,
     );
 

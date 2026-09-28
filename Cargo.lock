@@ -152,6 +152,7 @@ dependencies = [
  "cache",
  "clap",
  "config",
+ "dns-proto",
  "http-body-util",
  "hyper",
  "hyper-util",
