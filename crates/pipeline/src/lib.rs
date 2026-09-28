@@ -2417,11 +2417,18 @@ impl DnsService {
         let question = &request.questions[0];
         // The destination the target's own suffix names, and the ordinary list otherwise. The chase
         // is an ordinary query rather than a path beside one, so an alias into a forwarded suffix
-        // goes where that suffix says (`12-reverse-forwarding.md`).
-        let chosen = policy
-            .forward_for(&target)
-            .map(|(_, forwarder)| Arc::clone(forwarder))
-            .or_else(|| policy.forwarder.clone());
+        // goes where that suffix says (`12-reverse-forwarding.md`). The route is the one the caller
+        // read, so a DS query with DO for `home.arpa` goes to the ordinary list here too, and not
+        // to a forward for that suffix. Found by review.
+        let chased = Question {
+            name: target.clone(),
+            qtype: question.qtype,
+            qclass: question.qclass,
+        };
+        let chosen = match policy.route(&chased, dnssec_ok(request)) {
+            Route::Forwarded(forwarder) => Some(Arc::clone(forwarder)),
+            Route::Upstream | Route::Zone(_) => policy.forwarder.clone(),
+        };
         let Some(forwarder) = chosen else {
             return Answer::authoritative(aliases);
         };
@@ -2452,18 +2459,14 @@ impl DnsService {
         // What the client reads is still the answer-side test's own answer, because that runs on
         // the way out and replaces the chain with the blocked shape for the name that was asked.
         // This one decides whether a query leaves, not what comes back.
-        let asked = Question {
-            name: target.clone(),
-            qtype: question.qtype,
-            qclass: question.qclass,
-        };
+        //
         // The switch is read here, because `blocked` does not: `decide` reads it above this
         // path. Without it a local alias to a listed target stayed blocked while an operator
         // had blocking turned off. Found by review, in the first version of this fix.
         if !self.switch_is_off()
             && deciding.asker.group.cname_blocking
             && let (Some(blocked), _) = self.blocked(
-                &asked,
+                &chased,
                 deciding.client,
                 deciding.asker.group,
                 policy,
@@ -12443,6 +12446,42 @@ mod tests {
             RData::A([198, 51, 100, 42].into()),
             "the destination of the target's suffix answered"
         );
+    }
+
+    /// An alias to `home.arpa`, asked for DS with DO, is chased by the route the caller read. RFC
+    /// 8375 sends that question to the ordinary list, so a forward for `home.arpa` hears nothing.
+    #[tokio::test]
+    async fn an_alias_to_home_arpa_asks_for_its_ds_where_the_rule_says() {
+        let (router, bits) = bits_router([198, 51, 100, 42]).await;
+        let ordinary = fake_upstream([203, 0, 113, 7]).await;
+        let mine = "$TTL 300\n\
+                    @    IN SOA   ns.example.test. admin.example.test. ( 1 3600 600 604800 300 )\n\
+                    @    IN NS    ns.example.test.\n\
+                    home IN CNAME home.arpa.\n";
+        let service = forwarding_suffixes(
+            served_zones_from(&[("example-test", "example.test.", mine)]),
+            vec![forward_to("home.arpa", router)],
+            vec![ordinary],
+        );
+        let query = query_with_dnssec_ok(b"\x04home\x07example\x04test\x00", RecordType::DS);
+        let mut out = Vec::new();
+        service
+            .handle(&query, context(Transport::Udp), &mut out)
+            .await;
+        let message = Message::parse(&out).unwrap();
+        assert!(
+            matches!(message.answers[0].rdata, RData::Cname(_)),
+            "{message:?}"
+        );
+        assert!(bits.lock().unwrap().is_empty(), "the forward heard nothing");
+
+        // Without DO, the forward answers for its suffix as before.
+        let plain = query_for(b"\x04home\x07example\x04test\x00", RecordType::DS);
+        let mut out = Vec::new();
+        service
+            .handle(&plain, context(Transport::Udp), &mut out)
+            .await;
+        assert_eq!(bits.lock().unwrap().len(), 1, "the forward's own question");
     }
 
     /// The four classes hold their order, in one test, over one revision.
