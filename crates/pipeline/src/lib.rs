@@ -1752,6 +1752,11 @@ impl DnsService {
         let (source, upstream) = (answer.source, answer.upstream.clone());
         let blocked = answer.blocked.clone();
 
+        // What the answer's state lets this client read, by its own DO, CD and AD bits: the table of
+        // `07-dnssec-validation/01-chain-of-trust.md`.
+        let qtype = request.questions.first().map(|question| question.qtype);
+        let (answer, authentic) = written(answer, qtype, Asked::of(&request));
+
         let mut response = Message::response_to(&request, ctx.max_udp_payload);
         // The option mirrors the query: none in, none out, and one in, one out, with FAMILY,
         // SOURCE and ADDRESS copied and SCOPE set to what this server used, which is nothing,
@@ -1774,6 +1779,7 @@ impl DnsService {
         response.flags = response
             .flags
             .with_authoritative(answer.authoritative)
+            .with_authentic_data(authentic)
             // We offer recursion when a forwarder is configured and this client is one we
             // resolve for. Saying so is what tells a client it can ask us for names we do not
             // own, so a client outside the list reads a clear bit rather than an offer this
@@ -2304,6 +2310,14 @@ impl DnsService {
                 deciding.asker(),
             )
             .await;
+        // The aliases of a zone here are not judged, so the answer is no stronger than
+        // `Unchecked`. A Bogus target stays Bogus.
+        let verdict = chased.verdict.clone().map(|verdict| resolver::Verdict {
+            validation: verdict
+                .validation
+                .weakest(ariadne_core::Validation::Unchecked),
+            ..verdict
+        });
         Answer {
             rcode: chased.rcode,
             records: aliases.into_iter().chain(chased.records).collect(),
@@ -2313,6 +2327,7 @@ impl DnsService {
             authorities: chased.authorities,
             // Still true about the question's name, whoever answered for the target.
             authoritative: true,
+            verdict,
             ..chased
         }
     }
@@ -3253,7 +3268,9 @@ impl DnsService {
             // again. Found by review.
             // The kind is never read here: such a query neither reads nor writes the cache, so no
             // stale data stands behind it.
-            if answer.failed {
+            // A client with CD set gets the data of a Bogus answer, so it met no failure.
+            let served = request.checking_disabled && bogus(answer.verdict.as_ref());
+            if answer.failed && !served {
                 answer.costly = answer.costly.or(Some(Cost::Question));
             }
             return answer;
@@ -3627,7 +3644,9 @@ impl Forwarder {
                     upstream: None,
                     cacheable: kept.sets,
                     denial: kept.denial,
-                    failed,
+                    // A Bogus answer is a failed resolution to the failure cache and to
+                    // serve-stale (`07-dnssec-validation/01-chain-of-trust.md`).
+                    failed: failed || bogus(verdict.as_ref()),
                     records: reply.answers,
                     authorities: reply.authorities,
                     // Never. We are repeating somebody else's answer, and AA
@@ -3806,6 +3825,7 @@ impl Forwarder {
         match walk.resolve(request, deadline).await {
             Ok(walked) => {
                 let verdict = walked.verdict;
+                let failed = bogus(verdict.as_ref());
                 let reply = walked.reply;
                 let kept = cacheable(&reply, &request.question);
                 // The SCOPE the servers returned to the client subnet option, which the walk
@@ -3824,7 +3844,7 @@ impl Forwarder {
                     upstream: None,
                     cacheable: kept.sets,
                     denial: kept.denial,
-                    failed: false,
+                    failed,
                     records: reply.answers,
                     authorities: reply.authorities,
                     // Never. This server walked to the answer and does not hold the zone.
@@ -3971,6 +3991,71 @@ fn counted_hit(found: resolver::CachedAnswer) -> resolver::CachedAnswer {
         counter!(cache::telemetry::NEGATIVE_HITS, "kind" => kind).increment(1);
     }
     found
+}
+
+/// Whether a verdict says the answer failed validation.
+fn bogus(verdict: Option<&resolver::Verdict>) -> bool {
+    verdict.is_some_and(|verdict| matches!(verdict.validation, ariadne_core::Validation::Bogus(_)))
+}
+
+/// The client's own DNSSEC bits, read from its query. The bits of an outgoing query are this
+/// server's where it validates, so these travel to the writer on their own
+/// (`07-dnssec-validation/01-chain-of-trust.md`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct Asked {
+    /// DO: the client wants the DNSSEC records (RFC 3225).
+    dnssec_ok: bool,
+    /// CD: the client wants the data, even data that failed validation (RFC 4035 section 3.2.2).
+    checking_disabled: bool,
+    /// AD in a query: the client reads the AD bit of the answer (RFC 6840 section 5.7).
+    authentic_data: bool,
+}
+
+impl Asked {
+    fn of(query: &Message<'_>) -> Self {
+        Self {
+            dnssec_ok: dnssec_ok(query),
+            checking_disabled: query.flags.checking_disabled(),
+            authentic_data: query.flags.authentic_data(),
+        }
+    }
+}
+
+/// The answer as this client gets it, and whether its AD bit is set.
+///
+/// A Bogus answer is SERVFAIL to a client with CD clear, and the data to one with CD set (RFC
+/// 4035 section 5.5). AD is set for a Secure answer alone, and only for a client that set DO or AD
+/// (RFC 6840 section 5.8). AD says every set of both sections is Secure (RFC 4035 section 3.2.3).
+/// The authority section of a positive answer is not judged, so AD waits where it holds anything.
+/// A denial's holds its SOA and its proof alone. A stale answer sets no AD, because nothing yet ends
+/// its stale window at its signatures. Every other state is the data with AD clear. That covers an
+/// answer this server wrote itself, which is `Unchecked`.
+fn written(mut answer: Answer<'_>, qtype: Option<RecordType>, asked: Asked) -> (Answer<'_>, bool) {
+    let validation = answer.validation();
+    if matches!(validation, ariadne_core::Validation::Bogus(_)) && !asked.checking_disabled {
+        answer.rcode = Rcode::SERVFAIL;
+        answer.records = Vec::new();
+        answer.authorities = Vec::new();
+        return (answer, false);
+    }
+    let positive = answer.rcode == Rcode::NOERROR
+        && answer.records.iter().any(|record| {
+            qtype.is_some_and(|qtype| record.record_type() == qtype || qtype == RecordType::ANY)
+        });
+    let judged = match positive {
+        true => answer.authorities.is_empty(),
+        false => answer.authorities.iter().all(|record| {
+            matches!(
+                record.record_type(),
+                RecordType::SOA | RecordType::NSEC | RecordType::NSEC3 | RecordType::RRSIG
+            )
+        }),
+    };
+    let authentic = validation == ariadne_core::Validation::Secure
+        && judged
+        && answer.source != Source::Stale
+        && (asked.dnssec_ok || asked.authentic_data);
+    (answer, authentic)
 }
 
 /// The answer where the chain of trust cannot be built: a chain question got no answer, or the
@@ -10767,6 +10852,47 @@ mod tests {
         };
         // After the scrub of the client that led, which set no DO, so the signature is gone.
         assert_eq!(bad.answers.len(), 1, "the record");
+    }
+
+    /// The writer's table: a Secure answer sets AD for a client that set DO or AD, and for no
+    /// other. A Bogus answer is SERVFAIL with CD clear, and the data with AD clear with CD set.
+    #[tokio::test]
+    async fn the_writer_reads_the_state_and_the_clients_bits() {
+        let wire = b"\x03www\x07example\x00";
+        let with_flag = |bit: u8| {
+            let mut query = query_for(wire, RecordType::A);
+            query[3] |= bit;
+            query
+        };
+        let (service, _) =
+            signed_forwarding(|example| example.sign(vec![a_record("www.example")])).await;
+        let plain = answer_from(&service, &query_for(wire, RecordType::A)).await;
+        assert_eq!(plain.rcode(), Rcode::NOERROR);
+        assert!(!plain.flags.authentic_data(), "no DO and no AD");
+        let dnssec = answer_from(&service, &query_with_dnssec_ok(wire, RecordType::A)).await;
+        assert!(dnssec.flags.authentic_data(), "DO");
+        let ad = answer_from(&service, &with_flag(0x20)).await;
+        assert!(ad.flags.authentic_data(), "AD in the query, from the cache");
+
+        let (service, _) = signed_forwarding(|example| {
+            let mut signed = example.sign(vec![a_record("www.example")]);
+            signed[0] = Record {
+                rdata: RData::A([192, 0, 2, 99].into()),
+                ..signed[0].clone()
+            };
+            signed
+        })
+        .await;
+        let refused = answer_from(&service, &query_for(wire, RecordType::A)).await;
+        assert_eq!(refused.rcode(), Rcode::SERVFAIL);
+        assert!(refused.answers.is_empty());
+        let checking_disabled = answer_from(&service, &with_flag(0x10)).await;
+        assert_eq!(checking_disabled.rcode(), Rcode::NOERROR);
+        assert!(
+            !checking_disabled.answers.is_empty(),
+            "the data, with CD set"
+        );
+        assert!(!checking_disabled.flags.authentic_data());
     }
 
     /// A DS question for the apex of a `[[forward]]` goes to the ordinary route, because DS is data
