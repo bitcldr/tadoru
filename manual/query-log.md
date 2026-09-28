@@ -60,6 +60,15 @@ empty under `applied` too, so `policy` names only one reason among them.
 A row written before this column existed reads `applied`, because nothing recorded what a
 build that old did not know to ask.
 
+Every row carries `dnssec`, the state the signature check reached. `secure` means a chain of
+signatures runs from the root's keys to the answer. `insecure` means a proof says the zone is not
+signed. `bogus` means a chain has to run to it and is broken. Such a row went out as SERVFAIL, unless the
+client set the CD bit to ask for the data anyway.
+`indeterminate` means this server cannot decide, which is a clock it does not trust or a trust
+point it lost. `unchecked` means nobody looked, which is the answer of a server with
+`dnssec_validation` off. The column is empty for an answer this server wrote itself: a zone it
+holds, a blocked name, and a refusal.
+
 There is a column for the upstream that answered, and nothing fills it in yet. The reply
 does not carry which address gave it, and reporting that is still to be built.
 

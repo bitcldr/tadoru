@@ -553,6 +553,24 @@ pub enum Fault {
     Budget,
 }
 
+impl Fault {
+    /// The word a metric label and a log line write for this fault.
+    pub const fn word(self) -> &'static str {
+        match self {
+            Self::Signature => "signature",
+            Self::Expired => "expired",
+            Self::NotYetValid => "not_yet_valid",
+            Self::RrsigsMissing => "rrsigs_missing",
+            Self::DnskeyMissing => "dnskey_missing",
+            Self::NoZoneKey => "no_zone_key",
+            Self::DsMismatch => "ds_mismatch",
+            Self::SignerOutside => "signer_outside",
+            Self::NsecMissing => "nsec_missing",
+            Self::Budget => "budget",
+        }
+    }
+}
+
 /// Why this server cannot decide.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Undecided {
@@ -564,6 +582,18 @@ pub enum Undecided {
 }
 
 impl Validation {
+    /// The one word this state is written with: in the query log's `dnssec` column, in the API and
+    /// in a metric label (`07-dnssec-validation/01-chain-of-trust.md`).
+    pub const fn word(self) -> &'static str {
+        match self {
+            Self::Unchecked => "unchecked",
+            Self::Secure => "secure",
+            Self::Insecure(_) => "insecure",
+            Self::Bogus(_) => "bogus",
+            Self::Indeterminate(_) => "indeterminate",
+        }
+    }
+
     /// The state of an answer that holds both sets: the weaker of the two.
     ///
     /// Bogus is weakest, then Indeterminate, then Unchecked, then Insecure, then Secure. So an

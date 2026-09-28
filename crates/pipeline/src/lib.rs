@@ -1792,6 +1792,38 @@ impl DnsService {
         let (source, upstream) = (answer.source, answer.upstream.clone());
         let blocked = answer.blocked.clone();
 
+        // One line and one count per answer judged, before the writer takes what this client may
+        // not read (`07-dnssec-validation/01-chain-of-trust.md`).
+        // The state of an answer somebody else gave. `Unchecked` where no route validated it,
+        // which is a server with the switch off. An answer this server wrote itself was judged by
+        // nobody, so it has no state at all.
+        let validation = match answer.source {
+            Source::Local | Source::Blocked => None,
+            _ => Some(
+                answer
+                    .verdict
+                    .as_ref()
+                    .map_or(ariadne_core::Validation::Unchecked, |verdict| {
+                        verdict.validation
+                    }),
+            ),
+        };
+        if let Some(state) = validation {
+            counter!(telemetry::DNSSEC_VALIDATIONS, "state" => state.word()).increment(1);
+            if let ariadne_core::Validation::Bogus(fault) = state {
+                counter!(telemetry::DNSSEC_BOGUS, "fault" => fault.word()).increment(1);
+                match policy.settings.store_names {
+                    true => tracing::debug!(
+                        question = %request.questions[0].name,
+                        fault = fault.word(),
+                        "an answer failed DNSSEC validation"
+                    ),
+                    false => {
+                        tracing::debug!(fault = fault.word(), "an answer failed DNSSEC validation")
+                    }
+                }
+            }
+        }
         // What the answer's state lets this client read, by its own DO, CD and AD bits: the table of
         // `07-dnssec-validation/01-chain-of-trust.md`.
         let qtype = request.questions.first().map(|question| question.qtype);
@@ -1889,12 +1921,15 @@ impl DnsService {
                     upstream: None,
                     blocked: None,
                     policy: applied,
+                    // The answer was replaced by a failure this server wrote, which nobody judged.
+                    validation: None,
                 },
                 false => Outcome {
                     source,
                     upstream,
                     blocked,
                     policy: applied,
+                    validation,
                 },
             };
             log.record(row_for(
@@ -3830,6 +3865,16 @@ impl Forwarder {
     /// or from the walk. `None` where no usable reply came. Nothing here judges it, because the
     /// chase checks the sets it asked for itself. It reads no cache and writes none.
     async fn ask_chain(&self, question: &Question<'static>) -> Option<Message<'static>> {
+        let kind = match question.qtype {
+            RecordType::DS => "ds",
+            RecordType::DNSKEY => "dnskey",
+            _ => "soa",
+        };
+        let route = match self.suffix {
+            Some(_) => "forward",
+            None => "ordinary",
+        };
+        counter!(telemetry::DNSSEC_CHAIN_QUESTIONS, "type" => kind, "route" => route).increment(1);
         let request = Request {
             dnssec_ok: true,
             checking_disabled: true,
@@ -4435,6 +4480,10 @@ fn dnssec_ok(request: &Message<'_>) -> bool {
 #[derive(Debug, Clone)]
 struct Outcome {
     source: Source,
+    /// The DNSSEC state of the answer, where a route judged it. `None` for an answer this server
+    /// wrote itself, and for a server with validation off
+    /// (`07-dnssec-validation/01-chain-of-trust.md`).
+    validation: Option<ariadne_core::Validation>,
     /// Which upstream answered, when one did.
     upstream: Option<String>,
     /// Which rule blocked it, when one did.
@@ -4495,6 +4544,7 @@ fn row_for(
         upstream,
         blocked,
         policy,
+        validation,
     } = outcome;
     let question = request.questions.first();
     // When the query **arrived**, which is what a range query asks about. The clock
@@ -4549,6 +4599,9 @@ fn row_for(
             .as_ref()
             .filter(|_| settings.store_clients)
             .map(|_| asker.group.name.as_str().to_owned()),
+        // The state the chain of trust judged, in one word. Empty for an answer this server wrote
+        // itself and for a server with validation off (`07-dnssec-validation/01-chain-of-trust.md`).
+        dnssec: validation.map(|state| state.word().to_owned()),
         ..state::QueryRow::new(
             arrived,
             question.map_or(0, |question| question.qtype.value()),
@@ -10989,6 +11042,49 @@ mod tests {
             after,
             "every combination read the cache"
         );
+    }
+
+    /// The query log's `dnssec` column holds the state in one word, and an answer this server
+    /// wrote itself leaves it empty.
+    #[tokio::test]
+    async fn the_query_log_records_the_state() {
+        use ariadne_core::{Fault, Undecided, Unsigned, Validation};
+        for (state, word) in [
+            (Validation::Secure, "secure"),
+            (Validation::Insecure(Unsigned::Proved), "insecure"),
+            (Validation::Bogus(Fault::Signature), "bogus"),
+            (Validation::Indeterminate(Undecided::Clock), "indeterminate"),
+            (Validation::Unchecked, "unchecked"),
+        ] {
+            assert_eq!(state.word(), word);
+        }
+        let wire = b"\x03www\x07example\x00";
+        let (service, _) =
+            signed_forwarding(|example| example.sign(vec![a_record("www.example")])).await;
+        let dir = tempfile::tempdir().unwrap();
+        let telemetry = query_log(dir.path());
+        let service = service.with_query_log(telemetry.log.clone());
+        answer_from(&service, &query_for(wire, RecordType::A)).await;
+        let rows = wait_for_rows(&telemetry.store, 1);
+        assert_eq!(rows[0].dnssec.as_deref(), Some("secure"));
+
+        // An answer this server wrote itself was judged by nobody.
+        let zone = serving(zoned(), Vec::new()).with_query_log(telemetry.log.clone());
+        answer_from(
+            &zone,
+            &query_for(b"\x03nas\x07example\x04test\x00", RecordType::A),
+        )
+        .await;
+        let rows = wait_for_rows(&telemetry.store, 2);
+        assert_eq!(rows[0].dnssec, None, "the newest row first");
+
+        // An answer from elsewhere with the switch off reads `unchecked`: nobody looked, and that
+        // is not the same as an answer this server wrote.
+        let upstream = fake_upstream([192, 0, 2, 9]).await;
+        let off = serving(zoned(), vec![upstream]).with_query_log(telemetry.log.clone());
+        answer_from(&off, &query_for(b"\x03www\x07example\x00", RecordType::A)).await;
+        let rows = wait_for_rows(&telemetry.store, 3);
+        assert_eq!(rows[0].dnssec.as_deref(), Some("unchecked"));
     }
 
     /// The writer's table: a Secure answer sets AD for a client that set DO or AD, and for no
