@@ -61,6 +61,10 @@ pub enum Above<'a> {
     Anchor,
     /// The parent zone whose DS set or denial the chase read, with the keys of its link.
     Zone(&'a Name<'a>),
+    /// The same, where another route's store holds the parent, with its link as that store holds
+    /// it. A private zone under a signed public name is the case: the forward's store holds the
+    /// zone, and the ordinary route's store holds its parent.
+    Held(&'a Name<'a>, &'a Proved),
 }
 
 impl Link {
@@ -201,7 +205,9 @@ impl Chain {
             (Link::Secure { keys }, _) => {
                 keys.rtype() == RecordType::DNSKEY && *keys.name() == apex
             }
-            (Link::Inside { apex: zone }, Above::Zone(parent)) => zone == parent,
+            (Link::Inside { apex: zone }, Above::Zone(parent) | Above::Held(parent, _)) => {
+                zone == parent
+            }
             (Link::Inside { .. }, Above::Anchor) => false,
             (Link::Insecure(_) | Link::Bogus(_), _) => true,
         };
@@ -213,13 +219,21 @@ impl Chain {
             _ => lives,
         };
         let mut expires_at = now + lives;
-        if let Above::Zone(parent) = above {
+        let parent = match above {
+            Above::Anchor => None,
+            Above::Zone(parent) => {
+                let Some(held) = self.get(parent, now) else {
+                    return false;
+                };
+                Some((parent, held))
+            }
+            Above::Held(parent, held) if held.expires_at > now => Some((parent, held.clone())),
+            Above::Held(..) => return false,
+        };
+        if let Some((parent, held)) = parent {
             if !strictly_below(&apex, parent) {
                 return false;
             }
-            let Some(held) = self.get(parent, now) else {
-                return false;
-            };
             if !link.follows(held.link()) {
                 return false;
             }
@@ -619,6 +633,57 @@ mod tests {
             child.expires_at(),
             now + short,
             "the root bounds the grandchild too"
+        );
+    }
+
+    /// A zone whose parent another route's store holds hangs under the parent's link as that
+    /// store holds it, and ends no later than it. A dead or Bogus parent carries nothing.
+    #[test]
+    fn a_parent_held_by_another_store_bounds_its_child() {
+        let now = Instant::now();
+        let public = Chain::default();
+        let private = Chain::new(Chain::FORWARD_BYTES);
+        let short = Duration::from_secs(60);
+        assert!(public.insert(name("."), keys(".", 1, 32), short, Above::Anchor, now));
+        let parent = public.get(&name("."), now).unwrap();
+        assert!(private.insert(
+            name("corp"),
+            keys("corp", 1, 32),
+            HOUR,
+            Above::Held(&name("."), &parent),
+            now
+        ));
+        assert_eq!(
+            private.get(&name("corp"), now).unwrap().expires_at(),
+            now + short
+        );
+        assert!(
+            !private.insert(
+                name("lab"),
+                keys("lab", 1, 32),
+                HOUR,
+                Above::Held(&name("."), &parent),
+                now + short
+            ),
+            "a dead parent"
+        );
+        assert!(public.insert(
+            name("bad"),
+            Link::Bogus(Fault::Signature),
+            HOUR,
+            Above::Anchor,
+            now
+        ));
+        let bogus = public.get(&name("bad"), now).unwrap();
+        assert!(
+            !private.insert(
+                name("x.bad"),
+                keys("x.bad", 1, 32),
+                HOUR,
+                Above::Held(&name("bad"), &bogus),
+                now
+            ),
+            "a Bogus parent"
         );
     }
 

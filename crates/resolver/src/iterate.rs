@@ -521,6 +521,20 @@ impl Iteration {
         })
     }
 
+    /// Walk to the reply for one chain question of another driver, and judge nothing of it: the
+    /// chase that asked checks the sets itself. The forwarding driver asks the walk this way for a
+    /// chain question its route sends to the walk (`07-dnssec-validation/01-chain-of-trust.md`).
+    pub async fn resolve_unjudged(
+        &self,
+        request: &Request<'_>,
+        deadline: Instant,
+    ) -> Result<Message<'static>, IterationError> {
+        let seen = self.flushes.as_ref().map(|flushes| flushes.seen());
+        let mut walk = Walk::new(self.limits).seeing(seen);
+        let resolved = self.walk(&mut walk, request, deadline, None).await?;
+        Ok(reply_of(request, resolved))
+    }
+
     /// One walk, from the closest zone the store knows down to an answer or a denial.
     ///
     /// An alias sends it back to the store for the target, because the zone that held the alias
