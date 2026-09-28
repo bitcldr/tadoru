@@ -31,7 +31,7 @@ pub mod upstream;
 pub mod walk;
 pub mod wall;
 
-pub use anchors::{AnchorKey, Anchors, BuiltIn, ROOT_ANCHORS, TrustAnchors};
+pub use anchors::{AnchorKey, Anchors, BuiltIn, Change, ROOT_ANCHORS, TrustAnchors};
 pub use assemble::{CachedAnswer, Due, assemble, assemble_reaching, assemble_stale, due_at};
 pub use cacheable::{Cacheable, cacheable};
 pub use case::CaseMarks;

@@ -3,6 +3,7 @@
 //! See `docs/07-dnssec-validation/04-trust-anchors.md`.
 
 use std::sync::Arc;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use arc_swap::ArcSwap;
@@ -73,7 +74,7 @@ impl BuiltIn {
 /// A key matches a DNSKEY where the algorithm and the public key are equal. The flags and the key
 /// tag play no part, because the REVOKE bit changes both, and a revoked key has to match the anchor
 /// it was.
-#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub struct AnchorKey {
     algorithm: Algorithm,
     public_key: Box<[u8]>,
@@ -186,26 +187,109 @@ impl TrustAnchors {
             Trust::Deleted => Vec::new(),
         }
     }
+
+    /// The anchors as bytes, for the header of a cache snapshot, which a load compares byte for
+    /// byte (`06-advanced-cache/03-persistent-cache.md`).
+    ///
+    /// Two anchors that trust the same keys write the same bytes: the keys go in sorted order, and
+    /// a key twice goes once. The key tag stays out, because the key decides it. `Deleted` is a
+    /// byte of its own, so it never equals a list, and an empty list is not `Deleted` either.
+    pub fn to_bytes(&self) -> Vec<u8> {
+        match &self.0 {
+            Trust::Keys(keys) => {
+                let mut keys: Vec<&AnchorKey> = keys.iter().collect();
+                keys.sort();
+                keys.dedup();
+                let mut out = vec![KEYS];
+                for key in keys {
+                    out.push(key.algorithm.value());
+                    // A public key comes from a DNSKEY, whose data a u16 bounds, so this length is
+                    // exact.
+                    let length = u32::try_from(key.public_key.len()).unwrap_or(u32::MAX);
+                    out.extend_from_slice(&length.to_le_bytes());
+                    out.extend_from_slice(&key.public_key);
+                }
+                out
+            }
+            Trust::Deleted => vec![DELETED],
+        }
+    }
 }
+
+/// The first byte of [`TrustAnchors::to_bytes`] for a list of keys.
+const KEYS: u8 = 1;
+/// The first byte of [`TrustAnchors::to_bytes`] for a trust point deleted.
+const DELETED: u8 = 2;
 
 /// The trust anchors of the running server, which the anchor task writes and the chain reads
 /// lock-free, once per check of the root's key set.
+///
+/// A change of the anchors moves one count as it begins, before the new anchors are in place, and
+/// another as it ends, after the flush that goes with them. While the two differ, the cache holds
+/// answers that the old anchors proved beside the new anchors, so a copy of the cache taken then
+/// has no anchors it was written under. [`Anchors::unchanged`] reads both counts before a copy, and
+/// the first again after it (`07-dnssec-validation/04-trust-anchors.md`).
 #[derive(Debug)]
-pub struct Anchors(ArcSwap<TrustAnchors>);
+pub struct Anchors {
+    now: ArcSwap<TrustAnchors>,
+    begun: AtomicU64,
+    ended: AtomicU64,
+}
+
+/// A change of the anchors that runs, from [`Anchors::change`]. The anchor task alone holds one.
+#[derive(Debug)]
+#[must_use = "a change ends where `finish` is called"]
+pub struct Change<'a>(&'a Anchors);
 
 impl Anchors {
     pub fn new(anchors: TrustAnchors) -> Self {
-        Self(ArcSwap::from_pointee(anchors))
+        Self {
+            now: ArcSwap::from_pointee(anchors),
+            begun: AtomicU64::new(0),
+            ended: AtomicU64::new(0),
+        }
     }
 
     /// The anchors now.
     pub fn load(&self) -> Arc<TrustAnchors> {
-        self.0.load_full()
+        self.now.load_full()
     }
 
-    /// Put new anchors in place. The anchor task alone calls this, after it wrote the state file.
+    /// Begin a change. The anchor task calls this after it wrote the state file, then
+    /// [`Change::store`], then the flush, then [`Change::finish`].
+    ///
+    /// A change that is dropped without `finish` never ends, and no later change ends it. No cache
+    /// snapshot is written after it, and that fails safe: a snapshot with the wrong anchors brings
+    /// back answers a revoked key proved.
+    pub fn change(&self) -> Change<'_> {
+        self.begun.fetch_add(1, Ordering::SeqCst);
+        Change(self)
+    }
+
+    /// What `copy` makes of the anchors now, where no change ran while it read them.
+    ///
+    /// `None` without a call to `copy` where a change runs as this starts, and `None` after it
+    /// where a change began while `copy` ran. Every change that began before the first read also
+    /// ended before the second, flush included, so `copy` reads a cache the old anchors left.
+    pub fn unchanged<T>(&self, copy: impl FnOnce(&TrustAnchors) -> T) -> Option<T> {
+        let begun = self.begun.load(Ordering::SeqCst);
+        if self.ended.load(Ordering::SeqCst) != begun {
+            return None;
+        }
+        let copied = copy(&self.load());
+        (self.begun.load(Ordering::SeqCst) == begun).then_some(copied)
+    }
+}
+
+impl Change<'_> {
+    /// Put new anchors in place.
     pub fn store(&self, anchors: TrustAnchors) {
-        self.0.store(Arc::new(anchors));
+        self.0.now.store(Arc::new(anchors));
+    }
+
+    /// End the change, after the flush that goes with it.
+    pub fn finish(self) {
+        self.0.ended.fetch_add(1, Ordering::SeqCst);
     }
 }
 
@@ -356,8 +440,77 @@ mod tests {
     fn the_handle_gives_what_was_stored() {
         let anchors = Anchors::new(TrustAnchors::built_in(SystemTime::now()));
         assert_eq!(anchors.load().tags().len(), 2);
-        anchors.store(TrustAnchors::deleted());
+        let change = anchors.change();
+        change.store(TrustAnchors::deleted());
+        change.finish();
         assert!(anchors.load().is_deleted());
+    }
+
+    /// A copy runs where no change runs, and it is kept where no change began while it ran.
+    #[test]
+    fn a_copy_is_kept_where_no_change_ran() {
+        let anchors = Anchors::new(TrustAnchors::built_in(SystemTime::now()));
+        assert_eq!(anchors.unchanged(|now| now.tags().len()), Some(2));
+
+        let change = anchors.change();
+        let mut copied = false;
+        assert_eq!(anchors.unchanged(|_| copied = true), None, "a change runs");
+        assert!(!copied, "no copy starts inside a change");
+        change.store(TrustAnchors::deleted());
+        assert_eq!(
+            anchors.unchanged(|_| ()),
+            None,
+            "stored, and not flushed yet"
+        );
+        change.finish();
+        assert_eq!(anchors.unchanged(|now| now.is_deleted()), Some(true));
+
+        assert_eq!(
+            anchors.unchanged(|_| anchors.change().finish()),
+            None,
+            "a whole change ran during the copy"
+        );
+        assert_eq!(
+            anchors.unchanged(|_| drop(anchors.change())),
+            None,
+            "a change began during the copy"
+        );
+
+        // The change dropped above never ends, and a whole change after it does not end it.
+        anchors.change().finish();
+        assert_eq!(anchors.unchanged(|_| ()), None);
+    }
+
+    /// The bytes of the anchors follow the keys they trust and nothing else.
+    #[test]
+    fn the_bytes_follow_the_keys() {
+        let now = UNIX_EPOCH + Duration::from_secs(1_790_000_000);
+        let both = TrustAnchors::built_in(now);
+        let keys: Vec<AnchorKey> = ROOT_ANCHORS.iter().filter_map(BuiltIn::key).collect();
+        let reversed = TrustAnchors::keys(keys.iter().rev().cloned().collect());
+        assert_eq!(
+            both.to_bytes(),
+            reversed.to_bytes(),
+            "the order plays no part"
+        );
+        let twice = TrustAnchors::keys(vec![keys[0].clone(), keys[1].clone(), keys[0].clone()]);
+        assert_eq!(both.to_bytes(), twice.to_bytes(), "a key twice is one key");
+        let before_2024 = UNIX_EPOCH + Duration::from_secs(1_721_260_800 - 1);
+        let alone = TrustAnchors::built_in(before_2024);
+        assert_ne!(alone.to_bytes(), both.to_bytes());
+        let empty = TrustAnchors::keys(Vec::new());
+        assert_ne!(empty.to_bytes(), TrustAnchors::deleted().to_bytes());
+        assert_ne!(empty.to_bytes(), alone.to_bytes());
+
+        // The algorithm and the whole key go in, so two keys that share a tag still differ.
+        let short = TrustAnchors::keys(vec![
+            AnchorKey::new(Algorithm::ECDSAP256SHA256, [3]),
+            AnchorKey::new(Algorithm::RSASHA256, [1, 2]),
+        ]);
+        assert_eq!(
+            short.to_bytes(),
+            [KEYS, 8, 2, 0, 0, 0, 1, 2, 13, 1, 0, 0, 0, 3]
+        );
     }
 
     #[test]
