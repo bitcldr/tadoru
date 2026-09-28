@@ -11,7 +11,7 @@ use std::sync::{Mutex, MutexGuard};
 use std::time::Instant;
 
 use ariadne_core::cached::{BelowNames, Flush, TailoredAnswer, TailoredTotals};
-use ariadne_core::{Generation, IpNet, Prefetch, RecordSet};
+use ariadne_core::{Generation, IpNet, Prefetch, RecordSet, Validation};
 use dns_proto::{Class, Name, RecordType, Ttl};
 
 /// The most networks one name holds. A content network tailors a name to a handful of regions,
@@ -52,6 +52,9 @@ struct Tailored {
     stored: IpNet,
     matches: Match,
     sets: Vec<RecordSet>,
+    /// The DNSSEC state of the answer, which the writer reads for every client that hits it
+    /// (`07-dnssec-validation/01-chain-of-trust.md`).
+    validation: Validation,
     /// When the answer arrived, which the times to live count down from.
     arrived: Instant,
     /// The shortest time to live among the sets, past which the whole answer is gone.
@@ -78,6 +81,8 @@ pub struct Asker {
 pub struct Found {
     pub records: Vec<dns_proto::Record<'static>>,
     pub scope: u8,
+    /// The DNSSEC state the answer was stored with (`07-dnssec-validation/01-chain-of-trust.md`).
+    pub validation: Validation,
     /// Whether this read claimed the one prefetch of the answer's life, so the caller refreshes the
     /// question (`06-advanced-cache/02-prefetch.md`). Only a read given a rule claims.
     pub claimed: bool,
@@ -104,6 +109,7 @@ impl Scoped {
     /// denial and the records of the other sections go to the plain cache, which section 7.4 and
     /// the storage rules ask for.
     #[allow(clippy::too_many_arguments)]
+    #[allow(clippy::too_many_arguments)]
     pub fn insert(
         &self,
         name: &Name<'_>,
@@ -113,6 +119,7 @@ impl Scoped {
         stored: IpNet,
         matches: Match,
         sets: Vec<RecordSet>,
+        validation: Validation,
         now: Instant,
     ) {
         let Some(shortest) = sets.iter().map(|set| set.ttl().seconds()).min() else {
@@ -134,6 +141,7 @@ impl Scoped {
             stored,
             matches,
             sets,
+            validation,
             arrived: now,
             expires: now + std::time::Duration::from_secs(u64::from(shortest)),
             stored_ttl: Ttl::new(shortest).unwrap_or(Ttl::ZERO),
@@ -216,6 +224,7 @@ impl Scoped {
         Some(Found {
             records,
             scope: found.stored.prefix(),
+            validation: found.validation,
             claimed,
         })
     }
@@ -435,6 +444,7 @@ mod tests {
             net(stored),
             matches,
             vec![set(address, 300)],
+            ariadne_core::Validation::Unchecked,
             now,
         );
     }
@@ -605,6 +615,7 @@ mod tests {
                 net("93.184.216.0/24"),
                 Match::Inside,
                 vec![set([1, 1, 1, 1], 300)],
+                ariadne_core::Validation::Unchecked,
                 now,
             );
         }
@@ -656,6 +667,7 @@ mod tests {
                 net("198.51.100.0/24"),
                 Match::Inside,
                 vec![set([192, 0, 2, 3], 300)],
+                ariadne_core::Validation::Unchecked,
                 now,
             );
         }
@@ -701,6 +713,7 @@ mod tests {
                 net(stored),
                 Match::Inside,
                 vec![set([192, 0, 2, 3], 300)],
+                ariadne_core::Validation::Unchecked,
                 now,
             );
         }
