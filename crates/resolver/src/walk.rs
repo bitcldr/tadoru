@@ -52,6 +52,8 @@ pub enum Bound {
     Aliases,
     Lookups,
     Refused,
+    /// The chain questions one chase may ask (`07-dnssec-validation/01-chain-of-trust.md`).
+    Chain,
 }
 
 impl Bound {
@@ -62,6 +64,7 @@ impl Bound {
             Self::Aliases => "aliases",
             Self::Lookups => "lookups",
             Self::Refused => "refused",
+            Self::Chain => "chain",
         }
     }
 }

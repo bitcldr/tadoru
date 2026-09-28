@@ -9,11 +9,13 @@ use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 use std::time::{Duration, Instant, SystemTime};
 
-use ariadne_core::{Evidence, Fault, NegativeAnchors, RecordSet, Undecided, Unsigned, Validation};
+use ariadne_core::{
+    ClockGate, Evidence, Fault, NegativeAnchors, RecordSet, Undecided, Unsigned, Validation,
+};
 use cache::INDETERMINATE_TTL;
 use dns_proto::{Class, Message, Name, Question, RData, Rcode, Record, RecordType, Rewrite, Ttl};
 
-use crate::anchors::TrustAnchors;
+use crate::anchors::{Anchors, TrustAnchors};
 use crate::chain::{Above, Chain, Link};
 use crate::delegation::Signer;
 use crate::delegations::Delegations;
@@ -23,7 +25,7 @@ use crate::keys::{CandidateKeys, DsMatch, Support, Unmatched, UnsupportedWhy, Zo
 use crate::serial_time::SerialTime;
 use crate::signature::{CryptoBudget, Expansion, Unverified};
 use crate::step::dname_target;
-use crate::wall::Wall;
+use crate::wall::{Wall, grace_name};
 
 /// The most chain questions one chase asks. A chain from the root to a zone twelve cuts deep fits
 /// cold. The reverse tree of IPv6 is the deepest real case, at about seven cuts.
@@ -73,6 +75,33 @@ pub struct Trust<'a> {
     pub failure_ttl: Duration,
 }
 
+/// What a driver validates with, built with each configuration generation.
+#[derive(Debug)]
+pub struct Validator {
+    /// The root's trust point, which the anchor task replaces (`04-trust-anchors.md`).
+    pub anchors: Arc<Anchors>,
+    /// The links that the chases of this route proved.
+    pub chain: Arc<Chain>,
+    /// How far the wall clock is trusted (`05-clock-sanity-gate.md`).
+    pub clock: Arc<ClockGate>,
+    /// The names that answer while the clock is unconfirmed, `clock_grace_names`.
+    pub grace_names: Vec<Name<'static>>,
+    /// The negative trust anchors that stand.
+    pub negative: NegativeAnchors,
+    pub support: Support,
+    /// How long a Bogus link lives, 1 to 300 seconds.
+    pub failure_ttl: Duration,
+}
+
+impl Validator {
+    /// The time the signatures of one answer to `name` are judged against, read once for the
+    /// answer.
+    pub fn wall(&self, name: &Name<'_>, system_time: SystemTime, now: Instant) -> Wall {
+        let clock = self.clock.clock(system_time, now);
+        Wall::of(clock, system_time, grace_name(&self.grace_names, name))
+    }
+}
+
 /// The weakest state of the reply, and the state of each set.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Verdict {
@@ -80,6 +109,19 @@ pub struct Verdict {
     pub validation: Validation,
     /// The state of each set, and of the denial where the reply is one.
     pub sets: Vec<Judged>,
+}
+
+impl Verdict {
+    /// The verdict on these sets: the weakest state of them, or `Unchecked` where there are none.
+    pub fn of(sets: Vec<Judged>) -> Self {
+        let validation = match sets.split_first() {
+            None => Validation::Unchecked,
+            Some((first, rest)) => rest.iter().fold(first.validation, |state, judged| {
+                state.weakest(judged.validation)
+            }),
+        };
+        Self { validation, sets }
+    }
 }
 
 /// The state of one set of a reply.
@@ -200,11 +242,23 @@ impl Chase {
                 });
             }
         }
+        let evidence = denial_evidence(reply, &root, None).unwrap_or_default();
+        Self::of(items, evidence, speaker)
+    }
+
+    /// A chase of the sets of `records` alone, with `evidence` to prove a wildcard among them. No
+    /// denial is judged. That is the aliases of a restart, whose answer comes from another zone.
+    pub fn sets(records: &[Record<'_>], evidence: Evidence, speaker: Speaker) -> Self {
+        let items = sets_of(records).into_iter().map(Item::Set).collect();
+        Self::of(items, evidence, speaker)
+    }
+
+    fn of(items: Vec<Item>, evidence: Evidence, speaker: Speaker) -> Self {
         Self {
             judged: vec![None; items.len()],
             items,
             speaker,
-            evidence: denial_evidence(reply, &root, None).unwrap_or_default(),
+            evidence,
             heard: HashMap::new(),
             zones: HashMap::new(),
             distrusted: HashSet::new(),
@@ -235,13 +289,7 @@ impl Chase {
                 Err(Need::Unresolvable) => return Chased::Unresolvable,
             }
         }
-        let validation = match sets.split_first() {
-            None => Validation::Unchecked,
-            Some((first, rest)) => rest.iter().fold(first.validation, |state, judged| {
-                state.weakest(judged.validation)
-            }),
-        };
-        Chased::Done(Verdict { validation, sets })
+        Chased::Done(Verdict::of(sets))
     }
 
     /// The reply to a chain question, or `None` where the question got no reply.
@@ -397,11 +445,62 @@ impl Chase {
             let judged = self.judge(dname, trust, now)?;
             return Ok((judged.validation, judged.ttl));
         }
-        let zone = self.zone_of_unsigned(set.name(), None)?;
-        Ok(match self.establish_apex(&zone, trust, now)?.1 {
+        Ok(match self.unsigned_zone(set.name(), None, trust, now)? {
             Zone::Secure { .. } => (Validation::Bogus(Fault::RrsigsMissing), None),
             other => (unsigned_state(&other), None),
         })
+    }
+
+    /// The state of the zone that holds unsigned data at `owner`.
+    ///
+    /// The reply's SOA names the zone, where the SOA is above the owner and inside the zone asked.
+    /// A forwarded reply without one names none, so the reply to `owner SOA` names it. In the walk
+    /// it is the zone asked. But a server of a Secure zone can also serve an unsigned child, and
+    /// answer for it with AA set. So where the zone asked is Secure and the owner is below its
+    /// apex, the reply to `owner SOA` names the real apex, which the chase establishes in turn. A
+    /// false apex proves nothing, because the parent's proof of no cut sends the chase back up.
+    fn unsigned_zone(
+        &mut self,
+        owner: &Name<'static>,
+        soa: Option<&RecordSet>,
+        trust: &Trust<'_>,
+        now: Instant,
+    ) -> Result<Zone, Need> {
+        let inside = |apex: &Name<'_>| match &self.speaker {
+            Speaker::Zone(asked) => apex.is_subdomain_of(asked),
+            Speaker::Resolver => true,
+        };
+        if let Some(soa) = soa.filter(|soa| owner.is_subdomain_of(soa.name()) && inside(soa.name()))
+        {
+            let apex = soa.name().clone();
+            return Ok(self.establish_apex(&apex, trust, now)?.1);
+        }
+        let asked = match &self.speaker {
+            Speaker::Zone(asked) => asked.clone(),
+            Speaker::Resolver => {
+                let apex = self.soa_apex(owner)?.ok_or(Need::Unresolvable)?;
+                return Ok(self.establish_apex(&apex, trust, now)?.1);
+            }
+        };
+        let (apex, state) = self.establish_apex(&asked, trust, now)?;
+        if !matches!(state, Zone::Secure { .. }) || owner == &apex {
+            return Ok(state);
+        }
+        match self.soa_apex(owner)? {
+            Some(found) if found != apex && found.is_subdomain_of(&apex) => {
+                Ok(self.establish_apex(&found, trust, now)?.1)
+            }
+            _ => Ok(state),
+        }
+    }
+
+    /// The apex the reply to `owner SOA` names: its deepest SOA at or above the owner.
+    fn soa_apex(&self, owner: &Name<'static>) -> Result<Option<Name<'static>>, Need> {
+        let reply = self.reply(owner, RecordType::SOA)?;
+        Ok(deepest_soa(
+            reply.answers.iter().chain(&reply.authorities),
+            owner,
+        ))
     }
 
     /// The item of the signed DNAME set that rewrites the owner of `cname` into its target. Its
@@ -452,8 +551,7 @@ impl Chase {
         };
         if denial::proof_zone(&claim, evidence).is_none() {
             // Nothing signed proves it, so the zone of the name decides.
-            let zone = self.zone_of_unsigned(name, soa.as_ref())?;
-            return Ok(match self.establish_apex(&zone, trust, now)?.1 {
+            return Ok(match self.unsigned_zone(name, soa.as_ref(), trust, now)? {
                 Zone::Secure { .. } => (denial::validation(&Err(Unproven::Missing)), None),
                 other => (unsigned_state(&other), None),
             });
@@ -588,24 +686,6 @@ impl Chase {
             || (trust.chains)(name)
                 .get(name, now)
                 .is_some_and(|proved| zone(proved.link()))
-    }
-
-    /// The zone an unsigned set or denial belongs to. In the walk it is the zone asked. A forwarded
-    /// reply names none, so the SOA of the reply names it, or the reply to `owner SOA` does. A false
-    /// apex proves nothing, because the next step establishes it.
-    fn zone_of_unsigned(
-        &self,
-        owner: &Name<'static>,
-        soa: Option<&RecordSet>,
-    ) -> Result<Name<'static>, Need> {
-        if let Speaker::Zone(zone) = &self.speaker {
-            return Ok(zone.clone());
-        }
-        if let Some(soa) = soa.filter(|soa| owner.is_subdomain_of(soa.name())) {
-            return Ok(soa.name().clone());
-        }
-        let reply = self.reply(owner, RecordType::SOA)?;
-        deepest_soa(reply.answers.iter().chain(&reply.authorities), owner).ok_or(Need::Unresolvable)
     }
 
     /// The zone state of `name`, following `Inside` up to the apex that holds it, with that apex.
@@ -843,6 +923,9 @@ impl Chase {
             Zone::Inside(_) => return Ok((Zone::Bogus(Fault::SignerOutside), None, None)),
             other => return Ok((other, None, Some(parent))),
         };
+        // The key set is asked for before the DS set is checked, so a chase that goes on after
+        // the question checks the DS signature once.
+        let set = self.key_set(zone)?;
         let checked = match keys.verify(ds, serial_of(trust.wall), &mut self.budget) {
             Ok(verified) => verified,
             Err(unverified) => {
@@ -850,7 +933,6 @@ impl Chase {
             }
         };
         let ds_lives = seconds(checked.ttl);
-        let set = self.key_set(zone)?;
         let Some(candidates) = set.and_then(|set| CandidateKeys::new(&set, trust.support)) else {
             return Ok((Zone::Bogus(Fault::DnskeyMissing), None, Some(parent)));
         };
@@ -1125,7 +1207,7 @@ fn rfc_2308(soa: &RecordSet) -> Ttl {
 /// The records of a section grouped into sets by owner, class and type, each with the RRSIG
 /// records over it, in the order each set first appears. RRSIG records are not a set of their own.
 /// A map finds each group, so the pass is linear in the section.
-fn sets_of(records: &[Record<'_>]) -> Vec<RecordSet> {
+pub(crate) fn sets_of(records: &[Record<'_>]) -> Vec<RecordSet> {
     type Group = (Vec<Record<'static>>, Vec<Record<'static>>);
     let mut groups: Vec<Group> = Vec::new();
     let mut index: HashMap<(Name<'static>, Class, RecordType), usize> = HashMap::new();
@@ -1192,23 +1274,129 @@ fn terminal_of(answers: &[Record<'_>], name: &Name<'_>) -> Name<'static> {
     at
 }
 
+/// A tree signed for the tests of this file and of the walk: one key per zone, which signs
+/// everything the zone holds.
 #[cfg(test)]
-#[allow(clippy::unwrap_used, clippy::expect_used)]
-mod tests {
+#[allow(clippy::unwrap_used)]
+pub(crate) mod testing {
     use super::*;
     use crate::anchors::AnchorKey;
     use crate::crypto::digest;
     use crate::crypto::testing::Signer as Key;
-    use crate::delegation::{Delegation, Known, Source};
     use crate::signature::signed_for_test;
-    use ariadne_core::NegativeAnchor;
-    use dns_proto::{
-        Algorithm, DigestType, Dnskey, DnskeyFlags, Ds, Nsec, Opcode, Soa, TypeBitmap, UnknownRdata,
-    };
+    use dns_proto::{Algorithm, DigestType, Dnskey, DnskeyFlags, Ds};
     use std::time::UNIX_EPOCH;
 
-    const NOW: u32 = 1_790_000_000;
-    const WINDOW: (u32, u32) = (NOW - 3_600, NOW + 86_400);
+    /// The time the fixed trees are judged at, in seconds since 1970.
+    pub(crate) const NOW: u32 = 1_790_000_000;
+
+    /// A zone signed for the test.
+    pub(crate) struct Signed {
+        pub(crate) apex: Name<'static>,
+        key: Key,
+        pub(crate) dnskey: Dnskey<'static>,
+        /// The inception and the expiration of every signature `sign` makes.
+        window: (u32, u32),
+    }
+
+    impl Signed {
+        /// A zone whose signatures hold an hour before [`NOW`] and a day after it.
+        pub(crate) fn new(apex: &str) -> Self {
+            Self::within(apex, (NOW - 3_600, NOW + 86_400))
+        }
+
+        /// A zone whose signatures hold an hour before the clock of this machine and a day after.
+        pub(crate) fn around_now(apex: &str) -> Self {
+            let now = SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .unwrap()
+                .as_secs();
+            let now = u32::try_from(now).unwrap();
+            Self::within(apex, (now - 3_600, now + 86_400))
+        }
+
+        fn within(apex: &str, window: (u32, u32)) -> Self {
+            let key = Key::new();
+            let dnskey = Dnskey::new(
+                DnskeyFlags::new(257),
+                Dnskey::PROTOCOL,
+                Algorithm::ED25519,
+                key.public_key(),
+            );
+            Self {
+                apex: Name::from_text(apex).unwrap(),
+                key,
+                dnskey,
+                window,
+            }
+        }
+
+        /// The records of one set, with the signature over it, valid from `window.0` to
+        /// `window.1`.
+        pub(crate) fn sign_within(
+            &self,
+            records: Vec<Record<'static>>,
+            window: (u32, u32),
+        ) -> Vec<Record<'static>> {
+            let set = RecordSet::new(records).unwrap();
+            let ttl = set.ttl();
+            let signed = signed_for_test(set, &self.key, self.dnskey.key_tag(), &self.apex, window);
+            let mut out = signed.to_records(ttl);
+            out.extend(signed.signature_records(ttl));
+            out
+        }
+
+        pub(crate) fn sign(&self, records: Vec<Record<'static>>) -> Vec<Record<'static>> {
+            self.sign_within(records, self.window)
+        }
+
+        fn at_apex(&self, rdata: RData<'static>) -> Record<'static> {
+            Record::new(
+                self.apex.clone(),
+                Class::IN,
+                Ttl::new(3_600).unwrap(),
+                rdata,
+            )
+        }
+
+        /// The zone's DNSKEY set, signed.
+        pub(crate) fn key_set(&self) -> Vec<Record<'static>> {
+            self.sign(vec![self.at_apex(RData::Dnskey(self.dnskey.clone()))])
+        }
+
+        /// The DS record the parent holds for this zone's key.
+        pub(crate) fn ds(&self) -> Record<'static> {
+            let mut data = Vec::new();
+            self.apex.write_canonical(&mut data);
+            RData::Dnskey(self.dnskey.clone()).write(&mut data);
+            let computed = digest(DigestType::SHA256, &data).unwrap();
+            let ds = Ds::new(
+                self.dnskey.key_tag(),
+                Algorithm::ED25519,
+                DigestType::SHA256,
+                computed.as_ref().to_vec(),
+            );
+            self.at_apex(RData::Ds(ds))
+        }
+
+        /// This zone's key as the only trust anchor.
+        pub(crate) fn anchor(&self) -> TrustAnchors {
+            TrustAnchors::keys(vec![AnchorKey::of(&self.dnskey)])
+        }
+    }
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used, clippy::expect_used)]
+mod tests {
+    use super::*;
+    use crate::delegation::{Delegation, Known, Source};
+    use ariadne_core::NegativeAnchor;
+    use dns_proto::{DigestType, Ds, Nsec, Opcode, Soa, TypeBitmap, UnknownRdata};
+    use std::time::UNIX_EPOCH;
+
+    use super::testing::{NOW, Signed};
+
     const HOUR: Duration = Duration::from_secs(3_600);
 
     fn name(text: &str) -> Name<'static> {
@@ -1260,72 +1448,6 @@ mod tests {
     }
 
     /// A zone signed for the test, with one key that signs everything.
-    struct Signed {
-        apex: Name<'static>,
-        key: Key,
-        dnskey: Dnskey<'static>,
-    }
-
-    impl Signed {
-        fn new(apex: &str) -> Self {
-            let key = Key::new();
-            let dnskey = Dnskey::new(
-                DnskeyFlags::new(257),
-                Dnskey::PROTOCOL,
-                Algorithm::ED25519,
-                key.public_key(),
-            );
-            Self {
-                apex: name(apex),
-                key,
-                dnskey,
-            }
-        }
-
-        /// The records of one set, with the signature over it, valid from `window.0` to
-        /// `window.1`.
-        fn sign_within(
-            &self,
-            records: Vec<Record<'static>>,
-            window: (u32, u32),
-        ) -> Vec<Record<'static>> {
-            let set = RecordSet::new(records).unwrap();
-            let ttl = set.ttl();
-            let signed = signed_for_test(set, &self.key, self.dnskey.key_tag(), &self.apex, window);
-            let mut out = signed.to_records(ttl);
-            out.extend(signed.signature_records(ttl));
-            out
-        }
-
-        fn sign(&self, records: Vec<Record<'static>>) -> Vec<Record<'static>> {
-            self.sign_within(records, WINDOW)
-        }
-
-        fn key_set(&self) -> Vec<Record<'static>> {
-            let owner = self.apex.to_string();
-            self.sign(vec![record(&owner, RData::Dnskey(self.dnskey.clone()))])
-        }
-
-        /// The DS record the parent holds for this zone's key.
-        fn ds(&self) -> Record<'static> {
-            let mut data = Vec::new();
-            self.apex.write_canonical(&mut data);
-            RData::Dnskey(self.dnskey.clone()).write(&mut data);
-            let computed = digest(DigestType::SHA256, &data).unwrap();
-            let ds = Ds::new(
-                self.dnskey.key_tag(),
-                Algorithm::ED25519,
-                DigestType::SHA256,
-                computed.as_ref().to_vec(),
-            );
-            record(&self.apex.to_string(), RData::Ds(ds))
-        }
-
-        fn anchor(&self) -> TrustAnchors {
-            TrustAnchors::keys(vec![AnchorKey::of(&self.dnskey)])
-        }
-    }
-
     fn message(
         qname: &str,
         qtype: RecordType,
@@ -1502,7 +1624,15 @@ mod tests {
     /// Bogus before any question.
     #[test]
     fn an_unsigned_set_or_an_outside_signer_is_bogus() {
-        let world = World::new();
+        let mut world = World::new();
+        let apex = message(
+            "www.example",
+            RecordType::SOA,
+            Rcode::NOERROR,
+            vec![],
+            vec![soa("example")],
+        );
+        world.reply("www.example", RecordType::SOA, apex);
         let unsigned = message(
             "www.example",
             RecordType::A,
@@ -1510,8 +1640,9 @@ mod tests {
             vec![a("www.example")],
             vec![],
         );
-        let (verdict, _) = world.judge(&unsigned, Speaker::Zone(name("example")));
+        let (verdict, asked) = world.judge(&unsigned, Speaker::Zone(name("example")));
         assert_eq!(verdict.validation, Validation::Bogus(Fault::RrsigsMissing));
+        assert!(asked.contains(&question("www.example", RecordType::SOA)));
 
         let other = Signed::new("other");
         let outside = message(
@@ -1639,6 +1770,50 @@ mod tests {
         let (verdict, asked) = world.judge(&unsigned, Speaker::Resolver);
         assert_eq!(verdict.validation, Validation::Insecure(Unsigned::Proved));
         assert_eq!(asked[0], question("www.example", RecordType::SOA));
+    }
+
+    /// A server of the signed `example` also serves the unsigned child `child.example`, and it
+    /// answers for the child with AA set. The reply to `owner SOA` names the child's apex, and the
+    /// parent proves the child unsigned, so the set is Insecure rather than Bogus.
+    #[test]
+    fn a_parent_server_answering_for_an_unsigned_child() {
+        let mut world = World::new();
+        world.reply(
+            "www.child.example",
+            RecordType::SOA,
+            message(
+                "www.child.example",
+                RecordType::SOA,
+                Rcode::NOERROR,
+                vec![],
+                vec![soa("child.example")],
+            ),
+        );
+        let proof = world.example.sign(vec![nsec(
+            "child.example",
+            "www.example",
+            &[RecordType::NS],
+        )]);
+        world.reply(
+            "child.example",
+            RecordType::DS,
+            message(
+                "child.example",
+                RecordType::DS,
+                Rcode::NOERROR,
+                vec![],
+                proof,
+            ),
+        );
+        let unsigned = message(
+            "www.child.example",
+            RecordType::A,
+            Rcode::NOERROR,
+            vec![a("www.child.example")],
+            vec![],
+        );
+        let (verdict, _) = world.judge(&unsigned, Speaker::Zone(name("example")));
+        assert_eq!(verdict.validation, Validation::Insecure(Unsigned::Proved));
     }
 
     /// A false apex proves nothing. The parent proves that `sub.example` is no cut, so the chase
@@ -1801,6 +1976,27 @@ mod tests {
         let (verdict, _) = world.judge(&reply, Speaker::Zone(name("example")));
         assert_eq!(verdict.validation, Validation::Secure);
         assert_eq!(verdict.sets.len(), 3);
+    }
+
+    /// The aliases of a restart are judged as sets alone: no denial is added for the name they
+    /// lead to.
+    #[test]
+    fn the_aliases_of_a_restart_add_no_denial() {
+        let world = World::new();
+        let records = world.example.sign(vec![record(
+            "www.example",
+            RData::Cname(name("www.elsewhere")),
+        )]);
+        let mut chase = Chase::sets(
+            &records,
+            Evidence::default(),
+            Speaker::Zone(name("example")),
+        );
+        let Chased::Done(verdict) = world.run(&mut chase, None).0 else {
+            panic!("the chase ends")
+        };
+        assert_eq!(verdict.sets.len(), 1);
+        assert_eq!(verdict.validation, Validation::Secure);
     }
 
     /// An RRSIG question judges nothing, and its answer stays `Unchecked`.
@@ -1976,7 +2172,15 @@ mod tests {
     /// A set of the type at another name answers nothing, so the reply is judged as a denial too.
     #[test]
     fn a_set_at_another_name_answers_nothing() {
-        let world = World::new();
+        let mut world = World::new();
+        let apex = message(
+            "www.example",
+            RecordType::SOA,
+            Rcode::NOERROR,
+            vec![],
+            vec![soa("example")],
+        );
+        world.reply("www.example", RecordType::SOA, apex);
         let answers = world.example.sign(vec![a("other.example")]);
         let reply = message(
             "www.example",

@@ -21,6 +21,7 @@ use dns_proto::{
 use metrics::counter;
 use tokio::time::Instant;
 
+use crate::chase::{Chase, Chased, Judged, Speaker, Trust, Validator, Verdict};
 use crate::client::{Exchange, OnMismatch, UpstreamClient};
 use crate::delegation::{Delegation, Known, Source, address_of, sendable};
 use crate::delegations::Delegations;
@@ -29,6 +30,7 @@ use crate::minimise::{Disbelieved, Minimiser, Mode};
 use crate::priming::{Priming, PrimingError, ROOT_HINTS};
 use crate::request::{Recursion, Request};
 use crate::selection::{Family, Server, ServerHealth, servers_of};
+use crate::signature::CryptoBudget;
 use crate::step::{
     Asked, Denial, DenialKind, Intermediate, Query, Reading, Step, dname_target, own_servers,
 };
@@ -38,6 +40,7 @@ use crate::telemetry::{
 };
 use crate::upstream::{UpstreamAddress, UpstreamProtocol};
 use crate::walk::{Bound, Collected, Limits, Walk};
+use crate::wall::Wall;
 
 /// The port a name server listens on (RFC 1035 section 4.2).
 const DNS_PORT: u16 = 53;
@@ -80,6 +83,8 @@ pub struct Iteration {
     /// nothing after it (`06-advanced-cache/04-cache-api.md`). Priming is outside the rule: it
     /// writes the root's cut alone, from the root's own servers, and the root does not move.
     flushes: Option<Arc<ariadne_core::Flushes>>,
+    /// What the walk validates with, where validation is on (`07-dnssec-validation/01-chain-of-trust.md`).
+    validator: Option<Arc<Validator>>,
     /// Where a query to one address goes. Every name server listens on port 53, and a test sends
     /// the query to a server of its own instead.
     #[cfg(any(test, feature = "test-routes"))]
@@ -188,6 +193,64 @@ enum Resolved {
     TooLong(Vec<Record<'static>>),
 }
 
+/// What a walk answers: the reply, and its verdict where the walk validates.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Walked {
+    pub reply: Message<'static>,
+    /// The state of each set of the answer, judged where each reply was read. `None` where the
+    /// walk does not validate.
+    pub verdict: Option<Verdict>,
+}
+
+/// How a chain question got its reply.
+enum Flight {
+    /// This walk asked for everybody. It hands the reply over with the leader once its chase
+    /// stored the links.
+    Led(
+        crate::inflight::Leader<crate::chain::Heard>,
+        Arc<Message<'static>>,
+    ),
+    /// Another walk asked, or this one asked alone.
+    Heard(Arc<Message<'static>>),
+}
+
+/// What one validating resolution carries from reply to reply.
+struct Judging {
+    /// Read once for the answer, so every signature of it is judged against one moment.
+    wall: Wall,
+    system_time: std::time::SystemTime,
+    validator: Arc<Validator>,
+    /// The state of each set judged so far, in the order the walk took them.
+    sets: Vec<Judged>,
+    /// The crypto budget of the whole resolution, which every chase of it spends (ADR-048).
+    budget: CryptoBudget,
+    /// Each set the answer holds so far, by owner, class and type.
+    held: std::collections::HashMap<(Name<'static>, Class, RecordType), RecordSet>,
+}
+
+impl Judging {
+    /// Whether each set of `records` is new to the answer, or the same as the copy it holds. A
+    /// chain can meet one DNAME twice, for two names below it, and that is the same set.
+    fn admit(&mut self, records: &[Record<'static>]) -> bool {
+        for set in crate::chase::sets_of(records) {
+            let key = (set.name().clone(), set.class(), set.rtype());
+            match self.held.get(&key) {
+                Some(held) => {
+                    let same = held.count() == set.count()
+                        && set.rdata().iter().all(|rdata| held.rdata().contains(rdata));
+                    if !same {
+                        return false;
+                    }
+                }
+                None => {
+                    self.held.insert(key, set);
+                }
+            }
+        }
+        true
+    }
+}
+
 /// A future of one walk, boxed because a walk nests: an address lookup is a walk of its own.
 type Walking<'a> = Pin<Box<dyn Future<Output = Result<Resolved, IterationError>> + Send + 'a>>;
 
@@ -255,6 +318,7 @@ impl Iteration {
             disbelieved: Arc::default(),
             cache: None,
             flushes: None,
+            validator: None,
             #[cfg(any(test, feature = "test-routes"))]
             routes: Vec::new(),
         }
@@ -376,6 +440,13 @@ impl Iteration {
         self
     }
 
+    /// The same, judging each reply the walk takes by the chain of trust, with `validator`.
+    #[must_use]
+    pub fn with_validator(mut self, validator: Arc<Validator>) -> Self {
+        self.validator = Some(validator);
+        self
+    }
+
     /// Whether `walk` may still write: no count was lent, or no flush ran since it started.
     fn unflushed(&self, walk: &Walk) -> bool {
         match (&self.flushes, walk.seen()) {
@@ -409,14 +480,31 @@ impl Iteration {
     /// SOA in the authority section. So the caller reads it the way it reads a forwarded reply,
     /// and the answer cache stores it by the same rules. Its header flags mean nothing, because
     /// the caller writes its own.
+    ///
+    /// Where the walk validates, each reply it takes is judged where it is read, and the verdict
+    /// holds the state of every set of the answer. The wall clock is read once for the answer.
     pub async fn resolve(
         &self,
         request: &Request<'_>,
         deadline: Instant,
-    ) -> Result<Message<'static>, IterationError> {
+    ) -> Result<Walked, IterationError> {
         let seen = self.flushes.as_ref().map(|flushes| flushes.seen());
         let mut walk = Walk::new(self.limits).seeing(seen);
-        let resolved = self.walk(&mut walk, request, deadline).await?;
+        let mut judging = self.validator.as_ref().map(|validator| {
+            let system_time = std::time::SystemTime::now();
+            let now = std::time::Instant::now();
+            Judging {
+                wall: validator.wall(&request.question.name, system_time, now),
+                system_time,
+                validator: Arc::clone(validator),
+                sets: Vec::new(),
+                budget: CryptoBudget::default(),
+                held: std::collections::HashMap::new(),
+            }
+        });
+        let resolved = self
+            .walk(&mut walk, request, deadline, judging.as_mut())
+            .await?;
         let mut reply = reply_of(request, resolved);
         // The widest SCOPE a server returned to the client subnet option, carried back on the
         // option that went out, so the caller can store the answer under that network
@@ -427,7 +515,10 @@ impl Iteration {
                 .with_client_subnet(Some(&option.with_scope(scope)));
             reply.edns = Some(edns);
         }
-        Ok(reply)
+        Ok(Walked {
+            reply,
+            verdict: judging.map(|judging| Verdict::of(judging.sets)),
+        })
     }
 
     /// One walk, from the closest zone the store knows down to an answer or a denial.
@@ -435,11 +526,16 @@ impl Iteration {
     /// An alias sends it back to the store for the target, because the zone that held the alias
     /// does not hold its target. The records collected on the way are this walk's own. A nested
     /// lookup makes its own collection, so its aliases never reach the client.
+    ///
+    /// `judging` is where the walk validates. A nested lookup and a chain question pass `None`:
+    /// their replies are not the client's answer, and the chase checks the sets it asked for
+    /// itself.
     fn walk<'a>(
         &'a self,
         walk: &'a mut Walk,
         request: &'a Request<'a>,
         deadline: Instant,
+        mut judging: Option<&'a mut Judging>,
     ) -> Walking<'a> {
         Box::pin(async move {
             let qtype = request.question.qtype;
@@ -504,6 +600,14 @@ impl Iteration {
                             Short::Skip => base = child,
                             Short::Whole => whole_once = true,
                             Short::Gone(denial) => {
+                                if let Some(judging) = judging.as_deref_mut() {
+                                    let asked = Question {
+                                        name: denial.name.clone(),
+                                        ..request.question.clone().into_owned()
+                                    };
+                                    let chase = chase_of_denial(&asked, &denial, &[], zone.apex());
+                                    self.validate(walk, judging, chase, &[], deadline).await?;
+                                }
                                 return Ok(Resolved::Denial {
                                     denial,
                                     records: collected.into_records(),
@@ -511,10 +615,20 @@ impl Iteration {
                             }
                             Short::Rewritten { records, target } => {
                                 walk.follow(1).map_err(IterationError::Spent)?;
+                                if let Some(judging) = judging.as_deref_mut() {
+                                    let chase = chase_of_sets(&records, None, zone.apex());
+                                    self.validate(walk, judging, chase, &records, deadline)
+                                        .await?;
+                                }
                                 collected.extend(records);
                                 break target;
                             }
                             Short::TooLong(records) => {
+                                if let Some(judging) = judging.as_deref_mut() {
+                                    let chase = chase_of_sets(&records, None, zone.apex());
+                                    self.validate(walk, judging, chase, &records, deadline)
+                                        .await?;
+                                }
                                 collected.extend(records);
                                 return Ok(Resolved::TooLong(collected.into_records()));
                             }
@@ -530,10 +644,18 @@ impl Iteration {
                         },
                         ..*request
                     };
-                    match self
+                    let step = self
                         .ask(walk, &zone, &asking, Query::Whole, deadline)
-                        .await?
+                        .await?;
+                    // The reply is judged where it is read, with its own evidence, and the zone
+                    // asked as its speaker.
+                    if let Some(judging) = judging.as_deref_mut()
+                        && let Some(chase) = chase_of_step(&step, &asking.question, zone.apex())
                     {
+                        self.validate(walk, judging, chase, step_records(&step), deadline)
+                            .await?;
+                    }
+                    match step {
                         Step::Answered { records, evidence } => {
                             collected.extend(records);
                             return Ok(Resolved::Answer {
@@ -553,7 +675,9 @@ impl Iteration {
                             collected.extend(records);
                             return Ok(Resolved::TooLong(collected.into_records()));
                         }
-                        Step::Restart { effective, records } => {
+                        Step::Restart {
+                            effective, records, ..
+                        } => {
                             collected.extend(records);
                             break effective;
                         }
@@ -604,7 +728,9 @@ impl Iteration {
         request: &Request<'_>,
         deadline: Instant,
     ) -> Result<Short, IterationError> {
+        // The cache holds no state yet, so a walk that validates reads none of it.
         if !(request.dnssec_ok || request.checking_disabled)
+            && self.validator.is_none()
             && let Some(known) = self.cached_child(child, request.question.qtype)
         {
             return Ok(known);
@@ -665,7 +791,7 @@ impl Iteration {
                     .iter()
                     .find(|record| record.record_type() == RecordType::DNAME)
                 {
-                    Some(dname) => rewritten(dname, effective),
+                    Some(dname) => rewritten(dname, &records, effective),
                     None => Short::Stop,
                 }
             }
@@ -725,10 +851,16 @@ impl Iteration {
     /// Store a denial a shortened query met, under the name that went out, where it has an SOA to
     /// give it a lifetime (RFC 2308 section 5). `rtype` is the type it denies, or `None` for a
     /// name that does not exist.
+    ///
+    /// A walk that validates writes nothing here yet: a denial it writes must be judged first,
+    /// which is a task of `07-dnssec-validation/01-chain-of-trust.md`.
     fn remember(&self, walk: &Walk, denial: &Denial, rtype: Option<RecordType>) {
-        let (Some((cache, generation)), Some(ttl), Some(record)) =
-            (&self.cache, negative_ttl(denial), soa_of(denial))
-        else {
+        let (Some((cache, generation)), Some(ttl), Some(record), None) = (
+            &self.cache,
+            negative_ttl(denial),
+            soa_of(denial),
+            &self.validator,
+        ) else {
             return;
         };
         if !self.unflushed(walk) {
@@ -1616,6 +1748,128 @@ impl Iteration {
     /// so the next walk into that zone asks the server without a lookup. They go nowhere else. In
     /// the answer cache they reach a client without the rebinding check the pipeline runs on every
     /// answer it stores.
+    /// Judge one reply the walk took, asking each chain question as a nested walk on this
+    /// resolution's budget, and keep the state of each set.
+    ///
+    /// A chain question joins the single flight of the chain store, so fifty answers under one
+    /// cold zone send one question for its keys. The leader hands the reply over only after its
+    /// chase stored what the reply proved, so a waiter that wakes reads the store first. A chase
+    /// past its question budget ends the resolution as `Spent(Bound::Chain)`, which is this
+    /// server's bound and not the name's (ADR-044).
+    ///
+    /// `records` is what the step adds to the client's answer. A set there that differs from the
+    /// copy of it the answer already holds ends the walk as an alias loop. The answer merges the
+    /// two copies, and nobody signed them as one set.
+    async fn validate(
+        &self,
+        walk: &mut Walk,
+        judging: &mut Judging,
+        chase: Chase,
+        records: &[Record<'static>],
+        deadline: Instant,
+    ) -> Result<(), IterationError> {
+        if !judging.admit(records) {
+            return Err(IterationError::AliasLoop);
+        }
+        let validator = Arc::clone(&judging.validator);
+        let anchors = validator.anchors.load();
+        let mut chase = chase.with_budget(std::mem::take(&mut judging.budget));
+        // Built for each step and dropped before any wait, because it borrows a closure that no
+        // other task may hold.
+        let step = |chase: &mut Chase| {
+            let chains = |_: &Name<'_>| &*validator.chain;
+            let trust = Trust {
+                anchors: &anchors,
+                chains: &chains,
+                cuts: Some(&self.delegations),
+                wall: judging.wall,
+                negative: &validator.negative,
+                system_time: judging.system_time,
+                support: validator.support,
+                failure_ttl: validator.failure_ttl,
+            };
+            chase.next(&trust, std::time::Instant::now())
+        };
+        // A step the leader already took, so it stored its links before it handed the reply on.
+        let mut taken: Option<Chased> = None;
+        loop {
+            if Instant::now() >= deadline {
+                return Err(IterationError::DeadlineSpent);
+            }
+            let question = match taken.take().unwrap_or_else(|| step(&mut chase)) {
+                Chased::Ask(question) => question,
+                Chased::Done(verdict) => {
+                    judging.budget = chase.into_budget();
+                    judging.sets.extend(verdict.sets);
+                    return Ok(());
+                }
+                Chased::Unresolvable => return Err(IterationError::Spent(Bound::Chain)),
+            };
+            let reply = self
+                .chain_flight(walk, &validator, &question, deadline)
+                .await?;
+            match reply {
+                Flight::Led(leader, reply) => {
+                    chase.hear(&question, Some(&reply));
+                    if Instant::now() >= deadline {
+                        return Err(IterationError::DeadlineSpent);
+                    }
+                    taken = Some(step(&mut chase));
+                    leader.finish(Some(reply));
+                }
+                Flight::Heard(reply) => chase.hear(&question, Some(&reply)),
+            }
+        }
+    }
+
+    /// The reply to one chain question through the single flight of the chain store. A waiter
+    /// whose flight ended with nothing joins again, twice at most, and then asks on its own. A
+    /// wait ends at the deadline.
+    async fn chain_flight(
+        &self,
+        walk: &mut Walk,
+        validator: &Validator,
+        question: &Question<'static>,
+        deadline: Instant,
+    ) -> Result<Flight, IterationError> {
+        for _ in 0..3 {
+            match validator.chain.ask(question) {
+                crate::inflight::Joined::Leader(leader) => {
+                    let reply = Arc::new(self.chain_reply(walk, question, deadline).await?);
+                    return Ok(Flight::Led(leader, reply));
+                }
+                crate::inflight::Joined::Waiter(mut waiting) => {
+                    match tokio::time::timeout_at(deadline, waiting.recv()).await {
+                        Ok(Ok(Some(reply))) => return Ok(Flight::Heard(reply)),
+                        Ok(Ok(None) | Err(_)) => continue,
+                        Err(_) => return Err(IterationError::DeadlineSpent),
+                    }
+                }
+                // The flights are full. The question goes out on this walk's budget alone.
+                crate::inflight::Joined::Refused => break,
+            }
+        }
+        let reply = self.chain_reply(walk, question, deadline).await?;
+        Ok(Flight::Heard(Arc::new(reply)))
+    }
+
+    /// The reply to one chain question, from a nested walk with DO and CD set. The walk judges
+    /// nothing of it, because the chase checks the sets it asked for itself.
+    async fn chain_reply(
+        &self,
+        walk: &mut Walk,
+        question: &Question<'static>,
+        deadline: Instant,
+    ) -> Result<Message<'static>, IterationError> {
+        let request = Request {
+            dnssec_ok: true,
+            checking_disabled: true,
+            ..Request::new(question.clone())
+        };
+        let resolved = self.walk(walk, &request, deadline, None).await?;
+        Ok(reply_of(&request, resolved))
+    }
+
     async fn look_up(
         &self,
         walk: &mut Walk,
@@ -1640,13 +1894,14 @@ impl Iteration {
                 qtype: rtype,
                 qclass: Class::IN,
             });
-            let (records, answered_by, gone) = match self.walk(walk, &request, deadline).await? {
-                Resolved::Answer { records, zone, .. } => (records, Some(zone), false),
-                Resolved::Denial { denial, records } => {
-                    (records, None, denial.kind == DenialKind::NoName)
-                }
-                Resolved::TooLong(records) => (records, None, true),
-            };
+            let (records, answered_by, gone) =
+                match self.walk(walk, &request, deadline, None).await? {
+                    Resolved::Answer { records, zone, .. } => (records, Some(zone), false),
+                    Resolved::Denial { denial, records } => {
+                        (records, None, denial.kind == DenialKind::NoName)
+                    }
+                    Resolved::TooLong(records) => (records, None, true),
+                };
             // A name that does not exist has no address of either family, so the second question
             // is not asked. Found by review.
             if gone
@@ -1806,24 +2061,37 @@ fn told(error: &UpstreamError, cut_short: bool) -> Told {
 /// resolution starts again at the rewritten name (RFC 9156 section 3, step 6b). The client's
 /// answer gains the DNAME and the CNAME it implies, which carries the DNAME's time to live
 /// (RFC 6672 section 3.1).
-fn rewritten(dname: &Record<'static>, effective: &Name<'_>) -> Short {
+fn rewritten(dname: &Record<'static>, records: &[Record<'static>], effective: &Name<'_>) -> Short {
     let Some(to) = dname_target(&dname.rdata) else {
         return Short::Stop;
     };
+    // The DNAME goes on with the signatures over it, so the chase can judge it and a client that
+    // set DO gets them. The CNAME it implies is made here and carries none (RFC 4035 section 3.2.3).
+    let mut signed = vec![dname.clone()];
+    signed.extend(
+        records
+            .iter()
+            .filter(|record| {
+                record.name == dname.name
+                    && matches!(&record.rdata, RData::Rrsig(rrsig)
+                        if rrsig.type_covered() == RecordType::DNAME)
+            })
+            .cloned(),
+    );
     match effective.rewritten(&dname.name, &to) {
-        Rewrite::Into(target) => Short::Rewritten {
-            records: vec![
-                dname.clone(),
-                Record::new(
-                    effective.clone().into_owned(),
-                    Class::IN,
-                    dname.ttl,
-                    RData::Cname(target.clone()),
-                ),
-            ],
-            target,
-        },
-        Rewrite::TooLong => Short::TooLong(vec![dname.clone()]),
+        Rewrite::Into(target) => {
+            signed.push(Record::new(
+                effective.clone().into_owned(),
+                Class::IN,
+                dname.ttl,
+                RData::Cname(target.clone()),
+            ));
+            Short::Rewritten {
+                records: signed,
+                target,
+            }
+        }
+        Rewrite::TooLong => Short::TooLong(signed),
         // The DNAME is about a name below its owner, and the walk's name is below the shortened
         // one. A DNAME that says otherwise is a record the real question reads for itself.
         Rewrite::NotBelow => Short::Stop,
@@ -1876,6 +2144,66 @@ fn reply_of(request: &Request<'_>, resolved: Resolved) -> Message<'static> {
         }
     }
     reply
+}
+
+/// The chase of one step the walk took, from the zone `zone`, or `None` for a step that carries no
+/// answer: a referral, or a reply that said nothing.
+fn chase_of_step(step: &Step, asked: &Question<'_>, zone: &Name<'static>) -> Option<Chase> {
+    match step {
+        Step::Answered { records, evidence } => {
+            let request = Request::new(asked.clone());
+            let resolved = Resolved::Answer {
+                records: records.clone(),
+                zone: zone.clone(),
+                evidence: evidence.clone(),
+            };
+            let reply = reply_of(&request, resolved);
+            Some(Chase::new(&reply, asked, Speaker::Zone(zone.clone())))
+        }
+        Step::Denied { denial, records } => Some(chase_of_denial(asked, denial, records, zone)),
+        Step::Restart {
+            records, evidence, ..
+        } => Some(chase_of_sets(records, Some(evidence), zone)),
+        Step::TooLong { records } => Some(chase_of_sets(records, None, zone)),
+        Step::Referred(_) | Step::StopShortening(_) | Step::Useless(_) => None,
+    }
+}
+
+/// What one step adds to the client's answer.
+fn step_records(step: &Step) -> &[Record<'static>] {
+    match step {
+        Step::Answered { records, .. }
+        | Step::Denied { records, .. }
+        | Step::Restart { records, .. }
+        | Step::TooLong { records } => records,
+        Step::Referred(_) | Step::StopShortening(_) | Step::Useless(_) => &[],
+    }
+}
+
+/// The chase of a denial from `zone`, with the aliases of its reply.
+fn chase_of_denial(
+    asked: &Question<'_>,
+    denial: &Denial,
+    records: &[Record<'static>],
+    zone: &Name<'static>,
+) -> Chase {
+    let request = Request::new(asked.clone());
+    let resolved = Resolved::Denial {
+        denial: denial.clone(),
+        records: records.to_vec(),
+    };
+    let reply = reply_of(&request, resolved);
+    Chase::new(&reply, asked, Speaker::Zone(zone.clone()))
+}
+
+/// The chase of the aliases of one reply from `zone`, whose answer comes from elsewhere.
+fn chase_of_sets(
+    records: &[Record<'static>],
+    evidence: Option<&ariadne_core::Evidence>,
+    zone: &Name<'static>,
+) -> Chase {
+    let evidence = evidence.cloned().unwrap_or_default();
+    Chase::sets(records, evidence, Speaker::Zone(zone.clone()))
 }
 
 #[cfg(test)]
@@ -2244,7 +2572,239 @@ mod tests {
             self.iteration
                 .resolve(&request, Instant::now() + within)
                 .await
+                .map(|walked| walked.reply)
         }
+    }
+
+    /// What a walk validates with: `anchor` alone as the root's trust point, a clock a time
+    /// client set, and an empty chain store.
+    fn validator(anchor: crate::anchors::TrustAnchors) -> Arc<Validator> {
+        let clock = ariadne_core::ClockGate::new(
+            std::time::UNIX_EPOCH,
+            std::time::Instant::now(),
+            Duration::ZERO,
+        );
+        clock.witness();
+        Arc::new(Validator {
+            anchors: Arc::new(crate::anchors::Anchors::new(anchor)),
+            chain: Arc::new(crate::chain::Chain::default()),
+            clock: Arc::new(clock),
+            grace_names: Vec::new(),
+            negative: ariadne_core::NegativeAnchors::default(),
+            support: crate::keys::Support::default(),
+            failure_ttl: Duration::from_secs(60),
+        })
+    }
+
+    /// A signed root that refers `example` with its DS set, and a signed `example` that holds
+    /// `www`, signed where `signed` says so. The walk validates with the root's key as its anchor.
+    async fn signed_example(signed: bool) -> (FakeServer, FakeServer, Namespace) {
+        let root_zone = crate::chase::testing::Signed::around_now(".");
+        let example = crate::chase::testing::Signed::around_now("example");
+        let root_keys = root_zone.key_set();
+        let ds = root_zone.sign(vec![example.ds()]);
+        let root = FakeServer::serve(Box::new(move |query| {
+            Some(match asked(query) {
+                (qname, RecordType::DNSKEY) if qname.is_empty() => answer(query, root_keys.clone()),
+                _ => {
+                    let mut message = referral(query, "example", &[("ns1.example", Some(ip(2)))]);
+                    message.authorities.extend(ds.clone());
+                    message
+                }
+            })
+        }))
+        .await;
+        let keys = example.key_set();
+        let www = match signed {
+            true => example.sign(vec![a("www.example", ip(9))]),
+            false => vec![a("www.example", ip(9))],
+        };
+        let zone = FakeServer::serve(Box::new(move |query| {
+            Some(match asked(query) {
+                (qname, RecordType::DNSKEY) if qname == "example" => answer(query, keys.clone()),
+                (qname, RecordType::A) if qname == "www.example" => answer(query, www.clone()),
+                _ => nxdomain(query, "example"),
+            })
+        }))
+        .await;
+        let mut namespace = Namespace::new(&[(ip(1), &root), (ip(2), &zone)], Limits::default());
+        namespace.iteration = namespace
+            .iteration
+            .with_validator(validator(root_zone.anchor()));
+        (root, zone, namespace)
+    }
+
+    async fn walked(namespace: &Namespace, qname: &str) -> Walked {
+        let request = Request::new(Question {
+            name: name(qname),
+            qtype: RecordType::A,
+            qclass: Class::IN,
+        });
+        let deadline = Instant::now() + Duration::from_secs(3);
+        namespace
+            .iteration
+            .resolve(&request, deadline)
+            .await
+            .unwrap()
+    }
+
+    /// The walk judges the answer it takes. The root's referral carries the DS set of `example`,
+    /// so the chase asks two chain questions, the keys of the root and of `example`, as nested
+    /// walks, and the answer is Secure.
+    #[tokio::test]
+    async fn the_walk_judges_the_answer_it_takes() {
+        let (root, zone, namespace) = signed_example(true).await;
+        let walked = walked(&namespace, "www.example").await;
+        let verdict = walked.verdict.expect("the walk validates");
+        assert_eq!(verdict.validation, ariadne_core::Validation::Secure);
+        assert_eq!(
+            walked.reply.answers.len(),
+            2,
+            "the address and its signature"
+        );
+        assert_eq!(root.queries(), 2, "the referral and the root's keys");
+        assert_eq!(zone.queries(), 2, "the answer and the keys of the zone");
+    }
+
+    /// A denial the walk takes is judged with the proof of its own reply: an NXDOMAIN whose NSEC
+    /// covers the name and the wildcard, and whose SOA is signed.
+    #[tokio::test]
+    async fn the_walk_judges_a_denial() {
+        let root_zone = crate::chase::testing::Signed::around_now(".");
+        let example = crate::chase::testing::Signed::around_now("example");
+        let root_keys = root_zone.key_set();
+        let ds = root_zone.sign(vec![example.ds()]);
+        let root = FakeServer::serve(Box::new(move |query| {
+            Some(match asked(query) {
+                (qname, RecordType::DNSKEY) if qname.is_empty() => answer(query, root_keys.clone()),
+                _ => {
+                    let mut message = referral(query, "example", &[("ns1.example", Some(ip(2)))]);
+                    message.authorities.extend(ds.clone());
+                    message
+                }
+            })
+        }))
+        .await;
+        let keys = example.key_set();
+        let nsec = RData::Nsec(dns_proto::Nsec {
+            next_domain_name: name("www.example"),
+            type_bit_maps: dns_proto::TypeBitmap::from_types(&[
+                RecordType::SOA,
+                RecordType::NS,
+                RecordType::DNSKEY,
+                RecordType::NSEC,
+                RecordType::RRSIG,
+            ]),
+        });
+        let mut proof = example.sign(vec![soa("example")]);
+        proof.extend(example.sign(vec![Record::new(
+            name("example"),
+            Class::IN,
+            ttl(300),
+            nsec,
+        )]));
+        let zone = FakeServer::serve(Box::new(move |query| {
+            Some(match asked(query) {
+                (qname, RecordType::DNSKEY) if qname == "example" => answer(query, keys.clone()),
+                _ => {
+                    let mut message = reply(query, true);
+                    message.set_rcode(Rcode::NXDOMAIN);
+                    message.authorities = proof.clone();
+                    message
+                }
+            })
+        }))
+        .await;
+        let mut namespace = Namespace::new(&[(ip(1), &root), (ip(2), &zone)], Limits::default());
+        namespace.iteration = namespace
+            .iteration
+            .with_validator(validator(root_zone.anchor()));
+        let walked = walked(&namespace, "nx.example").await;
+        assert_eq!(walked.reply.rcode(), Rcode::NXDOMAIN);
+        let verdict = walked.verdict.unwrap();
+        assert_eq!(verdict.validation, ariadne_core::Validation::Secure);
+        assert_eq!(verdict.sets.len(), 1);
+    }
+
+    /// An answer can meet one set twice, for two names below one DNAME, and that is the same set.
+    /// Another copy under the same owner and type is refused, because the answer merges the two.
+    #[test]
+    fn an_answer_refuses_a_second_copy_of_a_set() {
+        let mut judging = Judging {
+            wall: Wall::Implausible,
+            system_time: std::time::SystemTime::now(),
+            validator: validator(crate::anchors::TrustAnchors::built_in(
+                std::time::SystemTime::now(),
+            )),
+            sets: Vec::new(),
+            budget: CryptoBudget::default(),
+            held: std::collections::HashMap::new(),
+        };
+        let first = vec![dname("d.example.com", "example.net")];
+        assert!(judging.admit(&first));
+        assert!(judging.admit(&first), "the same set again");
+        assert!(
+            !judging.admit(&[dname("d.example.com", "example.org")]),
+            "another copy"
+        );
+    }
+
+    /// A DNAME that a shortened query meets goes on with the signature over it, so the chase can
+    /// judge it. A signature over another set stays behind, and the CNAME it implies has none.
+    #[test]
+    fn a_rewrite_keeps_the_signature_over_its_dname() {
+        let signature = |covered| {
+            let rrsig = dns_proto::Rrsig::new(
+                covered,
+                dns_proto::Algorithm::ED25519,
+                2,
+                300,
+                9,
+                1,
+                7,
+                name("example.com"),
+                vec![1; 64],
+            );
+            Record::new(
+                name("d.example.com"),
+                Class::IN,
+                ttl(300),
+                RData::Rrsig(rrsig),
+            )
+        };
+        let dname = dname("d.example.com", "example.net");
+        let records = vec![
+            dname.clone(),
+            signature(RecordType::DNAME),
+            signature(RecordType::TXT),
+        ];
+        let Short::Rewritten { records, target } =
+            rewritten(&dname, &records, &name("www.d.example.com"))
+        else {
+            panic!("a rewrite");
+        };
+        assert_eq!(target, name("www.example.net"));
+        let types: Vec<RecordType> = records.iter().map(Record::record_type).collect();
+        assert_eq!(
+            types,
+            [RecordType::DNAME, RecordType::RRSIG, RecordType::CNAME]
+        );
+    }
+
+    /// An unsigned answer in a zone the chain proves signed is Bogus, and a walk with no validator
+    /// gives no verdict.
+    #[tokio::test]
+    async fn an_unsigned_answer_in_a_signed_zone_is_bogus() {
+        let (_root, _zone, namespace) = signed_example(false).await;
+        let verdict = walked(&namespace, "www.example").await.verdict.unwrap();
+        assert_eq!(
+            verdict.validation,
+            ariadne_core::Validation::Bogus(ariadne_core::Fault::RrsigsMissing)
+        );
+
+        let (_root, _zone, mut namespace) = signed_example(true).await;
+        namespace.iteration.validator = None;
+        assert_eq!(walked(&namespace, "www.example").await.verdict, None);
     }
 
     /// The root refers `com` to `ip(2)`, and `com` refers `example.com` to `ip(3)`.
@@ -4951,6 +5511,7 @@ mod tests {
                 .iteration
                 .resolve(&request, Instant::now() + Duration::from_secs(3))
                 .await
+                .map(|walked| walked.reply)
         }
 
         /// The root refers `co.uk`, `co.uk` refers `example.co.uk`, and `example` answers.

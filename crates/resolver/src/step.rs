@@ -65,10 +65,12 @@ pub enum Step {
     /// A zone further down, with the glue that survived the rules.
     Referred(Delegation),
     /// Follow this name and start again. `records` holds the aliases this reply led through, which
-    /// stay in the client's answer.
+    /// stay in the client's answer. `evidence` is the NSEC and NSEC3 sets of the reply, which prove
+    /// an alias that a wildcard made.
     Restart {
         effective: Name<'static>,
         records: Vec<Record<'static>>,
+        evidence: Evidence,
     },
     /// The name does not exist, or holds nothing of this type. `records` holds the aliases that
     /// led to it, because a chain can end in a denial inside one reply (RFC 2308 section 2.1).
@@ -223,9 +225,14 @@ impl Step {
                 records: with_signatures(reply, records),
                 evidence,
             },
-            Self::Restart { effective, records } => Self::Restart {
+            Self::Restart {
+                effective,
+                records,
+                evidence,
+            } => Self::Restart {
                 effective,
                 records: with_signatures(reply, records),
+                evidence,
             },
             Self::Denied { denial, records } => Self::Denied {
                 denial,
@@ -352,6 +359,7 @@ fn authoritative(
             return Step::Restart {
                 effective: target,
                 records,
+                evidence: evidence_in(reply, asked.zone),
             };
         }
         effective = target;
@@ -400,7 +408,11 @@ fn authoritative(
     if reply.rcode() == Rcode::NOERROR && has_ns && !has_soa {
         return match records.is_empty() {
             true => referral(reply, asked, now),
-            false => Step::Restart { effective, records },
+            false => Step::Restart {
+                effective,
+                records,
+                evidence: evidence_in(reply, asked.zone),
+            },
         };
     }
 
@@ -1161,6 +1173,7 @@ mod tests {
             step,
             Step::Restart {
                 effective: name("cdn.provider.test"),
+                evidence: Evidence::default(),
                 records: vec![cname("www.example.com", "cdn.provider.test")]
             }
         );
@@ -1269,6 +1282,7 @@ mod tests {
             step,
             Step::Restart {
                 effective: name("cdn.provider.test"),
+                evidence: Evidence::default(),
                 records: vec![cname("www.example.com", "cdn.provider.test")]
             }
         );
@@ -1410,6 +1424,7 @@ mod tests {
             step,
             Step::Restart {
                 effective: name("www.example.net"),
+                evidence: Evidence::default(),
                 records: vec![
                     dname("example.com", "example.net"),
                     cname("www.example.com", "www.example.net"),
@@ -1430,7 +1445,10 @@ mod tests {
 
         let step = read(&message, "www.example.com", RecordType::A, "example.com");
 
-        let Step::Restart { effective, records } = step else {
+        let Step::Restart {
+            effective, records, ..
+        } = step
+        else {
             panic!("not a restart: {step:?}");
         };
         assert_eq!(effective, name("www.example.net"));
@@ -1944,6 +1962,7 @@ mod tests {
             step,
             Step::Restart {
                 effective: name("cdn.sub.example.com"),
+                evidence: Evidence::default(),
                 records: vec![cname("www.example.com", "cdn.sub.example.com")]
             }
         );
