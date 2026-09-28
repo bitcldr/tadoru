@@ -1253,9 +1253,15 @@ The order is the build order. Each line is one commit.
       was built is in "What the cache stores for each state" above: the mark is
       `Kept::with_synthesized`, and the lifetime is `Kept::with_ttl`, the setters of
       `06-rust-style.md`. Tests in `cache` and `pipeline` hold it.
-- [ ] `Value::Bogus` and `BadAnswer`. `Cache::fail_bogus`: a failure entry at the question that holds the
+- [x] `Value::Bogus` and `BadAnswer`. `Cache::fail_bogus`: a failure entry at the question that holds the
       whole scrubbed answer, with `failure_ttl`, or `stale_reset_ttl` where stale data stands behind
-      it. A CD-clear hit answers SERVFAIL and a CD hit answers the held answer.
+      it. A CD-clear hit answers SERVFAIL and a CD hit answers the held answer. What was built:
+      `fetch` writes the entry for a Bogus answer, and `assemble` reads it as a failure, so a
+      CD-clear hit answers SERVFAIL. A CD query reads no cache until the bypass task below. So
+      the read of the held answer by a CD hit lands there. The held answer is the one
+      the scrub of the leading client left. Review by Codex added three rules. A Bogus answer
+      refreshes nothing, so stale data behind it is served. It replaces no failure entry of its
+      own with the plain one. And a Bogus answer tailored to one network writes no shared entry.
 - [x] `INDETERMINATE_TTL` of 30 seconds in `cache`, applied at the write. It is applied with the
       lifetime of `Kept`, after the clamp.
 - [ ] `CachedAnswer::validation`, folded by `assemble`, `assemble_reaching` and `assemble_stale`.

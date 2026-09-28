@@ -102,6 +102,9 @@ pub(crate) struct Failure {
     pub(crate) key: CacheKey,
     pub(crate) hash: u64,
     pub(crate) rtype: RecordType,
+    /// `Failed`, or the whole answer that failed validation.
+    pub(crate) value: ariadne_core::Value,
+    pub(crate) validation: Validation,
     pub(crate) ttl: Ttl,
     pub(crate) expires_at: Instant,
 }
@@ -225,10 +228,18 @@ impl Shard {
             rtype,
             ttl,
             expires_at,
+            value,
+            validation,
         } = failure;
-        let cost = Self::cost_of(0, key.heap_size());
+        let cost = Self::cost_of(value.heap_size(), key.heap_size());
+        let stored = Stored {
+            ttl,
+            expires_at,
+            tick: at.tick,
+            validation,
+        };
         self.store(key, hash, cost, at, |entry| {
-            entry.fail(rtype, ttl, expires_at, at.tick);
+            entry.fail(rtype, value, stored);
         })
     }
 

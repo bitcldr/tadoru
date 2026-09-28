@@ -48,8 +48,8 @@ pub use subnet::{SendBits, SubnetPolicy};
 pub use switch::Switch;
 pub use transport::Transport;
 pub use value::{
-    Denial, Evidence, Fault, Kept, NegativeAnswer, RecordSet, Undecided, Unsigned, Validation,
-    Value,
+    BadAnswer, Denial, Evidence, Fault, Kept, NegativeAnswer, RecordSet, Undecided, Unsigned,
+    Validation, Value,
 };
 pub use verifier::{
     Presented, VerifierError, hash_password, hash_token, token_matches, verifier_is_usable,
