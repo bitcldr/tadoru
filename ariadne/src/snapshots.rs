@@ -5,12 +5,17 @@
 //! owns the file and the clock, which is the split the blocklist artifact makes. One task does every
 //! job in turn, a write, a deletion or the load, so a write that started before a deletion cannot
 //! rename its file over it. The owner lock of the state root means one process runs it.
+//!
+//! The task reads the clock gate too (`07-dnssec-validation/05-clock-sanity-gate.md`). The load
+//! waits for a clock the gate trusts, because a clock behind the true time gives every entry the
+//! time it is behind. Nothing is written before the load or while the clock is wrong.
 
 use std::io::{Read as _, Write as _};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, SystemTime};
 
+use ariadne_core::{Clock, ClockGate};
 use cache::telemetry as cache_telemetry;
 use metrics::{counter, gauge};
 use tokio::sync::{mpsc, oneshot};
@@ -24,6 +29,9 @@ pub(crate) const SNAPSHOT_STOPPING: Duration = Duration::from_secs(3);
 const DIRECTORY: &str = "cache";
 const FILE: &str = "snapshot.bin";
 const TEMPORARY: &str = "snapshot.bin.tmp";
+
+/// How often a load that waits reads the clock gate again.
+const LOOK: Duration = Duration::from_secs(1);
 
 /// A job for the task, beside its timer and the revisions it watches.
 enum Job {
@@ -62,13 +70,14 @@ pub(crate) struct Snapshots {
 }
 
 impl Snapshots {
-    /// Start the task: the load first, then a write on each tick of `cache_snapshot_minutes` and a
-    /// look at each new revision.
+    /// Start the task: the load once the clock gate trusts the clock, a write on each tick of
+    /// `cache_snapshot_minutes` after it, and a look at each new revision.
     pub(crate) fn start(
         runtime: &tokio::runtime::Handle,
         service: pipeline::DnsService,
         cache: Arc<cache::Cache>,
         live: Arc<config::Live>,
+        clock: Arc<ClockGate>,
         state_root: &Path,
     ) -> Self {
         let (jobs, receiver) = mpsc::unbounded_channel();
@@ -77,7 +86,11 @@ impl Snapshots {
         if interval(&live).is_none() {
             let _ = delete(&directory);
         }
-        runtime.spawn(run(service, cache, live, directory, receiver));
+        // Read here rather than in the task, so a flush before the task first runs still counts.
+        let unflushed = service.flushes().seen();
+        runtime.spawn(run(
+            service, cache, live, clock, unflushed, directory, receiver,
+        ));
         Self { jobs }
     }
 
@@ -110,10 +123,28 @@ fn interval(live: &config::Live) -> Option<Duration> {
         .filter(|_| snapshot.server.store_names())
 }
 
+/// Whether the gate trusts the clock enough to load: a witness, or a grace window that ended with
+/// the clock past the floor.
+fn trusted(clock: &ClockGate) -> bool {
+    matches!(
+        clock.clock(SystemTime::now(), Instant::now()),
+        Clock::Synchronized | Clock::Assumed
+    )
+}
+
+/// Whether a write runs now: only after the load, and with the clock past the floor. A write
+/// before the load replaces a warm file with a cold cache. Under `Wrong`, the encoder turns each
+/// expiry into wall-clock seconds by a wrong clock. The tick and the stop both ask this.
+fn writes(waiting: bool, clock: &ClockGate) -> bool {
+    !waiting && clock.clock(SystemTime::now(), Instant::now()) != Clock::Wrong
+}
+
 async fn run(
     service: pipeline::DnsService,
     cache: Arc<cache::Cache>,
     live: Arc<config::Live>,
+    clock: Arc<ClockGate>,
+    unflushed: ariadne_core::Seen,
     directory: PathBuf,
     mut jobs: mpsc::UnboundedReceiver<Job>,
 ) {
@@ -122,15 +153,27 @@ async fn run(
     // `store_names`. The count in the pipeline does not merge them. Read before the load, so an off
     // during the load still counts.
     let mut turned_off = service.names_turned_off();
-    if interval(&live).is_some() {
-        let (service, cache, directory) = (service.clone(), Arc::clone(&cache), directory.clone());
-        let _ = tokio::task::spawn_blocking(move || load(&service, &cache, &directory)).await;
+    // A flush while the load waits deletes the file, but a load that reads it between the flush
+    // and the deletion brings the flushed names back. So the load stops at any flush since
+    // `unflushed`, which `Snapshots::start` read.
+    //
+    // The load waits for a clock the gate trusts. Under `Unconfirmed` the wait ends at the first
+    // look after the grace deadline. Under `Wrong` it has no end, so the file stays for a start with
+    // a trusted clock. Until the load runs, nothing is written: a write replaces a warm file with a
+    // cold cache.
+    let mut waiting = interval(&live).is_some();
+    if waiting && trusted(&clock) {
+        waiting = false;
+        load_now(&service, &cache, &directory, unflushed).await;
+    } else if waiting {
+        tracing::info!("the cache snapshot waits for a trusted clock before it loads");
     }
 
     // A moment on the clock, rather than a sleep made again on each pass. A revision then does not
     // put the next write off, however often revisions arrive.
     let mut every = interval(&live);
     let mut next = every.map(|every| tokio::time::Instant::now() + every);
+    let mut look = tokio::time::Instant::now() + LOOK;
     loop {
         let tick = async {
             match next {
@@ -138,9 +181,30 @@ async fn run(
                 None => std::future::pending::<()>().await,
             }
         };
+        let wait = async {
+            if waiting {
+                tokio::time::sleep_until(look).await;
+            } else {
+                std::future::pending::<()>().await;
+            }
+        };
         tokio::select! {
+            () = wait => {
+                look = tokio::time::Instant::now() + LOOK;
+                if trusted(&clock) {
+                    waiting = false;
+                    // A revision that turned the snapshot off in the wait deleted the file, so
+                    // there is nothing to load.
+                    if interval(&live).is_some() {
+                        load_now(&service, &cache, &directory, unflushed).await;
+                    }
+                }
+            }
             () = tick => {
-                write_now(&service, &directory, None).await;
+                // A skipped write still moves `next`, so the one after it comes on time.
+                if writes(waiting, &clock) {
+                    write_now(&service, &directory, None).await;
+                }
                 // From the moment that was due, so the time a write takes does not add up. A write
                 // or a sleep of the machine that ran past the next moment writes once, not twice.
                 let due = next;
@@ -172,7 +236,8 @@ async fn run(
             }
             job = jobs.recv() => match job {
                 Some(Job::Stop { deadline, done }) => {
-                    if interval(&live).is_some() {
+                    // A stop during the wait leaves the file that was not loaded yet.
+                    if interval(&live).is_some() && writes(waiting, &clock) {
                         write_now(&service, &directory, Some(deadline)).await;
                     }
                     // A revision that turned the snapshot off while the write ran leaves no file.
@@ -193,6 +258,18 @@ async fn run(
             },
         }
     }
+}
+
+/// Load the file now, on a blocking thread.
+async fn load_now(
+    service: &pipeline::DnsService,
+    cache: &Arc<cache::Cache>,
+    directory: &Path,
+    unflushed: ariadne_core::Seen,
+) {
+    let (service, cache, directory) = (service.clone(), Arc::clone(cache), directory.to_path_buf());
+    let _ =
+        tokio::task::spawn_blocking(move || load(&service, &cache, &directory, unflushed)).await;
 }
 
 /// Write a snapshot now, on a blocking thread, and count what happened.
@@ -339,8 +416,13 @@ fn delete(directory: &Path) -> bool {
 
 /// Load the file into the cache, after the first commit and beside live queries. A refusal is a
 /// cold start and a log line, and never stops the start. The file stays, and the next write
-/// replaces it.
-fn load(service: &pipeline::DnsService, cache: &cache::Cache, directory: &Path) {
+/// replaces it. The restore stops at the first flush since `unflushed`.
+fn load(
+    service: &pipeline::DnsService,
+    cache: &cache::Cache,
+    directory: &Path,
+    unflushed: ariadne_core::Seen,
+) {
     let bytes = match read_within(&directory.join(FILE), cache.snapshot_limit()) {
         Ok(Some(bytes)) => bytes,
         Ok(None) => return,
@@ -357,7 +439,7 @@ fn load(service: &pipeline::DnsService, cache: &cache::Cache, directory: &Path) 
             return;
         }
     };
-    match service.restore_cache(&bytes, || true) {
+    match service.restore_cache(&bytes, || !service.flushes().since(unflushed)) {
         Ok(restored) => {
             let counted = [
                 ("restored", restored.restored.filed),
@@ -530,6 +612,159 @@ mod tests {
         let _ = std::fs::remove_dir_all(&directory);
     }
 
+    /// A snapshot file of one name, written by a service with a filled cache.
+    fn a_snapshot_of_one_name(directory: &Path) -> Vec<u8> {
+        use dns_proto::{Class, Name, RData, Record, Ttl};
+        let filled = pipeline::DnsService::new();
+        let set = ariadne_core::RecordSet::new(vec![Record {
+            name: Name::from_text("example.com").unwrap(),
+            class: Class::IN,
+            ttl: Ttl::new(300).unwrap(),
+            rdata: RData::A([192, 0, 2, 7].into()),
+        }])
+        .unwrap();
+        filled.cache().insert(
+            filled.cache_generation(),
+            set,
+            ariadne_core::Kept::UNCHECKED,
+            Instant::now(),
+        );
+        write(&filled, directory, None).unwrap().unwrap();
+        std::fs::read(directory.join(FILE)).unwrap()
+    }
+
+    /// The task over a new service, with the jobs it reads. The service's cache is the one the load
+    /// fills.
+    fn started(
+        clock: &Arc<ClockGate>,
+        directory: &Path,
+    ) -> (pipeline::DnsService, mpsc::UnboundedSender<Job>) {
+        let service = pipeline::DnsService::new();
+        let (jobs, receiver) = mpsc::unbounded_channel();
+        tokio::spawn(run(
+            service.clone(),
+            Arc::clone(service.cache()),
+            Arc::new(config::Live::starting()),
+            Arc::clone(clock),
+            service.flushes().seen(),
+            directory.to_path_buf(),
+            receiver,
+        ));
+        (service, jobs)
+    }
+
+    async fn stop(jobs: &mpsc::UnboundedSender<Job>) {
+        let (done, finished) = oneshot::channel();
+        let deadline = Instant::now() + SNAPSHOT_STOPPING;
+        jobs.send(Job::Stop { deadline, done }).unwrap();
+        finished.await.unwrap();
+    }
+
+    /// A gate whose grace window has an hour left, with no witness: `Unconfirmed`.
+    fn unconfirmed() -> Arc<ClockGate> {
+        Arc::new(ClockGate::new(
+            SystemTime::UNIX_EPOCH,
+            Instant::now(),
+            Duration::from_secs(3600),
+        ))
+    }
+
+    /// Under `Unconfirmed` the load waits, and the witness ends the wait. A stop in the wait writes
+    /// nothing, so the file keeps its bytes.
+    #[tokio::test]
+    async fn the_load_waits_for_a_trusted_clock() {
+        let directory = scratch("wait");
+        let bytes = a_snapshot_of_one_name(&directory);
+
+        let clock = unconfirmed();
+        let (service, jobs) = started(&clock, &directory);
+        tokio::time::sleep(LOOK + LOOK / 2).await;
+        assert!(service.cache().is_empty(), "the load did not wait");
+        clock.witness();
+        let mut waited = Duration::ZERO;
+        while service.cache().is_empty() && waited < LOOK * 5 {
+            tokio::time::sleep(LOOK / 10).await;
+            waited += LOOK / 10;
+        }
+        assert!(
+            !service.cache().is_empty(),
+            "the witness did not end the wait"
+        );
+        stop(&jobs).await;
+        assert_ne!(
+            std::fs::read(directory.join(FILE)).unwrap(),
+            bytes,
+            "no write after the load"
+        );
+
+        std::fs::write(directory.join(FILE), &bytes).unwrap();
+        let (service, jobs) = started(&unconfirmed(), &directory);
+        stop(&jobs).await;
+        assert!(service.cache().is_empty());
+        assert_eq!(std::fs::read(directory.join(FILE)).unwrap(), bytes);
+
+        // A flush in the wait deletes the file, and the wait goes on, so the stop writes nothing.
+        let (service, jobs) = started(&unconfirmed(), &directory);
+        assert!(Deleter { jobs: jobs.clone() }.delete().await);
+        stop(&jobs).await;
+        assert!(service.cache().is_empty());
+        assert!(
+            !directory.join(FILE).exists(),
+            "the deletion ended the wait"
+        );
+        let _ = std::fs::remove_dir_all(&directory);
+    }
+
+    /// A flush while the load waits stops the load, even where the file is still there: the
+    /// deletion that follows the flush failed, or has not run yet.
+    #[tokio::test]
+    async fn a_flush_in_the_wait_stops_the_load() {
+        let directory = scratch("flushed");
+        a_snapshot_of_one_name(&directory);
+        let clock = unconfirmed();
+        let (service, jobs) = started(&clock, &directory);
+        service.flush(&ariadne_core::cached::Flush::All);
+        clock.witness();
+        tokio::time::sleep(LOOK * 2).await;
+        assert!(
+            service.cache().is_empty(),
+            "the load brought a flushed name back"
+        );
+        assert!(directory.join(FILE).exists());
+        stop(&jobs).await;
+        let _ = std::fs::remove_dir_all(&directory);
+    }
+
+    /// Under `Wrong` the task neither loads nor writes, and a flush still deletes the file.
+    #[tokio::test]
+    async fn a_wrong_clock_loads_and_writes_nothing() {
+        let directory = scratch("wrong");
+        let bytes = a_snapshot_of_one_name(&directory);
+        let wrong = Arc::new(ClockGate::new(
+            SystemTime::now() + Duration::from_secs(86_400),
+            Instant::now(),
+            Duration::ZERO,
+        ));
+
+        let (service, jobs) = started(&wrong, &directory);
+        tokio::time::sleep(LOOK + LOOK / 2).await;
+        assert!(service.cache().is_empty(), "a wrong clock loaded the file");
+        stop(&jobs).await;
+        assert_eq!(std::fs::read(directory.join(FILE)).unwrap(), bytes);
+
+        let (service, jobs) = started(&wrong, &directory);
+        let deleter = Deleter { jobs: jobs.clone() };
+        assert!(deleter.delete().await, "the flush did not delete");
+        assert!(!directory.join(FILE).exists());
+        stop(&jobs).await;
+        assert!(service.cache().is_empty());
+        assert!(
+            !directory.join(FILE).exists(),
+            "a stop wrote under a wrong clock"
+        );
+        let _ = std::fs::remove_dir_all(&directory);
+    }
+
     /// A file past the size limit is refused before it is read, and the cache starts cold.
     #[test]
     fn a_file_past_the_limit_is_not_read() {
@@ -543,7 +778,8 @@ mod tests {
         let limit = usize::try_from(cache.snapshot_limit()).unwrap();
         let file = std::fs::File::create(directory.join(FILE)).unwrap();
         file.set_len(limit as u64 + 1).unwrap();
-        load(&pipeline::DnsService::new(), &cache, &directory);
+        let service = pipeline::DnsService::new();
+        load(&service, &cache, &directory, service.flushes().seen());
         assert!(cache.is_empty());
         let _ = std::fs::remove_dir_all(&directory);
     }

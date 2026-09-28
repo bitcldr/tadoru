@@ -750,6 +750,11 @@ is one cause, and a file another version wrote is another. The third is a machin
 real-time clock that starts at a saved or zero time. Set the clock, or let the time service set
 it before the server starts. The fourth is a file from a machine with a larger cache.
 
+The load also waits until the server trusts the clock. The log then says `the cache snapshot
+waits for a trusted clock before it loads`. The time service ends the wait as it sets the clock,
+and so does the end of `clock_grace_minutes`. A clock earlier than this build keeps the wait going. Until the
+load, the server writes no snapshot, so the file on disk stays for the next start.
+
 ## A warning that a reply changed the case of the question
 
 The log says `a server's reply changed the case of the question`, and it names the server and
