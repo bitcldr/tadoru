@@ -440,7 +440,7 @@ fn load(
             return;
         }
     };
-    match service.restore_cache(&bytes, || !service.flushes().since(unflushed)) {
+    match service.restore_cache(bytes, || !service.flushes().since(unflushed)) {
         Ok(restored) => {
             let counted = [
                 ("restored", restored.restored.filed),
