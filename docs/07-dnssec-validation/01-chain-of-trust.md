@@ -1326,8 +1326,10 @@ The order is the build order. Each line is one commit.
       `Unchecked` entries alone. `AnswerIdentity` gains `dnssec_validation`
       and `dnssec_sha1`. The anchors in the header wait on `04-trust-anchors.md`, and the deferred
       load on `05-clock-sanity-gate.md`.
-- [ ] `dnssec_validation` in `server.toml`, read in `crates/config/src/raw.rs`, true by default, and
-      moving the cache generation.
+- [x] `dnssec_validation` in `server.toml`, read in `crates/config/src/raw.rs`, true by default, and
+      moving the cache generation. It is in `AnswerIdentity`, so the snapshot refuses a file written
+      under the other setting. The binary builds the `Validator` from the clock gate of
+      `05-clock-sanity-gate.md`, the built-in root anchors, and the grace names of `node.toml`.
 - [x] `manual/configuration.md` gains the row for `dnssec_validation`, in the same commit. It says
       what false does, and that the walk stays off by default.
 - [x] New chain stores for a reload that moves the cache generation, and none for a reload that does
