@@ -84,7 +84,7 @@ pub struct Iteration {
     /// writes the root's cut alone, from the root's own servers, and the root does not move.
     flushes: Option<Arc<ariadne_core::Flushes>>,
     /// What the walk validates with, where validation is on (`07-dnssec-validation/01-chain-of-trust.md`).
-    validator: Option<Arc<Validator>>,
+    pub(crate) validator: Option<Arc<Validator>>,
     /// Where a query to one address goes. Every name server listens on port 53, and a test sends
     /// the query to a server of its own instead.
     #[cfg(any(test, feature = "test-routes"))]
@@ -4162,6 +4162,90 @@ mod tests {
 
         fn dead_count(servers: &[&FakeServer]) -> usize {
             servers.iter().map(|server| server.queries()).sum()
+        }
+
+        /// A root at `ip(1)` whose priming answer is signed by `signer` and whose keys are those
+        /// of `root`, and a validating walk with a cold store and `root`'s key as its anchor.
+        async fn signed_priming(
+            root: &crate::chase::testing::Signed,
+            signer: &crate::chase::testing::Signed,
+        ) -> (FakeServer, Namespace, Arc<std::sync::atomic::AtomicBool>) {
+            let servers = signer.sign(vec![ns(".", "a.root-servers.net")]);
+            let keys = root.key_set();
+            let with_do = Arc::new(std::sync::atomic::AtomicBool::new(false));
+            let seen = Arc::clone(&with_do);
+            let server = FakeServer::serve(Box::new(move |query| {
+                Some(match asked(query) {
+                    (qname, RecordType::NS) if qname.is_empty() => {
+                        let dnssec_ok = query.edns.as_ref().is_some_and(|edns| edns.dnssec_ok);
+                        seen.store(dnssec_ok, Ordering::SeqCst);
+                        let mut message = answer(query, servers.clone());
+                        message.additionals.push(a("a.root-servers.net", ip(1)));
+                        message
+                    }
+                    (qname, RecordType::DNSKEY) if qname.is_empty() => answer(query, keys.clone()),
+                    _ => reply(query, true),
+                })
+            }))
+            .await;
+            let mut namespace =
+                Namespace::cold(&[(ip(1), &server)], &[ip(1)], Duration::from_secs(5));
+            namespace.iteration = namespace.iteration.with_validator(validator(root.anchor()));
+            (server, namespace, with_do)
+        }
+
+        async fn prime(namespace: &Namespace) -> Result<Delegation, PrimingError> {
+            let mut walk = Walk::new(Limits::default());
+            let deadline = Instant::now() + Duration::from_secs(3);
+            namespace.iteration.root(&mut walk, deadline).await
+        }
+
+        /// One forged hint does not poison the root. Its keys make its reply Bogus, the next hint
+        /// primes, and the chain store keeps nothing of the forgery.
+        #[tokio::test]
+        async fn a_forged_hint_leaves_the_next_one_to_prime() {
+            let root = crate::chase::testing::Signed::around_now(".");
+            let forger = crate::chase::testing::Signed::around_now(".");
+            let (forged, _, _) = signed_priming(&forger, &forger).await;
+            let (honest, _, _) = signed_priming(&root, &root).await;
+            let mut namespace = Namespace::cold_in_order(
+                &[(ip(1), &forged), (ip(2), &honest)],
+                &[ip(1), ip(2)],
+                Duration::from_secs(5),
+            );
+            let validating = validator(root.anchor());
+            namespace.iteration = namespace.iteration.with_validator(Arc::clone(&validating));
+            assert!(prime(&namespace).await.is_ok());
+            assert!(forged.queries() >= 1, "the forged hint was asked first");
+            assert!(
+                validating
+                    .chain
+                    .get(&Name::root(), std::time::Instant::now())
+                    .is_none(),
+                "priming keeps its links apart"
+            );
+        }
+
+        /// With validation on, priming asks with DO and judges the root NS set with the root
+        /// anchor. A signed set primes, and one signed by a key the anchor does not name is a
+        /// useless reply, so priming fails.
+        #[tokio::test]
+        async fn a_validating_walk_judges_the_root_ns_set() {
+            let root = crate::chase::testing::Signed::around_now(".");
+            let (_server, namespace, with_do) = signed_priming(&root, &root).await;
+            let primed = prime(&namespace).await.expect("a signed root primes");
+            assert_eq!(primed.server_names().count(), 1);
+            assert!(
+                with_do.load(Ordering::SeqCst),
+                "the priming query carries DO"
+            );
+
+            let forger = crate::chase::testing::Signed::around_now(".");
+            let (_server, namespace, _) = signed_priming(&root, &forger).await;
+            assert!(matches!(
+                prime(&namespace).await,
+                Err(PrimingError::Unreachable { tried: 1 })
+            ));
         }
 
         /// A cold store primes once, and every walk after it reads the root from the store.
