@@ -448,6 +448,10 @@ pub enum Fault {
     DsMismatch,
     /// The Signer's Name is not a zone that holds the set.
     SignerOutside,
+    /// A denial whose NSEC or NSEC3 records do not prove it (`03-denial-of-existence.md`).
+    NsecMissing,
+    /// A bound on the crypto work was reached before the check ended (ADR-048).
+    Budget,
 }
 
 /// Why this server cannot decide.

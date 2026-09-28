@@ -556,6 +556,47 @@ fn signed_data(rrsig: &Rrsig<'_>, set: &RecordSet, payloads: &Payloads, out: &mu
     }
 }
 
+/// `set` signed by `signer` under `tag`, for the tests of the other files. The signature starts
+/// at `inception` and ends at `expiration`, with the label count of the set's owner.
+#[cfg(test)]
+#[allow(clippy::unwrap_used)]
+pub(crate) fn signed_for_test(
+    set: RecordSet,
+    signer: &crate::crypto::testing::Signer,
+    tag: u16,
+    zone: &Name<'_>,
+    window: (u32, u32),
+) -> RecordSet {
+    let labels = u8::try_from(labels_without_wildcard(set.name())).unwrap();
+    let rrsig = |signature| {
+        Rrsig::new(
+            set.rtype(),
+            Algorithm::ED25519,
+            labels,
+            3600,
+            window.1,
+            window.0,
+            tag,
+            zone.clone().into_owned(),
+            signature,
+        )
+    };
+    let mut data = Vec::new();
+    signed_data(
+        &rrsig(vec![]),
+        &set,
+        &Payloads::of(&set).unwrap(),
+        &mut data,
+    );
+    let record = dns_proto::Record::new(
+        set.name().clone(),
+        set.class(),
+        set.ttl(),
+        dns_proto::RData::Rrsig(rrsig(signer.sign(&data))),
+    );
+    set.with_signatures(vec![record]).unwrap()
+}
+
 #[cfg(test)]
 #[allow(clippy::unwrap_used, clippy::expect_used)]
 mod tests {
