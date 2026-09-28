@@ -13,7 +13,7 @@ use std::pin::Pin;
 use std::sync::Arc;
 use std::time::Duration;
 
-use ariadne_core::{CacheKey, Generation, NegativeAnswer, RecordSet, Value};
+use ariadne_core::{CacheKey, Generation, NegativeAnswer, RecordSet, Validation, Value};
 use cache::Cache;
 use dns_proto::{
     Class, Message, Name, Opcode, Question, RData, Rcode, Record, RecordType, Rewrite, Ttl,
@@ -589,7 +589,15 @@ impl Iteration {
                     {
                         sent = sent.saturating_add(1);
                         match self
-                            .shortened(walk, &zone, &child, &effective, request, deadline)
+                            .shortened(
+                                walk,
+                                &zone,
+                                &child,
+                                &effective,
+                                request,
+                                deadline,
+                                judging.as_deref_mut(),
+                            )
                             .await?
                         {
                             Short::Referred(below) => {
@@ -599,15 +607,8 @@ impl Iteration {
                             Short::Stop => shortening = false,
                             Short::Skip => base = child,
                             Short::Whole => whole_once = true,
+                            // `shortened` judged it already, where the walk validates.
                             Short::Gone(denial) => {
-                                if let Some(judging) = judging.as_deref_mut() {
-                                    let asked = Question {
-                                        name: denial.name.clone(),
-                                        ..request.question.clone().into_owned()
-                                    };
-                                    let chase = chase_of_denial(&asked, &denial, &[], zone.apex());
-                                    self.validate(walk, judging, chase, &[], deadline).await?;
-                                }
                                 return Ok(Resolved::Denial {
                                     denial,
                                     records: collected.into_records(),
@@ -617,8 +618,10 @@ impl Iteration {
                                 walk.follow(1).map_err(IterationError::Spent)?;
                                 if let Some(judging) = judging.as_deref_mut() {
                                     let chase = chase_of_sets(&records, None, zone.apex());
-                                    self.validate(walk, judging, chase, &records, deadline)
+                                    let verdict = self
+                                        .validate(walk, judging, chase, &records, deadline)
                                         .await?;
+                                    judging.sets.extend(verdict.sets);
                                 }
                                 collected.extend(records);
                                 break target;
@@ -626,8 +629,10 @@ impl Iteration {
                             Short::TooLong(records) => {
                                 if let Some(judging) = judging.as_deref_mut() {
                                     let chase = chase_of_sets(&records, None, zone.apex());
-                                    self.validate(walk, judging, chase, &records, deadline)
+                                    let verdict = self
+                                        .validate(walk, judging, chase, &records, deadline)
                                         .await?;
+                                    judging.sets.extend(verdict.sets);
                                 }
                                 collected.extend(records);
                                 return Ok(Resolved::TooLong(collected.into_records()));
@@ -652,8 +657,10 @@ impl Iteration {
                     if let Some(judging) = judging.as_deref_mut()
                         && let Some(chase) = chase_of_step(&step, &asking.question, zone.apex())
                     {
-                        self.validate(walk, judging, chase, step_records(&step), deadline)
+                        let verdict = self
+                            .validate(walk, judging, chase, step_records(&step), deadline)
                             .await?;
+                        judging.sets.extend(verdict.sets);
                     }
                     match step {
                         Step::Answered { records, evidence } => {
@@ -719,6 +726,11 @@ impl Iteration {
     /// servers all failed the short name gets the same one fallback, and at most one runs per
     /// resolution, so a zone that denies every step costs one whole name on the wire rather than
     /// one per step.
+    ///
+    /// Where the walk validates, the denial is judged first. A denial DNSSEC proved is believed in
+    /// both modes and stored, and the fallback is not spent. Only a Secure or Insecure denial is
+    /// written to the cache (`07-dnssec-validation/03-denial-of-existence.md`).
+    #[allow(clippy::too_many_arguments)]
     async fn shortened(
         &self,
         walk: &mut Walk,
@@ -727,6 +739,7 @@ impl Iteration {
         effective: &Name<'_>,
         request: &Request<'_>,
         deadline: Instant,
+        mut judging: Option<&mut Judging>,
     ) -> Result<Short, IterationError> {
         // The cache holds no state yet, so a walk that validates reads none of it.
         if !(request.dnssec_ok || request.checking_disabled)
@@ -760,11 +773,12 @@ impl Iteration {
             return Ok(Short::Whole);
         }
         counter!(MINIMISED).increment(1);
-        let asking = Request::new(Question {
+        let shortened = Question {
             name: child.clone(),
             qtype: self.minimiser.qtype(),
             qclass: Class::IN,
-        });
+        };
+        let asking = Request::new(shortened.clone());
         let step = match self
             .ask(walk, zone, &asking, Query::Shortened, deadline)
             .await
@@ -783,7 +797,27 @@ impl Iteration {
         Ok(match step {
             Step::Referred(below) => Short::Referred(below),
             Step::StopShortening(Intermediate::NoData(denial)) => {
-                self.remember(walk, &denial, Some(self.minimiser.qtype()));
+                // Not the client's answer, so a chain that fails here costs the write alone. The
+                // resolution's own bounds and its deadline still end it.
+                let verdict = match judging {
+                    Some(judging) => {
+                        let chase = chase_of_denial(&shortened, &denial, &[], zone.apex());
+                        match self.validate(walk, judging, chase, &[], deadline).await {
+                            Ok(verdict) => Some(verdict),
+                            Err(
+                                error @ (IterationError::DeadlineSpent
+                                | IterationError::NoSocketsLeft { .. }
+                                | IterationError::Spent(Bound::Queries | Bound::Lookups)),
+                            ) => return Err(error),
+                            Err(_) => None,
+                        }
+                    }
+                    None => None,
+                };
+                if self.writable(verdict.as_ref()) {
+                    let most = verdict.as_ref().and_then(least_ttl);
+                    self.remember(walk, &denial, Some(self.minimiser.qtype()), most);
+                }
                 Short::Stop
             }
             Step::StopShortening(Intermediate::Records(records)) => {
@@ -797,7 +831,19 @@ impl Iteration {
             }
             Step::TooLong { records } => Short::TooLong(records),
             Step::Denied { denial, .. } => {
-                if fall_back(walk) {
+                // The client's answer where it is believed, so it is judged as the walk judges
+                // every answer.
+                let verdict = match judging.as_deref_mut() {
+                    Some(judging) => {
+                        let chase = chase_of_denial(&shortened, &denial, &[], zone.apex());
+                        Some(self.validate(walk, judging, chase, &[], deadline).await?)
+                    }
+                    None => None,
+                };
+                let proven = verdict
+                    .as_ref()
+                    .is_some_and(|verdict| verdict.validation == Validation::Secure);
+                if !proven && fall_back(walk) {
                     // The zone chooses the lifetime, so it is capped. Three hours is the most RFC 2308
                     // section 5 advises for a negative answer. Review found a zone able to ask for
                     // a hundred years.
@@ -808,11 +854,17 @@ impl Iteration {
                     }
                     return Ok(Short::Whole);
                 }
-                // Believed: in `strict` mode always, and in `relaxed` mode once the one fallback
-                // of this resolution is spent. Only `strict` stores it, because `relaxed` has
-                // already disbelieved one denial and does not trust the next as far as the cache.
-                if self.minimiser.mode() == Mode::Strict {
-                    self.remember(walk, &denial, None);
+                // Believed: where DNSSEC proved it, in `strict` mode always, and in `relaxed` mode
+                // once the one fallback of this resolution is spent. `relaxed` stores only a
+                // proven one, because it has already disbelieved one denial and does not trust the
+                // next as far as the cache.
+                let stored = proven || self.minimiser.mode() == Mode::Strict;
+                if stored && self.writable(verdict.as_ref()) {
+                    let most = verdict.as_ref().and_then(least_ttl);
+                    self.remember(walk, &denial, None, most);
+                }
+                if let (Some(judging), Some(verdict)) = (judging, verdict) {
+                    judging.sets.extend(verdict.sets);
                 }
                 Short::Gone(denial)
             }
@@ -852,17 +904,16 @@ impl Iteration {
     /// give it a lifetime (RFC 2308 section 5). `rtype` is the type it denies, or `None` for a
     /// name that does not exist.
     ///
-    /// A walk that validates writes nothing here yet: a denial it writes must be judged first,
-    /// which is a task of `07-dnssec-validation/01-chain-of-trust.md`.
-    fn remember(&self, walk: &Walk, denial: &Denial, rtype: Option<RecordType>) {
-        let (Some((cache, generation)), Some(ttl), Some(record), None) = (
-            &self.cache,
-            negative_ttl(denial),
-            soa_of(denial),
-            &self.validator,
-        ) else {
+    /// A walk that validates judges the denial first, and [`Iteration::writable`] says whether
+    /// its state may be written. `most` is the lifetime its proof allows, which caps the RFC 2308
+    /// one, so the cache does not hold a denial past its signatures.
+    fn remember(&self, walk: &Walk, denial: &Denial, rtype: Option<RecordType>, most: Option<Ttl>) {
+        let (Some((cache, generation)), Some(ttl), Some(record)) =
+            (&self.cache, negative_ttl(denial), soa_of(denial))
+        else {
             return;
         };
+        let ttl = most.map_or(ttl, |most| ttl.min(most));
         if !self.unflushed(walk) {
             return;
         }
@@ -883,6 +934,21 @@ impl Iteration {
             denial: proved.unwrap_or(bare),
         };
         cache.deny(*generation, &answer, std::time::Instant::now());
+    }
+
+    /// Whether a denial with this verdict may be written to the cache. Any, where the walk does
+    /// not validate. Otherwise a Secure or Insecure one alone: the cache holds no state yet, and
+    /// what it holds is served as data (`07-dnssec-validation/01-chain-of-trust.md`). A walk that
+    /// validates and judged nothing, which is a nested lookup, writes nothing.
+    fn writable(&self, verdict: Option<&Verdict>) -> bool {
+        match (&self.validator, verdict) {
+            (None, _) => true,
+            (Some(_), Some(verdict)) => matches!(
+                verdict.validation,
+                Validation::Secure | Validation::Insecure(_)
+            ),
+            (Some(_), None) => false,
+        }
     }
 
     /// Store a referral, and answer with the delegation the walk asks next.
@@ -1749,7 +1815,7 @@ impl Iteration {
     /// the answer cache they reach a client without the rebinding check the pipeline runs on every
     /// answer it stores.
     /// Judge one reply the walk took, asking each chain question as a nested walk on this
-    /// resolution's budget, and keep the state of each set.
+    /// resolution's budget, and answer its verdict.
     ///
     /// A chain question joins the single flight of the chain store, so fifty answers under one
     /// cold zone send one question for its keys. The leader hands the reply over only after its
@@ -1767,13 +1833,27 @@ impl Iteration {
         chase: Chase,
         records: &[Record<'static>],
         deadline: Instant,
-    ) -> Result<(), IterationError> {
+    ) -> Result<Verdict, IterationError> {
         if !judging.admit(records) {
             return Err(IterationError::AliasLoop);
         }
+        let mut chase = chase.with_budget(std::mem::take(&mut judging.budget));
+        let verdict = self.drive(walk, judging, &mut chase, deadline).await;
+        // Back on every exit, so a chase that fails leaves no fresh budget behind it.
+        judging.budget = chase.into_budget();
+        verdict
+    }
+
+    /// The loop of [`Iteration::validate`]: each step of the chase, and each chain question.
+    async fn drive(
+        &self,
+        walk: &mut Walk,
+        judging: &Judging,
+        chase: &mut Chase,
+        deadline: Instant,
+    ) -> Result<Verdict, IterationError> {
         let validator = Arc::clone(&judging.validator);
         let anchors = validator.anchors.load();
-        let mut chase = chase.with_budget(std::mem::take(&mut judging.budget));
         // Built for each step and dropped before any wait, because it borrows a closure that no
         // other task may hold.
         let step = |chase: &mut Chase| {
@@ -1796,13 +1876,9 @@ impl Iteration {
             if Instant::now() >= deadline {
                 return Err(IterationError::DeadlineSpent);
             }
-            let question = match taken.take().unwrap_or_else(|| step(&mut chase)) {
+            let question = match taken.take().unwrap_or_else(|| step(chase)) {
                 Chased::Ask(question) => question,
-                Chased::Done(verdict) => {
-                    judging.budget = chase.into_budget();
-                    judging.sets.extend(verdict.sets);
-                    return Ok(());
-                }
+                Chased::Done(verdict) => return Ok(verdict),
                 Chased::Unresolvable => return Err(IterationError::Spent(Bound::Chain)),
             };
             let reply = self
@@ -1814,7 +1890,7 @@ impl Iteration {
                     if Instant::now() >= deadline {
                         return Err(IterationError::DeadlineSpent);
                     }
-                    taken = Some(step(&mut chase));
+                    taken = Some(step(chase));
                     leader.finish(Some(reply));
                 }
                 Flight::Heard(reply) => chase.hear(&question, Some(&reply)),
@@ -2167,6 +2243,11 @@ fn chase_of_step(step: &Step, asked: &Question<'_>, zone: &Name<'static>) -> Opt
         Step::TooLong { records } => Some(chase_of_sets(records, None, zone)),
         Step::Referred(_) | Step::StopShortening(_) | Step::Useless(_) => None,
     }
+}
+
+/// The least TTL a verdict allows, where any of its sets has one: the Secure ones.
+fn least_ttl(verdict: &Verdict) -> Option<Ttl> {
+    verdict.sets.iter().filter_map(|judged| judged.ttl).min()
 }
 
 /// What one step adds to the client's answer.
@@ -2789,6 +2870,141 @@ mod tests {
             types,
             [RecordType::DNAME, RecordType::RRSIG, RecordType::CNAME]
         );
+    }
+
+    /// A signed root, a signed `example` that denies every name, and a relaxed walk that
+    /// validates and lends a cache. `proven` says whether the denial carries its signed proof.
+    async fn signed_denials(
+        proven: bool,
+    ) -> (
+        FakeServer,
+        FakeServer,
+        Namespace,
+        Arc<Cache>,
+        Arc<std::sync::Mutex<Vec<String>>>,
+    ) {
+        let root_zone = crate::chase::testing::Signed::around_now(".");
+        let example = crate::chase::testing::Signed::around_now("example");
+        let root_keys = root_zone.key_set();
+        let ds = root_zone.sign(vec![example.ds()]);
+        let root = FakeServer::serve(Box::new(move |query| {
+            Some(match asked(query) {
+                (qname, RecordType::DNSKEY) if qname.is_empty() => answer(query, root_keys.clone()),
+                _ => {
+                    let mut message = referral(query, "example", &[("ns1.example", Some(ip(2)))]);
+                    message.authorities.extend(ds.clone());
+                    message
+                }
+            })
+        }))
+        .await;
+        let keys = example.key_set();
+        let nsec = RData::Nsec(dns_proto::Nsec {
+            next_domain_name: name("www.example"),
+            type_bit_maps: dns_proto::TypeBitmap::from_types(&[
+                RecordType::SOA,
+                RecordType::NS,
+                RecordType::DNSKEY,
+                RecordType::NSEC,
+                RecordType::RRSIG,
+            ]),
+        });
+        let proof = match proven {
+            true => {
+                let mut proof = example.sign(vec![soa("example")]);
+                proof.extend(example.sign(vec![Record::new(
+                    name("example"),
+                    Class::IN,
+                    ttl(300),
+                    nsec,
+                )]));
+                proof
+            }
+            false => vec![soa("example")],
+        };
+        let log: Arc<std::sync::Mutex<Vec<String>>> = Arc::default();
+        let written = Arc::clone(&log);
+        let zone = FakeServer::serve(Box::new(move |query| {
+            let (qname, qtype) = asked(query);
+            written.lock().unwrap().push(qname.clone());
+            Some(match (qname, qtype) {
+                (qname, RecordType::DNSKEY) if qname == "example" => answer(query, keys.clone()),
+                _ => {
+                    let mut message = reply(query, true);
+                    message.set_rcode(Rcode::NXDOMAIN);
+                    message.authorities = proof.clone();
+                    message
+                }
+            })
+        }))
+        .await;
+        let namespace = Namespace::new(&[(ip(1), &root), (ip(2), &zone)], Limits::default());
+        let cache = Arc::new(Cache::new(
+            cache::TtlLimits::default(),
+            cache::StaleLimits::OFF,
+            Cache::DEFAULT_BYTES,
+        ));
+        let iteration = namespace
+            .iteration
+            .with_minimiser(Minimiser::new(Mode::Relaxed))
+            .caching(Arc::clone(&cache), Generation::INITIAL)
+            .with_validator(validator(root_zone.anchor()));
+        (root, zone, Namespace { iteration }, cache, log)
+    }
+
+    /// What a walk writes to the cache: any denial where it does not validate, and otherwise a
+    /// Secure or Insecure one alone. A validating walk that judged nothing writes nothing.
+    #[test]
+    fn what_a_validating_walk_writes() {
+        use ariadne_core::{Fault, Unsigned, Validation};
+        let judged = |validation| Verdict {
+            validation,
+            sets: Vec::new(),
+        };
+        let plain = Iteration::new(
+            UpstreamClient::new(),
+            Arc::new(Delegations::default()),
+            Limits::default(),
+        );
+        assert!(plain.writable(None));
+        let validating = plain.with_validator(validator(crate::anchors::TrustAnchors::built_in(
+            std::time::SystemTime::now(),
+        )));
+        assert!(validating.writable(Some(&judged(Validation::Secure))));
+        assert!(validating.writable(Some(&judged(Validation::Insecure(Unsigned::OptOut)))));
+        assert!(!validating.writable(Some(&judged(Validation::Bogus(Fault::NsecMissing)))));
+        assert!(!validating.writable(Some(&judged(Validation::Unchecked))));
+        assert!(!validating.writable(None), "a nested lookup");
+    }
+
+    /// A proven denial of a shortened name is believed in the `relaxed` mode: the whole name never
+    /// goes out, and the denial is stored. An unproven one runs the fallback, and nothing of it is
+    /// stored.
+    #[tokio::test]
+    async fn a_proven_denial_of_a_shortened_name_is_believed() {
+        let key = CacheKey::new(name("b.example"), Class::IN, Generation::INITIAL);
+
+        let (_root, _zone, namespace, cache, log) = signed_denials(true).await;
+        let believed = walked(&namespace, "a.b.example").await;
+        assert_eq!(believed.reply.rcode(), Rcode::NXDOMAIN);
+        let verdict = believed.verdict.unwrap();
+        assert_eq!(verdict.validation, ariadne_core::Validation::Secure);
+        assert_eq!(verdict.sets.len(), 1, "judged once");
+        assert_eq!(
+            (&verdict.sets[0].owner, verdict.sets[0].rtype),
+            (&name("b.example"), None)
+        );
+        assert!(!log.lock().unwrap().contains(&"a.b.example".to_string()));
+        assert!(cache.denial(&key, std::time::Instant::now()).is_some());
+
+        let (_root, _zone, namespace, cache, log) = signed_denials(false).await;
+        let disbelieved = walked(&namespace, "a.b.example").await;
+        assert_eq!(
+            disbelieved.verdict.unwrap().validation,
+            ariadne_core::Validation::Bogus(ariadne_core::Fault::NsecMissing)
+        );
+        assert!(log.lock().unwrap().contains(&"a.b.example".to_string()));
+        assert!(cache.denial(&key, std::time::Instant::now()).is_none());
     }
 
     /// An unsigned answer in a zone the chain proves signed is Bogus, and a walk with no validator
