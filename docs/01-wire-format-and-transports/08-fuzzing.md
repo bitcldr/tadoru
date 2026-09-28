@@ -61,6 +61,7 @@ poisons whatever caches the value downstream.
 | `snapshot_decode` | A cache snapshot's bytes, half of them sealed with a correct checksum: the decoder gives a snapshot or refuses, and a snapshot it gives writes back to exactly its input (`06-advanced-cache/03-persistent-cache.md`) | done |
 | `zone_read`     | `Zone::read` on arbitrary text, with the apex chosen by the first byte. The lookup is then held record by record to what the zone holds, rather than to a second lookup | done           |
 | `step_read`     | `Step::read` on a reply, with the kind of query and the zone asked chosen by the first byte. A referral goes strictly deeper with in-bailiwick glue alone. Every other outcome holds records inside the zone asked, and the alias count stays inside the bound | done |
+| `signature_check` | The DNSSEC check on a reply, at a time from the first four bytes. It never panics. No set passes `per_set` crypto calls, and no resolution passes `calls` or `failures` (`07-dnssec-validation/02-signature-validation.md`) | done |
 
 The targets live with the crate they fuzz: `crates/dns-proto/fuzz/` for the first
 six, then `crates/pipeline/fuzz/`, `crates/blocklist/fuzz/`, `crates/zone/fuzz/` and
