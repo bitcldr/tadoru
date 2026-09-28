@@ -617,12 +617,20 @@ impl Shard {
         // arrived: a zone's own NS set usually carries no glue, and the glue the store already
         // holds is what makes it usable. The first version tested what arrived and refused that
         // upgrade. Found by review.
-        let Some(merged) = merged.live(now) else {
+        let Some(mut merged) = merged.live(now) else {
             return false;
         };
         // Tested again after the merge. Two referrals inside the counts can merge into a delegation
         // past them, where the second names addresses the first did not.
-        let bytes = merged.heap_size() + apex.wire_len();
+        let mut bytes = merged.heap_size() + apex.wire_len();
+        // Evidence too large for a share is left out rather than the delegation refused whole. The
+        // chase asks for the DS set then, and the walk still has the servers.
+        if bytes > self.budget / LARGEST_SHARE
+            && merged.signer() != &crate::delegation::Signer::Unknown
+        {
+            merged = merged.without_signer();
+            bytes = merged.heap_size() + apex.wire_len();
+        }
         if !within_counts(&merged) || bytes > self.budget / LARGEST_SHARE {
             return false;
         }
@@ -1387,6 +1395,53 @@ mod tests {
         );
         let store = Delegations::with_shards(1, 0);
         assert!(put(&store, largest, now), "the smallest shard refused it");
+    }
+
+    /// Evidence too large for its share of a shard is left out, and the delegation is still stored,
+    /// so the walk keeps its servers and the chase asks for the DS set.
+    #[test]
+    fn evidence_too_large_is_left_out_rather_than_the_delegation() {
+        let now = Instant::now();
+        let store = Delegations::with_shards(1, 0);
+        let huge: Vec<RecordSet> = (0u8..10)
+            .map(|n| {
+                let bitmap = dns_proto::TypeBitmap::from_types(
+                    &(0..=255u16)
+                        .map(|w| RecordType::new(w * 256 + 255))
+                        .collect::<Vec<_>>(),
+                );
+                let nsec3 = dns_proto::Nsec3::new(
+                    dns_proto::Nsec3Hash::SHA1,
+                    0,
+                    0,
+                    vec![],
+                    vec![n; 20],
+                    bitmap,
+                )
+                .unwrap();
+                RecordSet::new(vec![Record::new(
+                    name(&format!("h{n}.test")),
+                    Class::IN,
+                    Ttl::new(300).unwrap(),
+                    RData::Nsec3(nsec3),
+                )])
+                .unwrap()
+            })
+            .collect();
+        let evidence = ariadne_core::Evidence::new(huge, vec![]).unwrap();
+        assert!(
+            evidence.heap_size() > Delegations::MIN_SHARD_BYTES / LARGEST_SHARE,
+            "the test needs evidence past a share"
+        );
+        let signer = crate::delegation::Signer::Unsigned {
+            evidence: Known::new(evidence, now + HOUR, Source::Parent),
+        };
+        let delegation = inside("example.test", now).with_signer(signer).unwrap();
+        assert!(put(&store, delegation, now), "the servers are stored");
+        let held = store
+            .closest(&name("www.example.test"), RecordType::A, now)
+            .unwrap();
+        assert_eq!(held.signer(), &crate::delegation::Signer::Unknown);
     }
 
     /// A namespace built to fill the store does not take it past its budget.
