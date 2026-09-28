@@ -754,6 +754,40 @@ nothing. The lifetime a Secure proof allows caps the RFC 2308 one, so the cache 
 denial past its signatures. Review by Codex found the crypto budget of a failed chase lost, which
 gave the resolution a fresh one. Every chase now gives its budget back on every exit.
 
+**A reply that lacks records asks one more server.** RFC 4035 section 5.4 says to ask again where
+a reply lacks records for a proof. A secondary that lags behind its primary can miss a
+signature or an NSEC record. A middle box can also strip them. Another server of the zone can hold
+them.
+
+What was built: `Iteration::ask_again` asks one more server where the verdict of a reply is
+`Bogus(Fault::NsecMissing)` or `Bogus(Fault::RrsigsMissing)`. The design named only a proof that
+comes back `Missing`. But `denial::validation` folds every `Unproven` into `NsecMissing`, so the
+walk cannot tell `Missing` apart. An unsigned set in a Secure zone lacks records in the same way,
+so `RrsigsMissing` asks again too. Another fault means that records came and failed, and a second
+server does not change that.
+
+- The walk passes over every address of the server that replied. That server replied, so the zone
+  is not marked silent.
+- The walk takes one more reply, never a third. A server that does not reply is passed over, as
+  in any ask. A second reply that lacks records too stands.
+- The question and the chain questions of the second reply spend from the walk's query budget and
+  its deadline. Its aliases count against the bound on aliases.
+- Where the second ask fails, or its chase fails, the first reply stands with its verdict. That
+  includes a spent bound, because the first reply is Bogus on its own evidence.
+- The sets the answer held go back to what they were before the first reply. So a second copy of
+  a set with other records is not an `AliasLoop`.
+- A shortened query asks again where its NXDOMAIN lacks the proof, because the `strict` mode
+  believes that denial as the client's answer. A second reply of another kind keeps the first
+  denial. A NODATA of a shortened name does not ask again, because it is not the client's answer.
+
+Three tests on loopback servers hold it. A stripped reply from the first server and a signed reply
+from the second give Secure, for an answer and for an NXDOMAIN. Three servers that all strip give
+`Bogus(Fault::RrsigsMissing)` after two questions of the name, and the third server hears none. In
+the `strict` mode, a shortened NXDOMAIN without its proof and a signed one from the second server
+give a Secure NXDOMAIN. Review by Codex found that the first version gave the shortened query no
+second server. It also found a zone marked silent after a reply, where the order left out the
+server that replied.
+
 **Priming carries DO.** `02-root-priming.md` left that change to this phase. The priming query
 sets DO, and the root NS set is judged with the root anchor. A Bogus NS set is read as a useless
 reply, and priming tries the next root address. The addresses stay unjudged, because the zone that
@@ -1271,8 +1305,9 @@ The order is the build order. Each line is one commit.
       walk looks at its deadline before each step of a chase. A second copy of a set, with
       other records, ends the walk as `AliasLoop`. The answer merges the two copies, and nobody
       signed them as one set. And the DNAME of a shortened query keeps its RRSIG.
-- [ ] A Bogus reply whose proof comes back `Missing` asks one more server of the zone, within the
-      walk's budget (`03-denial-of-existence.md`).
+- [x] A Bogus reply whose proof comes back `Missing` asks one more server of the zone, within the
+      walk's budget (`03-denial-of-existence.md`). What was built is in "In the walk" above. A
+      reply without signatures asks again too, and so does a shortened NXDOMAIN.
 - [x] `Iteration::remember` judging a denial before it writes it. What was built is in "In the
       walk" above, with a test on loopback servers: a proven NXDOMAIN of a shortened name is
       believed and stored, and an unproven one runs the fallback and is not stored.
