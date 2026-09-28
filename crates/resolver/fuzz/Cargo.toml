@@ -20,9 +20,19 @@ path = "../../dns-proto"
 [dependencies.resolver]
 path = ".."
 
+[dependencies.ariadne-core]
+path = "../../core"
+
 [[bin]]
 name = "step_read"
 path = "fuzz_targets/step_read.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "signature_check"
+path = "fuzz_targets/signature_check.rs"
 test = false
 doc = false
 bench = false
