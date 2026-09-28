@@ -918,24 +918,38 @@ bounds and this outcome.
 
 ### Where the work runs
 
-`verify`, `authenticate` and `revocation` are synchronous, and they take no lock. The caller runs
-each of them on the blocking pool of tokio, with `spawn_blocking`, rather than on the worker that
-holds the resolution. The worker then waits for the result. The caller moves the keys, the two sets
-and the `CryptoBudget` into the closure, and the closure gives the budget back with the outcome. The
-keys are behind an `Arc`, so the move copies no key.
+`verify`, `authenticate` and `revocation` are synchronous, and they take no lock. The checks run
+deep inside `Chase::next`, which is synchronous too, so a caller cannot reach a single call.
+`Chase::next_blocking` runs one whole step of the chase on the blocking pool of tokio, with
+`spawn_blocking`. The worker that holds the resolution waits for the result. The chase moves into
+the job, and it comes back with what the step needs next. The first plan moved each call, and the
+depth of the calls made that plan impossible.
 
 The reason is the worst case. Eight 4096-bit calls on a Raspberry Pi hold a thread for about 4
 milliseconds, by the estimate of this file. A Pi has four cores, and a few hostile resolutions on
 the workers stop the listeners for that long. The blocking pool keeps that cost off the threads that
-read sockets. A resolution checks one set at a time, so `max_concurrent_resolutions` bounds the
+read sockets. A resolution runs one step at a time, so `max_concurrent_resolutions` bounds the
 threads this takes.
+
+The chase carries the `CryptoBudget`, so the budget moves with it. The step owns what it reads.
+Each driver clones an `Arc` of the validator, of the anchors, of the chain store and of the flush
+count. So the move copies no key and no record.
 
 The cost of the move is a thread handoff, some microseconds. A set costs one crypto call in almost
 every case, and one RSA call at 2048 bits takes tens of microseconds on an x86 machine. So the
-handoff can be a large share of a cheap check. The benchmark task measures both. The threshold is
-100 microseconds for the 99th percentile of one set on the Pi. Under it, a set that needs a single
-call can run on the worker. The benchmark record says which form stands. The architecture asks for
-measured choices. The blocking pool is the safe choice until there is a measurement.
+handoff can be a large share of a cheap step. A step that checks nothing and names a question costs
+the handoff too, which is small beside the round trip of the question. The benchmark task measures
+both. The threshold is 100 microseconds for the 99th percentile of one set on the Pi.
+
+Under the threshold, the chase can run its steps on the worker. The benchmark record says which
+form stands. The architecture asks for measured choices. The blocking pool is the safe choice until
+there is a measurement.
+
+The walk, the forwarder and the priming run every step this way. A panic in a step goes on in the
+task that waits for it, as it did on the worker. The deadline is read between steps, and the budget
+bounds a single step. A resolution dropped during a step leaves the job to finish, inside the same
+budget. Where the runtime stops before a job starts, tokio drops the job and the chase in it. The
+caller then waits until the runtime drops it too, so no resolution goes on with a fresh budget.
 
 ### What an operator sees
 
@@ -952,9 +966,9 @@ measured choices. The blocking pool is the safe choice until there is a measurem
 
 ### What landed
 
-The check is built and tested in `resolver`, and no answer is checked with it yet. The drivers of
-`01-chain-of-trust.md` are the first callers. So each RFC below is `partial` in the RFC index, for
-the part named here.
+The check is built and tested in `resolver`. The walk, the forwarder and the priming of
+`01-chain-of-trust.md` check answers with it. Each RFC below is `partial` in the RFC index, for the
+part named here.
 
 - RFC 1982 section 3.2: `SerialTime` compares the times of a signature. Phase 10 uses the same
   arithmetic for zone serials, which is not built.
@@ -1123,9 +1137,12 @@ the part named here.
       walk's driver of `01-chain-of-trust.md`. `Iteration::resolve` holds one `CryptoBudget`. Each
       chase takes it with `Chase::with_budget` and gives it back with `Chase::into_budget`. The
       forwarding driver lands with the same rule.
-- [ ] The callers run `verify`, `authenticate` and `revocation` on `spawn_blocking`, with the keys
-      behind an `Arc` and the budget moved in and back (needs the callers in
-      `01-chain-of-trust.md`).
+- [x] The callers run `verify` and `authenticate` on `spawn_blocking`, with the keys behind an
+      `Arc` and the budget moved in and back (needs the callers in `01-chain-of-trust.md`).
+      What was built: `Chase::next_blocking`, which the walk, the forwarder and the priming use
+      for every step. The tests `a_step_runs_off_the_worker` and
+      `a_panic_in_a_step_reaches_the_caller` hold it. `revocation` has no caller yet, so its part
+      of this task moved to the anchor task of `04-trust-anchors.md`, which is its caller.
 - [x] The KeyTrap test: a zone built by the test with 64 keys of one tag and 64 signatures. The set
       ends `Spent(PerSet)` after 8 calls to ring, and a resolution of eight such sets makes at most
       16 failed calls.

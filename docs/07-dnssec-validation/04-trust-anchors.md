@@ -913,7 +913,8 @@ signed by KSK-2017. One is from after it, signed by KSK-2024.
 - [ ] The anchor task in `ariadne/src/anchors.rs`: the refresh, the retry, the half-budget rule of
       ADR-039, the clock gate, and the monotonic time it passes to `observe`. On a revocation it
       writes the file, publishes `Anchors` and runs `Flush::All`, in that order. The publish and
-      the flush go inside one `Anchors::change`.
+      the flush go inside one `Anchors::change`. It runs `revocation` on the blocking pool of
+      tokio, as the chase runs its checks (`02-signature-validation.md`).
       It needs the key fetch of `01-chain-of-trust.md` and the clock read of
       `05-clock-sanity-gate.md`.
 - [x] The snapshot header carries the anchors it was written under, and a load refuses a file whose
