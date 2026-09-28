@@ -281,8 +281,8 @@ impl Chain {
     /// (`07-dnssec-validation/01-chain-of-trust.md`).
     ///
     /// `Flush::Name` reaches the names below it too, unlike the answer cache, where a name is one
-    /// answer. A link below this one rests on it, so leaving it would let a later answer trust a
-    /// child whose parent nobody proved again.
+    /// answer. A link below this one rests on it. Leaving it lets a later answer trust a child
+    /// whose parent nobody proved again.
     pub fn flush(&self, flush: &ariadne_core::cached::Flush) -> usize {
         use ariadne_core::cached::Flush;
         let name = match flush {
