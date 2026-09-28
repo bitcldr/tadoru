@@ -43,7 +43,9 @@ pub use secret::Secret;
 pub use subnet::{SendBits, SubnetPolicy};
 pub use switch::Switch;
 pub use transport::Transport;
-pub use value::{Denial, Fault, NegativeAnswer, RecordSet, Undecided, Unsigned, Validation, Value};
+pub use value::{
+    Denial, Evidence, Fault, NegativeAnswer, RecordSet, Undecided, Unsigned, Validation, Value,
+};
 pub use verifier::{
     Presented, VerifierError, hash_password, hash_token, token_matches, verifier_is_usable,
     verify_password,

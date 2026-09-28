@@ -995,6 +995,14 @@ impl Cache {
                     if entry.validation != Validation::Unchecked {
                         return None;
                     }
+                    // Version 1 has no place for the records that prove a denial. A denial that
+                    // carries them stays out, rather than coming back without them.
+                    if let Value::NoRecordsOfThisType(denial) | Value::NameDoesNotExist(denial) =
+                        &entry.value
+                        && !denial.evidence().is_empty()
+                    {
+                        return None;
+                    }
                     let arrived = entry
                         .expires_at
                         .checked_sub(Duration::from_secs(u64::from(entry.ttl.seconds())));
@@ -3495,6 +3503,36 @@ mod tests {
             .restore(&read, Generation::INITIAL, || true)
             .expect("the clock is not behind");
         (fresh, restored)
+    }
+
+    /// Version 1 of the snapshot has no place for the records that prove a denial. A denial that
+    /// carries them stays out of the file, rather than coming back without its proof.
+    #[test]
+    fn a_denial_with_evidence_stays_out_of_the_snapshot() {
+        let cache = snapshot_cache();
+        let now = Instant::now();
+        let nsec = RecordSet::new(vec![Record::new(
+            name(EXAMPLE),
+            Class::IN,
+            Ttl::new(300).unwrap(),
+            RData::Nsec(dns_proto::Nsec {
+                next_domain_name: name(&host(9)),
+                type_bit_maps: dns_proto::TypeBitmap::from_types(&[RecordType::A]),
+            }),
+        )])
+        .unwrap();
+        let evidence = ariadne_core::Evidence::new(vec![nsec], vec![]).unwrap();
+        let mut proved = negative(EXAMPLE, Some(RecordType::MX), 120);
+        proved.denial = proved.denial.with_evidence(evidence).unwrap();
+        cache.record(&key(EXAMPLE));
+        assert!(cache.deny(Generation::INITIAL, &proved, now));
+        let gone = host(40);
+        cache.record(&key(&gone));
+        assert!(deny_name(&cache, &gone, 200, now));
+
+        let bytes = cache.write_snapshot(Generation::INITIAL, b"identity".to_vec(), None);
+        let (_, restored) = restore_into(&bytes);
+        assert_eq!(restored.filed, 1, "the bare denial alone: {restored:?}");
     }
 
     /// Every kind of value survives a write and a restore, with the time it had left, and the name

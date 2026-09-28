@@ -261,15 +261,95 @@ impl Value {
 pub struct Denial {
     /// The SOA from the authority section of the reply that denied the name.
     pub soa: Record<'static>,
+    /// The records that prove the denial, where the reply carried them. Empty for a denial nobody
+    /// proved (`07-dnssec-validation/03-denial-of-existence.md`).
+    evidence: Evidence,
 }
 
 impl Denial {
     pub fn new(soa: Record<'static>) -> Self {
-        Self { soa }
+        Self {
+            soa,
+            evidence: Evidence::default(),
+        }
+    }
+
+    /// The same denial with the records that prove it, or `None` where a signature over the SOA is
+    /// at another owner or in another class than the SOA it claims to cover.
+    pub fn with_evidence(self, evidence: Evidence) -> Option<Self> {
+        let fits = evidence
+            .soa_signatures
+            .iter()
+            .all(|record| record.name == self.soa.name && record.class == self.soa.class);
+        fits.then_some(Self { evidence, ..self })
+    }
+
+    pub fn evidence(&self) -> &Evidence {
+        &self.evidence
     }
 
     pub fn heap_size(&self) -> usize {
-        self.soa.name.wire_len() + self.soa.rdata.heap_size()
+        self.soa.name.wire_len() + self.soa.rdata.heap_size() + self.evidence.heap_size()
+    }
+}
+
+/// The records of one reply that prove a denial or an unsigned delegation.
+///
+/// Kept so the cache can give a client that set DO (DNSSEC OK) the proof of the answer it gets (RFC
+/// 4035 section 3.1.3). Nothing in it is trusted until `resolver::denial` says what it proves.
+///
+/// A set carries its own signatures, in the box `RecordSet::with_signatures` fills, so a set and
+/// its signatures cannot come apart. The SOA of a denial is a record in [`Denial`] rather than a set,
+/// so its signatures sit here, as records that keep their owner.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct Evidence {
+    /// NSEC and NSEC3 sets, each with its RRSIG records inside it.
+    sets: Vec<RecordSet>,
+    /// The RRSIG records over the SOA of a denial. Empty for a delegation.
+    soa_signatures: Box<[Record<'static>]>,
+}
+
+impl Evidence {
+    /// The evidence of these sets and these signatures, or `None` where a set is not NSEC or NSEC3,
+    /// or a signature over the SOA is not an RRSIG that covers type SOA. The owner of each SOA
+    /// signature is held to the SOA by [`Denial::with_evidence`].
+    pub fn new(sets: Vec<RecordSet>, soa_signatures: Vec<Record<'static>>) -> Option<Self> {
+        let denials = sets
+            .iter()
+            .all(|set| matches!(set.rtype(), RecordType::NSEC | RecordType::NSEC3));
+        let over_soa = soa_signatures.iter().all(|record| {
+            matches!(&record.rdata, RData::Rrsig(rrsig) if rrsig.type_covered() == RecordType::SOA)
+        });
+        (denials && over_soa).then(|| Self {
+            sets,
+            soa_signatures: soa_signatures.into_boxed_slice(),
+        })
+    }
+
+    /// The NSEC and NSEC3 sets, each with its signatures.
+    pub fn sets(&self) -> &[RecordSet] {
+        &self.sets
+    }
+
+    /// The signatures over the SOA of the denial.
+    pub fn soa_signatures(&self) -> &[Record<'static>] {
+        &self.soa_signatures
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.sets.is_empty() && self.soa_signatures.is_empty()
+    }
+
+    /// The bytes it owns, the tables that hold the sets and the signatures included.
+    pub fn heap_size(&self) -> usize {
+        self.sets.capacity() * size_of::<RecordSet>()
+            + self.sets.iter().map(RecordSet::heap_size).sum::<usize>()
+            + self.soa_signatures.len() * size_of::<Record<'static>>()
+            + self
+                .soa_signatures
+                .iter()
+                .map(|record| record.name.wire_len() + record.rdata.heap_size())
+                .sum::<usize>()
     }
 }
 
@@ -534,6 +614,109 @@ mod tests {
         };
         assert_eq!(with(256) - with(16), 240);
         assert!(with(16) > addresses().heap_size());
+    }
+
+    fn nsec_set(owner: &str) -> RecordSet {
+        let nsec = dns_proto::Nsec {
+            next_domain_name: Name::from_text("z.example.com").unwrap(),
+            type_bit_maps: dns_proto::TypeBitmap::from_types(&[RecordType::A]),
+        };
+        RecordSet::new(vec![Record::new(
+            Name::from_text(owner).unwrap(),
+            Class::IN,
+            Ttl::new(300).unwrap(),
+            RData::Nsec(nsec),
+        )])
+        .unwrap()
+    }
+
+    fn soa_signature(owner: &str, class: Class, covered: RecordType) -> Record<'static> {
+        let rrsig = Rrsig::new(
+            covered,
+            dns_proto::Algorithm::ED25519,
+            2,
+            300,
+            9,
+            1,
+            7,
+            Name::from_text("example.com").unwrap(),
+            vec![1; 64],
+        );
+        Record::new(
+            Name::from_text(owner).unwrap(),
+            class,
+            Ttl::new(300).unwrap(),
+            RData::Rrsig(rrsig),
+        )
+    }
+
+    fn soa() -> Record<'static> {
+        let soa = dns_proto::Soa {
+            mname: Name::from_text("ns.example.com").unwrap(),
+            rname: Name::from_text("admin.example.com").unwrap(),
+            serial: 1,
+            refresh: 1,
+            retry: 1,
+            expire: 1,
+            minimum: 300,
+        };
+        Record::new(
+            Name::from_text("example.com").unwrap(),
+            Class::IN,
+            Ttl::new(300).unwrap(),
+            RData::Soa(soa),
+        )
+    }
+
+    /// Evidence holds NSEC and NSEC3 sets alone, and signatures over the SOA alone.
+    #[test]
+    fn evidence_holds_denials_and_soa_signatures_alone() {
+        let good = Evidence::new(
+            vec![nsec_set("a.example.com")],
+            vec![soa_signature("example.com", Class::IN, RecordType::SOA)],
+        );
+        assert!(good.is_some());
+        assert!(
+            Evidence::new(vec![addresses()], vec![]).is_none(),
+            "an A set"
+        );
+        let over_a = soa_signature("example.com", Class::IN, RecordType::A);
+        assert!(
+            Evidence::new(vec![], vec![over_a]).is_none(),
+            "a signature over another type"
+        );
+        assert!(Evidence::default().is_empty());
+    }
+
+    /// A denial takes signatures over its own SOA and no other, and counts their bytes.
+    #[test]
+    fn a_denial_takes_the_signatures_over_its_soa() {
+        let evidence = |owner: &str, class| {
+            Evidence::new(
+                vec![nsec_set("a.example.com")],
+                vec![soa_signature(owner, class, RecordType::SOA)],
+            )
+            .unwrap()
+        };
+        let bare = Denial::new(soa());
+        let proved = bare
+            .clone()
+            .with_evidence(evidence("example.com", Class::IN))
+            .unwrap();
+        assert_eq!(proved.evidence().sets().len(), 1);
+        assert!(
+            proved.heap_size() > bare.heap_size() + 64,
+            "the proof is counted"
+        );
+        assert!(
+            bare.clone()
+                .with_evidence(evidence("example.org", Class::IN))
+                .is_none()
+        );
+        assert!(
+            bare.with_evidence(evidence("example.com", Class::CH))
+                .is_none()
+        );
     }
 
     /// Every state, with every reason.
