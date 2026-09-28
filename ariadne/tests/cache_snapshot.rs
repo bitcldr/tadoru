@@ -211,7 +211,12 @@ fn a_stop_writes_the_snapshot_and_the_next_start_answers_from_it() {
     let upstream = upstream();
     std::fs::write(
         config.join("server.toml"),
-        format!("forwarders = [\"{}\"]\n", upstream.address),
+        // Validation off: the upstream of this test answers with no signature, and this test is
+        // about the snapshot (`07-dnssec-validation/01-chain-of-trust.md`).
+        format!(
+            "forwarders = [\"{}\"]\ndnssec_validation = false\n",
+            upstream.address
+        ),
     )
     .expect("server.toml can be written");
 
@@ -321,7 +326,12 @@ fn the_cache_commands_reach_a_running_server_and_the_disk() {
     let upstream = upstream();
     std::fs::write(
         config.join("server.toml"),
-        format!("forwarders = [\"{}\"]\n", upstream.address),
+        // Validation off: the upstream of this test answers with no signature, and this test is
+        // about the snapshot (`07-dnssec-validation/01-chain-of-trust.md`).
+        format!(
+            "forwarders = [\"{}\"]\ndnssec_validation = false\n",
+            upstream.address
+        ),
     )
     .expect("server.toml can be written");
 

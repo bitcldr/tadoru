@@ -38,6 +38,7 @@ pub struct Server {
     root_hints: Option<Vec<IpAddr>>,
     minimization: Minimization,
     case_randomization: bool,
+    dnssec_validation: bool,
     lame_interval: Duration,
     hedge: bool,
     rate_queries_per_minute: u32,
@@ -139,6 +140,13 @@ impl Server {
     /// Whether each outgoing query writes its name in a random case (draft-vixie-dnsext-dns0x20).
     pub fn case_randomization(&self) -> bool {
         self.case_randomization
+    }
+
+    /// Whether an answer is checked against the DNSSEC signatures of its zone
+    /// (`07-dnssec-validation/01-chain-of-trust.md`). It moves the cache generation, because an
+    /// answer stored under one of the two is not an answer under the other.
+    pub fn dnssec_validation(&self) -> bool {
+        self.dnssec_validation
     }
 
     /// How long the recursive mode leaves a lame name server alone for the zone it failed
@@ -1126,6 +1134,7 @@ impl Server {
             case_randomization: raw
                 .case_randomization
                 .unwrap_or(defaults.case_randomization),
+            dnssec_validation: raw.dnssec_validation.unwrap_or(defaults.dnssec_validation),
             lame_interval,
             ecs_send,
             ecs_accept,
@@ -1550,6 +1559,9 @@ impl Default for Server {
             root_hints: None,
             minimization: Minimization::Relaxed,
             case_randomization: true,
+            // On. A resolver that does not check the signatures it receives leaves every name it
+            // answers to whoever can write a reply first.
+            dnssec_validation: true,
             lame_interval: Duration::from_secs(30 * 60),
             hedge: true,
             rate_queries_per_minute: ariadne_core::RateLimits::DEFAULT_QUERIES_PER_MINUTE,
@@ -1694,6 +1706,7 @@ impl From<&Server> for raw::Server {
                 .as_ref()
                 .map(|hints| hints.iter().map(ToString::to_string).collect()),
             case_randomization: Some(server.case_randomization),
+            dnssec_validation: Some(server.dnssec_validation),
             lame_interval_minutes: Some(
                 u32::try_from(server.lame_interval.as_secs() / 60).unwrap_or(u32::MAX),
             ),

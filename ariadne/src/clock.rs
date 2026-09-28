@@ -1,0 +1,114 @@
+//! The task that watches for the witness of a set clock, and the gate the binary builds.
+//!
+//! The gate reads three things: the build floor, the grace window, and whether a time client set the
+//! clock. Nothing here reads a network. It is one `stat` call a second, and it stops calling once the
+//! witness appears. See `docs/07-dnssec-validation/05-clock-sanity-gate.md`.
+
+use std::sync::Arc;
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+
+use ariadne_core::{Clock, ClockGate};
+
+/// How often the task looks for the witness file, and reads the verdict to log a change.
+const EVERY: Duration = Duration::from_secs(1);
+
+/// The floor the build wrote in: a time this binary cannot come before.
+///
+/// `ariadne/build.rs` takes the earlier of `SOURCE_DATE_EPOCH` and the build clock, less one day.
+/// A value that does not parse reads as 1970, which trusts every clock, and the log line of the task
+/// says so.
+pub fn floor() -> SystemTime {
+    let seconds = env!("ARIADNE_CLOCK_FLOOR").parse::<u64>().unwrap_or(0);
+    UNIX_EPOCH + Duration::from_secs(seconds)
+}
+
+/// The gate this process runs with, from the floor and the grace window of `node.toml`.
+pub fn gate(window: Duration) -> Arc<ClockGate> {
+    Arc::new(ClockGate::new(floor(), Instant::now(), window))
+}
+
+/// Watch for the witness, and log each change of the verdict.
+///
+/// The path comes from the live `node.toml` on each tick, so a new revision takes effect at the next
+/// second. The first time the file exists, the gate is told and the watch ends: `/run` is not
+/// cleared while the machine runs, so a witness never goes away. The task then reads the verdict
+/// once a second, only to log a change.
+pub fn watch(gate: Arc<ClockGate>, live: Arc<config::Live>) {
+    tokio::spawn(async move {
+        let mut every = tokio::time::interval(EVERY);
+        let mut said: Option<Clock> = None;
+        let mut witnessed = false;
+        loop {
+            every.tick().await;
+            let snapshot = live.snapshot();
+            if !witnessed
+                && let Some(path) = snapshot.node.clock_synchronized_file()
+                && path.exists()
+            {
+                gate.witness();
+                witnessed = true;
+            }
+            let now = SystemTime::now();
+            let verdict = gate.clock(now, Instant::now());
+            if said != Some(verdict) {
+                report(verdict, witnessed, &gate, now);
+                said = Some(verdict);
+            }
+        }
+    });
+}
+
+/// One line per change of the verdict, by the table of `05-clock-sanity-gate.md`.
+fn report(verdict: Clock, witnessed: bool, gate: &ClockGate, now: SystemTime) {
+    let report = gate.report(now, Instant::now());
+    match verdict {
+        Clock::Unconfirmed => tracing::info!(
+            grace_left = ?report.grace_left,
+            "no time client has set the clock yet, so signed names outside the grace names are not validated for now"
+        ),
+        Clock::Wrong if witnessed => tracing::warn!(
+            floor = ?report.floor,
+            wall = ?report.wall,
+            "a time client set the clock and it reads earlier than this build, so one of the two times is wrong"
+        ),
+        Clock::Wrong => tracing::warn!(
+            floor = ?report.floor,
+            wall = ?report.wall,
+            "the clock reads earlier than this build, so no signature can be judged and signed names outside the grace names fail"
+        ),
+        Clock::Synchronized => {
+            tracing::info!("a time client set the clock, and every signed name is validated")
+        }
+        Clock::Assumed => tracing::warn!(
+            "the grace window ended with no time client, and signature times are judged against this clock as it reads"
+        ),
+    }
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used, clippy::expect_used)]
+mod tests {
+    use super::*;
+
+    /// The floor the build wrote is earlier than the clock of this test run, and later than the
+    /// start of this project. A build script that wrote nothing usable would fail the second half.
+    #[test]
+    fn the_floor_is_earlier_than_now_and_later_than_this_project() {
+        let floor = floor();
+        assert!(floor < SystemTime::now(), "the floor is in the past");
+        let project = UNIX_EPOCH + Duration::from_secs(1_756_684_800);
+        assert!(floor > project, "and later than 2026-09-01");
+    }
+
+    /// The gate this process runs with reads that floor: a clock before it is wrong.
+    #[test]
+    fn the_gate_refuses_a_clock_before_the_floor() {
+        let gate = gate(Duration::ZERO);
+        let now = Instant::now();
+        assert_eq!(
+            gate.clock(floor() - Duration::from_secs(1), now),
+            Clock::Wrong
+        );
+        assert_eq!(gate.clock(SystemTime::now(), now), Clock::Assumed);
+    }
+}

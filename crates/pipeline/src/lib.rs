@@ -908,16 +908,25 @@ fn build_suffix_forwarders(
                 }
                 Some(held.as_ref())
             });
-            // A store of its own: a link this route proves says nothing about another route's zone.
-            // A forward the operator wrote `dnssec = "insecure"` for validates nothing.
-            let validates = *forward.dnssec() == ariadne_core::Dnssec::Validate;
+            // A forward the operator wrote `dnssec = "insecure"` for validates nothing, and
+            // neither does one inside such a forward: its chain runs through a name the operator
+            // took out of validation (`07-dnssec-validation/01-chain-of-trust.md`).
+            let validates = *forward.dnssec() == ariadne_core::Dnssec::Validate
+                && !inside_insecure(settings, forward.suffix());
+            // A store of its own, because a link this route proves says nothing about another
+            // route's zone. Kept where the forwarder itself is kept, so a reload that keeps the
+            // answers keeps the links that judged them.
+            let held = keep.and_then(|held| held.validator.as_ref().map(|v| Arc::clone(&v.chain)));
             let validator = settings
                 .dnssec
                 .as_ref()
                 .filter(|_| validates)
                 .map(|validator| {
+                    let chain = held.unwrap_or_else(|| {
+                        Arc::new(resolver::Chain::new(resolver::Chain::FORWARD_BYTES))
+                    });
                     Arc::new(resolver::Validator {
-                        chain: Arc::new(resolver::Chain::new(resolver::Chain::FORWARD_BYTES)),
+                        chain,
                         ..resolver::Validator::clone(validator)
                     })
                 });
@@ -937,6 +946,20 @@ fn build_suffix_forwarders(
             (forward.clone(), client)
         })
         .collect()
+}
+
+/// Whether a `[[forward]]` at `suffix` sits inside another one the operator took out of validation.
+///
+/// The longest other entry that covers the suffix decides, which is the rule `Forwards::for_name`
+/// reads. A chain that runs through a name outside validation cannot be built
+/// (`07-dnssec-validation/01-chain-of-trust.md`).
+fn inside_insecure(settings: &Settings, suffix: &Name<'_>) -> bool {
+    settings
+        .forwards
+        .iter()
+        .filter(|other| other.suffix() != suffix && suffix.is_subdomain_of(other.suffix()))
+        .max_by_key(|other| other.suffix().label_count())
+        .is_some_and(|covering| *covering.dnssec() != ariadne_core::Dnssec::Validate)
 }
 
 /// Everything the forwarding path is configured with.
@@ -1227,6 +1250,18 @@ impl DnsService {
     /// stored at.
     pub fn cache_generation(&self) -> Generation {
         self.policy.load().cache_generation
+    }
+
+    /// Whether these settings would move the cache generation, which is what makes every answer
+    /// stored under the running one unreachable.
+    ///
+    /// The caller is the binary, which holds state of its own that lives as long as the answers of
+    /// one generation: the links the chain of trust proved
+    /// (`07-dnssec-validation/01-chain-of-trust.md`). Asked before [`DnsService::reload`], because
+    /// it answers about the settings that are about to be put in force.
+    pub fn moves_cache_generation(&self, settings: &Settings) -> bool {
+        let running = self.policy.load_full();
+        Policy::cache_generation_after(&running, settings) != running.cache_generation
     }
 
     /// The bytes of a snapshot of the answer cache, under the configuration identity of the policy
@@ -11040,7 +11075,7 @@ mod tests {
             ))),
             ..settings()
         };
-        let service = DnsService::new().built_with(settings);
+        let service = DnsService::new().built_with(settings.clone());
         let policy = service.policy.load_full();
         let question = |name: &str, qtype| Question {
             name: Name::from_text(name).unwrap(),
@@ -11075,6 +11110,28 @@ mod tests {
         // no DO of its own.
         let insecure = &policy.by_suffix[1].1;
         assert!(insecure.validator.is_none());
+
+        // And one inside an insecure forward does not validate either: its chain runs through a
+        // name the operator took out of validation.
+        let nested = ariadne_core::Forwards::of(vec![
+            ariadne_core::Forward::new(
+                Name::from_text("lab.example").unwrap(),
+                router,
+                Vec::new(),
+                ariadne_core::Dnssec::Insecure { note: None },
+                true,
+            ),
+            forward_to("inner.lab.example", router),
+        ]);
+        let service = DnsService::new().built_with(Settings {
+            forwards: nested,
+            ..settings.clone()
+        });
+        let policy = service.policy.load_full();
+        assert!(
+            policy.by_suffix[1].1.validator.is_none(),
+            "a validating forward inside an insecure one"
+        );
     }
 
     /// One `[[forward]]`, as `config` would have checked it, with the rebinding check on.

@@ -531,18 +531,28 @@ The joint review of the phase settled these. Each file states its own half.
 
 - [x] `ariadne_core::clock`: `ClockGate`, `Clock` and `ClockReport`, with a unit test per row of
       the verdict table, and a test that `shorten` never moves the deadline later.
-- [ ] `ariadne/build.rs`: `ARIADNE_CLOCK_FLOOR`, the earlier of `SOURCE_DATE_EPOCH` and the build
+- [x] `ariadne/build.rs`: `ARIADNE_CLOCK_FLOOR`, the earlier of `SOURCE_DATE_EPOCH` and the build
       clock, less one day. `cargo:rerun-if-env-changed=SOURCE_DATE_EPOCH`. A test holds the floor
-      earlier than the clock of the test run and later than 2026-09-01.
+      earlier than the clock of the test run and later than 2026-09-01. The test is in
+      `ariadne/src/clock.rs`, beside `clock::floor`, which reads the value.
 - [ ] The release workflow and `packaging/Dockerfile` set `SOURCE_DATE_EPOCH` to the time of the
       commit they build.
-- [ ] `clock_grace_names`, `clock_grace_minutes` and `clock_synchronized_file` in `node.toml`, read
+- [x] `clock_grace_names`, `clock_grace_minutes` and `clock_synchronized_file` in `node.toml`, read
       in `crates/config/src/raw.rs` with the rules above, and carried into the checked node
-      settings. A test says none of them moves the cache generation.
-- [ ] `manual/configuration.md`: the three rows, in the same commit as the settings.
-- [ ] `ariadne/src/clock.rs`: the witness task and its five log lines. The binary builds the gate
+      settings. A test says none of them moves the cache generation. None of the three is in
+      `AnswerIdentity`, whose destructure names every field, so that holds by construction.
+      `clock_synchronized_file` has one default on every platform: where the file never appears,
+      the window ends and the verdict is `Assumed`, which an empty string gives at once. The file
+      of the default text and the code cannot state two defaults.
+- [x] `manual/configuration.md`: the three rows, in the same commit as the settings.
+- [x] `ariadne/src/clock.rs`: the witness task and its five log lines. The binary builds the gate
       at the start and hands one `Arc<ClockGate>` to the pipeline, the resolver, the API and the
-      snapshot task. `shorten` on each new revision.
+      snapshot task. `shorten` on each new revision. The gate starts with the longest window a
+      revision asks for, `Node::LONGEST_GRACE`, because `shorten` only moves the deadline
+      earlier. What was built: the gate goes to the query
+      path inside `resolver::Validator`, which `Settings::dnssec` carries, and `settings_for`
+      shortens the window with each revision. The API and the snapshot task read it with their own
+      tasks of this file.
 - [x] `resolver::wall::Wall` and `Wall::of`, with a test per cell of its table (needs `Trust`
       from `01-chain-of-trust.md` and `SerialTime` from `02-signature-validation.md`). ADR-053
       records the design.

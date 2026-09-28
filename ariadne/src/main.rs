@@ -6,6 +6,7 @@
 mod accounts;
 mod cache_routes;
 mod cli;
+mod clock;
 mod listeners;
 mod snapshots;
 mod socket;
@@ -518,6 +519,19 @@ fn start(args: &Args) -> Result<(), Box<dyn std::error::Error>> {
     // anything, because the first command of this start has to go through them
     // like any other.
     let live = Arc::new(config::Live::starting());
+    // The clock gate, built before the first generation is applied, because the first answer is
+    // validated against it. The window starts at the longest a revision may ask for, and the first
+    // revision shortens it to its own value: `shorten` only moves the deadline earlier, so a
+    // shorter start would put a longer window out of reach
+    // (`07-dnssec-validation/05-clock-sanity-gate.md`). It is measured from the start of the
+    // process either way.
+    let clock = clock::gate(config::Node::LONGEST_GRACE);
+    {
+        // The witness, watched from here rather than after the listeners, so the first answer of a
+        // machine whose time client is quick reads `Synchronized` rather than `Unconfirmed`.
+        let _runtime = runtime.enter();
+        clock::watch(Arc::clone(&clock), Arc::clone(&live));
+    }
     let (listeners, stopping) =
         listeners::Listeners::new(MAX_UDP_PAYLOAD, runtime.handle().clone());
     let reload = Arc::new(Reload {
@@ -526,8 +540,12 @@ fn start(args: &Args) -> Result<(), Box<dyn std::error::Error>> {
         service: service.clone(),
         cache: Arc::clone(&cache),
         queries: queries.clone(),
-        walking: std::sync::Mutex::default(),
+        walking: std::sync::Mutex::new(Walking {
+            clock: Some(Arc::clone(&clock)),
+            ..Walking::default()
+        }),
         metrics: std::sync::OnceLock::new(),
+        clock: Arc::clone(&clock),
     });
 
     // Finish what the last run left half done, before anything else writes.
@@ -1041,12 +1059,37 @@ fn hints_of(settings: &config::Server) -> Vec<std::net::IpAddr> {
 /// generation ran, whose priming state the next one keeps where nothing it depends on moved. Also
 /// the servers known to rewrite the case, which the forwarding path reads as well. Each is about
 /// the network rather than about the configuration, so a reload keeps it.
-#[derive(Default)]
 struct Walking {
     delegations: Arc<resolver::Delegations>,
     hints: Vec<std::net::IpAddr>,
     previous: Option<resolver::Iteration>,
     case_marks: Arc<resolver::CaseMarks>,
+    /// The links the chases of the ordinary route proved, and the trust point they hang under
+    /// (`07-dnssec-validation/01-chain-of-trust.md`). A generation that moves the cache generation
+    /// gets a new store, because a link is an answer like any other.
+    chain: Arc<resolver::Chain>,
+    anchors: Arc<resolver::Anchors>,
+    /// How far the wall clock is trusted, which one gate answers for the life of the process
+    /// (`07-dnssec-validation/05-clock-sanity-gate.md`).
+    clock: Option<Arc<ariadne_core::ClockGate>>,
+}
+
+impl Default for Walking {
+    /// Nothing learned yet: an empty store of cuts, no walk, an empty chain, the built-in root
+    /// anchors, and no clock gate. The start builds the gate and hands it in.
+    fn default() -> Self {
+        Self {
+            delegations: Arc::default(),
+            hints: Vec::new(),
+            previous: None,
+            case_marks: Arc::default(),
+            chain: Arc::default(),
+            anchors: Arc::new(resolver::Anchors::new(resolver::TrustAnchors::built_in(
+                std::time::SystemTime::now(),
+            ))),
+            clock: None,
+        }
+    }
 }
 
 /// Whether a generation needs a new store of zone cuts: another budget, other hints, or a walk that
@@ -1150,7 +1193,27 @@ fn build_settings(snapshot: &config::Snapshot, walking: &Walking) -> pipeline::S
     // machine is plugged into. A cluster does not share it
     // (`04-blocking-and-first-deploy/11-first-deploy-safety.md`).
     let recursion = snapshot.node.recursion().clone();
+    // What answers are validated with, where the switch is on. One clock gate and one trust point
+    // for the life of the process, and a chain store per generation of the cache
+    // (`07-dnssec-validation/01-chain-of-trust.md`).
+    let dnssec = walking
+        .clock
+        .as_ref()
+        .filter(|_| settings.dnssec_validation())
+        .map(|clock| {
+            Arc::new(resolver::Validator {
+                anchors: Arc::clone(&walking.anchors),
+                chain: Arc::clone(&walking.chain),
+                clock: Arc::clone(clock),
+                grace_names: snapshot.node.clock_grace_names().to_vec(),
+                // The active negative trust anchors, which `04-trust-anchors.md` publishes.
+                negative: ariadne_core::NegativeAnchors::default(),
+                support: resolver::Support::default(),
+                failure_ttl: Duration::from_secs(u64::from(settings.failure_ttl())),
+            })
+        });
     pipeline::Settings {
+        dnssec,
         // Serve-stale (`06-advanced-cache/01-serve-stale.md`). The window and the stale answer time
         // to live go to the cache instead, in `cache_policy`, because the sweep reads them there.
         stale_wait: settings.stale_max_wait(),
@@ -1225,9 +1288,6 @@ fn build_settings(snapshot: &config::Snapshot, walking: &Walking) -> pipeline::S
             settings.ecs_accept(),
             snapshot.node.ecs_trust().to_vec(),
         ),
-        // Off until the `dnssec_validation` setting of `07-dnssec-validation/01-chain-of-trust.md`
-        // turns it on, with the anchors and the clock gate this binary builds.
-        dnssec: None,
     }
 }
 
@@ -1331,6 +1391,9 @@ struct Reload {
     /// first version keeping the old root for the six days it lives. The walk learns the top of
     /// the tree again in a few queries.
     walking: std::sync::Mutex<Walking>,
+    /// How far the wall clock is trusted, which one gate answers for the life of the process. Each
+    /// revision shortens its window (`07-dnssec-validation/05-clock-sanity-gate.md`).
+    clock: Arc<ariadne_core::ClockGate>,
     /// Where `/metrics` was installed, if it was.
     ///
     /// The exporter installs a process-wide recorder that can be installed once,
@@ -1354,6 +1417,9 @@ impl Reload {
     /// The settings for `snapshot`, with the recursive mode's store kept where its budget and its
     /// hints are the same, and the walk remembered for the next generation.
     fn settings_for(&self, snapshot: &config::Snapshot) -> pipeline::Settings {
+        // The grace window of this revision. It only moves earlier, so a verdict never goes back
+        // from `Assumed` to `Unconfirmed` (`07-dnssec-validation/05-clock-sanity-gate.md`).
+        self.clock.shorten(snapshot.node.clock_grace());
         let mut walking = match self.walking.lock() {
             Ok(walking) => walking,
             Err(poisoned) => poisoned.into_inner(),
@@ -1366,6 +1432,16 @@ impl Reload {
             walking.hints = hints;
         }
         let settings = build_settings(snapshot, &walking);
+        // A link is an answer, so it lives as long as the answers of its generation. A reload that
+        // moves the cache generation gets a new store, and one that does not keeps the links it
+        // proved (`07-dnssec-validation/01-chain-of-trust.md`). Asked with the settings built, and
+        // the store it names is replaced before they are put in force.
+        if self.service.moves_cache_generation(&settings) {
+            walking.chain = Arc::new(resolver::Chain::default());
+            let settings = build_settings(snapshot, &walking);
+            walking.previous = settings.recurse.clone();
+            return settings;
+        }
         walking.previous = settings.recurse.clone();
         settings
     }
@@ -1985,6 +2061,48 @@ mod tests {
         assert!(guest.patterns.is_empty(), "a rule reached another group");
     }
 
+    /// `dnssec_validation` gives the query path a validator, with the gate this process built and
+    /// the grace names of `node.toml`. Off leaves it without one, and the server works as phase 06
+    /// did (`07-dnssec-validation/01-chain-of-trust.md`).
+    #[test]
+    fn the_dnssec_switch_gives_the_query_path_a_validator() {
+        let snapshot = |text: &str| {
+            let raw: config::raw::Server = toml::from_str(text).unwrap();
+            let server =
+                config::Server::validate(raw, std::path::Path::new("server.toml")).unwrap();
+            config::Snapshot::new(
+                1,
+                config::Node::default(),
+                server,
+                config::Blocking::default(),
+                Default::default(),
+                std::collections::BTreeMap::new(),
+                std::sync::Arc::default(),
+            )
+        };
+        let walking = Walking {
+            clock: Some(clock::gate(std::time::Duration::ZERO)),
+            ..Walking::default()
+        };
+        let on = build_settings(&snapshot(""), &walking);
+        let validator = on.dnssec.expect("validation is on by default");
+        assert_eq!(
+            validator.grace_names.len(),
+            config::Node::default().clock_grace_names().len()
+        );
+        assert!(
+            Arc::ptr_eq(&validator.chain, &walking.chain),
+            "the route's store"
+        );
+
+        let off = build_settings(&snapshot("dnssec_validation = false\n"), &walking);
+        assert!(off.dnssec.is_none());
+
+        // A gate this process never built leaves it off too, which is what a test harness gets.
+        let nothing = build_settings(&snapshot(""), &Walking::default());
+        assert!(nothing.dnssec.is_none());
+    }
+
     /// The two built-in settings cross the same bridge, in both directions.
     ///
     /// `blocking.toml` here writes the reverse of both defaults, so a group taking the baseline
@@ -1998,7 +2116,7 @@ mod tests {
         let blocking = {
             let raw: config::raw::Blocking = toml::from_str(
                 "canary = false\nprivate_relay = \"block\"\n\
-                 [[source]]\nid = \"ads\"\nurl = \"https://example.test/ads.txt\"\n",
+             [[source]]\nid = \"ads\"\nurl = \"https://example.test/ads.txt\"\n",
             )
             .unwrap();
             config::Blocking::validate(raw, std::path::Path::new("blocking.toml")).unwrap()
@@ -2010,8 +2128,8 @@ mod tests {
         let clients = {
             let raw: config::raw::Clients = toml::from_str(
                 "[[group]]\nname = \"default\"\nsources = \"all\"\n\
-                 [[group]]\nname = \"firefox\"\nsources = \"all\"\ncanary = true\n\
-                 [[group]]\nname = \"apple\"\nsources = \"all\"\nprivate_relay = \"allow\"\n",
+             [[group]]\nname = \"firefox\"\nsources = \"all\"\ncanary = true\n\
+             [[group]]\nname = \"apple\"\nsources = \"all\"\nprivate_relay = \"allow\"\n",
             )
             .unwrap();
             config::clients::validate(raw, std::path::Path::new("clients.toml")).unwrap()
@@ -2081,6 +2199,7 @@ mod tests {
             queries: None,
             walking: std::sync::Mutex::default(),
             metrics: std::sync::OnceLock::new(),
+            clock: clock::gate(std::time::Duration::ZERO),
         };
 
         // A port the operating system just gave back, because a generation cannot

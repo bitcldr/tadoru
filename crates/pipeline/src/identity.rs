@@ -14,7 +14,7 @@ use crate::Settings;
 
 /// The number of the byte form. A later build that adds a field writes another number, and the
 /// comparison refuses the file.
-const FORM: u8 = 1;
+const FORM: u8 = 2;
 
 /// Each setting that decides whether a cached answer is still an answer.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -30,6 +30,10 @@ pub(crate) struct AnswerIdentity {
     forwards: Vec<(String, Vec<SocketAddr>, bool)>,
     /// The rebinding switch, and the two lists that decide what it refuses.
     rebinding: bool,
+    /// Whether answers are validated. An answer stored under one of the two is not an answer under
+    /// the other: one carries signatures and a state, and the other carries neither
+    /// (`07-dnssec-validation/01-chain-of-trust.md`).
+    dnssec: bool,
     inside: Vec<IpNet>,
     nat64: Vec<IpNet>,
 }
@@ -65,9 +69,7 @@ impl AnswerIdentity {
             clients: _,
             groups: _,
             zones: _,
-            // Nothing sets it yet. The `dnssec_validation` setting joins the identity in the task of
-            // the snapshot at version 2, in `07-dnssec-validation/01-chain-of-trust.md`.
-            dnssec: _,
+            dnssec,
         } = settings;
         let upstreams = forwarding
             .upstreams
@@ -106,6 +108,7 @@ impl AnswerIdentity {
             recurse,
             forwards,
             rebinding: rebinding.is_on(),
+            dnssec: dnssec.is_some(),
             inside: rebinding.inside().to_vec(),
             nat64: rebinding.nat64().to_vec(),
         }
@@ -119,6 +122,7 @@ impl AnswerIdentity {
             && self.send == other.send
             && self.recurse == other.recurse
             && self.forwards == other.forwards
+            && self.dnssec == other.dnssec
             && self.inside == other.inside
             && self.nat64 == other.nat64
     }
@@ -173,6 +177,9 @@ impl AnswerIdentity {
             out.push(u8::from(*protected));
         }
         out.push(u8::from(self.rebinding));
+        // The switch of `07-dnssec-validation/01-chain-of-trust.md`. A snapshot written with
+        // validation on holds signatures and states, and one written without holds neither.
+        out.push(u8::from(self.dnssec));
         for list in [&self.inside, &self.nat64] {
             count(&mut out, list.len());
             for net in list {

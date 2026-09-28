@@ -33,6 +33,9 @@ because every setting in it is about this machine's own network.
 | `ecs_trust`          | `[]`                 | Up to 64 entries   | Senders whose client subnet option this server honours         |
 | `outbound_addresses` | `[]`                 | Up to 64 addresses | Addresses of this machine that queries go out from             |
 | `cache_snapshot_minutes` | `15`             | 0 to 1440 minutes | How often the cache is written to disk. `0` is off and deletes the file |
+| `clock_grace_names` | `["pool.ntp.org.", "ntp.ubuntu.com.", "time.cloudflare.com.", "time.google.com.", "time1.google.com.", "time2.google.com.", "time3.google.com.", "time4.google.com.", "time.apple.com.", "time.windows.com.", "time.nist.gov."]` | Up to 64 names | Names that answer while no time client has set the clock |
+| `clock_grace_minutes` | `10`             | 0 to 60 minutes | How long after a start the clock counts as unconfirmed |
+| `clock_synchronized_file` | `"/run/systemd/timesync/synchronized"` | An absolute path, or empty | The file that says a time client set the clock |
 
 An entry is an IP address, with a port after it or left out to default to 5300. Six
 kinds of entry are refused, each for its own reason. A name needs the resolver this file
@@ -186,6 +189,7 @@ it is about one machine.
 | `resolution`                  | `"forward"`        | `forward` or `recurse`                   | Hand a question to `forwarders`, or walk from the root to the zone that holds it                                                |
 | `root_hints`                  | The published list | Up to 64 addresses                       | The addresses the recursive mode asks for the root's servers                                                                    |
 | `case_randomization`          | `true`             | On or off                                | Whether each outgoing query writes its name in a random mixture of case                                                         |
+| `dnssec_validation`           | `true`             | On or off                                | Whether an answer is checked against the DNSSEC signatures of its zone                                                          |
 | `lame_interval_minutes`       | `30`               | 30 to 1440 min                           | How long a name server that answered for a zone it does not hold is left alone                                                  |
 | `hedge`                       | `true`             | On or off                                | Whether a slow name server earns a second query to another server of its zone                                                   |
 | `rate_queries_per_minute`     | `1000`             | 0 to 1000000                             | Queries one client address can send in a minute. Zero turns the limit off                                                       |
@@ -237,6 +241,28 @@ Two more entries are refused. `0.0.0.0` and `::` mean every address, and as a de
 they mean this machine, so a query sent there comes back here. A port of zero is nowhere
 at all. An entry that is one of this machine's own listening addresses is refused as the
 change is applied. That is the same check a forward's destination goes through below.
+
+### DNSSEC
+
+Every answer is checked against the signatures of its zone, from the root's keys down. A
+name whose chain of signatures is broken answers SERVFAIL rather than with data somebody
+else wrote.
+
+```toml
+dnssec_validation = false
+```
+
+Turn it off to rule validation out while you look at a name that does not answer. Turn it
+off as well where an upstream strips the signatures and you cannot replace it. The server
+then answers what the upstream sends, as a server without validation does.
+
+Three settings in `node.toml` cover a machine whose clock is not set at a start. A
+Raspberry Pi with no clock battery is one. A signature is judged against the clock, and a
+clock that reads 1970 can judge nothing. `clock_grace_names` names the servers a time client
+asks for, and those names answer without validation until the clock is set.
+`clock_grace_minutes` is how long that lasts, and `clock_synchronized_file` is the file
+whose presence says a time client set the clock. `manual/install.md` says which file your
+time client writes.
 
 ### Answering through an outage
 
