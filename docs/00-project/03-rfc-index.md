@@ -12,7 +12,7 @@ Status values: `planned`, `in-progress`, `done`, `partial`.
 | [1123](https://datatracker.ietf.org/doc/html/rfc1123)                                              | Requirements for Internet Hosts - Application          | 02         | planned |
 | [1183](https://datatracker.ietf.org/doc/html/rfc1183)                                              | New DNS RR Definitions                                 | 09         | planned |
 | [1886](https://datatracker.ietf.org/doc/html/rfc1886)                                              | DNS Extensions to support IPv6 (historic, see 3596)    | 01         | planned |
-| [1982](https://datatracker.ietf.org/doc/html/rfc1982)                                              | Serial Number Arithmetic                               | 07, 10     | planned |
+| [1982](https://datatracker.ietf.org/doc/html/rfc1982)                                              | Serial Number Arithmetic                               | 07, 10     | partial |
 | [1995](https://datatracker.ietf.org/doc/html/rfc1995)                                              | Incremental Zone Transfer (IXFR)                       | 10         | planned |
 | [1996](https://datatracker.ietf.org/doc/html/rfc1996)                                              | DNS NOTIFY                                             | 10         | planned |
 | [2136](https://datatracker.ietf.org/doc/html/rfc2136)                                              | Dynamic Updates (DNS UPDATE)                           | 09         | planned |
@@ -21,17 +21,17 @@ Status values: `planned`, `in-progress`, `done`, `partial`.
 | [2782](https://datatracker.ietf.org/doc/html/rfc2782)                                              | DNS SRV record                                         | 01         | partial |
 | [2845](https://datatracker.ietf.org/doc/html/rfc2845)                                              | TSIG (obsoleted by 8945)                               | 10         | planned |
 | [2915](https://datatracker.ietf.org/doc/html/rfc2915)                                              | NAPTR record                                           | 09         | planned |
-| [3110](https://datatracker.ietf.org/doc/html/rfc3110)                                              | RSA/SHA-1 SIGs and RSA KEYs in the DNS                 | 07         | planned |
+| [3110](https://datatracker.ietf.org/doc/html/rfc3110)                                              | RSA/SHA-1 SIGs and RSA KEYs in the DNS                 | 07         | partial |
 | [3123](https://datatracker.ietf.org/doc/html/rfc3123)                                              | APL record                                             | 09         | planned |
 | [3225](https://datatracker.ietf.org/doc/html/rfc3225)                                              | Indicating Resolver Support of DNSSEC (DO bit)         | 05, 07     | planned |
 | [3596](https://datatracker.ietf.org/doc/html/rfc3596)                                              | DNS Extensions to Support IPv6 (AAAA)                  | 01         | partial |
 | [3597](https://datatracker.ietf.org/doc/html/rfc3597)                                              | Handling of Unknown RR Types                           | 01, 04, 06 | partial |
 | [4033](https://datatracker.ietf.org/doc/html/rfc4033)                                              | DNSSEC Introduction and Requirements                   | 07         | planned |
 | [4034](https://datatracker.ietf.org/doc/html/rfc4034)                                              | Resource Records for DNSSEC                            | 06, 07     | partial |
-| [4035](https://datatracker.ietf.org/doc/html/rfc4035)                                              | Protocol Modifications for DNSSEC                      | 05, 07     | planned |
+| [4035](https://datatracker.ietf.org/doc/html/rfc4035)                                              | Protocol Modifications for DNSSEC                      | 05, 07     | partial |
 | [4255](https://datatracker.ietf.org/doc/html/rfc4255)                                              | SSHFP record                                           | 09         | planned |
 | [4343](https://datatracker.ietf.org/doc/html/rfc4343)                                              | DNS Case Insensitivity Clarification                   | 01, 02, 05 | partial |
-| [4509](https://datatracker.ietf.org/doc/html/rfc4509)                                              | SHA-256 in DS records                                  | 07         | planned |
+| [4509](https://datatracker.ietf.org/doc/html/rfc4509)                                              | SHA-256 in DS records                                  | 07         | partial |
 | [4592](https://datatracker.ietf.org/doc/html/rfc4592)                                              | Wildcards in the DNS                                   | 07, 09     | planned |
 | [4635](https://datatracker.ietf.org/doc/html/rfc4635)                                              | HMAC SHA TSIG Algorithm Identifiers                    | 10         | planned |
 | [4074](https://datatracker.ietf.org/doc/html/rfc4074)                                              | Common Misbehavior Against DNS Queries for IPv6 Addresses | 05         | planned |
@@ -39,7 +39,7 @@ Status values: `planned`, `in-progress`, `done`, `partial`.
 | [5155](https://datatracker.ietf.org/doc/html/rfc5155)                                              | NSEC3 Hashed Authenticated Denial of Existence         | 07, 11     | planned |
 | [5358](https://datatracker.ietf.org/doc/html/rfc5358)                                              | Preventing Use of Recursive Nameservers in Attacks     | 04, 05     | partial |
 | [5452](https://datatracker.ietf.org/doc/html/rfc5452)                                              | Resilience against Forged Answers                      | 02, 05     | partial |
-| [5702](https://datatracker.ietf.org/doc/html/rfc5702)                                              | SHA-2 with RSA in DNSKEY and RRSIG                     | 07         | planned |
+| [5702](https://datatracker.ietf.org/doc/html/rfc5702)                                              | SHA-2 with RSA in DNSKEY and RRSIG                     | 07         | partial |
 | [5782](https://datatracker.ietf.org/doc/html/rfc5782)                                              | DNS Blacklists and Whitelists (DNSBL)                  | 16         | planned |
 | [5891](https://datatracker.ietf.org/doc/html/rfc5891)                                              | IDNA: Internationalized Domain Names Protocol          | 16         | planned |
 | [5936](https://datatracker.ietf.org/doc/html/rfc5936)                                              | AXFR Zone Transfer Protocol                            | 10         | planned |
@@ -48,13 +48,13 @@ Status values: `planned`, `in-progress`, `done`, `partial`.
 | [6147](https://datatracker.ietf.org/doc/html/rfc6147)                                              | DNS64                                                  | 15         | planned |
 | [6303](https://datatracker.ietf.org/doc/html/rfc6303)                                              | Locally Served DNS Zones                               | 04         | partial |
 | [6594](https://datatracker.ietf.org/doc/html/rfc6594)                                              | SHA-256/ECDSA in SSHFP                                 | 09         | planned |
-| [6605](https://datatracker.ietf.org/doc/html/rfc6605)                                              | ECDSA for DNSSEC                                       | 07, 11     | planned |
+| [6605](https://datatracker.ietf.org/doc/html/rfc6605)                                              | ECDSA for DNSSEC                                       | 07, 11     | partial |
 | [6672](https://datatracker.ietf.org/doc/html/rfc6672)                                              | DNAME Redirection                                      | 04, 05, 09 | partial |
 | [6698](https://datatracker.ietf.org/doc/html/rfc6698)                                              | DANE TLSA                                              | 09         | planned |
 | [6761](https://datatracker.ietf.org/doc/html/rfc6761)                                              | Special-Use Domain Names                               | 04         | partial |
 | [6762](https://datatracker.ietf.org/doc/html/rfc6762)                                              | Multicast DNS, which owns `local`                      | 04         | partial |
 | [6781](https://datatracker.ietf.org/doc/html/rfc6781)                                              | DNSSEC Operational Practices                           | 11         | planned |
-| [6840](https://datatracker.ietf.org/doc/html/rfc6840)                                              | DNSSEC Clarifications and Implementation Notes         | 07         | planned |
+| [6840](https://datatracker.ietf.org/doc/html/rfc6840)                                              | DNSSEC Clarifications and Implementation Notes         | 07         | partial |
 | [6844](https://datatracker.ietf.org/doc/html/rfc6844)                                              | CAA record                                             | 09         | planned |
 | [6891](https://datatracker.ietf.org/doc/html/rfc6891)                                              | EDNS(0)                                                | 01         | done    |
 | [6895](https://datatracker.ietf.org/doc/html/rfc6895)                                              | DNS IANA Considerations (the type list 9156 picks from) | 05         | planned |
@@ -75,7 +75,7 @@ Status values: `planned`, `in-progress`, `done`, `partial`.
 | [7871](https://datatracker.ietf.org/doc/html/rfc7871)                                              | EDNS Client Subnet (ECS)                               | 05         | partial |
 | [7873](https://datatracker.ietf.org/doc/html/rfc7873)                                              | DNS Cookies                                            | 05         | planned |
 | [8020](https://datatracker.ietf.org/doc/html/rfc8020)                                              | NXDOMAIN Really Means There Is Nothing Underneath       | 05, 06, 07 | partial |
-| [8080](https://datatracker.ietf.org/doc/html/rfc8080)                                              | EdDSA for DNSSEC                                       | 07, 11     | planned |
+| [8080](https://datatracker.ietf.org/doc/html/rfc8080)                                              | EdDSA for DNSSEC                                       | 07, 11     | partial |
 | [8085](https://datatracker.ietf.org/doc/html/rfc8085)                                              | UDP Usage Guidelines                                   | 02         | planned |
 | [8109](https://datatracker.ietf.org/doc/html/rfc8109)                                              | Priming Queries (obsoleted by 9609)                    | 05         | partial |
 | [8198](https://datatracker.ietf.org/doc/html/rfc8198)                                              | Aggressive Use of DNSSEC-Validated Cache               | 07         | planned |
@@ -101,8 +101,8 @@ Status values: `planned`, `in-progress`, `done`, `partial`.
 | [9609](https://datatracker.ietf.org/doc/html/rfc9609)                                              | Initializing a Resolver with Priming Queries           | 05, 07     | partial |
 | [9718](https://datatracker.ietf.org/doc/html/rfc9718)                                              | DNSSEC Trust Anchor Publication for the Root Zone      | 07         | planned |
 | [9904](https://datatracker.ietf.org/doc/html/rfc9904)                                              | DNSSEC Algorithm Recommendation Update Process         | 07         | planned |
-| [9905](https://datatracker.ietf.org/doc/html/rfc9905)                                              | Deprecating the Use of SHA-1 in DNSSEC Signatures      | 07         | planned |
-| [5011](https://datatracker.ietf.org/doc/html/rfc5011)                                              | Automated Updates of DNSSEC Trust Anchors              | 07         | planned |
+| [9905](https://datatracker.ietf.org/doc/html/rfc9905)                                              | Deprecating the Use of SHA-1 in DNSSEC Signatures      | 07         | partial |
+| [5011](https://datatracker.ietf.org/doc/html/rfc5011)                                              | Automated Updates of DNSSEC Trust Anchors              | 07         | partial |
 | [draft-vixie-dnsext-dns0x20](https://datatracker.ietf.org/doc/html/draft-vixie-dnsext-dns0x20-00)  | 0x20 Case Randomization (expired draft)                | 05         | done    |
 | [draft-farrokhi-dnsop-ede-nta](https://datatracker.ietf.org/doc/html/draft-farrokhi-dnsop-ede-nta) | Disclosure of Negative Trust Anchors in DNS Responses  | 07         | planned |
 

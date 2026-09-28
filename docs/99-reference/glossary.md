@@ -26,6 +26,7 @@ abbreviations on first use; this is the quick lookup.
 | Closest encloser                      | The longest ancestor of a name that exists in a zone, which an NSEC3 denial proves (RFC 5155 section 7.2.1) |
 | Cluster-scoped                        | Content every node of a cluster converges on, whatever file holds it (`00-project/05-storage-layout.md`)                                                                                                |
 | CNAME                                 | Canonical Name record: an alias to another name                                                                                                                                                         |
+| Crypto call                           | One call to the crypto library to check one signature with one key. ADR-048 bounds how many one set and one resolution make (`07-dnssec-validation/02-signature-validation.md`) |
 | DANE                                  | DNS-Based Authentication of Named Entities ([RFC 6698](https://datatracker.ietf.org/doc/html/rfc6698))                                                                                                  |
 | DDR                                   | Discovery of Designated Resolvers ([RFC 9462](https://datatracker.ietf.org/doc/html/rfc9462)): how a client finds the encrypted version of its resolver                                                 |
 | DHCP                                  | Dynamic Host Configuration Protocol ([RFC 2131](https://datatracker.ietf.org/doc/html/rfc2131))                                                                                                         |
@@ -89,6 +90,7 @@ abbreviations on first use; this is the quick lookup.
 | Secret command                        | An ordered command that carries a secret between nodes, because a secret is never written into the config root (ADR-012 rule 5)                                                                         |
 | SEP                                   | Secure Entry Point: the DNSKEY flag that marks a key signing key (RFC 4034 section 2.1.1) |
 | Serial time                           | A 32-bit time compared by serial arithmetic ([RFC 1982](https://datatracker.ietf.org/doc/html/rfc1982)), which the times of an RRSIG are |
+| Signed data                           | The bytes a DNSSEC signature covers: the RRSIG fields and the records of the set in canonical form ([RFC 4035](https://datatracker.ietf.org/doc/html/rfc4035) section 5.3.2) |
 | Signer's Name                         | The name of the zone whose key made an RRSIG (RFC 4034 section 3.1.7) |
 | SOA                                   | Start of Authority record: zone metadata (serial, refresh, retry, expire)                                                                                                                               |
 | Span                                  | The range of names one validated NSEC or NSEC3 record proves absent, which aggressive use answers from |

@@ -310,7 +310,9 @@ crates/resolver/src/signature.rs    one check of one set, its outcome, and the b
 crates/resolver/src/serial_time.rs  the 32-bit time of a signature, in serial order
 ```
 
-`signature.rs` and `keys.rs` do no IO (input and output) and take no lock. They take the time as an
+`signature.rs` and `keys.rs` do no IO (input and output) and take no lock of their own. The two
+counters go through the metrics recorder, which is the one shared thing they touch, and its cost
+is small beside a crypto call. They take the time as an
 argument and never read the clock. So every rule below is a unit test with a hand-written record,
 and the fuzz target can reach every branch.
 
@@ -939,6 +941,33 @@ measured choices. The blocking pool is the safe choice until there is a measurem
 - A trace line at debug level per failed set, with the owner, the type, the key tag and the reason.
   An operator who asks why a name is SERVFAIL reads which signature failed and how.
 
+### What landed
+
+The check is built and tested in `resolver`, and no answer is checked with it yet. The drivers of
+`01-chain-of-trust.md` are the first callers. So each RFC below is `partial` in the RFC index, for
+the part named here.
+
+- RFC 1982 section 3.2: `SerialTime` compares the times of a signature. Phase 10 uses the same
+  arithmetic for zone serials, which is not built.
+- RFC 5702 and RFC 6605: the keys and the signatures of RSA with SHA-2 and of ECDSA are read and
+  checked, against the published vectors and a root zone capture.
+- RFC 3110: RSA keys are read by its layout, and RSA/SHA-1 signatures are checked against a set
+  signed for the test, because the RFC prints no vector. RFC 5702 allows an RSA key of 512 bits, and this server
+  takes 1024 bits at the least. That deviation fails closed, as "An algorithm this server does not
+  support" says.
+- RFC 8080: Ed25519 is checked, against its vectors as erratum 4935 corrects them, which the RFC Editor accepted. Ed448
+  is not built.
+- RFC 4034 and RFC 4035: the key tag, the canonical form, the signed data of section 5.3.2, and the
+  checks of section 5.3.1. The walk of the chain and the states are `01-chain-of-trust.md`'s.
+- RFC 4509: the DS match with SHA-256, and the SHA-1 downgrade rule. The rule runs after the drop of
+  unsupported algorithms, a deviation the DS match section explains.
+- RFC 6840: sections 5.2, 5.4 and 5.12. `per_set` can stop before every signature is tried, the
+  deviation "The bounds" names.
+- RFC 9905: algorithms 5 and 7 are unsupported by default in `Support`. The `dnssec_sha1` setting
+  that turns them on is not built.
+- RFC 5011 section 2.1: `CandidateKeys::revocation` reads a revocation. The rollover state machine
+  is `04-trust-anchors.md`'s.
+
 ### What this file needs from the other five
 
 **From `01-chain-of-trust.md`:**
@@ -1093,15 +1122,19 @@ measured choices. The blocking pool is the safe choice until there is a measurem
       set and a set from one input, and holds that the check never panics and never passes its
       bounds. Its seeds are written by the tests, the way `step_read`'s are.
 - [ ] `dnssec_sha1` in `server.toml`, read in `crates/config/src/raw.rs` with the two words, carried
-      into `Support`, in `AnswerIdentity`, and moving the cache generation. A test for each.
+      into `Support`, in `AnswerIdentity`, and moving the cache generation. A test for each. This
+      waits on the forwarding driver of `01-chain-of-trust.md`. A setting that changes nothing an
+      operator can see is a setting the manual cannot describe truthfully. So it lands with the
+      first answer it decides.
 - [ ] `manual/configuration.md` gains the `dnssec_sha1` row in the same commit as the setting. It
       says what "insecure" means for a SHA-1 zone: it answers, without the AD bit.
-- [ ] `manual/troubleshooting.md` gains three cases. A zone signed with SHA-1 answers without the AD
+- [ ] `manual/troubleshooting.md` gains three cases (waits on the forwarding driver of
+      `01-chain-of-trust.md`, for the reason the task above gives). A zone signed with SHA-1 answers without the AD
       bit, which is `dnssec_sha1`. A zone signed only with Ed448 does the same, and this server does
       not support Ed448 yet. A name that is SERVFAIL with a note about a signature limit is a zone
       that publishes too many keys or signatures. A zone with an RSA key under 1024 bits is SERVFAIL
       with a note that names the size, and a negative trust anchor reaches it.
-- [ ] The two counters in `resolver::telemetry`, with a test that holds their names to the
+- [x] The two counters in `resolver::telemetry`, with a test that holds their names to the
       `dns_dnssec_` prefix.
 - [ ] A criterion benchmark `signature` in `crates/resolver/benches`, one case per algorithm and RSA
       at 1024, 2048 and 4096 bits. Its numbers on the Raspberry Pi and on x86 go in
@@ -1112,8 +1145,14 @@ measured choices. The blocking pool is the safe choice until there is a measurem
 - [ ] `docs/00-project/03-rfc-index.md`: RFC 3110, RFC 9904 and RFC 9905 gain rows. RFC 5702 and RFC
       6605 move to `done` where the tasks above land. RFC 8080 moves to `partial`, with Ed448
       missing. RFC 4509 moves with the DS match. RFC 6840 names the deviation of `per_set` in its
-      owner file, which is this one.
-- [ ] `docs/99-reference/glossary.md` gains the terms this file uses across the phase: DNSKEY, key
+      owner file, which is this one. The rows exist, and each RFC of "What landed" is `partial`
+      now. Each moves to `done` with the last part it needs. For RFC 3110, 4509, 5702, 6605, 6840
+      and 9905, that part is the drivers of `01-chain-of-trust.md`, which check answers. RFC 9905
+      also needs the `dnssec_sha1` setting. RFC 4034 and 4035 also need the denials of
+      `03-denial-of-existence.md`. RFC 8080 needs Ed448. RFC 5011 needs the state machine of
+      `04-trust-anchors.md`. RFC 1982 needs the zone serials of phase 10. A row must not claim more
+      than the server does.
+- [x] `docs/99-reference/glossary.md` gains the terms this file uses across the phase: DNSKEY, key
       tag, Zone Key flag, canonical form, signed data, serial time, crypto call, entry key, and
       KeyTrap.
 - [ ] Ed448 through RustCrypto `ed448-goldilocks`, with the RFC 8080 section 6.2 vectors (needs a
