@@ -1329,11 +1329,18 @@ The order is the build order. Each line is one commit.
       the earliest expiration, whichever is less. This closes the third phase 07 task of
       `06-advanced-cache/01-serve-stale.md`. The reader of the cache gives every set its
       signatures, and the cap of the stale TTL above holds them to the same lifetime.
-- [ ] The snapshot at version 2, by the six rules above. Until it lands, the writer of version 1
-      leaves out every entry that carries a state, so a snapshot of a validating server holds the
-      `Unchecked` entries alone. `AnswerIdentity` gains `dnssec_validation`
+- [x] The snapshot at version 2, by the six rules above. `AnswerIdentity` gains `dnssec_validation`
       and `dnssec_sha1`. The anchors in the header wait on `04-trust-anchors.md`, and the deferred
-      load on `05-clock-sanity-gate.md`.
+      load on `05-clock-sanity-gate.md`. What was built: the state byte holds `Unchecked`, `Secure`
+      and each reason of `Insecure`. The writer leaves out a Bogus and an Indeterminate entry.
+      A set writes its signatures after its own records, because a signature is part of the set,
+      and the load splits them back. The load drops a Secure set past its earliest signature, and
+      caps the rest by what is left of it. `dnssec_sha1` joins the identity with that setting of
+      `02-signature-validation.md`, which has not landed. The `dnssec` word of a `[[forward]]` joins
+      it with the task of `04-trust-anchors.md`. Until then a change of that word keeps the
+      answers of the other setting.
+      The seeds of `snapshot_decode` were written again. The regression fixture of the huge name
+      count was resealed at version 2, so it still tests the count rather than the version.
 - [x] `dnssec_validation` in `server.toml`, read in `crates/config/src/raw.rs`, true by default, and
       moving the cache generation. It is in `AnswerIdentity`, so the snapshot refuses a file written
       under the other setting. The binary builds the `Validator` from the clock gate of

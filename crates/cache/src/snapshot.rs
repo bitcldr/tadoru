@@ -6,7 +6,7 @@
 //!
 //! ```text
 //! magic        4 bytes  "ARCS"
-//! version      u16      1
+//! version      u16      2
 //! written      i64      wall-clock seconds since the Unix epoch
 //! identity     u32 length, then that many bytes
 //! names        u32      how many name blocks follow
@@ -21,14 +21,16 @@
 //!     rtype        u16  the type the value is stored under, and 0 for kind 3
 //!     ttl          u32  what the entry was stored with, after the clamp
 //!     expires      i64  wall-clock seconds at which the time to live runs out
-//!     validation   u8   0 for Validation::Unchecked
-//!     records      u16  count, then each record as Record::write writes it
+//!     validation   u8   0 Unchecked, 1 Secure, 2 to 7 Insecure with its reason
+//!     records      u16  count, then each record as Record::write writes it. A set of kind 1
+//!                       writes its own records and then the RRSIG records over it, because a
+//!                       signature is part of the set it covers
 //! checksum     32 bytes, BLAKE3 over everything in front of it
 //! ```
 
 use std::collections::HashSet;
 
-use ariadne_core::{RecordSet, Validation};
+use ariadne_core::{RecordSet, Unsigned, Validation};
 use dns_proto::{Class, Name, Record, RecordType, Ttl};
 
 /// What the file starts with, so a file that is not one is refused before anything else.
@@ -37,7 +39,7 @@ pub const MAGIC: [u8; 4] = *b"ARCS";
 /// The format this build writes and reads. A file of another version is refused, and that costs
 /// one cold start. A scheme of fields a reader can skip has to decide, per field, that skipping it
 /// changes no answer, and one wrong decision serves a wrong answer.
-pub const VERSION: u16 = 1;
+pub const VERSION: u16 = 2;
 
 /// The length of the trailing checksum.
 const CHECKSUM: usize = 32;
@@ -247,7 +249,13 @@ fn encode_block(block: &Block) -> Option<Vec<u8>> {
         };
         value.push(validation);
         let records = match &saved.held {
-            Held::Records(set) => set.to_records(saved.ttl),
+            Held::Records(set) => {
+                // The signatures go with the set, because they are part of it and they expire with
+                // it (`07-dnssec-validation/01-chain-of-trust.md`).
+                let mut records = set.to_records(saved.ttl);
+                records.extend(set.signature_records(saved.ttl));
+                records
+            }
             Held::NoRecords { soa, .. } | Held::NoName { soa } => vec![soa.clone()],
         };
         let Ok(n) = u16::try_from(records.len()) else {
@@ -276,17 +284,55 @@ fn encode_block(block: &Block) -> Option<Vec<u8>> {
     Some(out)
 }
 
-/// The byte of a state, or `None` for one this version of the file does not hold. Version 1 holds
-/// `Unchecked` alone, and `Cache::write_snapshot` keeps every other state out of a `Snapshot`. The
-/// encoder leaves out a value it cannot write, as it does for a set too large for its count.
+/// The byte of a state, or `None` for one the file does not hold.
+///
+/// `Unchecked`, `Secure` and each reason of `Insecure` have a byte. Bogus and Indeterminate have
+/// none: a Bogus answer is a failure entry, and the snapshot writes no failure, and an
+/// Indeterminate one is a fact about one moment of this server
+/// (`07-dnssec-validation/01-chain-of-trust.md`). The encoder leaves out a value it cannot write,
+/// as it does for a set too large for its count.
 fn validation_byte(validation: Validation) -> Option<u8> {
-    match validation {
-        Validation::Unchecked => Some(0),
-        Validation::Secure
-        | Validation::Insecure(_)
-        | Validation::Bogus(_)
-        | Validation::Indeterminate(_) => None,
+    let byte = match validation {
+        Validation::Unchecked => 0,
+        Validation::Secure => 1,
+        Validation::Insecure(Unsigned::Proved) => 2,
+        Validation::Insecure(Unsigned::Algorithm) => 3,
+        Validation::Insecure(Unsigned::Digest) => 4,
+        Validation::Insecure(Unsigned::OptOut) => 5,
+        Validation::Insecure(Unsigned::Iterations) => 6,
+        Validation::Insecure(Unsigned::Operator) => 7,
+        Validation::Bogus(_) | Validation::Indeterminate(_) => return None,
+    };
+    Some(byte)
+}
+
+/// The set a value of kind 1 holds: its own records, and the RRSIG records over it. `None` where
+/// the records are not one set, which the caller refuses.
+fn set_of(records: Vec<Record<'static>>) -> Option<RecordSet> {
+    let (signatures, own): (Vec<Record<'static>>, Vec<Record<'static>>) = records
+        .into_iter()
+        .partition(|record| record.record_type() == RecordType::RRSIG);
+    let set = RecordSet::new(own)?;
+    match signatures.is_empty() {
+        true => Some(set),
+        false => set.with_signatures(signatures),
     }
+}
+
+/// The state a byte names, or `None` for a byte this build does not know.
+fn validation_of(byte: u8) -> Option<Validation> {
+    let state = match byte {
+        0 => Validation::Unchecked,
+        1 => Validation::Secure,
+        2 => Validation::Insecure(Unsigned::Proved),
+        3 => Validation::Insecure(Unsigned::Algorithm),
+        4 => Validation::Insecure(Unsigned::Digest),
+        5 => Validation::Insecure(Unsigned::OptOut),
+        6 => Validation::Insecure(Unsigned::Iterations),
+        7 => Validation::Insecure(Unsigned::Operator),
+        _ => return None,
+    };
+    Some(state)
 }
 
 /// The bytes of a file, read back.
@@ -471,10 +517,8 @@ impl<'a> Reader<'a> {
         let rtype = RecordType::new(u16::from_le_bytes(self.array::<2>()?));
         let ttl_seconds = u32::from_le_bytes(self.array::<4>()?);
         let expires = i64::from_le_bytes(self.array::<8>()?);
-        let validation = match self.array::<1>()?[0] {
-            0 => Validation::Unchecked,
-            found => return Err(SnapshotProblem::Validation { found }),
-        };
+        let found = self.array::<1>()?[0];
+        let validation = validation_of(found).ok_or(SnapshotProblem::Validation { found })?;
         if !(1..=3).contains(&kind) {
             return Err(SnapshotProblem::Kind { found: kind });
         }
@@ -492,7 +536,7 @@ impl<'a> Reader<'a> {
             records.push(record.into_owned());
         }
         let held = match kind {
-            1 => Held::Records(RecordSet::new(records).ok_or(SnapshotProblem::NotItsOwn)?),
+            1 => Held::Records(set_of(records).ok_or(SnapshotProblem::NotItsOwn)?),
             _ => {
                 let [soa] = <[Record<'static>; 1]>::try_from(records)
                     .map_err(|_| SnapshotProblem::NotItsOwn)?;
@@ -671,10 +715,10 @@ mod tests {
     #[test]
     fn another_version_is_refused() {
         let mut body = body_of(&encode(&sample()));
-        body[4] = 2;
+        body[4] = 3;
         assert_eq!(
             decode(&sealed(body)),
-            Err(SnapshotProblem::Version { found: 2 })
+            Err(SnapshotProblem::Version { found: 3 })
         );
     }
 
@@ -750,11 +794,12 @@ mod tests {
             decode(&sealed(kind)),
             Err(SnapshotProblem::Kind { found: 4 })
         );
+        // Every byte through 7 is a state this build knows, and 8 is the first that is not.
         let mut validation = body;
-        validation[value + 1 + 2 + 4 + 8] = 1;
+        validation[value + 1 + 2 + 4 + 8] = 8;
         assert_eq!(
             decode(&sealed(validation)),
-            Err(SnapshotProblem::Validation { found: 1 })
+            Err(SnapshotProblem::Validation { found: 8 })
         );
     }
 
