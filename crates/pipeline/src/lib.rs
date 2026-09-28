@@ -966,16 +966,16 @@ fn build_suffix_forwarders(
 
 /// Whether a `[[forward]]` at `suffix` sits inside another one the operator took out of validation.
 ///
-/// The longest other entry that covers the suffix decides, which is the rule `Forwards::for_name`
-/// reads. A chain that runs through a name outside validation cannot be built
-/// (`07-dnssec-validation/01-chain-of-trust.md`).
+/// Every other entry that covers the suffix counts, at any depth. A chain that runs through a name
+/// outside validation cannot be built (`07-dnssec-validation/01-chain-of-trust.md`). Review found
+/// the longest covering entry alone deciding: with `a.lan` insecure and `b.a.lan` validating, a
+/// forward for `c.b.a.lan` validated, although its chain runs through `a.lan`.
 fn inside_insecure(settings: &Settings, suffix: &Name<'_>) -> bool {
-    settings
-        .forwards
-        .iter()
-        .filter(|other| other.suffix() != suffix && suffix.is_subdomain_of(other.suffix()))
-        .max_by_key(|other| other.suffix().label_count())
-        .is_some_and(|covering| *covering.dnssec() != ariadne_core::Dnssec::Validate)
+    settings.forwards.iter().any(|other| {
+        other.suffix() != suffix
+            && suffix.is_subdomain_of(other.suffix())
+            && *other.dnssec() != ariadne_core::Dnssec::Validate
+    })
 }
 
 /// Everything the forwarding path is configured with.
@@ -11816,6 +11816,36 @@ mod tests {
         assert!(
             policy.by_suffix[1].1.validator.is_none(),
             "a validating forward inside an insecure one"
+        );
+
+        // The same at any depth: a validating forward between the two does not start a chain.
+        // Found by review.
+        let deeper = ariadne_core::Forwards::of(vec![
+            ariadne_core::Forward::new(
+                Name::from_text("lab.example").unwrap(),
+                router,
+                Vec::new(),
+                ariadne_core::Dnssec::Insecure { note: None },
+                true,
+            ),
+            forward_to("inner.lab.example", router),
+            forward_to("deep.inner.lab.example", router),
+        ]);
+        let service = DnsService::new().built_with(Settings {
+            forwards: deeper,
+            ..settings.clone()
+        });
+        let policy = service.policy.load_full();
+        let deep = policy
+            .by_suffix
+            .iter()
+            .find(|(forward, _)| {
+                *forward.suffix() == Name::from_text("deep.inner.lab.example").unwrap()
+            })
+            .expect("the deepest forward");
+        assert!(
+            deep.1.validator.is_none(),
+            "a forward two levels inside an insecure one"
         );
     }
 
