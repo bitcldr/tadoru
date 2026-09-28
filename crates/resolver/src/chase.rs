@@ -75,8 +75,9 @@ pub struct Trust<'a> {
     pub failure_ttl: Duration,
 }
 
-/// What a driver validates with, built with each configuration generation.
-#[derive(Debug)]
+/// What a driver validates with, built with each configuration generation. Cloned for each
+/// route, with a chain store of its own.
+#[derive(Debug, Clone)]
 pub struct Validator {
     /// The root's trust point, which the anchor task replaces (`04-trust-anchors.md`).
     pub anchors: Arc<Anchors>,
@@ -756,7 +757,19 @@ impl Chase {
             Wall::Checked(_) | Wall::Implausible => lives,
         };
         if let Some(link) = link {
-            let above = parent.as_ref().map_or(Above::Anchor, Above::Zone);
+            // The parent's link from the store of the route that holds the parent, where that is
+            // another store than this zone's.
+            let elsewhere = parent.as_ref().and_then(|parent| {
+                let store = (trust.chains)(parent);
+                (!std::ptr::eq(store, chain))
+                    .then(|| store.get(parent, now))
+                    .flatten()
+            });
+            let above = match (&parent, &elsewhere) {
+                (None, _) => Above::Anchor,
+                (Some(parent), Some(held)) => Above::Held(parent, held),
+                (Some(parent), None) => Above::Zone(parent),
+            };
             chain.insert(zone.clone(), link, lives, above, now);
         }
         // What the store holds is what this chase uses, so both judge by one expiry. A link the
@@ -1274,11 +1287,12 @@ fn terminal_of(answers: &[Record<'_>], name: &Name<'_>) -> Name<'static> {
     at
 }
 
-/// A tree signed for the tests of this file and of the walk: one key per zone, which signs
-/// everything the zone holds.
-#[cfg(test)]
+/// A tree signed for the tests of this file, of the walk, and of the crates that drive a chase:
+/// one key per zone, which signs everything the zone holds. The `test-signing` feature lends it to
+/// other crates as `resolver::testing`.
+#[cfg(any(test, feature = "test-signing"))]
 #[allow(clippy::unwrap_used)]
-pub(crate) mod testing {
+pub mod testing {
     use super::*;
     use crate::anchors::AnchorKey;
     use crate::crypto::digest;
@@ -1288,25 +1302,25 @@ pub(crate) mod testing {
     use std::time::UNIX_EPOCH;
 
     /// The time the fixed trees are judged at, in seconds since 1970.
-    pub(crate) const NOW: u32 = 1_790_000_000;
+    pub const NOW: u32 = 1_790_000_000;
 
     /// A zone signed for the test.
-    pub(crate) struct Signed {
-        pub(crate) apex: Name<'static>,
+    pub struct Signed {
+        pub apex: Name<'static>,
         key: Key,
-        pub(crate) dnskey: Dnskey<'static>,
+        pub dnskey: Dnskey<'static>,
         /// The inception and the expiration of every signature `sign` makes.
         window: (u32, u32),
     }
 
     impl Signed {
         /// A zone whose signatures hold an hour before [`NOW`] and a day after it.
-        pub(crate) fn new(apex: &str) -> Self {
+        pub fn new(apex: &str) -> Self {
             Self::within(apex, (NOW - 3_600, NOW + 86_400))
         }
 
         /// A zone whose signatures hold an hour before the clock of this machine and a day after.
-        pub(crate) fn around_now(apex: &str) -> Self {
+        pub fn around_now(apex: &str) -> Self {
             let now = SystemTime::now()
                 .duration_since(UNIX_EPOCH)
                 .unwrap()
@@ -1333,7 +1347,7 @@ pub(crate) mod testing {
 
         /// The records of one set, with the signature over it, valid from `window.0` to
         /// `window.1`.
-        pub(crate) fn sign_within(
+        pub fn sign_within(
             &self,
             records: Vec<Record<'static>>,
             window: (u32, u32),
@@ -1346,7 +1360,7 @@ pub(crate) mod testing {
             out
         }
 
-        pub(crate) fn sign(&self, records: Vec<Record<'static>>) -> Vec<Record<'static>> {
+        pub fn sign(&self, records: Vec<Record<'static>>) -> Vec<Record<'static>> {
             self.sign_within(records, self.window)
         }
 
@@ -1360,12 +1374,12 @@ pub(crate) mod testing {
         }
 
         /// The zone's DNSKEY set, signed.
-        pub(crate) fn key_set(&self) -> Vec<Record<'static>> {
+        pub fn key_set(&self) -> Vec<Record<'static>> {
             self.sign(vec![self.at_apex(RData::Dnskey(self.dnskey.clone()))])
         }
 
         /// The DS record the parent holds for this zone's key.
-        pub(crate) fn ds(&self) -> Record<'static> {
+        pub fn ds(&self) -> Record<'static> {
             let mut data = Vec::new();
             self.apex.write_canonical(&mut data);
             RData::Dnskey(self.dnskey.clone()).write(&mut data);
@@ -1380,7 +1394,7 @@ pub(crate) mod testing {
         }
 
         /// This zone's key as the only trust anchor.
-        pub(crate) fn anchor(&self) -> TrustAnchors {
+        pub fn anchor(&self) -> TrustAnchors {
             TrustAnchors::keys(vec![AnchorKey::of(&self.dnskey)])
         }
     }
