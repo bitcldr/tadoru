@@ -548,9 +548,10 @@ The joint review of the phase settled these. Each file states its own half.
       records the design.
 - [x] The grace name test: a name at or below an entry, matched on labels, not on text. It is
       `resolver::wall::grace_name`.
-- [ ] `Wall::Unconfirmed` in the chase: a failure on the times alone becomes
+- [x] `Wall::Unconfirmed` in the chase: a failure on the times alone becomes
       `Indeterminate(Undecided::Clock)`, and a Secure set is capped at `INDETERMINATE_TTL` (needs
-      the chase of `01-chain-of-trust.md`).
+      the chase of `01-chain-of-trust.md`). The constant is `cache::INDETERMINATE_TTL`, where the
+      cache write of `01-chain-of-trust.md` reads it too.
 - [ ] The response for `Indeterminate(Undecided::Clock)`: data for a grace name, SERVFAIL for any
       other, and the two counts.
 - [ ] The two texts on codes 5 and 14 (needs the option of `06-extended-dns-errors.md`).

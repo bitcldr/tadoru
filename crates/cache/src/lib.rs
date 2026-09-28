@@ -34,6 +34,12 @@ use shard::{Denied, Failure, Incoming, Moment, Shard};
 /// to depend on `dns-proto` for one type it does not otherwise use.
 pub use dns_proto::Ttl;
 
+/// The longest an Indeterminate answer lives, and the longest a Secure one lives while the clock is
+/// unconfirmed: 30 seconds. The cause is this server's own and ends soon. A longer life keeps data
+/// nobody could judge after the cause ends, and a shorter one sends every query upstream while it
+/// lasts (`07-dnssec-validation/01-chain-of-trust.md`).
+pub const INDETERMINATE_TTL: Duration = Duration::from_secs(30);
+
 /// The bounds an operator puts on a TTL, and what happens to one outside them.
 ///
 /// Neither bound comes from an RFC. Both are operational practice, and the

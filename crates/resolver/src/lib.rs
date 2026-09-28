@@ -3,6 +3,7 @@ pub mod assemble;
 pub mod cacheable;
 pub mod case;
 pub mod chain;
+pub mod chase;
 pub mod client;
 mod crypto;
 pub mod delegation;
@@ -35,6 +36,7 @@ pub use assemble::{CachedAnswer, Due, assemble, assemble_reaching, assemble_stal
 pub use cacheable::{Cacheable, cacheable};
 pub use case::CaseMarks;
 pub use chain::{Above, Chain, Heard, Link, Proved};
+pub use chase::{Chase, Chased, Judged, MOST_QUESTIONS, Speaker, Trust, Verdict};
 pub use client::{Exchange, UpstreamClient};
 pub use delegation::{Delegation, Known, Signer, Source};
 pub use delegations::Delegations;
