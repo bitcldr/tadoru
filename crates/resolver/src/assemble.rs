@@ -35,6 +35,10 @@ pub struct CachedAnswer {
     /// `Stale` where any link of the chain was past its time to live, which only
     /// [`assemble_stale`] builds (`06-advanced-cache/01-serve-stale.md`).
     pub freshness: Freshness,
+    /// The answer that failed validation, where the entry read is the failure entry of one. Every
+    /// reader takes this answer as a failure, and a client with CD set reads what it holds
+    /// (RFC 4035 section 3.2.2, `07-dnssec-validation/01-chain-of-trust.md`).
+    pub held: Option<Box<ariadne_core::BadAnswer>>,
     /// Whether this read claimed the one prefetch of a link's life, so the caller refreshes the
     /// question (`06-advanced-cache/02-prefetch.md`). Only a read given a rule claims.
     pub claimed: bool,
@@ -290,6 +294,10 @@ fn lookup(
                 // is a denial keeps its claim for a later answer that is positive.
                 Value::Positive(set) => {
                     records.extend(set.to_records(hit.ttl));
+                    // The signatures over the set, which travel inside it. The writer takes them
+                    // out for a client with DO clear
+                    // (`07-dnssec-validation/01-chain-of-trust.md`).
+                    records.extend(set.signature_records(hit.ttl));
                     let claimed = due.is_some_and(|(key, rtype, expires_at)| {
                         cache.claim(&key, rtype, expires_at, now)
                     });
@@ -298,6 +306,7 @@ fn lookup(
                         records,
                         authorities: Vec::new(),
                         freshness,
+                        held: None,
                         claimed,
                         validation,
                     }
@@ -310,16 +319,18 @@ fn lookup(
                 Value::NameDoesNotExist(denial) => CachedAnswer {
                     rcode: Rcode::NXDOMAIN,
                     records,
-                    authorities: vec![with_ttl(denial.soa, hit.ttl)],
+                    authorities: proof_of(&denial, hit.ttl),
                     freshness,
+                    held: None,
                     claimed: false,
                     validation,
                 },
                 Value::NoRecordsOfThisType(denial) => CachedAnswer {
                     rcode: Rcode::NOERROR,
                     records,
-                    authorities: vec![with_ttl(denial.soa, hit.ttl)],
+                    authorities: proof_of(&denial, hit.ttl),
                     freshness,
+                    held: None,
                     claimed: false,
                     validation,
                 },
@@ -331,11 +342,36 @@ fn lookup(
                 // every client this reader serves. The one reader of the answer
                 // it holds is a query with CD set
                 // (`07-dnssec-validation/01-chain-of-trust.md`).
-                Value::Failed | Value::Bogus(_) => CachedAnswer {
+                Value::Failed => CachedAnswer {
                     rcode: Rcode::SERVFAIL,
                     records: Vec::new(),
                     authorities: Vec::new(),
                     freshness,
+                    held: None,
+                    claimed: false,
+                    validation,
+                },
+                // The failure entry of an answer that failed validation. A failure like any other,
+                // carrying what a client with CD set reads. Every record of it lives as long as
+                // the entry and no longer, so a downstream cache keeps the answer no longer either.
+                Value::Bogus(bad) => CachedAnswer {
+                    rcode: Rcode::SERVFAIL,
+                    records: Vec::new(),
+                    authorities: Vec::new(),
+                    freshness,
+                    held: Some(Box::new(ariadne_core::BadAnswer {
+                        rcode: bad.rcode,
+                        answers: bad
+                            .answers
+                            .into_iter()
+                            .map(|record| with_ttl(record, hit.ttl))
+                            .collect(),
+                        authorities: bad
+                            .authorities
+                            .into_iter()
+                            .map(|record| with_ttl(record, hit.ttl))
+                            .collect(),
+                    })),
                     claimed: false,
                     validation,
                 },
@@ -363,6 +399,7 @@ fn lookup(
                 records,
                 authorities: vec![soa],
                 freshness,
+                held: None,
                 claimed: false,
                 validation: folded(validation, Validation::Unchecked),
             });
@@ -374,14 +411,14 @@ fn lookup(
         note_due(&key, RecordType::CNAME, &alias);
         // One alias or none. A name with two of them is a reply the DNS does
         // not allow, and following one of two would answer half a question.
-        let links = alias
-            .set()
-            .filter(|set| set.count() == 1)?
-            .to_records(alias.ttl);
+        let signed = alias.set().filter(|set| set.count() == 1)?;
+        let mut links = signed.to_records(alias.ttl);
+        links.extend(signed.signature_records(alias.ttl));
         let Some(RData::Cname(target)) = links.first().map(|link| &link.rdata) else {
             return None;
         };
-        let target = target.clone().into_owned();
+        let target = target.clone();
+        let target = target.into_owned();
 
         // An early exit and not the guarantee. The hop limit above is what
         // bounds the walk; this ends it at the moment it is provably a loop,
@@ -450,6 +487,21 @@ fn denial_above(
         let up = at.parent()?.into_owned();
         at = up;
     }
+}
+
+/// The authority section of a cached denial: its SOA, and the proof it arrived with. Every record
+/// carries the lifetime left of the entry, so a downstream cache keeps none of it longer than this
+/// one (`07-dnssec-validation/01-chain-of-trust.md`).
+fn proof_of(denial: &ariadne_core::Denial, ttl: Ttl) -> Vec<Record<'static>> {
+    let mut records = vec![with_ttl(denial.soa.clone(), ttl)];
+    records.extend(
+        denial
+            .evidence()
+            .to_records()
+            .into_iter()
+            .map(|record| with_ttl(record, ttl)),
+    );
+    records
 }
 
 /// The same record, with the time to live a client must be told.
