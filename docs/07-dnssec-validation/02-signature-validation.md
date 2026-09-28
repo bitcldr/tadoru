@@ -929,7 +929,8 @@ The reason is the worst case. Eight 4096-bit calls on a Raspberry Pi hold a thre
 milliseconds, by the estimate of this file. A Pi has four cores, and a few hostile resolutions on
 the workers stop the listeners for that long. The blocking pool keeps that cost off the threads that
 read sockets. A resolution runs one step at a time, so `max_concurrent_resolutions` bounds the
-threads this takes.
+threads this takes. The pool of tokio holds 512 threads and the setting allows 1024, so a busy
+server can queue steps. The deadline bounds that wait.
 
 The chase carries the `CryptoBudget`, so the budget moves with it. The step owns what it reads.
 Each driver clones an `Arc` of the validator, of the anchors, of the chain store and of the flush
@@ -946,10 +947,17 @@ form stands. The architecture asks for measured choices. The blocking pool is th
 there is a measurement.
 
 The walk, the forwarder and the priming run every step this way. A panic in a step goes on in the
-task that waits for it, as it did on the worker. The deadline is read between steps, and the budget
-bounds a single step. A resolution dropped during a step leaves the job to finish, inside the same
-budget. Where the runtime stops before a job starts, tokio drops the job and the chase in it. The
-caller then waits until the runtime drops it too, so no resolution goes on with a fresh budget.
+task that waits for it, as it did on the worker. The budget bounds a single step. A resolution
+dropped during a step leaves the job to finish, inside the same budget. Where the runtime stops
+before a job starts, tokio drops the job and the chase in it. The caller then waits until the
+runtime drops it too, so no resolution goes on with a fresh budget.
+
+The deadline is read between steps, and the wait for a step ends at it. A late step gives the
+caller a chase whose budget is spent, and the caller ends on its deadline. So a full pool holds no
+permit and no single flight past the deadline. A late step still in the queue is aborted, so it
+never starts. A step that already runs cannot be stopped, and the size of the pool bounds those.
+The walk passes the deadline on from a second server it asks, so a late step never keeps the first
+reply. A late leader still hands its reply to the waiters, which check it with their own chase.
 
 ### What an operator sees
 
@@ -1140,9 +1148,18 @@ part named here. RFC 9905 is the exception, and it is `done`.
 - [x] The callers run `verify` and `authenticate` on `spawn_blocking`, with the keys behind an
       `Arc` and the budget moved in and back (needs the callers in `01-chain-of-trust.md`).
       What was built: `Chase::next_blocking`, which the walk, the forwarder and the priming use
-      for every step. The tests `a_step_runs_off_the_worker` and
-      `a_panic_in_a_step_reaches_the_caller` hold it. `revocation` has no caller yet, so its part
-      of this task moved to the anchor task of `04-trust-anchors.md`, which is its caller.
+      for every step. The tests `a_step_runs_off_the_worker`,
+      `a_panic_in_a_step_reaches_the_caller` and `a_late_step_leaves_a_spent_budget` hold it.
+      The wait for a step ends at the deadline of the resolution. Found by review. `revocation`
+      has no caller yet, so its part of this task moved to the anchor task of
+      `04-trust-anchors.md`, which is its caller.
+- [x] The forward takes the time its reply arrived before the chase of the reply, so the time a
+      chase takes comes off each record (RFC 1035 section 3.2.1). `Answer::arrived` carries it
+      to the store, and the records the client gets lose the same seconds. A failure hold is this
+      server's own lifetime, so it starts at the store. Found by review.
+- [ ] The walk does the same, with the time its answer arrived. The walk joins records from
+      several replies, so that time is the earliest of them. Until then, a walk stores its answer
+      at the time it ends. Found by review.
 - [x] The KeyTrap test: a zone built by the test with 64 keys of one tag and 64 signatures. The set
       ends `Spent(PerSet)` after 8 calls to ring, and a resolution of eight such sets makes at most
       16 failed calls.
