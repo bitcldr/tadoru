@@ -36,14 +36,14 @@ pub use assemble::{CachedAnswer, Due, assemble, assemble_reaching, assemble_stal
 pub use cacheable::{Cacheable, cacheable};
 pub use case::CaseMarks;
 pub use chain::{Above, Chain, Heard, Link, Proved};
-pub use chase::{Chase, Chased, Judged, MOST_QUESTIONS, Speaker, Trust, Verdict};
+pub use chase::{Chase, Chased, Judged, MOST_QUESTIONS, Speaker, Trust, Validator, Verdict};
 pub use client::{Exchange, UpstreamClient};
 pub use delegation::{Delegation, Known, Signer, Source};
 pub use delegations::Delegations;
 pub use error::UpstreamError;
 pub use health::{DEFAULT_ALPHA_PERCENT, UpstreamHealth};
 pub use inflight::{Admitted, InFlight, Joined, Leader};
-pub use iterate::{Iteration, IterationError};
+pub use iterate::{Iteration, IterationError, Walked};
 pub use keys::{
     CandidateKeys, DsMatch, EntryKeys, Sha1, Support, Unmatched, UnsupportedWhy, Unusable, ZoneKeys,
 };

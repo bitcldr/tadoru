@@ -629,7 +629,10 @@ Each set is judged on its own:
   `owner SOA`, and the SOA record in the answer or the authority section names the apex. A false apex
   proves nothing, because the next step establishes it. A name that is not a cut comes back
   `Inside`, and Chase goes up to the real apex. A Secure zone makes the set
-  `Bogus(Fault::RrsigsMissing)`. An Insecure zone makes it Insecure.
+  `Bogus(Fault::RrsigsMissing)`. An Insecure zone makes it Insecure. A server of a Secure zone can
+  also serve an unsigned child and answer for it with AA set. So in the walk, where the zone asked is
+  Secure and the owner is below its apex, Chase asks `owner SOA` too. A deeper apex it names is
+  established in turn, and a false one fails closed as above.
 - **An alias.** Each CNAME of a chain is a set of its own, judged in its own zone. The chain is only
   as strong as its weakest link, which `Validation::weakest` says.
 - **A CNAME that a DNAME made.** It carries no signature of its own, and RFC 4035 section 3.2.3
@@ -686,7 +689,10 @@ a failure entry like any other Bogus answer.
   task.
 - A chase past its budget is `Unresolvable`. The driver marks the answer `Cost::Question`, which is
   the rule of `06-advanced-cache/01-serve-stale.md` for a walk that spent its budget. It is not a
-  Bogus state, because nothing was proved broken.
+  Bogus state, because nothing was proved broken. In the walk it is
+  `IterationError::Spent(Bound::Chain)`, which the pipeline marks `Cost::Question`.
+- A validating walk looks at its deadline before each step of a chase, so crypto work on warm
+  links cannot finish past it.
 
 ### In the walk
 
@@ -700,6 +706,16 @@ The chain questions go through the walk itself. The walk asks `Z DNSKEY` and `Z 
 walk, the way `Iteration::look_up` resolves the address of a server named outside its zone. They
 share the walk's budget and deadline. `Delegations::closest` already sends a DS question to the
 parent's servers (RFC 4035 section 3.1.4.1).
+
+What was built: `Iteration::with_validator` takes a `resolver::Validator`. It holds the anchors, the
+chain store, the clock gate, the grace names, the NTAs, the support and `failure_ttl`.
+`Iteration::resolve` answers `Walked { reply, verdict }`, and `verdict` is `None` where the walk does
+not validate. The walk reads the wall clock once per answer, and one crypto budget serves every
+chase of the resolution. Only the walk of the client's question judges. A nested lookup and a chain
+question pass no judgement, so a chain question is never judged by the ordinary path. A chain
+question goes out as a request with DO and CD set, and `Request::to_query` puts them on the wire
+in its own task below. The cache holds no state yet. So until `Iteration::remember` judges a
+denial, a walk that validates reads no cached denial of a shortened name, and writes none.
 
 **A referral carries the DS evidence.** Every walk query now carries DO. So the authority section of
 a referral from a signed parent holds the child's DS set and its RRSIG. For a child with no DS set,
@@ -1111,7 +1127,7 @@ The order is the build order. Each line is one commit.
       real check replaces it. So the leaf tasks of those four files come first. This task follows
       them, with the real parts. Its commit removes the `dead_code` allowance on
       `ZoneKeys::from_secure` in `crates/resolver/src/keys.rs`. What was built is
-      `crates/resolver/src/chase.rs`, with 20 tests on a tree the test signs: a root with its
+      `crates/resolver/src/chase.rs`, with 22 tests on a tree the test signs: a root with its
       anchor, and `example` below it. The design sections above name where it differs from the
       plan. `Fault` gained `Signature`, `Expired` and `NotYetValid`, the faults of a signature that
       fails. `Delegations::forget_signer` drops cut evidence that failed.
@@ -1126,12 +1142,23 @@ The order is the build order. Each line is one commit.
       bounds. A referral keeps the NSEC at the child's apex alone, with the NSEC3 sets. A reply
       gives 16 sets at most. The signed original TTL caps the lifetime. And evidence too large for
       its share of the store is left out, rather than the delegation refused.
-- [ ] The walk's driver: `Iteration` judging each reply it takes, chain questions as nested walks on
+- [x] The walk's driver: `Iteration` judging each reply it takes, chain questions as nested walks on
       the walk's budget, and `Iteration::resolve` answering with the `Verdict`. A reply is judged
       where it is read, with the evidence of that reply. So `Step::Restart` gains the evidence of
       the alias's zone here, for a wildcard alias to another zone. Evidence is never carried from
-      one reply to the next. A Bogus reply whose proof comes back `Missing` asks one more server of
-      the zone, within the walk's budget (`03-denial-of-existence.md`).
+      one reply to the next. What was built: `Validator`, `Walked` and `Chase::sets` for the
+      aliases of a restart. A step that carries an answer, a denial, an alias or a YXDOMAIN is
+      judged where it is read. Its speaker is the zone asked. That covers the denial and the DNAME
+      a shortened query meets. Four tests run on loopback servers: a Secure answer and its two
+      chain questions, an unsigned set in a signed zone, a Secure NXDOMAIN, and no validator.
+      Review by Codex added five rules. A chain question joins the single flight of `Chain`,
+      and the leader hands its reply over after its chase stored the links. A waiter whose
+      flight ended with nothing joins again, twice at most, and no wait passes the deadline. A
+      walk looks at its deadline before each step of a chase. A second copy of a set, with
+      other records, ends the walk as `AliasLoop`. The answer merges the two copies, and nobody
+      signed them as one set. And the DNAME of a shortened query keeps its RRSIG.
+- [ ] A Bogus reply whose proof comes back `Missing` asks one more server of the zone, within the
+      walk's budget (`03-denial-of-existence.md`).
 - [ ] `Iteration::remember` judging a denial before it writes it.
 - [ ] The priming query with DO, and a Bogus root NS set read as a useless reply.
 - [ ] The forwarding driver in `pipeline`: a chase in `Forwarder::forward`, chain questions routed by
@@ -1140,9 +1167,8 @@ The order is the build order. Each line is one commit.
 - [ ] `Request::to_query` setting DO and CD where validation is on. The client's bits carried as
       `Asked` to the writer. The comment on AD rewritten. The pipeline already strips RRSIG, NSEC and
       NSEC3 records from the authority section for a client without DO (RFC 4035 section 3.2.1).
-      That landed with the evidence of `03-denial-of-existence.md`. The same commit keeps the RRSIG
-      over a DNAME that a shortened query rewrites: `rewritten` in `iterate.rs` keeps the DNAME
-      record alone today.
+      That landed with the evidence of `03-denial-of-existence.md`. The RRSIG over a DNAME that a
+      shortened query rewrites landed with the walk's driver, because the chase judges that DNAME.
 - [ ] The EDNS fallback in `UpstreamClient` off where validation is on, with a refusal of EDNS read
       as a failed attempt. The rule of phase 02 where validation is off.
 - [ ] `Kept` and `Validation::kept`. `Cache::insert` and `Cache::deny` taking a `Kept` and the TTL
