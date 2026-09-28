@@ -738,6 +738,7 @@ why, and the counter `dns_cache_snapshot_refused_total` counts it by `reason`:
 
 ```
 INFO the cache snapshot was written under another configuration, so the cache starts cold
+INFO the cache snapshot was written under other trust anchors, so the cache starts cold
 WARN the cache snapshot was refused, so the cache starts cold problem="does not match its own checksum, so it is not the file this server wrote"
 WARN the clock reads earlier than the cache snapshot was written, so the cache starts cold
 WARN the cache snapshot is larger than this cache can hold, so the cache starts cold
@@ -745,10 +746,12 @@ WARN the cache snapshot is larger than this cache can hold, so the cache starts 
 
 The first is ordinary. An edit to an upstream, a `[[forward]]`, the resolution mode or the
 rebinding settings while the server was stopped changes what an answer means. So the old answers
-are not used. The second covers every file this build cannot read. A disk that damaged the file
-is one cause, and a file another version wrote is another. The third is a machine with no
-real-time clock that starts at a saved or zero time. Set the clock, or let the time service set
-it before the server starts. The fourth is a file from a machine with a larger cache.
+are not used. The second is ordinary too. The server trusts other root keys than it did at the
+write, so it does not use the answers that the old keys proved. The third covers every file this
+build cannot read. A disk that damaged the file is one cause, and a file another version wrote is
+another. The fourth is a machine with no real-time clock that starts at a saved or zero time. Set
+the clock, or let the time service set it before the server starts. The fifth is a file from a
+machine with a larger cache.
 
 The load also waits until the server trusts the clock. The log then says `the cache snapshot
 waits for a trusted clock before it loads`. The time service ends the wait as it sets the clock,
