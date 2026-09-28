@@ -77,6 +77,17 @@ pub struct Node {
     /// How often the answer cache is written to disk, in minutes, so a restart starts warm.
     /// 0 to 1440, and 15 by default. 0 turns the snapshot off and deletes the file.
     pub cache_snapshot_minutes: Option<u32>,
+    /// The names a time client on this network asks for, each with every name below it. They
+    /// answer without DNSSEC validation while the clock is not trusted. Up to 64 entries, and the
+    /// default covers the pools of the common Linux distributions and the public time servers.
+    pub clock_grace_names: Option<Vec<String>>,
+    /// How long after a start the clock counts as unconfirmed where no time client has set it.
+    /// 0 to 60 minutes, and 10 by default. 0 trusts a clock past the build floor from the start.
+    pub clock_grace_minutes: Option<u32>,
+    /// The file whose presence says a time client set the clock since this machine booted. An
+    /// absolute path, or an empty string where there is none. The default is the file
+    /// systemd-timesyncd writes on Linux, and an empty string elsewhere.
+    pub clock_synchronized_file: Option<String>,
 }
 
 /// One entry of `exclude_ports`: a port, or a range written as `"low-high"`.
@@ -111,6 +122,11 @@ pub struct Server {
     /// recursive server with no way to a root answers nothing. So is an address that is not a
     /// host on a network, such as loopback, and an address named twice.
     pub root_hints: Option<Vec<String>>,
+    /// Whether an answer is checked against the DNSSEC signatures of its zone, from the root's
+    /// keys down. On by default. A name whose chain is broken then answers SERVFAIL rather than
+    /// with data an attacker can write. Turn it off to rule validation out while debugging, and to
+    /// get the behavior of a server without it.
+    pub dnssec_validation: Option<bool>,
     /// Whether each outgoing query writes its name in a random mixture of upper and lower case,
     /// and refuses a reply whose question comes back in another one. Every server treats the
     /// two as one name, so this costs nothing, and each letter is a bit a forged answer has to

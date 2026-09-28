@@ -5,6 +5,10 @@ edition.workspace = true
 license.workspace = true
 description = "The Ariadne DNS and DHCP server. Reads the configuration, wires the crates together, and runs."
 
+# The clock floor of `07-dnssec-validation/05-clock-sanity-gate.md`, which a signature time is
+# judged against.
+build = "build.rs"
+
 [[bin]]
 name = "ariadne"
 path = "src/main.rs"

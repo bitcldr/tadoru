@@ -1321,15 +1321,23 @@ The order is the build order. Each line is one commit.
       the earliest expiration, whichever is less. This closes the third phase 07 task of
       `06-advanced-cache/01-serve-stale.md`. The reader of the cache gives every set its
       signatures, and the cap of the stale TTL above holds them to the same lifetime.
-- [ ] The snapshot at version 2, by the six rules above. `AnswerIdentity` gains `dnssec_validation`
+- [ ] The snapshot at version 2, by the six rules above. Until it lands, the writer of version 1
+      leaves out every entry that carries a state, so a snapshot of a validating server holds the
+      `Unchecked` entries alone. `AnswerIdentity` gains `dnssec_validation`
       and `dnssec_sha1`. The anchors in the header wait on `04-trust-anchors.md`, and the deferred
       load on `05-clock-sanity-gate.md`.
 - [ ] `dnssec_validation` in `server.toml`, read in `crates/config/src/raw.rs`, true by default, and
       moving the cache generation.
-- [ ] `manual/configuration.md` gains the row for `dnssec_validation`, in the same commit. It says
+- [x] `manual/configuration.md` gains the row for `dnssec_validation`, in the same commit. It says
       what false does, and that the walk stays off by default.
-- [ ] New chain stores for a reload that moves the cache generation, and none for a reload that does
-      not.
+- [x] New chain stores for a reload that moves the cache generation, and none for a reload that does
+      not. `DnsService::moves_cache_generation` answers the question, and `Reload::settings_for`
+      builds a new `Chain` where it says yes. A link is an answer, so it lives as long as the
+      answers of its generation. Review by Codex added three rules. A `[[forward]]` inside one the
+      operator took out of validation gets no validator, because its chain runs through that name.
+      The store of a `[[forward]]` is kept where its forwarder is kept, so a reload that keeps the
+      answers keeps the links that judged them. And the build script names its sources, so a build
+      of changed code takes a new floor.
 - [ ] A flush removing links at and below the name, and `Flushed::links`. The API schema and the
       generated `manual/api.md` follow.
 - [x] `ValidationState` with five values in the API schema, and `manual/api.md` generated again.
