@@ -3522,7 +3522,7 @@ impl DnsService {
         // (`06-advanced-cache/04-cache-api.md`). The walk reads the same count at its own start.
         let seen = self.flushes.seen();
         let answer = forwarder
-            .forward(request, &policy, Some((seen, &*self.flushes)))
+            .forward(request, &policy, Some((seen, &self.flushes)))
             .await;
         // The rebinding check reads the answer as it arrived, because a volunteered record with a
         // private address in it is what says this upstream is hostile. A refusal for the whole
@@ -3876,8 +3876,8 @@ impl Forwarder {
     async fn forward(
         &self,
         request: &Request<'_>,
-        policy: &Policy,
-        seen: Option<(ariadne_core::Seen, &ariadne_core::Flushes)>,
+        policy: &Arc<Policy>,
+        seen: Option<(ariadne_core::Seen, &Arc<ariadne_core::Flushes>)>,
     ) -> Answer<'static> {
         if let Some(walk) = &self.walk {
             return self.recurse(walk, request).await;
@@ -3981,11 +3981,11 @@ impl Forwarder {
     /// task of the leader.
     async fn chase(
         &self,
-        validator: &resolver::Validator,
+        validator: &Arc<resolver::Validator>,
         reply: &Message<'_>,
         request: &Request<'_>,
-        policy: &Policy,
-        seen: Option<(ariadne_core::Seen, &ariadne_core::Flushes)>,
+        policy: &Arc<Policy>,
+        seen: Option<(ariadne_core::Seen, &Arc<ariadne_core::Flushes>)>,
         deadline: tokio::time::Instant,
     ) -> Option<resolver::Verdict> {
         use resolver::{Chased, Joined};
@@ -3993,22 +3993,30 @@ impl Forwarder {
         let wall = validator.wall(&request.question.name, system_time, Instant::now());
         let anchors = validator.anchors.load();
         let mut chase = resolver::Chase::new(reply, &request.question, resolver::Speaker::Resolver);
-        // Built for each step and dropped before any wait, because it borrows a closure that no
-        // other task may hold.
-        let step = |chase: &mut resolver::Chase| {
-            let chains = |zone: &Name<'_>| policy.chain_store(zone, &validator.chain);
-            let trust = resolver::Trust {
-                anchors: &anchors,
-                chains: &chains,
-                seen,
-                cuts: None,
-                wall,
-                negative: &validator.negative,
-                system_time,
-                support: validator.support,
-                failure_ttl: validator.failure_ttl,
-            };
-            chase.next(&trust, Instant::now())
+        // Each step runs on the blocking pool, so it owns what it reads
+        // (`resolver::Chase::next_blocking`).
+        let step = |chase: resolver::Chase| {
+            let (validator, anchors, policy) = (
+                Arc::clone(validator),
+                Arc::clone(&anchors),
+                Arc::clone(policy),
+            );
+            let seen = seen.map(|(seen, flushes)| (seen, Arc::clone(flushes)));
+            chase.next_blocking(move |chase| {
+                let chains = |zone: &Name<'_>| policy.chain_store(zone, &validator.chain);
+                let trust = resolver::Trust {
+                    anchors: &anchors,
+                    chains: &chains,
+                    seen: seen.as_ref().map(|(seen, flushes)| (*seen, &**flushes)),
+                    cuts: None,
+                    wall,
+                    negative: &validator.negative,
+                    system_time,
+                    support: validator.support,
+                    failure_ttl: validator.failure_ttl,
+                };
+                chase.next(&trust, Instant::now())
+            })
         };
         // A step the leader already took, so it stored its links before it handed the reply on.
         let mut taken: Option<Chased> = None;
@@ -4016,7 +4024,15 @@ impl Forwarder {
             if tokio::time::Instant::now() >= deadline {
                 return None;
             }
-            let question = match taken.take().unwrap_or_else(|| step(&mut chase)) {
+            let next = match taken.take() {
+                Some(next) => next,
+                None => {
+                    let (back, next) = step(chase).await;
+                    chase = back;
+                    next
+                }
+            };
+            let question = match next {
                 Chased::Ask(question) => question,
                 Chased::Done(verdict) => return Some(verdict),
                 Chased::Unresolvable => return None,
@@ -4067,7 +4083,9 @@ impl Forwarder {
             }
             chase.hear(&question, heard.as_deref());
             if let Some(leader) = led {
-                taken = Some(step(&mut chase));
+                let (back, next) = step(chase).await;
+                chase = back;
+                taken = Some(next);
                 leader.finish(heard);
             }
         }

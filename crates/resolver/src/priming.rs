@@ -639,10 +639,10 @@ impl Iteration {
             qtype: RecordType::NS,
             qclass: Class::IN,
         };
-        let mut chase =
+        let chase =
             Chase::new(reply, &question, Speaker::Zone(root)).with_budget(std::mem::take(budget));
-        let verdict = self
-            .drive_root(walk, validator, &mut chase, socket, deadline)
+        let (chase, verdict) = self
+            .drive_root(walk, validator, chase, socket, deadline)
             .await;
         // Back on every exit, so a failed chase leaves no fresh budget behind it.
         *budget = chase.into_budget();
@@ -650,48 +650,59 @@ impl Iteration {
     }
 
     /// The loop of [`Self::judge_root`]. A key set that no reply brought leaves the NS set for
-    /// the chase of each answer to judge, and so does a clock the gate does not trust.
+    /// the chase of each answer to judge, and so does a clock the gate does not trust. The chase
+    /// comes back on every exit.
     async fn drive_root(
         &self,
         walk: &mut Walk,
-        validator: &Validator,
-        chase: &mut Chase,
+        validator: &Arc<Validator>,
+        mut chase: Chase,
         socket: SocketAddr,
         deadline: Deadline,
-    ) -> Result<Option<Verdict>, PrimingError> {
+    ) -> (Chase, Result<Option<Verdict>, PrimingError>) {
         let root = Name::root();
         let system_time = std::time::SystemTime::now();
         let wall = validator.wall(&root, system_time, Instant::now());
         let anchors = validator.anchors.load();
-        let scratch = Chain::default();
+        let scratch = Arc::new(Chain::default());
         loop {
             if Deadline::now() >= deadline {
-                return Err(PrimingError::DeadlineSpent);
+                return (chase, Err(PrimingError::DeadlineSpent));
             }
-            // Built for each step and dropped before the wait, as the walk does it.
-            let next = {
-                let chains = |_: &Name<'_>| &scratch;
-                let trust = Trust {
-                    anchors: &anchors,
-                    chains: &chains,
-                    cuts: None,
-                    wall,
-                    negative: &validator.negative,
-                    system_time,
-                    support: validator.support,
-                    failure_ttl: validator.failure_ttl,
-                    // The chase of a priming reply keeps its links in a store of its own, which
-                    // nothing else reads, so no flush has anything to drop here.
-                    seen: None,
-                };
-                chase.next(&trust, Instant::now())
-            };
+            // On the blocking pool, as the walk does it, so the step owns what it reads.
+            let (validator, anchors, scratch) = (
+                Arc::clone(validator),
+                Arc::clone(&anchors),
+                Arc::clone(&scratch),
+            );
+            let (back, next) = chase
+                .next_blocking(move |chase| {
+                    let chains = |_: &Name<'_>| &*scratch;
+                    let trust = Trust {
+                        anchors: &anchors,
+                        chains: &chains,
+                        cuts: None,
+                        wall,
+                        negative: &validator.negative,
+                        system_time,
+                        support: validator.support,
+                        failure_ttl: validator.failure_ttl,
+                        // The chase of a priming reply keeps its links in a store of its own,
+                        // which nothing else reads, so no flush has anything to drop here.
+                        seen: None,
+                    };
+                    chase.next(&trust, Instant::now())
+                })
+                .await;
+            chase = back;
             let asked = match next {
-                Chased::Done(verdict) => return Ok(Some(verdict)),
-                Chased::Unresolvable => return Ok(None),
+                Chased::Done(verdict) => return (chase, Ok(Some(verdict))),
+                Chased::Unresolvable => return (chase, Ok(None)),
                 Chased::Ask(asked) => asked,
             };
-            walk.permit().map_err(PrimingError::Spent)?;
+            if let Err(bound) = walk.permit() {
+                return (chase, Err(PrimingError::Spent(bound)));
+            }
             let now = Deadline::now();
             let request = Request {
                 dnssec_ok: true,
@@ -713,7 +724,7 @@ impl Iteration {
             match exchange.reply {
                 Ok(keys) => chase.hear(&asked, Some(&keys)),
                 Err(UpstreamError::NoSocketsLeft { limit }) => {
-                    return Err(PrimingError::NoSocketsLeft { limit });
+                    return (chase, Err(PrimingError::NoSocketsLeft { limit }));
                 }
                 Err(_) => chase.hear(&asked, None),
             }
