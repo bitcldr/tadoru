@@ -72,9 +72,19 @@ impl RecordType {
     /// asked about, and the signature of a record that stays has to stay beside it, or a client
     /// that validates cannot read the answer (`pipeline::without_volunteered`).
     pub const RRSIG: Self = Self(46);
+    /// The next name of a zone and the types at the owner, which deny a name or a type in the span
+    /// between ([RFC 4034](https://datatracker.ietf.org/doc/html/rfc4034) section 4).
+    /// [`RData::Nsec`](crate::RData::Nsec) holds the payload.
+    pub const NSEC: Self = Self(47);
     /// A zone's public key ([RFC 4034](https://datatracker.ietf.org/doc/html/rfc4034) section 2).
     /// [`RData::Dnskey`](crate::RData::Dnskey) holds the payload.
     pub const DNSKEY: Self = Self(48);
+    /// The hashed form of NSEC ([RFC 5155](https://datatracker.ietf.org/doc/html/rfc5155) section
+    /// 3). [`RData::Nsec3`](crate::RData::Nsec3) holds the payload.
+    pub const NSEC3: Self = Self(50);
+    /// The hash parameters a zone publishes for its own servers (RFC 5155 section 4).
+    /// [`RData::Nsec3Param`](crate::RData::Nsec3Param) holds the payload.
+    pub const NSEC3PARAM: Self = Self(51);
 
     // Query-only types (QTYPE values, RFC 1035 section 3.2.3). They can appear
     // in a question but never as the type of a stored record.
@@ -114,7 +124,7 @@ impl RecordType {
 /// One table, read by [`RecordType::fmt`] and by [`RecordType::parse`]. Two lists would be
 /// two places to add a type, and a type in one of them is a name that prints and does not
 /// read back.
-const NAMED: [(RecordType, &str); 23] = [
+const NAMED: [(RecordType, &str); 26] = [
     (RecordType::A, "A"),
     (RecordType::NS, "NS"),
     (RecordType::MD, "MD"),
@@ -134,7 +144,10 @@ const NAMED: [(RecordType, &str); 23] = [
     (RecordType::OPT, "OPT"),
     (RecordType::DS, "DS"),
     (RecordType::RRSIG, "RRSIG"),
+    (RecordType::NSEC, "NSEC"),
     (RecordType::DNSKEY, "DNSKEY"),
+    (RecordType::NSEC3, "NSEC3"),
+    (RecordType::NSEC3PARAM, "NSEC3PARAM"),
     (RecordType::IXFR, "IXFR"),
     (RecordType::AXFR, "AXFR"),
     (RecordType::ANY, "ANY"),
@@ -210,6 +223,9 @@ mod tests {
         assert_eq!(RecordType::RRSIG.value(), 46);
         assert_eq!(RecordType::DNSKEY.value(), 48);
         assert_eq!(RecordType::IXFR.value(), 251);
+        assert_eq!(RecordType::NSEC.value(), 47);
+        assert_eq!(RecordType::NSEC3.value(), 50);
+        assert_eq!(RecordType::NSEC3PARAM.value(), 51);
         assert_eq!(RecordType::AXFR.value(), 252);
         assert_eq!(RecordType::ANY.value(), 255);
     }
@@ -297,7 +313,10 @@ mod tests {
             (RecordType::OPT, "OPT"),
             (RecordType::DS, "DS"),
             (RecordType::RRSIG, "RRSIG"),
+            (RecordType::NSEC, "NSEC"),
             (RecordType::DNSKEY, "DNSKEY"),
+            (RecordType::NSEC3, "NSEC3"),
+            (RecordType::NSEC3PARAM, "NSEC3PARAM"),
             (RecordType::IXFR, "IXFR"),
             (RecordType::AXFR, "AXFR"),
             (RecordType::ANY, "ANY"),

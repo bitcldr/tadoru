@@ -129,6 +129,15 @@ pub enum ProtoError {
     #[error("a name at offset {offset} of a payload is compressed, and must be in full")]
     PointerInPayload { offset: usize },
 
+    /// A Type Bit Maps field that does not read: a window of no octets or of more than 32, windows
+    /// out of increasing order, or a window cut short (RFC 4034 section 4.1.2).
+    #[error("the type bitmap at offset {offset} is malformed")]
+    MalformedTypeBitmap { offset: usize },
+
+    /// An NSEC3 whose hash is empty. A hash of no bytes covers nothing (RFC 5155 section 3.2).
+    #[error("the NSEC3 at offset {offset} has an empty hash")]
+    EmptyNsec3Hash { offset: usize },
+
     /// An A6 record claimed a prefix longer than the 128 bits of an address (RFC 2874 section 3.1).
     #[error("an A6 record claims a prefix of {prefix} bits, and an address holds 128")]
     A6PrefixTooLong { prefix: u8 },

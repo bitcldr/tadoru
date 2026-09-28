@@ -21,6 +21,7 @@ use std::net::{Ipv4Addr, Ipv6Addr};
 use crate::compress::NameOffsets;
 use crate::dnssec::{Algorithm, DigestType, Dnskey, DnskeyFlags, Ds, Rrsig};
 use crate::name::label_kind;
+use crate::nsec::{Nsec, Nsec3, Nsec3Hash, Nsec3Param, TypeBitmap};
 use crate::{Name, ProtoError, RecordType};
 
 /// A resource record's payload, parsed for the types we know and preserved
@@ -70,6 +71,12 @@ pub enum RData<'a> {
     Rrsig(Rrsig<'a>),
     /// A digest of a child zone's key, held by the parent (RFC 4034 section 5).
     Ds(Ds<'a>),
+    /// The next name of a zone and the types at the owner (RFC 4034 section 4).
+    Nsec(Nsec<'a>),
+    /// The hashed form of NSEC (RFC 5155 section 3).
+    Nsec3(Nsec3<'a>),
+    /// The hash parameters of a zone (RFC 5155 section 4).
+    Nsec3Param(Nsec3Param<'a>),
     /// Any type we do not parse. OPT is *not* among them. It is refused at every
     /// construction point, because it is message metadata and not record data.
     /// `Message` routes it to `Edns` instead.
@@ -210,6 +217,9 @@ const fn is_typed(rtype: RecordType) -> bool {
             | RecordType::DNSKEY
             | RecordType::RRSIG
             | RecordType::DS
+            | RecordType::NSEC
+            | RecordType::NSEC3
+            | RecordType::NSEC3PARAM
     ) || is_mail_name(rtype)
 }
 
@@ -364,6 +374,9 @@ impl fmt::Display for RData<'_> {
             Self::Dnskey(key) => write!(f, "{key}"),
             Self::Rrsig(sig) => write!(f, "{sig}"),
             Self::Ds(ds) => write!(f, "{ds}"),
+            Self::Nsec(nsec) => write!(f, "{nsec}"),
+            Self::Nsec3(nsec3) => write!(f, "{nsec3}"),
+            Self::Nsec3Param(param) => write!(f, "{param}"),
             Self::Unknown(unknown) => {
                 write!(f, "\\# {}", unknown.data().len())?;
                 if !unknown.data().is_empty() {
@@ -508,6 +521,54 @@ impl<'a> RData<'a> {
                     reader.rest(),
                 ))
             }
+            RecordType::NSEC => {
+                // In full: RFC 4034 section 4.1.1 forbids a pointer, and RFC 3597 section 4 asks
+                // no reader to follow one in a type newer than it. A pointer here is refused.
+                let next_domain_name = reader.full_name()?;
+                let at = reader.pos;
+                let type_bit_maps = TypeBitmap::new(reader.rest())
+                    .ok_or(ProtoError::MalformedTypeBitmap { offset: at })?;
+                Self::Nsec(Nsec {
+                    next_domain_name,
+                    type_bit_maps,
+                })
+            }
+            RecordType::NSEC3 => {
+                let [hash_algorithm, flags] = reader.array::<2>()?;
+                let iterations = reader.u16()?;
+                let salt_length = usize::from(reader.take(1)?[0]);
+                let salt = reader.take(salt_length)?;
+                let at = reader.pos;
+                let hash_length = usize::from(reader.take(1)?[0]);
+                let hash = reader.take(hash_length)?;
+                let at_bitmap = reader.pos;
+                let type_bit_maps = TypeBitmap::new(reader.rest())
+                    .ok_or(ProtoError::MalformedTypeBitmap { offset: at_bitmap })?;
+                let nsec3 = Nsec3::new(
+                    Nsec3Hash::new(hash_algorithm),
+                    flags,
+                    iterations,
+                    salt,
+                    hash,
+                    type_bit_maps,
+                );
+                Self::Nsec3(nsec3.ok_or(ProtoError::EmptyNsec3Hash { offset: at })?)
+            }
+            RecordType::NSEC3PARAM => {
+                let [hash_algorithm, flags] = reader.array::<2>()?;
+                let iterations = reader.u16()?;
+                let salt_length = usize::from(reader.take(1)?[0]);
+                let salt = reader.take(salt_length)?;
+                // A length octet holds at most 255, so the salt always fits. Bytes after it fail
+                // below, where the reader must have used the whole payload.
+                let param =
+                    Nsec3Param::new(Nsec3Hash::new(hash_algorithm), flags, iterations, salt);
+                Self::Nsec3Param(param.ok_or(ProtoError::RdataLengthMismatch {
+                    offset: rdata.start,
+                    declared: rdata.len(),
+                    used: rdata.len(),
+                })?)
+            }
             // Everything else, preserved byte for byte. Constructed directly
             // rather than through `UnknownRdata::new`. Reaching this arm already
             // proves the type has no typed variant, and the check above ruled
@@ -551,6 +612,11 @@ impl<'a> RData<'a> {
             Self::Dnskey(key) => key.public_key().len(),
             Self::Rrsig(sig) => sig.heap_size(),
             Self::Ds(ds) => ds.digest().len(),
+            Self::Nsec(nsec) => {
+                nsec.next_domain_name.wire_len() + nsec.type_bit_maps.as_bytes().len()
+            }
+            Self::Nsec3(nsec3) => nsec3.heap_size(),
+            Self::Nsec3Param(param) => param.salt().len(),
             Self::Unknown(unknown) => unknown.data().len(),
         }
     }
@@ -594,6 +660,9 @@ impl<'a> RData<'a> {
             Self::Dnskey(key) => RData::Dnskey(key.into_owned()),
             Self::Rrsig(sig) => RData::Rrsig(sig.into_owned()),
             Self::Ds(ds) => RData::Ds(ds.into_owned()),
+            Self::Nsec(nsec) => RData::Nsec(nsec.into_owned()),
+            Self::Nsec3(nsec3) => RData::Nsec3(nsec3.into_owned()),
+            Self::Nsec3Param(param) => RData::Nsec3Param(param.into_owned()),
             Self::Unknown(unknown) => RData::Unknown(unknown.into_owned()),
         }
     }
@@ -615,6 +684,9 @@ impl<'a> RData<'a> {
             Self::Dnskey(_) => RecordType::DNSKEY,
             Self::Rrsig(_) => RecordType::RRSIG,
             Self::Ds(_) => RecordType::DS,
+            Self::Nsec(_) => RecordType::NSEC,
+            Self::Nsec3(_) => RecordType::NSEC3,
+            Self::Nsec3Param(_) => RecordType::NSEC3PARAM,
             Self::Unknown(unknown) => unknown.record_type(),
         }
     }
@@ -679,6 +751,13 @@ impl<'a> RData<'a> {
             Self::Dnskey(key) => key.write(out),
             Self::Rrsig(sig) => sig.write(out),
             Self::Ds(ds) => ds.write(out),
+            Self::Nsec(nsec) => {
+                // In full, but recorded, as for SRV: a later name can aim at it.
+                nsec.next_domain_name.write_uncompressed(out, offsets);
+                out.extend_from_slice(nsec.type_bit_maps.as_bytes());
+            }
+            Self::Nsec3(nsec3) => nsec3.write(out),
+            Self::Nsec3Param(param) => param.write(out),
             Self::Unknown(unknown) => out.extend_from_slice(unknown.data()),
         }
     }
