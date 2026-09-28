@@ -536,9 +536,9 @@ than the tailored one was, which is the price of an outage.
 ADR-009 puts a validation state on every entry, and `Hit` carries it. A stale hit carries the
 state the entry was stored with. A stale read never changes it.
 
-Until phase 07, nothing reads that state. A query with DO or CD set reads no cache at all, so no
-signature is served stale. Phase 07 changes both. It needs three rules from this file, and the
-tasks below wait on it:
+Phase 07 reads that state. A query with DO or CD set reads the cache there, and a stale Secure set
+goes out with its signatures. Three rules of this file hold it, and the first two landed with
+`Cache::get_or_stale`:
 
 - A bogus entry gets no stale window. A bogus answer is not served fresh, so it is not served
   stale either.
@@ -713,10 +713,13 @@ is a reading of section 4 rather than a deviation.
       `02-prefetch.md` and `03-persistent-cache.md` use both.
 - [ ] Extended DNS Error 3 on a stale answer, and 19 on a stale NXDOMAIN (needs the option from
       `07-dnssec-validation/06-extended-dns-errors.md`).
-- [ ] No stale window for a bogus entry, and no secure answer served past its signatures (needs
-      the validation states of phase 07).
-- [ ] A query with DO set reading stale data under the rules above, once it reads the cache at all
-      (needs phase 07).
+- [x] No stale window for a bogus entry, and no secure answer served past its signatures (needs
+      the validation states of phase 07). A bogus answer is a failure entry, and a failure has no
+      window. `Cache::get_or_stale` takes the wall clock and ends the window of a Secure set at
+      its earliest Signature Expiration.
+- [x] A query with DO set reading stale data under the rules above, once it reads the cache at all
+      (needs phase 07). The reader gives each stale set its signatures, with the seconds left to
+      the earliest expiration where that is less than the stale answer TTL.
 
 ## Testing
 
