@@ -1268,10 +1268,18 @@ The order is the build order. Each line is one commit.
       The three share one lookup, which folds the state of each link it reads. A denial above
       the chain counts as `Unchecked` until `denial_above` returns its state, a task of
       `03-denial-of-existence.md`. `from_cache` gives the pipeline's answer the folded state.
-- [ ] `Answer::validation`, `Answer::failed` set for a Bogus answer, and the writer's table above:
+- [x] `Answer::validation`, `Answer::failed` set for a Bogus answer, and the writer's table above:
       AD by the state and the client's DO or AD bit, SERVFAIL for Bogus with CD clear, and the data
-      with CD set. `Answer::validation` landed with the forwarding driver, and both drivers fill
-      it. Its commit removes the `dead_code` allowance on the field.
+      with CD set. What was built: `Answer` carries the whole `Verdict`, and
+      `Answer::validation` reads its weakest state. `written` in `pipeline` holds the table, with
+      `Asked`, the client's three bits. AD waits on a positive answer whose authority section
+      holds anything, until the next task writes a positive answer without it. A denial's holds
+      its SOA and its proof alone. `Indeterminate(Undecided::Clock)` is the data with AD clear,
+      until the response task of `05-clock-sanity-gate.md` makes it SERVFAIL for a name that is
+      not a grace name. Review by Codex added three rules. The aliases of a zone this server
+      holds fold `Unchecked` into the answer they lead to. A stale answer sets no AD, until
+      `get_or_stale` ends its window at its signatures. And a Bogus answer that a CD client read
+      holds nothing off for the next one.
 - [ ] `Reached::keeps` reading the client's DO bit. A positive answer written with no authority
       records.
 - [ ] The DO and CD bypass removed from `DnsService::resolve` and from the RD-clear branch of
