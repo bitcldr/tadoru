@@ -573,7 +573,10 @@ The joint review of the phase settled these. Each file states its own half.
       that the store of tailored answers dropped the state, so an answer of one network skipped the
       gate. That store keeps the state now.
 - [ ] The two texts on codes 5 and 14 (needs the option of `06-extended-dns-errors.md`).
-- [ ] A hit on an entry the gate made is a miss once grace ends, and gets no stale window.
+- [x] A hit on an entry the gate made is a miss once grace ends, and gets no stale window.
+      `DnsService::decided` reads the verdict once for such a hit, which is one comparison, and the
+      stale read drops such an entry. With validation off nothing made one, so a stored entry of an
+      older generation still answers.
 - [ ] The snapshot task: the wait before the load, a `Stop` during the wait writes nothing, a
       `Delete` during the wait deletes, and no write under `Wrong`. Tick the clock gate task of
       `06-advanced-cache/03-persistent-cache.md` in the same commit.
