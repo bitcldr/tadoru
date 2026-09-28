@@ -123,6 +123,14 @@ pub const DNSSEC_BOGUS: &str = "dns_dnssec_bogus_total";
 /// `forward`). It says what the chain of trust costs in queries.
 pub const DNSSEC_CHAIN_QUESTIONS: &str = "dns_dnssec_chain_questions_total";
 
+/// Answers a grace name got without validation, because the clock gate does not trust the clock
+/// (`07-dnssec-validation/05-clock-sanity-gate.md`).
+pub const CLOCK_GRACED: &str = "dns_dnssec_clock_graced_total";
+
+/// SERVFAILs the clock gate caused: a name that is not a grace name, whose state this server could
+/// not decide because of the clock.
+pub const CLOCK_REFUSED: &str = "dns_dnssec_clock_refused_total";
+
 /// Bucket edges for [`QUERY_DURATION`], in seconds.
 ///
 /// The default buckets of most exporters start at a few milliseconds, which is
@@ -158,6 +166,8 @@ mod tests {
         DNSSEC_VALIDATIONS,
         DNSSEC_BOGUS,
         DNSSEC_CHAIN_QUESTIONS,
+        CLOCK_GRACED,
+        CLOCK_REFUSED,
     ];
 
     /// Counters, named apart from the rest because only they end in `_total`.
@@ -173,6 +183,8 @@ mod tests {
         DNSSEC_VALIDATIONS,
         DNSSEC_BOGUS,
         DNSSEC_CHAIN_QUESTIONS,
+        CLOCK_GRACED,
+        CLOCK_REFUSED,
     ];
 
     /// A dashboard breaks when a metric is renamed, so the names follow one rule

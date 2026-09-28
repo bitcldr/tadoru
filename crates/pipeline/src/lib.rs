@@ -1846,8 +1846,12 @@ impl DnsService {
         }
         // What the answer's state lets this client read, by its own DO, CD and AD bits: the table of
         // `07-dnssec-validation/01-chain-of-trust.md`.
-        let qtype = request.questions.first().map(|question| question.qtype);
-        let (answer, authentic) = written(answer, qtype, Asked::of(&request));
+        let (answer, authentic) = written(
+            answer,
+            request.questions.first(),
+            Asked::of(&request),
+            &policy,
+        );
 
         let mut response = Message::response_to(&request, ctx.max_udp_payload);
         // The option mirrors the query: none in, none out, and one in, one out, with FAMILY,
@@ -3256,6 +3260,14 @@ impl DnsService {
             records: found.records,
             source: Source::Cache,
             scope: found.scope,
+            // The state it was stored with. No set of it is judged again
+            // (`07-dnssec-validation/01-chain-of-trust.md`).
+            verdict: (found.validation != ariadne_core::Validation::Unchecked).then(|| {
+                resolver::Verdict {
+                    validation: found.validation,
+                    sets: Vec::new(),
+                }
+            }),
             ..Answer::code(Rcode::NOERROR)
         };
         // The claim goes back beside the answer, so the caller that passed the rule starts the
@@ -3431,6 +3443,7 @@ impl DnsService {
                     stored,
                     matches,
                     sets,
+                    answer.validation(),
                     arrived,
                 );
             }
@@ -4179,6 +4192,48 @@ fn with_held(mut answer: Answer<'_>, asked: Asked) -> Answer<'_> {
     answer
 }
 
+/// What the clock gate does to an answer it could not judge: the data for a grace name, and
+/// SERVFAIL for any other (`07-dnssec-validation/05-clock-sanity-gate.md`).
+///
+/// A client with CD set asked for the data, so it gets it whatever the clock says. `Indeterminate`
+/// for another reason, such as a trust point that was deleted, is not this file's: it stays the
+/// data with AD clear, and `04-trust-anchors.md` owns it.
+fn graced(answer: &mut Answer<'_>, question: Option<&Name<'_>>, asked: Asked, policy: &Policy) {
+    let Some(verdict) = &answer.verdict else {
+        return;
+    };
+    // The clock alone, and no set of another reason among them. A trust point that was deleted is
+    // `04-trust-anchors.md`'s, and it stays the data with AD clear.
+    let of = |state: ariadne_core::Validation| match state {
+        ariadne_core::Validation::Indeterminate(reason) => Some(reason),
+        _ => None,
+    };
+    let clock = of(verdict.validation) == Some(ariadne_core::Undecided::Clock)
+        && verdict
+            .sets
+            .iter()
+            .filter_map(|judged| of(judged.validation))
+            .all(|reason| reason == ariadne_core::Undecided::Clock);
+    let Some(validator) = policy.settings.dnssec.as_ref().filter(|_| clock) else {
+        return;
+    };
+    // A client with CD set is not validated, so the gate does not touch it and counts nothing.
+    if asked.checking_disabled {
+        return;
+    }
+    // The name the client asked about, which is what the grace names are matched against.
+    if question.is_some_and(|name| resolver::grace_name(&validator.grace_names, name)) {
+        validator.clock.count_graced();
+        counter!(telemetry::CLOCK_GRACED).increment(1);
+        return;
+    }
+    validator.clock.count_refused();
+    counter!(telemetry::CLOCK_REFUSED).increment(1);
+    answer.rcode = Rcode::SERVFAIL;
+    answer.records = Vec::new();
+    answer.authorities = Vec::new();
+}
+
 /// The answer as this client gets it, and whether its AD bit is set.
 ///
 /// A Bogus answer is SERVFAIL to a client with CD clear, and the data to one with CD set (RFC
@@ -4189,7 +4244,21 @@ fn with_held(mut answer: Answer<'_>, asked: Asked) -> Answer<'_> {
 /// record, whatever the client that led the resolution asked for. A stale answer sets no AD, because nothing yet ends
 /// its stale window at its signatures. Every other state is the data with AD clear. That covers an
 /// answer this server wrote itself, which is `Unchecked`.
-fn written(mut answer: Answer<'_>, qtype: Option<RecordType>, asked: Asked) -> (Answer<'_>, bool) {
+fn written<'a>(
+    mut answer: Answer<'a>,
+    question: Option<&Question<'_>>,
+    asked: Asked,
+    policy: &Policy,
+) -> (Answer<'a>, bool) {
+    let qtype = question.map(|question| question.qtype);
+    // The clock gate first: a name it cannot judge is the data or a SERVFAIL, by the name asked
+    // (`07-dnssec-validation/05-clock-sanity-gate.md`).
+    graced(
+        &mut answer,
+        question.map(|question| &question.name),
+        asked,
+        policy,
+    );
     let validation = answer.validation();
     if matches!(validation, ariadne_core::Validation::Bogus(_)) && !asked.checking_disabled {
         answer.rcode = Rcode::SERVFAIL;
@@ -11114,6 +11183,69 @@ mod tests {
         answer_from(&off, &query_for(b"\x03www\x07example\x00", RecordType::A)).await;
         let rows = wait_for_rows(&telemetry.store, 3);
         assert_eq!(rows[0].dnssec.as_deref(), Some("unchecked"));
+    }
+
+    /// A clock this server does not trust answers a grace name with the data, and any other name
+    /// with SERVFAIL (`07-dnssec-validation/05-clock-sanity-gate.md`). A client with CD set asked
+    /// for the data, so it gets it either way.
+    #[tokio::test]
+    async fn the_clock_gate_answers_a_grace_name_and_refuses_the_rest() {
+        let root = resolver::testing::Signed::around_now(".");
+        let mut table = std::collections::HashMap::new();
+        table.insert((".".to_string(), RecordType::DNSKEY), root.key_set());
+        // A signature that ended, so the state is a failure on the times alone.
+        let example = resolver::testing::Signed::around_now("example");
+        table.insert(
+            ("example.".to_string(), RecordType::DS),
+            root.sign(vec![example.ds()]),
+        );
+        table.insert(
+            ("example.".to_string(), RecordType::DNSKEY),
+            example.key_set(),
+        );
+        let ended = {
+            let now = std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_secs() as u32;
+            example.sign_within(vec![a_record("www.example")], (now - 7_200, now - 3_600))
+        };
+        table.insert(("www.example.".to_string(), RecordType::A), ended);
+        let (upstream, _) = scripted_upstream(table).await;
+        // A gate with no witness and a window that has not ended: the clock is unconfirmed.
+        let clock = ariadne_core::ClockGate::new(
+            std::time::UNIX_EPOCH,
+            Instant::now(),
+            Duration::from_secs(600),
+        );
+        let validator = Arc::new(resolver::Validator {
+            clock: Arc::new(clock),
+            grace_names: vec![Name::from_text("time.example").unwrap()],
+            ..resolver::Validator::clone(&validating(root.anchor()))
+        });
+        let service = DnsService::new().built_with(Settings {
+            forwarding: Forwarding::to(vec![upstream]),
+            dnssec: Some(Arc::clone(&validator)),
+            ..settings()
+        });
+
+        let wire = b"\x03www\x07example\x00";
+        let refused = answer_from(&service, &query_for(wire, RecordType::A)).await;
+        assert_eq!(refused.rcode(), Rcode::SERVFAIL, "not a grace name");
+        let mut cd = query_for(wire, RecordType::A);
+        cd[3] |= 0x10;
+        let with_cd = answer_from(&service, &cd).await;
+        assert_eq!(with_cd.rcode(), Rcode::NOERROR, "CD asked for the data");
+        assert!(!with_cd.flags.authentic_data());
+
+        // A grace name gets the data, and it is the one answer the gate counts as graced. A CD
+        // query is not validated, so the gate counts nothing for it.
+        let grace = b"\x04time\x07example\x00";
+        answer_from(&service, &query_for(grace, RecordType::A)).await;
+        let report = validator
+            .clock
+            .report(std::time::SystemTime::now(), Instant::now());
+        assert_eq!((report.graced, report.refused), (1, 1));
     }
 
     /// The writer's table: a Secure answer sets AD for a client that set DO or AD, and for no
@@ -18346,6 +18478,7 @@ mod tests {
                 ariadne_core::IpNet::parse("198.51.100.0/24").unwrap(),
                 scoped::Match::Inside,
                 vec![addresses_at(text)],
+                ariadne_core::Validation::Unchecked,
                 Instant::now(),
             );
         }
