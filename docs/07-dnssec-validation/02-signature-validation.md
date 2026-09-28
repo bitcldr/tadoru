@@ -1105,13 +1105,15 @@ the part named here.
       `dead_code` allowance on `mod crypto` in `crates/resolver/src/lib.rs`.
 - [x] `CandidateKeys::authenticate` building `ZoneKeys`, the revoked key refused there, and
       `CandidateKeys::revocation` for `04-trust-anchors.md`.
-- [ ] `CryptoLimits`, `CryptoBudget` and `Limit`, reserved before each call, and the resolution that
+- [x] `CryptoLimits`, `CryptoBudget` and `Limit`, reserved before each call, and the resolution that
       stops validating after a bound (needs `Walk` to carry them, from `01-chain-of-trust.md`).
       `CryptoBudget::hash` and `Limit::Hashes` land in the same commit, with the default of 2400
       from `03-denial-of-existence.md`. A test holds that a hash never charges `calls`.
       The types, the reservation, the stop after a bound and the hash landed with
-      `ZoneKeys::verify`, with their tests. What waits is the resolution that carries one budget,
-      which needs `Walk` from `01-chain-of-trust.md`.
+      `ZoneKeys::verify`, with their tests. The resolution that carries one budget landed with the
+      walk's driver of `01-chain-of-trust.md`. `Iteration::resolve` holds one `CryptoBudget`. Each
+      chase takes it with `Chase::with_budget` and gives it back with `Chase::into_budget`. The
+      forwarding driver lands with the same rule.
 - [ ] The callers run `verify`, `authenticate` and `revocation` on `spawn_blocking`, with the keys
       behind an `Arc` and the budget moved in and back (needs the callers in
       `01-chain-of-trust.md`).

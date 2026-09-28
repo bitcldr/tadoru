@@ -3519,7 +3519,8 @@ impl Forwarder {
     async fn recurse(&self, walk: &resolver::Iteration, request: &Request<'_>) -> Answer<'static> {
         let deadline = tokio::time::Instant::now() + self.resolution.deadline();
         match walk.resolve(request, deadline).await {
-            Ok(reply) => {
+            Ok(walked) => {
+                let reply = walked.reply;
                 let kept = cacheable(&reply, &request.question);
                 // The SCOPE the servers returned to the client subnet option, which the walk
                 // carries back on its reply. None came back is SCOPE 0.
@@ -3557,7 +3558,9 @@ impl Forwarder {
                 // the machine's.
                 answer.costly = match error {
                     resolver::IterationError::Spent(
-                        resolver::Bound::Queries | resolver::Bound::Lookups,
+                        resolver::Bound::Queries
+                        | resolver::Bound::Lookups
+                        | resolver::Bound::Chain,
                     )
                     | resolver::IterationError::DeadlineSpent => Some(Cost::Question),
                     resolver::IterationError::NoSocketsLeft { .. } => Some(Cost::Machine),
