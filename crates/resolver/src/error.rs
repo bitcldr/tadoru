@@ -70,6 +70,12 @@ pub enum UpstreamError {
     #[error("all {limit} query sockets are in use")]
     NoSocketsLeft { limit: usize },
 
+    /// The upstream refused the OPT record, and this server validates. Asking again without the
+    /// record gets an answer without signatures, so the attempt fails instead
+    /// (`07-dnssec-validation/01-chain-of-trust.md`).
+    #[error("{address} refused EDNS, which a validating server needs")]
+    EdnsRefused { address: SocketAddr },
+
     /// The whole-resolution deadline was spent before any attempt could run.
     /// Distinct from a timeout, which is one attempt running out of time.
     #[error("the {deadline:?} resolution deadline was spent before any attempt")]
@@ -98,6 +104,7 @@ impl UpstreamError {
             Self::NoAddresses => "no_addresses",
             Self::NoSocketsLeft { .. } => "no_sockets_left",
             Self::DeadlineSpent { .. } => "deadline_spent",
+            Self::EdnsRefused { .. } => "edns_refused",
         }
     }
 }

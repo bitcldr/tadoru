@@ -909,12 +909,21 @@ fn build_suffix_forwarders(
                 Some(held.as_ref())
             });
             // A store of its own: a link this route proves says nothing about another route's zone.
-            let validator = settings.dnssec.as_ref().map(|validator| {
-                Arc::new(resolver::Validator {
-                    chain: Arc::new(resolver::Chain::new(resolver::Chain::FORWARD_BYTES)),
-                    ..resolver::Validator::clone(validator)
-                })
-            });
+            // A forward the operator wrote `dnssec = "insecure"` for validates nothing.
+            let validates = *forward.dnssec() == ariadne_core::Dnssec::Validate;
+            let validator = settings
+                .dnssec
+                .as_ref()
+                .filter(|_| validates)
+                .map(|validator| {
+                    Arc::new(resolver::Validator {
+                        chain: Arc::new(resolver::Chain::new(resolver::Chain::FORWARD_BYTES)),
+                        ..resolver::Validator::clone(validator)
+                    })
+                });
+            // A validating route sets DO and CD on every query it sends.
+            let base = forwarder_of(&forwarding, keep);
+            let resolution = base.resolution.clone().with_dnssec(validator.is_some());
             let client = Arc::new(Forwarder {
                 suffix: Some(forward.suffix().clone()),
                 exempt: match forward.rebind_protection() {
@@ -922,7 +931,8 @@ fn build_suffix_forwarders(
                     false => Some(forward.suffix().clone()),
                 },
                 validator,
-                ..forwarder_of(&forwarding, keep)
+                resolution,
+                ..base
             });
             (forward.clone(), client)
         })
@@ -991,6 +1001,7 @@ fn build_ordinary(
             match (&settings.dnssec, Arc::try_unwrap(forwarder)) {
                 (Some(validator), Ok(forwarder)) => Arc::new(Forwarder {
                     validator: Some(Arc::clone(validator)),
+                    resolution: forwarder.resolution.clone().with_dnssec(true),
                     ..forwarder
                 }),
                 (_, Ok(forwarder)) => Arc::new(forwarder),
@@ -10605,14 +10616,23 @@ mod tests {
 
     /// A DS question for the apex of a `[[forward]]` goes to the ordinary route, because DS is data
     /// of the parent. Every other chain question at or below the apex goes to the forward's
-    /// destination. And each route has a chain store of its own.
+    /// destination. Each route has a chain store of its own, and an insecure forward has none.
     #[tokio::test]
     async fn a_chain_question_follows_the_route_of_its_answer() {
         let (router, _) = fake_router([10, 0, 0, 1]).await;
         let upstream = fake_upstream([192, 0, 2, 1]).await;
         let settings = Settings {
             forwarding: Forwarding::to(vec![upstream]),
-            forwards: ariadne_core::Forwards::of(vec![forward_to("corp.example", router)]),
+            forwards: ariadne_core::Forwards::of(vec![
+                forward_to("corp.example", router),
+                ariadne_core::Forward::new(
+                    Name::from_text("lab.example").unwrap(),
+                    router,
+                    Vec::new(),
+                    ariadne_core::Dnssec::Insecure { note: None },
+                    true,
+                ),
+            ]),
             dnssec: Some(validating(resolver::TrustAnchors::built_in(
                 std::time::SystemTime::now(),
             ))),
@@ -10649,6 +10669,10 @@ mod tests {
         let store =
             |forwarder: &Forwarder| Arc::clone(&forwarder.validator.as_ref().unwrap().chain);
         assert!(!Arc::ptr_eq(&store(&forward), &store(&ordinary)));
+        // A forward the operator wrote `dnssec = "insecure"` for validates nothing, and sends
+        // no DO of its own.
+        let insecure = &policy.by_suffix[1].1;
+        assert!(insecure.validator.is_none());
     }
 
     /// One `[[forward]]`, as `config` would have checked it, with the rebinding check on.
