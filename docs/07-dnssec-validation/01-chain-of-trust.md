@@ -1131,6 +1131,13 @@ A flush of `06-advanced-cache/04-cache-api.md` removes the links at and below th
 chain store. `ariadne_core::cached::Flushed` gains a `links` count. An operator whose zone owner
 fixed a broken DS set then has a way out that does not wait for `failure_ttl`.
 
+A flush of one name reaches the names below it here, unlike the answer cache, where a name is one
+answer. A link below this one rests on it, so leaving it would let a later answer trust a child
+whose parent nobody proved again. And a chase whose resolution started before a flush stores no
+link, which is the `Seen` rule of every other store. Review by Codex found both. It also found that
+a chase which joins a flight started before a flush hears that reply and stores what it proves.
+That stands: the answer cache has the same window, where a waiter serves the leader's answer.
+
 ### The switch
 
 ```toml
@@ -1341,8 +1348,10 @@ The order is the build order. Each line is one commit.
       The store of a `[[forward]]` is kept where its forwarder is kept, so a reload that keeps the
       answers keeps the links that judged them. And the build script names its sources, so a build
       of changed code takes a new floor.
-- [ ] A flush removing links at and below the name, and `Flushed::links`. The API schema and the
-      generated `manual/api.md` follow.
+- [x] A flush removing links at and below the name, and `Flushed::links`. The API schema and the
+      generated `manual/api.md` follow. `Chain::flush` takes the same `Flush` the other stores take.
+      `Policy::chain_stores` names every store a flush reaches: the ordinary route's, and one per
+      `[[forward]]` that validates. The count has the metric label `links` as well.
 - [x] `ValidationState` with five values in the API schema, and `manual/api.md` generated again.
 - [x] The `dnssec` column of the query log filled, and `manual/query-log.md` naming its five words.
       `Validation::word` is the one place a state becomes a word, and the API and the metric label
