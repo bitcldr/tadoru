@@ -3118,6 +3118,12 @@ impl DnsService {
             Instant::now(),
         )
         .filter(|found| found.freshness == cache::Freshness::Stale)
+        // An entry the clock gate made has no stale window. A window of three days makes a short
+        // deviation a long one (`07-dnssec-validation/05-clock-sanity-gate.md`).
+        .filter(|found| {
+            found.validation
+                != ariadne_core::Validation::Indeterminate(ariadne_core::Undecided::Clock)
+        })
     }
 
     /// A resolution of one question, started or joined, with nobody obliged to wait for it
@@ -3298,6 +3304,35 @@ impl DnsService {
     /// What the plain cache holds for `request`, fresh, and counted nowhere. The caller counts it
     /// where it chooses the answer, so a query moves one of the cache counters and not three.
     fn look(
+        &self,
+        request: &Request<'_>,
+        policy: &Policy,
+        forwarder: &Forwarder,
+        prefetch: Option<ariadne_core::Prefetch>,
+    ) -> Option<resolver::CachedAnswer> {
+        let found = self.read(request, policy, forwarder, prefetch);
+        // An entry the clock gate made is a miss once the gate trusts the clock, so the first query
+        // after a time client sets it validates again, and no client waits out the 30 seconds with a
+        // SERVFAIL (`07-dnssec-validation/05-clock-sanity-gate.md`).
+        found.filter(|found| self.decided(found.validation, policy))
+    }
+
+    /// Whether a state the cache holds still stands. Every state but the clock's does. A clock the
+    /// gate now trusts makes its own entries a miss.
+    fn decided(&self, state: ariadne_core::Validation, policy: &Policy) -> bool {
+        if state != ariadne_core::Validation::Indeterminate(ariadne_core::Undecided::Clock) {
+            return true;
+        }
+        policy.settings.dnssec.as_ref().is_none_or(|validator| {
+            validator
+                .clock
+                .clock(std::time::SystemTime::now(), Instant::now())
+                .grace()
+        })
+    }
+
+    /// The three readers of the cache, by the route.
+    fn read(
         &self,
         request: &Request<'_>,
         policy: &Policy,
@@ -11246,6 +11281,43 @@ mod tests {
             .clock
             .report(std::time::SystemTime::now(), Instant::now());
         assert_eq!((report.graced, report.refused), (1, 1));
+    }
+
+    /// An entry the clock gate made is a hit while the gate holds the clock, and a miss once it
+    /// trusts it. So the first query after a time client sets the clock validates again.
+    #[test]
+    fn an_entry_the_clock_gate_made_is_a_miss_once_it_trusts_the_clock() {
+        use ariadne_core::{Undecided, Validation};
+        let clock = ariadne_core::ClockGate::new(
+            std::time::UNIX_EPOCH,
+            Instant::now(),
+            Duration::from_secs(600),
+        );
+        let validator = Arc::new(resolver::Validator {
+            clock: Arc::new(clock),
+            ..resolver::Validator::clone(&validating(resolver::TrustAnchors::built_in(
+                std::time::SystemTime::now(),
+            )))
+        });
+        let service = DnsService::new().built_with(Settings {
+            dnssec: Some(Arc::clone(&validator)),
+            ..settings()
+        });
+        let policy = service.policy.load_full();
+        let undecided = Validation::Indeterminate(Undecided::Clock);
+        assert!(service.decided(undecided, &policy), "inside the window");
+        assert!(service.decided(Validation::Secure, &policy));
+        // A time client set the clock, so every entry the gate made is a miss.
+        validator.clock.witness();
+        assert!(!service.decided(undecided, &policy));
+        assert!(
+            service.decided(Validation::Secure, &policy),
+            "and nothing else is"
+        );
+
+        // With validation off, nothing made such an entry, and a stored one still answers.
+        let plain = DnsService::new().built_with(settings());
+        assert!(plain.decided(undecided, &plain.policy.load_full()));
     }
 
     /// The writer's table: a Secure answer sets AD for a client that set DO or AD, and for no
