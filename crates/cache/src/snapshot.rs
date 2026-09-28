@@ -6,9 +6,10 @@
 //!
 //! ```text
 //! magic        4 bytes  "ARCS"
-//! version      u16      2
+//! version      u16      3
 //! written      i64      wall-clock seconds since the Unix epoch
 //! identity     u32 length, then that many bytes
+//! anchors      u32 length, then that many bytes
 //! names        u32      how many name blocks follow
 //! name block, repeated:
 //!   name       the owner name in DNS wire form, uncompressed
@@ -39,7 +40,7 @@ pub const MAGIC: [u8; 4] = *b"ARCS";
 /// The format this build writes and reads. A file of another version is refused, and that costs
 /// one cold start. A scheme of fields a reader can skip has to decide, per field, that skipping it
 /// changes no answer, and one wrong decision serves a wrong answer.
-pub const VERSION: u16 = 2;
+pub const VERSION: u16 = 3;
 
 /// The length of the trailing checksum.
 const CHECKSUM: usize = 32;
@@ -61,6 +62,10 @@ pub struct Snapshot {
     /// The configuration identity the cache was written under, compared byte for byte at a load
     /// (ADR-040).
     pub identity: Vec<u8>,
+    /// The trust anchors the cache was written under, compared byte for byte at a load. They are
+    /// state rather than configuration, so they are a field of their own
+    /// (`07-dnssec-validation/04-trust-anchors.md`).
+    pub anchors: Vec<u8>,
     pub blocks: Vec<Block>,
 }
 
@@ -218,13 +223,16 @@ pub fn encode(snapshot: &Snapshot) -> Vec<u8> {
             count = count.saturating_add(1);
         }
     }
-    let mut out = Vec::with_capacity(blocks.len() + snapshot.identity.len() + 64);
+    let mut out =
+        Vec::with_capacity(blocks.len() + snapshot.identity.len() + snapshot.anchors.len() + 64);
     out.extend_from_slice(&MAGIC);
     out.extend_from_slice(&VERSION.to_le_bytes());
     out.extend_from_slice(&snapshot.written.to_le_bytes());
-    let identity = u32::try_from(snapshot.identity.len()).unwrap_or(u32::MAX);
-    out.extend_from_slice(&identity.to_le_bytes());
-    out.extend_from_slice(&snapshot.identity[..identity as usize]);
+    for field in [&snapshot.identity, &snapshot.anchors] {
+        let length = u32::try_from(field.len()).unwrap_or(u32::MAX);
+        out.extend_from_slice(&length.to_le_bytes());
+        out.extend_from_slice(&field[..length as usize]);
+    }
     out.extend_from_slice(&count.to_le_bytes());
     out.extend_from_slice(&blocks);
     let checksum = blake3::hash(&out);
@@ -368,6 +376,8 @@ pub fn decode(bytes: &[u8]) -> Result<Snapshot, SnapshotProblem> {
     let written = i64::from_le_bytes(read.array::<8>()?);
     let identity_len = u32::from_le_bytes(read.array::<4>()?) as usize;
     let identity = read.take(identity_len)?.to_vec();
+    let anchors_len = u32::from_le_bytes(read.array::<4>()?) as usize;
+    let anchors = read.take(anchors_len)?.to_vec();
     let count = u32::from_le_bytes(read.array::<4>()?) as usize;
     // A count of more blocks than the bytes left can hold at their smallest cannot be true. And
     // nothing is reserved from a count, because a count that fits the bytes still names more
@@ -397,6 +407,7 @@ pub fn decode(bytes: &[u8]) -> Result<Snapshot, SnapshotProblem> {
     Ok(Snapshot {
         written,
         identity,
+        anchors,
         blocks,
     })
 }
@@ -616,6 +627,7 @@ mod tests {
         Snapshot {
             written,
             identity: b"an identity".to_vec(),
+            anchors: b"some anchors".to_vec(),
             blocks: vec![
                 Block {
                     name: name("www.example.com"),
@@ -679,6 +691,12 @@ mod tests {
         bytes[..bytes.len() - CHECKSUM].to_vec()
     }
 
+    /// Where the count of names starts: after the magic, the version, the moment of the write, and
+    /// the two fields of a length and bytes.
+    fn count_at(snapshot: &Snapshot) -> usize {
+        4 + 2 + 8 + 4 + snapshot.identity.len() + 4 + snapshot.anchors.len()
+    }
+
     #[test]
     fn a_snapshot_round_trips() {
         let snapshot = sample();
@@ -686,6 +704,7 @@ mod tests {
         let read = decode(&bytes).unwrap();
         assert_eq!(read.written, snapshot.written);
         assert_eq!(read.identity, snapshot.identity);
+        assert_eq!(read.anchors, snapshot.anchors);
         assert_eq!(read, snapshot);
         assert_eq!(
             encode(&read),
@@ -715,10 +734,10 @@ mod tests {
     #[test]
     fn another_version_is_refused() {
         let mut body = body_of(&encode(&sample()));
-        body[4] = 3;
+        body[4] = 2;
         assert_eq!(
             decode(&sealed(body)),
-            Err(SnapshotProblem::Version { found: 3 })
+            Err(SnapshotProblem::Version { found: 2 })
         );
     }
 
@@ -736,7 +755,7 @@ mod tests {
     fn a_count_past_the_bytes_left_is_refused() {
         let snapshot = sample();
         let mut body = body_of(&encode(&snapshot));
-        let at = 4 + 2 + 8 + 4 + snapshot.identity.len();
+        let at = count_at(&snapshot);
         body[at..at + 4].copy_from_slice(&u32::MAX.to_le_bytes());
         assert!(matches!(
             decode(&sealed(body)),
@@ -777,17 +796,7 @@ mod tests {
             ..sample()
         };
         let body = body_of(&encode(&snapshot));
-        let value = 4
-            + 2
-            + 8
-            + 4
-            + snapshot.identity.len()
-            + 4
-            + name("gone.example.com").wire_len()
-            + 2
-            + 1
-            + 4
-            + 2;
+        let value = count_at(&snapshot) + 4 + name("gone.example.com").wire_len() + 2 + 1 + 4 + 2;
         let mut kind = body.clone();
         kind[value] = 4;
         assert_eq!(
@@ -829,7 +838,7 @@ mod tests {
         };
         swapped.extend_from_slice(&one(&block.values[1]));
         swapped.extend_from_slice(&one(&block.values[0]));
-        let head = 4 + 2 + 8 + 4 + snapshot.identity.len() + 4;
+        let head = count_at(&snapshot) + 4;
         let mut file = body[..head].to_vec();
         file.extend_from_slice(&swapped);
         assert_eq!(decode(&sealed(file)), Err(SnapshotProblem::NotItsOwn));
@@ -843,7 +852,7 @@ mod tests {
             .join("fuzz/regressions/snapshot_decode");
         std::fs::create_dir_all(&dir).unwrap();
         let snapshot = sample();
-        let head = 4 + 2 + 8 + 4 + snapshot.identity.len();
+        let head = count_at(&snapshot);
         // A count of every name a u32 holds, which a decoder that believed it would allocate.
         let mut body = body_of(&encode(&snapshot));
         body[head..head + 4].copy_from_slice(&u32::MAX.to_le_bytes());
@@ -895,7 +904,7 @@ mod tests {
     fn a_count_that_fits_the_bytes_but_not_the_blocks_is_refused() {
         let snapshot = sample();
         let mut body = body_of(&encode(&snapshot));
-        let at = 4 + 2 + 8 + 4 + snapshot.identity.len();
+        let at = count_at(&snapshot);
         let left = u32::try_from(body.len() - at - 4).unwrap();
         body[at..at + 4].copy_from_slice(&left.to_le_bytes());
         assert!(matches!(

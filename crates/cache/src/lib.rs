@@ -1066,11 +1066,12 @@ impl Cache {
     /// capped at the stored time to live, because an entry inserted during the walk expires later
     /// than the pair allows. A value past the stale window, a failure, and an entry that arrived
     /// before `since` stay out. `since` is the moment `store_names` last came on, so no name asked
-    /// while it was off reaches the disk.
+    /// while it was off reaches the disk. `identity` and `anchors` go into the header as they are.
     pub fn write_snapshot(
         &self,
         generation: Generation,
         identity: Vec<u8>,
+        anchors: Vec<u8>,
         since: Option<Instant>,
     ) -> Vec<u8> {
         // The wall clock first. A pause between the two reads then makes the wall moment earlier
@@ -1157,6 +1158,7 @@ impl Cache {
         snapshot::encode(&snapshot::Snapshot {
             written,
             identity,
+            anchors,
             blocks,
         })
     }
@@ -2150,7 +2152,12 @@ mod tests {
             now
         ));
 
-        let bytes = cache.write_snapshot(Generation::INITIAL, b"an identity".to_vec(), None);
+        let bytes = cache.write_snapshot(
+            Generation::INITIAL,
+            b"an identity".to_vec(),
+            Vec::new(),
+            None,
+        );
         let read = snapshot::decode(&bytes).expect("the file this build wrote");
         assert_eq!(
             read.blocks.len(),
@@ -4383,7 +4390,8 @@ mod tests {
         cache.record(&key(&gone));
         assert!(deny_name(&cache, &gone, 200, now));
 
-        let bytes = cache.write_snapshot(Generation::INITIAL, b"identity".to_vec(), None);
+        let bytes =
+            cache.write_snapshot(Generation::INITIAL, b"identity".to_vec(), Vec::new(), None);
         let (_, restored) = restore_into(&bytes);
         assert_eq!(restored.filed, 1, "the bare denial alone: {restored:?}");
     }
@@ -4395,7 +4403,8 @@ mod tests {
         let cache = snapshot_cache();
         let now = Instant::now();
         filled(&cache, now);
-        let bytes = cache.write_snapshot(Generation::INITIAL, b"identity".to_vec(), None);
+        let bytes =
+            cache.write_snapshot(Generation::INITIAL, b"identity".to_vec(), Vec::new(), None);
         let (fresh, restored) = restore_into(&bytes);
         assert_eq!(restored.filed, 3, "{restored:?}");
         let later = Instant::now();
@@ -4435,8 +4444,13 @@ mod tests {
             Kept::UNCHECKED,
             now
         ));
-        let read = snapshot::decode(&cache.write_snapshot(Generation::INITIAL, Vec::new(), None))
-            .expect("a file");
+        let read = snapshot::decode(&cache.write_snapshot(
+            Generation::INITIAL,
+            Vec::new(),
+            Vec::new(),
+            None,
+        ))
+        .expect("a file");
         assert!(read.blocks.is_empty(), "{read:?}");
     }
 
@@ -4447,8 +4461,13 @@ mod tests {
         let cache = snapshot_cache();
         let now = Instant::now();
         filled(&cache, now);
-        let read = snapshot::decode(&cache.write_snapshot(Generation::INITIAL, Vec::new(), None))
-            .expect("a file");
+        let read = snapshot::decode(&cache.write_snapshot(
+            Generation::INITIAL,
+            Vec::new(),
+            Vec::new(),
+            None,
+        ))
+        .expect("a file");
 
         let fresh = snapshot_cache();
         assert!(miss_then_insert(&fresh, addresses(EXAMPLE, 60, 1), now));
@@ -4480,7 +4499,7 @@ mod tests {
         let now = Instant::now();
         let mut read = snapshot::decode(&{
             assert!(miss_then_insert(&cache, addresses(EXAMPLE, 300, 1), now));
-            cache.write_snapshot(Generation::INITIAL, Vec::new(), None)
+            cache.write_snapshot(Generation::INITIAL, Vec::new(), Vec::new(), None)
         })
         .unwrap();
         // Expired twenty seconds ago, inside the minute of the window; and a second name past it.
@@ -4520,8 +4539,13 @@ mod tests {
     #[test]
     fn a_clock_behind_the_write_refuses_the_file() {
         let cache = snapshot_cache();
-        let mut read =
-            snapshot::decode(&cache.write_snapshot(Generation::INITIAL, Vec::new(), None)).unwrap();
+        let mut read = snapshot::decode(&cache.write_snapshot(
+            Generation::INITIAL,
+            Vec::new(),
+            Vec::new(),
+            None,
+        ))
+        .unwrap();
         read.written += 3_600;
         assert_eq!(
             snapshot_cache().restore(&read, Generation::INITIAL, || true),
@@ -4535,8 +4559,13 @@ mod tests {
         let cache = snapshot_cache();
         let now = Instant::now();
         assert!(miss_then_insert(&cache, addresses(EXAMPLE, 3_000, 1), now));
-        let read =
-            snapshot::decode(&cache.write_snapshot(Generation::INITIAL, Vec::new(), None)).unwrap();
+        let read = snapshot::decode(&cache.write_snapshot(
+            Generation::INITIAL,
+            Vec::new(),
+            Vec::new(),
+            None,
+        ))
+        .unwrap();
         let on = StaleLimits::new(Ttl::new(60).unwrap(), Ttl::new(30).unwrap()).unwrap();
         let fresh = Cache::with_shards(
             1,
@@ -4567,8 +4596,13 @@ mod tests {
         let cache = snapshot_cache();
         let now = Instant::now();
         filled(&cache, now);
-        let mut read =
-            snapshot::decode(&cache.write_snapshot(Generation::INITIAL, Vec::new(), None)).unwrap();
+        let mut read = snapshot::decode(&cache.write_snapshot(
+            Generation::INITIAL,
+            Vec::new(),
+            Vec::new(),
+            None,
+        ))
+        .unwrap();
         let denial = read
             .blocks
             .iter()
@@ -4594,8 +4628,13 @@ mod tests {
         let cache = snapshot_cache();
         let now = Instant::now();
         filled(&cache, now);
-        let read =
-            snapshot::decode(&cache.write_snapshot(Generation::INITIAL, Vec::new(), None)).unwrap();
+        let read = snapshot::decode(&cache.write_snapshot(
+            Generation::INITIAL,
+            Vec::new(),
+            Vec::new(),
+            None,
+        ))
+        .unwrap();
         let mut left = 1;
         let restored = snapshot_cache()
             .restore(&read, Generation::INITIAL, || {
@@ -4615,6 +4654,7 @@ mod tests {
         assert!(miss_then_insert(&cache, addresses(EXAMPLE, 300, 1), now));
         let read = snapshot::decode(&cache.write_snapshot(
             Generation::INITIAL,
+            Vec::new(),
             Vec::new(),
             Some(Instant::now() + Duration::from_secs(1)),
         ))
@@ -4641,7 +4681,7 @@ mod tests {
             let wire = host(n);
             miss_then_insert(&cache, addresses(&wire, 300, 1), now);
         }
-        let bytes = cache.write_snapshot(Generation::INITIAL, Vec::new(), None);
+        let bytes = cache.write_snapshot(Generation::INITIAL, Vec::new(), Vec::new(), None);
         assert!(
             (bytes.len() as u64) < cache.snapshot_limit() / 2,
             "{} bytes against a limit of {}",
@@ -4664,7 +4704,7 @@ mod tests {
             n += 1;
         }
         let started = Instant::now();
-        let bytes = cache.write_snapshot(Generation::INITIAL, Vec::new(), None);
+        let bytes = cache.write_snapshot(Generation::INITIAL, Vec::new(), Vec::new(), None);
         let whole = started.elapsed();
         let mut longest = Duration::ZERO;
         for shard in &cache.shards {

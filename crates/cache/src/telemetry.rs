@@ -76,7 +76,8 @@ pub const SNAPSHOT_BYTES: &str = "dns_cache_snapshot_bytes";
 pub const SNAPSHOT_LAST_WRITE: &str = "dns_cache_snapshot_last_write_timestamp_seconds";
 
 /// Snapshots a load refused, labelled `reason`: one per kind of `SnapshotProblem`, `too_large`,
-/// `clock_behind`, and `identity` for a file another configuration wrote.
+/// `clock_behind`, `identity` for a file another configuration wrote, and `anchors` for a file
+/// written under other trust anchors.
 pub const SNAPSHOT_REFUSED: &str = "dns_cache_snapshot_refused_total";
 
 /// What a restore did, labelled `result`: `restored`, `expired`, `denial_dropped`,

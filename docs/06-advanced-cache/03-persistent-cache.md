@@ -79,9 +79,10 @@ inside keep DNS wire form, which is network byte order.
 
 ```text
 magic        4 bytes  "ARCS"
-version      u16      2
+version      u16      3
 written      i64      wall-clock seconds since the Unix epoch, taken once per write
 identity     u32 length, then that many bytes ("The configuration identity" below)
+anchors      u32 length, then that many bytes ("DNSSEC state" below)
 names        u32      how many name blocks follow
 name block, repeated:
   name       the owner name in DNS wire form, uncompressed
@@ -109,9 +110,9 @@ The records are in DNS wire form, written by `Record::write` and read by `Record
 the parser seven fuzz targets already test. A record type this build does not know round-trips as
 bytes. That is the rule of [RFC 3597](https://datatracker.ietf.org/doc/html/rfc3597).
 
-Version 2 is what phase 07 writes. A set of kind 1 writes its own records, and then the RRSIG
-records over it. A signature is part of the set it covers. The load splits them back.
-The state byte holds the states a load can keep. A Bogus entry is a failure entry, and no failure
+Version 2 is what phase 07 wrote first, and version 3 adds the `anchors` field. A set of kind 1
+writes its own records, and then the RRSIG records over it. A signature is part of the set it
+covers. The load splits them back. The state byte holds the states a load can keep. A Bogus entry is a failure entry, and no failure
 is written. An Indeterminate one is a fact about one moment of this server. The load drops a Secure
 set past its earliest signature, and caps the rest by what is left of it
 (`07-dnssec-validation/01-chain-of-trust.md`).
@@ -125,7 +126,7 @@ The decoder keeps these rules, in this order:
    to memory. A test fills a cache with them and holds the file under half that limit.
 2. The checksum is tested before any length inside the file is believed, as in
    `blocklist::artifact::decode`.
-3. The version must be 2. A file of another version is refused, and that costs one cold start.
+3. The version must be 3. A file of another version is refused, and that costs one cold start.
 4. Every count is tested against the bytes left. Nothing is allocated from a count before that
    test.
 5. Each name block, once read, is written again and compared with the bytes it came from. That one
@@ -387,6 +388,10 @@ cache. Phase 07 took over this format at version 2, and it did five things:
 - **Add each input of a proof to `AnswerIdentity`.** That means `dnssec` on each `[[forward]]`, the
   trust anchors in force, and the negative trust anchors. A trust anchor rollover between the write
   and the load then refuses the file.
+  What was built: the trust anchors are state rather than configuration, so they are a header field
+  of their own, `anchors`, at version 3. `TrustAnchors::to_bytes` writes them, with the keys sorted,
+  and a load compares them byte for byte (`07-dnssec-validation/04-trust-anchors.md`). With
+  validation off, the field is empty.
 - **Keep the signature records of a secure set in the set.** A set of kind 1 writes its own records
   and then the RRSIG records over it. The load splits them back. The restore reads their
   Signature Expiration. It drops a secure entry whose signature expired, and caps the TTL of the
@@ -461,7 +466,7 @@ the interval to cut the wear.
 | `dns_cache_snapshot_writes_total`                 | counter | `outcome`: `written` or `failed`                               |
 | `dns_cache_snapshot_bytes`                        | gauge   | none. The size of the last file written                        |
 | `dns_cache_snapshot_last_write_timestamp_seconds` | gauge   | none. Unix time of the last write that succeeded               |
-| `dns_cache_snapshot_refused_total`                | counter | `reason`: one per variant of `SnapshotProblem`, and `identity` |
+| `dns_cache_snapshot_refused_total`                | counter | `reason`: one per variant of `SnapshotProblem`, `identity` and `anchors` |
 | `dns_cache_restored_total`                        | counter | `result`: `restored`, `expired`, `denial_dropped`, `not_admitted`, `flushed` |
 
 The names live in `cache::telemetry`, beside `dns_cache_refused_total`. A graph of the last write
@@ -483,10 +488,12 @@ the next write replaces it.
 | `Block`                    | A name block is not one that the encoder writes               |
 | `ClockBehind`              | The wall clock reads earlier than the time of the write       |
 | `identity`, the pipeline's | Another configuration wrote it                                |
+| `anchors`, the pipeline's  | The server wrote it under other trust anchors                 |
 
-The last one is not a problem of the file, so it is a pipeline refusal rather than a variant of
-`SnapshotProblem`. It is the ordinary result of an edit made while the server was stopped. So its
-log line is at the info level, and the rest are warnings.
+The last two are not problems of the file, so they are pipeline refusals rather than variants of
+`SnapshotProblem`. The first is the ordinary result of an edit made while the server was stopped.
+The second follows a change of the root's keys. So their log lines are at the info level, and the
+rest are warnings.
 
 ### The hazards
 
@@ -499,7 +506,7 @@ log line is at the info level, and the rest are warnings.
 | A flush, then a crash before the next write                    | The flushed names come back                                                                   | A flush deletes the file before it answers                                                           |
 | The file names which sites the house visits                    | Somebody who reads the state root reads the list                                              | `store_names = false` deletes it. It holds no client. No backup carries it                            |
 | Somebody writes a file of their own                            | The cache serves what they wrote                                                              | The state root's permissions. BLAKE3 finds damage and not a forger. That writer can edit the configuration too |
-| DNSSEC state outlives its anchors or its signatures            | A secure answer that is no longer secure                                                      | Phase 07's rules above                                                                                |
+| DNSSEC state outlives its anchors or its signatures            | A secure answer that is no longer secure                                                      | Phase 07's rules above. The `anchors` field refuses a file of other anchors                           |
 | The recursive mode loses its zone cuts                         | A restored NXDOMAIN reaches below a cut                                                       | The restore drops every name-wide denial in that mode                                                 |
 | An SD card wears                                               | One file write per interval                                                                   | `cache_snapshot_minutes`                                                                              |
 | The start peaks in memory                                      | The file and the entries it holds are in memory together                                     | `Cache::snapshot_limit`. The bytes go before the restore fills the cache                             |
