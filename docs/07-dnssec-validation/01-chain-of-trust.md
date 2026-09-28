@@ -494,18 +494,22 @@ pub enum Chased {
 }
 
 impl Chase {
-    pub fn new(reply: &Message<'_>, question: &Question<'_>, speaker: Speaker, trust: &Trust<'_>) -> Self;
+    pub fn new(reply: &Message<'_>, question: &Question<'_>, speaker: Speaker) -> Self;
     pub fn next(&mut self, trust: &Trust<'_>, now: Instant) -> Chased;
     /// `None` where the question got no reply.
-    pub fn hear(&mut self, asked: &Question<'_>, reply: Option<&Message<'_>>, trust: &Trust<'_>, now: Instant);
+    pub fn hear(&mut self, asked: &Question<'_>, reply: Option<&Message<'_>>);
 }
 
 /// What the machine reads beside the reply.
 pub struct Trust<'a> {
-    pub anchors: &'a Anchors,                 // `04-trust-anchors.md`
+    pub anchors: &'a TrustAnchors,            // `04-trust-anchors.md`
     pub chains: &'a dyn Fn(&Name<'_>) -> &'a Chain, // the store of the route that holds a zone
     pub cuts: Option<&'a Delegations>,        // the walk's cuts, with the DS evidence of each
     pub wall: Wall,                           // `05-clock-sanity-gate.md`, below
+    pub negative: &'a NegativeAnchors,        // the NTAs that stand, `04-trust-anchors.md`
+    pub system_time: SystemTime,              // the moment `wall` was read, which NTAs end by
+    pub support: Support,                     // `02-signature-validation.md`
+    pub failure_ttl: Duration,                // the lifetime of a Bogus link
 }
 
 pub struct Verdict {
@@ -529,6 +533,12 @@ pub struct Judged {
 judges against that time, and a failure on the times is Bogus. `Wall::Unconfirmed(SerialTime)`
 judges against it too. A failure on the times alone there is `Indeterminate(Undecided::Clock)`, and a
 Secure set lives `INDETERMINATE_TTL` at most. `Wall::Implausible` judges nothing.
+
+What was built differs from the first sketch in three places. `new` and `hear` take no `Trust`,
+because they only record: every rule runs in `next`. `Trust` holds `TrustAnchors`, which the driver
+loads from `Anchors` once per chase, so one chase reads one trust point. And `Trust` gained the four
+fields that the judgement reads and that the first sketch left out: the NTAs with the time they end
+by, the supported algorithms, and the lifetime of a Bogus link.
 
 `Trust::chains` is a closure rather than a trait, because the pipeline is the one caller that has
 more than one store. It answers the store of the route that holds a zone. ADR-006 asks for no trait
@@ -577,6 +587,25 @@ cache. A client that asks for a DNSKEY set gets its own resolution, judged like 
    - **No reply, or a failure code**, makes the chase `Unresolvable`.
 5. **The store again.** The link goes into the store with the lifetime of its row above.
 
+What was built adds a step and fixes four details:
+
+- **An Insecure zone above.** Before step 3, the nearest zone above Z that the chase or the store
+  knows decides where it is Insecure. Every zone below an Insecure one is Insecure too (RFC 4035
+  section 5.2), so no DS question is spent on it. Without this, an unsigned DS reply sent the chase
+  up one label at a time, a question for each.
+- **The cut's evidence is dropped** by `Delegations::forget_signer`, which leaves the servers in
+  place. It drops the evidence only where it is still the copy that failed, so newer evidence
+  stays. A chase also keeps the zones whose cut evidence failed, so it asks `Z DS` rather than read
+  the evidence again.
+- **No known cut between.** A DS set, or a proof of no DS, signed by a zone above a cut that a
+  store knows is the data of that cut's zone. A signature from further up is a replay, so Z is
+  `Bogus(Fault::SignerOutside)`. This is the rule of `holds` for an answer, applied to Z.
+- **The zone of a proof is known before its plan.** `denial::proof_zone` names the zone whose keys
+  check a proof, with no hash spent. The chase establishes it and then plans once, so a chase that
+  goes on after a question does not hash the NSEC3 names twice.
+- **The machine keeps each judged set.** A chase that goes on after a question judges only the sets
+  that waited, so no signature is checked twice.
+
 The recursion ends at an anchor, because the root has one. Each step asks at most two questions. A
 cold chain from the root to a zone three cuts deep asks six.
 
@@ -604,16 +633,26 @@ Each set is judged on its own:
 - **An alias.** Each CNAME of a chain is a set of its own, judged in its own zone. The chain is only
   as strong as its weakest link, which `Validation::weakest` says.
 - **A CNAME that a DNAME made.** It carries no signature of its own, and RFC 4035 section 3.2.3
-  allows that. It takes the state of the DNAME, where `resolver::cacheable` shows that the DNAME
-  explains it. That test exists already, as `Reached::explains_a_step`.
+  allows that. It takes the state of the DNAME, where the DNAME explains it. What was built reads
+  that in `Chase` with `Name::rewritten`, the rule of `Reached::explains_a_step` in `pipeline`. A
+  CNAME that no signed DNAME of the answer explains is judged as an unsigned set.
 - **A wildcard answer.** The Labels field of the RRSIG is smaller than the owner's label count.
   `02-signature-validation.md` validates the signature over the wildcard name, and
   `03-denial-of-existence.md` proves that no closer name exists. Both are needed for Secure.
 - **A question of type ANY.** Every set at the name is judged, and the answer is Secure only where
-  all of them are (RFC 6840 section 4.2). Nothing of it is cached, as today.
+  all of them are (RFC 6840 section 4.2). Nothing of it is cached, as today. A CNAME at the name
+  answers it, as in `Step::read`, so no denial is added at the CNAME's target.
 - **A question of type RRSIG.** Nobody signs a signature record, so Chase judges nothing. The answer
   goes to the client with AD clear, as `Unchecked`. It is not cached. `resolver::cacheable` refuses
   it as it refuses ANY. Review found that the first version kept it as a set of the RRSIG type.
+- **A denial.** A reply with no set of the question's type at the name its aliases end at is a
+  denial of that name: `Claim::NoName` for NXDOMAIN and `Claim::NoData` otherwise. The deepest SOA
+  above the name is the one read. The SOA of the proof's zone
+  is checked with the same keys, and its RFC 2308 lifetime caps the denial's. A denial that nothing
+  signed takes the state of the zone of its name, found as for an unsigned set.
+
+Where several signers sign one set and none succeeds, the first signer's state stands. The walk's
+speaker rule binds a proof too: its zone is the zone asked or below it.
 
 A question in a zone under a negative trust anchor, or under a `[[forward]]` with
 `dnssec = "insecure"`, starts no chase. Every set is `Insecure(Unsigned::Operator)`. A validating
@@ -632,8 +671,14 @@ A hostile zone can make a chain long and a signature slow. This file bounds the 
 `Bogus(Fault::Budget)`: Extended DNS Error 6, with the limit named in the extra text. It is held as
 a failure entry like any other Bogus answer.
 
-- One chase asks 24 chain questions at most. A chain from the root to a zone twelve cuts deep then
-  fits cold. The reverse tree of IPv6 is the deepest real case, at about seven cuts.
+- One chase asks 24 chain questions at most, `MOST_QUESTIONS`. A chain from the root to a zone
+  twelve cuts deep then fits cold. The reverse tree of IPv6 is the deepest real case, at about
+  seven cuts. A question asked again before its reply counts once.
+- The crypto budget of one resolution goes into each chase with `Chase::with_budget` and comes
+  back with `Chase::into_budget`, so the chases of one walk share it. A zone that ends
+  `Bogus(Fault::Budget)` leaves no link in the store, because the spent budget is the resolution's,
+  not the zone's.
+- A link proved under `Wall::Unconfirmed` lives `INDETERMINATE_TTL` at most, as the answer does.
 - In the walk, each chain question also spends from the walk's own query budget, the 64 queries of
   `05-recursive-resolver/01-iterative-resolution.md`. The chain is part of the resolution.
 - In the forwarding mode, the chain questions run inside the resolution's deadline,
@@ -1056,7 +1101,7 @@ The order is the build order. Each line is one commit.
       RRSIG type keeps nothing.
 - [x] `resolver::Chain` and `Link`, with the lifetimes above, a byte bound, shards and eviction, and
       a single flight per chain question. The flood test that holds the bound.
-- [ ] `Chase` with `Speaker`, `Chased`, `Trust` and `Verdict`: establishing a zone by the five steps,
+- [x] `Chase` with `Speaker`, `Chased`, `Trust` and `Verdict`: establishing a zone by the five steps,
       with this file's faults, and judging each kind of set above. Every rule a test with
       hand-written messages and fixed keys. It needs four parts that other files own:
       `ZoneKeys` and `CandidateKeys` from `02-signature-validation.md`, the proof readers of
@@ -1065,8 +1110,12 @@ The order is the build order. Each line is one commit.
       this against a validator that the test controls. That validator exists only for tests, and the
       real check replaces it. So the leaf tasks of those four files come first. This task follows
       them, with the real parts. Its commit removes the `dead_code` allowance on
-      `ZoneKeys::from_secure` in `crates/resolver/src/keys.rs`.
-- [ ] The budget of 24 chain questions, and `Chased::Unresolvable` past it.
+      `ZoneKeys::from_secure` in `crates/resolver/src/keys.rs`. What was built is
+      `crates/resolver/src/chase.rs`, with 20 tests on a tree the test signs: a root with its
+      anchor, and `example` below it. The design sections above name where it differs from the
+      plan. `Fault` gained `Signature`, `Expired` and `NotYetValid`, the faults of a signature that
+      fails. `Delegations::forget_signer` drops cut evidence that failed.
+- [x] The budget of 24 chain questions, and `Chased::Unresolvable` past it.
 - [x] `Step::read` keeping the DS set, its RRSIG and the no-DS proof of a referral. `Signer` holds
       `Known<RecordSet>` with its own lifetimes, `Signer::Unsigned` names its field `evidence`, and `Delegation::live` reads an expired one as
       `Unknown`. `Delegation::new` takes a `Signer`, and `Delegation::absorb` takes an incoming one
@@ -1081,7 +1130,8 @@ The order is the build order. Each line is one commit.
       the walk's budget, and `Iteration::resolve` answering with the `Verdict`. A reply is judged
       where it is read, with the evidence of that reply. So `Step::Restart` gains the evidence of
       the alias's zone here, for a wildcard alias to another zone. Evidence is never carried from
-      one reply to the next.
+      one reply to the next. A Bogus reply whose proof comes back `Missing` asks one more server of
+      the zone, within the walk's budget (`03-denial-of-existence.md`).
 - [ ] `Iteration::remember` judging a denial before it writes it.
 - [ ] The priming query with DO, and a Bogus root NS set read as a useless reply.
 - [ ] The forwarding driver in `pipeline`: a chase in `Forwarder::forward`, chain questions routed by

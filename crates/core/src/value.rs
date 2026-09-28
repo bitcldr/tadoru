@@ -438,6 +438,12 @@ pub enum Unsigned {
 /// (`07-dnssec-validation/02-signature-validation.md`, `03-denial-of-existence.md`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Fault {
+    /// Every signature over the set failed with a trusted key (`02-signature-validation.md`).
+    Signature,
+    /// The only signatures ended before now.
+    Expired,
+    /// The only signatures start after now.
+    NotYetValid,
     /// A set in a Secure zone carries no signature.
     RrsigsMissing,
     /// No DNSKEY record matches a DS record the parent holds.
@@ -751,11 +757,16 @@ mod tests {
             all.push(Validation::Insecure(reason));
         }
         for fault in [
+            Fault::Signature,
+            Fault::Expired,
+            Fault::NotYetValid,
             Fault::RrsigsMissing,
             Fault::DnskeyMissing,
             Fault::NoZoneKey,
             Fault::DsMismatch,
             Fault::SignerOutside,
+            Fault::NsecMissing,
+            Fault::Budget,
         ] {
             all.push(Validation::Bogus(fault));
         }

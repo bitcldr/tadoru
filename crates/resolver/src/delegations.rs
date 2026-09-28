@@ -22,7 +22,7 @@ use dns_proto::{Class, Name, RData, RecordType};
 use ariadne_core::RecordSet;
 use ariadne_core::cached::{BelowNames, Cut, CutServer, CutTotals, Flush};
 
-use crate::delegation::{Delegation, Known, Source};
+use crate::delegation::{Delegation, Known, Signer, Source};
 
 /// How many entries an eviction looks at before choosing one. The answer cache uses the same
 /// number for the same reason: close to the true choice, at a constant cost, and without the
@@ -285,6 +285,15 @@ impl Delegations {
             at = zone.parent().map(Name::into_owned);
         }
         None
+    }
+
+    /// Drop the DS evidence held for the zone at `apex`, where it is still `failed`, the evidence
+    /// that failed its check. The next chase asks the parent for the DS set, so a forged referral
+    /// does not hold the zone Bogus after the attacker is gone
+    /// (`07-dnssec-validation/01-chain-of-trust.md`). Newer evidence and the servers stay.
+    pub fn forget_signer(&self, apex: &Name<'_>, failed: &Signer) {
+        let apex = apex.clone().into_owned();
+        self.write(&apex).forget_signer(&apex, failed);
     }
 
     /// Whether the store holds a zone cut at `name`, live or not.
@@ -625,9 +634,7 @@ impl Shard {
         let mut bytes = merged.heap_size() + apex.wire_len();
         // Evidence too large for a share is left out rather than the delegation refused whole. The
         // chase asks for the DS set then, and the walk still has the servers.
-        if bytes > self.budget / LARGEST_SHARE
-            && merged.signer() != &crate::delegation::Signer::Unknown
-        {
+        if bytes > self.budget / LARGEST_SHARE && merged.signer() != &Signer::Unknown {
             merged = merged.without_signer();
             bytes = merged.heap_size() + apex.wire_len();
         }
@@ -678,6 +685,19 @@ impl Shard {
         }
         self.evict_to_budget(&apex, now, tick);
         self.zones.contains_key(&apex)
+    }
+
+    fn forget_signer(&mut self, apex: &Name<'static>, failed: &Signer) {
+        let Some(held) = self.zones.get_mut(apex) else {
+            return;
+        };
+        if held.delegation.signer() != failed {
+            return;
+        }
+        held.delegation = held.delegation.clone().without_signer();
+        let bytes = held.delegation.heap_size() + apex.wire_len();
+        self.bytes = self.bytes - held.bytes + bytes;
+        held.bytes = bytes;
     }
 
     /// Merge one address set into the delegation held for `apex`, under the same bounds as a whole

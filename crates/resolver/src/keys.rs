@@ -346,8 +346,6 @@ impl ZoneKeys {
     /// Keys from a DNSKEY set that a store already holds as secure. Crate-private: only the chain
     /// store of `01-chain-of-trust.md` calls it, with a set it proved. A set that arrives on the wire
     /// becomes `ZoneKeys` through `CandidateKeys::authenticate` alone.
-    // `Chase` of `01-chain-of-trust.md` is the first caller, and its commit removes this allowance.
-    #[cfg_attr(not(test), allow(dead_code))]
     pub(crate) fn from_secure(set: &RecordSet, support: Support) -> Option<Self> {
         CandidateKeys::new(set, support).map(Self)
     }
@@ -355,6 +353,11 @@ impl ZoneKeys {
     /// The zone whose apex holds the keys.
     pub fn zone(&self) -> &Name<'static> {
         self.0.zone()
+    }
+
+    /// The DNSKEY set the keys came from, for the chain store.
+    pub(crate) fn set(&self) -> &RecordSet {
+        self.0.set()
     }
 }
 

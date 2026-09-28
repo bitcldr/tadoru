@@ -126,6 +126,11 @@ impl<'e> Plan<'e> {
         &self.uses
     }
 
+    /// The zone whose keys check the plan: the signer of every set it uses.
+    pub fn zone(&self) -> &Name<'static> {
+        &self.zone
+    }
+
     /// Check the signature of each set of `uses` with the keys of the plan's zone, and give the
     /// result. The plan checks the sets itself, so no result of another set can stand in for one.
     /// A set that came from a wildcard expansion is refused: a denial record is never synthesized
@@ -193,6 +198,24 @@ impl<'e> Plan<'e> {
     }
 }
 
+/// The zone whose sets [`plan`] reads for `claim`, with no hash and no signature spent: the longest
+/// signer that is an ancestor of the name, or the name itself. For DS and for an unsigned cut it is
+/// the longest proper ancestor. The chase establishes this zone before it plans.
+pub fn proof_zone<'e>(claim: &Claim<'_>, evidence: &'e Evidence) -> Option<&'e Name<'static>> {
+    let name = claim.name();
+    // The root has no parent, so the root zone itself answers for DS at the root.
+    let parent_side = claim.proved_by_the_parent() && !name.is_root();
+    evidence
+        .sets()
+        .iter()
+        .filter_map(|set| set.signatures().first().map(|rrsig| rrsig.signer_name()))
+        .filter(|signer| match parent_side {
+            true => name != *signer && name.is_subdomain_of(signer),
+            false => name.is_subdomain_of(signer),
+        })
+        .max_by_key(|signer| signer.label_count())
+}
+
 /// Which sets would prove `claim`. No signature is checked here.
 ///
 /// One zone per proof. The sets are grouped by the Signer's Name of their signatures, and the group
@@ -205,14 +228,7 @@ pub fn plan<'e>(
     evidence: &'e Evidence,
     budget: &mut CryptoBudget,
 ) -> Result<Plan<'e>, Unproven> {
-    let name = claim.name();
-    let parent_side = claim.proved_by_the_parent();
     let signer_of = |set: &&'e RecordSet| set.signatures().first().map(|rrsig| rrsig.signer_name());
-    // The root has no parent, so the root zone itself answers for DS at the root.
-    let eligible = |signer: &Name<'_>| match parent_side && !name.is_root() {
-        true => name != signer && name.is_subdomain_of(signer),
-        false => name.is_subdomain_of(signer),
-    };
     if let Claim::Wildcard {
         name,
         closest_encloser,
@@ -221,13 +237,7 @@ pub fn plan<'e>(
     {
         return Err(Unproven::Missing);
     }
-    let zone = evidence
-        .sets()
-        .iter()
-        .filter_map(|set| signer_of(&set))
-        .filter(|signer| eligible(signer))
-        .max_by_key(|signer| signer.label_count())
-        .ok_or(Unproven::Missing)?;
+    let zone = proof_zone(&claim, evidence).ok_or(Unproven::Missing)?;
     // A denial set holds one record. Two at one owner are ambiguous: the signature covers the set
     // in canonical order, and which record a reader takes first is the order of the reply.
     let group: Vec<&'e RecordSet> = evidence
