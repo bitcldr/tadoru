@@ -168,7 +168,7 @@ impl DnskeyFlags {
 ///
 /// A Protocol other than 3 still parses and writes back. RFC 4034 section 2.1.2 makes such a key
 /// one a validator does not use, rather than the record malformed.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct Dnskey<'a> {
     flags: DnskeyFlags,
     protocol: u8,
@@ -258,7 +258,7 @@ impl<'a> Dnskey<'a> {
 /// The case of the Signer's Name is kept as it arrived. A name that arrived compressed is written
 /// in full, so the payload's bytes change and its meaning does not. The canonical form, which
 /// lowercases the name, belongs to the check.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct Rrsig<'a> {
     type_covered: RecordType,
     algorithm: Algorithm,
@@ -402,7 +402,7 @@ impl<'a> Rrsig<'a> {
 }
 
 /// A digest of a child zone's key, which the parent holds (RFC 4034 section 5).
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct Ds<'a> {
     key_tag: u16,
     algorithm: Algorithm,
