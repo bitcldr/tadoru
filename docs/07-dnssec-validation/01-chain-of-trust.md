@@ -1264,7 +1264,10 @@ The order is the build order. Each line is one commit.
       own with the plain one. And a Bogus answer tailored to one network writes no shared entry.
 - [x] `INDETERMINATE_TTL` of 30 seconds in `cache`, applied at the write. It is applied with the
       lifetime of `Kept`, after the clamp.
-- [ ] `CachedAnswer::validation`, folded by `assemble`, `assemble_reaching` and `assemble_stale`.
+- [x] `CachedAnswer::validation`, folded by `assemble`, `assemble_reaching` and `assemble_stale`.
+      The three share one lookup, which folds the state of each link it reads. A denial above
+      the chain counts as `Unchecked` until `denial_above` returns its state, a task of
+      `03-denial-of-existence.md`. `from_cache` gives the pipeline's answer the folded state.
 - [ ] `Answer::validation`, `Answer::failed` set for a Bogus answer, and the writer's table above:
       AD by the state and the client's DO or AD bit, SERVFAIL for Bogus with CD clear, and the data
       with CD set. `Answer::validation` landed with the forwarding driver, and both drivers fill

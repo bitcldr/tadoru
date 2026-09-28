@@ -10,7 +10,7 @@
 
 use std::time::Instant;
 
-use ariadne_core::{CacheKey, Generation, Prefetch, Value};
+use ariadne_core::{CacheKey, Generation, Prefetch, Validation, Value};
 use cache::{Cache, Freshness};
 use dns_proto::{Name, Question, RData, Rcode, Record, RecordType, Ttl};
 
@@ -38,6 +38,10 @@ pub struct CachedAnswer {
     /// Whether this read claimed the one prefetch of a link's life, so the caller refreshes the
     /// question (`06-advanced-cache/02-prefetch.md`). Only a read given a rule claims.
     pub claimed: bool,
+    /// The weakest DNSSEC state of the links the answer is read from, folded the way `freshness`
+    /// is (`07-dnssec-validation/01-chain-of-trust.md`). A denial above the chain counts as
+    /// `Unchecked` until it carries its own state.
+    pub validation: Validation,
 }
 
 impl CachedAnswer {
@@ -204,6 +208,12 @@ pub fn due_at(
     Some(due)
 }
 
+/// `held` folded with the state of one more link: the weaker of the two, or the link's own where it
+/// is the first.
+fn folded(held: Option<Validation>, next: Validation) -> Validation {
+    held.map_or(next, |held| held.weakest(next))
+}
+
 /// Which data a lookup reads.
 #[derive(Debug, Clone, Copy)]
 enum Read<'a> {
@@ -228,6 +238,8 @@ fn lookup(
     let mut records: Vec<Record<'static>> = Vec::new();
     let mut wanted = question.name.clone().into_owned();
     let mut freshness = Freshness::Fresh;
+    // The weakest state of the links read so far, or `None` before the first.
+    let mut validation: Option<Validation> = None;
     // The first link found due, as the key and the type and the expiry that name its entry. Copied
     // for a due link alone, which is rare, so an ordinary hit allocates nothing new.
     let rule = match read {
@@ -271,6 +283,7 @@ fn lookup(
             if hit.freshness == Freshness::Stale {
                 freshness = Freshness::Stale;
             }
+            let validation = folded(validation, hit.validation);
             note_due(&key, question.qtype, &hit);
             return Some(match hit.value {
                 // Claimed only here, where the whole answer is positive. A due alias whose target
@@ -286,6 +299,7 @@ fn lookup(
                         authorities: Vec::new(),
                         freshness,
                         claimed,
+                        validation,
                     }
                 }
                 // The chain that reached the denial travels with it, because a
@@ -299,6 +313,7 @@ fn lookup(
                     authorities: vec![with_ttl(denial.soa, hit.ttl)],
                     freshness,
                     claimed: false,
+                    validation,
                 },
                 Value::NoRecordsOfThisType(denial) => CachedAnswer {
                     rcode: Rcode::NOERROR,
@@ -306,6 +321,7 @@ fn lookup(
                     authorities: vec![with_ttl(denial.soa, hit.ttl)],
                     freshness,
                     claimed: false,
+                    validation,
                 },
                 // Nobody answered last time, and RFC 9520 section 3.2 says to
                 // suppress the query that would ask again. The chain that
@@ -321,6 +337,7 @@ fn lookup(
                     authorities: Vec::new(),
                     freshness,
                     claimed: false,
+                    validation,
                 },
             });
         }
@@ -347,11 +364,13 @@ fn lookup(
                 authorities: vec![soa],
                 freshness,
                 claimed: false,
+                validation: folded(validation, Validation::Unchecked),
             });
         };
         if alias.freshness == Freshness::Stale {
             freshness = Freshness::Stale;
         }
+        validation = Some(folded(validation, alias.validation));
         note_due(&key, RecordType::CNAME, &alias);
         // One alias or none. A name with two of them is a reply the DNS does
         // not allow, and following one of two would answer half a question.
@@ -535,6 +554,62 @@ mod tests {
             Kept::UNCHECKED,
             now,
         ));
+    }
+
+    /// An answer read from the cache carries the weakest state of its links: an Insecure alias to
+    /// a Secure address is Insecure, and the Secure address alone is Secure.
+    #[test]
+    fn a_cached_answer_carries_the_weakest_state_of_its_links() {
+        let now = Instant::now();
+        let cache = cache();
+        let insecure = ariadne_core::Validation::Insecure(ariadne_core::Unsigned::Proved);
+        let alias_set = RecordSet::new(vec![alias(WWW, CDN, 300)]).unwrap();
+        assert!(cache.insert(
+            Generation::INITIAL,
+            alias_set,
+            insecure.kept().unwrap(),
+            now
+        ));
+        let target = RecordSet::new(vec![address(CDN, 1, 300)]).unwrap();
+        let rrsig = dns_proto::Rrsig::new(
+            RecordType::A,
+            dns_proto::Algorithm::ED25519,
+            3,
+            300,
+            2_000_000_000,
+            1_000_000_000,
+            7,
+            name(b"\x05other\x03com\x00"),
+            vec![0; 64],
+        );
+        let signature = Record::new(
+            name(CDN),
+            Class::IN,
+            Ttl::new(300).unwrap(),
+            RData::Rrsig(rrsig),
+        );
+        let signed = target.with_signatures(vec![signature]).unwrap();
+        let secure = ariadne_core::Validation::Secure.kept().unwrap();
+        assert!(cache.insert(Generation::INITIAL, signed, secure, now));
+
+        let through = assemble(
+            &cache,
+            &question(WWW, RecordType::A),
+            Generation::INITIAL,
+            None,
+            now,
+        )
+        .expect("the chain");
+        assert_eq!(through.validation, insecure);
+        let direct = assemble(
+            &cache,
+            &question(CDN, RecordType::A),
+            Generation::INITIAL,
+            None,
+            now,
+        )
+        .expect("the address");
+        assert_eq!(direct.validation, ariadne_core::Validation::Secure);
     }
 
     /// The late counter's walk: a positive, eligible link past its time to live, asked for in its
