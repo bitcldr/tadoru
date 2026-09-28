@@ -730,6 +730,24 @@ resolution mode. An answer from the old upstreams is not an answer from the new 
 server stops using what it cached under them. The next queries go to the new upstreams. This is
 expected, and nothing needs to change.
 
+## A signed zone answers without the AD bit
+
+A zone signed only with SHA-1 answers without the AD bit, and so does a zone signed only with
+Ed448. The server does not take a signature of either algorithm as proof. So it answers for such a zone as it
+answers for an unsigned zone: the records are there, and the AD bit is not. To see the algorithm of
+a zone, ask for its keys:
+
+```
+dig +dnssec example.com DNSKEY
+```
+
+The third number after `DNSKEY` is the algorithm. Algorithms 5 and 7 are RSA with SHA-1, which RFC
+9905 deprecates, and this server treats them as unsupported by default. If its answers must carry the
+AD bit, put `dnssec_sha1 = "validate"` in `server.toml`. After the change, the server stops using the
+answers it cached before, because the change decides what those answers prove.
+
+Algorithm 16 is Ed448, which this server does not check yet. No setting changes that.
+
 ## A start with an empty cache although a snapshot is there
 
 The server loads `cache/snapshot.bin` after a start, and a file it refuses costs one start with
@@ -744,9 +762,9 @@ WARN the clock reads earlier than the cache snapshot was written, so the cache s
 WARN the cache snapshot is larger than this cache can hold, so the cache starts cold
 ```
 
-The first is ordinary. An edit to an upstream, a `[[forward]]`, the resolution mode or the
-rebinding settings while the server was stopped changes what an answer means. So the old answers
-are not used. The second is ordinary too. The server trusts other root keys than it did at the
+The first is ordinary. An edit while the server was stopped can change what an answer means.
+That holds for an upstream, a `[[forward]]`, the resolution mode, the rebinding settings and the
+DNSSEC settings. So the old answers are not used. The second is ordinary too. The server trusts other root keys than it did at the
 write, so it does not use the answers that the old keys proved. The third covers every file this
 build cannot read. A disk that damaged the file is one cause, and a file another version wrote is
 another. The fourth is a machine with no real-time clock that starts at a saved or zero time. Set

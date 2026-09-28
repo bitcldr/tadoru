@@ -39,6 +39,7 @@ pub struct Server {
     minimization: Minimization,
     case_randomization: bool,
     dnssec_validation: bool,
+    dnssec_sha1: Sha1,
     lame_interval: Duration,
     hedge: bool,
     rate_queries_per_minute: u32,
@@ -125,6 +126,29 @@ impl Ipv6 {
     }
 }
 
+/// What a signature of DNSSEC algorithm 5 or 7, RSA with SHA-1, proves (RFC 9905).
+///
+/// The resolver's own type holds the rule, and this one is the setting, for the reason
+/// [`Minimization`] gives. See `docs/07-dnssec-validation/02-signature-validation.md`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum Sha1 {
+    /// The two algorithms are unsupported, so a zone signed only with them is insecure.
+    #[default]
+    Insecure,
+    /// Validate them as the other algorithms are validated.
+    Validate,
+}
+
+impl Sha1 {
+    /// The word the file spells it with, which is one of the words of `[[forward]] dnssec`.
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Insecure => "insecure",
+            Self::Validate => "validate",
+        }
+    }
+}
+
 impl Minimization {
     /// The word the file spells it with.
     pub const fn as_str(self) -> &'static str {
@@ -147,6 +171,12 @@ impl Server {
     /// answer stored under one of the two is not an answer under the other.
     pub fn dnssec_validation(&self) -> bool {
         self.dnssec_validation
+    }
+
+    /// What a zone signed with SHA-1 proves (ADR-047). It moves the cache generation, for the
+    /// reason `dnssec_validation` gives.
+    pub fn dnssec_sha1(&self) -> Sha1 {
+        self.dnssec_sha1
     }
 
     /// How long the recursive mode leaves a lame name server alone for the zone it failed
@@ -649,6 +679,26 @@ impl Server {
             }
         };
 
+        // The words of `[[forward]] dnssec`, read by the same parser, so one vocabulary covers
+        // both.
+        let dnssec_sha1 = match raw.dnssec_sha1.as_deref() {
+            None => defaults.dnssec_sha1,
+            Some(word) => match ariadne_core::Dnssec::parse(word) {
+                Some(ariadne_core::Dnssec::Insecure { .. }) => Sha1::Insecure,
+                Some(ariadne_core::Dnssec::Validate) => Sha1::Validate,
+                None => {
+                    return Err(ConfigError::invalid(
+                        file,
+                        "dnssec_sha1",
+                        format!(
+                            "is {word:?}, and the words are {}",
+                            ariadne_core::Dnssec::WORDS.join(" or ")
+                        ),
+                    ));
+                }
+            },
+        };
+
         let root_hints = match raw.root_hints {
             None => None,
             Some(entries) => Some(root_hints(file, &entries)?),
@@ -1135,6 +1185,7 @@ impl Server {
                 .case_randomization
                 .unwrap_or(defaults.case_randomization),
             dnssec_validation: raw.dnssec_validation.unwrap_or(defaults.dnssec_validation),
+            dnssec_sha1,
             lame_interval,
             ecs_send,
             ecs_accept,
@@ -1562,6 +1613,8 @@ impl Default for Server {
             // On. A resolver that does not check the signatures it receives leaves every name it
             // answers to whoever can write a reply first.
             dnssec_validation: true,
+            // RFC 9905: an operator treats SHA-1 signatures as unsupported.
+            dnssec_sha1: Sha1::Insecure,
             lame_interval: Duration::from_secs(30 * 60),
             hedge: true,
             rate_queries_per_minute: ariadne_core::RateLimits::DEFAULT_QUERIES_PER_MINUTE,
@@ -1707,6 +1760,7 @@ impl From<&Server> for raw::Server {
                 .map(|hints| hints.iter().map(ToString::to_string).collect()),
             case_randomization: Some(server.case_randomization),
             dnssec_validation: Some(server.dnssec_validation),
+            dnssec_sha1: Some(String::from(server.dnssec_sha1.as_str())),
             lame_interval_minutes: Some(
                 u32::try_from(server.lame_interval.as_secs() / 60).unwrap_or(u32::MAX),
             ),
@@ -1884,6 +1938,25 @@ mod tests {
             let error = parse(text).unwrap_err();
             assert_eq!(error.setting.as_deref(), Some(setting), "{text}: {error}");
         }
+    }
+
+    #[test]
+    fn dnssec_sha1_takes_the_forward_words() {
+        assert_eq!(parse("").unwrap().dnssec_sha1(), Sha1::Insecure);
+        assert_eq!(
+            parse("dnssec_sha1 = \"validate\"").unwrap().dnssec_sha1(),
+            Sha1::Validate
+        );
+        assert_eq!(
+            parse("dnssec_sha1 = \"insecure\"").unwrap().dnssec_sha1(),
+            Sha1::Insecure
+        );
+        let error = parse("dnssec_sha1 = \"off\"").unwrap_err();
+        assert_eq!(error.setting.as_deref(), Some("dnssec_sha1"));
+        assert!(
+            error.to_string().contains("validate or insecure"),
+            "{error}"
+        );
     }
 
     #[test]
@@ -2664,6 +2737,7 @@ mod tests {
             prefetch_minimum_ttl = 23
             store_names = false
             store_clients = false
+            dnssec_sha1 = \"validate\"
 
             [[forward]]
             suffix = \"home.lan\"

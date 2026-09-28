@@ -44,7 +44,7 @@ pub use node::{Node, Workers};
 pub use roots::{Bootstrap, Decided, RootArgs, Roots, Source};
 // The state root's owner, re-exported so a caller that claims it does not need
 // `state` for one type (`06-config-cli.md`).
-pub use server::{Ipv6, Minimization, Resolving, Server};
+pub use server::{Ipv6, Minimization, Resolving, Server, Sha1};
 pub use state::Owner;
 
 /// The mode a config file is created with.
