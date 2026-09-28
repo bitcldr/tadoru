@@ -562,8 +562,16 @@ The joint review of the phase settled these. Each file states its own half.
       `Indeterminate(Undecided::Clock)`, and a Secure set is capped at `INDETERMINATE_TTL` (needs
       the chase of `01-chain-of-trust.md`). The constant is `cache::INDETERMINATE_TTL`, where the
       cache write of `01-chain-of-trust.md` reads it too.
-- [ ] The response for `Indeterminate(Undecided::Clock)`: data for a grace name, SERVFAIL for any
-      other, and the two counts.
+- [x] The response for `Indeterminate(Undecided::Clock)`: data for a grace name, SERVFAIL for any
+      other, and the two counts. `graced` in `pipeline` holds it, before the writer's table of
+      `01-chain-of-trust.md`. A client with CD set asked for the data, so it gets it whatever the
+      clock says, and that answer counts as graced. The two counters are
+      `dns_dnssec_clock_graced_total` and `dns_dnssec_clock_refused_total`, and the gate's own
+      counts feed the health report. Review by Codex added three rules. The name matched is the
+      name the client asked about. A verdict that holds a set of another `Indeterminate` reason is
+      not this file's. And a CD query counts nothing, because it is not validated. It also found
+      that the store of tailored answers dropped the state, so an answer of one network skipped the
+      gate. That store keeps the state now.
 - [ ] The two texts on codes 5 and 14 (needs the option of `06-extended-dns-errors.md`).
 - [ ] A hit on an entry the gate made is a miss once grace ends, and gets no stale window.
 - [ ] The snapshot task: the wait before the load, a `Stop` during the wait writes nothing, a
