@@ -52,3 +52,5 @@ workspace = true
 [dev-dependencies]
 tempfile.workspace = true
 toml.workspace = true
+# A record in the cache, so a test of the snapshot task can see that the load ran.
+dns-proto.workspace = true

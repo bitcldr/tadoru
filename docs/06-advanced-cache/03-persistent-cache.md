@@ -393,6 +393,9 @@ cache. Phase 07 took over this format at version 2, and it did five things:
   rest (RFC 4035 section 5.3.3). A Secure set with no signature of its own stays out of the file. It
   is the CNAME a DNAME made, and the signature that covers it lives on the DNAME.
 - **Refuse the load while the clock gate says the clock is wrong** (`07-dnssec-validation/05-clock-sanity-gate.md`).
+  What was built: the snapshot task defers the load until the gate says `Synchronized` or
+  `Assumed`, and it writes nothing before the load or under `Wrong`. The file then stays on disk
+  for a start with a trusted clock.
 
 ### What this file needs from the other features
 
@@ -489,7 +492,7 @@ log line is at the info level, and the rest are warnings.
 
 | Hazard                                                         | What happens                                                                                  | What bounds it                                                                                        |
 | -------------------------------------------------------------- | --------------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------- |
-| The clock reads behind the true time, but after the write      | Entries live past the TTL their owner gave, by the error of the clock                         | `maximum_ttl` plus the stale window. Phase 07 adds the clock gate                                    |
+| The clock reads behind the true time, but after the write      | Entries live past the TTL their owner gave, by the error of the clock                         | `maximum_ttl` plus the stale window. The load waits for the clock gate                               |
 | The clock reads behind the write                               | Nothing is loaded                                                                             | `ClockBehind` refuses the file                                                                        |
 | The clock jumped ahead                                         | Entries expire early                                                                          | Nothing to bound. The cost is a colder cache                                                          |
 | The configuration changed while the server was stopped        | A file from the old one meets the new one                                                     | `AnswerIdentity` refuses the file                                                                     |

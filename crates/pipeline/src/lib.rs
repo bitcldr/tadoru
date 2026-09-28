@@ -1258,6 +1258,12 @@ impl DnsService {
         &self.cache
     }
 
+    /// How many flushes ran. The snapshot task reads it before its load, so a flush while the load
+    /// waits stops the load, and the file cannot bring back what the flush removed.
+    pub fn flushes(&self) -> &ariadne_core::Flushes {
+        &self.flushes
+    }
+
     /// What this service keys cache entries under right now.
     ///
     /// It moves when a setting that decides what an answer **is** changes, which

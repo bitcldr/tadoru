@@ -403,10 +403,10 @@ alone. That file already fills no span while the gate does not trust the clock.
 wall-clock expiry back into time left. With a clock behind the true time, every entry gains the
 time the clock is behind. So the snapshot task in `ariadne/src/snapshots.rs` changes in three ways:
 
-- **The load waits for a trusted clock.** Before the load, the task runs a loop that waits on two
-  things at once: the job channel, and a tick of one second that reads the verdict. At
-  `Synchronized` or `Assumed` the loop ends and the load runs. Under `Unconfirmed` the wait ends by
-  the grace deadline at the latest. Under `Wrong` it has no end. The file then stays on disk for the
+- **The load waits for a trusted clock.** Until the load, the one loop of the task also waits on a
+  tick of one second that reads the verdict. At `Synchronized` or `Assumed` the wait ends and the
+  load runs. Under `Unconfirmed` the wait ends at the first tick after the grace deadline. Under
+  `Wrong` it has no end. The file then stays on disk for the
   start that has a trusted clock.
 - **Nothing is written before the load.** A write before the load replaces a warm file with a
   cold cache. So a `Stop` job that arrives during the wait ends the task with no write. A `Delete`
@@ -578,9 +578,16 @@ The joint review of the phase settled these. Each file states its own half.
       stale read drops such an entry. With validation off nothing made one, so a stored entry of an
       older generation still answers. A later review found that the store of tailored answers
       skipped this rule. `DnsService::tailored` now reads `decided` too.
-- [ ] The snapshot task: the wait before the load, a `Stop` during the wait writes nothing, a
+- [x] The snapshot task: the wait before the load, a `Stop` during the wait writes nothing, a
       `Delete` during the wait deletes, and no write under `Wrong`. Tick the clock gate task of
-      `06-advanced-cache/03-persistent-cache.md` in the same commit.
+      `06-advanced-cache/03-persistent-cache.md` in the same commit. What was built: the wait is a
+      state of the one loop of `run` in `ariadne/src/snapshots.rs`, not a loop before it. A tick
+      skipped in the wait or under `Wrong` still moves the time of the next write. A revision that
+      turns the snapshot off in the wait deletes the file, and the end of the wait then loads
+      nothing. Review by Codex found that a flush in the wait clears memory before its `Delete`
+      job runs. A load between the two brings the flushed names back. The task now reads the
+      flush count before the wait, and the restore stops at any flush since. The tick and the stop
+      ask one function, `writes`, whether a write runs. Three tests use a real `ClockGate`.
 - [ ] `clock` in `Health` in `crates/api/src/routes.rs`, with its example, and `manual/api.md`
       regenerated from it.
 - [ ] `ariadne health`: the clock part of the line, with the exit code unchanged, and
