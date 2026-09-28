@@ -37,6 +37,7 @@ jobs:
           - { crate: zone, target: zone_read }
           - { crate: resolver, target: step_read }
           - { crate: resolver, target: signature_check }
+          - { crate: resolver, target: plan_denial }
     steps:
       - uses: actions/checkout@v4
 

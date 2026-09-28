@@ -62,6 +62,7 @@ poisons whatever caches the value downstream.
 | `zone_read`     | `Zone::read` on arbitrary text, with the apex chosen by the first byte. The lookup is then held record by record to what the zone holds, rather than to a second lookup | done           |
 | `step_read`     | `Step::read` on a reply, with the kind of query and the zone asked chosen by the first byte. A referral goes strictly deeper with in-bailiwick glue alone. Every other outcome holds records inside the zone asked, and the alias count stays inside the bound | done |
 | `signature_check` | The DNSSEC check on a reply, at a time from the first four bytes. It never panics. No set passes `per_set` crypto calls, and no resolution passes `calls` or `failures` (`07-dnssec-validation/02-signature-validation.md`) | done |
+| `plan_denial` | The planner of NSEC and NSEC3 proofs, with the claim from the first byte and the evidence from a reply. It never panics, names three sets at most, and never passes the hash bound (`07-dnssec-validation/03-denial-of-existence.md`) | done |
 
 The targets live with the crate they fuzz: `crates/dns-proto/fuzz/` for the first
 six, then `crates/pipeline/fuzz/`, `crates/blocklist/fuzz/`, `crates/zone/fuzz/` and
