@@ -25,7 +25,8 @@ use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use ariadne_core::{
-    CacheKey, Denial, Generation, Kept, NegativeAnswer, RecordSet, Validation, Value,
+    BadAnswer, CacheKey, Denial, Fault, Generation, Kept, NegativeAnswer, RecordSet, Validation,
+    Value,
 };
 use dns_proto::{Class, Name, RecordType};
 
@@ -393,12 +394,21 @@ impl NameEntry {
     ///
     /// Nor does it touch the data stored under its own type. That data has expired, or the question
     /// would not have been asked, and it is what a stale answer is read from.
-    fn fail(&mut self, rtype: RecordType, ttl: Ttl, expires_at: Instant, tick: u64) {
+    ///
+    /// `value` is `Failed`, or the whole answer that failed validation, and `stored` gives the
+    /// entry its state.
+    fn fail(&mut self, rtype: RecordType, value: Value, stored: Stored) {
+        let Stored {
+            ttl,
+            expires_at,
+            tick,
+            validation,
+        } = stored;
         let failure = Cached {
-            value: Value::Failed,
+            value,
             expires_at,
             ttl,
-            validation: Validation::default(),
+            validation,
             last_used: AtomicU64::new(tick),
             claimed: AtomicBool::new(false),
             asked: AtomicBool::new(false),
@@ -668,8 +678,8 @@ impl NameEntry {
                 Value::NoRecordsOfThisType(denial) => Kind::NoRecords {
                     soa: with_ttl(&denial.soa, ttl),
                 },
-                // Neither is stored under a type, so neither is shown as one.
-                Value::NameDoesNotExist(_) | Value::Failed => continue,
+                // None of them is stored under a type, so none is shown as one.
+                Value::NameDoesNotExist(_) | Value::Failed | Value::Bogus(_) => continue,
             };
             entries.push(Entry {
                 rtype: *rtype,
@@ -1064,7 +1074,7 @@ impl Cache {
                         Value::NameDoesNotExist(denial) => snapshot::Held::NoName {
                             soa: denial.soa.clone(),
                         },
-                        Value::Failed => return None,
+                        Value::Failed | Value::Bogus(_) => return None,
                     };
                     let expires = wall_seconds(entry.expires_at, now, wall)
                         .min(written.saturating_add(i64::from(entry.ttl.seconds())));
@@ -1381,6 +1391,62 @@ impl Cache {
         ttl: Ttl,
         now: Instant,
     ) -> bool {
+        let question = dns_proto::Question {
+            name,
+            qtype: rtype,
+            qclass: class,
+        };
+        self.fail_with(
+            generation,
+            question,
+            Value::Failed,
+            Validation::Unchecked,
+            ttl,
+            now,
+        )
+    }
+
+    /// Store an answer that failed validation, whole, as the failure of its question
+    /// (`07-dnssec-validation/01-chain-of-trust.md`). RFC 9520 section 3.4 requires the failure to
+    /// be cached, and RFC 4035 section 3.2.2 gives the data to a client with CD set. Every other
+    /// client meets a failure, as [`Cache::fail`] writes one, and gets SERVFAIL. The lifetime has
+    /// the bounds of a failure, and the entry has no stale window.
+    pub fn fail_bogus(
+        &self,
+        generation: Generation,
+        question: &dns_proto::Question<'_>,
+        bad: BadAnswer,
+        fault: Fault,
+        ttl: Ttl,
+        now: Instant,
+    ) -> bool {
+        let question = question.clone().into_owned();
+        let value = Value::Bogus(Box::new(bad));
+        self.fail_with(
+            generation,
+            question,
+            value,
+            Validation::Bogus(fault),
+            ttl,
+            now,
+        )
+    }
+
+    /// The one write of a failure, held or not.
+    fn fail_with(
+        &self,
+        generation: Generation,
+        question: dns_proto::Question<'static>,
+        value: Value,
+        validation: Validation,
+        ttl: Ttl,
+        now: Instant,
+    ) -> bool {
+        let dns_proto::Question {
+            name,
+            qtype: rtype,
+            qclass: class,
+        } = question;
         // RFC 9520 section 3.2 bounds this one, not the operator's ceiling on
         // answers. Those bounds are about how long a **fact** may be reused; a
         // failure is not a fact about the name, and the RFC gives it its own
@@ -1401,6 +1467,8 @@ impl Cache {
                 rtype,
                 ttl,
                 expires_at,
+                value,
+                validation,
             },
             Moment {
                 now,
@@ -1818,6 +1886,50 @@ mod tests {
             RData::Rrsig(rrsig),
         );
         set.with_signatures(vec![record]).unwrap()
+    }
+
+    /// A Bogus answer is held whole as the failure of its question, with the state of its fault
+    /// and the bounds of a failure. A later answer of the type replaces it, as it replaces any
+    /// failure.
+    #[test]
+    fn a_bogus_answer_is_held_as_a_failure() {
+        let now = Instant::now();
+        let cache = cache();
+        let question = dns_proto::Question {
+            name: name(EXAMPLE),
+            qtype: RecordType::A,
+            qclass: Class::IN,
+        };
+        let bad = BadAnswer {
+            rcode: dns_proto::Rcode::NOERROR,
+            answers: addresses(EXAMPLE, 300, 1).to_records(Ttl::new(300).unwrap()),
+            authorities: Vec::new(),
+        };
+        let week = Ttl::new(7 * 86_400).unwrap();
+        assert!(cache.fail_bogus(
+            Generation::INITIAL,
+            &question,
+            bad.clone(),
+            Fault::Signature,
+            week,
+            now
+        ));
+        let hit = cache.get(&key(EXAMPLE), RecordType::A, now).unwrap();
+        assert_eq!(hit.validation, Validation::Bogus(Fault::Signature));
+        assert_eq!(hit.value, Value::Bogus(Box::new(bad)));
+        assert_eq!(hit.stored, Cache::MAX_FAILURE, "the bounds of a failure");
+
+        assert!(cache.insert(
+            Generation::INITIAL,
+            addresses(EXAMPLE, 300, 1),
+            Kept::UNCHECKED,
+            now
+        ));
+        let hit = cache.get(&key(EXAMPLE), RecordType::A, now).unwrap();
+        assert!(
+            matches!(hit.value, Value::Positive(_)),
+            "the answer replaced it"
+        );
     }
 
     /// A write keeps its state. A Secure set with no signatures is refused, unless it is a CNAME a
@@ -3459,9 +3571,8 @@ mod tests {
         );
         entry.fail(
             RecordType::A,
-            Ttl::new(30).unwrap(),
-            later + Duration::from_secs(30),
-            1,
+            Value::Failed,
+            stored(Ttl::new(30).unwrap(), later + Duration::from_secs(30), 1),
         );
 
         let held = entry
@@ -3484,7 +3595,7 @@ mod tests {
         let ttl = Ttl::new(3_600).unwrap();
         let mut entry = NameEntry::default();
         entry.deny(Denial::new(soa()), stored(ttl, hour, 0));
-        entry.fail(RecordType::A, ttl, hour, 0);
+        entry.fail(RecordType::A, Value::Failed, stored(ttl, hour, 0));
         let hit = entry.get(RecordType::A, now, 1).expect("a hit");
         assert!(
             matches!(hit.value, Value::Failed),
@@ -3498,7 +3609,7 @@ mod tests {
         // both. Found by review.
         let mut entry = NameEntry::default();
         entry.insert(addresses(EXAMPLE, 3_600, 1), stored(ttl, hour, 0));
-        entry.fail(RecordType::A, ttl, hour, 0);
+        entry.fail(RecordType::A, Value::Failed, stored(ttl, hour, 0));
         assert_eq!(entry.failures.len(), 1, "both are held");
         let hit = entry.get(RecordType::A, now, 1).expect("a hit");
         assert!(
@@ -3521,8 +3632,8 @@ mod tests {
         };
         let with_failures = || {
             let mut entry = NameEntry::default();
-            entry.fail(RecordType::A, ttl, hour, 0);
-            entry.fail(RecordType::MX, ttl, hour, 0);
+            entry.fail(RecordType::A, Value::Failed, stored(ttl, hour, 0));
+            entry.fail(RecordType::MX, Value::Failed, stored(ttl, hour, 0));
             entry
         };
 
@@ -3548,9 +3659,8 @@ mod tests {
         let mut entry = with_failures();
         entry.fail(
             RecordType::A,
-            Ttl::new(60).unwrap(),
-            now + Duration::from_secs(60),
-            0,
+            Value::Failed,
+            stored(Ttl::new(60).unwrap(), now + Duration::from_secs(60), 0),
         );
         assert_eq!(
             entry.failures.len(),
@@ -3601,7 +3711,7 @@ mod tests {
         let window = Duration::from_secs(60);
         let mut entry = NameEntry::default();
         entry.insert(addresses(EXAMPLE, 10, 1), stored(ttl, ends, 0));
-        entry.fail(RecordType::MX, ttl, ends, 0);
+        entry.fail(RecordType::MX, Value::Failed, stored(ttl, ends, 0));
 
         entry.expire(now + Duration::from_secs(30), window);
         assert!(entry.holds(RecordType::A), "kept inside the window");
@@ -4348,9 +4458,8 @@ mod tests {
         let empty = entry.heap_size();
         entry.fail(
             RecordType::A,
-            Ttl::new(30).unwrap(),
-            now + Duration::from_secs(30),
-            7,
+            Value::Failed,
+            stored(Ttl::new(30).unwrap(), now + Duration::from_secs(30), 7),
         );
         assert!(
             entry.heap_size() > empty,

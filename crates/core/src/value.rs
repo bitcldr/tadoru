@@ -1,6 +1,6 @@
 //! What the cache holds for one name.
 
-use dns_proto::{Class, Name, RData, Record, RecordType, Rrsig, Ttl};
+use dns_proto::{Class, Name, RData, Rcode, Record, RecordType, Rrsig, Ttl};
 
 /// The records at one name, of one type, in one class.
 ///
@@ -240,6 +240,36 @@ pub enum Value {
     /// It carries nothing. There is no SOA, because no server was in a position
     /// to give one, and the lifetime lives on the entry like any other.
     Failed,
+    /// An answer that failed validation, kept whole for a client with CD set (RFC 4035 section
+    /// 3.2.2). A failure like `Failed` to every other client, which gets SERVFAIL. Only the
+    /// failure list of a name holds one (`07-dnssec-validation/01-chain-of-trust.md`).
+    Bogus(Box<BadAnswer>),
+}
+
+/// The whole answer that failed validation: its response code, its answer section and its
+/// authority section, after the scrub of what nobody asked about.
+///
+/// One set is not enough to hold it. A Bogus answer can be an alias chain across zones, or a
+/// denial with its SOA and its proof.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct BadAnswer {
+    pub rcode: Rcode,
+    pub answers: Vec<Record<'static>>,
+    pub authorities: Vec<Record<'static>>,
+}
+
+impl BadAnswer {
+    /// Bytes it owns, for the memory bound.
+    pub fn heap_size(&self) -> usize {
+        let records = |records: &Vec<Record<'static>>| {
+            records.capacity() * size_of::<Record<'static>>()
+                + records
+                    .iter()
+                    .map(|record| record.name.wire_len() + record.rdata.heap_size())
+                    .sum::<usize>()
+        };
+        records(&self.answers) + records(&self.authorities)
+    }
 }
 
 impl Value {
@@ -250,6 +280,7 @@ impl Value {
                 size_of::<Denial>() + denial.heap_size()
             }
             Self::Failed => 0,
+            Self::Bogus(bad) => size_of::<BadAnswer>() + bad.heap_size(),
         }
     }
 }
