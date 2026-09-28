@@ -7,7 +7,7 @@
 use std::net::IpAddr;
 use std::time::Instant;
 
-use ariadne_core::RecordSet;
+use ariadne_core::{Evidence, RecordSet};
 use dns_proto::{Class, Name, RData, RecordType};
 
 /// The servers of one zone, and what is known about reaching them.
@@ -217,6 +217,18 @@ impl Delegation {
                 .iter()
                 .map(|known| known.value.heap_size())
                 .sum::<usize>()
+            + self.signer.heap_size()
+    }
+}
+
+impl Signer {
+    /// The bytes the DS evidence owns, so the store's budget counts a proof as it counts glue.
+    pub(crate) fn heap_size(&self) -> usize {
+        match self {
+            Self::Unknown => 0,
+            Self::Signed { ds, signature } => ds.heap_size() + signature.heap_size(),
+            Self::Unsigned { evidence } => evidence.heap_size(),
+        }
     }
 }
 
@@ -303,12 +315,11 @@ pub enum Signer {
     Unknown,
     /// The parent published DS records, with the signature over them.
     Signed { ds: RecordSet, signature: RecordSet },
-    /// The parent proved there are no DS records, and this is that proof.
-    ///
-    /// A vector rather than one set. A proof can need an NSEC3 record, its signature, and a second
-    /// pair for an opt-out span, so one record set cannot hold it. Phase 07 owns the shape, and
-    /// this phase stores none.
-    Unsigned { proof: Vec<RecordSet> },
+    /// The parent's records that deny a DS set, whose check is not done yet
+    /// (`07-dnssec-validation/03-denial-of-existence.md`). Named `evidence` and not `proof`,
+    /// because `Proof` there is a result that passed. Several sets can be needed: an NSEC3 match
+    /// and a second record for an opt-out span.
+    Unsigned { evidence: Evidence },
 }
 
 #[cfg(test)]
