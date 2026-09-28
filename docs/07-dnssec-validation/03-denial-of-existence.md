@@ -343,8 +343,9 @@ pub struct Evidence {
     /// NSEC and NSEC3 sets, each with its RRSIG records inside it, in the
     /// signatures field `01-chain-of-trust.md` adds to `RecordSet`.
     sets: Vec<RecordSet>,
-    /// The RRSIG records over the SOA of a denial. Empty for a delegation.
-    soa_signatures: Box<[RData<'static>]>,
+    /// The RRSIG records over the SOA of a denial, as records that keep their
+    /// owner and class. Empty for a delegation.
+    soa_signatures: Box<[Record<'static>]>,
 }
 
 impl Evidence {
@@ -359,6 +360,15 @@ impl Evidence {
 A set carries its own signatures, as `01-chain-of-trust.md` puts them in `RecordSet`. So `Evidence`
 holds no RRSIG sets of its own, and a set and its signatures cannot come apart. The SOA of a denial
 is a `Record` in `Denial` rather than a set, so its signatures sit here.
+
+What was built keeps the SOA signatures as records rather than bare payloads, so each keeps its
+owner and class. `Denial::with_evidence` refuses a signature at another owner or in another class
+than the SOA it claims to cover. Without the owner, nothing holds a signature to its SOA. Review
+also found two leaks. `Delegation::heap_size` now counts the signer, so evidence spends the budget
+of the cut store. And version 1 of the cache snapshot leaves out a denial that carries evidence,
+rather than restoring it without its proof. Version 2 of `01-chain-of-trust.md` carries it.
+`Evidence::new` takes an unsigned set as the reply held it. The proof reader drops such a set, so it
+is not refused here.
 
 It lives in `core`, beside `Denial`, because `cache` stores it and `resolver` builds it. Neither
 depends on the other that way (`01-architecture.md`). Two places take it:
@@ -975,11 +985,13 @@ this one ever differ, the test names the zone. The first run checks the limit.
       two refusals. `UnknownRdata::new` refuses both types.
 - [x] Seeds for `rdata_parse` and `record_parse`, one per type, and a regression input per refused
       shape. A test that each regression input fails to parse and does not panic.
-- [ ] `ariadne_core::Evidence`, with its constructor refusing other types and SOA signatures that do
+- [x] `ariadne_core::Evidence`, with its constructor refusing other types and SOA signatures that do
       not cover type SOA (needs the signatures field of `RecordSet` from `01-chain-of-trust.md`).
       `Denial` gains `evidence`. The flood test and the size of `NameEntry` measured before and
-      after, and recorded in this task.
-- [ ] `Signer::Unsigned { evidence: Evidence }` in `resolver::delegation`.
+      after, and recorded in this task. Measured on 2026-09-27: `Denial` went from 112 to 152
+      bytes, inside the box of `Value`. `Value` stayed at 72, `NameEntry` at 176 and the shard's
+      `Held` at 192. The flood tests pass unchanged.
+- [x] `Signer::Unsigned { evidence: Evidence }` in `resolver::delegation`.
 - [ ] The reader of `step.rs` keeping the NSEC, NSEC3 and RRSIG sets of a denial, of a referral
       without DS, and of an answer. `cacheable` in the forwarder keeping them for a denial.
 - [ ] `resolver::denial`: `Claim`, `Plan`, `Proof`, `Unproven`, the grouping by signer, and the
