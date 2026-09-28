@@ -1117,9 +1117,15 @@ CD client before the test of the names inside it. So it is tested as any other a
 `denial_above` still answers with the SOA alone. Its evidence and its state are a task of
 `03-denial-of-existence.md`.
 
-`fetch` keeps its `bypass` argument, and it is false for every query where validation is on. It
-stays true for a query with DO or CD while validation is off. Nothing else changes in that mode, so
-the switch returns the behavior of phase 06 exactly.
+`fetch` keeps its `bypass` argument, and it is false for every query on a route that validates. It
+stays true for a query with DO or CD on a route that does not. Nothing else changes on such a route,
+so the switch returns the behavior of phase 06 exactly.
+
+A later review found that the rule read the switch of the whole server, not the route. A
+`[[forward]]` with `dnssec = "insecure"` then set DO and CD and validated nothing. So CD turned off
+the checks of the router behind it, and the cache kept for a CD client an answer that nobody checked.
+`bypassed` and the two bits now read `Forwarder::validator`. The test
+`an_insecure_forward_sends_the_clients_bits` holds it.
 
 `02-forwarder-and-cache/01-upstream-client.md` planned a `fetched_with_do` flag on each entry. It was
 never built, and it is not needed now. Every entry is fetched with DO where validation is on. Where
