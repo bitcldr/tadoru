@@ -10,12 +10,14 @@ use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
-use ariadne_core::RecordSet;
+use ariadne_core::{RecordSet, Validation};
 use dns_proto::{Class, Message, Name, Question, RData, Rcode, Record, RecordType};
 use metrics::counter;
 use rand::seq::SliceRandom;
 use tokio::time::Instant as Deadline;
 
+use crate::chain::Chain;
+use crate::chase::{Chase, Chased, Speaker, Trust, Validator, Verdict};
 use crate::client::{Exchange, OnMismatch};
 use crate::delegation::{Delegation, Known, Source, address_of, sendable};
 use crate::delegations::Delegations;
@@ -23,6 +25,7 @@ use crate::error::UpstreamError;
 use crate::inflight::{InFlight, Joined};
 use crate::iterate::Iteration;
 use crate::request::{Recursion, Request};
+use crate::signature::CryptoBudget;
 use crate::step::{expiry, glue, is_alias};
 use crate::telemetry::{PRIMING_FAILURES, PRIMINGS};
 use crate::upstream::{UpstreamAddress, UpstreamProtocol};
@@ -484,12 +487,18 @@ impl Iteration {
     ) -> Primed {
         counter!(PRIMINGS).increment(1);
         let hints = targets;
-        let request = Request::new(Question {
-            name: Name::root(),
-            qtype: RecordType::NS,
-            qclass: Class::IN,
-        });
+        // DO where the walk validates, so the root's NS set comes with its signatures.
+        let request = Request {
+            dnssec_ok: self.validator.is_some(),
+            ..Request::new(Question {
+                name: Name::root(),
+                qtype: RecordType::NS,
+                qclass: Class::IN,
+            })
+        };
         let mut tried: Vec<IpAddr> = Vec::new();
+        // One crypto budget for every hint, so hostile hints cannot multiply the work.
+        let mut budget = CryptoBudget::default();
         for hint in hints {
             let socket = self.socket(hint);
             walk.permit().map_err(PrimingError::Spent)?;
@@ -537,6 +546,25 @@ impl Iteration {
                     continue;
                 }
             };
+            match self
+                .judge_root(walk, &reply, socket, deadline, &mut budget)
+                .await?
+            {
+                Some(verdict) if matches!(verdict.validation, Validation::Bogus(_)) => {
+                    tracing::debug!(address = %hint, "a root hint's NS set is Bogus");
+                    walk.refuse().map_err(PrimingError::Spent)?;
+                    continue;
+                }
+                // A Secure NS set lives no longer than its signatures allow (RFC 4035 section
+                // 5.3.3).
+                Some(verdict) => {
+                    if let Some(most) = verdict.sets.iter().filter_map(|judged| judged.ttl).min() {
+                        let until = arrived + Duration::from_secs(u64::from(most.seconds()));
+                        delegation = capped(delegation, until);
+                    }
+                }
+                None => {}
+            }
             self.chase(walk, &mut delegation, socket, deadline).await?;
             // Stored before it is answered with, and only what the store takes is an answer. A
             // delegation it refuses is one no later walk could read, so the next hint gets the
@@ -576,6 +604,111 @@ impl Iteration {
             "no root server answered the priming query"
         );
         Err(PrimingError::Unreachable { tried: tried.len() })
+    }
+
+    /// The verdict on the root NS set of a priming reply, judged with the root anchor
+    /// (`07-dnssec-validation/01-chain-of-trust.md`), or `None` where the walk does not validate.
+    /// A Bogus set is a useless reply, and the next hint is asked. The root's keys are asked of the
+    /// server that answered, as the addresses are in [`Self::chase`], because the walk needs the
+    /// root this builds. The addresses are not judged: the zone that holds the root servers' names
+    /// is not signed.
+    ///
+    /// The chase keeps its links in a store of its own. One hint's forged keys then make no Bogus
+    /// root for the hints after it, and for every answer after them. The walk proves the root's
+    /// keys again, with one question. `budget` is the one every hint of this priming spends.
+    async fn judge_root(
+        &self,
+        walk: &mut Walk,
+        reply: &Message<'_>,
+        socket: SocketAddr,
+        deadline: Deadline,
+        budget: &mut CryptoBudget,
+    ) -> Result<Option<Verdict>, PrimingError> {
+        let Some(validator) = &self.validator else {
+            return Ok(None);
+        };
+        let root = Name::root();
+        let question = Question {
+            name: root.clone(),
+            qtype: RecordType::NS,
+            qclass: Class::IN,
+        };
+        let mut chase =
+            Chase::new(reply, &question, Speaker::Zone(root)).with_budget(std::mem::take(budget));
+        let verdict = self
+            .drive_root(walk, validator, &mut chase, socket, deadline)
+            .await;
+        // Back on every exit, so a failed chase leaves no fresh budget behind it.
+        *budget = chase.into_budget();
+        verdict
+    }
+
+    /// The loop of [`Self::judge_root`]. A key set that no reply brought leaves the NS set for
+    /// the chase of each answer to judge, and so does a clock the gate does not trust.
+    async fn drive_root(
+        &self,
+        walk: &mut Walk,
+        validator: &Validator,
+        chase: &mut Chase,
+        socket: SocketAddr,
+        deadline: Deadline,
+    ) -> Result<Option<Verdict>, PrimingError> {
+        let root = Name::root();
+        let system_time = std::time::SystemTime::now();
+        let wall = validator.wall(&root, system_time, Instant::now());
+        let anchors = validator.anchors.load();
+        let scratch = Chain::default();
+        loop {
+            if Deadline::now() >= deadline {
+                return Err(PrimingError::DeadlineSpent);
+            }
+            // Built for each step and dropped before the wait, as the walk does it.
+            let next = {
+                let chains = |_: &Name<'_>| &scratch;
+                let trust = Trust {
+                    anchors: &anchors,
+                    chains: &chains,
+                    cuts: None,
+                    wall,
+                    negative: &validator.negative,
+                    system_time,
+                    support: validator.support,
+                    failure_ttl: validator.failure_ttl,
+                };
+                chase.next(&trust, Instant::now())
+            };
+            let asked = match next {
+                Chased::Done(verdict) => return Ok(Some(verdict)),
+                Chased::Unresolvable => return Ok(None),
+                Chased::Ask(asked) => asked,
+            };
+            walk.permit().map_err(PrimingError::Spent)?;
+            let now = Deadline::now();
+            let request = Request {
+                dnssec_ok: true,
+                checking_disabled: true,
+                ..Request::new(asked.clone())
+            };
+            let exchange = self
+                .client
+                .exchange(
+                    &request,
+                    UpstreamProtocol::Udp,
+                    &UpstreamAddress::plain(socket),
+                    deadline.min(now + self.client.timeout()),
+                    Recursion::Clear,
+                    OnMismatch::Escalate,
+                )
+                .await;
+            walk.spend(exchange.queries);
+            match exchange.reply {
+                Ok(keys) => chase.hear(&asked, Some(&keys)),
+                Err(UpstreamError::NoSocketsLeft { limit }) => {
+                    return Err(PrimingError::NoSocketsLeft { limit });
+                }
+                Err(_) => chase.hear(&asked, None),
+            }
+        }
     }
 
     /// Ask for the addresses a priming response left out, while fewer than three servers have one.
@@ -658,6 +791,18 @@ impl Iteration {
         }
         Ok(())
     }
+}
+
+/// The delegation with its NS set ending by `until`, the end its signatures allow.
+fn capped(delegation: Delegation, until: Instant) -> Delegation {
+    let servers = delegation.servers();
+    if servers.expires_at() <= until {
+        return delegation;
+    }
+    let servers = Known::new(servers.value().clone(), until, servers.source());
+    let apex = delegation.apex().clone();
+    let addresses = delegation.addresses().to_vec();
+    Delegation::new(apex, servers, addresses).unwrap_or(delegation)
 }
 
 /// How long a refresh behind a query may take. It has a walk of its own and nobody waits for it,
