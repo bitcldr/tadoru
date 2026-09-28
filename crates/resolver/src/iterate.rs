@@ -442,8 +442,11 @@ impl Iteration {
 
     /// The same, judging each reply the walk takes by the chain of trust, with `validator`.
     #[must_use]
+    ///
+    /// Every query the walk sends then carries DO and CD, and no retry drops the OPT record.
     pub fn with_validator(mut self, validator: Arc<Validator>) -> Self {
         self.validator = Some(validator);
+        self.client = self.client.with_dnssec(true);
         self
     }
 
@@ -1232,8 +1235,11 @@ impl Iteration {
                                 break;
                             }
                             // A reply that did not echo the client subnet is dropped whole, and
-                            // counts as a reply the rules refuse (RFC 7871 section 11.2).
-                            UpstreamError::SubnetMismatch { .. } => {
+                            // counts as a reply the rules refuse (RFC 7871 section 11.2). So does a
+                            // refusal of EDNS where the walk validates: the server replied, and it
+                            // cannot give signatures.
+                            UpstreamError::SubnetMismatch { .. }
+                            | UpstreamError::EdnsRefused { .. } => {
                                 silence.heard();
                                 walk.refuse().map_err(IterationError::Spent)?;
                                 break;

@@ -136,6 +136,9 @@ pub struct UpstreamClient {
     /// False on the one retry against an upstream that did not understand
     /// EDNS.
     edns: bool,
+    /// Whether this server validates. DO and CD then go on every query, and no retry drops the OPT
+    /// record (`07-dnssec-validation/01-chain-of-trust.md`).
+    dnssec: bool,
     sockets: std::sync::Arc<SocketBudget>,
     /// The servers known not to copy the case of the question, where the case is randomised at
     /// all. `None` sends every name in the case the caller wrote. Shared by every clone, so the
@@ -184,6 +187,7 @@ impl UpstreamClient {
             timeout: Self::DEFAULT_TIMEOUT,
             payload_size: Edns::DEFAULT_PAYLOAD_SIZE,
             edns: true,
+            dnssec: false,
             sockets: std::sync::Arc::new(SocketBudget {
                 in_flight: AtomicUsize::new(0),
                 limit: DEFAULT_MAX_SOCKETS,
@@ -192,6 +196,20 @@ impl UpstreamClient {
             ports: None,
             sources: std::sync::Arc::from([]),
         }
+    }
+
+    /// The same, setting DO and CD on every query where `on` says this server validates (RFC 4035
+    /// section 4.1, RFC 6840 section 5.9). A server that refuses the OPT record is then a failed
+    /// attempt, and the next one is asked: dropping the record drops the signatures with it.
+    #[must_use]
+    pub fn with_dnssec(mut self, on: bool) -> Self {
+        self.dnssec = on;
+        self
+    }
+
+    /// Whether this client sets DO and CD on every query.
+    pub const fn dnssec(&self) -> bool {
+        self.dnssec
     }
 
     /// Keep every query socket off the ports `excluded` names (RFC 5452 section 9.2). Where the
@@ -390,6 +408,7 @@ impl UpstreamClient {
         let sending = Sending {
             payload_size: self.payload_size,
             edns: self.edns,
+            dnssec: self.dnssec,
             recursion,
         };
         let target = address.socket;
@@ -421,7 +440,7 @@ impl UpstreamClient {
                 .await;
             return Exchange {
                 queries: spent.queries + rest.queries,
-                reply: rest.reply,
+                reply: refused_by(rest.reply, sending, target),
             };
         }
 
@@ -435,6 +454,16 @@ impl UpstreamClient {
         // caller cannot tell. That is a silent downgrade of exactly the request
         // that asked not to be downgraded, and RFC 6891 section 6.2.2 says not
         // to fall back when DNSSEC is required.
+        //
+        // Where this server validates, the refusal is a failed attempt, and the caller asks the
+        // next server or upstream. An answer without signatures ends Bogus in a signed zone, and
+        // one forged FORMERR from off the path is enough to cause that.
+        if sending.edns && sending.dnssec && refuses_edns(&spent.reply) {
+            return Exchange {
+                queries: spent.queries,
+                reply: refused_by(spent.reply, sending, target),
+            };
+        }
         if sending.edns && !request.dnssec_ok && refuses_edns(&spent.reply) {
             counter!(EDNS_FALLBACKS, "protocol" => protocol.label()).increment(1);
             let plain = Sending {
@@ -488,6 +517,7 @@ impl UpstreamClient {
         let sending = Sending {
             payload_size: self.payload_size,
             edns: self.edns,
+            dnssec: self.dnssec,
             recursion,
         };
         match &self.case {
@@ -1008,6 +1038,19 @@ fn is_referral(reply: &Message<'_>, question: &Question<'_>) -> bool {
             .authorities
             .iter()
             .any(|record| record.record_type() == RecordType::NS)
+}
+
+/// A refusal of EDNS as the failed attempt it is where this server validates, and any other
+/// outcome as it came.
+fn refused_by(
+    outcome: Result<Message<'static>, UpstreamError>,
+    sending: Sending,
+    target: SocketAddr,
+) -> Result<Message<'static>, UpstreamError> {
+    match sending.edns && sending.dnssec && refuses_edns(&outcome) {
+        true => Err(UpstreamError::EdnsRefused { address: target }),
+        false => outcome,
+    }
 }
 
 fn refuses_edns(outcome: &Result<Message<'static>, UpstreamError>) -> bool {
@@ -1836,6 +1879,47 @@ mod tests {
             asked.load(Ordering::Relaxed),
             1,
             "a DNSSEC query was retried without its DO bit"
+        );
+    }
+
+    /// A validating client never drops the OPT record either, whatever the request says. The
+    /// refusal is a failed attempt, so the caller asks the next server, and the query that went
+    /// out carried DO and CD.
+    #[tokio::test]
+    async fn a_validating_client_reads_a_refusal_of_edns_as_a_failure() {
+        let upstream = FakeUpstream::bind().await;
+        let asked = Arc::new(AtomicUsize::new(0));
+        let flags = Arc::new(std::sync::Mutex::new(None));
+        let (counter, seen) = (Arc::clone(&asked), Arc::clone(&flags));
+        let socket = Arc::clone(&upstream.socket);
+        tokio::spawn(async move {
+            let mut buffer = vec![0u8; MAX_DATAGRAM];
+            while let Ok((len, from)) = socket.recv_from(&mut buffer).await {
+                counter.fetch_add(1, Ordering::Relaxed);
+                let query = Message::parse(&buffer[..len]).unwrap();
+                let dnssec_ok = query.edns.as_ref().is_some_and(|edns| edns.dnssec_ok);
+                *seen.lock().unwrap() = Some((dnssec_ok, query.flags.checking_disabled()));
+                let mut reply = Message::response_to(&query, 512).into_owned();
+                reply.edns = None;
+                reply.set_rcode(Rcode::FORMERR);
+                let _ = socket.send_to(&encode(&reply), from).await;
+            }
+        });
+
+        let outcome = UpstreamClient::new()
+            .with_dnssec(true)
+            .resolve(&Request::new(question()), &upstream.upstream())
+            .await;
+        assert!(matches!(outcome, Err(UpstreamError::EdnsRefused { .. })));
+        assert_eq!(
+            asked.load(Ordering::Relaxed),
+            1,
+            "no retry without the OPT record"
+        );
+        assert_eq!(
+            *flags.lock().unwrap(),
+            Some((true, true)),
+            "DO and CD went out"
         );
     }
 

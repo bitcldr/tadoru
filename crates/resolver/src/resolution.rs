@@ -103,6 +103,14 @@ impl Resolution {
         Self { client, policy }
     }
 
+    /// The same, setting DO and CD on every query where `on` says this server validates
+    /// ([`UpstreamClient::with_dnssec`]).
+    #[must_use]
+    pub fn with_dnssec(mut self, on: bool) -> Self {
+        self.client = self.client.with_dnssec(on);
+        self
+    }
+
     /// How long one attempt waits before this gives up on it.
     ///
     /// Read by a caller that keeps latency measurements across a configuration
@@ -309,13 +317,16 @@ impl Resolution {
                 // of the deadline, so a late attempt gives up early, and
                 // recording that as the measurement would make an upstream that
                 // did not answer at all look faster than one that did.
-                Err(UpstreamError::TimedOut { .. }) => health.record_unanswered(
-                    chosen,
-                    address,
-                    target,
-                    rotated.protocol.label(),
-                    self.client.timeout(),
-                ),
+                // A refusal of EDNS is an upstream a validating server cannot use, which counts as
+                // one that did not answer.
+                Err(UpstreamError::TimedOut { .. } | UpstreamError::EdnsRefused { .. }) => health
+                    .record_unanswered(
+                        chosen,
+                        address,
+                        target,
+                        rotated.protocol.label(),
+                        self.client.timeout(),
+                    ),
                 // Everything else says nothing about how fast this upstream is.
                 Err(_) => {}
             }
@@ -335,7 +346,12 @@ impl Resolution {
                     // downgrade of exactly the request that asked not to be
                     // downgraded (RFC 6891 section 6.2.2), and `UpstreamClient` holds
                     // the same two conditions for its own retry. Found by review.
-                    if refuses_edns(reply.rcode()) && reply.edns.is_none() && !request.dnssec_ok {
+                    // Never where this client validates, which sends DO on every query.
+                    if refuses_edns(reply.rcode())
+                        && reply.edns.is_none()
+                        && !request.dnssec_ok
+                        && !self.client.dnssec()
+                    {
                         edns_blind.push(target);
                     }
                     rejected = Some(reply);

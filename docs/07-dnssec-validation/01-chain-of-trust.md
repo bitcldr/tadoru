@@ -799,7 +799,10 @@ gets a clone with a store of its own, of `Chain::FORWARD_BYTES`. `Forwarder::for
 `Policy`, which routes the chain questions. A chain question goes out through
 `Forwarder::ask_chain`, which asks the upstreams or the walk and judges nothing, so no chase starts
 another. `Answer::validation` carries the state. A chain that cannot be built answers SERVFAIL,
-costly for the question and not cached. A reply with a failure code is not judged.
+costly for the question and not cached. A reply with a failure code is not judged. A
+`[[forward]]` with `dnssec = "insecure"` gets no validator, and it sends no DO of its own. Its
+answers stay `Unchecked` until the NTA test of `04-trust-anchors.md` marks them
+`Insecure(Unsigned::Operator)`.
 
 Review by Codex added four rules. A chain question the forwarder sends to the walk goes through
 `Iteration::resolve_unjudged`, so no second chase starts with budgets of its own. The resolution
@@ -848,6 +851,19 @@ enough to cause that. A server that refuses EDNS is read as a failed attempt ins
 the next server or upstream is asked. A zone whose every server refuses EDNS stops resolving. That
 is the position of DNS Flag Day 2019, and such servers are rare since then. Where validation is
 off, the rule of phase 02 holds unchanged.
+
+What was built: the switch is on the client, not on each `Request`. `UpstreamClient::with_dnssec`
+sets DO and CD on every query the client sends, and `Sending::dnssec` carries it to
+`Request::to_query`. The walk's client takes it in `Iteration::with_validator`, and a validating
+forward route takes it through `Resolution::with_dnssec`. So a shortened query, an address lookup,
+a chain question and priming carry both bits too, with no caller left to forget one. A refusal of
+EDNS is `UpstreamError::EdnsRefused`. Review by Codex found the paths that missed it, and each now
+reads it: the case sequence over TCP, the resolution's retry without the OPT record, and the
+upstream health, which records it as an attempt with no answer. The walk and priming count it
+against the bound on refused replies, and the walk asks the next server. The outgoing `Request`
+still carries the client's bits,
+because the single flight and the cache bypass read them. `Asked` and the one shared query land with
+the removal of that bypass, below.
 
 The payload size stays at 1232 bytes, the DNS Flag Day 2020 value. That is above the 1220 octets RFC
 4035 section 4.1 requires, and below the 4000 it recommends. A larger datagram fragments, and a
@@ -1206,13 +1222,15 @@ The order is the build order. Each line is one commit.
       Two tests hold it: a forwarded answer judged Secure, and Bogus where a record changed, and
       the route of each chain question with a store for each route. The feature `test-signing`
       of `resolver` lends the signed test tree to the tests of `pipeline`.
-- [ ] `Request::to_query` setting DO and CD where validation is on. The client's bits carried as
-      `Asked` to the writer. The comment on AD rewritten. The pipeline already strips RRSIG, NSEC and
+- [x] `Request::to_query` setting DO and CD where validation is on. The comment on AD rewritten.
+      What was built is in "What goes out" above. The client's bits carried as `Asked` to the
+      writer moved to the task that removes the DO and CD bypass, because the two change together. The pipeline already strips RRSIG, NSEC and
       NSEC3 records from the authority section for a client without DO (RFC 4035 section 3.2.1).
       That landed with the evidence of `03-denial-of-existence.md`. The RRSIG over a DNAME that a
       shortened query rewrites landed with the walk's driver, because the chase judges that DNAME.
-- [ ] The EDNS fallback in `UpstreamClient` off where validation is on, with a refusal of EDNS read
-      as a failed attempt. The rule of phase 02 where validation is off.
+- [x] The EDNS fallback in `UpstreamClient` off where validation is on, with a refusal of EDNS read
+      as a failed attempt. The rule of phase 02 where validation is off. The refusal is
+      `UpstreamError::EdnsRefused`, with the label `edns_refused`.
 - [ ] `Kept` and `Validation::kept`. `Cache::insert` and `Cache::deny` taking a `Kept` and the TTL
       `Judged` allows, applied after the clamp. A Secure set with no signatures refused, unless
       `Kept::synthesized` marks it. `RecordSet::with_ttl` in place of the rebuild in `fetch`.
@@ -1228,7 +1246,9 @@ The order is the build order. Each line is one commit.
 - [ ] `Reached::keeps` reading the client's DO bit. A positive answer written with no authority
       records.
 - [ ] The DO and CD bypass removed from `DnsService::resolve` and from the RD-clear branch of
-      `ask_elsewhere` where validation is on, and kept where it is off. Every test of phases 02 to 06
+      `ask_elsewhere` where validation is on, and kept where it is off. The client's bits carried
+      as `Asked` to the writer, and the outgoing `Request` with both bits set, so one query serves
+      every combination. Every test of phases 02 to 06
       still passes with validation off.
 - [ ] `Cache::get_or_stale` taking `wall`, and ending the window of a Secure set at its earliest
       Signature Expiration, and a test that a Bogus answer is served stale never. This closes the
@@ -1260,7 +1280,7 @@ The order is the build order. Each line is one commit.
 - [ ] `manual/dnssec.md`, a new page on what AD, CD and a Bogus SERVFAIL mean to a client, in the
       tables of `manual/README.md` and of the repository `README.md`. The other files of the phase
       add their sections to it.
-- [ ] `02-forwarder-and-cache/01-upstream-client.md`: the flag table says what goes out with
+- [x] `02-forwarder-and-cache/01-upstream-client.md`: the flag table says what goes out with
       validation on, in the same commit as `Request::to_query`.
 - [ ] The descriptions of `resolver`, `cache` and `dns-proto` in their `Cargo.toml` name what each
       now holds of DNSSEC.
