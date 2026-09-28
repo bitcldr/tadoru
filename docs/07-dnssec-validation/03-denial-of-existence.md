@@ -1048,8 +1048,10 @@ this one ever differ, the test names the zone. The first run checks the limit.
       `Verified::ttl` of its SOA. `denial::denial_ttl` gives the number, with a test, and an
       opt-out proof takes it too. Storing a denial with it waits on the cache write of
       `01-chain-of-trust.md`, which takes the TTL `Judged` allows.
-- [ ] `plan` and `Plan::verify` called at the four places of `01-chain-of-trust.md`
-      (needs that file's validation step).
+- [x] `plan` and `Plan::verify` called at the four places of `01-chain-of-trust.md`
+      (needs that file's validation step). `Chase` calls them for a denial, for DS at a cut, and for
+      a wildcard answer. `denial::proof_zone` names the zone of a proof before its plan. One more
+      server asked where `Missing` comes back is part of the walk's driver in that file.
 - [ ] `Iterator::shortened` believing a `Proven` denial of a shortened name in both modes, and
       never noting one in `Disbelieved`.
 - [ ] `ariadne_core::Via`, computed in `pipeline` from `Policy::route`.
