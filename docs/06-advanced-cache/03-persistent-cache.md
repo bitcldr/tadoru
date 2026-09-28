@@ -79,7 +79,7 @@ inside keep DNS wire form, which is network byte order.
 
 ```text
 magic        4 bytes  "ARCS"
-version      u16      1
+version      u16      2
 written      i64      wall-clock seconds since the Unix epoch, taken once per write
 identity     u32 length, then that many bytes ("The configuration identity" below)
 names        u32      how many name blocks follow
@@ -94,7 +94,7 @@ name block, repeated:
     rtype        u16  the type the value is stored under, and 0 for kind 3
     ttl          u32  Cached::ttl: what the entry was stored with, after the clamp
     expires      i64  wall-clock seconds at which the TTL runs out
-    validation   u8   0 for Validation::Unchecked, the one state that exists today
+    validation   u8   0 Unchecked, 1 Secure, 2 to 7 Insecure with its reason
     records      u16  count, then each record as Record::write writes it
 checksum     32 bytes, BLAKE3 over everything in front of it
 ```
@@ -107,8 +107,14 @@ keeps that rule.
 
 The records are in DNS wire form, written by `Record::write` and read by `Record::parse`. That is
 the parser seven fuzz targets already test. A record type this build does not know round-trips as
-bytes. That is the rule of [RFC 3597](https://datatracker.ietf.org/doc/html/rfc3597). And the
-signature records that phase 07 stores beside a set fit without a new field.
+bytes. That is the rule of [RFC 3597](https://datatracker.ietf.org/doc/html/rfc3597).
+
+Version 2 is what phase 07 writes. A set of kind 1 writes its own records, and then the RRSIG
+records over it. A signature is part of the set it covers. The load splits them back.
+The state byte holds the states a load can keep. A Bogus entry is a failure entry, and no failure
+is written. An Indeterminate one is a fact about one moment of this server. The load drops a Secure
+set past its earliest signature, and caps the rest by what is left of it
+(`07-dnssec-validation/01-chain-of-trust.md`).
 
 The decoder keeps these rules, in this order:
 
@@ -119,7 +125,7 @@ The decoder keeps these rules, in this order:
    to memory. A test fills a cache with them and holds the file under half that limit.
 2. The checksum is tested before any length inside the file is believed, as in
    `blocklist::artifact::decode`.
-3. The version must be 1. A file of another version is refused, and that costs one cold start.
+3. The version must be 2. A file of another version is refused, and that costs one cold start.
 4. Every count is tested against the bytes left. Nothing is allocated from a count before that
    test.
 5. Each name block, once read, is written again and compared with the bytes it came from. That one
@@ -127,7 +133,8 @@ The decoder keeps these rules, in this order:
    that `NameEntry` cannot hold. The fuzz target holds the whole file to the same rule.
 6. `expires` is no later than `written` plus `ttl`. An entry cannot hold more time than it was
    stored with.
-7. A `kind` other than 1 to 3 and a `validation` other than 0 are refused.
+7. A `kind` other than 1 to 3 is refused, and so is a `validation` past the last state this build
+   knows, which is 7.
 8. No byte follows the last block.
 9. No two blocks hold one name in one class. The decoder keeps a set of the names it read, which
    borrows them and copies nothing. A second block is an encoder bug, and the file is refused.
@@ -357,19 +364,23 @@ forwarding mode reads a denial for its own name alone, so it keeps them all.
 
 ### DNSSEC state
 
-Today each entry is `Validation::Unchecked`, and a query with the DO or the CD bit skips the cache.
-Version 1 writes 0 and refuses any other code. Phase 07 adds the states Secure, Insecure, Bogus and
-Indeterminate. That phase takes over this format, and it must do five things:
+Version 1 wrote `Validation::Unchecked` alone, and a query with the DO or the CD bit skipped the
+cache. Phase 07 took over this format at version 2, and it did five things:
 
 - **Move the version to 2.** A new state changes what an entry means. An older build refuses the
-  file rather than guess.
-- **Never write Bogus.** A failed proof is a failure at one moment, like an entry in `NameEntry::failures`.
+  file rather than guess. The byte holds 0 for `Unchecked` and 1 for `Secure`.
+  `Insecure` takes 2 to 7, one per reason, in the order the type writes them.
+- **Never write Bogus.** A failed proof is a failure at one moment, like an entry in
+  `NameEntry::failures`. An Indeterminate entry stays out for the same reason. It is what one moment
+  of this server cannot decide.
 - **Add each input of a proof to `AnswerIdentity`.** That means `dnssec` on each `[[forward]]`, the
   trust anchors in force, and the negative trust anchors. A trust anchor rollover between the write
   and the load then refuses the file.
-- **Keep the signature records of a secure set in the set.** The restore reads their Signature
-  Expiration. It drops a secure entry whose signature expired, and caps the TTL of the rest (RFC
-  4035 section 5.3.3).
+- **Keep the signature records of a secure set in the set.** A set of kind 1 writes its own records
+  and then the RRSIG records over it. The load splits them back. The restore reads their
+  Signature Expiration. It drops a secure entry whose signature expired, and caps the TTL of the
+  rest (RFC 4035 section 5.3.3). A Secure set with no signature of its own stays out of the file. It
+  is the CNAME a DNAME made, and the signature that covers it lives on the DNAME.
 - **Refuse the load while the clock gate says the clock is wrong** (`07-dnssec-validation/05-clock-sanity-gate.md`).
 
 ### What this file needs from the other features

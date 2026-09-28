@@ -56,6 +56,21 @@ pub fn kept_ttl(clamped: Ttl, kept: Kept) -> Ttl {
     ttl
 }
 
+/// The value a saved entry holds, so the signatures of a Secure set can be read before it is
+/// filed. A denial is read as a denial with no proof, which carries no signature of its own here:
+/// the format leaves such a denial out.
+fn held_value(held: &snapshot::Held) -> Value {
+    match held {
+        snapshot::Held::Records(set) => Value::Positive(set.clone()),
+        snapshot::Held::NoRecords { soa, .. } => {
+            Value::NoRecordsOfThisType(Box::new(Denial::new(soa.clone())))
+        }
+        snapshot::Held::NoName { soa } => {
+            Value::NameDoesNotExist(Box::new(Denial::new(soa.clone())))
+        }
+    }
+}
+
 /// The seconds a Secure set has left before its earliest signature ends, at `wall`, or `None` for
 /// a value with no signature to read. `Ttl::ZERO` where the signature already ended.
 ///
@@ -579,13 +594,14 @@ impl NameEntry {
         value: Value,
         ttl: Ttl,
         expires_at: Instant,
+        validation: Validation,
         tick: u64,
     ) {
         let cached = Cached {
             value,
             expires_at,
             ttl,
-            validation: Validation::default(),
+            validation,
             last_used: AtomicU64::new(tick),
             claimed: AtomicBool::new(false),
             asked: AtomicBool::new(false),
@@ -1080,14 +1096,25 @@ impl Cache {
                     if !entry.within(now, window) {
                         return None;
                     }
-                    // Version 1 of the file holds unchecked values alone. Version 2 of
-                    // `07-dnssec-validation/01-chain-of-trust.md` writes the states a load can
-                    // keep, and until then a validated value stays out of the file here, where the
-                    // snapshot is built, rather than in the encoder.
-                    if entry.validation != Validation::Unchecked {
+                    // A Secure set with no signature of its own is the CNAME a DNAME made, and the
+                    // signature that covers it lives on the DNAME, in another entry. The file
+                    // cannot say so, and a load drops such a set, so it stays out here.
+                    if entry.validation == Validation::Secure
+                        && matches!(&entry.value, Value::Positive(set) if set.signatures().is_empty())
+                    {
                         return None;
                     }
-                    // Version 1 has no place for the records that prove a denial. A denial that
+                    // A Bogus answer is a failure entry, and the snapshot writes no failure. An
+                    // Indeterminate one is a fact about one moment of this server: the clock it did
+                    // not trust, or the trust point it had lost
+                    // (`07-dnssec-validation/01-chain-of-trust.md`).
+                    if matches!(
+                        entry.validation,
+                        Validation::Bogus(_) | Validation::Indeterminate(_)
+                    ) {
+                        return None;
+                    }
+                    // The format has no place for the records that prove a denial. A denial that
                     // carries them stays out, rather than coming back without them.
                     if let Value::NoRecordsOfThisType(denial) | Value::NameDoesNotExist(denial) =
                         &entry.value
@@ -1175,6 +1202,24 @@ impl Cache {
                     restored.expired += 1;
                     continue;
                 };
+                // A Secure set keeps its signatures, and a signature ends at its expiration (RFC
+                // 4035 section 5.3.3). So a set past its earliest one is dropped, and the rest are
+                // capped by what is left of it (`07-dnssec-validation/01-chain-of-trust.md`).
+                // Wrapping, as the serial time of RFC 1982 does, rather than stopping at 2106.
+                let seconds = wall.as_secs() as u32;
+                let signed = signed_left(&held_value(&saved.held), saved.validation, seconds);
+                let (expires_at, ttl) = match signed {
+                    Some(Ttl::ZERO) => {
+                        restored.expired += 1;
+                        continue;
+                    }
+                    Some(left) => {
+                        let ttl = ttl.min(left);
+                        let ends = now + Duration::from_secs(u64::from(ttl.seconds()));
+                        (expires_at.min(ends), ttl)
+                    }
+                    None => (expires_at, ttl),
+                };
                 let (slot, value) = match &saved.held {
                     snapshot::Held::Records(set) => {
                         (Some(set.rtype()), Value::Positive(set.clone()))
@@ -1188,7 +1233,7 @@ impl Cache {
                         Value::NameDoesNotExist(Box::new(Denial::new(soa.clone()))),
                     ),
                 };
-                values.push((slot, value, ttl, expires_at));
+                values.push((slot, value, ttl, expires_at, saved.validation));
             }
             if values.is_empty() {
                 continue;
@@ -2028,6 +2073,120 @@ mod tests {
                 .is_none(),
             "and never stale"
         );
+    }
+
+    /// The snapshot at version 2 holds a Secure and an Insecure entry, with the reason of the
+    /// second, and leaves out a Bogus and an Indeterminate one. The load drops a Secure set whose
+    /// signature ended and caps the rest by what is left of it.
+    #[test]
+    fn the_snapshot_holds_the_states_a_load_can_keep() {
+        use ariadne_core::{Fault, Undecided, Unsigned};
+        let now = Instant::now();
+        let cache = cache();
+        let wall = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_secs() as u32;
+        let signed = |owner: &[u8], ends: u32| {
+            let set = addresses(owner, 300, 1);
+            let rrsig = dns_proto::Rrsig::new(
+                RecordType::A,
+                dns_proto::Algorithm::ED25519,
+                2,
+                300,
+                ends,
+                wall - 3_600,
+                7,
+                name(owner),
+                vec![0; 64],
+            );
+            let record = Record::new(
+                name(owner),
+                Class::IN,
+                Ttl::new(300).unwrap(),
+                RData::Rrsig(rrsig),
+            );
+            set.with_signatures(vec![record]).unwrap()
+        };
+        let long = b"\x04long\x07example\x03com\x00";
+        let short = b"\x05short\x07example\x03com\x00";
+        let ended = b"\x05ended\x07example\x03com\x00";
+        let secure = Validation::Secure.kept().unwrap();
+        assert!(cache.insert(Generation::INITIAL, signed(long, wall + 3_600), secure, now));
+        assert!(cache.insert(Generation::INITIAL, signed(short, wall + 60), secure, now));
+        assert!(cache.insert(Generation::INITIAL, signed(ended, wall + 1), secure, now));
+        let insecure = Validation::Insecure(Unsigned::OptOut).kept().unwrap();
+        let unsigned = b"\x08unsigned\x07example\x03com\x00";
+        assert!(cache.insert(
+            Generation::INITIAL,
+            addresses(unsigned, 300, 1),
+            insecure,
+            now
+        ));
+        let undecided = Validation::Indeterminate(Undecided::Clock).kept().unwrap();
+        let waiting = b"\x07waiting\x07example\x03com\x00";
+        assert!(cache.insert(
+            Generation::INITIAL,
+            addresses(waiting, 300, 1),
+            undecided,
+            now
+        ));
+        let question = dns_proto::Question {
+            name: name(EXAMPLE),
+            qtype: RecordType::A,
+            qclass: Class::IN,
+        };
+        let bad = BadAnswer {
+            rcode: dns_proto::Rcode::NOERROR,
+            answers: Vec::new(),
+            authorities: Vec::new(),
+        };
+        assert!(cache.fail_bogus(
+            Generation::INITIAL,
+            &question,
+            bad,
+            Fault::Signature,
+            Ttl::new(60).unwrap(),
+            now
+        ));
+
+        let bytes = cache.write_snapshot(Generation::INITIAL, b"an identity".to_vec(), None);
+        let read = snapshot::decode(&bytes).expect("the file this build wrote");
+        assert_eq!(
+            read.blocks.len(),
+            4,
+            "the two Secure, the Insecure and one more"
+        );
+        let held = |wire: &[u8]| {
+            read.blocks
+                .iter()
+                .find(|block| block.name == name(wire))
+                .map(|block| block.values[0].validation)
+        };
+        assert_eq!(held(long), Some(Validation::Secure));
+        assert_eq!(held(unsigned), Some(Validation::Insecure(Unsigned::OptOut)));
+        assert_eq!(held(waiting), None, "an Indeterminate entry stays out");
+        assert_eq!(held(EXAMPLE), None, "and so does a Bogus one");
+
+        // The load: the signature that ended drops its entry, and the one ending in a minute caps
+        // the TTL of its own.
+        let fresh = Cache::with_shards(
+            1,
+            TtlLimits::default(),
+            StaleLimits::OFF,
+            Cache::DEFAULT_BYTES,
+        );
+        std::thread::sleep(std::time::Duration::from_secs(2));
+        let restored = fresh
+            .restore(&read, Generation::INITIAL, || true)
+            .expect("a file this build wrote");
+        assert!(restored.expired >= 1, "{restored:?}");
+        let at = Instant::now();
+        assert!(fresh.get(&key(ended), RecordType::A, at).is_none());
+        let capped = fresh.get(&key(short), RecordType::A, at).expect("short");
+        assert!(capped.stored.seconds() <= 60, "{:?}", capped.stored);
+        let whole = fresh.get(&key(long), RecordType::A, at).expect("long");
+        assert_eq!(whole.validation, Validation::Secure);
     }
 
     /// A Bogus answer is held whole as the failure of its question, with the state of its fault

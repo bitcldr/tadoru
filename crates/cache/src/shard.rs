@@ -411,13 +411,19 @@ impl Shard {
         &mut self,
         key: CacheKey,
         hash: u64,
-        values: Vec<(Option<RecordType>, ariadne_core::Value, Ttl, Instant)>,
+        values: Vec<(
+            Option<RecordType>,
+            ariadne_core::Value,
+            Ttl,
+            Instant,
+            Validation,
+        )>,
         at: Moment,
         used: u64,
     ) -> bool {
         let cost = values
             .iter()
-            .map(|(_, value, _, _)| value.heap_size())
+            .map(|(_, value, _, _, _)| value.heap_size())
             .sum::<usize>()
             + key.heap_size();
         // Tested before anything changes. The ordinary write measures after it, and a name over
@@ -432,8 +438,8 @@ impl Shard {
             return false;
         }
         self.store(key, hash, cost, at, |entry| {
-            for (slot, value, ttl, expires_at) in values {
-                entry.restore(slot, value, ttl, expires_at, used);
+            for (slot, value, ttl, expires_at, validation) in values {
+                entry.restore(slot, value, ttl, expires_at, validation, used);
             }
         })
     }
