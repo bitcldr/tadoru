@@ -23,6 +23,8 @@ thiserror.workspace = true
 # turns it on, so no build of the server carries the hook.
 [features]
 test-routes = []
+# The signed test tree of `resolver::testing`, for the tests of the crates that drive a chase.
+test-signing = []
 
 [dev-dependencies]
 tokio = { workspace = true, features = ["macros", "rt", "rt-multi-thread"] }

@@ -563,7 +563,7 @@ fn signed_data(rrsig: &Rrsig<'_>, set: &RecordSet, payloads: &Payloads, out: &mu
 
 /// `set` signed by `signer` under `tag`, for the tests of the other files. The signature starts
 /// at `inception` and ends at `expiration`, with the label count of the set's owner.
-#[cfg(test)]
+#[cfg(any(test, feature = "test-signing"))]
 #[allow(clippy::unwrap_used)]
 pub(crate) fn signed_for_test(
     set: RecordSet,

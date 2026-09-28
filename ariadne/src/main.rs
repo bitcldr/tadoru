@@ -1225,6 +1225,9 @@ fn build_settings(snapshot: &config::Snapshot, walking: &Walking) -> pipeline::S
             settings.ecs_accept(),
             snapshot.node.ecs_trust().to_vec(),
         ),
+        // Off until the `dnssec_validation` setting of `07-dnssec-validation/01-chain-of-trust.md`
+        // turns it on, with the anchors and the clock gate this binary builds.
+        dnssec: None,
     }
 }
 

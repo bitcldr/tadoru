@@ -204,8 +204,9 @@ pub(crate) fn digest(digest_type: DigestType, data: &[u8]) -> Option<Digest> {
     Some(Digest(hash::digest(algorithm, data)))
 }
 
-/// A signer for the tests of the other files, which must not name ring themselves.
-#[cfg(test)]
+/// A signer for the tests of the other files, which must not name ring themselves. The
+/// `test-signing` feature lends it to the tests of other crates, through `resolver::testing`.
+#[cfg(any(test, feature = "test-signing"))]
 #[allow(clippy::unwrap_used, clippy::expect_used)]
 pub(crate) mod testing {
     use ring::rand::SystemRandom;
@@ -230,6 +231,7 @@ pub(crate) mod testing {
         }
     }
     /// Base64 back to bytes, for the keys and signatures the RFC examples print that way.
+    #[cfg(test)]
     pub(crate) fn base64(text: &str) -> Vec<u8> {
         const ALPHABET: &[u8] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
         let digits: Vec<u32> = text
