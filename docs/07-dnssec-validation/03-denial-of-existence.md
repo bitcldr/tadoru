@@ -1052,8 +1052,11 @@ this one ever differ, the test names the zone. The first run checks the limit.
       (needs that file's validation step). `Chase` calls them for a denial, for DS at a cut, and for
       a wildcard answer. `denial::proof_zone` names the zone of a proof before its plan. One more
       server asked where `Missing` comes back is part of the walk's driver in that file.
-- [ ] `Iterator::shortened` believing a `Proven` denial of a shortened name in both modes, and
-      never noting one in `Disbelieved`.
+- [x] `Iterator::shortened` believing a `Proven` denial of a shortened name in both modes, and
+      never noting one in `Disbelieved`. What was built: `Iteration::shortened` judges the denial
+      with the chase of `01-chain-of-trust.md`. A Secure one is believed and stored, and the
+      fallback is not spent. The `relaxed` mode stores only a Secure one. An `OptOut` or unproven
+      one runs the fallback as before.
 - [ ] `ariadne_core::Via`, computed in `pipeline` from `Policy::route`.
 - [ ] `cache::Spans`: the zones, the two ordered maps, `Canonical`, the fill, the lifetimes with
       `MAX_SPAN_TTL`, the route, the generation, and the bound of a sixteenth with a quarter per zone.
