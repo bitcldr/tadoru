@@ -108,10 +108,11 @@ validator can test it. The addresses cannot be tested today, because the zone th
 server names live in is unsigned. So validation of a priming response buys the NS set and
 not the addresses, and this phase has no validator at all.
 
-This build sends the priming query with the DO (DNSSEC OK) bit clear while there is
-nothing to validate with. Phase 07 sets it and validates the NS set, and
-`07-dnssec-validation` owns that change. That is the part of RFC 9609 this file leaves, and the
-reason the index marks it `partial`. Everything else in the document is built.
+The priming query goes with the DO (DNSSEC OK) bit clear where the walk does not
+validate. Phase 07 sets it where the walk validates, and judges the NS set, and
+`07-dnssec-validation` owns that change. The code for it is built, and it runs once
+validation is on. Until then it is the part of RFC 9609 this file leaves, and the reason the index
+marks it `partial`. Everything else in the document is built.
 
 ## Design
 

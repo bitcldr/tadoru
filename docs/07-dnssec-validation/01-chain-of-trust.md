@@ -759,6 +759,16 @@ sets DO, and the root NS set is judged with the root anchor. A Bogus NS set is r
 reply, and priming tries the next root address. The addresses stay unjudged, because the zone that
 holds the root server names is not signed.
 
+What was built: the priming query sets DO where the walk has a validator. The root's DNSKEY set
+is asked of the server that answered, as the missing addresses are. The walk cannot ask it, because
+the walk needs the root that priming builds. Only a Bogus NS set refuses the reply. Where no reply
+brought the key set, or the gate does not trust the clock, the chase of each answer judges the NS
+set. Review by Codex added four rules. The priming chase keeps its links in a store of its
+own. So one hint's forged keys make no Bogus root for the next hint, or for the answers after it.
+The walk proves the root's keys again, with one question. Every hint of one priming spends one
+crypto budget. A Secure NS set lives no longer than its signatures allow. And the chase looks at
+the deadline before each step.
+
 ### In the forwarding mode
 
 `Forwarder::forward` in `pipeline` gets a reply from `Resolution::resolve`. With validation on, it
@@ -1172,7 +1182,9 @@ The order is the build order. Each line is one commit.
 - [x] `Iteration::remember` judging a denial before it writes it. What was built is in "In the
       walk" above, with a test on loopback servers: a proven NXDOMAIN of a shortened name is
       believed and stored, and an unproven one runs the fallback and is not stored.
-- [ ] The priming query with DO, and a Bogus root NS set read as a useless reply.
+- [x] The priming query with DO, and a Bogus root NS set read as a useless reply. What was built
+      is in "In the walk" above. A test on a loopback root holds it. A signed NS set primes, with
+      DO on the query, and one signed by another key is refused.
 - [ ] The forwarding driver in `pipeline`: a chase in `Forwarder::forward`, chain questions routed by
       `Policy::chain_route`, a DS question by the name one label above its owner, and each
       `Forwarder` with its own `Arc<Chain>`.
@@ -1235,7 +1247,8 @@ The order is the build order. Each line is one commit.
       now holds of DNSSEC.
 - [ ] `docs/00-project/03-rfc-index.md`: RFC 4033, 4034, 4035, 6840 and 3225 move to `partial` or
       `done` as their parts land, with the missing part named here. RFC 9520 gains phase 07 for
-      section 3.4. RFC 9609 moves to `done` with the priming task.
+      section 3.4. RFC 9609 moves to `done` with the `dnssec_validation` setting. The priming check
+      landed, and the server runs it once that setting gives the walk a validator.
 - [ ] `docs/99-reference/glossary.md` gains the terms in the report of this file.
 - [ ] The transport matrix: the exit tests below run over UDP and TCP now, and phase 08 adds each of
       its protocols to the same list (needs `08-encrypted-transports`).
