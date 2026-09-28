@@ -227,6 +227,12 @@ list below differs in two points. `covering` takes the time and passes over an e
 it takes the longest. So an ended entry never hides one above, even between two publications. A
 lift names the whole entry, so an entry written again with any change is a new one.
 
+A later review found that the binary built the list once, from the wall clock at the start. A
+board with no clock battery starts in 1970, before the `validFrom` of both keys. The list was then
+empty, and every signed name failed until a restart. The binary now reads the later of the wall
+clock and the build floor of `05-clock-sanity-gate.md`, which `clock::floored` gives. A test in
+`ariadne/src/clock.rs` starts the list at 1970 and gets both keys.
+
 ### What the validator reads
 
 ```rust
