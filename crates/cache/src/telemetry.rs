@@ -88,8 +88,9 @@ pub const RESTORED: &str = "dns_cache_restored_total";
 pub const FLUSHES: &str = "dns_cache_flushes_total";
 
 /// What each flush removed, labelled `store`: [`STORE_ANSWERS`] counts names of the answer cache,
-/// [`STORE_TAILORED`] tailored answers, and [`STORE_DELEGATIONS`] zone cuts. Apart from
-/// [`EVICTIONS`], so that counter keeps meaning memory pressure.
+/// [`STORE_TAILORED`] tailored answers, [`STORE_DELEGATIONS`] zone cuts, and [`STORE_LINKS`] the
+/// links a chain of trust proved. Apart from [`EVICTIONS`], so that counter keeps meaning memory
+/// pressure.
 pub const FLUSHED: &str = "dns_cache_flushed_total";
 
 /// The `reach` of a flush of one name.
@@ -105,6 +106,10 @@ pub const STORE_ANSWERS: &str = "answers";
 pub const STORE_TAILORED: &str = "tailored";
 /// The `store` of the zone cuts of the recursive mode.
 pub const STORE_DELEGATIONS: &str = "delegations";
+
+/// The label of the links a chain of trust proved, in [`FLUSHED`]
+/// (`07-dnssec-validation/01-chain-of-trust.md`).
+pub const STORE_LINKS: &str = "links";
 
 /// Bytes the entries and the shards' own tables account for.
 ///
@@ -210,8 +215,13 @@ mod tests {
             ["name", "below", "all"]
         );
         assert_eq!(
-            [STORE_ANSWERS, STORE_TAILORED, STORE_DELEGATIONS],
-            ["answers", "tailored", "delegations"]
+            [
+                STORE_ANSWERS,
+                STORE_TAILORED,
+                STORE_DELEGATIONS,
+                STORE_LINKS
+            ],
+            ["answers", "tailored", "delegations", "links"]
         );
         assert_eq!(
             SNAPSHOT_LAST_WRITE,

@@ -1276,6 +1276,7 @@ curl -s -X POST --unix-socket $S -H "$A" \
   "flushed": {
     "answers": 3,
     "delegations": 1,
+    "links": 2,
     "tailored": 1
   }
 }
@@ -1791,6 +1792,7 @@ How much a flush removed from each store.
 | --- | --- | --- | --- |
 | `answers` | integer | yes | Names of the answer cache, of every configuration, and names above that lost a denial. |
 | `delegations` | integer | yes | Zone cuts. |
+| `links` | integer | yes | Links of the chains of trust, which is what the signature check proved about a zone. |
 | `tailored` | integer | yes | Answers stored for one client network. |
 
 <a id="schema-forward"></a>

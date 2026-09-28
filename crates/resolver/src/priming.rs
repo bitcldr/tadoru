@@ -680,6 +680,9 @@ impl Iteration {
                     system_time,
                     support: validator.support,
                     failure_ttl: validator.failure_ttl,
+                    // The chase of a priming reply keeps its links in a store of its own, which
+                    // nothing else reads, so no flush has anything to drop here.
+                    seen: None,
                 };
                 chase.next(&trust, Instant::now())
             };

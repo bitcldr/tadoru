@@ -272,6 +272,35 @@ impl Chain {
         self.asking.join(&request)
     }
 
+    /// Remove the links a flush names, and answer how many went
+    /// (`06-advanced-cache/04-cache-api.md`).
+    ///
+    /// Every link at and below the name, or every link there is. A link above the name stays: it is
+    /// another zone's, and the chain of trust asks for it again on its own. So an operator whose
+    /// zone owner fixed a broken DS set has a way out that does not wait for `failure_ttl`
+    /// (`07-dnssec-validation/01-chain-of-trust.md`).
+    ///
+    /// `Flush::Name` reaches the names below it too, unlike the answer cache, where a name is one
+    /// answer. A link below this one rests on it, so leaving it would let a later answer trust a
+    /// child whose parent nobody proved again.
+    pub fn flush(&self, flush: &ariadne_core::cached::Flush) -> usize {
+        use ariadne_core::cached::Flush;
+        let name = match flush {
+            Flush::All => {
+                return self
+                    .shards
+                    .iter()
+                    .map(|shard| lock_write(shard).clear())
+                    .sum();
+            }
+            Flush::Below(name) | Flush::Name(name) => name,
+        };
+        self.shards
+            .iter()
+            .map(|shard| lock_write(shard).flush_where(|apex| apex.is_subdomain_of(name)))
+            .sum()
+    }
+
     /// How many zones the store holds, live or not.
     pub fn len(&self) -> usize {
         self.shards
@@ -526,6 +555,29 @@ impl Shard {
         state as usize
     }
 
+    /// Drop every zone `doomed` names, and answer how many went.
+    fn flush_where(&mut self, doomed: impl Fn(&Name<'static>) -> bool) -> usize {
+        let keys: Vec<Arc<Name<'static>>> = self
+            .zones
+            .keys()
+            .filter(|apex| doomed(apex))
+            .map(Arc::clone)
+            .collect();
+        for key in &keys {
+            self.remove(key);
+        }
+        keys.len()
+    }
+
+    /// Drop every zone, and answer how many went.
+    fn clear(&mut self) -> usize {
+        let count = self.zones.len();
+        self.zones = HashMap::new();
+        self.sample = Vec::new();
+        self.bytes = 0;
+        count
+    }
+
     /// Drop a zone and give its bytes back.
     fn remove(&mut self, key: &Arc<Name<'static>>) {
         let Some(held) = self.zones.remove(key) else {
@@ -634,6 +686,49 @@ mod tests {
             now + short,
             "the root bounds the grandchild too"
         );
+    }
+
+    /// A flush removes the link at a name, or every link at and below it, or every link there is.
+    /// A link above the name stays: it is another zone's, and a chase asks for it again on its own.
+    #[test]
+    fn a_flush_removes_the_links_it_names() {
+        use ariadne_core::cached::Flush;
+        let now = Instant::now();
+        let filled = || {
+            let chain = Chain::with_shards(1, Chain::DEFAULT_BYTES);
+            assert!(chain.insert(name("."), keys(".", 1, 32), HOUR, Above::Anchor, now));
+            for apex in ["com", "example.com", "www.example.com"] {
+                let parent = name(apex).parent().map(Name::into_owned).unwrap();
+                assert!(chain.insert(
+                    name(apex),
+                    keys(apex, 1, 32),
+                    HOUR,
+                    Above::Zone(&parent),
+                    now
+                ));
+            }
+            chain
+        };
+        let chain = filled();
+        assert_eq!(chain.len(), 4);
+        // The name and the names below it, because a link below this one rests on it.
+        assert_eq!(chain.flush(&Flush::Name(name("example.com"))), 2);
+        assert!(chain.get(&name("example.com"), now).is_none());
+        assert!(chain.get(&name("www.example.com"), now).is_none());
+        assert!(
+            chain.get(&name("com"), now).is_some(),
+            "the zone above stays"
+        );
+
+        let chain = filled();
+        assert_eq!(chain.flush(&Flush::Below(name("example.com"))), 2);
+        assert!(chain.get(&name("com"), now).is_some());
+        assert_eq!(chain.len(), 2);
+
+        let chain = filled();
+        assert_eq!(chain.flush(&Flush::All), 4);
+        assert!(chain.is_empty());
+        assert_eq!(chain.accounted_bytes(), 0, "the bytes go back");
     }
 
     /// A zone whose parent another route's store holds hangs under the parent's link as that
