@@ -993,7 +993,10 @@ this one ever differ, the test names the zone. The first run checks the limit.
       `Held` at 192. The flood tests pass unchanged.
 - [x] `Signer::Unsigned { evidence: Evidence }` in `resolver::delegation`.
 - [ ] The reader of `step.rs` keeping the NSEC, NSEC3 and RRSIG sets of a denial, of a referral
-      without DS, and of an answer. `cacheable` in the forwarder keeping them for a denial.
+      without DS, and of an answer. `cacheable` in the forwarder keeping them for a denial. The
+      referral part landed with the DS set of `01-chain-of-trust.md`: `Signer::Unsigned` holds the
+      NSEC and NSEC3 sets owned inside the zone asked. The denial, the answer and the forwarder
+      follow.
 - [ ] `resolver::denial`: `Claim`, `Plan`, `Proof`, `Unproven`, the grouping by signer, and the
       match to `Validation` with `Unsigned::OptOut` and `Unsigned::Iterations` (needs `Validation`
       from `01-chain-of-trust.md`).
