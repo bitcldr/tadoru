@@ -931,16 +931,21 @@ fn build_suffix_forwarders(
                 && !inside_insecure(settings, forward.suffix());
             // A store of its own, because a link this route proves says nothing about another
             // route's zone. Kept where the forwarder itself is kept, so a reload that keeps the
-            // answers keeps the links that judged them.
-            let held = keep.and_then(|held| held.validator.as_ref().map(|v| Arc::clone(&v.chain)));
+            // answers keeps the links that judged them. Not kept where `dnssec_sha1` changed: a
+            // SHA-1 zone proved Secure under `validate` is Insecure under `insecure`, and a kept
+            // link would judge it by keys the new rule cannot use. Found by review.
+            let held = keep.and_then(|held| held.validator.as_ref());
             let validator = settings
                 .dnssec
                 .as_ref()
                 .filter(|_| validates)
                 .map(|validator| {
-                    let chain = held.unwrap_or_else(|| {
-                        Arc::new(resolver::Chain::new(resolver::Chain::FORWARD_BYTES))
-                    });
+                    let chain = held
+                        .filter(|held| held.support == validator.support)
+                        .map(|held| Arc::clone(&held.chain))
+                        .unwrap_or_else(|| {
+                            Arc::new(resolver::Chain::new(resolver::Chain::FORWARD_BYTES))
+                        });
                     Arc::new(resolver::Validator {
                         chain,
                         ..resolver::Validator::clone(validator)
@@ -18817,6 +18822,71 @@ mod tests {
                 two(insecure_word(), ariadne_core::Dnssec::Validate),
                 two(ariadne_core::Dnssec::Validate, insecure_word()),
                 "the words swap between two suffixes"
+            );
+        }
+
+        /// `dnssec_sha1` decides the answers of a zone signed with SHA-1: Secure under one word,
+        /// Insecure under the other. So a change of the word moves the generation both ways, and a
+        /// snapshot written under one word does not load under the other. A new validator with the
+        /// same word moves nothing (ADR-047). A validating forward keeps its store of links under
+        /// the same word and starts a new one under the other, because a link proved under
+        /// `validate` is not a link under `insecure`. Found by review.
+        #[tokio::test]
+        async fn the_sha1_word_decides_the_answers() {
+            let router = SocketAddr::from(([192, 168, 1, 1], 53));
+            let under = |sha1: resolver::Sha1| Settings {
+                dnssec: Some(Arc::new(resolver::Validator {
+                    support: resolver::Support::new(sha1),
+                    ..(*validating(resolver::TrustAnchors::built_in(
+                        std::time::SystemTime::now(),
+                    )))
+                    .clone()
+                })),
+                forwards: ariadne_core::Forwards::of(vec![forward_to("corp.example", router)]),
+                ..forwarding_to(upstream_at(53))
+            };
+            let links = |service: &DnsService| {
+                let policy = service.policy.load_full();
+                Arc::clone(&policy.by_suffix[0].1.validator.as_ref().unwrap().chain)
+            };
+            let insecure = under(resolver::Sha1::Insecure);
+            let service = DnsService::new().built_with(insecure.clone());
+            let before = service.cache_generation();
+            let bytes = service.cache_snapshot().expect("store_names is on");
+            let first = links(&service);
+
+            service.reload(2, under(resolver::Sha1::Insecure));
+            assert_eq!(service.cache_generation(), before, "the same word");
+            assert!(Arc::ptr_eq(&links(&service), &first), "the same word");
+            let validate = under(resolver::Sha1::Validate);
+            service.reload(3, validate.clone());
+            let validated = service.cache_generation();
+            assert_ne!(validated, before, "insecure to validate");
+            let proved = links(&service);
+            assert!(!Arc::ptr_eq(&proved, &first), "insecure to validate");
+            service.reload(4, insecure.clone());
+            assert_ne!(
+                service.cache_generation(),
+                validated,
+                "validate to insecure"
+            );
+            assert!(
+                !Arc::ptr_eq(&links(&service), &proved),
+                "validate to insecure"
+            );
+
+            let other = DnsService::new().built_with(validate);
+            assert_eq!(
+                other.restore_cache(bytes.clone(), || true),
+                Err(RestoreProblem::OtherConfiguration)
+            );
+            let same = DnsService::new().built_with(insecure);
+            assert!(same.restore_cache(bytes, || true).is_ok());
+            let back = other.cache_snapshot().expect("store_names is on");
+            assert_eq!(
+                same.restore_cache(back, || true),
+                Err(RestoreProblem::OtherConfiguration),
+                "a snapshot written under validate"
             );
         }
 

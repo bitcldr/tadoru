@@ -101,7 +101,7 @@ Status values: `planned`, `in-progress`, `done`, `partial`.
 | [9609](https://datatracker.ietf.org/doc/html/rfc9609)                                              | Initializing a Resolver with Priming Queries           | 05, 07     | partial |
 | [9718](https://datatracker.ietf.org/doc/html/rfc9718)                                              | DNSSEC Trust Anchor Publication for the Root Zone      | 07         | partial |
 | [9904](https://datatracker.ietf.org/doc/html/rfc9904)                                              | DNSSEC Algorithm Recommendation Update Process         | 07         | planned |
-| [9905](https://datatracker.ietf.org/doc/html/rfc9905)                                              | Deprecating the Use of SHA-1 in DNSSEC Signatures      | 07         | partial |
+| [9905](https://datatracker.ietf.org/doc/html/rfc9905)                                              | Deprecating the Use of SHA-1 in DNSSEC Signatures      | 07         | done    |
 | [5011](https://datatracker.ietf.org/doc/html/rfc5011)                                              | Automated Updates of DNSSEC Trust Anchors              | 07         | partial |
 | [draft-vixie-dnsext-dns0x20](https://datatracker.ietf.org/doc/html/draft-vixie-dnsext-dns0x20-00)  | 0x20 Case Randomization (expired draft)                | 05         | done    |
 | [draft-farrokhi-dnsop-ede-nta](https://datatracker.ietf.org/doc/html/draft-farrokhi-dnsop-ede-nta) | Disclosure of Negative Trust Anchors in DNS Responses  | 07         | planned |

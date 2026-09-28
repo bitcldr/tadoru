@@ -127,6 +127,12 @@ pub struct Server {
     /// with data an attacker can write. Turn it off to rule validation out while debugging, and to
     /// get the behavior of a server without it.
     pub dnssec_validation: Option<bool>,
+    /// What a zone signed with SHA-1, DNSSEC algorithms 5 and 7, proves. `insecure`, the default,
+    /// treats the two as unsupported, as RFC 9905 says. Such a zone then answers without the AD
+    /// bit, as an unsigned zone does, where no other algorithm signs it. `validate` checks them the way the other algorithms are
+    /// checked, for a zone that has not moved to a stronger algorithm yet. A change empties the
+    /// cache, because an answer stored under one of the two is not an answer under the other.
+    pub dnssec_sha1: Option<String>,
     /// Whether each outgoing query writes its name in a random mixture of upper and lower case,
     /// and refuses a reply whose question comes back in another one. Every server treats the
     /// two as one name, so this costs nothing, and each letter is a bit a forged answer has to

@@ -287,6 +287,13 @@ const SERVER: &str = r#"#: server.toml - how this server resolves.
 
 # dnssec_validation = true
 
+#: What a zone signed with SHA-1, DNSSEC algorithms 5 and 7, proves. "insecure"
+#: treats the two as unsupported, as RFC 9905 says, so such a zone answers
+#: without the AD bit. "validate" checks them as the other algorithms are
+#: checked. A change empties the cache.
+
+# dnssec_sha1 = "insecure"
+
 #: How long a name server is left alone after it answered for a zone as though
 #: it did not hold it, which is called a lame server. It is left alone for that
 #: zone only, and where every server of a zone is lame, the zone is asked
@@ -1249,13 +1256,13 @@ mod tests {
         // so it matches a file that never documents it. Counting the settings
         // makes adding one a deliberate act. Update the numbers when you do.
         assert_eq!(keys(&uncomment(ConfigFile::Node.default_text())).len(), 13);
-        // `root_hints` is not among the 39. Its default is the list built into the server, which
+        // `root_hints` is not among the 40. Its default is the list built into the server, which
         // has no spelling in the file, so the file documents it in prose and `From` leaves it out.
         // That is the blind spot above, taken on purpose, and the manual's row for it is held by
         // `raw::the_manual_names_every_setting`.
         assert_eq!(
             keys(&uncomment(ConfigFile::Server.default_text())).len(),
-            39
+            40
         );
         assert!(
             ConfigFile::Server.default_text().contains("root_hints = ["),

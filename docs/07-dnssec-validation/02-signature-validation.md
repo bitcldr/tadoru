@@ -968,7 +968,7 @@ caller then waits until the runtime drops it too, so no resolution goes on with 
 
 The check is built and tested in `resolver`. The walk, the forwarder and the priming of
 `01-chain-of-trust.md` check answers with it. Each RFC below is `partial` in the RFC index, for the
-part named here.
+part named here. RFC 9905 is the exception, and it is `done`.
 
 - RFC 1982 section 3.2: `SerialTime` compares the times of a signature. Phase 10 uses the same
   arithmetic for zone serials, which is not built.
@@ -986,8 +986,8 @@ part named here.
   unsupported algorithms, a deviation the DS match section explains.
 - RFC 6840: sections 5.2, 5.4 and 5.12. `per_set` can stop before every signature is tried, the
   deviation "The bounds" names.
-- RFC 9905: algorithms 5 and 7 are unsupported by default in `Support`. The `dnssec_sha1` setting
-  that turns them on is not built.
+- RFC 9905: algorithms 5 and 7 are unsupported by default in `Support`. In `server.toml`,
+  `dnssec_sha1 = "validate"` turns them on.
 - RFC 5011 section 2.1: `CandidateKeys::revocation` reads a revocation. The rollover state machine
   is `04-trust-anchors.md`'s.
 
@@ -1148,20 +1148,26 @@ part named here.
       16 failed calls.
 - [x] The fuzz target `signature_check` in `crates/resolver/fuzz`. It reads a DNSKEY set, an RRSIG
       set and a set from one input, and holds that the check never panics and never passes its
-      bounds. Its seeds are written by the tests, the way `step_read`'s are.
-- [ ] `dnssec_sha1` in `server.toml`, read in `crates/config/src/raw.rs` with the two words, carried
-      into `Support`, in `AnswerIdentity`, and moving the cache generation. A test for each. This
-      waits on the forwarding driver of `01-chain-of-trust.md`. A setting that changes nothing an
-      operator can see is a setting the manual cannot describe truthfully. So it lands with the
-      first answer it decides.
-- [ ] `manual/configuration.md` gains the `dnssec_sha1` row in the same commit as the setting. It
+      bounds. Its seeds are written by the tests, the way `step_read`'s are. Each input runs under
+      both `dnssec_sha1` words, so the RSA/SHA-1 keys reach the crypto. Found by review.
+- [x] `dnssec_sha1` in `server.toml`, read in `crates/config/src/raw.rs` with the two words, carried
+      into `Support`, in `AnswerIdentity`, and moving the cache generation. A test for each. The
+      words are read by `ariadne_core::Dnssec::parse`, the parser of `[[forward]] dnssec`, so the
+      two cannot spell one word two ways. `config::Sha1` is the setting and
+      `resolver::Sha1` the rule, for the reason `config::Minimization` gives. The identity carries
+      the word only where validation is on, and its byte form moved to 4. A validating
+      `[[forward]]` keeps its store of links across a reload only under the same word. A link
+      proved under `validate` judges a SHA-1 zone by keys that `insecure` cannot use. Found by
+      review.
+- [x] `manual/configuration.md` gains the `dnssec_sha1` row in the same commit as the setting. It
       says what "insecure" means for a SHA-1 zone: it answers, without the AD bit.
-- [ ] `manual/troubleshooting.md` gains three cases (waits on the forwarding driver of
-      `01-chain-of-trust.md`, for the reason the task above gives). A zone signed with SHA-1 answers without the AD
+- [ ] `manual/troubleshooting.md` gains four cases. A zone signed with SHA-1 answers without the AD
       bit, which is `dnssec_sha1`. A zone signed only with Ed448 does the same, and this server does
-      not support Ed448 yet. A name that is SERVFAIL with a note about a signature limit is a zone
-      that publishes too many keys or signatures. A zone with an RSA key under 1024 bits is SERVFAIL
-      with a note that names the size, and a negative trust anchor reaches it.
+      not support Ed448 yet. Those two landed with `dnssec_sha1`, in one section. A name that is
+      SERVFAIL with a note about a signature limit is a zone that publishes too many keys or
+      signatures. A zone with an RSA key under 1024 bits is SERVFAIL with a note that names the
+      size, and a negative trust anchor reaches it. The last two wait on the texts of
+      `06-extended-dns-errors.md`, which are the notes they name.
 - [x] The two counters in `resolver::telemetry`, with a test that holds their names to the
       `dns_dnssec_` prefix.
 - [ ] A criterion benchmark `signature` in `crates/resolver/benches`, one case per algorithm and RSA
