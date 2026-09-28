@@ -119,6 +119,21 @@ impl CryptoBudget {
     pub fn stopped(&self) -> Option<Limit> {
         self.stopped
     }
+
+    /// The crypto calls made so far.
+    pub fn calls(&self) -> u32 {
+        self.calls
+    }
+
+    /// The crypto calls that failed so far.
+    pub fn failures(&self) -> u32 {
+        self.failures
+    }
+
+    /// The bounds this budget holds.
+    pub fn limits(&self) -> CryptoLimits {
+        self.limits
+    }
 }
 
 impl Default for CryptoBudget {
@@ -1500,5 +1515,189 @@ mod key_set_tests {
         assert_eq!(resolution.failures, 16);
         assert_eq!(resolution.calls, 16);
         assert_eq!(resolution.stopped(), Some(Limit::Failures));
+    }
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used, clippy::expect_used)]
+mod seeds {
+    use super::*;
+    use crate::crypto::testing::Signer;
+    use dns_proto::{Class, DnskeyFlags, Message, Opcode, Question, RData, Record, RecordType};
+
+    fn name(text: &str) -> Name<'static> {
+        Name::from_text(text).unwrap()
+    }
+
+    /// The signatures over `records` by `signer`, as a record, at the time the seeds name.
+    fn signature(records: &[Record<'static>], signer: &Signer, tag: u16) -> Record<'static> {
+        let set = RecordSet::new(records.to_vec()).unwrap();
+        let labels = u8::try_from(set.name().label_count()).unwrap();
+        let rrsig = |signature| {
+            Rrsig::new(
+                set.rtype(),
+                Algorithm::ED25519,
+                labels,
+                3600,
+                2_000_000_000,
+                1_000_000_000,
+                tag,
+                name("example.com"),
+                signature,
+            )
+        };
+        let mut data = Vec::new();
+        signed_data(
+            &rrsig(vec![]),
+            &set,
+            &Payloads::of(&set).unwrap(),
+            &mut data,
+        );
+        Record::new(
+            set.name().clone(),
+            Class::IN,
+            set.ttl(),
+            RData::Rrsig(rrsig(signer.sign(&data))),
+        )
+    }
+
+    /// Write the seeds of the fuzz target `signature_check`, where somebody asks for them:
+    /// `ARIADNE_WRITE_FUZZ_SEEDS=1 cargo test -p resolver seeds`. Each is four bytes of time, then a
+    /// reply that holds a DNSKEY set and a set to check, with their signatures. Without the variable
+    /// this writes nothing.
+    #[test]
+    fn seeds_for_the_signature_check() {
+        if std::env::var("ARIADNE_WRITE_FUZZ_SEEDS").is_err() {
+            return;
+        }
+        let to =
+            std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("fuzz/seeds/signature_check");
+        std::fs::create_dir_all(&to).unwrap();
+        let ttl = Ttl::new(3600).unwrap();
+        let write = |file: &str, answers: Vec<Record<'static>>| {
+            let question = Question {
+                name: name("example.com"),
+                qtype: RecordType::DNSKEY,
+                qclass: Class::IN,
+            };
+            let mut reply = Message::response_to(&Message::query(1, Opcode::QUERY, question), 4096)
+                .into_owned();
+            reply.answers = answers;
+            let mut seed = 1_500_000_000u32.to_be_bytes().to_vec();
+            reply.write(&mut seed).unwrap();
+            std::fs::write(to.join(file), seed).unwrap();
+        };
+
+        let (ksk, zsk) = (Signer::new(), Signer::new());
+        let ksk_key = Dnskey::new(
+            DnskeyFlags::new(257),
+            3,
+            Algorithm::ED25519,
+            ksk.public_key(),
+        );
+        let zsk_key = Dnskey::new(
+            DnskeyFlags::new(256),
+            3,
+            Algorithm::ED25519,
+            zsk.public_key(),
+        );
+        let keys = vec![
+            Record::new(
+                name("example.com"),
+                Class::IN,
+                ttl,
+                RData::Dnskey(ksk_key.clone()),
+            ),
+            Record::new(
+                name("example.com"),
+                Class::IN,
+                ttl,
+                RData::Dnskey(zsk_key.clone()),
+            ),
+        ];
+        let www = vec![Record::new(
+            name("www.example.com"),
+            Class::IN,
+            ttl,
+            RData::A([192, 0, 2, 1].into()),
+        )];
+        let mut signed = keys.clone();
+        signed.push(signature(&keys, &ksk, ksk_key.key_tag()));
+        signed.extend(www.clone());
+        signed.push(signature(&www, &zsk, zsk_key.key_tag()));
+        write("signed_zone", signed.clone());
+
+        let mut unsigned = keys.clone();
+        unsigned.extend(www.clone());
+        write("unsigned_set", unsigned);
+
+        // A key that revokes itself: its own signature over the set, under the tag the Revoke flag
+        // gives it. As an anchor it is its own revoked twin.
+        let revoker = Signer::new();
+        let revoked = Dnskey::new(
+            DnskeyFlags::new(257 | 0x80),
+            3,
+            Algorithm::ED25519,
+            revoker.public_key(),
+        );
+        let with_revoked = vec![
+            Record::new(
+                name("example.com"),
+                Class::IN,
+                ttl,
+                RData::Dnskey(ksk_key.clone()),
+            ),
+            Record::new(
+                name("example.com"),
+                Class::IN,
+                ttl,
+                RData::Dnskey(revoked.clone()),
+            ),
+        ];
+        let mut revocation = with_revoked.clone();
+        revocation.push(signature(&with_revoked, &ksk, ksk_key.key_tag()));
+        revocation.push(signature(&with_revoked, &revoker, revoked.key_tag()));
+        write("revocation", revocation);
+
+        // KeyTrap: keys of one tag, and signatures of that tag that verify nothing. A real key signs
+        // the key set, so the check reaches the trap set.
+        let colliding: Vec<Record<'static>> = (0u16..16)
+            .map(|i| {
+                let mut key = vec![0x40; 32];
+                key[0..2].copy_from_slice(&(0x4040 + i).to_be_bytes());
+                key[2..4].copy_from_slice(&(0x4040 - i).to_be_bytes());
+                let key = Dnskey::new(DnskeyFlags::new(257), 3, Algorithm::ED25519, key);
+                Record::new(name("example.com"), Class::IN, ttl, RData::Dnskey(key))
+            })
+            .collect();
+        let RData::Dnskey(first) = &colliding[0].rdata else {
+            unreachable!("a key");
+        };
+        let tag = first.key_tag();
+        let mut trap_keys = colliding;
+        trap_keys.push(Record::new(
+            name("example.com"),
+            Class::IN,
+            ttl,
+            RData::Dnskey(ksk_key.clone()),
+        ));
+        let mut trap = trap_keys.clone();
+        trap.push(signature(&trap_keys, &ksk, ksk_key.key_tag()));
+        trap.extend(www.clone());
+        trap.extend((0u8..16).map(|n| {
+            let rrsig = Rrsig::new(
+                RecordType::A,
+                Algorithm::ED25519,
+                3,
+                3600,
+                2_000_000_000,
+                1_000_000_000,
+                tag,
+                name("example.com"),
+                vec![n; 64],
+            );
+            Record::new(name("www.example.com"), Class::IN, ttl, RData::Rrsig(rrsig))
+        }));
+        write("keytrap", trap);
     }
 }
