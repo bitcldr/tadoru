@@ -4026,8 +4026,9 @@ impl Asked {
 /// A Bogus answer is SERVFAIL to a client with CD clear, and the data to one with CD set (RFC
 /// 4035 section 5.5). AD is set for a Secure answer alone, and only for a client that set DO or AD
 /// (RFC 6840 section 5.8). AD says every set of both sections is Secure (RFC 4035 section 3.2.3).
-/// The authority section of a positive answer is not judged, so AD waits where it holds anything.
-/// A denial's holds its SOA and its proof alone. A stale answer sets no AD, because nothing yet ends
+/// The authority section of a positive answer is not judged, so a judged positive answer goes out
+/// without it. A denial's holds its SOA and its proof alone. A client with DO clear gets no DNSSEC
+/// record, whatever the client that led the resolution asked for. A stale answer sets no AD, because nothing yet ends
 /// its stale window at its signatures. Every other state is the data with AD clear. That covers an
 /// answer this server wrote itself, which is `Unchecked`.
 fn written(mut answer: Answer<'_>, qtype: Option<RecordType>, asked: Asked) -> (Answer<'_>, bool) {
@@ -4038,10 +4039,34 @@ fn written(mut answer: Answer<'_>, qtype: Option<RecordType>, asked: Asked) -> (
         answer.authorities = Vec::new();
         return (answer, false);
     }
+    // A client with DO clear gets no DNSSEC record, unless its question asked for that type
+    // (RFC 4035 section 3.2.1).
+    if !asked.dnssec_ok {
+        let unasked = |record: &Record<'_>| {
+            let rtype = record.record_type();
+            matches!(
+                rtype,
+                RecordType::RRSIG | RecordType::NSEC | RecordType::NSEC3
+            ) && qtype != Some(rtype)
+                && qtype != Some(RecordType::ANY)
+        };
+        answer.records.retain(|record| !unasked(record));
+        answer.authorities.retain(|record| {
+            !matches!(
+                record.record_type(),
+                RecordType::RRSIG | RecordType::NSEC | RecordType::NSEC3
+            )
+        });
+    }
     let positive = answer.rcode == Rcode::NOERROR
         && answer.records.iter().any(|record| {
             qtype.is_some_and(|qtype| record.record_type() == qtype || qtype == RecordType::ANY)
         });
+    // A positive answer that was judged goes out with no authority records, whose state nobody
+    // judged, so AD covers what is sent. An answer with validation off keeps them, as it did.
+    if positive && answer.verdict.is_some() {
+        answer.authorities = Vec::new();
+    }
     let judged = match positive {
         true => answer.authorities.is_empty(),
         false => answer.authorities.iter().all(|record| {
@@ -5041,17 +5066,9 @@ fn without_volunteered<'a>(request: &Request<'_>, mut answer: Answer<'a>) -> Ans
     // Owned, because `chain_of` ties the question's lifetime to the records it walks and the
     // records here outlive the request. One name and one per hop, on the path that just waited
     // for an upstream.
-    // A client that did not set DO gets no DNSSEC record in the authority section (RFC 4035
-    // section 3.2.1). An upstream or a zone server can send them unasked, and the walk's reply
-    // carries the proof of every denial it read (`07-dnssec-validation/03-denial-of-existence.md`).
-    if !request.dnssec_ok {
-        answer.authorities.retain(|record| {
-            !matches!(
-                record.record_type(),
-                RecordType::RRSIG | RecordType::NSEC | RecordType::NSEC3
-            )
-        });
-    }
+    // The DNSSEC records stay here, whoever asked. The writer takes them out for a client that
+    // set no DO (RFC 4035 section 3.2.1), so each client of one coalesced answer gets what its own
+    // bit asks for (`07-dnssec-validation/01-chain-of-trust.md`).
     let question = request.question.clone().into_owned();
     if question.qclass == Class::ANY {
         return answer;
@@ -5077,7 +5094,6 @@ fn without_volunteered<'a>(request: &Request<'_>, mut answer: Answer<'a>) -> Ans
         // reached, which is where the type asked for is answered.
         walked: std::iter::once(&question.name).chain(hops.iter()).collect(),
         hops: &hops,
-        signed: request.dnssec_ok,
     };
     // The rule reads the whole answer section, for the signature that has to find the set it covers.
     // `retain` hands a closure one record at a time, so the answers are collected first and read off
@@ -5099,9 +5115,6 @@ struct Reached<'n> {
     walked: Vec<&'n Name<'static>>,
     /// Those targets alone, so the alias at `walked[i]` is tested against `hops[i]`.
     hops: &'n [Name<'static>],
-    /// Whether the request asked for the signatures (RFC 4035 section 3.2.1 sends them to nobody
-    /// else).
-    signed: bool,
 }
 
 impl Reached<'_> {
@@ -5131,8 +5144,9 @@ impl Reached<'_> {
         if rtype == RecordType::DNAME {
             return self.explains_a_step(record);
         }
+        // Kept whoever asked. The writer takes a signature out for a client with DO clear.
         if rtype == RecordType::RRSIG {
-            return self.signed && self.signs_a_set_that_stays(record, answer);
+            return self.signs_a_set_that_stays(record, answer);
         }
         false
     }
@@ -10850,8 +10864,8 @@ mod tests {
         let ariadne_core::Value::Bogus(bad) = held.value else {
             panic!("the answer, held")
         };
-        // After the scrub of the client that led, which set no DO, so the signature is gone.
-        assert_eq!(bad.answers.len(), 1, "the record");
+        // The scrub keeps the signatures whoever led, so a CD client with DO set gets them.
+        assert_eq!(bad.answers.len(), 2, "the record and its signature");
     }
 
     /// The writer's table: a Secure answer sets AD for a client that set DO or AD, and for no
@@ -10871,6 +10885,15 @@ mod tests {
         assert!(!plain.flags.authentic_data(), "no DO and no AD");
         let dnssec = answer_from(&service, &query_with_dnssec_ok(wire, RecordType::A)).await;
         assert!(dnssec.flags.authentic_data(), "DO");
+        let signatures = |message: &Message<'_>| {
+            message
+                .answers
+                .iter()
+                .filter(|record| record.record_type() == RecordType::RRSIG)
+                .count()
+        };
+        assert_eq!(signatures(&dnssec), 1, "DO gets the signature");
+        assert_eq!(signatures(&plain), 0, "no DO gets none");
         let ad = answer_from(&service, &with_flag(0x20)).await;
         assert!(ad.flags.authentic_data(), "AD in the query, from the cache");
 
