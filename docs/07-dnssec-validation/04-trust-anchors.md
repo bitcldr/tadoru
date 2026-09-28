@@ -497,14 +497,26 @@ new machine starts from the built-in keys of the binary there, which is current 
   still knows the revocation. It then publishes the new `TrustAnchors`, and then it flushes. A
   resolution that validated with the old anchors took its reading of `Flushes` before the flush, so
   its writes are dropped.
-- **The snapshot** of `06-advanced-cache/03-persistent-cache.md` records the key tags and keys that were
-  anchors at the time of its write. A load refuses a file whose anchors differ from the running ones. A
+- **The snapshot** of `06-advanced-cache/03-persistent-cache.md` records the keys that were anchors
+  at the time of its write. A load refuses a file whose anchors differ from the running ones. A
   crash between a revocation and the next snapshot then cannot bring back an entry the old key proved.
   The snapshot task reads the anchors and `Flushes::seen` before it copies the cache. Where a flush
   ran during the copy, it writes nothing, and the next snapshot runs at its usual time. A copy that
   read the old anchors carries the old anchors, and a load against the file's new ones refuses it.
   This extends ADR-040. The anchors are state rather than configuration, so they are a field of the
   snapshot header rather than of `AnswerIdentity`.
+  What was built adds one rule, because the flush alone leaves a gap. A copy can read the new
+  anchors after the task publishes them and before the flush starts. That copy holds answers the
+  old key proved, under the new anchors. So `Anchors` keeps two counts: `Anchors::change` moves one
+  as a change begins, and `Change::finish` moves the other after the flush. `Anchors::unchanged`
+  runs the copy only where the two are equal, and keeps it only where the first did not move
+  during the copy. A change that never finishes keeps the two apart for good, even after later
+  changes. No snapshot is written after it, which fails safe. A restore reads the running anchors
+  through `Anchors::unchanged` too, so a change that runs refuses the file. A change that begins
+  after that comparison flushes what the restore filed.
+  `TrustAnchors::to_bytes` gives the field: the keys sorted, each key once, and one byte of its own
+  for `Deleted`. Each key is its algorithm and its whole public key. The key tag stays out, because
+  the key decides it, and two keys can share a tag.
 
 ### When no key is trusted
 
@@ -900,14 +912,19 @@ signed by KSK-2017. One is from after it, signed by KSK-2024.
       in the state root table and in the write-ownership table, in the same commit.
 - [ ] The anchor task in `ariadne/src/anchors.rs`: the refresh, the retry, the half-budget rule of
       ADR-039, the clock gate, and the monotonic time it passes to `observe`. On a revocation it
-      writes the file, publishes `Anchors` and runs `Flush::All`, in that order.
+      writes the file, publishes `Anchors` and runs `Flush::All`, in that order. The publish and
+      the flush go inside one `Anchors::change`.
       It needs the key fetch of `01-chain-of-trust.md` and the clock read of
       `05-clock-sanity-gate.md`.
-- [ ] The snapshot header carries the anchors it was written under, and a load refuses a file whose
+- [x] The snapshot header carries the anchors it was written under, and a load refuses a file whose
       anchors differ. The snapshot task reads the anchors and `Flushes::seen` before its copy, and
       writes nothing where a flush ran during the copy. The form number of the snapshot moves, and the
       seeds of `snapshot_decode` are
       written again in the same commit.
+      What was built: version 3 of the file, with the `anchors` field after `identity`, and the
+      refusal `RestoreProblem::OtherAnchors`. The two counts of "The snapshot" above are in
+      `Anchors`. The anchor task must put `Anchors::change` and `Change::finish` around its publish
+      and its flush.
 - [ ] The rollover simulation of the tracker, days 0 to 81, with the control tracker of day 7.
 - [ ] The rollover simulation of the task, with a restart in the middle of the hold-down.
 - [ ] The real root fixture from before 11 October 2026, validating with `ROOT_ANCHORS`.

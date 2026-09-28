@@ -278,7 +278,8 @@ async fn write_now(service: &pipeline::DnsService, directory: &Path, deadline: O
     let directory = directory.to_path_buf();
     let written = tokio::task::spawn_blocking(move || write(&service, &directory, deadline)).await;
     match written {
-        // `store_names` is off in the policy that runs, and the revision that says so deletes.
+        // `store_names` is off in the policy that runs, and the revision that says so deletes. Or a
+        // flush or a change of the trust anchors ran through the copy, and the next tick writes.
         Ok(Ok(None)) => {}
         Ok(Ok(Some(bytes))) => {
             counter!(cache_telemetry::SNAPSHOT_WRITES, "outcome" => "written").increment(1);
@@ -462,6 +463,14 @@ fn load(
             counter!(cache_telemetry::SNAPSHOT_REFUSED, "reason" => "identity").increment(1);
             tracing::info!(
                 "the cache snapshot was written under another configuration, so the cache starts cold"
+            );
+        }
+        // A change of the root's keys while the server was stopped, or one the snapshot of the
+        // old keys did not follow yet.
+        Err(pipeline::RestoreProblem::OtherAnchors) => {
+            counter!(cache_telemetry::SNAPSHOT_REFUSED, "reason" => "anchors").increment(1);
+            tracing::info!(
+                "the cache snapshot was written under other trust anchors, so the cache starts cold"
             );
         }
         Err(pipeline::RestoreProblem::ClockBehind) => {

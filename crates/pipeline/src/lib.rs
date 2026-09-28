@@ -1380,6 +1380,11 @@ impl DnsService {
     /// also while a policy that ran with it off is still held, because a fetch that policy started
     /// can still store an answer. After that, the snapshot leaves out every answer that arrived
     /// before the first snapshot that found them all gone.
+    ///
+    /// `None` also where a flush or a change of the trust anchors ran during the copy, or where a
+    /// change of the anchors runs as it starts. Such a copy can hold what the flush removed, or
+    /// answers the old anchors proved under the new anchors. The next snapshot runs at its usual
+    /// time (`07-dnssec-validation/04-trust-anchors.md`).
     pub fn cache_snapshot(&self) -> Option<Vec<u8>> {
         let mut names = self.names.lock().unwrap_or_else(PoisonError::into_inner);
         let policy = self.policy.load();
@@ -1390,10 +1395,21 @@ impl DnsService {
             return None;
         };
         let identity = identity::AnswerIdentity::of(&policy.settings).to_bytes();
-        Some(
+        let seen = self.flushes.seen();
+        let copy = |anchors: Vec<u8>| {
             self.cache
-                .write_snapshot(policy.cache_generation, identity, since),
-        )
+                .write_snapshot(policy.cache_generation, identity, anchors, since)
+        };
+        let bytes = match policy.settings.dnssec.as_deref() {
+            Some(validator) => validator
+                .anchors
+                .unchanged(|anchors| copy(anchors.to_bytes()))?,
+            None => copy(Vec::new()),
+        };
+        if self.flushes.since(seen) {
+            return None;
+        }
+        Some(bytes)
     }
 
     /// How many times a reload turned `store_names` off in this run. A snapshot task that sees it
@@ -1526,6 +1542,14 @@ impl DnsService {
     /// store of zone cuts starts empty, and a restored NXDOMAIN would then reach below a cut the
     /// walk no longer knows.
     ///
+    /// The file's trust anchors are compared with the running ones in the same way. A file written
+    /// before a revocation holds answers the revoked key proved, and the running anchors no longer
+    /// trust that key (`07-dnssec-validation/04-trust-anchors.md`). A change of the anchors that
+    /// runs refuses the file as well, because the anchors it ends with are not known yet. A change
+    /// that begins after the comparison flushes what the restore filed, and the flush stops the
+    /// restore. With validation off, both sides are empty, and the identity already refuses a file
+    /// of the other setting.
+    ///
     /// The restore stops before the next name where `going` answers false, or where a flush ran
     /// since it began. A name a flush removed then never comes back from the file
     /// (`06-advanced-cache/04-cache-api.md`).
@@ -1539,6 +1563,15 @@ impl DnsService {
         let mut read = cache::snapshot::decode(bytes).map_err(RestoreProblem::Unreadable)?;
         if read.identity != identity::AnswerIdentity::of(&policy.settings).to_bytes() {
             return Err(RestoreProblem::OtherConfiguration);
+        }
+        let anchors = match policy.settings.dnssec.as_deref() {
+            Some(validator) => validator
+                .anchors
+                .unchanged(resolver::TrustAnchors::to_bytes),
+            None => Some(Vec::new()),
+        };
+        if anchors.as_ref() != Some(&read.anchors) {
+            return Err(RestoreProblem::OtherAnchors);
         }
         let mut dropped = 0;
         if policy.settings.recurse.is_some() {
@@ -4184,6 +4217,9 @@ pub enum RestoreProblem {
     /// The file was written under a configuration that answers differently.
     #[error("the file was written under another configuration of what an answer depends on")]
     OtherConfiguration,
+    /// The file was written under other trust anchors.
+    #[error("the file was written under other trust anchors")]
+    OtherAnchors,
     /// The wall clock reads earlier than the write.
     #[error("the clock reads earlier than the moment the file was written")]
     ClockBehind,
@@ -18759,6 +18795,53 @@ mod tests {
                 two(insecure_word(), ariadne_core::Dnssec::Validate),
                 two(ariadne_core::Dnssec::Validate, insecure_word()),
                 "the words swap between two suffixes"
+            );
+        }
+
+        /// A snapshot written under KSK-2017 alone does not load under both keys, and it loads
+        /// under KSK-2017 alone. A snapshot that starts inside a change of the anchors writes
+        /// nothing, and a restore inside one files nothing
+        /// (`07-dnssec-validation/04-trust-anchors.md`).
+        #[tokio::test]
+        async fn a_snapshot_refuses_other_anchors() {
+            let before_2024 = std::time::UNIX_EPOCH + Duration::from_secs(1_721_260_800 - 1);
+            let now = std::time::UNIX_EPOCH + Duration::from_secs(1_790_000_000);
+            let under = |validator: &Arc<resolver::Validator>| Settings {
+                dnssec: Some(Arc::clone(validator)),
+                ..forwarding_to(upstream_at(53))
+            };
+            let alone = validating(resolver::TrustAnchors::built_in(before_2024));
+            assert_eq!(alone.anchors.load().tags(), [20326]);
+            let bytes = DnsService::new()
+                .built_with(under(&alone))
+                .cache_snapshot()
+                .expect("store_names is on");
+
+            let both = validating(resolver::TrustAnchors::built_in(now));
+            let service = DnsService::new().built_with(under(&both));
+            assert_eq!(
+                service.restore_cache(&bytes, || true),
+                Err(RestoreProblem::OtherAnchors)
+            );
+            let same = DnsService::new().built_with(under(&validating(
+                resolver::TrustAnchors::built_in(before_2024),
+            )));
+            assert!(same.restore_cache(&bytes, || true).is_ok());
+
+            let under_both = service.cache_snapshot().expect("no change runs");
+            let change = both.anchors.change();
+            assert!(service.cache_snapshot().is_none(), "a change runs");
+            assert_eq!(
+                service.restore_cache(&under_both, || true),
+                Err(RestoreProblem::OtherAnchors),
+                "the anchors the change ends with are not known yet"
+            );
+            change.store(resolver::TrustAnchors::built_in(before_2024));
+            change.finish();
+            let after = service.cache_snapshot().expect("the change ended");
+            assert!(
+                same.restore_cache(&after, || true).is_ok(),
+                "written under the anchors the change put in place"
             );
         }
 
