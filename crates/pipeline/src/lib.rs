@@ -3020,6 +3020,7 @@ impl DnsService {
             &self.cache,
             &request.question,
             policy.cache_generation,
+            wall_seconds(),
             Instant::now(),
         )
         .filter(|found| found.freshness == cache::Freshness::Stale)
@@ -4010,6 +4011,16 @@ fn counted_hit(found: resolver::CachedAnswer) -> resolver::CachedAnswer {
 /// would hand a validating client an unsigned copy of a signed name.
 fn bypassed(request: &Request<'_>, policy: &Policy) -> bool {
     policy.settings.dnssec.is_none() && (request.checking_disabled || request.dnssec_ok)
+}
+
+/// The wall clock in seconds since 1970, which a signature is judged against. A clock before 1970
+/// reads as zero, and every signature is then past, which is the strict side. The count wraps at
+/// 2106, as the serial time of RFC 1982 does.
+fn wall_seconds() -> u32 {
+    let since = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |since| since.as_secs());
+    since as u32
 }
 
 /// Whether a verdict says the answer failed validation.

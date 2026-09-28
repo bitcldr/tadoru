@@ -56,6 +56,45 @@ pub fn kept_ttl(clamped: Ttl, kept: Kept) -> Ttl {
     ttl
 }
 
+/// The seconds a Secure set has left before its earliest signature ends, at `wall`, or `None` for
+/// a value with no signature to read. `Ttl::ZERO` where the signature already ended.
+///
+/// Serial time arithmetic, which RFC 1982 defines and RFC 4034 section 3.1.5 gives the expiration
+/// field. The difference is read as a signed number, so a time that wrapped past 2106 still
+/// compares.
+fn signed_left(value: &Value, validation: Validation, wall: u32) -> Option<Ttl> {
+    if validation != Validation::Secure {
+        return None;
+    }
+    let of =
+        |rrsig: &dns_proto::Rrsig<'_>| (rrsig.signature_expiration().wrapping_sub(wall)) as i32;
+    let signed = |record: &dns_proto::Record<'static>| match &record.rdata {
+        dns_proto::RData::Rrsig(rrsig) => Some(of(rrsig)),
+        _ => None,
+    };
+    // Every signature the entry holds: those of the set, and for a denial those of its SOA and of
+    // every set of its proof.
+    let left = match value {
+        Value::Positive(set) => set.signatures().iter().map(of).min(),
+        Value::NameDoesNotExist(denial) | Value::NoRecordsOfThisType(denial) => denial
+            .evidence()
+            .to_records()
+            .iter()
+            .filter_map(signed)
+            .min(),
+        Value::Failed | Value::Bogus(_) => return None,
+    };
+    // A Secure entry with no signature to read is not served stale. The one such entry is a CNAME
+    // that a DNAME made, and the signature that covers it is on the DNAME, in another entry.
+    let Some(left) = left else {
+        return Some(Ttl::ZERO);
+    };
+    Some(match left > 0 {
+        true => Ttl::new(u32::try_from(left).unwrap_or(u32::MAX)).unwrap_or(Ttl::ZERO),
+        false => Ttl::ZERO,
+    })
+}
+
 /// What one write stores beside its value: the lifetime, the tick it was used at, and its DNSSEC
 /// state.
 #[derive(Debug, Clone, Copy)]
@@ -1507,26 +1546,43 @@ impl Cache {
     /// never a failure: a failure is not data, and a stale answer stands in for
     /// the data a failure hides. A stale read counts as a use of the name, so a
     /// name clients ask for during an outage is a name eviction keeps.
-    pub fn get_or_stale(&self, key: &CacheKey, rtype: RecordType, now: Instant) -> Option<Hit> {
+    ///
+    /// `wall` is the time signatures are judged against, in seconds since 1970. The stale window of
+    /// a Secure set ends at the earliest Signature Expiration it holds, and a set past that is not
+    /// served at all (`07-dnssec-validation/01-chain-of-trust.md`). A stale answer served as
+    /// Insecure was the other choice, and it is a quiet downgrade of a name that was signed.
+    pub fn get_or_stale(
+        &self,
+        key: &CacheKey,
+        rtype: RecordType,
+        now: Instant,
+        wall: u32,
+    ) -> Option<Hit> {
         let stale = self.stale_limits();
         let shard = match self.shard_for(key).read() {
             Ok(shard) => shard,
             Err(poisoned) => poisoned.into_inner(),
         };
 
-        shard
-            .get_or_stale(key, rtype, now, stale.span(), self.tick(now))
-            .map(|(entry, freshness)| Hit {
-                value: entry.value.clone(),
-                ttl: match freshness {
-                    Freshness::Fresh => entry.remaining(now),
-                    Freshness::Stale => stale.answer(),
-                },
-                validation: entry.validation,
-                freshness,
-                stored: entry.ttl,
-                expires_at: entry.expires_at,
-            })
+        let (entry, freshness) =
+            shard.get_or_stale(key, rtype, now, stale.span(), self.tick(now))?;
+        let ttl = match freshness {
+            Freshness::Fresh => entry.remaining(now),
+            Freshness::Stale => match signed_left(&entry.value, entry.validation, wall) {
+                // Past its signatures, so nothing serves it.
+                Some(Ttl::ZERO) => return None,
+                Some(left) => stale.answer().min(left),
+                None => stale.answer(),
+            },
+        };
+        Some(Hit {
+            value: entry.value.clone(),
+            ttl,
+            validation: entry.validation,
+            freshness,
+            stored: entry.ttl,
+            expires_at: entry.expires_at,
+        })
     }
 
     /// Claim the one prefetch of an entry's life, and answer whether this call got it
@@ -1805,6 +1861,9 @@ mod tests {
         CacheKey::new(name(wire), Class::IN, Generation::INITIAL)
     }
 
+    /// The wall clock a stale read judges a signature against, which no test of phase 06 needs.
+    const WALL: u32 = 1_790_000_000;
+
     /// What a write of phase 06 stores beside its value: no DNSSEC state.
     fn stored(ttl: Ttl, expires_at: Instant, tick: u64) -> Stored {
         Stored {
@@ -1886,6 +1945,89 @@ mod tests {
             RData::Rrsig(rrsig),
         );
         set.with_signatures(vec![record]).unwrap()
+    }
+
+    /// The stale window of a Secure set ends at its earliest signature. Inside the window, the
+    /// stale answer TTL is capped by the seconds left, and past the signature nothing is served.
+    /// An unsigned entry keeps the window it had.
+    #[test]
+    fn a_stale_secure_set_ends_at_its_signature() {
+        let now = Instant::now();
+        let cache = Cache::with_shards(
+            1,
+            TtlLimits::default(),
+            StaleLimits::new(Ttl::new(3_600).unwrap(), Ttl::new(30).unwrap()).unwrap(),
+            Cache::DEFAULT_BYTES,
+        );
+        let ends = WALL + 20;
+        let rrsig = dns_proto::Rrsig::new(
+            RecordType::A,
+            dns_proto::Algorithm::ED25519,
+            2,
+            300,
+            ends,
+            WALL - 3_600,
+            7,
+            name(EXAMPLE),
+            vec![0; 64],
+        );
+        let set = addresses(EXAMPLE, 10, 1);
+        let signature = Record::new(
+            name(EXAMPLE),
+            Class::IN,
+            Ttl::new(10).unwrap(),
+            RData::Rrsig(rrsig),
+        );
+        let signed = set.with_signatures(vec![signature]).unwrap();
+        let secure = Validation::Secure.kept().unwrap();
+        assert!(cache.insert(Generation::INITIAL, signed, secure, now));
+
+        let stale = now + Duration::from_secs(15);
+        let hit = cache
+            .get_or_stale(&key(EXAMPLE), RecordType::A, stale, WALL)
+            .expect("inside the window and inside the signature");
+        assert_eq!(hit.freshness, Freshness::Stale);
+        assert_eq!(hit.ttl, Ttl::new(20).unwrap(), "the seconds left, not 30");
+        assert!(
+            cache
+                .get_or_stale(&key(EXAMPLE), RecordType::A, stale, ends)
+                .is_none(),
+            "at the expiration"
+        );
+        assert!(
+            cache
+                .get_or_stale(&key(EXAMPLE), RecordType::A, stale, ends + 60)
+                .is_none(),
+            "past it"
+        );
+
+        let other = b"\x04mail\x07example\x03com\x00";
+        assert!(cache.insert(
+            Generation::INITIAL,
+            addresses(other, 10, 1),
+            Kept::UNCHECKED,
+            now
+        ));
+        let hit = cache
+            .get_or_stale(&key(other), RecordType::A, stale, ends + 60)
+            .expect("an unsigned entry keeps its window");
+        assert_eq!(hit.ttl, Ttl::new(30).unwrap());
+
+        // A Secure entry with no signature to read is not served stale: the signature that covers a
+        // CNAME a DNAME made is on the DNAME, in another entry.
+        let made = b"\x04made\x07example\x03com\x00";
+        let synthesized = Validation::Secure.kept().unwrap().with_synthesized(true);
+        assert!(cache.insert(Generation::INITIAL, alias(made, 10), synthesized, now));
+        assert!(
+            cache.get(&key(made), RecordType::CNAME, now).is_some(),
+            "fresh"
+        );
+        assert!(
+            cache
+                .get_or_stale(&key(made), RecordType::CNAME, stale, WALL)
+                .is_none(),
+            "and never stale"
+        );
     }
 
     /// A Bogus answer is held whole as the failure of its question, with the state of its fault
@@ -3795,14 +3937,19 @@ mod tests {
         assert!(miss_then_insert(&cache, addresses(EXAMPLE, 10, 1), now));
 
         let fresh = cache
-            .get_or_stale(&key(EXAMPLE), RecordType::A, now + Duration::from_secs(4))
+            .get_or_stale(
+                &key(EXAMPLE),
+                RecordType::A,
+                now + Duration::from_secs(4),
+                WALL,
+            )
             .expect("a fresh hit");
         assert_eq!(fresh.freshness, Freshness::Fresh);
         assert_eq!(fresh.ttl.seconds(), 6);
 
         let later = now + Duration::from_secs(40);
         let stale = cache
-            .get_or_stale(&key(EXAMPLE), RecordType::A, later)
+            .get_or_stale(&key(EXAMPLE), RecordType::A, later, WALL)
             .expect("a stale hit");
         assert_eq!(stale.freshness, Freshness::Stale);
         assert_eq!(stale.ttl.seconds(), 30, "the stale answer time to live");
@@ -3812,7 +3959,7 @@ mod tests {
         let gone = now + Duration::from_secs(71);
         assert!(
             cache
-                .get_or_stale(&key(EXAMPLE), RecordType::A, gone)
+                .get_or_stale(&key(EXAMPLE), RecordType::A, gone, WALL)
                 .is_none()
         );
     }
@@ -3826,11 +3973,11 @@ mod tests {
         let later = now + Duration::from_secs(11);
         assert!(
             cache
-                .get_or_stale(&key(EXAMPLE), RecordType::A, later)
+                .get_or_stale(&key(EXAMPLE), RecordType::A, later, WALL)
                 .is_none()
         );
         let hit = cache
-            .get_or_stale(&key(EXAMPLE), RecordType::A, now)
+            .get_or_stale(&key(EXAMPLE), RecordType::A, now, WALL)
             .expect("a fresh hit");
         assert_eq!(hit.freshness, Freshness::Fresh);
 
@@ -3845,7 +3992,7 @@ mod tests {
                     .get(&key(wire), RecordType::A, at)
                     .map(|hit| hit.value),
                 cache
-                    .get_or_stale(&key(wire), RecordType::A, at)
+                    .get_or_stale(&key(wire), RecordType::A, at, WALL)
                     .map(|hit| hit.value),
             )
         };
@@ -3875,13 +4022,13 @@ mod tests {
             .expect("the failure");
         assert!(matches!(hit.value, Value::Failed));
         let stale = cache
-            .get_or_stale(&key(EXAMPLE), RecordType::A, later)
+            .get_or_stale(&key(EXAMPLE), RecordType::A, later, WALL)
             .expect("the stale answer");
         assert!(stale.set().is_some(), "{:?}", stale.value);
         assert_eq!(stale.freshness, Freshness::Stale);
         assert!(
             cache
-                .get_or_stale(&key(EXAMPLE), RecordType::MX, later)
+                .get_or_stale(&key(EXAMPLE), RecordType::MX, later, WALL)
                 .is_none(),
             "a failure alone is never a stale hit"
         );
@@ -3896,7 +4043,7 @@ mod tests {
         assert!(deny_name(&cache, EXAMPLE, 10, now));
         let later = now + Duration::from_secs(40);
         let hit = cache
-            .get_or_stale(&key(EXAMPLE), RecordType::MX, later)
+            .get_or_stale(&key(EXAMPLE), RecordType::MX, later, WALL)
             .expect("a stale denial");
         assert!(matches!(hit.value, Value::NameDoesNotExist(_)));
         assert_eq!(hit.freshness, Freshness::Stale);
@@ -3911,7 +4058,12 @@ mod tests {
         let now = Instant::now();
         assert!(deny_type(&cache, EXAMPLE, RecordType::MX, 10, now));
         let hit = cache
-            .get_or_stale(&key(EXAMPLE), RecordType::MX, now + Duration::from_secs(40))
+            .get_or_stale(
+                &key(EXAMPLE),
+                RecordType::MX,
+                now + Duration::from_secs(40),
+                WALL,
+            )
             .expect("a stale NODATA");
         assert!(matches!(hit.value, Value::NoRecordsOfThisType(_)));
         assert_eq!(hit.freshness, Freshness::Stale);
@@ -4186,7 +4338,7 @@ mod tests {
         let later = Instant::now();
         assert!(fresh.get(&key(EXAMPLE), RecordType::A, later).is_none());
         let stale = fresh
-            .get_or_stale(&key(EXAMPLE), RecordType::A, later)
+            .get_or_stale(&key(EXAMPLE), RecordType::A, later, WALL)
             .expect("the stale answer");
         assert_eq!(stale.freshness, Freshness::Stale);
         // The window ends where it ended before the stop: a minute after the expiry, which was
@@ -4194,13 +4346,13 @@ mod tests {
         let gone = later + Duration::from_secs(41);
         assert!(
             fresh
-                .get_or_stale(&key(EXAMPLE), RecordType::A, gone)
+                .get_or_stale(&key(EXAMPLE), RecordType::A, gone, WALL)
                 .is_none()
         );
         let inside = later + Duration::from_secs(38);
         assert!(
             fresh
-                .get_or_stale(&key(EXAMPLE), RecordType::A, inside)
+                .get_or_stale(&key(EXAMPLE), RecordType::A, inside, WALL)
                 .is_some()
         );
     }
