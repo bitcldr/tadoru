@@ -439,7 +439,7 @@ fn with_ttl(mut record: Record<'static>, ttl: Ttl) -> Record<'static> {
 #[allow(clippy::unwrap_used, clippy::expect_used)]
 mod tests {
     use super::*;
-    use ariadne_core::RecordSet;
+    use ariadne_core::{Kept, RecordSet};
     use cache::TtlLimits;
     use dns_proto::{Class, Name, Ttl};
     use std::net::Ipv4Addr;
@@ -467,7 +467,7 @@ mod tests {
 
     fn store(cache: &Cache, record: Record<'static>, now: Instant) {
         let set = RecordSet::new(vec![record]).expect("a set");
-        cache.insert(Generation::INITIAL, set, now);
+        cache.insert(Generation::INITIAL, set, Kept::UNCHECKED, now);
     }
 
     fn address(wire: &[u8], last: u8, ttl: u32) -> Record<'static> {
@@ -528,6 +528,7 @@ mod tests {
                 denial: ariadne_core::Denial::new(soa_record(3_600)),
                 ttl: Ttl::new(ttl).unwrap(),
             },
+            Kept::UNCHECKED,
             now,
         ));
     }
@@ -988,7 +989,7 @@ mod tests {
         let now = Instant::now();
         let both = RecordSet::new(vec![alias(WWW, CDN, 300), alias(WWW, EDGE, 300)])
             .expect("a set of two aliases");
-        cache.insert(Generation::INITIAL, both, now);
+        cache.insert(Generation::INITIAL, both, Kept::UNCHECKED, now);
         store(&cache, address(CDN, 1, 300), now);
 
         assert!(

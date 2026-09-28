@@ -1011,6 +1011,22 @@ every query upstream while the cause lasts. The number is `INDETERMINATE_TTL` in
 setting. It is the default of `stale_reset_ttl`, the other lifetime this server gives a condition
 it expects to end soon.
 
+What was built for the write: `Kept` holds the state, the lifetime the chase allows, and the
+mark of a CNAME that a DNAME made. It is a struct rather than a newtype, because the lifetime and
+the mark travel with the state. `Kept::UNCHECKED` is what a server with validation off writes.
+`Answer::verdict` carries the state of each set to `fetch`, and `Answer::kept` picks the state of
+each set and of the denial. A set the chase did not judge takes the weakest state of the answer. A
+Secure CNAME with no signature is one a DNAME made, because the chase makes no other unsigned set
+Secure. Until `Cache::fail_bogus` lands, a Bogus answer writes nothing. The walk writes the denial
+of a shortened name with its state, and with the lifetime its proof allows.
+
+Review by Codex added four rules. No part of a Bogus answer is written, not even a set of it that
+is Secure. A set matches its judgement by class too. A part the chase did not judge takes the least
+lifetime of the verdict, which holds the denial of a shortened name to its proof. And the mark of a
+CNAME that a DNAME made lets a CNAME alone into the cache. The store of tailored answers takes the
+same bounds, through `cache::kept_ttl`, and refuses a Bogus answer too. It keeps no state yet.
+Where the stale window of a Secure or Indeterminate entry ends is the task of `get_or_stale` below.
+
 An answer assembled from the cache carries the weakest state of its links. `CachedAnswer` gains a
 `validation`, which `assemble`, `assemble_reaching` and `assemble_stale` fold the way they fold
 `freshness`.
@@ -1231,13 +1247,17 @@ The order is the build order. Each line is one commit.
 - [x] The EDNS fallback in `UpstreamClient` off where validation is on, with a refusal of EDNS read
       as a failed attempt. The rule of phase 02 where validation is off. The refusal is
       `UpstreamError::EdnsRefused`, with the label `edns_refused`.
-- [ ] `Kept` and `Validation::kept`. `Cache::insert` and `Cache::deny` taking a `Kept` and the TTL
+- [x] `Kept` and `Validation::kept`. `Cache::insert` and `Cache::deny` taking a `Kept` and the TTL
       `Judged` allows, applied after the clamp. A Secure set with no signatures refused, unless
-      `Kept::synthesized` marks it. `RecordSet::with_ttl` in place of the rebuild in `fetch`.
+      `Kept::synthesized` marks it. `RecordSet::with_ttl` in place of the rebuild in `fetch`. What
+      was built is in "What the cache stores for each state" above: the mark is
+      `Kept::with_synthesized`, and the lifetime is `Kept::with_ttl`, the setters of
+      `06-rust-style.md`. Tests in `cache` and `pipeline` hold it.
 - [ ] `Value::Bogus` and `BadAnswer`. `Cache::fail_bogus`: a failure entry at the question that holds the
       whole scrubbed answer, with `failure_ttl`, or `stale_reset_ttl` where stale data stands behind
       it. A CD-clear hit answers SERVFAIL and a CD hit answers the held answer.
-- [ ] `INDETERMINATE_TTL` of 30 seconds in `cache`, applied at the write.
+- [x] `INDETERMINATE_TTL` of 30 seconds in `cache`, applied at the write. It is applied with the
+      lifetime of `Kept`, after the clamp.
 - [ ] `CachedAnswer::validation`, folded by `assemble`, `assemble_reaching` and `assemble_stale`.
 - [ ] `Answer::validation`, `Answer::failed` set for a Bogus answer, and the writer's table above:
       AD by the state and the client's DO or AD bit, SERVFAIL for Bogus with CD clear, and the data

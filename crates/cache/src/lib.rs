@@ -24,7 +24,9 @@ use std::sync::RwLock;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
-use ariadne_core::{CacheKey, Denial, Generation, NegativeAnswer, RecordSet, Validation, Value};
+use ariadne_core::{
+    CacheKey, Denial, Generation, Kept, NegativeAnswer, RecordSet, Validation, Value,
+};
 use dns_proto::{Class, Name, RecordType};
 
 use shard::{Denied, Failure, Incoming, Moment, Shard};
@@ -39,6 +41,29 @@ pub use dns_proto::Ttl;
 /// nobody could judge after the cause ends, and a shorter one sends every query upstream while it
 /// lasts (`07-dnssec-validation/01-chain-of-trust.md`).
 pub const INDETERMINATE_TTL: Duration = Duration::from_secs(30);
+
+/// A clamped TTL, capped by the lifetime the chase allows and by [`INDETERMINATE_TTL`] for a
+/// state this server could not decide. After the clamp, so an operator's minimum never lifts a
+/// set past its signatures. Public for the store of tailored answers in `pipeline`, which owes its
+/// answers the same bounds.
+pub fn kept_ttl(clamped: Ttl, kept: Kept) -> Ttl {
+    let mut ttl = kept.ttl().map_or(clamped, |most| clamped.min(most));
+    if matches!(kept.validation(), Validation::Indeterminate(_)) {
+        let most = u32::try_from(INDETERMINATE_TTL.as_secs()).unwrap_or(u32::MAX);
+        ttl = ttl.min(Ttl::new(most).unwrap_or(Ttl::ZERO));
+    }
+    ttl
+}
+
+/// What one write stores beside its value: the lifetime, the tick it was used at, and its DNSSEC
+/// state.
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct Stored {
+    pub(crate) ttl: Ttl,
+    pub(crate) expires_at: Instant,
+    pub(crate) tick: u64,
+    pub(crate) validation: Validation,
+}
 
 /// The bounds an operator puts on a TTL, and what happens to one outside them.
 ///
@@ -284,9 +309,9 @@ impl NameEntry {
     /// the old address until the old entry expired. DNSSEC lets signatures and
     /// denial records sit beside a CNAME; nothing stores those until phase 07,
     /// and this rule is where the exception will go.
-    fn insert(&mut self, set: RecordSet, ttl: Ttl, expires_at: Instant, tick: u64) {
+    fn insert(&mut self, set: RecordSet, stored: Stored) {
         let rtype = set.rtype();
-        self.put(rtype, Value::Positive(set), ttl, expires_at, tick);
+        self.put(rtype, Value::Positive(set), stored);
     }
 
     /// Store a value under one type, and apply the rules that say what it
@@ -295,7 +320,13 @@ impl NameEntry {
     /// One mutation, because the entries it clears are fields of this same
     /// value. That is what makes an interleaving impossible rather than
     /// unlikely: there is no pair of writes to order.
-    fn put(&mut self, rtype: RecordType, value: Value, ttl: Ttl, expires_at: Instant, tick: u64) {
+    fn put(&mut self, rtype: RecordType, value: Value, stored: Stored) {
+        let Stored {
+            ttl,
+            expires_at,
+            tick,
+            validation,
+        } = stored;
         // A CNAME excludes every other type at the same name (RFC 1034
         // section 3.6.2, restated in RFC 2181 section 10.1). So a positive
         // CNAME set clears everything stored beside it, and every other write
@@ -343,7 +374,7 @@ impl NameEntry {
                 value,
                 expires_at,
                 ttl,
-                validation: Validation::default(),
+                validation,
                 // A new entry counts as just used. Starting at zero would make
                 // every newcomer the first thing evicted.
                 last_used: AtomicU64::new(tick),
@@ -387,14 +418,20 @@ impl NameEntry {
     /// Every per-type entry goes with it. The name has ceased to exist, so
     /// anything remembered about its types is a statement about a name that is
     /// not there.
-    fn deny(&mut self, denial: Denial, ttl: Ttl, expires_at: Instant, tick: u64) {
+    fn deny(&mut self, denial: Denial, stored: Stored) {
+        let Stored {
+            ttl,
+            expires_at,
+            tick,
+            validation,
+        } = stored;
         self.types.clear();
         self.failures.clear();
         self.denial = Some(Cached {
             value: Value::NameDoesNotExist(Box::new(denial)),
             expires_at,
             ttl,
-            validation: Validation::default(),
+            validation,
             last_used: AtomicU64::new(tick),
             claimed: AtomicBool::new(false),
             asked: AtomicBool::new(false),
@@ -1186,7 +1223,13 @@ impl Cache {
     /// starts counting down (RFC 1035 section 3.2.1). A set that arrived with a
     /// TTL of zero is not stored at all: RFC 2181 section 8 makes that "use
     /// this for the transaction in hand and do not remember it".
-    pub fn insert(&self, generation: Generation, set: RecordSet, now: Instant) -> bool {
+    ///
+    /// `kept` is the DNSSEC state of the set, which no ordinary write can make Bogus
+    /// (`07-dnssec-validation/01-chain-of-trust.md`). A Secure set with no signatures is refused,
+    /// unless `kept` marks it as a CNAME that a DNAME made. The lifetime the chase allows caps the
+    /// TTL after the clamp, so no minimum lifts a set past its signatures, and an Indeterminate set
+    /// lives [`INDETERMINATE_TTL`] at most.
+    pub fn insert(&self, generation: Generation, set: RecordSet, kept: Kept, now: Instant) -> bool {
         // Before the clamp, not after. A TTL of zero is an instruction rather
         // than a small number: use this answer for the transaction in hand and
         // do not remember it (RFC 2181 section 8). Clamping first would let a
@@ -1194,7 +1237,13 @@ impl Cache {
         if set.ttl() == Ttl::ZERO {
             return false;
         }
-        let ttl = self.limits().clamp(set.ttl());
+        // Only a CNAME can be one a DNAME made.
+        let made = kept.synthesized() && set.rtype() == RecordType::CNAME;
+        let unsigned = set.signatures().is_empty() && !made;
+        if kept.validation() == Validation::Secure && unsigned {
+            return false;
+        }
+        let ttl = kept_ttl(self.limits().clamp(set.ttl()), kept);
         let expires_at = now + Duration::from_secs(u64::from(ttl.seconds()));
 
         // The key is built from the set rather than passed in. A caller with
@@ -1219,6 +1268,7 @@ impl Cache {
                 set,
                 ttl,
                 expires_at,
+                validation: kept.validation(),
             },
             Moment {
                 now,
@@ -1271,11 +1321,20 @@ impl Cache {
     /// `rtype` is `None` for an NXDOMAIN, which denies every type at the name,
     /// and `Some(type)` for a NODATA, which denies one and says nothing about
     /// the rest.
-    pub fn deny(&self, generation: Generation, answer: &NegativeAnswer, now: Instant) -> bool {
+    ///
+    /// `kept` is its DNSSEC state, with the lifetime its proof allows, which caps the TTL after the
+    /// clamp as it does for [`Cache::insert`].
+    pub fn deny(
+        &self,
+        generation: Generation,
+        answer: &NegativeAnswer,
+        kept: Kept,
+        now: Instant,
+    ) -> bool {
         if answer.ttl == Ttl::ZERO {
             return false;
         }
-        let ttl = self.limits().clamp(answer.ttl);
+        let ttl = kept_ttl(self.limits().clamp(answer.ttl), kept);
         let expires_at = now + Duration::from_secs(u64::from(ttl.seconds()));
         let key = CacheKey::new(answer.name.clone(), answer.class, generation);
 
@@ -1291,6 +1350,7 @@ impl Cache {
                 denial: answer.denial.clone(),
                 ttl,
                 expires_at,
+                validation: kept.validation(),
             },
             Moment {
                 now,
@@ -1677,6 +1737,16 @@ mod tests {
         CacheKey::new(name(wire), Class::IN, Generation::INITIAL)
     }
 
+    /// What a write of phase 06 stores beside its value: no DNSSEC state.
+    fn stored(ttl: Ttl, expires_at: Instant, tick: u64) -> Stored {
+        Stored {
+            ttl,
+            expires_at,
+            tick,
+            validation: Validation::Unchecked,
+        }
+    }
+
     fn addresses(wire: &[u8], ttl: u32, count: u8) -> RecordSet {
         let records = (1..=count)
             .map(|last| {
@@ -1727,6 +1797,96 @@ mod tests {
         )
     }
 
+    /// `set` with one signature over it, which the cache does not check: a signature of 64 zero
+    /// bytes by a zone that does not exist.
+    fn signed(set: RecordSet) -> RecordSet {
+        let rrsig = dns_proto::Rrsig::new(
+            set.rtype(),
+            dns_proto::Algorithm::ED25519,
+            2,
+            set.ttl().seconds(),
+            2_000_000_000,
+            1_000_000_000,
+            7,
+            set.name().clone(),
+            vec![0; 64],
+        );
+        let record = Record::new(
+            set.name().clone(),
+            set.class(),
+            set.ttl(),
+            RData::Rrsig(rrsig),
+        );
+        set.with_signatures(vec![record]).unwrap()
+    }
+
+    /// A write keeps its state. A Secure set with no signatures is refused, unless it is a CNAME a
+    /// DNAME made. The lifetime the chase allows caps the TTL after the clamp, so an operator's
+    /// minimum never lifts a set past its signatures, and an Indeterminate set lives 30 seconds.
+    #[test]
+    fn a_write_keeps_its_state_and_its_lifetime() {
+        let now = Instant::now();
+        let cache = Cache::with_shards(
+            1,
+            TtlLimits {
+                minimum: Ttl::new(600).unwrap(),
+                maximum: Ttl::new(86_400).unwrap(),
+            },
+            StaleLimits::OFF,
+            Cache::DEFAULT_BYTES,
+        );
+        let secure = Validation::Secure.kept().unwrap();
+        assert!(
+            !cache.insert(Generation::INITIAL, addresses(EXAMPLE, 300, 1), secure, now),
+            "a Secure set with no signatures"
+        );
+        let capped = secure.with_ttl(Ttl::new(120).unwrap());
+        assert!(cache.insert(
+            Generation::INITIAL,
+            signed(addresses(EXAMPLE, 300, 1)),
+            capped,
+            now
+        ));
+        let hit = cache.get(&key(EXAMPLE), RecordType::A, now).unwrap();
+        assert_eq!(hit.validation, Validation::Secure);
+        assert_eq!(
+            hit.stored,
+            Ttl::new(120).unwrap(),
+            "the cap beats the minimum of 600"
+        );
+
+        let www = b"\x03www\x07example\x03com\x00";
+        let synthesized = secure.with_synthesized(true);
+        assert!(
+            !cache.insert(
+                Generation::INITIAL,
+                addresses(EXAMPLE, 300, 2),
+                synthesized,
+                now
+            ),
+            "only a CNAME can be one a DNAME made"
+        );
+        assert!(cache.insert(Generation::INITIAL, alias(www, 300), synthesized, now));
+
+        let mail = b"\x04mail\x07example\x03com\x00";
+        let undecided = Validation::Indeterminate(ariadne_core::Undecided::Clock)
+            .kept()
+            .unwrap();
+        assert!(cache.insert(Generation::INITIAL, addresses(mail, 300, 1), undecided, now));
+        let hit = cache.get(&key(mail), RecordType::A, now).unwrap();
+        assert_eq!(
+            hit.stored,
+            Ttl::new(30).unwrap(),
+            "30 seconds at most, after the minimum"
+        );
+        assert!(
+            Validation::Bogus(ariadne_core::Fault::Signature)
+                .kept()
+                .is_none(),
+            "no ordinary write stores Bogus"
+        );
+    }
+
     /// New limits apply to what arrives after them, and what is already stored
     /// keeps the TTL it was stored with.
     ///
@@ -1737,7 +1897,12 @@ mod tests {
     fn reloading_the_limits_bounds_what_arrives_next() {
         let cache = cache();
         let now = Instant::now();
-        cache.insert(Generation::INITIAL, addresses(EXAMPLE, 3600, 1), now);
+        cache.insert(
+            Generation::INITIAL,
+            addresses(EXAMPLE, 3600, 1),
+            Kept::UNCHECKED,
+            now,
+        );
         let before = cache
             .get(&key(EXAMPLE), RecordType::A, now)
             .expect("it was stored");
@@ -1762,7 +1927,12 @@ mod tests {
 
         // What arrives now is bounded by the new ceiling.
         let other = host(1);
-        cache.insert(Generation::INITIAL, addresses(&other, 3600, 1), now);
+        cache.insert(
+            Generation::INITIAL,
+            addresses(&other, 3600, 1),
+            Kept::UNCHECKED,
+            now,
+        );
         assert_eq!(
             cache
                 .get(&key(&other), RecordType::A, now)
@@ -1939,7 +2109,7 @@ mod tests {
     fn miss_then_insert(cache: &Cache, set: RecordSet, at: Instant) -> bool {
         let key = CacheKey::new(set.name().clone(), set.class(), Generation::INITIAL);
         let _ = ask(cache, &key, set.rtype(), at);
-        cache.insert(Generation::INITIAL, set, at)
+        cache.insert(Generation::INITIAL, set, Kept::UNCHECKED, at)
     }
 
     /// A shard costs something before it holds anything, so a budget below that
@@ -1961,7 +2131,12 @@ mod tests {
         // and then refuses every name that arrives.
         let now = Instant::now();
         assert!(
-            tiny.insert(Generation::INITIAL, addresses(EXAMPLE, 300, 2), now),
+            tiny.insert(
+                Generation::INITIAL,
+                addresses(EXAMPLE, 300, 2),
+                Kept::UNCHECKED,
+                now
+            ),
             "the smallest shard cannot hold one ordinary name"
         );
         assert!(tiny.get(&key(EXAMPLE), RecordType::A, now).is_some());
@@ -2033,16 +2208,35 @@ mod tests {
         let largest = (1..=200u8)
             .find(|count| {
                 let probe = Cache::with_shards(1, TtlLimits::default(), on, BUDGET);
-                probe.insert(Generation::INITIAL, addresses(EXAMPLE, 300, *count), now)
-                    && !probe.insert(Generation::INITIAL, filler(EXAMPLE, RecordType::MX), now)
+                probe.insert(
+                    Generation::INITIAL,
+                    addresses(EXAMPLE, 300, *count),
+                    Kept::UNCHECKED,
+                    now,
+                ) && !probe.insert(
+                    Generation::INITIAL,
+                    filler(EXAMPLE, RecordType::MX),
+                    Kept::UNCHECKED,
+                    now,
+                )
             })
             .expect("a size where the two together pass the limit");
 
         let cache = Cache::with_shards(1, TtlLimits::default(), on, BUDGET);
-        assert!(cache.insert(Generation::INITIAL, addresses(EXAMPLE, 1, largest), now));
+        assert!(cache.insert(
+            Generation::INITIAL,
+            addresses(EXAMPLE, 1, largest),
+            Kept::UNCHECKED,
+            now
+        ));
         let later = now + Duration::from_secs(5);
         assert!(
-            cache.insert(Generation::INITIAL, filler(EXAMPLE, RecordType::MX), later),
+            cache.insert(
+                Generation::INITIAL,
+                filler(EXAMPLE, RecordType::MX),
+                Kept::UNCHECKED,
+                later
+            ),
             "the fresh set was refused with its expired sibling"
         );
         assert!(cache.get(&key(EXAMPLE), RecordType::MX, later).is_some());
@@ -2070,7 +2264,12 @@ mod tests {
             let _ = ask(&cache, &key, RecordType::A, now);
             // Fifty addresses rather than one, so each name is heavy and still
             // inside the one-sixteenth limit.
-            if cache.insert(Generation::INITIAL, addresses(&wire, 300, 50), now) {
+            if cache.insert(
+                Generation::INITIAL,
+                addresses(&wire, 300, 50),
+                Kept::UNCHECKED,
+                now,
+            ) {
                 stored += 1;
             }
             assert!(
@@ -2104,13 +2303,23 @@ mod tests {
         let now = Instant::now();
 
         assert!(
-            cache.insert(Generation::INITIAL, addresses(EXAMPLE, 300, 1), now),
+            cache.insert(
+                Generation::INITIAL,
+                addresses(EXAMPLE, 300, 1),
+                Kept::UNCHECKED,
+                now
+            ),
             "an ordinary name was refused"
         );
 
         let huge = host(1);
         assert!(
-            !cache.insert(Generation::INITIAL, addresses(&huge, 300, 200), now),
+            !cache.insert(
+                Generation::INITIAL,
+                addresses(&huge, 300, 200),
+                Kept::UNCHECKED,
+                now
+            ),
             "an enormous name was admitted"
         );
         assert!(cache.get(&key(&huge), RecordType::A, now).is_none());
@@ -2140,7 +2349,12 @@ mod tests {
 
         let mut refused_at = None;
         for (n, rtype) in FILLERS.iter().enumerate() {
-            if !cache.insert(Generation::INITIAL, filler(&wire, *rtype), now) {
+            if !cache.insert(
+                Generation::INITIAL,
+                filler(&wire, *rtype),
+                Kept::UNCHECKED,
+                now,
+            ) {
                 refused_at = Some(n);
                 break;
             }
@@ -2162,6 +2376,7 @@ mod tests {
             cache.insert(
                 Generation::INITIAL,
                 filler(&alone, FILLERS[refused_at]),
+                Kept::UNCHECKED,
                 now
             ),
             "the set was too large on its own, so the refusal proved nothing"
@@ -2197,12 +2412,22 @@ mod tests {
         };
 
         for _ in 0..600 {
-            assert!(cache.insert(Generation::INITIAL, addresses(&wire, 300, 1), now));
-            assert!(!cache.insert(Generation::INITIAL, huge(&wire), now));
+            assert!(cache.insert(
+                Generation::INITIAL,
+                addresses(&wire, 300, 1),
+                Kept::UNCHECKED,
+                now
+            ));
+            assert!(!cache.insert(Generation::INITIAL, huge(&wire), Kept::UNCHECKED, now));
         }
 
         // The shard must still be able to hold an ordinary name afterwards.
-        assert!(cache.insert(Generation::INITIAL, addresses(EXAMPLE, 300, 1), now));
+        assert!(cache.insert(
+            Generation::INITIAL,
+            addresses(EXAMPLE, 300, 1),
+            Kept::UNCHECKED,
+            now
+        ));
         assert!(
             cache.get(&key(EXAMPLE), RecordType::A, now).is_some(),
             "the shard can no longer keep anything"
@@ -2219,13 +2444,23 @@ mod tests {
         let cache = Cache::with_shards(1, TtlLimits::default(), StaleLimits::OFF, BUDGET);
         let start = Instant::now();
         let popular = host(0);
-        cache.insert(Generation::INITIAL, addresses(&popular, 3_600, 1), start);
+        cache.insert(
+            Generation::INITIAL,
+            addresses(&popular, 3_600, 1),
+            Kept::UNCHECKED,
+            start,
+        );
 
         let mut survived = 0;
         for n in 1..2_000 {
             let at = start + Duration::from_millis(u64::try_from(n).unwrap_or(0));
             let wire = host(n);
-            cache.insert(Generation::INITIAL, addresses(&wire, 3_600, 1), at);
+            cache.insert(
+                Generation::INITIAL,
+                addresses(&wire, 3_600, 1),
+                Kept::UNCHECKED,
+                at,
+            );
             // Asked for on every round, which is what makes it popular.
             if ask(&cache, &key(&popular), RecordType::A, at).is_some() {
                 survived += 1;
@@ -2265,7 +2500,12 @@ mod tests {
         }
         for _ in 0..100 {
             assert!(
-                !cache.insert(Generation::INITIAL, addresses(&huge, 300, 200), now),
+                !cache.insert(
+                    Generation::INITIAL,
+                    addresses(&huge, 300, 200),
+                    Kept::UNCHECKED,
+                    now
+                ),
                 "a name over the size limit was stored"
             );
         }
@@ -2347,7 +2587,12 @@ mod tests {
         }
 
         assert!(
-            cache.insert(Generation::new(1), addresses(&wire, 3_600, 1), now),
+            cache.insert(
+                Generation::new(1),
+                addresses(&wire, 3_600, 1),
+                Kept::UNCHECKED,
+                now
+            ),
             "a name asked for forty times could not enter a cache of names asked for once"
         );
         assert!(cache.get(&next, RecordType::A, now).is_some());
@@ -2372,7 +2617,12 @@ mod tests {
             for _ in 0..30 {
                 let _ = ask(&cache, &k, RecordType::A, now);
             }
-            cache.insert(Generation::INITIAL, addresses(&wire, 3_600, 1), now);
+            cache.insert(
+                Generation::INITIAL,
+                addresses(&wire, 3_600, 1),
+                Kept::UNCHECKED,
+                now,
+            );
         }
         assert!(!cache.is_empty());
 
@@ -2380,7 +2630,12 @@ mod tests {
         let once = host(900);
         let _ = ask(&cache, &key(&once), RecordType::A, now);
         assert!(
-            !cache.insert(Generation::INITIAL, addresses(&once, 3_600, 1), now),
+            !cache.insert(
+                Generation::INITIAL,
+                addresses(&once, 3_600, 1),
+                Kept::UNCHECKED,
+                now
+            ),
             "a name asked for once took the place of one asked for thirty times"
         );
 
@@ -2390,7 +2645,12 @@ mod tests {
             let _ = ask(&cache, &key(&wanted), RecordType::A, now);
         }
         assert!(
-            cache.insert(Generation::INITIAL, addresses(&wanted, 3_600, 1), now),
+            cache.insert(
+                Generation::INITIAL,
+                addresses(&wanted, 3_600, 1),
+                Kept::UNCHECKED,
+                now
+            ),
             "a name asked for sixty times could not enter"
         );
     }
@@ -2480,7 +2740,7 @@ mod tests {
                 denial: Denial::new(soa()),
                 ttl: Ttl::new(300).unwrap(),
             };
-            if !cache.deny(Generation::INITIAL, &denial, now) {
+            if !cache.deny(Generation::INITIAL, &denial, Kept::UNCHECKED, now) {
                 refused_at = Some(n);
                 break;
             }
@@ -2520,7 +2780,12 @@ mod tests {
     fn a_stored_set_comes_back_whole() {
         let cache = cache();
         let now = Instant::now();
-        cache.insert(Generation::INITIAL, addresses(EXAMPLE, 300, 3), now);
+        cache.insert(
+            Generation::INITIAL,
+            addresses(EXAMPLE, 300, 3),
+            Kept::UNCHECKED,
+            now,
+        );
 
         let hit = cache.get(&key(EXAMPLE), RecordType::A, now).expect("a hit");
         assert_eq!(
@@ -2546,7 +2811,12 @@ mod tests {
     fn another_type_at_the_same_name_misses() {
         let cache = cache();
         let now = Instant::now();
-        cache.insert(Generation::INITIAL, addresses(EXAMPLE, 300, 1), now);
+        cache.insert(
+            Generation::INITIAL,
+            addresses(EXAMPLE, 300, 1),
+            Kept::UNCHECKED,
+            now,
+        );
 
         assert!(cache.get(&key(EXAMPLE), RecordType::AAAA, now).is_none());
     }
@@ -2557,7 +2827,12 @@ mod tests {
     fn the_served_ttl_counts_down() {
         let cache = cache();
         let stored = Instant::now();
-        cache.insert(Generation::INITIAL, addresses(EXAMPLE, 300, 1), stored);
+        cache.insert(
+            Generation::INITIAL,
+            addresses(EXAMPLE, 300, 1),
+            Kept::UNCHECKED,
+            stored,
+        );
 
         let later = stored + Duration::from_secs(100);
         let hit = cache
@@ -2572,7 +2847,12 @@ mod tests {
     fn a_part_second_rounds_down() {
         let cache = cache();
         let stored = Instant::now();
-        cache.insert(Generation::INITIAL, addresses(EXAMPLE, 300, 1), stored);
+        cache.insert(
+            Generation::INITIAL,
+            addresses(EXAMPLE, 300, 1),
+            Kept::UNCHECKED,
+            stored,
+        );
 
         let later = stored + Duration::from_millis(100_900);
         let hit = cache
@@ -2588,7 +2868,12 @@ mod tests {
     fn an_entry_lives_for_its_whole_ttl() {
         let cache = cache();
         let stored = Instant::now();
-        cache.insert(Generation::INITIAL, addresses(EXAMPLE, 1, 1), stored);
+        cache.insert(
+            Generation::INITIAL,
+            addresses(EXAMPLE, 1, 1),
+            Kept::UNCHECKED,
+            stored,
+        );
 
         let almost = stored + Duration::from_millis(999);
         let hit = cache
@@ -2606,7 +2891,12 @@ mod tests {
     fn a_zero_ttl_is_not_stored() {
         let cache = cache();
         let now = Instant::now();
-        cache.insert(Generation::INITIAL, addresses(EXAMPLE, 0, 1), now);
+        cache.insert(
+            Generation::INITIAL,
+            addresses(EXAMPLE, 0, 1),
+            Kept::UNCHECKED,
+            now,
+        );
 
         assert!(cache.get(&key(EXAMPLE), RecordType::A, now).is_none());
         assert!(cache.is_empty(), "a zero TTL left something behind");
@@ -2618,7 +2908,12 @@ mod tests {
     fn the_maximum_clamps_a_long_ttl() {
         let cache = cache();
         let now = Instant::now();
-        cache.insert(Generation::INITIAL, addresses(EXAMPLE, 7 * 86_400, 1), now);
+        cache.insert(
+            Generation::INITIAL,
+            addresses(EXAMPLE, 7 * 86_400, 1),
+            Kept::UNCHECKED,
+            now,
+        );
 
         let hit = cache.get(&key(EXAMPLE), RecordType::A, now).expect("a hit");
         assert_eq!(hit.ttl.seconds(), TtlLimits::DAY, "the default maximum");
@@ -2632,7 +2927,12 @@ mod tests {
         let now = Instant::now();
 
         let untouched = cache();
-        untouched.insert(Generation::INITIAL, addresses(EXAMPLE, 1, 1), now);
+        untouched.insert(
+            Generation::INITIAL,
+            addresses(EXAMPLE, 1, 1),
+            Kept::UNCHECKED,
+            now,
+        );
         let hit = untouched
             .get(&key(EXAMPLE), RecordType::A, now)
             .expect("a hit");
@@ -2647,7 +2947,12 @@ mod tests {
             StaleLimits::OFF,
             Cache::DEFAULT_BYTES,
         );
-        floored.insert(Generation::INITIAL, addresses(EXAMPLE, 1, 1), now);
+        floored.insert(
+            Generation::INITIAL,
+            addresses(EXAMPLE, 1, 1),
+            Kept::UNCHECKED,
+            now,
+        );
         let hit = floored
             .get(&key(EXAMPLE), RecordType::A, now)
             .expect("a hit");
@@ -2668,7 +2973,12 @@ mod tests {
             Cache::DEFAULT_BYTES,
         );
         let now = Instant::now();
-        floored.insert(Generation::INITIAL, addresses(EXAMPLE, 0, 1), now);
+        floored.insert(
+            Generation::INITIAL,
+            addresses(EXAMPLE, 0, 1),
+            Kept::UNCHECKED,
+            now,
+        );
 
         assert!(
             floored.is_empty(),
@@ -2680,8 +2990,18 @@ mod tests {
     fn a_second_insert_replaces_the_first() {
         let cache = cache();
         let now = Instant::now();
-        cache.insert(Generation::INITIAL, addresses(EXAMPLE, 300, 3), now);
-        cache.insert(Generation::INITIAL, addresses(EXAMPLE, 300, 1), now);
+        cache.insert(
+            Generation::INITIAL,
+            addresses(EXAMPLE, 300, 3),
+            Kept::UNCHECKED,
+            now,
+        );
+        cache.insert(
+            Generation::INITIAL,
+            addresses(EXAMPLE, 300, 1),
+            Kept::UNCHECKED,
+            now,
+        );
 
         let hit = cache.get(&key(EXAMPLE), RecordType::A, now).expect("a hit");
         assert_eq!(
@@ -2699,8 +3019,18 @@ mod tests {
     fn two_types_at_one_name_are_one_entry() {
         let cache = cache();
         let now = Instant::now();
-        cache.insert(Generation::INITIAL, addresses(EXAMPLE, 300, 1), now);
-        cache.insert(Generation::INITIAL, mail(EXAMPLE, 300), now);
+        cache.insert(
+            Generation::INITIAL,
+            addresses(EXAMPLE, 300, 1),
+            Kept::UNCHECKED,
+            now,
+        );
+        cache.insert(
+            Generation::INITIAL,
+            mail(EXAMPLE, 300),
+            Kept::UNCHECKED,
+            now,
+        );
 
         assert_eq!(cache.len(), 1, "one name became two entries");
         assert!(cache.get(&key(EXAMPLE), RecordType::A, now).is_some());
@@ -2714,9 +3044,24 @@ mod tests {
     fn a_cname_clears_the_other_types_at_its_name() {
         let cache = cache();
         let now = Instant::now();
-        cache.insert(Generation::INITIAL, addresses(EXAMPLE, 300, 2), now);
-        cache.insert(Generation::INITIAL, mail(EXAMPLE, 300), now);
-        cache.insert(Generation::INITIAL, alias(EXAMPLE, 300), now);
+        cache.insert(
+            Generation::INITIAL,
+            addresses(EXAMPLE, 300, 2),
+            Kept::UNCHECKED,
+            now,
+        );
+        cache.insert(
+            Generation::INITIAL,
+            mail(EXAMPLE, 300),
+            Kept::UNCHECKED,
+            now,
+        );
+        cache.insert(
+            Generation::INITIAL,
+            alias(EXAMPLE, 300),
+            Kept::UNCHECKED,
+            now,
+        );
 
         assert!(
             cache.get(&key(EXAMPLE), RecordType::A, now).is_none(),
@@ -2732,8 +3077,18 @@ mod tests {
     fn another_type_clears_a_cname_at_its_name() {
         let cache = cache();
         let now = Instant::now();
-        cache.insert(Generation::INITIAL, alias(EXAMPLE, 300), now);
-        cache.insert(Generation::INITIAL, addresses(EXAMPLE, 300, 1), now);
+        cache.insert(
+            Generation::INITIAL,
+            alias(EXAMPLE, 300),
+            Kept::UNCHECKED,
+            now,
+        );
+        cache.insert(
+            Generation::INITIAL,
+            addresses(EXAMPLE, 300, 1),
+            Kept::UNCHECKED,
+            now,
+        );
 
         assert!(cache.get(&key(EXAMPLE), RecordType::CNAME, now).is_none());
         assert!(cache.get(&key(EXAMPLE), RecordType::A, now).is_some());
@@ -2748,8 +3103,18 @@ mod tests {
     fn a_denied_cname_leaves_the_other_types_alone() {
         let cache = cache();
         let now = Instant::now();
-        cache.insert(Generation::INITIAL, addresses(EXAMPLE, 300, 2), now);
-        cache.insert(Generation::INITIAL, mail(EXAMPLE, 300), now);
+        cache.insert(
+            Generation::INITIAL,
+            addresses(EXAMPLE, 300, 2),
+            Kept::UNCHECKED,
+            now,
+        );
+        cache.insert(
+            Generation::INITIAL,
+            mail(EXAMPLE, 300),
+            Kept::UNCHECKED,
+            now,
+        );
         assert!(deny_type(&cache, EXAMPLE, RecordType::CNAME, 300, now));
 
         let hit = cache
@@ -2773,7 +3138,12 @@ mod tests {
     fn a_denied_type_removes_a_cached_alias() {
         let cache = cache();
         let now = Instant::now();
-        cache.insert(Generation::INITIAL, alias(EXAMPLE, 300), now);
+        cache.insert(
+            Generation::INITIAL,
+            alias(EXAMPLE, 300),
+            Kept::UNCHECKED,
+            now,
+        );
         assert!(deny_type(&cache, EXAMPLE, RecordType::A, 300, now));
 
         assert!(
@@ -2794,7 +3164,12 @@ mod tests {
         let cache = cache();
         let now = Instant::now();
         assert!(deny_type(&cache, EXAMPLE, RecordType::CNAME, 300, now));
-        cache.insert(Generation::INITIAL, addresses(EXAMPLE, 300, 1), now);
+        cache.insert(
+            Generation::INITIAL,
+            addresses(EXAMPLE, 300, 1),
+            Kept::UNCHECKED,
+            now,
+        );
 
         let denied = cache
             .get(&key(EXAMPLE), RecordType::CNAME, now)
@@ -2831,11 +3206,21 @@ mod tests {
     }
 
     fn deny_name(cache: &Cache, wire: &[u8], ttl: u32, now: Instant) -> bool {
-        cache.deny(Generation::INITIAL, &negative(wire, None, ttl), now)
+        cache.deny(
+            Generation::INITIAL,
+            &negative(wire, None, ttl),
+            Kept::UNCHECKED,
+            now,
+        )
     }
 
     fn deny_type(cache: &Cache, wire: &[u8], rtype: RecordType, ttl: u32, now: Instant) -> bool {
-        cache.deny(Generation::INITIAL, &negative(wire, Some(rtype), ttl), now)
+        cache.deny(
+            Generation::INITIAL,
+            &negative(wire, Some(rtype), ttl),
+            Kept::UNCHECKED,
+            now,
+        )
     }
 
     /// An NXDOMAIN says the name does not exist at all, so it answers a later
@@ -2873,7 +3258,12 @@ mod tests {
     fn a_denied_name_clears_what_was_stored_under_its_types() {
         let cache = cache();
         let now = Instant::now();
-        cache.insert(Generation::INITIAL, addresses(EXAMPLE, 300, 2), now);
+        cache.insert(
+            Generation::INITIAL,
+            addresses(EXAMPLE, 300, 2),
+            Kept::UNCHECKED,
+            now,
+        );
         assert!(deny_name(&cache, EXAMPLE, 300, now));
 
         let hit = cache.get(&key(EXAMPLE), RecordType::A, now).expect("a hit");
@@ -2889,7 +3279,12 @@ mod tests {
         let cache = cache();
         let now = Instant::now();
         assert!(deny_name(&cache, EXAMPLE, 300, now));
-        cache.insert(Generation::INITIAL, addresses(EXAMPLE, 300, 1), now);
+        cache.insert(
+            Generation::INITIAL,
+            addresses(EXAMPLE, 300, 1),
+            Kept::UNCHECKED,
+            now,
+        );
 
         let hit = cache.get(&key(EXAMPLE), RecordType::A, now).expect("a hit");
         assert!(matches!(hit.value, Value::Positive(_)));
@@ -2904,11 +3299,21 @@ mod tests {
     fn an_expired_type_does_not_hide_a_live_denial() {
         let cache = cache();
         let stored = Instant::now();
-        cache.insert(Generation::INITIAL, addresses(EXAMPLE, 60, 1), stored);
+        cache.insert(
+            Generation::INITIAL,
+            addresses(EXAMPLE, 60, 1),
+            Kept::UNCHECKED,
+            stored,
+        );
         // The denial arrives later and outlives the address.
         assert!(deny_name(&cache, EXAMPLE, 3_600, stored));
         // Which cleared the address, so put one back with a shorter life.
-        cache.insert(Generation::INITIAL, addresses(EXAMPLE, 60, 1), stored);
+        cache.insert(
+            Generation::INITIAL,
+            addresses(EXAMPLE, 60, 1),
+            Kept::UNCHECKED,
+            stored,
+        );
 
         let later = stored + Duration::from_secs(120);
         assert!(
@@ -2925,7 +3330,12 @@ mod tests {
         let cache = cache();
         let now = Instant::now();
         assert!(deny_name(&cache, EXAMPLE, 3_600, now));
-        cache.insert(Generation::INITIAL, addresses(EXAMPLE, 300, 1), now);
+        cache.insert(
+            Generation::INITIAL,
+            addresses(EXAMPLE, 300, 1),
+            Kept::UNCHECKED,
+            now,
+        );
 
         let hit = cache.get(&key(EXAMPLE), RecordType::A, now).expect("a hit");
         assert!(matches!(hit.value, Value::Positive(_)));
@@ -2997,7 +3407,12 @@ mod tests {
     fn a_failure_does_not_clear_what_is_known_about_the_name() {
         let cache = cache();
         let now = Instant::now();
-        cache.insert(Generation::INITIAL, alias(EXAMPLE, 300), now);
+        cache.insert(
+            Generation::INITIAL,
+            alias(EXAMPLE, 300),
+            Kept::UNCHECKED,
+            now,
+        );
         assert!(fail(&cache, EXAMPLE, RecordType::A, 60, now));
 
         assert!(
@@ -3040,9 +3455,7 @@ mod tests {
         let mut entry = NameEntry::default();
         entry.insert(
             addresses(EXAMPLE, 10, 1),
-            Ttl::new(10).unwrap(),
-            now + Duration::from_secs(10),
-            0,
+            stored(Ttl::new(10).unwrap(), now + Duration::from_secs(10), 0),
         );
         entry.fail(
             RecordType::A,
@@ -3070,7 +3483,7 @@ mod tests {
         let hour = now + Duration::from_secs(3_600);
         let ttl = Ttl::new(3_600).unwrap();
         let mut entry = NameEntry::default();
-        entry.deny(Denial::new(soa()), ttl, hour, 0);
+        entry.deny(Denial::new(soa()), stored(ttl, hour, 0));
         entry.fail(RecordType::A, ttl, hour, 0);
         let hit = entry.get(RecordType::A, now, 1).expect("a hit");
         assert!(
@@ -3084,7 +3497,7 @@ mod tests {
         // and a write of data clears the failure. The other order never holds
         // both. Found by review.
         let mut entry = NameEntry::default();
-        entry.insert(addresses(EXAMPLE, 3_600, 1), ttl, hour, 0);
+        entry.insert(addresses(EXAMPLE, 3_600, 1), stored(ttl, hour, 0));
         entry.fail(RecordType::A, ttl, hour, 0);
         assert_eq!(entry.failures.len(), 1, "both are held");
         let hit = entry.get(RecordType::A, now, 1).expect("a hit");
@@ -3114,7 +3527,7 @@ mod tests {
         };
 
         let mut entry = with_failures();
-        entry.insert(addresses(EXAMPLE, 3_600, 1), ttl, hour, 0);
+        entry.insert(addresses(EXAMPLE, 3_600, 1), stored(ttl, hour, 0));
         assert!(!failed(&entry, RecordType::A), "data of its type clears it");
         assert!(
             failed(&entry, RecordType::MX),
@@ -3122,14 +3535,14 @@ mod tests {
         );
 
         let mut entry = with_failures();
-        entry.insert(alias(EXAMPLE, 3_600), ttl, hour, 0);
+        entry.insert(alias(EXAMPLE, 3_600), stored(ttl, hour, 0));
         assert!(
             !failed(&entry, RecordType::MX),
             "a positive alias clears every type"
         );
 
         let mut entry = with_failures();
-        entry.deny(Denial::new(soa()), ttl, hour, 0);
+        entry.deny(Denial::new(soa()), stored(ttl, hour, 0));
         assert!(entry.failures.is_empty(), "a denial clears every type");
 
         let mut entry = with_failures();
@@ -3154,9 +3567,7 @@ mod tests {
         let mut entry = NameEntry::default();
         entry.deny(
             Denial::new(soa()),
-            Ttl::new(300).unwrap(),
-            now + Duration::from_secs(300),
-            3,
+            stored(Ttl::new(300).unwrap(), now + Duration::from_secs(300), 3),
         );
         assert_eq!(entry.last_used(), 3);
         entry.denial(now, 9).expect("a live denial");
@@ -3189,7 +3600,7 @@ mod tests {
         let ends = now + Duration::from_secs(10);
         let window = Duration::from_secs(60);
         let mut entry = NameEntry::default();
-        entry.insert(addresses(EXAMPLE, 10, 1), ttl, ends, 0);
+        entry.insert(addresses(EXAMPLE, 10, 1), stored(ttl, ends, 0));
         entry.fail(RecordType::MX, ttl, ends, 0);
 
         entry.expire(now + Duration::from_secs(30), window);
@@ -3205,7 +3616,7 @@ mod tests {
         assert!(!entry.holds(RecordType::A), "gone after the window");
 
         let mut denied = NameEntry::default();
-        denied.deny(Denial::new(soa()), ttl, ends, 0);
+        denied.deny(Denial::new(soa()), stored(ttl, ends, 0));
         let inside = now + Duration::from_secs(30);
         denied.expire(inside, window);
         assert!(denied.denial.is_some(), "a denial is kept too");
@@ -3425,7 +3836,12 @@ mod tests {
         );
 
         let later = now + Duration::from_secs(10);
-        assert!(cache.insert(Generation::INITIAL, addresses(EXAMPLE, 300, 1), later));
+        assert!(cache.insert(
+            Generation::INITIAL,
+            addresses(EXAMPLE, 300, 1),
+            Kept::UNCHECKED,
+            later
+        ));
         let fresh = cache
             .get(&key(EXAMPLE), RecordType::A, later)
             .expect("a hit");
@@ -3474,7 +3890,12 @@ mod tests {
             .peek(&key(EXAMPLE), RecordType::A, later)
             .expect("still held");
         assert!(!expired.live && expired.positive);
-        assert!(cache.insert(Generation::INITIAL, addresses(EXAMPLE, 10, 1), later));
+        assert!(cache.insert(
+            Generation::INITIAL,
+            addresses(EXAMPLE, 10, 1),
+            Kept::UNCHECKED,
+            later
+        ));
         assert!(
             !cache
                 .peek(&key(EXAMPLE), RecordType::A, later)
@@ -3499,7 +3920,12 @@ mod tests {
         assert!(deny_name(cache, &gone, 200, now));
         let aliased = host(41);
         cache.record(&key(&aliased));
-        assert!(cache.insert(Generation::INITIAL, alias(&aliased, 300), now));
+        assert!(cache.insert(
+            Generation::INITIAL,
+            alias(&aliased, 300),
+            Kept::UNCHECKED,
+            now
+        ));
     }
 
     fn restore_into(bytes: &[u8]) -> (Cache, Restored) {
@@ -3531,7 +3957,7 @@ mod tests {
         let mut proved = negative(EXAMPLE, Some(RecordType::MX), 120);
         proved.denial = proved.denial.with_evidence(evidence).unwrap();
         cache.record(&key(EXAMPLE));
-        assert!(cache.deny(Generation::INITIAL, &proved, now));
+        assert!(cache.deny(Generation::INITIAL, &proved, Kept::UNCHECKED, now));
         let gone = host(40);
         cache.record(&key(&gone));
         assert!(deny_name(&cache, &gone, 200, now));
@@ -3582,7 +4008,12 @@ mod tests {
         let cache = snapshot_cache();
         let now = Instant::now();
         assert!(fail(&cache, EXAMPLE, RecordType::A, 30, now));
-        assert!(cache.insert(Generation::new(9), addresses(&host(1), 300, 1), now));
+        assert!(cache.insert(
+            Generation::new(9),
+            addresses(&host(1), 300, 1),
+            Kept::UNCHECKED,
+            now
+        ));
         let read = snapshot::decode(&cache.write_snapshot(Generation::INITIAL, Vec::new(), None))
             .expect("a file");
         assert!(read.blocks.is_empty(), "{read:?}");
@@ -3986,7 +4417,12 @@ mod tests {
     fn case_does_not_make_a_second_entry() {
         let cache = cache();
         let now = Instant::now();
-        cache.insert(Generation::INITIAL, addresses(EXAMPLE, 300, 1), now);
+        cache.insert(
+            Generation::INITIAL,
+            addresses(EXAMPLE, 300, 1),
+            Kept::UNCHECKED,
+            now,
+        );
 
         assert!(
             cache
@@ -4002,7 +4438,12 @@ mod tests {
     fn a_new_generation_does_not_see_the_old_entries() {
         let cache = cache();
         let now = Instant::now();
-        cache.insert(Generation::INITIAL, addresses(EXAMPLE, 300, 1), now);
+        cache.insert(
+            Generation::INITIAL,
+            addresses(EXAMPLE, 300, 1),
+            Kept::UNCHECKED,
+            now,
+        );
 
         let next = CacheKey::new(name(EXAMPLE), Class::IN, Generation::new(1));
         assert!(cache.get(&next, RecordType::A, now).is_none());
@@ -4016,7 +4457,12 @@ mod tests {
     fn an_expired_entry_is_replaced_by_the_next_write_at_that_name() {
         let cache = cache();
         let stored = Instant::now();
-        cache.insert(Generation::INITIAL, addresses(EXAMPLE, 60, 3), stored);
+        cache.insert(
+            Generation::INITIAL,
+            addresses(EXAMPLE, 60, 3),
+            Kept::UNCHECKED,
+            stored,
+        );
 
         let later = stored + Duration::from_secs(120);
         assert!(
@@ -4024,7 +4470,12 @@ mod tests {
             "an expired entry answered a lookup"
         );
 
-        cache.insert(Generation::INITIAL, addresses(EXAMPLE, 60, 1), later);
+        cache.insert(
+            Generation::INITIAL,
+            addresses(EXAMPLE, 60, 1),
+            Kept::UNCHECKED,
+            later,
+        );
         let hit = cache
             .get(&key(EXAMPLE), RecordType::A, later)
             .expect("live");
@@ -4042,11 +4493,21 @@ mod tests {
     fn a_write_drops_the_dead_types_at_its_own_name() {
         let cache = cache();
         let stored = Instant::now();
-        cache.insert(Generation::INITIAL, mail(EXAMPLE, 60), stored);
+        cache.insert(
+            Generation::INITIAL,
+            mail(EXAMPLE, 60),
+            Kept::UNCHECKED,
+            stored,
+        );
         let bytes = cache.accounted_bytes();
 
         let later = stored + Duration::from_secs(120);
-        cache.insert(Generation::INITIAL, addresses(EXAMPLE, 300, 1), later);
+        cache.insert(
+            Generation::INITIAL,
+            addresses(EXAMPLE, 300, 1),
+            Kept::UNCHECKED,
+            later,
+        );
 
         assert!(cache.get(&key(EXAMPLE), RecordType::MX, later).is_none());
         assert!(
@@ -4075,7 +4536,12 @@ mod tests {
             let mut wire = vec![u8::try_from(label.len()).unwrap()];
             wire.extend_from_slice(label.as_bytes());
             wire.extend_from_slice(b"\x03com\x00");
-            cache.insert(Generation::INITIAL, addresses(&wire, 300, 1), now);
+            cache.insert(
+                Generation::INITIAL,
+                addresses(&wire, 300, 1),
+                Kept::UNCHECKED,
+                now,
+            );
             used.insert(cache.shard_index(&key(&wire)));
         }
 
@@ -4132,7 +4598,12 @@ mod tests {
         let cache = cache();
         let earlier = Instant::now();
         let stored = earlier + Duration::from_secs(10);
-        cache.insert(Generation::INITIAL, addresses(EXAMPLE, 300, 1), stored);
+        cache.insert(
+            Generation::INITIAL,
+            addresses(EXAMPLE, 300, 1),
+            Kept::UNCHECKED,
+            stored,
+        );
 
         let hit = cache
             .get(&key(EXAMPLE), RecordType::A, earlier)
@@ -4152,7 +4623,12 @@ mod tests {
         let cache = cache();
         let now = Instant::now();
         let other = b"\x05other\x03com\x00";
-        cache.insert(Generation::INITIAL, addresses(other, 300, 1), now);
+        cache.insert(
+            Generation::INITIAL,
+            addresses(other, 300, 1),
+            Kept::UNCHECKED,
+            now,
+        );
 
         assert!(cache.get(&key(EXAMPLE), RecordType::A, now).is_none());
         assert!(cache.get(&key(other), RecordType::A, now).is_some());
@@ -4170,7 +4646,7 @@ mod tests {
             RData::Cname(name(b"\x05other\x03com\x00")),
         )])
         .unwrap();
-        cache.insert(Generation::INITIAL, chaos, now);
+        cache.insert(Generation::INITIAL, chaos, Kept::UNCHECKED, now);
 
         assert!(cache.get(&key(EXAMPLE), RecordType::CNAME, now).is_none());
         let in_chaos = CacheKey::new(name(EXAMPLE), Class::CH, Generation::INITIAL);
@@ -4199,7 +4675,12 @@ mod tests {
         }
 
         fn store(cache: &Cache, text: &str, now: Instant) {
-            assert!(cache.insert(Generation::INITIAL, addresses(&wire(text), 300, 1), now));
+            assert!(cache.insert(
+                Generation::INITIAL,
+                addresses(&wire(text), 300, 1),
+                Kept::UNCHECKED,
+                now
+            ));
         }
 
         fn holds(cache: &Cache, text: &str, now: Instant) -> bool {
@@ -4410,8 +4891,13 @@ mod tests {
                 ),
             )])
             .unwrap();
-            assert!(cache.insert(Generation::INITIAL, dname, now));
-            assert!(cache.insert(Generation::INITIAL, mail(&wire("example.org"), 300), now));
+            assert!(cache.insert(Generation::INITIAL, dname, Kept::UNCHECKED, now));
+            assert!(cache.insert(
+                Generation::INITIAL,
+                mail(&wire("example.org"), 300),
+                Kept::UNCHECKED,
+                now
+            ));
             assert_eq!(cache.flush(&Flush::Below(at("www.example.org"))), 1);
             let org = key(&wire("example.org"));
             assert!(cache.get(&org, RecordType::DNAME, now).is_none());
@@ -4425,7 +4911,7 @@ mod tests {
             let now = Instant::now();
             store(&cache, "example.com", now);
             let set = addresses(&wire("example.com"), 300, 1);
-            assert!(cache.insert(Generation::new(1), set, now));
+            assert!(cache.insert(Generation::new(1), set, Kept::UNCHECKED, now));
             assert_eq!(cache.flush(&Flush::Name(at("EXAMPLE.com"))), 2);
             assert!(cache.is_empty());
         }
@@ -4445,7 +4931,12 @@ mod tests {
                 store(&cache, &format!("n{n}.b.example"), now);
             }
             assert!(deny_name(&cache, &wire("c.example"), 300, now));
-            assert!(cache.insert(Generation::INITIAL, mail(&wire("d.example"), 300), now));
+            assert!(cache.insert(
+                Generation::INITIAL,
+                mail(&wire("d.example"), 300),
+                Kept::UNCHECKED,
+                now
+            ));
             assert!(deny_type(
                 &cache,
                 &wire("d.example"),
@@ -4484,7 +4975,12 @@ mod tests {
                     let text = format!("n{n}.example");
                     let key = key(&wire(&text));
                     cache.record(&key);
-                    cache.insert(Generation::INITIAL, addresses(&wire(&text), 300, 1), now);
+                    cache.insert(
+                        Generation::INITIAL,
+                        addresses(&wire(&text), 300, 1),
+                        Kept::UNCHECKED,
+                        now,
+                    );
                 }
             };
             fill(&cache);
