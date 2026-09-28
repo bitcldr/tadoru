@@ -221,13 +221,13 @@ Targets in `dns-proto`: `name_parse`, `rdata_parse`, `header_parse`,
 `record_parse`, `message_parse`, `write_within`, `client_subnet_parse`, `canonical_write`. In
 `pipeline`: `pipeline`. In
 `blocklist`: `read_line` and `artifact_decode`. In `cache`: `snapshot_decode`. In `zone`:
-`zone_read`. In `resolver`: `step_read` and
-`signature_check`. See
+`zone_read`. In `resolver`: `step_read`,
+`signature_check` and `plan_denial`. See
 `docs/01-wire-format-and-transports/08-fuzzing.md`.
 
 `artifact_decode` reads a binary format, so its seeds are written by the encoder
 rather than by hand: `ARIADNE_WRITE_FUZZ_SEEDS=1 cargo test -p blocklist seeds`.
-The seeds of `step_read` and `signature_check` come the same way, from `cargo test -p resolver seeds`, and
+The seeds of `step_read`, `signature_check` and `plan_denial` come the same way, from `cargo test -p resolver seeds`, and
 those of `snapshot_decode` from `cargo test -p cache seeds`.
 Refresh them in the same commit as a change to the format.
 

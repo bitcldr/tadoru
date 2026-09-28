@@ -160,6 +160,11 @@ impl CryptoBudget {
         self.failures
     }
 
+    /// The NSEC3 hash calls charged so far.
+    pub fn hashes(&self) -> u32 {
+        self.hashes
+    }
+
     /// The bounds this budget holds.
     pub fn limits(&self) -> CryptoLimits {
         self.limits
