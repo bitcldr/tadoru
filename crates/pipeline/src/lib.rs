@@ -18662,6 +18662,100 @@ mod tests {
             assert_ne!(bytes(&base), bytes(&off), "the rebinding switch");
         }
 
+        /// A forward that goes from `insecure` to `validate` moves the cache generation, and a
+        /// snapshot written under the first refuses to load under the second. An answer of that
+        /// suffix stored without validation has no state to serve to a validating route. The note
+        /// changes no answer, so a new note moves nothing. Found by review.
+        #[tokio::test]
+        async fn the_dnssec_word_of_a_forward_decides_the_answers() {
+            let router = SocketAddr::from(([192, 168, 1, 1], 53));
+            let with = |dnssec: ariadne_core::Dnssec| Settings {
+                forwards: ariadne_core::Forwards::of(vec![ariadne_core::Forward::new(
+                    Name::from_text("home.lan").unwrap(),
+                    router,
+                    Vec::new(),
+                    dnssec,
+                    true,
+                )]),
+                dnssec: Some(validating(resolver::TrustAnchors::built_in(
+                    std::time::SystemTime::now(),
+                ))),
+                ..forwarding_to(upstream_at(53))
+            };
+            let insecure = with(ariadne_core::Dnssec::Insecure { note: None });
+            let service = DnsService::new().built_with(insecure.clone());
+            let before = service.cache_generation();
+            let bytes = service.cache_snapshot().expect("store_names is on");
+
+            let noted = with(ariadne_core::Dnssec::Insecure {
+                note: Some("a local zone".to_owned()),
+            });
+            assert_eq!(
+                identity::AnswerIdentity::of(&noted).to_bytes(),
+                identity::AnswerIdentity::of(&insecure).to_bytes(),
+                "the note stays out of the snapshot"
+            );
+            service.reload(2, noted);
+            assert_eq!(
+                service.cache_generation(),
+                before,
+                "a note decides no answer"
+            );
+
+            let validate = with(ariadne_core::Dnssec::Validate);
+            service.reload(3, validate.clone());
+            let validated = service.cache_generation();
+            assert_ne!(validated, before, "insecure to validate");
+            // The reverse too: a state judged under `validate` is not an answer for `insecure`.
+            service.reload(4, insecure.clone());
+            assert_ne!(
+                service.cache_generation(),
+                validated,
+                "validate to insecure"
+            );
+
+            let other = DnsService::new().built_with(validate.clone());
+            assert_eq!(
+                other.restore_cache(&bytes, || true),
+                Err(RestoreProblem::OtherConfiguration)
+            );
+            let same = DnsService::new().built_with(insecure);
+            assert!(same.restore_cache(&bytes, || true).is_ok());
+            let back = other.cache_snapshot().expect("store_names is on");
+            assert_eq!(
+                same.restore_cache(&back, || true),
+                Err(RestoreProblem::OtherConfiguration),
+                "a snapshot written under validate"
+            );
+
+            // The word stays with its suffix. Two forwards that swap their words are another map.
+            let two = |first: ariadne_core::Dnssec, second: ariadne_core::Dnssec| {
+                let forward = |suffix: &str, dnssec| {
+                    ariadne_core::Forward::new(
+                        Name::from_text(suffix).unwrap(),
+                        router,
+                        Vec::new(),
+                        dnssec,
+                        true,
+                    )
+                };
+                identity::AnswerIdentity::of(&Settings {
+                    forwards: ariadne_core::Forwards::of(vec![
+                        forward("home.lan", first),
+                        forward("iot.lan", second),
+                    ]),
+                    ..validate.clone()
+                })
+                .to_bytes()
+            };
+            let insecure_word = || ariadne_core::Dnssec::Insecure { note: None };
+            assert_ne!(
+                two(insecure_word(), ariadne_core::Dnssec::Validate),
+                two(ariadne_core::Dnssec::Validate, insecure_word()),
+                "the words swap between two suffixes"
+            );
+        }
+
         /// A snapshot restores into a new service with the same configuration, which then answers
         /// from it, and a service with another configuration refuses it.
         #[tokio::test]

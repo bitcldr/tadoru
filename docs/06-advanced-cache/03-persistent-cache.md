@@ -315,8 +315,19 @@ answer changes:
 - The upstreams, `forwarding.upstreams`.
 - The bits of a client address that go out, `subnets.send()`.
 - For the recursive mode: the hints, the minimisation mode, and the ECS exclusions.
-- The map of `[[forward]]` entries: suffix, destinations and `rebind_protection`.
+- The map of `[[forward]]` entries: suffix, destinations, `rebind_protection` and the `dnssec` word.
+  The note of an `insecure` entry is left out, because it changes no stored answer.
 - The rebinding switch, `rebind_inside` and `rebind_nat64`.
+- The DNSSEC validation switch, `dnssec_validation`.
+
+Phase 07 added the last item and the `dnssec` word, and the form number went to 3. An answer
+stored under validation carries signatures and a state. An answer stored without it carries
+neither, and a suffix forwarded `insecure` is stored without it.
+
+Two edits move the generation and change no answer. The identity holds the `dnssec` word while
+`dnssec_validation` is false. It also holds the word of a forward inside an `insecure` one, and that
+forward judges no answer with either word. Each edit costs one flush, which is less than one more
+rule that has to be right.
 
 `AnswerIdentity::of(&Settings)` destructures `Settings` with no `..`. A field added to `Settings`
 then fails to compile until somebody decides whether it belongs in the identity. That is the one

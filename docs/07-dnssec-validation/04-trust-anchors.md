@@ -927,10 +927,12 @@ signed by KSK-2017. One is from after it, signed by KSK-2024.
 - [ ] The published list of active NTAs in `pipeline`, and the lifts. The publish and the flush of
       the tree in the two orders of the design: at a start, and at an end or a lift. A reload that
       adds, removes or changes an entry does the same.
-- [ ] The forward's `dnssec` word in `AnswerIdentity` and so in `cache_generation_after`, with a test
+- [x] The forward's `dnssec` word in `AnswerIdentity` and so in `cache_generation_after`, with a test
       (found again by review of the `dnssec_validation` switch). The word decides whether an answer
-      of that suffix was validated. Today a change to it keeps the answers of the other setting.
-      that a change from `insecure` to `validate` moves the generation and refuses a snapshot.
+      of that suffix was validated. Before this, a change to it kept the answers of the other
+      setting. The test shows that a change from `insecure` to `validate` moves the generation and
+      refuses a snapshot. The note stays out of the identity, because it changes no stored answer.
+      The form of the identity bytes went to 3.
 - [ ] The NTA test on each resolved answer, with CD on the query and code 33 on the answer (needs the
       walk hook of `01-chain-of-trust.md` and the option of `06-extended-dns-errors.md`).
 - [ ] The NTA task: the expiry at `until`, the probe every 5 minutes under ADR-039, the probe of every

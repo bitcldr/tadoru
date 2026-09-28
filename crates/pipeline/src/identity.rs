@@ -14,7 +14,7 @@ use crate::Settings;
 
 /// The number of the byte form. A later build that adds a field writes another number, and the
 /// comparison refuses the file.
-const FORM: u8 = 2;
+const FORM: u8 = 3;
 
 /// Each setting that decides whether a cached answer is still an answer.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -26,8 +26,10 @@ pub(crate) struct AnswerIdentity {
     /// The recursive mode: the hints in written order, the minimisation mode, and the suffixes
     /// that never hear a client's subnet, sorted and lowercase.
     recurse: Option<(Vec<IpAddr>, String, Vec<String>)>,
-    /// The `[[forward]]` map: suffix, destinations and `rebind_protection`, sorted by suffix.
-    forwards: Vec<(String, Vec<SocketAddr>, bool)>,
+    /// The `[[forward]]` map: suffix, destinations, `rebind_protection` and the `dnssec` word,
+    /// sorted by suffix. The word decides whether an answer of that suffix was validated, so an
+    /// answer stored under `insecure` carries no state that `validate` can serve. Found by review.
+    forwards: Vec<(String, Vec<SocketAddr>, bool, &'static str)>,
     /// The rebinding switch, and the two lists that decide what it refuses.
     rebinding: bool,
     /// Whether answers are validated. An answer stored under one of the two is not an answer under
@@ -91,13 +93,15 @@ impl AnswerIdentity {
         });
         // The map rather than the list, so writing the same entries in another order keeps the
         // cache. A route is decided by the longest matching suffix, which no order changes.
-        let mut forwards: Vec<(String, Vec<SocketAddr>, bool)> = forwards
+        // The note is left out. It says why a suffix is insecure, and it changes no stored answer.
+        let mut forwards: Vec<(String, Vec<SocketAddr>, bool, &'static str)> = forwards
             .iter()
             .map(|forward| {
                 (
                     forward.suffix().to_string().to_ascii_lowercase(),
                     forward.to(),
                     forward.rebind_protection(),
+                    forward.dnssec().as_str(),
                 )
             })
             .collect();
@@ -168,13 +172,14 @@ impl AnswerIdentity {
             }
         }
         count(&mut out, self.forwards.len());
-        for (suffix, to, protected) in &self.forwards {
+        for (suffix, to, protected, dnssec) in &self.forwards {
             text(&mut out, suffix);
             count(&mut out, to.len());
             for destination in to {
                 text(&mut out, &destination.to_string());
             }
             out.push(u8::from(*protected));
+            text(&mut out, dnssec);
         }
         out.push(u8::from(self.rebinding));
         // The switch of `07-dnssec-validation/01-chain-of-trust.md`. A snapshot written with
