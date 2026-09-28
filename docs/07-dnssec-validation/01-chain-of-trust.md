@@ -1150,7 +1150,8 @@ differential run against Unbound the bar for that change, and the change needs a
 - `dns_dnssec_bogus_total`, labelled by `fault`, with the words of the `Fault` variants.
 - The query log's `dnssec` column, which phase 03 made and left empty. It holds `secure`,
   `insecure`, `bogus`, `indeterminate` or `unchecked`. It is empty for an answer this server wrote
-  itself.
+  itself, which is a zone it holds, a blocked name and a refusal. An answer from elsewhere with the
+  switch off reads `unchecked`, because nobody looked. Review by Codex asked for that difference.
 - `GET /api/cache` shows each entry's `validation` with the same five words. The schema enum
   `ValidationState` grows from one value to five.
 - The health endpoint names a route whose upstream strips signatures.
@@ -1343,9 +1344,13 @@ The order is the build order. Each line is one commit.
 - [ ] A flush removing links at and below the name, and `Flushed::links`. The API schema and the
       generated `manual/api.md` follow.
 - [x] `ValidationState` with five values in the API schema, and `manual/api.md` generated again.
-- [ ] The `dnssec` column of the query log filled, and `manual/query-log.md` naming its five words.
+- [x] The `dnssec` column of the query log filled, and `manual/query-log.md` naming its five words.
+      `Validation::word` is the one place a state becomes a word, and the API and the metric label
+      read it too. `Fault::word` is the same for a fault.
 - [ ] The probe of each forwarding route for signatures, the health endpoint and the log line.
-- [ ] The three counters, with the labels above.
+- [x] The three counters, with the labels above. `DNSSEC_VALIDATIONS` and `DNSSEC_BOGUS` are
+      counted where the answer is written, and `DNSSEC_CHAIN_QUESTIONS` in `Forwarder::ask_chain`.
+      A Bogus answer writes its one `debug` line there as well.
 - [ ] `manual/troubleshooting.md` gains four cases. Every signed name answers SERVFAIL, which is an
       upstream that strips signatures, and the health endpoint names it. One name answers SERVFAIL
       and `dig +cd` answers it, which is a Bogus zone, and a negative trust anchor is the way past.

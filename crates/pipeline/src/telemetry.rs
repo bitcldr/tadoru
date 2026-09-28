@@ -110,6 +110,19 @@ pub const RUNNING_REVISION: &str = "dns_config_running_revision";
 /// operator who typed it.
 pub const BLOCKING_DISABLED: &str = "dns_blocking_disabled";
 
+/// Answers judged by the chain of trust, one per answer, labelled by `state`: `secure`,
+/// `insecure`, `bogus`, `indeterminate` or `unchecked`
+/// (`07-dnssec-validation/01-chain-of-trust.md`).
+pub const DNSSEC_VALIDATIONS: &str = "dns_dnssec_validations_total";
+
+/// Answers that failed validation, labelled by `fault`, with the word of each `Fault` variant. A
+/// rising count on one fault is a zone whose signing broke in one way.
+pub const DNSSEC_BOGUS: &str = "dns_dnssec_bogus_total";
+
+/// Chain questions sent, labelled by `type` (`ds`, `dnskey` or `soa`) and by `route` (`ordinary` or
+/// `forward`). It says what the chain of trust costs in queries.
+pub const DNSSEC_CHAIN_QUESTIONS: &str = "dns_dnssec_chain_questions_total";
+
 /// Bucket edges for [`QUERY_DURATION`], in seconds.
 ///
 /// The default buckets of most exporters start at a few milliseconds, which is
@@ -142,6 +155,9 @@ mod tests {
         FORWARD_FAILURES,
         RUNNING_REVISION,
         BLOCKING_DISABLED,
+        DNSSEC_VALIDATIONS,
+        DNSSEC_BOGUS,
+        DNSSEC_CHAIN_QUESTIONS,
     ];
 
     /// Counters, named apart from the rest because only they end in `_total`.
@@ -154,6 +170,9 @@ mod tests {
         LISTENER_ERRORS,
         REFUSED,
         FORWARD_FAILURES,
+        DNSSEC_VALIDATIONS,
+        DNSSEC_BOGUS,
+        DNSSEC_CHAIN_QUESTIONS,
     ];
 
     /// A dashboard breaks when a metric is renamed, so the names follow one rule
