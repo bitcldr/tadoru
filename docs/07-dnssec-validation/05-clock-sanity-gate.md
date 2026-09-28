@@ -213,6 +213,12 @@ test.
 A read costs two clock readings and three atomic loads. It runs once per answer that is validated,
 and that is a cache miss. So the query path does not see it.
 
+What was built, in `crates/core/src/clock.rs`, follows this design with four changes that review
+asked for. The deadline is a 64-bit atomic, so a long window does not collapse. Once the window is
+seen to end, the gate latches it, so `Unconfirmed` never comes back after `Assumed`, whatever
+`Instant` a caller passes. `report` reads the witness and the deadline once, so its fields agree.
+And a window too long for an `Instant` ends at the start, the strict side.
+
 ### `Wall`, the value the validator reads
 
 `01-chain-of-trust.md` puts a `Wall` in its `Trust`, with the three cases below. The third case is
@@ -262,7 +268,8 @@ which clocks are behind. So the cap applies to the window alone, where the evide
 
 `SerialTime` is the seconds since 1970, modulo 2 to the 32, that `02-signature-validation.md`
 defines. `Wall::of` takes it from `wall` once, so every signature of one answer is judged against
-one moment.
+one moment. What was built sits at `crates/resolver/src/wall.rs`, with the
+other files of the check. A wall time before 1970 is `Implausible`, whatever the verdict.
 
 ### What a client sees
 
@@ -522,7 +529,7 @@ The joint review of the phase settled these. Each file states its own half.
 
 ## Tasks
 
-- [ ] `ariadne_core::clock`: `ClockGate`, `Clock` and `ClockReport`, with a unit test per row of
+- [x] `ariadne_core::clock`: `ClockGate`, `Clock` and `ClockReport`, with a unit test per row of
       the verdict table, and a test that `shorten` never moves the deadline later.
 - [ ] `ariadne/build.rs`: `ARIADNE_CLOCK_FLOOR`, the earlier of `SOURCE_DATE_EPOCH` and the build
       clock, less one day. `cargo:rerun-if-env-changed=SOURCE_DATE_EPOCH`. A test holds the floor
@@ -536,10 +543,11 @@ The joint review of the phase settled these. Each file states its own half.
 - [ ] `ariadne/src/clock.rs`: the witness task and its five log lines. The binary builds the gate
       at the start and hands one `Arc<ClockGate>` to the pipeline, the resolver, the API and the
       snapshot task. `shorten` on each new revision.
-- [ ] `resolver::dnssec::Wall` and `Wall::of`, with a test per cell of its table (needs `Trust`
+- [x] `resolver::wall::Wall` and `Wall::of`, with a test per cell of its table (needs `Trust`
       from `01-chain-of-trust.md` and `SerialTime` from `02-signature-validation.md`). ADR-053
       records the design.
-- [ ] The grace name test: a name at or below an entry, matched on labels, not on text.
+- [x] The grace name test: a name at or below an entry, matched on labels, not on text. It is
+      `resolver::wall::grace_name`.
 - [ ] `Wall::Unconfirmed` in the chase: a failure on the times alone becomes
       `Indeterminate(Undecided::Clock)`, and a Secure set is capped at `INDETERMINATE_TTL` (needs
       the chase of `01-chain-of-trust.md`).

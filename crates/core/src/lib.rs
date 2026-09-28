@@ -7,6 +7,7 @@ pub mod account;
 pub mod blocked;
 pub mod cached;
 pub mod client;
+pub mod clock;
 pub mod command;
 pub mod destination;
 pub mod forward;
@@ -31,6 +32,7 @@ pub use cached::{Flushes, Seen};
 pub use client::{
     ClientId, ClientName, Clients, GroupId, GroupName, NameProblem, NotAdded, WrittenTwice,
 };
+pub use clock::{Clock, ClockGate, ClockReport};
 pub use command::{ChangeOrigin, CommandId, CommandState};
 pub use forward::{Dnssec, Forward, Forwards};
 pub use identity::{Delegated, Derived, Identity, Observed};

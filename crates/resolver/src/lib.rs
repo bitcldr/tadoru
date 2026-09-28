@@ -28,6 +28,7 @@ pub mod subnet;
 pub mod telemetry;
 pub mod upstream;
 pub mod walk;
+pub mod wall;
 
 pub use anchors::{AnchorKey, Anchors, BuiltIn, ROOT_ANCHORS, TrustAnchors};
 pub use assemble::{CachedAnswer, Due, assemble, assemble_reaching, assemble_stale, due_at};
@@ -55,3 +56,4 @@ pub use signature::{CryptoBudget, CryptoLimits, Expansion, Limit, Unverified, Ve
 pub use step::{Asked, Denial, DenialKind, Intermediate, Query, Reading, Step, Useless};
 pub use upstream::{Upstream, UpstreamAddress, UpstreamProtocol};
 pub use walk::{Bound, Limits, Spent, Walk};
+pub use wall::{Wall, grace_name};
