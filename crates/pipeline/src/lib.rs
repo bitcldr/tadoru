@@ -1268,6 +1268,91 @@ impl DnsService {
         self.policy.load().cache_generation
     }
 
+    /// Ask each validating route whether its answers carry the DNSSEC signatures, and record what
+    /// came back (`07-dnssec-validation/01-chain-of-trust.md`).
+    ///
+    /// One question per route, `. DNSKEY` with DO and CD set, at a start and at each reload. A reply
+    /// that holds the keys and no RRSIG over them is a route that strips them, which breaks every
+    /// signed name under it. The server says so and changes nothing else: a switch an answer can
+    /// flip is a downgrade an attacker can make. Where no route validates, the report says so and
+    /// holds no list.
+    ///
+    /// Three outcomes per route, because two would lie. A route that brought no key back is named
+    /// apart from one that stripped the signatures: no reply, a failure code and a reply with no
+    /// DNSKEY record all mean nothing is known about that route, and a router that drops the probe
+    /// would otherwise read as a pass. The recursive route is not asked at all: it talks to the
+    /// authoritative servers themselves, so there is no middle box to strip anything, and it still
+    /// counts as a route that validates.
+    pub async fn probe_signatures(&self, found: &ariadne_core::Signatures) {
+        let policy = self.policy.load_full();
+        let question = Question {
+            name: Name::root(),
+            qtype: RecordType::DNSKEY,
+            qclass: Class::IN,
+        };
+        let mut report = ariadne_core::Report::default();
+        let mut validating = false;
+        let routes = policy
+            .forwarder
+            .iter()
+            .map(|forwarder| (String::from("upstreams"), forwarder))
+            .chain(
+                policy
+                    .by_suffix
+                    .iter()
+                    .map(|(forward, forwarder)| (forward.suffix().to_string(), forwarder)),
+            );
+        for (name, forwarder) in routes {
+            if forwarder.validator.is_none() {
+                continue;
+            }
+            validating = true;
+            if forwarder.walk.is_some() {
+                continue;
+            }
+            // What this route said about the signatures: `Some(true)` signed them, `Some(false)`
+            // stripped them, and `None` said nothing, because no key came back to carry a signature.
+            //
+            // The owner and the class are tested with the type. The keys of the root are what was
+            // asked for, and a record about another name says nothing about them.
+            let word = match forwarder.ask_with_dnssec(&question).await {
+                Some(reply) if reply.rcode() == Rcode::NOERROR => {
+                    let root = |record: &Record<'_>| {
+                        record.name == Name::root() && record.class == Class::IN
+                    };
+                    let keys = reply
+                        .answers
+                        .iter()
+                        .any(|record| root(record) && record.record_type() == RecordType::DNSKEY);
+                    let signed = reply.answers.iter().any(|record| {
+                        root(record)
+                            && matches!(&record.rdata, RData::Rrsig(rrsig) if rrsig.type_covered() == RecordType::DNSKEY)
+                    });
+                    keys.then_some(signed)
+                }
+                _ => None,
+            };
+            match word {
+                Some(true) => {}
+                Some(false) => {
+                    tracing::warn!(
+                        route = %name,
+                        "this route answers the root's keys with no signature, so every signed name under it fails validation"
+                    );
+                    report.stripping.push(name);
+                }
+                None => {
+                    tracing::warn!(
+                        route = %name,
+                        "this route brought back none of the root's keys, so nothing is known about whether it keeps their signatures"
+                    );
+                    report.no_answer.push(name);
+                }
+            }
+        }
+        found.record(policy.revision, validating.then_some(report));
+    }
+
     /// Whether these settings would move the cache generation, which is what makes every answer
     /// stored under the running one unreachable.
     ///
@@ -3952,6 +4037,15 @@ impl Forwarder {
             None => "ordinary",
         };
         counter!(telemetry::DNSSEC_CHAIN_QUESTIONS, "type" => kind, "route" => route).increment(1);
+        self.ask_with_dnssec(question).await
+    }
+
+    /// Ask this route one question with DO and CD set, and give back the reply nobody judged.
+    ///
+    /// Apart from [`Self::ask_chain`] because the counter belongs to the chain of trust. The probe of
+    /// the routes asks the same way and is not a chain question, and counting it would make every
+    /// reload look like validation work (`07-dnssec-validation/01-chain-of-trust.md`).
+    async fn ask_with_dnssec(&self, question: &Question<'static>) -> Option<Message<'static>> {
         let request = Request {
             dnssec_ok: true,
             checking_disabled: true,
@@ -11092,6 +11186,185 @@ mod tests {
             answer.validation(),
             ariadne_core::Validation::Bogus(ariadne_core::Fault::Signature)
         );
+    }
+
+    /// The probe names the route whose `. DNSKEY` answer carries no signature, and reports nothing
+    /// at all where no route validates.
+    #[tokio::test]
+    async fn the_probe_names_a_route_that_strips_the_signatures() {
+        let root = resolver::testing::Signed::around_now(".");
+        let found = ariadne_core::Signatures::default();
+
+        let service = probed_route(Some(root.key_set()), Some(validating(root.anchor()))).await;
+        service.probe_signatures(&found).await;
+        assert_eq!(
+            found.report(),
+            Some(ariadne_core::Report::default()),
+            "the keys came back with their signature"
+        );
+
+        // The same answer with the signatures taken out, which is what a home router does.
+        let service = probed_route(Some(bare(&root)), Some(validating(root.anchor()))).await;
+        service.probe_signatures(&found).await;
+        assert_eq!(
+            found.report(),
+            Some(ariadne_core::Report {
+                stripping: vec![String::from("upstreams")],
+                no_answer: Vec::new(),
+            }),
+            "the ordinary route strips them"
+        );
+
+        // Validation off, so nothing probes and there is nothing to report.
+        let service = probed_route(Some(bare(&root)), None).await;
+        service.probe_signatures(&found).await;
+        assert_eq!(found.report(), None, "no route validates");
+    }
+
+    /// A route that brings no key back is named apart, and it is not a route that passed. A router
+    /// that drops the probe would otherwise read as a route that keeps the signatures.
+    #[tokio::test]
+    async fn a_route_that_brings_no_key_back_is_named_apart() {
+        let root = resolver::testing::Signed::around_now(".");
+        let found = ariadne_core::Signatures::default();
+        let silent = ariadne_core::Report {
+            stripping: Vec::new(),
+            no_answer: vec![String::from("upstreams")],
+        };
+
+        // The upstream holds no keys, so it answers NXDOMAIN.
+        let service = probed_route(None, Some(validating(root.anchor()))).await;
+        service.probe_signatures(&found).await;
+        assert_eq!(found.report(), Some(silent.clone()));
+        assert!(!silent.ok(), "silence is not a pass");
+    }
+
+    /// A signature over something else does not count. An upstream that strips the keys' signature
+    /// and leaves another one in the answer is still an upstream that strips it.
+    #[tokio::test]
+    async fn a_signature_over_another_type_does_not_count() {
+        let root = resolver::testing::Signed::around_now(".");
+        // The keys with their own signature taken out, and a signed SOA of the root put in.
+        let mut answer = bare(&root);
+        answer.extend(root.sign(vec![Record {
+            name: Name::root(),
+            class: Class::IN,
+            ttl: Ttl::new(300).expect("a time to live"),
+            rdata: RData::A([192, 0, 2, 1].into()),
+        }]));
+        let service = probed_route(Some(answer), Some(validating(root.anchor()))).await;
+        let found = ariadne_core::Signatures::default();
+        service.probe_signatures(&found).await;
+        assert_eq!(
+            found.report(),
+            Some(ariadne_core::Report {
+                stripping: vec![String::from("upstreams")],
+                no_answer: Vec::new(),
+            }),
+            "the RRSIG covers A rather than DNSKEY"
+        );
+    }
+
+    /// A `[[forward]]` that strips the signatures is named by its suffix, which is the name the
+    /// operator wrote in the file.
+    #[tokio::test]
+    async fn a_forward_that_strips_them_is_named_by_its_suffix() {
+        let root = resolver::testing::Signed::around_now(".");
+        // The router answers the root's keys with the signatures taken out.
+        let mut table = std::collections::HashMap::new();
+        table.insert((".".to_string(), RecordType::DNSKEY), bare(&root));
+        let (stripping_router, _asked) = scripted_upstream(table).await;
+        let router = stripping_router.addresses[0].socket;
+        let service = forwarding_suffixes(
+            zoned(),
+            vec![ariadne_core::Forward::new(
+                Name::from_text("corp.example").expect("a name"),
+                router,
+                Vec::new(),
+                ariadne_core::Dnssec::Validate,
+                true,
+            )],
+            Vec::new(),
+        );
+        service.reload(
+            2,
+            Settings {
+                dnssec: Some(validating(root.anchor())),
+                ..service.policy.load().settings.clone()
+            },
+        );
+        let found = ariadne_core::Signatures::default();
+        service.probe_signatures(&found).await;
+        assert_eq!(
+            found.report(),
+            Some(ariadne_core::Report {
+                stripping: vec![String::from("corp.example.")],
+                no_answer: Vec::new(),
+            }),
+            "the suffix names the route"
+        );
+    }
+
+    /// The recursive route is not asked at all, and it still counts as a route that validates. It
+    /// talks to the authoritative servers themselves, so there is no middle box to strip anything.
+    #[tokio::test]
+    async fn the_recursive_route_is_not_probed() {
+        let root = resolver::testing::Signed::around_now(".");
+        let (upstream, asked) = scripted_upstream(std::collections::HashMap::new()).await;
+        let hint = std::net::IpAddr::V4(std::net::Ipv4Addr::new(192, 0, 2, 1));
+        let walk = resolver::Iteration::new(
+            resolver::UpstreamClient::new().with_timeout(Duration::from_millis(200)),
+            Arc::new(resolver::Delegations::default()),
+            resolver::Limits::default(),
+        )
+        .with_hints(vec![hint])
+        .with_route(hint, upstream.addresses[0].socket);
+        let service = DnsService::new().built_with(Settings {
+            recurse: Some(walk),
+            dnssec: Some(validating(root.anchor())),
+            ..settings()
+        });
+
+        let found = ariadne_core::Signatures::default();
+        service.probe_signatures(&found).await;
+        assert_eq!(
+            found.report(),
+            Some(ariadne_core::Report::default()),
+            "validation is on, and no route strips the signatures"
+        );
+        assert!(
+            asked.lock().unwrap().is_empty(),
+            "the walk was asked nothing"
+        );
+    }
+
+    /// The root's key set with every signature taken out.
+    fn bare(root: &resolver::testing::Signed) -> Vec<Record<'static>> {
+        root.key_set()
+            .into_iter()
+            .filter(|record| record.record_type() != RecordType::RRSIG)
+            .collect()
+    }
+
+    /// A service forwarding to one upstream, validating where a validator is given.
+    ///
+    /// The upstream answers `. DNSKEY` with `keys`, and answers NXDOMAIN where `keys` is `None`,
+    /// which is a route that brings no key back.
+    async fn probed_route(
+        keys: Option<Vec<Record<'static>>>,
+        validator: Option<Arc<resolver::Validator>>,
+    ) -> DnsService {
+        let mut table = std::collections::HashMap::new();
+        if let Some(keys) = keys {
+            table.insert((".".to_string(), RecordType::DNSKEY), keys);
+        }
+        let (upstream, _asked) = scripted_upstream(table).await;
+        let settings = Settings {
+            forwarding: Forwarding::to(vec![upstream]),
+            dnssec: validator,
+            ..settings()
+        };
+        DnsService::new().built_with(settings)
     }
 
     /// A forwarded answer goes to the cache with its state and its signatures, and a Bogus one
