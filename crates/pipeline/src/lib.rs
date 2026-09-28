@@ -3349,6 +3349,11 @@ impl DnsService {
             prefetch,
             Instant::now(),
         )?;
+        // The same rule as the plain cache: an entry the clock gate made is a miss once the gate
+        // trusts the clock. The tailored read skipped it first. Found by review.
+        if !self.decided(found.validation, policy) {
+            return None;
+        }
         counter!(cache::telemetry::HITS).increment(1);
         let answer = Answer {
             records: found.records,
@@ -11614,14 +11619,53 @@ mod tests {
         });
         let policy = service.policy.load_full();
         let undecided = Validation::Indeterminate(Undecided::Clock);
+        // The same entry in the store of tailored answers, which reads the same rule.
+        let name = Name::from_text("www.example").unwrap();
+        let addresses = RecordSet::new(vec![Record::new(
+            name.clone(),
+            Class::IN,
+            Ttl::new(30).unwrap(),
+            RData::A([192, 0, 2, 1].into()),
+        )])
+        .unwrap();
+        service.scoped.insert(
+            &name,
+            RecordType::A,
+            Class::IN,
+            policy.cache_generation,
+            ariadne_core::IpNet::parse("198.51.100.0/24").unwrap(),
+            scoped::Match::Inside,
+            vec![addresses],
+            undecided,
+            Instant::now(),
+        );
+        let request = Request::new(Question {
+            name: name.clone(),
+            qtype: RecordType::A,
+            qclass: Class::IN,
+        });
+        let asker = || {
+            Some(scoped::Asker {
+                address: std::net::IpAddr::from([198, 51, 100, 7]),
+                source: None,
+            })
+        };
         assert!(service.decided(undecided, &policy), "inside the window");
         assert!(service.decided(Validation::Secure, &policy));
+        assert!(
+            service.tailored(&request, &policy, asker(), None).is_some(),
+            "a tailored hit inside the window"
+        );
         // A time client set the clock, so every entry the gate made is a miss.
         validator.clock.witness();
         assert!(!service.decided(undecided, &policy));
         assert!(
             service.decided(Validation::Secure, &policy),
             "and nothing else is"
+        );
+        assert!(
+            service.tailored(&request, &policy, asker(), None).is_none(),
+            "and a tailored miss after it"
         );
 
         // With validation off, nothing made such an entry, and a stored one still answers.
