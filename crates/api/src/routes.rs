@@ -132,6 +132,29 @@ pub struct Health {
     /// reading its value, so the common case, blocking on, says nothing about the switch at all.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub blocking_disabled: Option<BlockingState>,
+    /// What DNSSEC validation is doing, where it is on
+    /// (`07-dnssec-validation/01-chain-of-trust.md`). Absent where no route validates, and before
+    /// the first probe of a start finishes.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub dnssec: Option<DnssecHealth>,
+}
+
+/// What DNSSEC validation is doing.
+///
+/// A dashboard alerts on `ok` going false. One route that strips the signatures breaks every signed
+/// name under it, and this server does not turn validation off by itself.
+#[derive(Debug, Serialize, utoipa::ToSchema)]
+pub struct DnssecHealth {
+    /// Whether every route that validates answered the probe with the signatures.
+    pub ok: bool,
+    /// The routes that answered the root's keys with no signature over them, by the suffix of a
+    /// `[[forward]]` or `upstreams` for the ordinary route. Absent where no route did.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub signatures_stripped: Vec<String>,
+    /// The routes that brought no key back, named the same way. Nothing is known about these, and a
+    /// route that drops the probe is not a route that passed it. Absent where every route answered.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub no_answer: Vec<String>,
 }
 
 /// Whether every list this server was told to block from is blocking.
@@ -238,6 +261,15 @@ async fn health(State(state): State<ApiState>) -> axum::response::Response {
                 .blocking
                 .as_ref()
                 .map(|blocking| blocking_health(blocking, snapshot.blocking.sources())),
+            dnssec: state
+                .signatures
+                .as_ref()
+                .and_then(|found| found.report())
+                .map(|report| DnssecHealth {
+                    ok: report.ok(),
+                    signatures_stripped: report.stripping,
+                    no_answer: report.no_answer,
+                }),
             blocking_disabled: {
                 // One reading of the clock for the test and for the body. Two readings let a
                 // disable expire between them, which put `state: "on"` inside a field that is
@@ -4603,6 +4635,42 @@ mod tests {
         let (_, body) = call(&router, get("/api/openapi.json")).await;
         let document: serde_json::Value = serde_json::from_str(&body).unwrap();
         assert_eq!(document["info"]["version"], CONTRACT_VERSION);
+    }
+
+    /// The DNSSEC part of the health answer names each route once, and it says nothing where every
+    /// route answered with the signatures.
+    ///
+    /// A dashboard alerts on a field appearing, so an empty list must not be in the answer. The
+    /// value is tested rather than the route, because the state a test router carries has no probe
+    /// behind it.
+    #[test]
+    fn the_dnssec_health_names_a_route_once_and_stays_quiet_otherwise() {
+        let quiet = DnssecHealth {
+            ok: true,
+            signatures_stripped: Vec::new(),
+            no_answer: Vec::new(),
+        };
+        let body = serde_json::to_value(&quiet).expect("a value");
+        assert_eq!(body, serde_json::json!({ "ok": true }), "no empty lists");
+
+        let report = ariadne_core::Report {
+            stripping: vec![String::from("corp.example.")],
+            no_answer: vec![String::from("upstreams")],
+        };
+        let loud = DnssecHealth {
+            ok: report.ok(),
+            signatures_stripped: report.stripping,
+            no_answer: report.no_answer,
+        };
+        assert_eq!(
+            serde_json::to_value(&loud).expect("a value"),
+            serde_json::json!({
+                "ok": false,
+                "signatures_stripped": ["corp.example."],
+                "no_answer": ["upstreams"],
+            }),
+            "each route is named under what it did"
+        );
     }
 
     /// A source that is serving nothing makes the health line say which one, and why.
