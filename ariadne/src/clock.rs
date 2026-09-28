@@ -22,6 +22,11 @@ pub fn floor() -> SystemTime {
     UNIX_EPOCH + Duration::from_secs(seconds)
 }
 
+/// The later of `wall` and the floor, for a choice made once at the start with a clock not yet set.
+pub fn floored(wall: SystemTime) -> SystemTime {
+    wall.max(floor())
+}
+
 /// The gate this process runs with, from the floor and the grace window of `node.toml`.
 pub fn gate(window: Duration) -> Arc<ClockGate> {
     Arc::new(ClockGate::new(floor(), Instant::now(), window))
@@ -98,6 +103,22 @@ mod tests {
         assert!(floor < SystemTime::now(), "the floor is in the past");
         let project = UNIX_EPOCH + Duration::from_secs(1_756_684_800);
         assert!(floor > project, "and later than 2026-09-01");
+    }
+
+    /// A board that starts in 1970 keeps both live root keys, because the anchors read the floor.
+    /// Without it the list was empty, and every signed name failed until a restart.
+    #[test]
+    fn a_clock_at_1970_keeps_the_root_keys() {
+        let wall = resolver::TrustAnchors::built_in(UNIX_EPOCH);
+        assert!(wall.dnskeys().is_empty(), "the wall clock alone drops them");
+        let kept = resolver::TrustAnchors::built_in(floored(UNIX_EPOCH));
+        assert_eq!(kept.dnskeys().len(), 2);
+        let later = SystemTime::now() + Duration::from_secs(3600);
+        assert_eq!(
+            floored(later),
+            later,
+            "a clock past the floor is read as it is"
+        );
     }
 
     /// The gate this process runs with reads that floor: a clock before it is wrong.

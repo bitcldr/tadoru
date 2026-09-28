@@ -1084,7 +1084,12 @@ struct Walking {
 impl Default for Walking {
     /// Nothing learned yet: an empty store of cuts, no walk, an empty chain, the built-in root
     /// anchors, and no clock gate. The start builds the gate and hands it in.
+    ///
+    /// The anchors are those valid at the later of the wall clock and the build floor. A board
+    /// with no clock battery starts in 1970, and the list is built once. The wall clock alone then
+    /// dropped every key, and every signed name failed after the clock was set. Found by review.
     fn default() -> Self {
+        let now = clock::floored(std::time::SystemTime::now());
         Self {
             delegations: Arc::default(),
             hints: Vec::new(),
@@ -1092,7 +1097,7 @@ impl Default for Walking {
             case_marks: Arc::default(),
             chain: Arc::default(),
             anchors: Arc::new(resolver::Anchors::new(resolver::TrustAnchors::built_in(
-                std::time::SystemTime::now(),
+                now,
             ))),
             clock: None,
         }
