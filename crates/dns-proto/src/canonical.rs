@@ -100,6 +100,10 @@ impl RData<'_> {
             Self::Dnskey(key) => key.write(out),
             Self::Rrsig(rrsig) => rrsig.write_canonical(out),
             Self::Ds(ds) => ds.write(out),
+            // The Next Domain Name keeps its case: RFC 6840 section 5.1 took NSEC off the list.
+            Self::Nsec(nsec) => nsec.write(out),
+            Self::Nsec3(nsec3) => nsec3.write(out),
+            Self::Nsec3Param(param) => param.write(out),
             Self::Unknown(unknown) => {
                 let start = out.len();
                 if let Err(error) = write_unknown(unknown, out) {

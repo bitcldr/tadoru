@@ -92,6 +92,39 @@ fn input(target: &str, name: &str) -> Vec<u8> {
 // something self-consistent.
 // ---------------------------------------------------------------------------
 
+/// Each shape the NSEC, NSEC3 and NSEC3PARAM reader refuses, from its regression input, fails with
+/// its own error and does not panic (`07-dnssec-validation/03-denial-of-existence.md`). A malformed
+/// denial passed through as opaque bytes before these types were typed. Now it fails the record.
+#[test]
+fn each_refused_denial_shape_fails_to_parse() {
+    let kind = |error: &ProtoError| match error {
+        ProtoError::MalformedTypeBitmap { .. } => "bitmap",
+        ProtoError::PointerInPayload { .. } => "pointer",
+        ProtoError::EmptyNsec3Hash { .. } => "hash",
+        ProtoError::RdataLengthMismatch { .. } => "length",
+        _ => "other",
+    };
+    let cases = [
+        ("nsec-bitmap-window-of-no-octets", "bitmap"),
+        ("nsec-bitmap-window-past-32", "bitmap"),
+        ("nsec-bitmap-windows-out-of-order", "bitmap"),
+        ("nsec-bitmap-header-cut-short", "bitmap"),
+        ("nsec-bitmap-window-cut-short", "bitmap"),
+        ("nsec-next-name-compressed", "pointer"),
+        ("nsec3-empty-hash", "hash"),
+        ("nsec3param-bytes-after-the-salt", "length"),
+    ];
+    for (name, expected) in cases {
+        let bytes = input("rdata_parse", name);
+        let rtype = RecordType::new(u16::from_be_bytes([bytes[0], bytes[1]]));
+        let message = &bytes[4..];
+        let start = usize::from(bytes[2]);
+        let len = usize::from(bytes[3]);
+        let error = RData::parse(message, rtype, start..start + len).expect_err(name);
+        assert_eq!(kind(&error), expected, "{name}: {error:?}");
+    }
+}
+
 /// An RP payload whose second name is a pointer that resolves to nothing is
 /// refused, not kept.
 ///
