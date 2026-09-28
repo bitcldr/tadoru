@@ -55,7 +55,10 @@ fuzz_target!(|data: &[u8]| {
             };
             assert!(!types.contains(&rtype), "two values of one type");
             types.push(rtype);
-            assert!(!alone || block.values.len() == 1, "a value that stands alone did not");
+            assert!(
+                !alone || block.values.len() == 1,
+                "a value that stands alone did not"
+            );
         }
     }
     // A restore under the widest window files what the clock allows, and nothing it files is a
@@ -65,16 +68,31 @@ fuzz_target!(|data: &[u8]| {
     if cache.restore(&read, Generation::INITIAL, || true).is_ok() {
         for block in &read.blocks {
             let key = CacheKey::new(block.name.clone(), block.class, Generation::INITIAL);
-            for rtype in [RecordType::A, RecordType::AAAA, RecordType::CNAME, RecordType::MX] {
-                if let Some(hit) = cache.get_or_stale(&key, rtype, std::time::Instant::now()) {
-                    assert!(!matches!(hit.value, Value::Failed), "a restore filed a failure");
+            for rtype in [
+                RecordType::A,
+                RecordType::AAAA,
+                RecordType::CNAME,
+                RecordType::MX,
+            ] {
+                // The wall clock a signature is judged against, which no entry of this format
+                // carries a signature for (`07-dnssec-validation/01-chain-of-trust.md`).
+                let wall = 1_790_000_000;
+                if let Some(hit) = cache.get_or_stale(&key, rtype, std::time::Instant::now(), wall)
+                {
+                    assert!(
+                        !matches!(hit.value, Value::Failed),
+                        "a restore filed a failure"
+                    );
                 }
             }
         }
     }
 
     let again = snapshot::encode(&read);
-    assert_eq!(again, bytes, "a file that decoded does not encode back to itself");
+    assert_eq!(
+        again, bytes,
+        "a file that decoded does not encode back to itself"
+    );
     let twice = snapshot::decode(&again).expect("what this build wrote reads again");
     assert_eq!(twice, read, "the second read differs from the first");
 });

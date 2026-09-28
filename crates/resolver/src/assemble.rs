@@ -137,9 +137,10 @@ pub fn assemble_stale(
     cache: &Cache,
     question: &Question<'_>,
     generation: Generation,
+    wall: u32,
     now: Instant,
 ) -> Option<CachedAnswer> {
-    lookup(cache, question, generation, Read::Stale, now)
+    lookup(cache, question, generation, Read::Stale { wall }, now)
 }
 
 /// What the prefetch rule sees in the chain a question reaches (`06-advanced-cache/02-prefetch.md`).
@@ -228,8 +229,10 @@ enum Read<'a> {
         reach: Option<&'a Delegations>,
         prefetch: Option<Prefetch>,
     },
-    /// Live or stale data, counting nothing.
-    Stale,
+    /// Live or stale data, counting nothing. `wall` is the time a signature is judged against, so
+    /// the window of a Secure set ends at its earliest Signature Expiration
+    /// (`07-dnssec-validation/01-chain-of-trust.md`).
+    Stale { wall: u32 },
 }
 
 fn lookup(
@@ -248,7 +251,7 @@ fn lookup(
     // for a due link alone, which is rare, so an ordinary hit allocates nothing new.
     let rule = match read {
         Read::Fresh { prefetch, .. } => prefetch,
-        Read::Stale => None,
+        Read::Stale { .. } => None,
     };
     let mut due: Option<(CacheKey, RecordType, Instant)> = None;
     let mut note_due = |key: &CacheKey, rtype: RecordType, hit: &cache::Hit| {
@@ -262,7 +265,7 @@ fn lookup(
     };
     let get = |key: &CacheKey, rtype: RecordType| match read {
         Read::Fresh { .. } => cache.get(key, rtype, now),
-        Read::Stale => cache.get_or_stale(key, rtype, now),
+        Read::Stale { wall } => cache.get_or_stale(key, rtype, now, wall),
     };
 
     // One more turn than there are hops, so a chain of the full length still
@@ -520,6 +523,9 @@ mod tests {
     use std::net::Ipv4Addr;
     use std::time::Duration;
 
+    /// The wall clock a stale read judges a signature against.
+    const WALL: u32 = 1_790_000_000;
+
     fn name(wire: &[u8]) -> Name<'static> {
         Name::parse(wire, 0).unwrap().0.into_owned()
     }
@@ -715,8 +721,8 @@ mod tests {
         let asked = question(WWW, RecordType::A);
 
         assert!(assemble(&cache, &asked, Generation::INITIAL, None, later).is_none());
-        let answer =
-            assemble_stale(&cache, &asked, Generation::INITIAL, later).expect("a stale answer");
+        let answer = assemble_stale(&cache, &asked, Generation::INITIAL, WALL, later)
+            .expect("a stale answer");
         assert_eq!(answer.freshness, Freshness::Stale);
         assert_eq!(answer.rcode, Rcode::NOERROR);
         assert_eq!(answer.records.len(), 2);
@@ -734,7 +740,8 @@ mod tests {
         store(&cache, address(CDN, 7, 300), now);
         let asked = question(WWW, RecordType::A);
         let fresh = assemble(&cache, &asked, Generation::INITIAL, None, now).expect("an answer");
-        let either = assemble_stale(&cache, &asked, Generation::INITIAL, now).expect("an answer");
+        let either =
+            assemble_stale(&cache, &asked, Generation::INITIAL, WALL, now).expect("an answer");
         assert_eq!(fresh, either);
         assert_eq!(either.freshness, Freshness::Fresh);
     }
@@ -759,7 +766,8 @@ mod tests {
         let fresh =
             assemble(&cache, &asked, Generation::INITIAL, None, later).expect("the failure");
         assert_eq!(fresh.rcode, Rcode::SERVFAIL);
-        let stale = assemble_stale(&cache, &asked, Generation::INITIAL, later).expect("the data");
+        let stale =
+            assemble_stale(&cache, &asked, Generation::INITIAL, WALL, later).expect("the data");
         assert_eq!(stale.rcode, Rcode::NOERROR);
         assert_eq!(stale.freshness, Freshness::Stale);
     }
