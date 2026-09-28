@@ -1735,6 +1735,21 @@ How much the store of zone cuts holds.
 | `bytes` | integer | yes |  |
 | `cuts` | integer | yes |  |
 
+<a id="schema-dnssechealth"></a>
+
+### DnssecHealth
+
+What DNSSEC validation is doing.
+
+A dashboard alerts on `ok` going false. One route that strips the signatures breaks every signed
+name under it, and this server does not turn validation off by itself.
+
+| Field | Type | Required | Description |
+| --- | --- | --- | --- |
+| `no_answer` | array of string | no | The routes that brought no key back, named the same way. Nothing is known about these, and a route that drops the probe is not a route that passed it. Absent where every route answered. |
+| `ok` | boolean | yes | Whether every route that validates answered the probe with the signatures. |
+| `signatures_stripped` | array of string | no | The routes that answered the root's keys with no signature over them, by the suffix of a `[[forward]]` or `upstreams` for the ordinary route. Absent where no route did. |
+
 <a id="schema-emptysource"></a>
 
 ### EmptySource
@@ -1823,6 +1838,7 @@ Whether the server is answering, and what it is answering with.
 | --- | --- | --- | --- |
 | `blocking` | [`BlockingHealth`](#schema-blockinghealth) | no |  |
 | `blocking_disabled` | [`BlockingState`](#schema-blockingstate) | no |  |
+| `dnssec` | [`DnssecHealth`](#schema-dnssechealth) | no |  |
 | `last_failure` | [`Failure`](#schema-failure) | no |  |
 | `listen` | array of string | yes | The addresses this node answers DNS on. |
 | `live` | boolean | yes | Always `true` in a response: a server that cannot answer this does not answer at all, which is the only honest liveness check. |

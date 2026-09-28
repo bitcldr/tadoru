@@ -89,6 +89,10 @@ pub struct ApiState {
     /// it: the tests here, and any caller that mounts the router on its own. Both routes then
     /// answer 503, the same as a report about blocking with no refresh task behind it.
     pub cache: Option<cache::CacheControl>,
+    /// Which routes answer without the DNSSEC signatures, from the probe of the last reload
+    /// (`07-dnssec-validation/01-chain-of-trust.md`). `None` where nothing probes at all, which is
+    /// every test that builds this state by hand.
+    pub signatures: Option<Arc<ariadne_core::Signatures>>,
 }
 
 /// The two things a report about blocking reads, both without a lock.
@@ -621,6 +625,7 @@ pub(crate) mod testing {
             blocking: None,
             switch: Arc::new(arc_swap::ArcSwap::from_pointee(ariadne_core::Switch::On)),
             cache: None,
+            signatures: None,
         };
         (dir, state, manager, token)
     }
@@ -767,6 +772,7 @@ pub(crate) mod testing {
             queries: Some(Arc::new(telemetry.store)),
             switch: Arc::new(arc_swap::ArcSwap::from_pointee(ariadne_core::Switch::On)),
             cache: None,
+            signatures: None,
         };
         (dir, state, manager, whole.expose().to_string(), writer)
     }
