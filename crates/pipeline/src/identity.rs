@@ -14,7 +14,7 @@ use crate::Settings;
 
 /// The number of the byte form. A later build that adds a field writes another number, and the
 /// comparison refuses the file.
-const FORM: u8 = 3;
+const FORM: u8 = 4;
 
 /// Each setting that decides whether a cached answer is still an answer.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -32,10 +32,12 @@ pub(crate) struct AnswerIdentity {
     forwards: Vec<(String, Vec<SocketAddr>, bool, &'static str)>,
     /// The rebinding switch, and the two lists that decide what it refuses.
     rebinding: bool,
-    /// Whether answers are validated. An answer stored under one of the two is not an answer under
-    /// the other: one carries signatures and a state, and the other carries neither
-    /// (`07-dnssec-validation/01-chain-of-trust.md`).
-    dnssec: bool,
+    /// Whether answers are validated, and where they are, the `dnssec_sha1` word. An answer stored
+    /// under one of the two is not an answer under the other: one carries signatures and a state,
+    /// and the other carries neither (`07-dnssec-validation/01-chain-of-trust.md`). The word decides
+    /// the state of a zone signed with SHA-1, so a Secure answer stored under `validate` is never
+    /// served under `insecure` (ADR-047).
+    dnssec: Option<&'static str>,
     inside: Vec<IpNet>,
     nat64: Vec<IpNet>,
 }
@@ -112,7 +114,9 @@ impl AnswerIdentity {
             recurse,
             forwards,
             rebinding: rebinding.is_on(),
-            dnssec: dnssec.is_some(),
+            dnssec: dnssec
+                .as_ref()
+                .map(|validator| validator.support.sha1().as_str()),
             inside: rebinding.inside().to_vec(),
             nat64: rebinding.nat64().to_vec(),
         }
@@ -183,8 +187,15 @@ impl AnswerIdentity {
         }
         out.push(u8::from(self.rebinding));
         // The switch of `07-dnssec-validation/01-chain-of-trust.md`. A snapshot written with
-        // validation on holds signatures and states, and one written without holds neither.
-        out.push(u8::from(self.dnssec));
+        // validation on holds signatures and states, and one written without holds neither. The
+        // `dnssec_sha1` word follows the switch where it is on.
+        match self.dnssec {
+            None => out.push(0),
+            Some(sha1) => {
+                out.push(1);
+                text(&mut out, sha1);
+            }
+        }
         for list in [&self.inside, &self.nat64] {
             count(&mut out, list.len());
             for net in list {
