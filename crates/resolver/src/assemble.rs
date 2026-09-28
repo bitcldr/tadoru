@@ -311,7 +311,11 @@ fn lookup(
                 // suppress the query that would ask again. The chain that
                 // reached here is dropped: a failure is not an answer, and
                 // records beside a SERVFAIL would claim more than is known.
-                Value::Failed => CachedAnswer {
+                // An answer that failed validation is a failure the same way to
+                // every client this reader serves. The one reader of the answer
+                // it holds is a query with CD set
+                // (`07-dnssec-validation/01-chain-of-trust.md`).
+                Value::Failed | Value::Bogus(_) => CachedAnswer {
                     rcode: Rcode::SERVFAIL,
                     records: Vec::new(),
                     authorities: Vec::new(),

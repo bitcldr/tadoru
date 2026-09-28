@@ -911,7 +911,7 @@ impl Iteration {
         }
         match cache.get(&key, qtype, now)?.value {
             Value::Positive(_) | Value::NoRecordsOfThisType(_) => Some(Short::Skip),
-            Value::NameDoesNotExist(_) | Value::Failed => None,
+            Value::NameDoesNotExist(_) | Value::Failed | Value::Bogus(_) => None,
         }
     }
 

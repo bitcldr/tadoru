@@ -3280,6 +3280,8 @@ impl DnsService {
             let most = policy.settings.subnets.bits_for(option.address())?;
             scoped::stored_under(option.address(), option.source(), answer.scope, most)
         });
+        // A Bogus answer that a server tailored to one network is not a failure of every network.
+        let tailored_answer = tailored.is_some();
         if let Some((stored, matches)) = tailored {
             // The bounds the plain cache puts on every answer, applied here because this store
             // holds its answers apart from it. The first version stored them as they arrived, so
@@ -3362,7 +3364,39 @@ impl DnsService {
         // entry has no stale window, and a failure in the plain cache would answer every client for
         // a failure one network met, so it writes nothing in either store.
         let prefetching = matches!(trigger, Trigger::Prefetch { .. });
+        // A Bogus answer is held whole as the failure of its question, for a client with CD set.
+        // The lifetime is a failure's, or `stale_reset_ttl` where stale data stands behind it, and
+        // a prefetch writes no failure, as for any other (`07-dnssec-validation/01-chain-of-trust.md`).
+        let bogus = matches!(answer.validation(), ariadne_core::Validation::Bogus(_));
+        if let ariadne_core::Validation::Bogus(fault) = answer.validation()
+            && !tailored_answer
+        {
+            let lifetime = match self.stale(request, &policy).is_some() {
+                true => Some(policy.settings.stale_reset_ttl),
+                false => (!prefetching).then_some(policy.settings.failure_ttl),
+            };
+            let bad = ariadne_core::BadAnswer {
+                rcode: answer.rcode,
+                answers: answer.records.clone(),
+                authorities: answer.authorities.clone(),
+            };
+            if let Some(lifetime) = lifetime
+                && unflushed()
+                && self.cache.fail_bogus(
+                    policy.cache_generation,
+                    &request.question,
+                    bad,
+                    fault,
+                    lifetime,
+                    arrived,
+                )
+            {
+                counter!(cache::telemetry::FAILURES).increment(1);
+            }
+        }
+        // A Bogus answer has its own failure entry above, and this one would replace it.
         let lifetime = match (self.stale(request, &policy).is_some(), answer.costly) {
+            _ if bogus => None,
             (true, Some(Cost::Machine)) => None,
             (true, _) => (!refreshes(&answer)).then_some(policy.settings.stale_reset_ttl),
             (false, _) if prefetching => None,
@@ -3977,7 +4011,8 @@ fn from_cache(found: resolver::CachedAnswer, source: Source) -> Answer<'static> 
 /// Whether an answer refreshes the question it answers (RFC 8767 section 4,
 /// `06-advanced-cache/01-serve-stale.md`).
 ///
-/// NOERROR or NXDOMAIN, and not a failure, a costly failure or a refusal by a limit. Whether the
+/// NOERROR or NXDOMAIN, and not a failure, a costly failure, a refusal by a limit or an answer
+/// that failed validation. Whether the
 /// cache stored it does not matter: the client gets a current answer either way. The response code
 /// is read here rather than trusted from `failed`, because a walk's reply comes back as an answer
 /// whatever its code. REFUSED does not refresh, although RFC 8767 section 6 allows it: every
@@ -3987,6 +4022,8 @@ fn refreshes(answer: &Answer<'_>) -> bool {
         && !answer.failed
         && answer.costly.is_none()
         && !answer.limited
+        // An answer that failed validation is no fresher than the stale one it would replace.
+        && !matches!(answer.validation(), ariadne_core::Validation::Bogus(_))
 }
 
 /// What a query waiting with no bound is told, from what its resolution sent.
@@ -5384,9 +5421,6 @@ pub const BLOCKED_TTL: Ttl = match Ttl::new(2) {
 
 impl<'a> Answer<'a> {
     /// The weakest state of the answer, or `Unchecked` where no route validated it.
-    // The writer's table of `01-chain-of-trust.md` is the first reader outside the tests, and its
-    // commit removes this allowance.
-    #[cfg_attr(not(test), allow(dead_code))]
     fn validation(&self) -> ariadne_core::Validation {
         self.verdict
             .as_ref()
@@ -10678,7 +10712,7 @@ mod tests {
     }
 
     /// A forwarded answer goes to the cache with its state and its signatures, and a Bogus one
-    /// goes to the cache not at all.
+    /// goes to its failure entry whole.
     #[tokio::test]
     async fn a_judged_answer_is_stored_with_its_state() {
         let key = |service: &DnsService| {
@@ -10713,13 +10747,20 @@ mod tests {
         })
         .await;
         answer_from(&service, &query).await;
-        assert!(
-            service
-                .cache
-                .get(&key(&service), RecordType::A, Instant::now())
-                .is_none(),
-            "a Bogus answer is not stored"
+        // Held whole as the failure of its question, which a client with CD set reads.
+        let held = service
+            .cache
+            .get(&key(&service), RecordType::A, Instant::now())
+            .expect("the failure entry");
+        assert_eq!(
+            held.validation,
+            ariadne_core::Validation::Bogus(ariadne_core::Fault::Signature)
         );
+        let ariadne_core::Value::Bogus(bad) = held.value else {
+            panic!("the answer, held")
+        };
+        // After the scrub of the client that led, which set no DO, so the signature is gone.
+        assert_eq!(bad.answers.len(), 1, "the record");
     }
 
     /// A DS question for the apex of a `[[forward]]` goes to the ordinary route, because DS is data
