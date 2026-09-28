@@ -251,9 +251,10 @@ The start runs in this order:
    `Cache::snapshot_limit` before it reads a byte.
 3. `DnsService::restore_cache` loads the policy once. The identity and the cache generation come
    from that one `Arc<Policy>`, so the two cannot disagree.
-4. `cache::snapshot::decode` reads the bytes, and the file's identity is compared byte for byte
-   with the running one.
-5. `Cache::restore` files each name under the running generation.
+4. `cache::snapshot::decode` reads the bytes, and the bytes go. The file's identity is compared
+   byte for byte with the running one.
+5. `Cache::restore` files each name under the running generation. It takes the snapshot by value,
+   so each set moves into the cache. The records of a block go once it is filed.
 
 The load runs beside live queries rather than before them. The listeners start inside the commit.
 A load that held them back puts the size of the file on the time to the first answer. A query
@@ -509,7 +510,8 @@ rest are warnings.
 | DNSSEC state outlives its anchors or its signatures            | A secure answer that is no longer secure                                                      | Phase 07's rules above. The `anchors` field refuses a file of other anchors                           |
 | The recursive mode loses its zone cuts                         | A restored NXDOMAIN reaches below a cut                                                       | The restore drops every name-wide denial in that mode                                                 |
 | An SD card wears                                               | One file write per interval                                                                   | `cache_snapshot_minutes`                                                                              |
-| The start peaks in memory                                      | The file and the entries it holds are in memory together                                     | `Cache::snapshot_limit`. The bytes go before the restore fills the cache                             |
+| A write peaks in memory                                        | The write holds the cache, a copy of its entries and the file                                 | `cache_bytes`, because the copy and the file hold no more than the cache. The file is one buffer      |
+| A load peaks in memory                                         | The load holds the file and its entries together, then the entries and the cache             | `Cache::snapshot_limit` bounds the file. The bytes go before the restore fills the cache, and the sets move into it |
 | A new build refuses the old file                               | One cold start per upgrade that moves the version                                             | Nothing. That is the cost of refusing rather than guessing                                            |
 
 ### The storage layout
@@ -586,6 +588,11 @@ ownership table gains a row: `cache/snapshot.bin`, written by the snapshot task 
       `arc_swap` publishes. The two share a word and nothing else.
 - [x] The time to write a full cache of `Cache::DEFAULT_BYTES`, and the longest hold of one shard
       lock, in `docs/99-reference/benchmarks.md`.
+- [x] The peak memory of a write and of a load. `snapshot::encode` writes into one buffer, and
+      `DnsService::restore_cache` drops the bytes after the decode. `Cache::restore` takes the
+      snapshot by value and moves each set. Found by review: a write held the file twice, and the
+      hazard row said the bytes went before the restore, which the code did not do. The seed test
+      holds the checked-in seeds to the bytes of the encoder, so a change to the layout fails it.
 
 ## Testing
 

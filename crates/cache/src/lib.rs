@@ -56,21 +56,6 @@ pub fn kept_ttl(clamped: Ttl, kept: Kept) -> Ttl {
     ttl
 }
 
-/// The value a saved entry holds, so the signatures of a Secure set can be read before it is
-/// filed. A denial is read as a denial with no proof, which carries no signature of its own here:
-/// the format leaves such a denial out.
-fn held_value(held: &snapshot::Held) -> Value {
-    match held {
-        snapshot::Held::Records(set) => Value::Positive(set.clone()),
-        snapshot::Held::NoRecords { soa, .. } => {
-            Value::NoRecordsOfThisType(Box::new(Denial::new(soa.clone())))
-        }
-        snapshot::Held::NoName { soa } => {
-            Value::NameDoesNotExist(Box::new(Denial::new(soa.clone())))
-        }
-    }
-}
-
 /// The seconds a Secure set has left before its earliest signature ends, at `wall`, or `None` for
 /// a value with no signature to read. `Ttl::ZERO` where the signature already ended.
 ///
@@ -1173,9 +1158,13 @@ impl Cache {
     /// counted `expired`. The admission count and the last use come back. Admission and the size
     /// limit apply as to any insert. `going` answers false where a flush happened, and the restore
     /// then stops and counts the rest `flushed`.
+    ///
+    /// The snapshot is taken by value, and each set moves into the cache rather than being copied.
+    /// The records of a block go once it is filed. The list of blocks stays until the end, and
+    /// it holds no record.
     pub fn restore(
         &self,
-        snapshot: &snapshot::Snapshot,
+        snapshot: snapshot::Snapshot,
         generation: Generation,
         mut going: impl FnMut() -> bool,
     ) -> Result<Restored, RestoreRefusal> {
@@ -1190,26 +1179,37 @@ impl Cache {
         let maximum = self.limits().maximum;
         let tick = self.tick(now);
         let mut restored = Restored::default();
-        for (at, block) in snapshot.blocks.iter().enumerate() {
+        let blocks = snapshot.blocks.len();
+        for (at, block) in snapshot.blocks.into_iter().enumerate() {
             // The decoder refuses a block the cache could not hold, and a snapshot built by hand
             // passed no decoder. So the rule is asked again here. Found by review.
-            if !snapshot::holdable(block) {
+            if !snapshot::holdable(&block) {
                 restored.not_admitted += 1;
                 continue;
             }
             let mut values = Vec::new();
-            for saved in &block.values {
-                let Some((expires_at, ttl)) = restored_expiry(saved, now, wall, window, maximum)
+            for saved in block.values {
+                let Some((expires_at, ttl)) = restored_expiry(&saved, now, wall, window, maximum)
                 else {
                     restored.expired += 1;
                     continue;
+                };
+                let (slot, value) = match saved.held {
+                    snapshot::Held::Records(set) => (Some(set.rtype()), Value::Positive(set)),
+                    snapshot::Held::NoRecords { rtype, soa } => (
+                        Some(rtype),
+                        Value::NoRecordsOfThisType(Box::new(Denial::new(soa))),
+                    ),
+                    snapshot::Held::NoName { soa } => {
+                        (None, Value::NameDoesNotExist(Box::new(Denial::new(soa))))
+                    }
                 };
                 // A Secure set keeps its signatures, and a signature ends at its expiration (RFC
                 // 4035 section 5.3.3). So a set past its earliest one is dropped, and the rest are
                 // capped by what is left of it (`07-dnssec-validation/01-chain-of-trust.md`).
                 // Wrapping, as the serial time of RFC 1982 does, rather than stopping at 2106.
                 let seconds = wall.as_secs() as u32;
-                let signed = signed_left(&held_value(&saved.held), saved.validation, seconds);
+                let signed = signed_left(&value, saved.validation, seconds);
                 let (expires_at, ttl) = match signed {
                     Some(Ttl::ZERO) => {
                         restored.expired += 1;
@@ -1222,31 +1222,18 @@ impl Cache {
                     }
                     None => (expires_at, ttl),
                 };
-                let (slot, value) = match &saved.held {
-                    snapshot::Held::Records(set) => {
-                        (Some(set.rtype()), Value::Positive(set.clone()))
-                    }
-                    snapshot::Held::NoRecords { rtype, soa } => (
-                        Some(*rtype),
-                        Value::NoRecordsOfThisType(Box::new(Denial::new(soa.clone()))),
-                    ),
-                    snapshot::Held::NoName { soa } => (
-                        None,
-                        Value::NameDoesNotExist(Box::new(Denial::new(soa.clone()))),
-                    ),
-                };
                 values.push((slot, value, ttl, expires_at, saved.validation));
             }
             if values.is_empty() {
                 continue;
             }
-            let key = CacheKey::new(block.name.clone(), block.class, generation);
+            let key = CacheKey::new(block.name, block.class, generation);
             let hash = self.counted(&key);
             let idle_tick = tick.saturating_sub(u64::from(block.idle).saturating_mul(1_000));
             // Asked last before the lock, so a flush that starts while this name is built stops the
             // restore before it is filed. Not under the lock, because `going` can itself flush.
             if !going() {
-                restored.flushed = snapshot.blocks.len() - at;
+                restored.flushed = blocks - at;
                 break;
             }
             let mut shard = match self.shard_for(&key).write() {
@@ -2185,7 +2172,7 @@ mod tests {
         );
         std::thread::sleep(std::time::Duration::from_secs(2));
         let restored = fresh
-            .restore(&read, Generation::INITIAL, || true)
+            .restore(read, Generation::INITIAL, || true)
             .expect("a file this build wrote");
         assert!(restored.expired >= 1, "{restored:?}");
         let at = Instant::now();
@@ -4360,7 +4347,7 @@ mod tests {
         let read = snapshot::decode(bytes).expect("a file this build wrote");
         let fresh = snapshot_cache();
         let restored = fresh
-            .restore(&read, Generation::INITIAL, || true)
+            .restore(read, Generation::INITIAL, || true)
             .expect("the clock is not behind");
         (fresh, restored)
     }
@@ -4472,7 +4459,7 @@ mod tests {
         let fresh = snapshot_cache();
         assert!(miss_then_insert(&fresh, addresses(EXAMPLE, 60, 1), now));
         assert!(fail(&fresh, &host(40), RecordType::A, 30, now));
-        let restored = fresh.restore(&read, Generation::INITIAL, || true).unwrap();
+        let restored = fresh.restore(read, Generation::INITIAL, || true).unwrap();
         assert_eq!(restored.kept, 1, "{restored:?}");
         let a = fresh
             .get(&key(EXAMPLE), RecordType::A, now)
@@ -4511,7 +4498,7 @@ mod tests {
         read.blocks.push(dead);
 
         let fresh = snapshot_cache();
-        let restored = fresh.restore(&read, Generation::INITIAL, || true).unwrap();
+        let restored = fresh.restore(read, Generation::INITIAL, || true).unwrap();
         assert_eq!((restored.filed, restored.expired), (1, 1), "{restored:?}");
         let later = Instant::now();
         assert!(fresh.get(&key(EXAMPLE), RecordType::A, later).is_none());
@@ -4548,7 +4535,7 @@ mod tests {
         .unwrap();
         read.written += 3_600;
         assert_eq!(
-            snapshot_cache().restore(&read, Generation::INITIAL, || true),
+            snapshot_cache().restore(read, Generation::INITIAL, || true),
             Err(RestoreRefusal::ClockBehind)
         );
     }
@@ -4576,7 +4563,7 @@ mod tests {
             on,
             Cache::DEFAULT_BYTES,
         );
-        fresh.restore(&read, Generation::INITIAL, || true).unwrap();
+        fresh.restore(read, Generation::INITIAL, || true).unwrap();
         let hit = fresh
             .get(&key(EXAMPLE), RecordType::A, now)
             .expect("restored");
@@ -4617,7 +4604,7 @@ mod tests {
             .unwrap();
         with_a_set.values.push(denial);
         let restored = snapshot_cache()
-            .restore(&read, Generation::INITIAL, || true)
+            .restore(read, Generation::INITIAL, || true)
             .unwrap();
         assert_eq!(restored.not_admitted, 1, "{restored:?}");
     }
@@ -4637,7 +4624,7 @@ mod tests {
         .unwrap();
         let mut left = 1;
         let restored = snapshot_cache()
-            .restore(&read, Generation::INITIAL, || {
+            .restore(read, Generation::INITIAL, || {
                 let going = left > 0;
                 left -= 1;
                 going

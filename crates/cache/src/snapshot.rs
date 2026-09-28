@@ -215,16 +215,7 @@ impl SnapshotProblem {
 /// caller, and it reads those from the cache itself. A snapshot built by hand that breaks one
 /// encodes to a file this build refuses, which costs a cold start and nothing else.
 pub fn encode(snapshot: &Snapshot) -> Vec<u8> {
-    let mut blocks = Vec::new();
-    let mut count: u32 = 0;
-    for block in &snapshot.blocks {
-        if let Some(bytes) = encode_block(block) {
-            blocks.extend_from_slice(&bytes);
-            count = count.saturating_add(1);
-        }
-    }
-    let mut out =
-        Vec::with_capacity(blocks.len() + snapshot.identity.len() + snapshot.anchors.len() + 64);
+    let mut out = Vec::new();
     out.extend_from_slice(&MAGIC);
     out.extend_from_slice(&VERSION.to_le_bytes());
     out.extend_from_slice(&snapshot.written.to_le_bytes());
@@ -233,8 +224,18 @@ pub fn encode(snapshot: &Snapshot) -> Vec<u8> {
         out.extend_from_slice(&length.to_le_bytes());
         out.extend_from_slice(&field[..length as usize]);
     }
-    out.extend_from_slice(&count.to_le_bytes());
-    out.extend_from_slice(&blocks);
+    // The blocks go straight after their count, and the count is written once they are known. A
+    // second buffer for the blocks would hold the file twice at the peak of a write.
+    let at = out.len();
+    out.extend_from_slice(&0u32.to_le_bytes());
+    let mut count: u32 = 0;
+    for block in &snapshot.blocks {
+        if let Some(bytes) = encode_block(block) {
+            out.extend_from_slice(&bytes);
+            count = count.saturating_add(1);
+        }
+    }
+    out[at..at + 4].copy_from_slice(&count.to_le_bytes());
     let checksum = blake3::hash(&out);
     out.extend_from_slice(checksum.as_bytes());
     out
@@ -916,7 +917,7 @@ mod tests {
     /// Write the fuzz seeds for the decoder, where somebody asks for them:
     /// `ARIADNE_WRITE_FUZZ_SEEDS=1 cargo test -p cache seeds`. A binary format cannot have
     /// hand-written seeds, so the encoder writes them. Without the variable this checks that each
-    /// seed still decodes.
+    /// seed still decodes, and that it is the file the encoder writes now.
     #[test]
     fn seeds_for_the_decoder() {
         let dir =
@@ -942,8 +943,16 @@ mod tests {
                 std::fs::write(dir.join(label), seed).unwrap();
             }
         }
-        for (_, bytes) in &seeds {
+        // The checked-in seeds are files of this version, so they also hold the layout. An encoder
+        // and a decoder that change together pass a round trip, and they fail here.
+        for (label, bytes) in &seeds {
             assert!(decode(bytes).is_ok());
+            let seed = std::fs::read(dir.join(label)).unwrap();
+            assert_eq!(
+                &seed[1..],
+                &bytes[..],
+                "the seed {label} is not what the encoder writes"
+            );
         }
     }
 }

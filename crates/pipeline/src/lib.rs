@@ -1553,14 +1553,18 @@ impl DnsService {
     /// The restore stops before the next name where `going` answers false, or where a flush ran
     /// since it began. A name a flush removed then never comes back from the file
     /// (`06-advanced-cache/04-cache-api.md`).
+    ///
+    /// The bytes of the file go once they are decoded, before the restore fills the cache.
     pub fn restore_cache(
         &self,
-        bytes: &[u8],
+        bytes: Vec<u8>,
         mut going: impl FnMut() -> bool,
     ) -> Result<CacheRestore, RestoreProblem> {
         let seen = self.flushes.seen();
         let policy = self.policy.load();
-        let mut read = cache::snapshot::decode(bytes).map_err(RestoreProblem::Unreadable)?;
+        let read = cache::snapshot::decode(&bytes);
+        drop(bytes);
+        let mut read = read.map_err(RestoreProblem::Unreadable)?;
         if read.identity != identity::AnswerIdentity::of(&policy.settings).to_bytes() {
             return Err(RestoreProblem::OtherConfiguration);
         }
@@ -1586,7 +1590,7 @@ impl DnsService {
         }
         let restored = self
             .cache
-            .restore(&read, policy.cache_generation, || {
+            .restore(read, policy.cache_generation, || {
                 going() && !self.flushes.since(seen)
             })
             .map_err(|_| RestoreProblem::ClockBehind)?;
@@ -18776,14 +18780,14 @@ mod tests {
 
             let other = DnsService::new().built_with(validate.clone());
             assert_eq!(
-                other.restore_cache(&bytes, || true),
+                other.restore_cache(bytes.clone(), || true),
                 Err(RestoreProblem::OtherConfiguration)
             );
             let same = DnsService::new().built_with(insecure);
-            assert!(same.restore_cache(&bytes, || true).is_ok());
+            assert!(same.restore_cache(bytes, || true).is_ok());
             let back = other.cache_snapshot().expect("store_names is on");
             assert_eq!(
-                same.restore_cache(&back, || true),
+                same.restore_cache(back, || true),
                 Err(RestoreProblem::OtherConfiguration),
                 "a snapshot written under validate"
             );
@@ -18838,19 +18842,19 @@ mod tests {
             let both = validating(resolver::TrustAnchors::built_in(now));
             let service = DnsService::new().built_with(under(&both));
             assert_eq!(
-                service.restore_cache(&bytes, || true),
+                service.restore_cache(bytes.clone(), || true),
                 Err(RestoreProblem::OtherAnchors)
             );
             let same = DnsService::new().built_with(under(&validating(
                 resolver::TrustAnchors::built_in(before_2024),
             )));
-            assert!(same.restore_cache(&bytes, || true).is_ok());
+            assert!(same.restore_cache(bytes, || true).is_ok());
 
             let under_both = service.cache_snapshot().expect("no change runs");
             let change = both.anchors.change();
             assert!(service.cache_snapshot().is_none(), "a change runs");
             assert_eq!(
-                service.restore_cache(&under_both, || true),
+                service.restore_cache(under_both, || true),
                 Err(RestoreProblem::OtherAnchors),
                 "the anchors the change ends with are not known yet"
             );
@@ -18858,7 +18862,7 @@ mod tests {
             change.finish();
             let after = service.cache_snapshot().expect("the change ended");
             assert!(
-                same.restore_cache(&after, || true).is_ok(),
+                same.restore_cache(after, || true).is_ok(),
                 "written under the anchors the change put in place"
             );
         }
@@ -18879,7 +18883,7 @@ mod tests {
 
             let second = DnsService::new().built_with(forwarding_to(upstream.clone()));
             let restored = second
-                .restore_cache(&bytes, || true)
+                .restore_cache(bytes.clone(), || true)
                 .expect("the same configuration");
             assert_eq!(restored.restored.filed, 1, "{restored:?}");
             let mut out = Vec::new();
@@ -18895,7 +18899,7 @@ mod tests {
 
             let elsewhere = DnsService::new().built_with(forwarding_to(upstream_at(99)));
             assert_eq!(
-                elsewhere.restore_cache(&bytes, || true),
+                elsewhere.restore_cache(bytes, || true),
                 Err(RestoreProblem::OtherConfiguration)
             );
         }
@@ -19078,7 +19082,7 @@ mod tests {
             let bytes = first.cache_snapshot().expect("store_names is on");
             let second = DnsService::new().built_with(recursing);
             let restored = second
-                .restore_cache(&bytes, || true)
+                .restore_cache(bytes, || true)
                 .expect("the same configuration");
             assert_eq!(restored.denials_dropped, 1, "{restored:?}");
             assert_eq!(
@@ -19122,7 +19126,7 @@ mod tests {
             let second = DnsService::new().built_with(forwarding_to(upstream));
             let mut flushed = false;
             let restored = second
-                .restore_cache(&bytes, || {
+                .restore_cache(bytes, || {
                     if !flushed {
                         flushed = true;
                         second.flush(&cached::Flush::All);
@@ -19149,7 +19153,7 @@ mod tests {
             let second = DnsService::new().built_with(forwarding_to(upstream.clone()));
             let mut reloaded = false;
             second
-                .restore_cache(&bytes, || {
+                .restore_cache(bytes, || {
                     if !reloaded {
                         reloaded = true;
                         second.reload(

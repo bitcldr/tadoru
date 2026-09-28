@@ -65,7 +65,7 @@ fuzz_target!(|data: &[u8]| {
     // failure, because the format has no kind for one.
     let window = StaleLimits::new(Ttl::new(604_800).unwrap(), Ttl::new(30).unwrap()).unwrap();
     let cache = Cache::new(TtlLimits::default(), window, 1 << 20);
-    if cache.restore(&read, Generation::INITIAL, || true).is_ok() {
+    if cache.restore(read.clone(), Generation::INITIAL, || true).is_ok() {
         for block in &read.blocks {
             let key = CacheKey::new(block.name.clone(), block.class, Generation::INITIAL);
             for rtype in [
