@@ -1045,7 +1045,9 @@ this one ever differ, the test names the zone. The first run checks the limit.
       bytes, and asserts that `plan` never panics, never spends past its budget, and never names more
       than three sets in `uses`. Seeds from the RFC examples. The target list in `AGENTS.md` names it.
 - [ ] The lifetime of a proof, and a denial stored with the least of it, the RFC 2308 rule and the
-      `Verified::ttl` of its SOA.
+      `Verified::ttl` of its SOA. `denial::denial_ttl` gives the number, with a test, and an
+      opt-out proof takes it too. Storing a denial with it waits on the cache write of
+      `01-chain-of-trust.md`, which takes the TTL `Judged` allows.
 - [ ] `plan` and `Plan::verify` called at the four places of `01-chain-of-trust.md`
       (needs that file's validation step).
 - [ ] `Iterator::shortened` believing a `Proven` denial of a shortened name in both modes, and
