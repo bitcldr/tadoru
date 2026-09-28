@@ -215,6 +215,18 @@ in the build is a revocation the build knows about.
 Refreshing the list is a task like refreshing the hints. Fetch the file, check its signature, copy the
 entries, and change the date in the comment.
 
+What was built, in `crates/resolver/src/anchors.rs`: `BuiltIn` and `ROOT_ANCHORS` as above, from
+the file of 2026-09-27, and a test that holds each key to IANA's key tag and SHA-256 digest. RFC
+9718 is `partial` in the RFC index for this part. The entries and the rule of their validity range
+are built. The refresh of the list from the published file is a task by hand.
+
+Review changed three things in what follows. `TrustAnchors` is opaque, with crate-private
+constructors, so no caller outside `resolver` can make an empty list or `Deleted` by mistake. The
+range of a key is closed at both ends, so a key is valid at its `validUntil` itself. And the NTA
+list below differs in two points. `covering` takes the time and passes over an ended entry before
+it takes the longest. So an ended entry never hides one above, even between two publications. A
+lift names the whole entry, so an entry written again with any change is a new one.
+
 ### What the validator reads
 
 ```rust
@@ -631,10 +643,10 @@ pub struct NegativeAnchor {
 
 impl NegativeAnchors {
     /// The active entries of this list: before `until`, and not in `lifted`.
-    pub fn active(&self, now: SystemTime, lifted: &HashSet<(Name<'static>, SystemTime)>) -> Self;
+    pub fn active(&self, now: SystemTime, lifted: &HashSet<NegativeAnchor>) -> Self;
     /// The longest entry at or above this name. The walk of `Forwards::for_name`, over a
     /// list of its own.
-    pub fn covering(&self, name: &Name<'_>) -> Option<&NegativeAnchor>;
+    pub fn covering(&self, name: &Name<'_>, now: SystemTime) -> Option<&NegativeAnchor>;
 }
 ```
 
@@ -860,14 +872,17 @@ signed by KSK-2017. One is from after it, signed by KSK-2024.
 
 ## Tasks
 
-- [ ] `ROOT_ANCHORS` in `resolver::anchors`, with KSK-2017 and KSK-2024 from `root-anchors.xml` of
+- [x] `ROOT_ANCHORS` in `resolver::anchors`, with KSK-2017 and KSK-2024 from `root-anchors.xml` of
       2026-09-27. A test computes the key tag and the SHA-256 DS digest of each. It compares them with
       the hand-written literals of the Spec table (needs the key tag and the digest of
       `02-signature-validation.md`).
-- [ ] `TrustAnchors` and `AnchorKey`, matching by algorithm and public key and never trusting a key
+- [x] `TrustAnchors` and `AnchorKey`, matching by algorithm and public key and never trusting a key
       with REVOKE set. The `Anchors` handle, an `ArcSwap<TrustAnchors>`, built by the binary and read
-      by the chain (needs the chain start of `01-chain-of-trust.md`).
-- [ ] `Tracker` and `KeyState` with the five steps of `observe`, the two bounds of 8, the introducers
+      by the chain (needs the chain start of `01-chain-of-trust.md`). The types and the handle
+      landed, with `TrustAnchors::built_in` for a start with no state file. The binary builds it and
+      the chain reads it with the tasks that own those places.
+- [ ] `Tracker` and `KeyState` with the five steps of `observe`, and the removal of the `dead_code`
+      allowance on `TrustAnchors::deleted` in `crates/resolver/src/anchors.rs`, the two bounds of 8, the introducers
       of a pending key, and the credit from monotonic time. Every edge of the RFC 5011 table has a
       test. So do the AddPend key that revokes itself, and
       the reset where every introducer is revoked. `TrustAnchors::Deleted` only from the revocation of
@@ -892,7 +907,7 @@ signed by KSK-2017. One is from after it, signed by KSK-2024.
 - [ ] The real root fixture from before 11 October 2026, validating with `ROOT_ANCHORS`.
 - [ ] The real root fixture from after 11 October 2026, signed by KSK-2024 (needs a capture after
       that day).
-- [ ] `NegativeAnchor` and `NegativeAnchors` in `core`, with `active` and `covering` and their
+- [x] `NegativeAnchor` and `NegativeAnchors` in `core`, with `active` and `covering` and their
       tests: the longest active entry wins, and a name above or beside an entry is not covered.
 - [ ] `[[negative_trust_anchor]]` in `crates/config/src/raw.rs`, with the four keys and the refusals
       of the file read. The note shares the function of the forward's note.
@@ -924,7 +939,7 @@ signed by KSK-2017. One is from after it, signed by KSK-2024.
       deleting it starts again from the built-in keys.
 - [ ] `manual/backup.md` says that the archive does not carry `trust-anchors.toml`, and that a restore
       leaves the machine's own.
-- [ ] The `description` of the `resolver` crate in its `Cargo.toml` names the trust anchors.
+- [x] The `description` of the `resolver` crate in its `Cargo.toml` names the trust anchors.
 - [ ] `docs/00-project/03-rfc-index.md`: RFC 5011 and RFC 7646 move as their tasks land. RFC 9718
       gets a row. The feature file says which part landed where a row is `partial`.
 - [ ] `docs/99-reference/glossary.md` gains "trust anchor", "hold-down" and "SEP".
