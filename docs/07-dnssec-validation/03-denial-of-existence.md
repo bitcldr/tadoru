@@ -704,8 +704,10 @@ and calls `finish`, in four places. Each has the evidence the reader collected:
 
 RFC 4035 section 5.4 says to ask again where the reply lacks the records a proof needs. A truncated
 reply goes to TCP (Transmission Control Protocol) in the walk and the forwarder already. A reply
-can be whole and still answer `Missing`. Then `01-chain-of-trust.md` asks one more server of the
-zone, within the walk's query budget, as it does for any Bogus reply.
+can be whole and still answer `Missing`. Then the walk of `01-chain-of-trust.md` asks one more
+server of the zone, within the walk's query budget. It does the same for a reply without
+signatures, and for a shortened NXDOMAIN. It does not do it for another Bogus reply, and the
+forwarder does not do it.
 
 ### A proven denial is believed
 
