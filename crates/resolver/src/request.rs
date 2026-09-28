@@ -37,6 +37,10 @@ pub struct Sending {
     pub payload_size: u16,
     /// Whether an OPT record travels. False on the retry against a server that refused the first.
     pub edns: bool,
+    /// Whether this server validates. DO and CD then go out whatever the request says: a
+    /// validating resolver asks for the signatures and does its own checking (RFC 4035 section
+    /// 3.2.1, RFC 6840 section 5.9).
+    pub dnssec: bool,
     pub recursion: Recursion,
 }
 
@@ -105,17 +109,18 @@ impl<'a> Request<'a> {
         let mut query = Message::query(id, Opcode::QUERY, self.question.clone());
 
         // RD says the server is being asked to do the work, which a forwarder means and a walk does
-        // not. RA has no meaning in a query. AD is left clear because we do not act on it: in a
-        // query it asks the upstream to report authenticated status (RFC 6840 section 5.7), and
-        // there is nothing here to read the answer yet. Phase 07 sets it.
+        // not. RA has no meaning in a query. AD stays clear. In a query it asks the upstream to
+        // report authenticated status (RFC 6840 section 5.7), and this server reads no AD from a
+        // reply (RFC 4035 section 4.6), so asking for one gains nothing. A validating server sets
+        // CD, so the upstream returns data that fails its own checks, and this server decides.
         query.flags = query
             .flags
             .with_recursion_desired(sending.recursion == Recursion::Desired)
-            .with_checking_disabled(self.checking_disabled);
+            .with_checking_disabled(self.checking_disabled || sending.dnssec);
 
         if sending.edns {
             let mut edns = Edns::new(sending.payload_size);
-            edns.dnssec_ok = self.dnssec_ok;
+            edns.dnssec_ok = self.dnssec_ok || sending.dnssec;
             query.edns = Some(match &self.client_subnet {
                 Some(subnet) => edns.with_client_subnet(Some(subnet)),
                 None => edns,
@@ -146,6 +151,7 @@ mod tests {
         Sending {
             payload_size: 1232,
             edns: true,
+            dnssec: false,
             recursion: Recursion::Desired,
         }
     }
@@ -169,8 +175,7 @@ mod tests {
         assert!(!query.flags.recursion_desired());
     }
 
-    /// AD claims this server validated the answer. It has not, and phase 07 is
-    /// where that changes.
+    /// AD stays clear on every query, validating or not: this server reads no AD from a reply.
     #[test]
     fn an_upstream_query_never_claims_authenticated_data() {
         let request = Request {
@@ -182,9 +187,27 @@ mod tests {
         let query = request.to_query(1, asking());
         assert!(!query.flags.authentic_data());
         assert!(!query.flags.recursion_available(), "RA is not ours to send");
+        let validating = Sending {
+            dnssec: true,
+            ..asking()
+        };
+        assert!(!request.to_query(1, validating).flags.authentic_data());
     }
 
-    /// DO and CD come from the client, because both change the answer.
+    /// A validating server sets DO and CD on every query, whatever the client's bits say.
+    #[test]
+    fn a_validating_server_sets_do_and_cd() {
+        let validating = Sending {
+            dnssec: true,
+            ..asking()
+        };
+        let query = Request::new(question()).to_query(1, validating);
+        assert!(query.flags.checking_disabled());
+        assert_eq!(query.edns.as_ref().map(|edns| edns.dnssec_ok), Some(true));
+    }
+
+    /// DO and CD come from the client where this server does not validate, because both change
+    /// the answer.
     #[test]
     fn the_two_dnssec_bits_follow_the_client() {
         for (dnssec_ok, checking_disabled) in

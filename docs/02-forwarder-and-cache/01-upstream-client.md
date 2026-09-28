@@ -136,6 +136,11 @@ DO bit with it, so the answer comes back unsigned and the caller cannot tell.
 That is a silent downgrade of the one request that asked not to be downgraded,
 and RFC 6891 section 6.2.2 says not to fall back when DNSSEC is required.
 
+**Never where this server validates.** Phase 07 sends DO on every query then, so
+no query falls back. A refusal of EDNS is a failed attempt, `EdnsRefused`, and
+the next server or upstream is asked. One forged FORMERR from off the path is
+then not enough to make a signed name Bogus.
+
 ### The flags we send, and the flags we return
 
 Deferring DNSSEC validation to phase 07 does not defer the flags. They change
@@ -154,6 +159,11 @@ and RA.
 | DO   | Set only if the client set it. | Follows the client's query (RFC 3225 section 3), not what the upstream returned. |
 | CD   | Copied from the client.        | Copied from the query.                     |
 | AD   | Not ours to send.              | Always cleared. See below.                 |
+
+With validation on, the outgoing column changes. `UpstreamClient::with_dnssec` sets DO and CD on
+every query, whatever the client sent (RFC 4035 section 3.2.1, RFC 6840 section 5.9). AD stays
+clear, because this server reads no AD from a reply (RFC 4035 section 4.6).
+`07-dnssec-validation/01-chain-of-trust.md` owns the answer column then.
 
 **DO changes the answer, so it changes the cache key's usefulness.** An upstream
 asked with DO returns signature records that an upstream asked without it does

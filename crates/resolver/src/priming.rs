@@ -532,6 +532,12 @@ impl Iteration {
                     walk.refuse().map_err(PrimingError::Spent)?;
                     continue;
                 }
+                // A root hint that refuses EDNS replied, and a validating walk cannot use it.
+                Err(error @ UpstreamError::EdnsRefused { .. }) => {
+                    tracing::debug!(%error, address = %hint, "a root hint refused EDNS");
+                    walk.refuse().map_err(PrimingError::Spent)?;
+                    continue;
+                }
                 Err(error) => {
                     tracing::debug!(%error, address = %hint, "a root hint did not answer");
                     continue;
