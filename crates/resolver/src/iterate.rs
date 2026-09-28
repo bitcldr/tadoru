@@ -176,6 +176,8 @@ enum Resolved {
     Answer {
         records: Vec<Record<'static>>,
         zone: Name<'static>,
+        /// The NSEC and NSEC3 sets of the reply that gave the answer, which prove a wildcard.
+        evidence: ariadne_core::Evidence,
     },
     /// A denial of the end of the chain, with the aliases that led there.
     Denial {
@@ -532,11 +534,12 @@ impl Iteration {
                         .ask(walk, &zone, &asking, Query::Whole, deadline)
                         .await?
                     {
-                        Step::Answered { records } => {
+                        Step::Answered { records, evidence } => {
                             collected.extend(records);
                             return Ok(Resolved::Answer {
                                 records: collected.into_records(),
                                 zone: zone.apex().clone(),
+                                evidence,
                             });
                         }
                         Step::Denied { denial, records } => {
@@ -704,10 +707,13 @@ impl Iteration {
         {
             let mut soa = denied.soa;
             soa.ttl = hit.ttl;
+            // Without its evidence: the stored sets carry the TTL they arrived with, and a replay
+            // must not give them that lifetime again. The walk judges a denial where it reads it.
             return Some(Short::Gone(Denial {
                 name: child.clone(),
                 kind: DenialKind::NoName,
                 soa: RecordSet::new(vec![soa]),
+                evidence: ariadne_core::Evidence::default(),
             }));
         }
         match cache.get(&key, qtype, now)?.value {
@@ -728,12 +734,21 @@ impl Iteration {
         if !self.unflushed(walk) {
             return;
         }
+        // The proof goes with it: the NSEC and NSEC3 sets, and the signatures over the SOA.
+        let soa_signatures = denial
+            .soa
+            .as_ref()
+            .map(|soa| soa.signature_records(soa.ttl()))
+            .unwrap_or_default();
+        let evidence = ariadne_core::Evidence::new(denial.evidence.sets().to_vec(), soa_signatures);
+        let bare = ariadne_core::Denial::new(record);
+        let proved = evidence.and_then(|evidence| bare.clone().with_evidence(evidence));
         let answer = NegativeAnswer {
             name: denial.name.clone(),
             class: Class::IN,
             rtype,
             ttl,
-            denial: ariadne_core::Denial::new(record),
+            denial: proved.unwrap_or(bare),
         };
         cache.deny(*generation, &answer, std::time::Instant::now());
     }
@@ -1626,7 +1641,7 @@ impl Iteration {
                 qclass: Class::IN,
             });
             let (records, answered_by, gone) = match self.walk(walk, &request, deadline).await? {
-                Resolved::Answer { records, zone } => (records, Some(zone), false),
+                Resolved::Answer { records, zone, .. } => (records, Some(zone), false),
                 Resolved::Denial { denial, records } => {
                     (records, None, denial.kind == DenialKind::NoName)
                 }
@@ -1837,7 +1852,12 @@ fn reply_of(request: &Request<'_>, resolved: Resolved) -> Message<'static> {
     let query = Message::query(0, Opcode::QUERY, request.question.clone().into_owned());
     let mut reply = Message::response_to(&query, 0);
     match resolved {
-        Resolved::Answer { records, .. } => reply.answers = records,
+        Resolved::Answer {
+            records, evidence, ..
+        } => {
+            reply.answers = records;
+            reply.authorities = evidence.to_records();
+        }
         Resolved::TooLong(records) => {
             reply.answers = records;
             reply.set_rcode(Rcode::YXDOMAIN);
@@ -1850,7 +1870,9 @@ fn reply_of(request: &Request<'_>, resolved: Resolved) -> Message<'static> {
             });
             if let Some(soa) = denial.soa {
                 reply.authorities = soa.to_records(soa.ttl());
+                reply.authorities.extend(soa.signature_records(soa.ttl()));
             }
+            reply.authorities.extend(denial.evidence.to_records());
         }
     }
     reply
@@ -1867,6 +1889,86 @@ mod tests {
 
     fn name(text: &str) -> Name<'static> {
         Name::from_text(text).expect("a name this test wrote")
+    }
+
+    /// The walk's reply carries the proof of a denial: the SOA and its signatures, then each NSEC
+    /// set and its signatures, so the cache and a client that set DO get them.
+    #[test]
+    fn the_reply_of_a_denial_carries_its_proof() {
+        let ttl = Ttl::new(300).unwrap();
+        let signature = |owner: &str, covered| {
+            let rrsig = dns_proto::Rrsig::new(
+                covered,
+                dns_proto::Algorithm::ED25519,
+                2,
+                300,
+                9,
+                1,
+                7,
+                name("example.com"),
+                vec![1; 64],
+            );
+            Record::new(name(owner), Class::IN, ttl, RData::Rrsig(rrsig))
+        };
+        let soa = Record::new(
+            name("example.com"),
+            Class::IN,
+            ttl,
+            RData::Soa(Soa {
+                mname: name("ns.example.com"),
+                rname: name("admin.example.com"),
+                serial: 1,
+                refresh: 1,
+                retry: 1,
+                expire: 1,
+                minimum: 300,
+            }),
+        );
+        let soa = RecordSet::new(vec![soa])
+            .unwrap()
+            .with_signatures(vec![signature("example.com", RecordType::SOA)])
+            .unwrap();
+        let nsec = Record::new(
+            name("a.example.com"),
+            Class::IN,
+            ttl,
+            RData::Nsec(dns_proto::Nsec {
+                next_domain_name: name("z.example.com"),
+                type_bit_maps: dns_proto::TypeBitmap::from_types(&[RecordType::A]),
+            }),
+        );
+        let nsec = RecordSet::new(vec![nsec])
+            .unwrap()
+            .with_signatures(vec![signature("a.example.com", RecordType::NSEC)])
+            .unwrap();
+        let denial = Denial {
+            name: name("www.example.com"),
+            kind: DenialKind::NoName,
+            soa: Some(soa),
+            evidence: ariadne_core::Evidence::new(vec![nsec], vec![]).unwrap(),
+        };
+        let request = Request::new(Question {
+            name: name("www.example.com"),
+            qtype: RecordType::A,
+            qclass: Class::IN,
+        });
+        let reply = reply_of(
+            &request,
+            Resolved::Denial {
+                denial,
+                records: vec![],
+            },
+        );
+        let types: Vec<RecordType> = reply.authorities.iter().map(Record::record_type).collect();
+        assert_eq!(
+            types,
+            [
+                RecordType::SOA,
+                RecordType::RRSIG,
+                RecordType::NSEC,
+                RecordType::RRSIG
+            ]
+        );
     }
 
     fn ttl(seconds: u32) -> Ttl {

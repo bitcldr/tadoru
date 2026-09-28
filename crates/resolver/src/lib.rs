@@ -7,6 +7,7 @@ mod crypto;
 pub mod delegation;
 pub mod delegations;
 pub mod error;
+mod evidence;
 pub mod health;
 pub mod inflight;
 pub mod iterate;

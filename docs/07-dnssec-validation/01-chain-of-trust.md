@@ -1078,14 +1078,21 @@ The order is the build order. Each line is one commit.
       gives 16 sets at most. The signed original TTL caps the lifetime. And evidence too large for
       its share of the store is left out, rather than the delegation refused.
 - [ ] The walk's driver: `Iteration` judging each reply it takes, chain questions as nested walks on
-      the walk's budget, and `Iteration::resolve` answering with the `Verdict`.
+      the walk's budget, and `Iteration::resolve` answering with the `Verdict`. A reply is judged
+      where it is read, with the evidence of that reply. So `Step::Restart` gains the evidence of
+      the alias's zone here, for a wildcard alias to another zone. Evidence is never carried from
+      one reply to the next.
 - [ ] `Iteration::remember` judging a denial before it writes it.
 - [ ] The priming query with DO, and a Bogus root NS set read as a useless reply.
 - [ ] The forwarding driver in `pipeline`: a chase in `Forwarder::forward`, chain questions routed by
       `Policy::chain_route`, a DS question by the name one label above its owner, and each
       `Forwarder` with its own `Arc<Chain>`.
 - [ ] `Request::to_query` setting DO and CD where validation is on. The client's bits carried as
-      `Asked` to the writer. The comment on AD rewritten.
+      `Asked` to the writer. The comment on AD rewritten. The pipeline already strips RRSIG, NSEC and
+      NSEC3 records from the authority section for a client without DO (RFC 4035 section 3.2.1).
+      That landed with the evidence of `03-denial-of-existence.md`. The same commit keeps the RRSIG
+      over a DNAME that a shortened query rewrites: `rewritten` in `iterate.rs` keeps the DNAME
+      record alone today.
 - [ ] The EDNS fallback in `UpstreamClient` off where validation is on, with a refusal of EDNS read
       as a failed attempt. The rule of phase 02 where validation is off.
 - [ ] `Kept` and `Validation::kept`. `Cache::insert` and `Cache::deny` taking a `Kept` and the TTL
