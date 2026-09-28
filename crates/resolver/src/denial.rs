@@ -383,6 +383,18 @@ fn nsec3_holds_nothing_of(matched: &Link<'_>, qtype: RecordType) -> bool {
     }
 }
 
+/// How long a proven denial lives: the least of three lifetimes. They are the proof's, the RFC 2308
+/// section 5 lifetime of its SOA, and that of the SOA's own check.
+///
+/// The proof's lifetime is already the least of each set's TTL and the time left on its signature
+/// (RFC 4035 section 5.3.3). The first two together are what RFC 9077 section 3 asks a zone to
+/// publish. So a zone that publishes a longer NSEC TTL gets the shorter one here. An opt-out proof
+/// lives no longer than its records either.
+pub fn denial_ttl(proof: &Proof, rfc_2308: Ttl, soa: &Verified) -> Ttl {
+    let (Proof::Proven { ttl } | Proof::OptOut { ttl }) = proof;
+    (*ttl).min(rfc_2308).min(soa.ttl)
+}
+
 /// The outcome of a proof as the state of the denial it proves (`01-chain-of-trust.md`).
 pub fn validation(outcome: &Result<Proof, Unproven>) -> Validation {
     match outcome {
@@ -1285,6 +1297,40 @@ pub(crate) mod tests {
             RecordType::DS,
             &nsec,
         );
+    }
+
+    /// A denial lives the least of its proof, its SOA by RFC 2308, and the SOA's own check, however
+    /// the three are ordered.
+    #[test]
+    fn a_denial_lives_the_least_of_three() {
+        let ttl = |seconds| Ttl::new(seconds).unwrap();
+        let soa = |seconds| Verified {
+            ttl: ttl(seconds),
+            expiration: SerialTime::new(9),
+            expansion: Expansion::None,
+            key_tag: 7,
+            algorithm: Algorithm::ED25519,
+        };
+        for (proof, rfc_2308, checked, least) in
+            [(60, 300, 900, 60), (900, 60, 300, 60), (300, 900, 60, 60)]
+        {
+            assert_eq!(
+                denial_ttl(
+                    &Proof::Proven { ttl: ttl(proof) },
+                    ttl(rfc_2308),
+                    &soa(checked)
+                ),
+                ttl(least)
+            );
+            assert_eq!(
+                denial_ttl(
+                    &Proof::OptOut { ttl: ttl(proof) },
+                    ttl(rfc_2308),
+                    &soa(checked)
+                ),
+                ttl(least)
+            );
+        }
     }
 
     #[test]
