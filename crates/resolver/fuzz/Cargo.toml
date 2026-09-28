@@ -36,3 +36,10 @@ path = "fuzz_targets/signature_check.rs"
 test = false
 doc = false
 bench = false
+
+[[bin]]
+name = "plan_denial"
+path = "fuzz_targets/plan_denial.rs"
+test = false
+doc = false
+bench = false

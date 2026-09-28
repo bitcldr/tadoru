@@ -1211,6 +1211,82 @@ pub(crate) mod tests {
         assert_eq!(proof, Err(Failure::Unproven(Unproven::Missing)));
     }
 
+    /// Write the seeds of the fuzz target `plan_denial`, where somebody asks for them:
+    /// `ARIADNE_WRITE_FUZZ_SEEDS=1 cargo test -p resolver seeds`. Each is a control byte, then a
+    /// reply whose question names the claim and whose authority section is the evidence: the zone
+    /// of RFC 5155 appendix A, and the NSEC zone of these tests.
+    #[test]
+    fn seeds_for_plan_denial() {
+        if std::env::var("ARIADNE_WRITE_FUZZ_SEEDS").is_err() {
+            return;
+        }
+        use dns_proto::{Message, Opcode, Question};
+        let to = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("fuzz/seeds/plan_denial");
+        std::fs::create_dir_all(&to).unwrap();
+        let write =
+            |file: &str, control: u8, qname: &str, qtype: RecordType, evidence: &Evidence| {
+                let question = Question {
+                    name: name(qname),
+                    qtype,
+                    qclass: Class::IN,
+                };
+                let mut reply =
+                    Message::response_to(&Message::query(1, Opcode::QUERY, question), 4096)
+                        .into_owned();
+                reply.authorities = evidence.to_records();
+                let mut seed = vec![control];
+                reply.write(&mut seed).unwrap();
+                std::fs::write(to.join(file), seed).unwrap();
+            };
+        let nsec3 = rfc_5155_zone(1, 12);
+        write(
+            "nsec3_name_error",
+            0,
+            "a.c.x.w.example",
+            RecordType::A,
+            &nsec3,
+        );
+        write("nsec3_no_data", 1, "ns1.example", RecordType::MX, &nsec3);
+        write(
+            "nsec3_wildcard",
+            2 | (1 << 2),
+            "a.z.w.example",
+            RecordType::A,
+            &nsec3,
+        );
+        write("nsec3_opt_out_cut", 3, "c.example", RecordType::DS, &nsec3);
+        write(
+            "nsec3_many_iterations",
+            0,
+            "a.c.x.w.example",
+            RecordType::A,
+            &rfc_5155_zone(0, 151),
+        );
+        let nsec = zone();
+        write(
+            "nsec_name_error",
+            0,
+            "nope.example.com",
+            RecordType::A,
+            &nsec,
+        );
+        write(
+            "nsec_empty_non_terminal",
+            1,
+            "c.example.com",
+            RecordType::A,
+            &nsec,
+        );
+        write("nsec_wildcard", 2, "q.w.example.com", RecordType::A, &nsec);
+        write(
+            "nsec_unsigned_cut",
+            3,
+            "sub.example.com",
+            RecordType::DS,
+            &nsec,
+        );
+    }
+
     #[test]
     fn each_outcome_has_its_state() {
         let ttl = Ttl::new(1).unwrap();

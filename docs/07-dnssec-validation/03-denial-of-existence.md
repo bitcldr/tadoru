@@ -1041,7 +1041,7 @@ this one ever differ, the test names the zone. The first run checks the limit.
       budget of that file and the NSEC3 proof: each hash charges its iterations and one more. The
       memo is per proof today, inside `nsec3::Chain`. The memo per resolution waits on the
       resolution that carries one budget, the walk driver of `01-chain-of-trust.md`.
-- [ ] A fuzz target `plan_denial` in `crates/resolver/fuzz/`. It builds claims and evidence from
+- [x] A fuzz target `plan_denial` in `crates/resolver/fuzz/`. It builds claims and evidence from
       bytes, and asserts that `plan` never panics, never spends past its budget, and never names more
       than three sets in `uses`. Seeds from the RFC examples. The target list in `AGENTS.md` names it.
 - [ ] The lifetime of a proof, and a denial stored with the least of it, the RFC 2308 rule and the
