@@ -1132,7 +1132,7 @@ chain store. `ariadne_core::cached::Flushed` gains a `links` count. An operator 
 fixed a broken DS set then has a way out that does not wait for `failure_ttl`.
 
 A flush of one name reaches the names below it here, unlike the answer cache, where a name is one
-answer. A link below this one rests on it, so leaving it would let a later answer trust a child
+answer. A link below this one rests on it. Leaving it lets a later answer trust a child
 whose parent nobody proved again. And a chase whose resolution started before a flush stores no
 link, which is the `Seen` rule of every other store. Review by Codex found both. It also found that
 a chase which joins a flight started before a flush hears that reply and stores what it proves.
