@@ -376,12 +376,15 @@ impl Chase {
         trust: &Trust<'_>,
         now: Instant,
     ) -> Result<(Validation, Option<Ttl>), Need> {
-        let mut signers: Vec<Name<'static>> = Vec::new();
-        for rrsig in set.signatures() {
-            if !signers.contains(rrsig.signer_name()) {
-                signers.push(rrsig.signer_name().clone());
-            }
-        }
+        // A hash set, because a set can carry some hundreds of signatures. Found by review.
+        let mut seen = HashSet::new();
+        let signers: Vec<Name<'static>> = set
+            .signatures()
+            .iter()
+            .map(|rrsig| rrsig.signer_name())
+            .filter(|signer| seen.insert(*signer))
+            .cloned()
+            .collect();
         if signers.is_empty() {
             return self.judge_unsigned(set, trust, now);
         }
