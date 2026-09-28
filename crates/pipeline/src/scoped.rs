@@ -308,12 +308,16 @@ impl Tailored {
     fn left(&self, now: Instant) -> (Ttl, Vec<dns_proto::Record<'static>>) {
         let spent = u32::try_from(now.saturating_duration_since(self.arrived).as_secs())
             .unwrap_or(u32::MAX);
+        // Each set with the signatures over it, which the writer takes out for a client with DO
+        // clear (`07-dnssec-validation/01-chain-of-trust.md`).
         let records = self
             .sets
             .iter()
             .flat_map(|set| {
-                let left = set.ttl().seconds().saturating_sub(spent);
-                set.to_records(Ttl::new(left).unwrap_or(Ttl::ZERO))
+                let left = Ttl::new(set.ttl().seconds().saturating_sub(spent)).unwrap_or(Ttl::ZERO);
+                let mut records = set.to_records(left);
+                records.extend(set.signature_records(left));
+                records
             })
             .collect();
         let shortest = self.stored_ttl.seconds().saturating_sub(spent);

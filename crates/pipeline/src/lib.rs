@@ -1731,6 +1731,11 @@ impl DnsService {
                 // through the lists, and the row still reads `applied` because no rule was
                 // skipped for them. Reading the value alone ran this test for such a client,
                 // and with the switch off as well. Found by review.
+                // The answer the cache holds for a client with CD set, in place of the SERVFAIL
+                // everybody else reads. Before the test below, so the names inside it are tested
+                // as the names of any other answer are
+                // (`07-dnssec-validation/01-chain-of-trust.md`).
+                let answer = with_held(answer, Asked::of(&request));
                 let answer = match applied {
                     state::telemetry::Policy::Applied if recursion => {
                         self.cloaked(&request.questions[0], answer, asker.group, &policy, &held)
@@ -2244,9 +2249,15 @@ impl DnsService {
         if !request.flags.recursion_desired() || !recursion {
             return Answer::authoritative(aliases);
         }
-        let Some(outside) = Request::from_query(request) else {
+        let Some(mut outside) = Request::from_query(request) else {
             return Answer::code(Rcode::FORMERR);
         };
+        // The bits that go out are this server's where it validates, so this path shares the
+        // flight and the cache with every other (`07-dnssec-validation/01-chain-of-trust.md`).
+        if policy.settings.dnssec.is_some() {
+            outside.dnssec_ok = true;
+            outside.checking_disabled = true;
+        }
 
         // The lists, before the query leaves. A blocked name never reaches an upstream, which is
         // the privacy half of blocking (`01-blocklist-engine.md`), and this path went out first
@@ -2357,6 +2368,13 @@ impl DnsService {
         let Some(mut forward) = Request::from_query(request) else {
             return Answer::code(Rcode::FORMERR);
         };
+        // Where this server validates, the bits that go out are its own, and they are both set.
+        // The client's travel to the writer as `Asked`. So four clients with four combinations of
+        // DO and CD share one query and one answer (`07-dnssec-validation/01-chain-of-trust.md`).
+        if policy.settings.dnssec.is_some() {
+            forward.dnssec_ok = true;
+            forward.checking_disabled = true;
+        }
         // The walk alone tells a server where a client is. A forwarder is a recursive resolver of
         // somebody else's, and the option is for the authoritative server that answers.
         if forwarder.walk.is_some() {
@@ -2371,8 +2389,7 @@ impl DnsService {
         // answer this server already held (`05-recursive-resolver/06-recursion-acl.md`). The
         // cache is read under the same rules as `resolve` reads it.
         if !request.flags.recursion_desired() {
-            let bypass = forward.checking_disabled || forward.dnssec_ok;
-            return match bypass {
+            return match bypassed(&forward, policy) {
                 false => self
                     .tailored(&forward, policy, deciding.asker(), None)
                     .map(|(answer, _)| answer)
@@ -2673,22 +2690,7 @@ impl DnsService {
         client: std::net::IpAddr,
         asker: Option<scoped::Asker>,
     ) -> Answer<'static> {
-        // Two kinds of query go past the cache in both directions, and both
-        // stay that way until phase 07 gives the cache a DNSSEC story.
-        //
-        // A query with checking disabled asks the upstream to return data it
-        // would otherwise refuse. Storing that data would serve it to the next
-        // client, who did not ask for it and would be told NOERROR for
-        // something the upstream calls SERVFAIL. Reading from the cache is
-        // wrong the same way round: the client asked to see what validation
-        // hides, and a cached answer cannot say whether it was hidden.
-        //
-        // A query with DNSSEC OK wants the signatures, and nothing here stores
-        // them. Serving a cached answer would hand back an unsigned copy of a
-        // signed name, which a validating client would then have to treat as
-        // an attack. `02-l1-cache.md` tracks the flag on the value that lets
-        // these share the cache later.
-        let bypass = request.checking_disabled || request.dnssec_ok;
+        let bypass = bypassed(request, policy);
 
         // A tailored answer for this client's network comes before the plain cache, for a name the
         // store holds one for. The plain cache first answered from the general entry for ever, and
@@ -3657,6 +3659,7 @@ impl Forwarder {
                     costly: None,
                     scope: 0,
                     verdict,
+                    held: None,
                 }
             }
             Err(error) => {
@@ -3839,6 +3842,7 @@ impl Forwarder {
                 Answer {
                     scope,
                     verdict,
+                    held: None,
                     rcode: reply.rcode(),
                     source: Source::Recursed,
                     upstream: None,
@@ -3993,6 +3997,21 @@ fn counted_hit(found: resolver::CachedAnswer) -> resolver::CachedAnswer {
     found
 }
 
+/// Whether this query goes past the cache in both directions.
+///
+/// Where this server validates, nothing does. Every entry was fetched with DO, so a DO query reads
+/// the same entries and the writer adds the signatures. A CD query reads them too: a Secure or
+/// Insecure entry is what the upstream returned, and a Bogus one is the failure entry that holds
+/// the data (`07-dnssec-validation/01-chain-of-trust.md`).
+///
+/// Where validation is off, the two bits of phase 02 still bypass it. A query with checking
+/// disabled asks the upstream for data it would otherwise refuse, and storing that would serve it
+/// to the next client. A query with DO wants signatures that nothing stores, and a cached answer
+/// would hand a validating client an unsigned copy of a signed name.
+fn bypassed(request: &Request<'_>, policy: &Policy) -> bool {
+    policy.settings.dnssec.is_none() && (request.checking_disabled || request.dnssec_ok)
+}
+
 /// Whether a verdict says the answer failed validation.
 fn bogus(verdict: Option<&resolver::Verdict>) -> bool {
     verdict.is_some_and(|verdict| matches!(verdict.validation, ariadne_core::Validation::Bogus(_)))
@@ -4019,6 +4038,25 @@ impl Asked {
             authentic_data: query.flags.authentic_data(),
         }
     }
+}
+
+/// The answer a client with CD set reads in place of the SERVFAIL of a name that failed
+/// validation: what the failure entry holds (RFC 4035 section 3.2.2). Every other client reads the
+/// answer as it is, which is that SERVFAIL.
+fn with_held(mut answer: Answer<'_>, asked: Asked) -> Answer<'_> {
+    if let Some(held) = answer.held.take()
+        && asked.checking_disabled
+    {
+        let ariadne_core::BadAnswer {
+            rcode,
+            answers,
+            authorities,
+        } = *held;
+        answer.rcode = rcode;
+        answer.records = answers;
+        answer.authorities = authorities;
+    }
+    answer
 }
 
 /// The answer as this client gets it, and whether its AD bit is set.
@@ -4115,6 +4153,7 @@ fn from_cache(found: resolver::CachedAnswer, source: Source) -> Answer<'static> 
         costly: None,
         scope: 0,
         // The weakest state of the links it was read from. No set of it is judged again.
+        held: found.held,
         verdict: (found.validation != ariadne_core::Validation::Unchecked).then(|| {
             resolver::Verdict {
                 validation: found.validation,
@@ -4535,6 +4574,10 @@ struct Answer<'a> {
     /// The DNSSEC state of each set of the answer, where a route validated it
     /// (`07-dnssec-validation/01-chain-of-trust.md`). `None` for everything else.
     verdict: Option<resolver::Verdict>,
+    /// The answer that failed validation, which the cache holds as the failure of this question.
+    /// A client with CD set reads it, and every other client gets the SERVFAIL this answer is
+    /// (RFC 4035 section 3.2.2).
+    held: Option<Box<ariadne_core::BadAnswer>>,
 }
 
 /// What a blocked answer tells the query log.
@@ -5591,6 +5634,7 @@ impl<'a> Answer<'a> {
             costly: None,
             scope: 0,
             verdict: None,
+            held: None,
         }
     }
 
@@ -5708,6 +5752,7 @@ impl<'a> Answer<'a> {
             costly: None,
             scope: 0,
             verdict: None,
+            held: None,
         }
     }
 
@@ -5747,6 +5792,7 @@ impl<'a> Answer<'a> {
             costly: None,
             scope: 0,
             verdict: None,
+            held: None,
         }
     }
 }
@@ -10868,6 +10914,37 @@ mod tests {
         assert_eq!(bad.answers.len(), 2, "the record and its signature");
     }
 
+    /// With validation on, a query with DO or CD reads and writes the cache, and every
+    /// combination of the two shares one resolution. The upstream is asked once.
+    #[tokio::test]
+    async fn a_dnssec_query_shares_the_cache_and_the_flight() {
+        let wire = b"\x03www\x07example\x00";
+        let (service, asked) =
+            signed_forwarding(|example| example.sign(vec![a_record("www.example")])).await;
+        let with_flag = |bit: u8| {
+            let mut query = query_for(wire, RecordType::A);
+            query[3] |= bit;
+            query
+        };
+        let plain = answer_from(&service, &query_with_dnssec_ok(wire, RecordType::A)).await;
+        assert_eq!(plain.rcode(), Rcode::NOERROR);
+        let after = asked.lock().unwrap().len();
+        for query in [
+            query_for(wire, RecordType::A),
+            with_flag(0x10),
+            query_with_dnssec_ok(wire, RecordType::A),
+        ] {
+            let message = answer_from(&service, &query).await;
+            assert_eq!(message.rcode(), Rcode::NOERROR);
+            assert!(!message.answers.is_empty());
+        }
+        assert_eq!(
+            asked.lock().unwrap().len(),
+            after,
+            "every combination read the cache"
+        );
+    }
+
     /// The writer's table: a Secure answer sets AD for a client that set DO or AD, and for no
     /// other. A Bogus answer is SERVFAIL with CD clear, and the data with AD clear with CD set.
     #[tokio::test]
@@ -10916,6 +10993,16 @@ mod tests {
             "the data, with CD set"
         );
         assert!(!checking_disabled.flags.authentic_data());
+        // From the cache, which holds the answer as the failure of its question.
+        let from_cache = answer_from(&service, &with_flag(0x10)).await;
+        assert_eq!(from_cache.rcode(), Rcode::NOERROR);
+        assert!(!from_cache.answers.is_empty(), "the held answer");
+        let refused_again = answer_from(&service, &query_for(wire, RecordType::A)).await;
+        assert_eq!(
+            refused_again.rcode(),
+            Rcode::SERVFAIL,
+            "and SERVFAIL beside it"
+        );
     }
 
     /// A DS question for the apex of a `[[forward]]` goes to the ordinary route, because DS is data
