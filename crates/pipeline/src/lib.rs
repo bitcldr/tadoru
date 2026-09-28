@@ -2431,9 +2431,9 @@ impl DnsService {
         let Some(mut outside) = Request::from_query(request) else {
             return Answer::code(Rcode::FORMERR);
         };
-        // The bits that go out are this server's where it validates, so this path shares the
-        // flight and the cache with every other (`07-dnssec-validation/01-chain-of-trust.md`).
-        if policy.settings.dnssec.is_some() {
+        // The bits that go out are this server's where the route validates, so this path shares
+        // the flight and the cache with every other (`07-dnssec-validation/01-chain-of-trust.md`).
+        if forwarder.validator.is_some() {
             outside.dnssec_ok = true;
             outside.checking_disabled = true;
         }
@@ -2547,10 +2547,13 @@ impl DnsService {
         let Some(mut forward) = Request::from_query(request) else {
             return Answer::code(Rcode::FORMERR);
         };
-        // Where this server validates, the bits that go out are its own, and they are both set.
+        // Where the route validates, the bits that go out are its own, and they are both set.
         // The client's travel to the writer as `Asked`. So four clients with four combinations of
         // DO and CD share one query and one answer (`07-dnssec-validation/01-chain-of-trust.md`).
-        if policy.settings.dnssec.is_some() {
+        // A route that does not validate sends the client's bits, as a server with validation off
+        // does. The switch of the whole server first set them there too, and CD then turned off
+        // the checks of an upstream while this server made none. Found by review.
+        if forwarder.validator.is_some() {
             forward.dnssec_ok = true;
             forward.checking_disabled = true;
         }
@@ -2568,7 +2571,7 @@ impl DnsService {
         // answer this server already held (`05-recursive-resolver/06-recursion-acl.md`). The
         // cache is read under the same rules as `resolve` reads it.
         if !request.flags.recursion_desired() {
-            return match bypassed(&forward, policy) {
+            return match bypassed(&forward, &forwarder) {
                 false => self
                     .tailored(&forward, policy, deciding.asker(), None)
                     .map(|(answer, _)| answer)
@@ -2869,7 +2872,7 @@ impl DnsService {
         client: std::net::IpAddr,
         asker: Option<scoped::Asker>,
     ) -> Answer<'static> {
-        let bypass = bypassed(request, policy);
+        let bypass = bypassed(request, forwarder);
 
         // A tailored answer for this client's network comes before the plain cache, for a name the
         // store holds one for. The plain cache first answered from the general entry for ever, and
@@ -4256,12 +4259,13 @@ fn counted_hit(found: resolver::CachedAnswer) -> resolver::CachedAnswer {
 /// Insecure entry is what the upstream returned, and a Bogus one is the failure entry that holds
 /// the data (`07-dnssec-validation/01-chain-of-trust.md`).
 ///
-/// Where validation is off, the two bits of phase 02 still bypass it. A query with checking
-/// disabled asks the upstream for data it would otherwise refuse, and storing that would serve it
-/// to the next client. A query with DO wants signatures that nothing stores, and a cached answer
-/// would hand a validating client an unsigned copy of a signed name.
-fn bypassed(request: &Request<'_>, policy: &Policy) -> bool {
-    policy.settings.dnssec.is_none() && (request.checking_disabled || request.dnssec_ok)
+/// Where the route does not validate, the two bits of phase 02 still bypass it. A query with
+/// checking disabled asks the upstream for data it would otherwise refuse, and storing that would
+/// serve it to the next client. A query with DO wants signatures that nothing stores, and a cached
+/// answer would hand a validating client an unsigned copy of a signed name. A `[[forward]]` with
+/// `dnssec = "insecure"` is such a route on a server that validates.
+fn bypassed(request: &Request<'_>, forwarder: &Forwarder) -> bool {
+    forwarder.validator.is_none() && (request.checking_disabled || request.dnssec_ok)
 }
 
 /// The wall clock in seconds since 1970, which a signature is judged against. A clock before 1970
@@ -11065,6 +11069,38 @@ mod tests {
         (socket, upstream)
     }
 
+    /// A fake router that answers every question with `address`, and the DO and CD bits of each
+    /// query it received, in order.
+    async fn bits_router(
+        address: [u8; 4],
+    ) -> (std::net::SocketAddr, Arc<Mutex<Vec<(bool, bool)>>>) {
+        let socket = tokio::net::UdpSocket::bind(("127.0.0.1", 0)).await.unwrap();
+        let local = socket.local_addr().unwrap();
+        let bits: Arc<Mutex<Vec<(bool, bool)>>> = Arc::default();
+        let log = Arc::clone(&bits);
+        tokio::spawn(async move {
+            let mut buffer = vec![0u8; 4096];
+            while let Ok((len, from)) = socket.recv_from(&mut buffer).await {
+                let query = Message::parse(&buffer[..len]).unwrap();
+                let dnssec_ok = query.edns.as_ref().is_some_and(|edns| edns.dnssec_ok);
+                log.lock()
+                    .unwrap()
+                    .push((dnssec_ok, query.flags.checking_disabled()));
+                let mut reply = Message::response_to(&query, 1232).into_owned();
+                reply.answers.push(Record {
+                    name: query.questions[0].name.clone().into_owned(),
+                    class: Class::IN,
+                    ttl: Ttl::new(300).unwrap(),
+                    rdata: RData::A(address.into()),
+                });
+                let mut out = Vec::new();
+                reply.write(&mut out).unwrap();
+                let _ = socket.send_to(&out, from).await;
+            }
+        });
+        (local, bits)
+    }
+
     /// An upstream on loopback that answers each question from `table`, by lower-case name and
     /// type, with AA clear as a resolver answers. Anything else is NXDOMAIN.
     async fn scripted_upstream(
@@ -11733,6 +11769,52 @@ mod tests {
         assert!(
             policy.by_suffix[1].1.validator.is_none(),
             "a validating forward inside an insecure one"
+        );
+    }
+
+    /// With validation on for the server, an insecure `[[forward]]` sends the client's DO and CD
+    /// and sets neither of its own. A client with CD set is not cached there, because the cache
+    /// holds no state for an answer that route did not check.
+    #[tokio::test]
+    async fn an_insecure_forward_sends_the_clients_bits() {
+        let (router, bits) = bits_router([10, 0, 0, 7]).await;
+        let upstream = fake_upstream([192, 0, 2, 1]).await;
+        let service = DnsService::new().built_with(Settings {
+            forwarding: Forwarding::to(vec![upstream]),
+            forwards: ariadne_core::Forwards::of(vec![ariadne_core::Forward::new(
+                Name::from_text("lab.example").unwrap(),
+                router,
+                Vec::new(),
+                ariadne_core::Dnssec::Insecure { note: None },
+                false,
+            )]),
+            dnssec: Some(validating(resolver::TrustAnchors::built_in(
+                std::time::SystemTime::now(),
+            ))),
+            ..settings()
+        });
+        let plain = answer_from(
+            &service,
+            &query_for(b"\x01a\x03lab\x07example\x00", RecordType::A),
+        )
+        .await;
+        assert_eq!(plain.rcode(), Rcode::NOERROR);
+        assert_eq!(
+            bits.lock().unwrap().clone(),
+            [(false, false)],
+            "no bit of its own"
+        );
+
+        let mut checking_disabled = query_for(b"\x01b\x03lab\x07example\x00", RecordType::A);
+        checking_disabled[3] |= 0x10;
+        for _ in 0..2 {
+            let answer = answer_from(&service, &checking_disabled).await;
+            assert_eq!(answer.rcode(), Rcode::NOERROR);
+        }
+        assert_eq!(
+            bits.lock().unwrap()[1..],
+            [(false, true), (false, true)],
+            "the client's CD, and each one asked again"
         );
     }
 
