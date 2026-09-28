@@ -576,7 +576,8 @@ The joint review of the phase settled these. Each file states its own half.
 - [x] A hit on an entry the gate made is a miss once grace ends, and gets no stale window.
       `DnsService::decided` reads the verdict once for such a hit, which is one comparison, and the
       stale read drops such an entry. With validation off nothing made one, so a stored entry of an
-      older generation still answers.
+      older generation still answers. A later review found that the store of tailored answers
+      skipped this rule. `DnsService::tailored` now reads `decided` too.
 - [ ] The snapshot task: the wait before the load, a `Stop` during the wait writes nothing, a
       `Delete` during the wait deletes, and no write under `Wrong`. Tick the clock gate task of
       `06-advanced-cache/03-persistent-cache.md` in the same commit.
