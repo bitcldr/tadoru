@@ -234,8 +234,8 @@ no IO and read no clock. So every rule of the Spec is a test with hand-written r
 
 ### The records on the wire
 
-`dns-proto` reads the three types as typed payloads. They are `RData::Unknown` today, and
-`UnknownRdata::new` then refuses them, as it refuses every typed type.
+`dns-proto` reads the three types as typed payloads, and `UnknownRdata::new` refuses them, as it
+refuses every typed type. Before this phase they were `RData::Unknown`.
 
 ```rust
 /// The types present at one owner name, as RFC 4034 section 4.1.2 encodes them.
@@ -316,6 +316,16 @@ for each type, and a regression input for each refused shape.
 The canonical form of an NSEC keeps the case of its Next Domain Name. RFC 6840 section 5.1
 removed NSEC from the list of types whose names are lowercased. `02-signature-validation.md` owns
 that list. It is named here because a signature over an NSEC fails where the rule is wrong.
+
+What was built, in `crates/dns-proto/src/nsec.rs`: the three types and `TypeBitmap` as
+designed. `TypeBitmap::new` checks the shape, and it refuses a window cut short as well as the two
+shapes above. The errors are `ProtoError::MalformedTypeBitmap`, `ProtoError::EmptyNsec3Hash`, and
+`ProtoError::PointerInPayload` for a compressed Next Domain Name. Bytes after an NSEC3PARAM salt
+fail as `ProtoError::RdataLengthMismatch`, because the reader must use the whole payload. The
+master file form writes an NSEC3 salt in hex and its hash in base32hex, as RFC 5155 section 3.3
+gives them. One regression input per refused shape is in `fuzz/regressions/rdata_parse`, and a
+named test in `crates/dns-proto/tests/regressions.rs` holds each to its error. RFC 5155 is `partial` in the RFC
+index for this part. Its wire format landed, and the hash, the proofs and aggressive use did not.
 
 ### Evidence: what a reply carries
 
@@ -954,16 +964,16 @@ this one ever differ, the test names the zone. The first run checks the limit.
 
 ## Tasks
 
-- [ ] `RecordType::NSEC`, `NSEC3` and `NSEC3PARAM`, and tests against hand-written values 47, 50
+- [x] `RecordType::NSEC`, `NSEC3` and `NSEC3PARAM`, and tests against hand-written values 47, 50
       and 51.
-- [ ] `TypeBitmap` in `dns-proto`: the parse with its two refusals, `contains`, `types` and
+- [x] `TypeBitmap` in `dns-proto`: the parse with its two refusals, `contains`, `types` and
       `from_types`. Tests over hand-written bytes, and every type from 0 to 65535 through
       `from_types` and `contains`.
-- [ ] `RData::Nsec`, with the Next Domain Name read without following a pointer. `UnknownRdata::new`
+- [x] `RData::Nsec`, with the Next Domain Name read without following a pointer. `UnknownRdata::new`
       refuses NSEC.
-- [ ] `RData::Nsec3` and `RData::Nsec3Param`, with `Nsec3Hash`, `opt_out()` and `flags()`, and the
+- [x] `RData::Nsec3` and `RData::Nsec3Param`, with `Nsec3Hash`, `opt_out()` and `flags()`, and the
       two refusals. `UnknownRdata::new` refuses both types.
-- [ ] Seeds for `rdata_parse` and `record_parse`, one per type, and a regression input per refused
+- [x] Seeds for `rdata_parse` and `record_parse`, one per type, and a regression input per refused
       shape. A test that each regression input fails to parse and does not panic.
 - [ ] `ariadne_core::Evidence`, with its constructor refusing other types and SOA signatures that do
       not cover type SOA (needs the signatures field of `RecordSet` from `01-chain-of-trust.md`).
@@ -1016,7 +1026,9 @@ this one ever differ, the test names the zone. The first run checks the limit.
 - [ ] The four metrics, with the prefix test in `cache::telemetry` holding the two cache names.
 - [ ] `totals.spans` in `GET /api/cache` and the count of zones in a flush, with `manual/api.md`
       generated again.
-- [ ] `manual/troubleshooting.md` gains three cases. A new name stays NXDOMAIN for a while, which is
+- [ ] `manual/troubleshooting.md` gains four cases. A reply with a malformed NSEC, NSEC3 or
+      NSEC3PARAM now fails whole where it passed as opaque bytes, which the design of the records
+      explains. That case joins the three below. A new name stays NXDOMAIN for a while, which is
       aggressive use, and a flush of the name ends it. A signed `com` name answers without AD, which
       is opt-out. A zone answers without AD and with code 27, which is its NSEC3 iteration count.
 - [ ] The Extended DNS Errors of the table attached where `06-extended-dns-errors.md` attaches codes
