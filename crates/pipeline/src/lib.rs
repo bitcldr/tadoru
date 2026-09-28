@@ -4004,7 +4004,13 @@ fn from_cache(found: resolver::CachedAnswer, source: Source) -> Answer<'static> 
         limited: false,
         costly: None,
         scope: 0,
-        verdict: None,
+        // The weakest state of the links it was read from. No set of it is judged again.
+        verdict: (found.validation != ariadne_core::Validation::Unchecked).then(|| {
+            resolver::Verdict {
+                validation: found.validation,
+                sets: Vec::new(),
+            }
+        }),
     }
 }
 
