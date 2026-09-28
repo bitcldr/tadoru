@@ -128,6 +128,10 @@ impl CryptoBudget {
         if made >= self.limits.per_set {
             return Err(reached(Limit::PerSet));
         }
+        // A bound of zero allows no call. The charge alone let one through. Found by review.
+        if self.calls >= self.limits.calls {
+            return Err(self.latch(Limit::Calls));
+        }
         self.calls += 1;
         // The bound latches the moment it is reached, so a later set that would spend no call is
         // spent too, rather than judged.
@@ -425,8 +429,10 @@ fn check(
         let Some(built) = &payloads else {
             return Err(Unverified::Malformed);
         };
-        data.clear();
-        signed_data(rrsig, set, built, &mut data);
+        // The signed data waits for a key whose signature length matches, and for a reserved
+        // call. A reply of many signatures of the wrong length then costs no copy of the set per
+        // signature. Found by review.
+        let mut signed = false;
 
         for at in usable {
             let Ok(public) = &keys.key(at).public else {
@@ -442,6 +448,11 @@ fn check(
                 return Err(Unverified::Spent(limit));
             }
             made += 1;
+            if !signed {
+                data.clear();
+                signed_data(rrsig, set, built, &mut data);
+                signed = true;
+            }
             let algorithm = rrsig.algorithm().mnemonic().unwrap_or("other");
             if public.verify(&data, rrsig.signature()) {
                 counter!(telemetry::DNSSEC_CRYPTO_CALLS, "algorithm" => algorithm, "result" => "valid")
@@ -999,6 +1010,17 @@ mod tests {
             Unverified::Spent(Limit::Calls)
         );
         assert_eq!(budget.calls, 2);
+
+        // A bound of zero allows no call at all.
+        let mut none = CryptoBudget::new(CryptoLimits {
+            calls: 0,
+            ..CryptoLimits::default()
+        });
+        assert_eq!(
+            zone.keys.verify(&good(), now, &mut none).unwrap_err(),
+            Unverified::Spent(Limit::Calls)
+        );
+        assert_eq!(none.calls, 0);
 
         let mut failing = CryptoBudget::new(CryptoLimits {
             failures: 1,
