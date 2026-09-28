@@ -771,7 +771,9 @@ it.
       the apex with the DNSSEC OK bit set must get the real answer from the global tree.
       `zone::ds_goes_upstream` sends that one query out. It is the one of the four an
       operator commonly holds a zone for. That zone replaces the empty one, which is the ordinary
-      rule for a served name. Phase 05 no longer owes this.
+      rule for a served name. Phase 05 no longer owes this. A review in phase 07 found that the
+      chase of a local alias did not read this rule. An alias to `home.arpa` sent that DS query to
+      a `[[forward]]` for `home.arpa`. The chase now takes the route that `Policy::route` gives.
 - [x] The shared address space reverse zones of
       [RFC 7793](https://datatracker.ietf.org/doc/html/rfc7793), `64.100.in-addr.arpa` to
       `127.100.in-addr.arpa`. 64 zones, because the block is a `/10` and a reverse zone is a whole
