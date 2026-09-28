@@ -675,8 +675,8 @@ impl Iteration {
                 Arc::clone(&anchors),
                 Arc::clone(&scratch),
             );
-            let (back, next) = chase
-                .next_blocking(move |chase| {
+            let stepped = chase
+                .next_blocking(deadline, move |chase| {
                     let chains = |_: &Name<'_>| &*scratch;
                     let trust = Trust {
                         anchors: &anchors,
@@ -694,6 +694,10 @@ impl Iteration {
                     chase.next(&trust, Instant::now())
                 })
                 .await;
+            let (back, next) = match stepped {
+                Ok(stepped) => stepped,
+                Err(late) => return (late, Err(PrimingError::DeadlineSpent)),
+            };
             chase = back;
             let asked = match next {
                 Chased::Done(verdict) => return (chase, Ok(Some(verdict))),
