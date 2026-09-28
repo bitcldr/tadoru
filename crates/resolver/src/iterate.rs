@@ -670,18 +670,42 @@ impl Iteration {
                         },
                         ..*request
                     };
-                    let step = self
-                        .ask(walk, &zone, &asking, Query::Whole, deadline)
+                    let Heard { mut step, from } = self
+                        .ask(walk, &zone, &asking, Query::Whole, None, deadline)
                         .await?;
                     // The reply is judged where it is read, with its own evidence, and the zone
                     // asked as its speaker.
                     if let Some(judging) = judging.as_deref_mut()
                         && let Some(chase) = chase_of_step(&step, &asking.question, zone.apex())
                     {
-                        let verdict = self
-                            .validate(walk, judging, chase, step_records(&step), deadline)
-                            .await?;
-                        judging.sets.extend(verdict.sets);
+                        // What the answer held before this reply, for a second reply that
+                        // replaces it.
+                        let held = judging.held.clone();
+                        let mut verdict = Some(
+                            self.validate(walk, judging, chase, step_records(&step), deadline)
+                                .await?,
+                        );
+                        if verdict.as_ref().is_some_and(lacks_records) {
+                            let first = std::mem::replace(&mut judging.held, held);
+                            match self
+                                .ask_again(
+                                    walk,
+                                    judging,
+                                    &zone,
+                                    &asking,
+                                    Query::Whole,
+                                    from,
+                                    deadline,
+                                )
+                                .await
+                            {
+                                Some((again, judged)) => (step, verdict) = (again, judged),
+                                None => judging.held = first,
+                            }
+                        }
+                        if let Some(verdict) = verdict {
+                            judging.sets.extend(verdict.sets);
+                        }
                     }
                     match step {
                         Step::Answered { records, evidence } => {
@@ -800,11 +824,11 @@ impl Iteration {
             qclass: Class::IN,
         };
         let asking = Request::new(shortened.clone());
-        let step = match self
-            .ask(walk, zone, &asking, Query::Shortened, deadline)
+        let (step, from) = match self
+            .ask(walk, zone, &asking, Query::Shortened, None, deadline)
             .await
         {
-            Ok(step) => step,
+            Ok(Heard { step, from }) => (step, from),
             // A zone whose servers all failed the short name, and nothing else. A bound spent on
             // the way ends the resolution, as it does everywhere. Found by review.
             Err(error @ IterationError::Unresolvable { .. }) => {
@@ -850,16 +874,36 @@ impl Iteration {
                 }
             }
             Step::TooLong { records } => Short::TooLong(records),
-            Step::Denied { denial, .. } => {
+            Step::Denied { mut denial, .. } => {
                 // The client's answer where it is believed, so it is judged as the walk judges
-                // every answer.
-                let verdict = match judging.as_deref_mut() {
-                    Some(judging) => {
-                        let chase = chase_of_denial(&shortened, &denial, &[], zone.apex());
-                        Some(self.validate(walk, judging, chase, &[], deadline).await?)
+                // every answer. A denial that lacks its proof asks one more server, as the whole
+                // name does. Found by review.
+                let mut verdict = None;
+                if let Some(judging) = judging.as_deref_mut() {
+                    let held = judging.held.clone();
+                    let chase = chase_of_denial(&shortened, &denial, &[], zone.apex());
+                    verdict = Some(self.validate(walk, judging, chase, &[], deadline).await?);
+                    if verdict.as_ref().is_some_and(lacks_records) {
+                        let first = std::mem::replace(&mut judging.held, held);
+                        let again = self.ask_again(
+                            walk,
+                            judging,
+                            zone,
+                            &asking,
+                            Query::Shortened,
+                            from,
+                            deadline,
+                        );
+                        match again.await {
+                            Some((Step::Denied { denial: again, .. }, Some(judged))) => {
+                                (denial, verdict) = (again, Some(judged));
+                            }
+                            // Another kind of reply to the shortened name keeps the first, which
+                            // the fallback below still reads.
+                            _ => judging.held = first,
+                        }
                     }
-                    None => None,
-                };
+                }
                 let proven = verdict
                     .as_ref()
                     .is_some_and(|verdict| verdict.validation == Validation::Secure);
@@ -998,19 +1042,68 @@ impl Iteration {
         }
     }
 
+    /// Ask one more server of `zone`, where the reply of the server at `from` was Bogus because it
+    /// lacked records, and judge the second reply. RFC 4035 section 5.4 says to ask again where a
+    /// reply lacks the records a proof needs. A secondary that did not load the signed zone yet,
+    /// or a box on the path that strips records, gives such a reply, and another server of the
+    /// zone can hold them.
+    ///
+    /// Answers with the second reply and its verdict, which is `None` where the reply is not
+    /// judged, such as a referral. Answers `None` to keep the first reply: no other server
+    /// replied, a bound or the deadline ran out, or the chase of the second reply failed. The walk
+    /// takes one more reply and no third. A server that does not reply is passed over, as in any
+    /// ask. A second reply that is Bogus too stands. The aliases of both replies count against
+    /// the alias bound, which is the safe side of it.
+    ///
+    /// A spent bound keeps the first reply rather than end the resolution. The first reply is Bogus
+    /// on its own evidence, and an extra question that found nothing does not make it less so.
+    #[allow(clippy::too_many_arguments)]
+    async fn ask_again(
+        &self,
+        walk: &mut Walk,
+        judging: &mut Judging,
+        zone: &Delegation,
+        asking: &Request<'_>,
+        query: Query,
+        from: IpAddr,
+        deadline: Instant,
+    ) -> Option<(Step, Option<Verdict>)> {
+        tracing::debug!(
+            zone = %zone.apex(),
+            server = %from,
+            "a reply lacked the records its proof needs, so one more server is asked"
+        );
+        let Heard { step, .. } = self
+            .ask(walk, zone, asking, query, Some(from), deadline)
+            .await
+            .ok()?;
+        let Some(chase) = chase_of_step(&step, &asking.question, zone.apex()) else {
+            return Some((step, None));
+        };
+        let verdict = self
+            .validate(walk, judging, chase, step_records(&step), deadline)
+            .await
+            .ok()?;
+        Some((step, Some(verdict)))
+    }
+
     /// Ask the servers of `zone` until one says something the walk can act on.
     ///
     /// Answers with an answer, a denial, an alias or a referral. A server that says nothing useful
     /// costs one refused reply and the next server gets the question. A server that does not answer
     /// at one address is asked at its next address.
+    ///
+    /// `passing` is the address of a server whose reply the walk asks again about. Every address
+    /// of that server is passed over, because a reply is what the server holds.
     async fn ask(
         &self,
         walk: &mut Walk,
         zone: &Delegation,
         asking: &Request<'_>,
         query: Query,
+        passing: Option<IpAddr>,
         deadline: Instant,
-    ) -> Result<Step, IterationError> {
+    ) -> Result<Heard, IterationError> {
         let asked = Asked {
             name: &asking.question.name,
             qtype: asking.question.qtype,
@@ -1030,13 +1123,20 @@ impl Iteration {
         // Whether every server was asked, and every one stayed silent for the whole of its timeout.
         // That is the one outcome that says the zone is down rather than this name.
         let mut silence = Silence::new();
-        let servers = self.health.order_in(
+        let mut servers = self.health.order_in(
             zone,
             self.delegations.turn(zone.apex()),
             std::time::Instant::now(),
             self.lame_interval,
             self.family,
         );
+        // The server passed over replied, so the zone is not silent. That holds where the order
+        // left the server out too. Found by review.
+        if passing.is_some() {
+            silence.heard();
+        }
+        let passed = |addresses: &[IpAddr]| passing.is_some_and(|from| addresses.contains(&from));
+        servers.retain(|server| !passed(&server.addresses));
         // Where every server needs a lookup, a looked-up address is the only way in, lame or not.
         let only_lookups = servers.iter().all(|server| server.addresses.is_empty());
         // A reply in another case moves the walk to the next server, and the sequence that tells an
@@ -1091,6 +1191,10 @@ impl Iteration {
                 }
                 false => server.addresses,
             };
+            // A server named outside the zone shows its addresses only after the lookup.
+            if passed(&addresses) {
+                continue;
+            }
             let mut tried = false;
             for address in addresses {
                 let socket = self.socket(address);
@@ -1257,7 +1361,10 @@ impl Iteration {
                 {
                     self.sample(address, took);
                     self.delegations.answered(zone.apex());
-                    return Ok(step);
+                    return Ok(Heard {
+                        step,
+                        from: address,
+                    });
                 }
                 // A reply that says nothing useful is worth what silence is worth. A server that
                 // answers SERVFAIL at once was otherwise the fastest, and led nine turns in ten.
@@ -1325,7 +1432,10 @@ impl Iteration {
                     if let Some(step) =
                         self.judge(walk, &reply, asked, zone, asking, query, address, socket)?
                     {
-                        return Ok(step);
+                        return Ok(Heard {
+                            step,
+                            from: address,
+                        });
                     }
                     walk.refuse().map_err(IterationError::Spent)?;
                 }
@@ -2082,6 +2192,12 @@ struct Hedge {
     after: Duration,
 }
 
+/// The step one server's reply gave, and the address that server answered at.
+struct Heard {
+    step: Step,
+    from: IpAddr,
+}
+
 /// The reply of a hedge that the walk reads, and what became of the other half.
 struct Raced {
     address: IpAddr,
@@ -2268,6 +2384,15 @@ fn chase_of_step(step: &Step, asked: &Question<'_>, zone: &Name<'static>) -> Opt
         Step::TooLong { records } => Some(chase_of_sets(records, None, zone)),
         Step::Referred(_) | Step::StopShortening(_) | Step::Useless(_) => None,
     }
+}
+
+/// Whether a verdict is Bogus because its reply lacks records: the signatures of a set, or the
+/// NSEC and NSEC3 records that prove a denial. Another server of the zone can hold them.
+fn lacks_records(verdict: &Verdict) -> bool {
+    matches!(
+        verdict.validation,
+        Validation::Bogus(ariadne_core::Fault::RrsigsMissing | ariadne_core::Fault::NsecMissing)
+    )
 }
 
 /// The least TTL a verdict allows, where any of its sets has one: the Secure ones.
@@ -2738,6 +2863,186 @@ mod tests {
             .iteration
             .with_validator(validator(root_zone.anchor()));
         (root, zone, namespace)
+    }
+
+    /// A signed root that refers `example` to one server per entry of `keeps`, `ns1.example` first.
+    /// Each server answers `www` and denies every other name. An entry of `true` keeps the
+    /// signatures and the proof, and `false` strips them. Each server counts the A questions it
+    /// hears, which are the client's. A chase also asks chain questions of any server of the zone.
+    ///
+    /// Each server after the first has a measured latency, and each one is slower than the one
+    /// before it. So `ns1.example` is the only unmeasured server and leads on every turn, and the
+    /// next server is the fastest one left.
+    async fn split_example(
+        keeps: &[bool],
+    ) -> (FakeServer, Vec<(FakeServer, Arc<AtomicUsize>)>, Namespace) {
+        let root_zone = crate::chase::testing::Signed::around_now(".");
+        let example = crate::chase::testing::Signed::around_now("example");
+        let root_keys = root_zone.key_set();
+        let ds = root_zone.sign(vec![example.ds()]);
+        let names: Vec<(String, Ipv4Addr)> = (0..keeps.len())
+            .map(|at| (format!("ns{}.example", at + 1), ip(2 + at as u8)))
+            .collect();
+        let glue = names.clone();
+        let root = FakeServer::serve(Box::new(move |query| {
+            Some(match asked(query) {
+                (qname, RecordType::DNSKEY) if qname.is_empty() => answer(query, root_keys.clone()),
+                _ => {
+                    let servers: Vec<(&str, Option<Ipv4Addr>)> = glue
+                        .iter()
+                        .map(|(server, address)| (server.as_str(), Some(*address)))
+                        .collect();
+                    let mut message = referral(query, "example", &servers);
+                    message.authorities.extend(ds.clone());
+                    message
+                }
+            })
+        }))
+        .await;
+        let nsec = Record::new(
+            name("example"),
+            Class::IN,
+            ttl(300),
+            RData::Nsec(dns_proto::Nsec {
+                next_domain_name: name("www.example"),
+                type_bit_maps: dns_proto::TypeBitmap::from_types(&[
+                    RecordType::SOA,
+                    RecordType::NS,
+                    RecordType::DNSKEY,
+                    RecordType::NSEC,
+                    RecordType::RRSIG,
+                ]),
+            }),
+        );
+        let mut servers = Vec::new();
+        for &keep in keeps {
+            let keys = example.key_set();
+            let (www, proof) = match keep {
+                true => {
+                    let mut proof = example.sign(vec![soa("example")]);
+                    proof.extend(example.sign(vec![nsec.clone()]));
+                    (example.sign(vec![a("www.example", ip(9))]), proof)
+                }
+                false => (vec![a("www.example", ip(9))], vec![soa("example")]),
+            };
+            let heard: Arc<AtomicUsize> = Arc::default();
+            let counted = Arc::clone(&heard);
+            let server = FakeServer::serve(Box::new(move |query| {
+                Some(match asked(query) {
+                    (qname, RecordType::DNSKEY) if qname == "example" => {
+                        answer(query, keys.clone())
+                    }
+                    (qname, qtype) => {
+                        if qtype == RecordType::A {
+                            counted.fetch_add(1, Ordering::SeqCst);
+                        }
+                        match (qname.as_str(), qtype) {
+                            ("www.example", RecordType::A) => answer(query, www.clone()),
+                            _ => {
+                                let mut message = reply(query, true);
+                                message.set_rcode(Rcode::NXDOMAIN);
+                                message.authorities = proof.clone();
+                                message
+                            }
+                        }
+                    }
+                })
+            }))
+            .await;
+            servers.push((server, heard));
+        }
+        let mut routes = vec![(ip(1), &root)];
+        routes.extend(
+            names
+                .iter()
+                .zip(&servers)
+                .map(|((_, address), (server, _))| (*address, server)),
+        );
+        let mut namespace = Namespace::new(&routes, Limits::default());
+        namespace.iteration = namespace
+            .iteration
+            .with_validator(validator(root_zone.anchor()));
+        for (at, (_, address)) in names.iter().enumerate().skip(1) {
+            let rtt = Duration::from_millis(10 * at as u64);
+            namespace
+                .iteration
+                .health
+                .record(IpAddr::V4(*address), rtt, std::time::Instant::now());
+        }
+        (root, servers, namespace)
+    }
+
+    /// A reply that lacks its signatures costs one more server, and that server's signed answer
+    /// stands. So does a denial that lacks its proof.
+    #[tokio::test]
+    async fn a_reply_that_lacks_records_asks_one_more_server() {
+        for qname in ["www.example", "nx.example"] {
+            let (_root, servers, namespace) = split_example(&[false, true]).await;
+            let walked = walked(&namespace, qname).await;
+            assert_eq!(
+                walked.verdict.unwrap().validation,
+                ariadne_core::Validation::Secure,
+                "{qname}"
+            );
+            let heard: Vec<usize> = servers
+                .iter()
+                .map(|(_, heard)| heard.load(Ordering::SeqCst))
+                .collect();
+            assert_eq!(
+                heard,
+                [1, 1],
+                "{qname}: the stripping server first, then the next"
+            );
+        }
+    }
+
+    /// Where the second reply lacks the records too, it stands, and a third server is not asked.
+    /// A zone with one server keeps its one reply, as `an_unsigned_answer_in_a_signed_zone_is_bogus`
+    /// shows.
+    #[tokio::test]
+    async fn one_more_server_is_asked_and_no_third() {
+        let (_root, servers, namespace) = split_example(&[false, false, false]).await;
+        let walked = walked(&namespace, "www.example").await;
+        assert_eq!(
+            walked.verdict.unwrap().validation,
+            ariadne_core::Validation::Bogus(ariadne_core::Fault::RrsigsMissing)
+        );
+        let heard: Vec<usize> = servers
+            .iter()
+            .map(|(_, heard)| heard.load(Ordering::SeqCst))
+            .collect();
+        assert_eq!(heard, [1, 1, 0]);
+        assert_eq!(
+            walked.reply.answers.len(),
+            1,
+            "the address, and no signature"
+        );
+    }
+
+    /// A shortened query whose denial lacks its proof asks one more server too. In the `strict`
+    /// mode that denial is the client's answer, and the signed one from the second server stands.
+    #[tokio::test]
+    async fn a_shortened_denial_that_lacks_its_proof_asks_one_more_server() {
+        let (_root, servers, namespace) = split_example(&[false, true]).await;
+        let iteration = namespace
+            .iteration
+            .with_minimiser(Minimiser::new(Mode::Strict));
+        let namespace = Namespace { iteration };
+        let walked = walked(&namespace, "www.nx.example").await;
+        assert_eq!(
+            walked.verdict.unwrap().validation,
+            ariadne_core::Validation::Secure
+        );
+        assert_eq!(walked.reply.rcode(), Rcode::NXDOMAIN);
+        let heard: Vec<usize> = servers
+            .iter()
+            .map(|(_, heard)| heard.load(Ordering::SeqCst))
+            .collect();
+        assert_eq!(
+            heard,
+            [1, 1],
+            "`nx.example` of each server, and never the whole name"
+        );
     }
 
     async fn walked(namespace: &Namespace, qname: &str) -> Walked {
