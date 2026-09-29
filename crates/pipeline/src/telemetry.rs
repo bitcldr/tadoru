@@ -141,6 +141,22 @@ pub const CLOCK_REFUSED: &str = "dns_dnssec_clock_refused_total";
 /// three. The binary sets it once a second, beside the task that watches for the time client.
 pub const CLOCK_STATE: &str = "dns_clock_state";
 
+/// The negative trust anchors that act now, which is the length of the list the NTA task publishes.
+/// An entry acts before its `until`, while no probe lifted it, and on a clock the gate trusts. The
+/// binary samples the list every ten seconds (`07-dnssec-validation/04-trust-anchors.md`).
+pub const NTA_ACTIVE: &str = "dns_nta_active";
+
+/// Probes of a negative trust anchor, labelled by `outcome`: `fixed`, `broken`, `failed` or
+/// `skipped`, the word of each `Probed` variant. A `fixed` probe lifts its entry, unless a revision
+/// ends the round first.
+pub const NTA_PROBES: &str = "dns_nta_probes_total";
+
+/// Answers that carry code 33, one per answer, whether or not the code reaches the client. An
+/// answer to a query with no OPT record counts too. [`EXTENDED_ERRORS`] counts each code 33 that
+/// went out, and one answer can carry two. A client with CD set counts too, although it gets the
+/// data with no entry as well. A cached answer counts where an entry covers a name of its chain.
+pub const NTA_ANSWERS: &str = "dns_nta_answers_total";
+
 /// Bucket edges for [`QUERY_DURATION`], in seconds.
 ///
 /// The default buckets of most exporters start at a few milliseconds, which is
@@ -180,6 +196,9 @@ mod tests {
         CLOCK_REFUSED,
         CLOCK_STATE,
         EXTENDED_ERRORS,
+        NTA_ACTIVE,
+        NTA_PROBES,
+        NTA_ANSWERS,
     ];
 
     /// Counters, named apart from the rest because only they end in `_total`.
@@ -198,6 +217,8 @@ mod tests {
         CLOCK_GRACED,
         CLOCK_REFUSED,
         EXTENDED_ERRORS,
+        NTA_PROBES,
+        NTA_ANSWERS,
     ];
 
     /// A dashboard breaks when a metric is renamed, so the names follow one rule
@@ -220,6 +241,7 @@ mod tests {
         // number that only rises.
         assert!(!TCP_CONNECTIONS.ends_with("_total"));
         assert!(!CLOCK_STATE.ends_with("_total"));
+        assert!(!NTA_ACTIVE.ends_with("_total"));
         // A histogram carries its unit instead.
         assert!(QUERY_DURATION.ends_with("_seconds"));
     }
