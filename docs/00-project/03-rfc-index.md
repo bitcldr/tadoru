@@ -83,7 +83,7 @@ Status values: `planned`, `in-progress`, `done`, `partial`.
 | [8375](https://datatracker.ietf.org/doc/html/rfc8375)                                              | Special-Use Domain 'home.arpa.'                        | 04         | partial |
 | [8484](https://datatracker.ietf.org/doc/html/rfc8484)                                              | DNS over HTTPS (DoH)                                   | 08         | planned |
 | [8709](https://datatracker.ietf.org/doc/html/rfc8709)                                              | Ed25519/Ed448 for SSH                                  | 09         | planned |
-| [8767](https://datatracker.ietf.org/doc/html/rfc8767)                                              | Serving Stale Data                                     | 06         | partial |
+| [8767](https://datatracker.ietf.org/doc/html/rfc8767)                                              | Serving Stale Data                                     | 06         | done    |
 | [8806](https://datatracker.ietf.org/doc/html/rfc8806)                                              | Running a Root Server Local to a Resolver              | 16         | planned |
 | [8914](https://datatracker.ietf.org/doc/html/rfc8914)                                              | Extended DNS Errors                                    | 07         | partial |
 | [8945](https://datatracker.ietf.org/doc/html/rfc8945)                                              | TSIG                                                   | 10         | planned |

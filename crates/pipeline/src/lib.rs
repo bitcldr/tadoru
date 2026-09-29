@@ -4513,21 +4513,7 @@ fn with_held(mut answer: Answer<'_>, asked: Asked) -> Answer<'_> {
 /// for another reason, such as a trust point that was deleted, is not this file's: it stays the
 /// data with AD clear, and `04-trust-anchors.md` owns it.
 fn graced(answer: &mut Answer<'_>, question: Option<&Name<'_>>, asked: Asked, policy: &Policy) {
-    let Some(verdict) = &answer.verdict else {
-        return;
-    };
-    // The clock alone, and no set of another reason among them. A trust point that was deleted is
-    // `04-trust-anchors.md`'s, and it stays the data with AD clear.
-    let of = |state: ariadne_core::Validation| match state {
-        ariadne_core::Validation::Indeterminate(reason) => Some(reason),
-        _ => None,
-    };
-    let clock = of(verdict.validation) == Some(ariadne_core::Undecided::Clock)
-        && verdict
-            .sets
-            .iter()
-            .filter_map(|judged| of(judged.validation))
-            .all(|reason| reason == ariadne_core::Undecided::Clock);
+    let clock = answer.verdict.as_ref().is_some_and(clock_alone);
     let Some(validator) = policy.settings.dnssec.as_ref().filter(|_| clock) else {
         return;
     };
@@ -4555,8 +4541,9 @@ fn graced(answer: &mut Answer<'_>, question: Option<&Name<'_>>, asked: Asked, po
 /// (RFC 6840 section 5.8). AD says every set of both sections is Secure (RFC 4035 section 3.2.3).
 /// The authority section of a positive answer is not judged, so a judged positive answer goes out
 /// without it. A denial's holds its SOA and its proof alone. A client with DO clear gets no DNSSEC
-/// record, whatever the client that led the resolution asked for. A stale answer sets no AD, because nothing yet ends
-/// its stale window at its signatures. Every other state is the data with AD clear. That covers an
+/// record, whatever the client that led the resolution asked for. A stale Secure answer sets AD as
+/// a fresh one does, because `Cache::get_or_stale` ends its stale window at its earliest signature
+/// expiration. Every other state is the data with AD clear. That covers an
 /// answer this server wrote itself, which is `Unchecked`.
 fn written<'a>(
     mut answer: Answer<'a>,
@@ -4573,6 +4560,10 @@ fn written<'a>(
         asked,
         policy,
     );
+    // The validation code goes first on the wire (`07-dnssec-validation/06-extended-dns-errors.md`).
+    if let Some(error) = validation_code(&answer, asked, policy) {
+        answer.extended.insert(0, error);
+    }
     let validation = answer.validation();
     if matches!(validation, ariadne_core::Validation::Bogus(_)) && !asked.checking_disabled {
         answer.rcode = Rcode::SERVFAIL;
@@ -4619,9 +4610,62 @@ fn written<'a>(
     };
     let authentic = validation == ariadne_core::Validation::Secure
         && judged
-        && answer.source != Source::Stale
         && (asked.dnssec_ok || asked.authentic_data);
     (answer, authentic)
+}
+
+/// Whether the clock alone left this verdict undecided, with no set of another `Indeterminate`
+/// reason among its sets. A trust point that was deleted is `04-trust-anchors.md`'s, and it stays
+/// the data with AD clear. The gate acts on this verdict alone, and its codes say so.
+fn clock_alone(verdict: &resolver::Verdict) -> bool {
+    let of = |state: ariadne_core::Validation| match state {
+        ariadne_core::Validation::Indeterminate(reason) => Some(reason),
+        _ => None,
+    };
+    of(verdict.validation) == Some(ariadne_core::Undecided::Clock)
+        && verdict
+            .sets
+            .iter()
+            .filter_map(|judged| of(judged.validation))
+            .all(|reason| reason == ariadne_core::Undecided::Clock)
+}
+
+/// The Extended DNS Error that says why the state of `answer` is not Secure, as this client gets it
+/// (`07-dnssec-validation/06-extended-dns-errors.md`).
+///
+/// It is decided here rather than where the state was judged, because two facts of this client
+/// decide it. The CD bit is one: the clock gate does not act for a client with CD set, so that
+/// client gets no code for the clock (`05-clock-sanity-gate.md`). The other is the response code
+/// the gate left. An answer shared by the single flight gets it once for each waiter. An answer
+/// this server wrote itself was judged by nobody, so it gets none.
+fn validation_code(
+    answer: &Answer<'_>,
+    asked: Asked,
+    policy: &Policy,
+) -> Option<ExtendedError<'static>> {
+    use ariadne_core::{Clock, Undecided, Validation};
+    if matches!(answer.source, Source::Local | Source::Blocked) {
+        return None;
+    }
+    let state = answer.validation();
+    let gated = state == Validation::Indeterminate(Undecided::Clock)
+        && answer.verdict.as_ref().is_some_and(clock_alone);
+    let clock = match gated {
+        true if asked.checking_disabled => return None,
+        true => policy
+            .settings
+            .dnssec
+            .as_ref()
+            .map_or(Clock::Synchronized, |validator| {
+                validator
+                    .clock
+                    .clock(std::time::SystemTime::now(), Instant::now())
+            }),
+        // A clock that reads as synchronized gives no text. That fits every other state, and a
+        // verdict the gate did not act on, which keeps code 5 with nothing about the clock.
+        false => Clock::Synchronized,
+    };
+    state.extended_error(clock, answer.rcode)
 }
 
 /// The answer where the chain of trust cannot be built: a chain question got no answer, or the
@@ -4650,10 +4694,21 @@ fn unvalidated() -> Answer<'static> {
 /// so every cache downstream expires in step with this one. A denial comes back with its own
 /// response code and the SOA that says how long it is good for. A stale answer carries the stale
 /// answer time to live on every stale link, which the cache gave it.
+///
+/// A stale answer carries code 3, and a stale NXDOMAIN code 19 alone, because section 4.20 of RFC
+/// 8914 defines 19 for that answer and 3 beside it says nothing more
+/// (`07-dnssec-validation/06-extended-dns-errors.md`).
 fn from_cache(found: resolver::CachedAnswer, source: Source) -> Answer<'static> {
+    let extended = match (source, found.rcode) {
+        (Source::Stale, Rcode::NXDOMAIN) => {
+            vec![ExtendedError::new(InfoCode::STALE_NXDOMAIN_ANSWER)]
+        }
+        (Source::Stale, Rcode::NOERROR) => vec![ExtendedError::new(InfoCode::STALE_ANSWER)],
+        _ => Vec::new(),
+    };
     Answer {
         arrived: None,
-        extended: Vec::new(),
+        extended,
         passed: Vec::new(),
         rcode: found.rcode,
         records: found.records,
@@ -11844,11 +11899,10 @@ mod tests {
         assert_eq!(rows[0].dnssec.as_deref(), Some("unchecked"));
     }
 
-    /// A clock this server does not trust answers a grace name with the data, and any other name
-    /// with SERVFAIL (`07-dnssec-validation/05-clock-sanity-gate.md`). A client with CD set asked
-    /// for the data, so it gets it either way.
-    #[tokio::test]
-    async fn the_clock_gate_answers_a_grace_name_and_refuses_the_rest() {
+    /// A service that forwards to a signed root and `example`, whose clock no time client set yet.
+    /// `www.example` and the grace name `time.example` both answer with a signature that ended, so
+    /// the state of each is a failure on the times alone.
+    async fn unconfirmed_clock() -> (DnsService, Arc<resolver::Validator>) {
         let root = resolver::testing::Signed::around_now(".");
         let mut table = std::collections::HashMap::new();
         table.insert((".".to_string(), RecordType::DNSKEY), root.key_set());
@@ -11870,6 +11924,14 @@ mod tests {
             example.sign_within(vec![a_record("www.example")], (now - 7_200, now - 3_600))
         };
         table.insert(("www.example.".to_string(), RecordType::A), ended);
+        let ended = {
+            let now = std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_secs() as u32;
+            example.sign_within(vec![a_record("time.example")], (now - 7_200, now - 3_600))
+        };
+        table.insert(("time.example.".to_string(), RecordType::A), ended);
         let (upstream, _) = scripted_upstream(table).await;
         // A gate with no witness and a window that has not ended: the clock is unconfirmed.
         let clock = ariadne_core::ClockGate::new(
@@ -11887,7 +11949,15 @@ mod tests {
             dnssec: Some(Arc::clone(&validator)),
             ..settings()
         });
+        (service, validator)
+    }
 
+    /// A clock this server does not trust answers a grace name with the data, and any other name
+    /// with SERVFAIL (`07-dnssec-validation/05-clock-sanity-gate.md`). A client with CD set asked
+    /// for the data, so it gets it either way.
+    #[tokio::test]
+    async fn the_clock_gate_answers_a_grace_name_and_refuses_the_rest() {
+        let (service, validator) = unconfirmed_clock().await;
         let wire = b"\x03www\x07example\x00";
         let refused = answer_from(&service, &query_for(wire, RecordType::A)).await;
         assert_eq!(refused.rcode(), Rcode::SERVFAIL, "not a grace name");
@@ -18339,7 +18409,7 @@ mod tests {
         /// A service forwarding to `upstream`, with serve-stale on where `on` says and a wait of 200
         /// milliseconds. The forwarder makes one attempt of 100 milliseconds, so a failed refresh
         /// ends inside the wait rather than retrying past it.
-        fn serving_stale(upstream: Upstream, on: bool) -> DnsService {
+        pub(super) fn serving_stale(upstream: Upstream, on: bool) -> DnsService {
             serving_stale_within(upstream, on, Duration::from_millis(100))
         }
 
@@ -20170,6 +20240,287 @@ mod tests {
                 with.answers
             );
             assert_eq!(codes(&with), [15]);
+        }
+
+        /// An upstream that answers `gone.example.com` NXDOMAIN, `empty.example.com` with no
+        /// record, and any other name with an address, each with a lifetime of one second. It
+        /// stays silent once `silent` is set.
+        async fn denying_upstream() -> (Upstream, Arc<std::sync::atomic::AtomicBool>) {
+            let socket = tokio::net::UdpSocket::bind(("127.0.0.1", 0))
+                .await
+                .expect("a socket");
+            let local = socket.local_addr().expect("an address");
+            let silent = Arc::new(std::sync::atomic::AtomicBool::new(false));
+            let reading = Arc::clone(&silent);
+            tokio::spawn(async move {
+                let one = Ttl::new(1).expect("a lifetime");
+                let mut buffer = vec![0u8; 4096];
+                while let Ok((len, from)) = socket.recv_from(&mut buffer).await {
+                    if reading.load(Ordering::SeqCst) {
+                        continue;
+                    }
+                    let query = Message::parse(&buffer[..len]).expect("a query");
+                    let mut reply = Message::response_to(&query, 1232).into_owned();
+                    let asked = query.questions[0].name.clone().into_owned();
+                    let first = asked.labels().next().map(<[u8]>::to_vec);
+                    let soa = Record::new(
+                        Name::from_text("example.com").expect("a name"),
+                        Class::IN,
+                        one,
+                        RData::Soa(dns_proto::Soa {
+                            mname: Name::from_text("ns.example.com").expect("a name"),
+                            rname: Name::from_text("admin.example.com").expect("a name"),
+                            serial: 1,
+                            refresh: 1800,
+                            retry: 900,
+                            expire: 604_800,
+                            minimum: 1,
+                        }),
+                    );
+                    match first.as_deref() {
+                        Some(b"gone") => {
+                            reply.set_rcode(Rcode::NXDOMAIN);
+                            reply.authorities.push(soa);
+                        }
+                        Some(b"empty") => reply.authorities.push(soa),
+                        _ => reply.answers.push(Record::new(
+                            asked,
+                            Class::IN,
+                            one,
+                            RData::A([192, 0, 2, 7].into()),
+                        )),
+                    }
+                    let mut out = Vec::new();
+                    reply.write(&mut out).expect("a reply");
+                    let _ = socket.send_to(&out, from).await;
+                }
+            });
+            (Upstream::udp([local]), silent)
+        }
+
+        /// A stale answer carries code 3, a stale NODATA code 3, and a stale NXDOMAIN code 19
+        /// alone. The same answers fresh carry no code.
+        #[tokio::test]
+        async fn a_stale_answer_carries_code_3_and_a_stale_nxdomain_code_19() {
+            let (upstream, silent) = denying_upstream().await;
+            let service = super::stale::serving_stale(upstream, true);
+            let asked: [(&str, Rcode, u16); 3] = [
+                ("www.example.com", Rcode::NOERROR, 3),
+                ("empty.example.com", Rcode::NOERROR, 3),
+                ("gone.example.com", Rcode::NXDOMAIN, 19),
+            ];
+            for (name, rcode, _) in asked {
+                let fresh = answer_from(
+                    &service,
+                    &query_with_edns(&wire_of(name), RecordType::A, 1232),
+                )
+                .await;
+                assert_eq!(fresh.rcode(), rcode, "{name} fresh");
+                assert!(codes(&fresh).is_empty(), "{name} fresh carried a code");
+            }
+            tokio::time::sleep(Duration::from_millis(1_100)).await;
+            silent.store(true, Ordering::SeqCst);
+            for (name, rcode, code) in asked {
+                let (stale, _) = asked_both_ways(&service, &wire_of(name), true, "192.0.2.1").await;
+                assert_eq!(stale.rcode(), rcode, "{name} stale");
+                assert_eq!(codes(&stale), [code], "{name} stale");
+            }
+        }
+
+        /// A signed answer whose record the signature does not cover.
+        fn tampered(example: &resolver::testing::Signed) -> Vec<Record<'static>> {
+            let mut signed = example.sign(vec![a_record("www.example")]);
+            signed[0] = Record {
+                rdata: RData::A([192, 0, 2, 99].into()),
+                ..signed[0].clone()
+            };
+            signed
+        }
+
+        /// A forwarded answer that failed validation is SERVFAIL with the code of its fault, fresh
+        /// and again from the cache. A client with CD set reads the data, with the same code. A
+        /// Secure answer carries none.
+        #[tokio::test]
+        async fn a_bogus_answer_carries_the_code_of_its_fault() {
+            let wire = b"\x03www\x07example\x00";
+            let (service, _) = signed_forwarding(tampered).await;
+            for read in ["fresh", "from the cache"] {
+                let reply =
+                    answer_from(&service, &query_with_edns(wire, RecordType::A, 1232)).await;
+                assert_eq!(reply.rcode(), Rcode::SERVFAIL, "{read}");
+                assert_eq!(codes(&reply), [6], "{read}");
+            }
+            let mut cd = query_with_edns(wire, RecordType::A, 1232);
+            cd[3] |= 0x10;
+            let reply = answer_from(&service, &cd).await;
+            assert_eq!(reply.rcode(), Rcode::NOERROR, "CD asked for the data");
+            assert_eq!(codes(&reply), [6]);
+
+            let (service, _) =
+                signed_forwarding(|example| example.sign(vec![a_record("www.example")])).await;
+            let reply = answer_from(&service, &query_with_edns(wire, RecordType::A, 1232)).await;
+            assert_eq!(reply.rcode(), Rcode::NOERROR);
+            assert!(codes(&reply).is_empty(), "a Secure answer carried a code");
+        }
+
+        /// A signature that ended is code 7, fresh and from the cache.
+        #[tokio::test]
+        async fn an_expired_signature_carries_code_7() {
+            let (service, _) = signed_forwarding(|example| {
+                let now = std::time::SystemTime::now()
+                    .duration_since(std::time::UNIX_EPOCH)
+                    .expect("after the epoch")
+                    .as_secs() as u32;
+                example.sign_within(vec![a_record("www.example")], (now - 7_200, now - 3_600))
+            })
+            .await;
+            for read in ["fresh", "from the cache"] {
+                let reply = answer_from(
+                    &service,
+                    &query_with_edns(b"\x03www\x07example\x00", RecordType::A, 1232),
+                )
+                .await;
+                assert_eq!(reply.rcode(), Rcode::SERVFAIL, "{read}");
+                assert_eq!(codes(&reply), [7], "{read}");
+            }
+        }
+
+        /// Under a clock no time client set, a name outside the grace names is SERVFAIL with code
+        /// 14 and the refusal text. A grace name gets the data with code 5 and the grace text. A
+        /// client with CD set gets the data and no code, because the gate did not act for it.
+        #[tokio::test]
+        async fn the_clock_gate_explains_what_it_did() {
+            let (service, _) = unconfirmed_clock().await;
+            let unconfirmed = ariadne_core::Clock::Unconfirmed;
+            let www = b"\x03www\x07example\x00";
+            let refused = answer_from(&service, &query_with_edns(www, RecordType::A, 1232)).await;
+            assert_eq!(refused.rcode(), Rcode::SERVFAIL);
+            assert_eq!(
+                explained(&refused),
+                [(14, unconfirmed.refusal_text().to_string())]
+            );
+
+            let grace = b"\x04time\x07example\x00";
+            let graced = answer_from(&service, &query_with_edns(grace, RecordType::A, 1232)).await;
+            assert_eq!(graced.rcode(), Rcode::NOERROR);
+            assert_eq!(
+                explained(&graced),
+                [(5, unconfirmed.grace_text().to_string())]
+            );
+
+            let mut cd = query_with_edns(www, RecordType::A, 1232);
+            cd[3] |= 0x10;
+            let with_cd = answer_from(&service, &cd).await;
+            assert_eq!(with_cd.rcode(), Rcode::NOERROR);
+            assert!(codes(&with_cd).is_empty(), "the gate did not act for CD");
+        }
+
+        /// A stale read of `www.example` in `state`, as `from_cache` builds it.
+        fn stale_read(state: ariadne_core::Validation) -> Answer<'static> {
+            from_cache(
+                resolver::CachedAnswer {
+                    rcode: Rcode::NOERROR,
+                    records: vec![a_record("www.example")],
+                    authorities: Vec::new(),
+                    freshness: cache::Freshness::Stale,
+                    held: None,
+                    claimed: false,
+                    validation: state,
+                },
+                Source::Stale,
+            )
+        }
+
+        fn question_of(answer: &Answer<'static>) -> Question<'static> {
+            Question {
+                name: answer.records[0].name.clone(),
+                qtype: RecordType::A,
+                qclass: Class::IN,
+            }
+        }
+
+        const PLAIN: Asked = Asked {
+            dnssec_ok: false,
+            checking_disabled: false,
+            authentic_data: false,
+        };
+
+        /// A stale answer carries the code of its state first, then code 3. Found by review, which
+        /// asked for the order with validation on.
+        #[test]
+        fn a_stale_answer_carries_its_validation_code_first() {
+            let service = service();
+            let policy = service.policy.load_full();
+            let answer = stale_read(ariadne_core::Validation::Insecure(
+                ariadne_core::Unsigned::Algorithm,
+            ));
+            let question = question_of(&answer);
+            let (answer, _) = written(answer, Some(&question), PLAIN, &policy);
+            let codes: Vec<u16> = answer.extended.iter().map(|e| e.code().value()).collect();
+            assert_eq!(codes, [1, 3]);
+        }
+
+        /// A stale Secure answer sets AD for a client that asked, as a fresh one does. The stale
+        /// window of a Secure set ends at its signatures, so the set is inside them. Found by
+        /// review: a rule from before that window still cleared AD.
+        #[test]
+        fn a_stale_secure_answer_sets_ad() {
+            let service = service();
+            let policy = service.policy.load_full();
+            let answer = stale_read(ariadne_core::Validation::Secure);
+            let question = question_of(&answer);
+            let asked = Asked {
+                authentic_data: true,
+                ..PLAIN
+            };
+            let (answer, authentic) = written(answer, Some(&question), asked, &policy);
+            assert!(authentic, "a stale Secure answer cleared AD");
+            let codes: Vec<u16> = answer.extended.iter().map(|e| e.code().value()).collect();
+            assert_eq!(codes, [3]);
+        }
+
+        /// A verdict with a set of another `Indeterminate` reason beside the clock is not the
+        /// gate's. It keeps the data and code 5, with no text about the clock, for every client.
+        /// Found by review.
+        #[tokio::test]
+        async fn a_verdict_the_gate_did_not_act_on_says_nothing_of_the_clock() {
+            use ariadne_core::{Undecided, Validation};
+            let (service, _) = unconfirmed_clock().await;
+            let policy = service.policy.load_full();
+            let mut answer = Answer::authoritative(vec![a_record("www.example")]);
+            answer.source = Source::Forwarded;
+            answer.authoritative = false;
+            let judged = |state| resolver::Judged {
+                owner: Name::from_text("www.example").expect("a name"),
+                class: Class::IN,
+                rtype: Some(RecordType::A),
+                validation: state,
+                ttl: None,
+            };
+            answer.verdict = Some(resolver::Verdict {
+                validation: Validation::Indeterminate(Undecided::Clock),
+                sets: vec![
+                    judged(Validation::Indeterminate(Undecided::Clock)),
+                    judged(Validation::Indeterminate(Undecided::Anchor)),
+                ],
+            });
+            let question = question_of(&answer);
+            for asked in [
+                PLAIN,
+                Asked {
+                    checking_disabled: true,
+                    ..PLAIN
+                },
+            ] {
+                let (answer, _) = written(answer.clone(), Some(&question), asked, &policy);
+                assert_eq!(answer.rcode, Rcode::NOERROR, "{asked:?}");
+                let codes: Vec<(u16, &str)> = answer
+                    .extended
+                    .iter()
+                    .map(|e| (e.code().value(), e.text()))
+                    .collect();
+                assert_eq!(codes, [(5, "")], "{asked:?}");
+            }
         }
     }
 }
