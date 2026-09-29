@@ -2029,22 +2029,21 @@ impl DnsService {
         // Finalize. A message we cannot serialize is a bug on our side, so the
         // client gets SERVFAIL rather than silence.
         let mut replaced = false;
+        // The codes the client received, for the counter and for the row. The failure path
+        // below leaves it empty, because the failure carries no code.
+        let mut sent = Vec::new();
         let outcome = match response.write_within(out, budget) {
             Ok(written) => {
                 if written.truncated {
                     counter!(telemetry::TRUNCATED).increment(1);
                 }
-                // The codes the client received: none where the response has no OPT record,
-                // and every one unless the writer dropped them all to fit the records. Review
-                // found the first: an answer to a query with no OPT record still holds its codes.
-                if response.edns.is_some() && written.extended_errors != dns_proto::Kept::Nothing {
-                    for error in &answer.extended {
-                        counter!(
-                            telemetry::EXTENDED_ERRORS,
-                            "code" => error.code().value().to_string(),
-                        )
-                        .increment(1);
-                    }
+                sent = codes_received(
+                    &answer.extended,
+                    response.edns.is_some(),
+                    written.extended_errors,
+                );
+                for code in &sent {
+                    counter!(telemetry::EXTENDED_ERRORS, "code" => code.to_string()).increment(1);
                 }
                 Response::Answered
             }
@@ -2103,6 +2102,8 @@ impl DnsService {
                     policy: applied,
                     // The answer was replaced by a failure this server wrote, which nobody judged.
                     validation: None,
+                    // The failure carries no code.
+                    extended_errors: Vec::new(),
                 },
                 false => Outcome {
                     source,
@@ -2110,6 +2111,7 @@ impl DnsService {
                     blocked,
                     policy: applied,
                     validation,
+                    extended_errors: sent,
                 },
             };
             log.record(row_for(
@@ -4680,6 +4682,20 @@ fn validation_code(
     state.extended_error(clock, answer.rcode)
 }
 
+/// The codes a client received, by number, from the codes of the answer and what the writer did.
+///
+/// None where the response has no OPT record, because the codes go in that record. None where
+/// the writer dropped them all to fit the records. Review found the first: an answer to a query
+/// with no OPT record still holds its codes, and the counter counted them.
+fn codes_received(extended: &[ExtendedError<'_>], opt: bool, kept: dns_proto::Kept) -> Vec<u16> {
+    match (opt, kept) {
+        (false, _) | (true, dns_proto::Kept::Nothing) => Vec::new(),
+        (true, dns_proto::Kept::Whole | dns_proto::Kept::Codes) => {
+            extended.iter().map(|error| error.code().value()).collect()
+        }
+    }
+}
+
 /// The codes of one answer in the order the wire carries them, each code once
 /// (`07-dnssec-validation/06-extended-dns-errors.md`).
 ///
@@ -5026,6 +5042,8 @@ struct Outcome {
     /// Why `blocked` is empty, when it is: a name nobody blocked, or a client the policy
     /// never ran for.
     policy: state::telemetry::Policy,
+    /// The Extended DNS Error codes the client received, in wire order.
+    extended_errors: Vec<u16>,
 }
 
 /// Who asked, and the policy that client runs under.
@@ -5080,6 +5098,7 @@ fn row_for(
         blocked,
         policy,
         validation,
+        extended_errors,
     } = outcome;
     let question = request.questions.first();
     // When the query **arrived**, which is what a range query asks about. The clock
@@ -5137,6 +5156,10 @@ fn row_for(
         // The state the chain of trust judged, in one word. Empty for an answer this server wrote
         // itself and for a server with validation off (`07-dnssec-validation/01-chain-of-trust.md`).
         dnssec: validation.map(|state| state.word().to_owned()),
+        // The numbers under neither switch: a code is neither the machine nor the name. The
+        // text is not kept, because it holds the list, the rule or the note that the columns
+        // above hold under the switches (`07-dnssec-validation/06-extended-dns-errors.md`).
+        extended_errors: Some(extended_errors),
         ..state::QueryRow::new(
             arrived,
             question.map_or(0, |question| question.qtype.value()),
@@ -20663,6 +20686,48 @@ mod tests {
                 "the refusal with no OPT record counted its code"
             );
             assert_eq!(of("4"), 0);
+        }
+
+        /// The query log row holds the codes the client received, and none for the same answer
+        /// to a query with no OPT record.
+        #[tokio::test]
+        async fn the_row_holds_the_codes_the_client_received() {
+            let dir = tempfile::tempdir().expect("a directory");
+            let telemetry = query_log(dir.path());
+            let service = blocking_in(ariadne_core::Blocked::NxDomain, true)
+                .with_query_log(telemetry.log.clone());
+            let (with, _) = asked_both_ways(&service, ADS, true, "192.0.2.1").await;
+            assert_eq!(codes(&with), [15]);
+            let rows = wait_for_rows(&telemetry.store, 2);
+            // Newest first: the query with OPT went second.
+            assert_eq!(rows[0].extended_errors, Some(vec![15]));
+            assert_eq!(
+                rows[1].extended_errors,
+                Some(Vec::new()),
+                "the query with no OPT record logged a code it never received"
+            );
+        }
+
+        /// The codes received are the codes of the answer, unless the response has no OPT record
+        /// or the writer dropped every code. A test through `handle` would need an answer sized to
+        /// the byte, so the rule is held here, where `handle` reads it.
+        #[test]
+        fn the_codes_received_follow_the_writer() {
+            let extended = [
+                ExtendedError::new(InfoCode::STALE_ANSWER),
+                ExtendedError::new(InfoCode::BLOCKED).with_text("ours"),
+            ];
+            assert_eq!(
+                codes_received(&extended, true, dns_proto::Kept::Whole),
+                [3, 15]
+            );
+            assert_eq!(
+                codes_received(&extended, true, dns_proto::Kept::Codes),
+                [3, 15]
+            );
+            assert!(codes_received(&extended, true, dns_proto::Kept::Nothing).is_empty());
+            assert!(codes_received(&extended, false, dns_proto::Kept::Whole).is_empty());
+            assert!(codes_received(&[], true, dns_proto::Kept::Whole).is_empty());
         }
 
         /// An upstream that answers every name with an address and code 6, where the query
