@@ -1846,6 +1846,20 @@ mod tests {
         assert!(link.expires_at() <= now + INDETERMINATE_TTL);
     }
 
+    /// An empty list of anchors is not a deleted trust point. It trusts no key, so the root's key
+    /// set does not validate and the answer is bogus.
+    #[test]
+    fn an_empty_list_of_anchors_is_bogus() {
+        let mut world = World::new();
+        world.anchors = TrustAnchors::keys(Vec::new());
+        let (verdict, _) = world.judge(&www(&world), Speaker::Resolver);
+        assert!(
+            matches!(verdict.validation, Validation::Bogus(_)),
+            "{:?}",
+            verdict.validation
+        );
+    }
+
     /// Three causes judge nothing and ask nothing: an implausible clock, a deleted trust point and
     /// a negative trust anchor.
     #[test]
