@@ -302,6 +302,10 @@ pub struct Settings {
     /// phase 06 did. Its chain store is the ordinary route's. Each `[[forward]]` gets a store of
     /// its own, because a link one route proved says nothing true about another route's zone.
     pub dnssec: Option<Arc<resolver::Validator>>,
+    /// Every `[[negative_trust_anchor]]` of the file, active or not. The validator reads the active
+    /// entries from its own list, which the NTA task publishes. The snapshot load reads this one,
+    /// and drops every name at or below a suffix of it (`07-dnssec-validation/04-trust-anchors.md`).
+    pub negative_anchors: ariadne_core::NegativeAnchors,
 }
 
 impl Settings {
@@ -515,6 +519,7 @@ impl Default for Settings {
             groups: Arc::default(),
             zones: Arc::default(),
             dnssec: None,
+            negative_anchors: ariadne_core::NegativeAnchors::default(),
         }
     }
 }
@@ -1593,6 +1598,16 @@ impl DnsService {
             }
             read.blocks.retain(|block| !block.values.is_empty());
         }
+        // Every entry of the file, active or not. A snapshot written while an NTA acted holds
+        // answers nothing proved, and a load after the NTA ended serves them with no code 33.
+        let before = read.blocks.len();
+        let negative = &policy.settings.negative_anchors;
+        read.blocks.retain(|block| {
+            !negative
+                .iter()
+                .any(|entry| block.name.is_subdomain_of(entry.suffix()))
+        });
+        let negative_dropped = before - read.blocks.len();
         let restored = self
             .cache
             .restore(read, policy.cache_generation, || {
@@ -1602,6 +1617,7 @@ impl DnsService {
         Ok(CacheRestore {
             restored,
             denials_dropped: dropped,
+            negative_dropped,
         })
     }
 
@@ -4109,13 +4125,16 @@ impl Forwarder {
         let system_time = std::time::SystemTime::now();
         let wall = validator.wall(&request.question.name, system_time, Instant::now());
         let anchors = validator.anchors.load();
+        // One reading of the list for the whole answer, as of the anchors.
+        let negative = validator.negative.load_full();
         let mut chase = resolver::Chase::new(reply, &request.question, resolver::Speaker::Resolver);
         // Each step runs on the blocking pool, so it owns what it reads
         // (`resolver::Chase::next_blocking`).
         let step = |chase: resolver::Chase| {
-            let (validator, anchors, policy) = (
+            let (validator, anchors, negative, policy) = (
                 Arc::clone(validator),
                 Arc::clone(&anchors),
+                Arc::clone(&negative),
                 Arc::clone(policy),
             );
             let seen = seen.map(|(seen, flushes)| (seen, Arc::clone(flushes)));
@@ -4127,7 +4146,7 @@ impl Forwarder {
                     seen: seen.as_ref().map(|(seen, flushes)| (*seen, &**flushes)),
                     cuts: None,
                     wall,
-                    negative: &validator.negative,
+                    negative: &negative,
                     system_time,
                     support: validator.support,
                     failure_ttl: validator.failure_ttl,
@@ -4351,6 +4370,8 @@ pub struct CacheRestore {
     pub restored: cache::Restored,
     /// Denials of a whole name left out in the recursive mode.
     pub denials_dropped: usize,
+    /// Names left out because they are at or below a `[[negative_trust_anchor]]` of the file.
+    pub negative_dropped: usize,
 }
 
 /// Why a snapshot of the answer cache was not restored. Each one is a cold start and a log line.
@@ -11605,7 +11626,7 @@ mod tests {
             chain: Arc::new(resolver::Chain::default()),
             clock: Arc::new(clock),
             grace_names: Vec::new(),
-            negative: ariadne_core::NegativeAnchors::default(),
+            negative: Arc::default(),
             support: resolver::Support::default(),
             failure_ttl: Duration::from_secs(60),
         })
@@ -19190,6 +19211,65 @@ mod tests {
             assert_ne!(bytes(&base), bytes(&off), "the rebinding switch");
         }
 
+        /// A snapshot load drops every name at or below a `[[negative_trust_anchor]]` of the file,
+        /// an ended entry too, and keeps the names beside it. The list stays out of the identity,
+        /// so the file loads (`07-dnssec-validation/04-trust-anchors.md`).
+        #[tokio::test]
+        async fn a_snapshot_load_drops_the_tree_of_each_negative_anchor() {
+            let filled = DnsService::new();
+            for name in ["broken.example", "www.broken.example", "fine.example"] {
+                let set = RecordSet::new(vec![Record {
+                    name: Name::from_text(name).unwrap(),
+                    class: Class::IN,
+                    ttl: Ttl::new(300).unwrap(),
+                    rdata: RData::A([192, 0, 2, 7].into()),
+                }])
+                .unwrap();
+                filled.cache().insert(
+                    filled.cache_generation(),
+                    set,
+                    ariadne_core::Kept::UNCHECKED,
+                    Instant::now(),
+                );
+            }
+            let bytes = filled.cache_snapshot().expect("store_names is on");
+            let ended = std::time::UNIX_EPOCH + Duration::from_secs(1);
+            let settings = Settings {
+                negative_anchors: ariadne_core::NegativeAnchors::new(vec![
+                    ariadne_core::NegativeAnchor::new(
+                        Name::from_text("broken.example").unwrap(),
+                        ended,
+                        None,
+                        true,
+                    ),
+                ]),
+                ..Settings::default()
+            };
+            assert_eq!(
+                identity::AnswerIdentity::of(&settings).to_bytes(),
+                identity::AnswerIdentity::of(&Settings::default()).to_bytes(),
+                "the flushes do the work, so the list decides no identity"
+            );
+            let service = DnsService::new().built_with(settings);
+            let restored = service.restore_cache(bytes, || true).unwrap();
+            assert_eq!(restored.negative_dropped, 2);
+            assert_eq!(restored.restored.filed, 1);
+            let generation = service.cache_generation();
+            let at = |name: &str| {
+                service.cache().get(
+                    &ariadne_core::CacheKey::new(
+                        Name::from_text(name).unwrap(),
+                        Class::IN,
+                        generation,
+                    ),
+                    RecordType::A,
+                    Instant::now(),
+                )
+            };
+            assert!(at("fine.example").is_some());
+            assert!(at("www.broken.example").is_none());
+        }
+
         /// A forward that goes from `insecure` to `validate` moves the cache generation, and a
         /// snapshot written under the first refuses to load under the second. An answer of that
         /// suffix stored without validation has no state to serve to a validating route. The note
@@ -20512,6 +20592,43 @@ mod tests {
             let reply = answer_from(&service, &query_with_edns(wire, RecordType::A, 1232)).await;
             assert_eq!(reply.rcode(), Rcode::NOERROR);
             assert!(codes(&reply).is_empty(), "a Secure answer carried a code");
+        }
+
+        /// The validator reads the list the NTA task publishes, with no reload. Under an active
+        /// entry, a broken answer is data. After the entry ends and its tree is flushed, the same
+        /// name is SERVFAIL again (`07-dnssec-validation/04-trust-anchors.md`).
+        #[tokio::test]
+        async fn a_published_negative_anchor_acts_without_a_reload() {
+            let wire = b"\x03www\x07example\x00";
+            let (service, _) = signed_forwarding(tampered).await;
+            let validator = service.settings().dnssec.expect("the route validates");
+            validator
+                .negative
+                .store(Arc::new(ariadne_core::NegativeAnchors::new(vec![
+                    ariadne_core::NegativeAnchor::new(
+                        Name::from_text("example").unwrap(),
+                        std::time::SystemTime::now() + Duration::from_secs(3_600),
+                        None,
+                        true,
+                    ),
+                ])));
+            // A query with DO set, which is the one that gets AD where the data is Secure.
+            let reply = answer_from(&service, &query_with_dnssec(wire, RecordType::A)).await;
+            assert_eq!(reply.rcode(), Rcode::NOERROR, "under the entry");
+            assert!(!reply.answers.is_empty(), "the data");
+            assert!(
+                !reply.flags.authentic_data(),
+                "and no AD, because nothing proved it"
+            );
+
+            let example = Name::from_text("example").unwrap();
+            service.flush(&cached::Flush::Below(example.clone()));
+            validator
+                .negative
+                .store(Arc::new(ariadne_core::NegativeAnchors::default()));
+            service.flush(&cached::Flush::Below(example));
+            let reply = answer_from(&service, &query_with_edns(wire, RecordType::A, 1232)).await;
+            assert_eq!(reply.rcode(), Rcode::SERVFAIL, "after the end");
         }
 
         /// A signature that ended is code 7, fresh and from the cache.

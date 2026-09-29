@@ -1,0 +1,340 @@
+//! The NTA task: it publishes the active negative trust anchors, and flushes the tree of each entry
+//! that starts or ends.
+//!
+//! The query path reads the published list alone. It never decides for itself whether an entry
+//! stands. The task publishes the list at the start of the process, at each `until`, and at each
+//! revision that adds, removes or changes an entry. The probe that lifts an entry before its `until`
+//! is not built yet, so the set of lifts stays empty. See
+//! `docs/07-dnssec-validation/04-trust-anchors.md`.
+
+use std::collections::HashSet;
+use std::sync::Arc;
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+
+use arc_swap::ArcSwap;
+use ariadne_core::cached::Flush;
+use ariadne_core::{Clock, ClockGate, NegativeAnchor, NegativeAnchors};
+use pipeline::DnsService;
+
+/// The longest the task sleeps while the clock is trusted. A wall clock that jumps forward past an
+/// `until` ends the entry within this time. A jump backward that stays past the floor of the gate
+/// starts an ended entry again, because `until` is a time on that clock. The probe runs at the same
+/// interval, which BIND uses for the same test.
+const EVERY: Duration = Duration::from_secs(5 * 60);
+
+/// How often the task reads the gate while the clock is not trusted, so the entries start within a
+/// second of the witness. The clock task reads the witness at the same interval.
+const UNTRUSTED: Duration = Duration::from_secs(1);
+
+/// Publish the active entries of each revision into `published`, and end each entry at its
+/// `until`.
+///
+/// The receiver is taken before the task starts, so a revision published between the spawn and
+/// the first read still wakes it. The first pass reads the revision that is current then. The
+/// flushes take the lock of each cache shard in turn, so they run on the blocking pool, as a flush
+/// of the API does.
+pub fn watch(
+    service: DnsService,
+    published: Arc<ArcSwap<NegativeAnchors>>,
+    live: Arc<config::Live>,
+    clock: Arc<ClockGate>,
+) {
+    let mut revisions = live.changed();
+    tokio::spawn(async move {
+        loop {
+            let now = SystemTime::now();
+            let (active, wake) = wanted(
+                live.snapshot().server.negative_anchors(),
+                clock.clock(now, Instant::now()),
+                now,
+            );
+            let (service, into) = (service.clone(), Arc::clone(&published));
+            if tokio::task::spawn_blocking(move || publish(&service, &into, active))
+                .await
+                .is_err()
+            {
+                tracing::error!("the NTA task failed a publication, and it tries again");
+            }
+            tokio::select! {
+                () = tokio::time::sleep(wake) => {}
+                changed = revisions.changed() => {
+                    if changed.is_err() {
+                        tracing::info!(
+                            "the NTA task stopped, because no revision can follow"
+                        );
+                        return;
+                    }
+                }
+            }
+        }
+    });
+}
+
+/// The entries of `file` that act now, and how long the task sleeps before it reads them again.
+///
+/// None acts while the gate does not trust the clock. A board with no clock battery starts in
+/// 1970, and then every `until` in the file is in the future. Where the grace policy applies, a
+/// broken name fails as it does with no entry, which is the side a wrong clock must fail on. A
+/// trusted clock sleeps until the earliest `until` of the active entries, and never longer than
+/// [`EVERY`].
+fn wanted(file: &NegativeAnchors, clock: Clock, now: SystemTime) -> (NegativeAnchors, Duration) {
+    if clock.grace() {
+        return (NegativeAnchors::default(), UNTRUSTED);
+    }
+    let active = file.active(now, &HashSet::new());
+    let wake = active
+        .iter()
+        .map(|entry| entry.until().duration_since(now).unwrap_or_default())
+        .fold(EVERY, Duration::min);
+    (active, wake)
+}
+
+/// What one publication changed: the entries that started, and those that ended. An entry whose
+/// `until` or `probe` a revision changed is in both, because a lift names the whole entry. A new
+/// note alone is in neither, because it changes no answer.
+#[derive(Debug, Default, PartialEq, Eq)]
+struct Change {
+    started: Vec<NegativeAnchor>,
+    ended: Vec<NegativeAnchor>,
+}
+
+/// Whether two entries decide the same answers: all but the note.
+fn same_effect(one: &NegativeAnchor, other: &NegativeAnchor) -> bool {
+    one.suffix() == other.suffix() && one.until() == other.until() && one.probe() == other.probe()
+}
+
+/// Put `active` in force, with the flushes in the two orders of the design.
+///
+/// At an end, the tree holds Insecure entries that no proof stands behind. So the tree is flushed,
+/// the list is published, and the tree is flushed again. A query before the publish still runs
+/// under the entry, and the second flush removes what it stored. At a start, the tree holds the
+/// failures from before. The list is published first and the tree is flushed after, so a query
+/// between the two gets the failure it got a moment before. Each flush moves `Flushes`, so a
+/// resolution in flight across the change stores nothing, apart from the short window each flush
+/// has of its own (`ariadne_core::cached`).
+///
+/// Nothing is published where nothing changed. An entry written in another order in the file is
+/// the same entry, and the longest match does not read the order. A list that differs only in a
+/// note is published with no flush, so the published list holds the note the file holds.
+fn publish(
+    service: &DnsService,
+    published: &ArcSwap<NegativeAnchors>,
+    active: NegativeAnchors,
+) -> Change {
+    let before = published.load_full();
+    let change = Change {
+        started: active
+            .iter()
+            .filter(|entry| !before.iter().any(|old| same_effect(old, entry)))
+            .cloned()
+            .collect(),
+        ended: before
+            .iter()
+            .filter(|old| !active.iter().any(|entry| same_effect(entry, old)))
+            .cloned()
+            .collect(),
+    };
+    if change.started.is_empty() && change.ended.is_empty() {
+        if *before != active {
+            published.store(Arc::new(active));
+        }
+        return change;
+    }
+    for entry in &change.ended {
+        service.flush(&Flush::Below(entry.suffix().clone()));
+    }
+    published.store(Arc::new(active));
+    // One flush per tree. A changed entry ends and starts at the same suffix.
+    let mut trees = Vec::new();
+    for entry in change.ended.iter().chain(&change.started) {
+        if !trees.contains(&entry.suffix()) {
+            trees.push(entry.suffix());
+        }
+    }
+    for suffix in trees {
+        service.flush(&Flush::Below(suffix.clone()));
+    }
+    for entry in &change.ended {
+        tracing::info!(
+            suffix = %entry.suffix(),
+            until = unix(entry.until()),
+            "a negative trust anchor ended, so the names under it are validated again"
+        );
+    }
+    for entry in &change.started {
+        tracing::info!(
+            suffix = %entry.suffix(),
+            until = unix(entry.until()),
+            note = entry.note().unwrap_or(""),
+            "a negative trust anchor started, so the names under it are not validated"
+        );
+    }
+    change
+}
+
+/// Seconds since 1970, for a log line. The file refuses a time before 1970.
+fn unix(at: SystemTime) -> u64 {
+    at.duration_since(UNIX_EPOCH).unwrap_or_default().as_secs()
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used, clippy::expect_used)]
+mod tests {
+    use super::*;
+    use dns_proto::{Class, Name, RData, Record, RecordType, Ttl};
+    use std::time::Instant;
+
+    fn entry(suffix: &str, until: SystemTime) -> NegativeAnchor {
+        NegativeAnchor::new(Name::from_text(suffix).unwrap(), until, None, true)
+    }
+
+    /// A service whose cache holds an A record at each name.
+    fn filled(names: &[&str]) -> DnsService {
+        let service = DnsService::new();
+        for name in names {
+            let set = ariadne_core::RecordSet::new(vec![Record {
+                name: Name::from_text(name).unwrap(),
+                class: Class::IN,
+                ttl: Ttl::new(300).unwrap(),
+                rdata: RData::A([192, 0, 2, 7].into()),
+            }])
+            .unwrap();
+            service.cache().insert(
+                service.cache_generation(),
+                set,
+                ariadne_core::Kept::UNCHECKED,
+                Instant::now(),
+            );
+        }
+        service
+    }
+
+    fn cached(service: &DnsService, name: &str) -> bool {
+        let key = ariadne_core::CacheKey::new(
+            Name::from_text(name).unwrap(),
+            Class::IN,
+            service.cache_generation(),
+        );
+        service
+            .cache()
+            .get(&key, RecordType::A, Instant::now())
+            .is_some()
+    }
+
+    /// The task wakes at the earliest `until`, and at least every 5 minutes.
+    #[test]
+    fn the_task_wakes_at_the_next_until() {
+        let now = UNIX_EPOCH + Duration::from_secs(1_000_000);
+        let wake = |file: &NegativeAnchors| wanted(file, Clock::Synchronized, now).1;
+        assert_eq!(wake(&NegativeAnchors::default()), EVERY);
+        let list = NegativeAnchors::new(vec![
+            entry("a.example", now + Duration::from_secs(90)),
+            entry("b.example", now + Duration::from_secs(30)),
+        ]);
+        assert_eq!(wake(&list), Duration::from_secs(30));
+        let far = NegativeAnchors::new(vec![entry("a.example", now + 2 * EVERY)]);
+        assert_eq!(wake(&far), EVERY);
+        assert_eq!(
+            wanted(&far, Clock::Assumed, now).0,
+            far,
+            "an assumed clock is trusted"
+        );
+    }
+
+    /// No entry acts while the gate does not trust the clock, and the task reads the gate again a
+    /// second later. A clock in 1970 puts every `until` in the future, and that must not take a
+    /// name out of validation.
+    #[test]
+    fn no_entry_acts_while_the_clock_is_not_trusted() {
+        let now = UNIX_EPOCH + Duration::from_secs(60);
+        let file = NegativeAnchors::new(vec![entry("broken.example", now + EVERY)]);
+        for clock in [Clock::Wrong, Clock::Unconfirmed] {
+            let (active, wake) = wanted(&file, clock, now);
+            assert!(active.is_empty(), "{clock:?}");
+            assert_eq!(wake, UNTRUSTED);
+        }
+    }
+
+    /// A start publishes the entry and flushes its tree. The names beside it stay.
+    #[test]
+    fn a_start_publishes_and_flushes_the_tree() {
+        let service = filled(&["www.broken.example", "fine.example"]);
+        let published = ArcSwap::from_pointee(NegativeAnchors::default());
+        let seen = service.flushes().seen();
+        let until = SystemTime::now() + Duration::from_secs(3_600);
+        let active = NegativeAnchors::new(vec![entry("broken.example", until)]);
+        let change = publish(&service, &published, active.clone());
+        assert_eq!(change.started, vec![entry("broken.example", until)]);
+        assert!(change.ended.is_empty());
+        assert_eq!(**published.load(), active);
+        assert!(!cached(&service, "www.broken.example"));
+        assert!(cached(&service, "fine.example"));
+        assert!(
+            service.flushes().since(seen),
+            "the count of flushes moved, which a resolution in flight reads before it stores"
+        );
+    }
+
+    /// An end publishes the list without the entry and flushes its tree, so no Insecure answer the
+    /// entry stored outlives it.
+    #[test]
+    fn an_end_flushes_and_publishes() {
+        let until = SystemTime::now() + Duration::from_secs(3_600);
+        let service = filled(&["www.broken.example", "fine.example"]);
+        let published =
+            ArcSwap::from_pointee(NegativeAnchors::new(vec![entry("broken.example", until)]));
+        let change = publish(&service, &published, NegativeAnchors::default());
+        assert_eq!(change.ended, vec![entry("broken.example", until)]);
+        assert!(published.load().is_empty());
+        assert!(!cached(&service, "www.broken.example"));
+        assert!(cached(&service, "fine.example"));
+    }
+
+    /// A revision that changes the `until` of an entry ends the old entry and starts the new one.
+    /// The same list again changes nothing and flushes nothing.
+    #[test]
+    fn a_changed_entry_ends_and_starts_and_the_same_list_does_nothing() {
+        let first = SystemTime::now() + Duration::from_secs(3_600);
+        let later = first + Duration::from_secs(3_600);
+        let service = DnsService::new();
+        let published = ArcSwap::from_pointee(NegativeAnchors::new(vec![
+            entry("broken.example", first),
+            entry("other.example", first),
+        ]));
+        let active = NegativeAnchors::new(vec![
+            entry("other.example", first),
+            entry("broken.example", later),
+        ]);
+        let change = publish(&service, &published, active.clone());
+        assert_eq!(change.ended, vec![entry("broken.example", first)]);
+        assert_eq!(change.started, vec![entry("broken.example", later)]);
+
+        let seen = service.flushes().seen();
+        let same = publish(&service, &published, active);
+        assert_eq!(same, Change::default());
+        assert!(!service.flushes().since(seen));
+    }
+
+    /// A new note alone is published and flushes nothing, because it changes no answer.
+    #[test]
+    fn a_new_note_is_published_with_no_flush() {
+        let until = SystemTime::now() + Duration::from_secs(3_600);
+        let service = filled(&["www.broken.example"]);
+        let published =
+            ArcSwap::from_pointee(NegativeAnchors::new(vec![entry("broken.example", until)]));
+        let noted = NegativeAnchors::new(vec![NegativeAnchor::new(
+            Name::from_text("broken.example").unwrap(),
+            until,
+            Some("DS at the parent matches no key".to_owned()),
+            true,
+        )]);
+        let seen = service.flushes().seen();
+        assert_eq!(
+            publish(&service, &published, noted.clone()),
+            Change::default()
+        );
+        assert_eq!(**published.load(), noted);
+        assert!(!service.flushes().since(seen));
+        assert!(cached(&service, "www.broken.example"));
+    }
+}

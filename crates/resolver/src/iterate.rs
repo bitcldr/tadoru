@@ -1992,10 +1992,13 @@ impl Iteration {
     ) -> (Chase, Result<Verdict, IterationError>) {
         let validator = Arc::clone(&judging.validator);
         let anchors = validator.anchors.load();
+        // One reading of the list for the whole answer, as of the anchors.
+        let negative = validator.negative.load_full();
         // Each step runs on the blocking pool, so it owns what it reads (`Chase::next_blocking`).
         let step = |chase: Chase| {
             let validator = Arc::clone(&validator);
             let anchors = Arc::clone(&anchors);
+            let negative = Arc::clone(&negative);
             let delegations = Arc::clone(&self.delegations);
             let flushes = self.flushes.clone();
             let (wall, system_time, seen) = (judging.wall, judging.system_time, judging.seen);
@@ -2006,7 +2009,7 @@ impl Iteration {
                     chains: &chains,
                     cuts: Some(&delegations),
                     wall,
-                    negative: &validator.negative,
+                    negative: &negative,
                     system_time,
                     support: validator.support,
                     failure_ttl: validator.failure_ttl,
@@ -2867,7 +2870,7 @@ mod tests {
             chain: Arc::new(crate::chain::Chain::default()),
             clock: Arc::new(clock),
             grace_names: Vec::new(),
-            negative: ariadne_core::NegativeAnchors::default(),
+            negative: Arc::default(),
             support: crate::keys::Support::default(),
             failure_ttl: Duration::from_secs(60),
         })

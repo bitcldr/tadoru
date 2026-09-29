@@ -664,15 +664,17 @@ impl Iteration {
         let system_time = std::time::SystemTime::now();
         let wall = validator.wall(&root, system_time, Instant::now());
         let anchors = validator.anchors.load();
+        let negative = validator.negative.load_full();
         let scratch = Arc::new(Chain::default());
         loop {
             if Deadline::now() >= deadline {
                 return (chase, Err(PrimingError::DeadlineSpent));
             }
             // On the blocking pool, as the walk does it, so the step owns what it reads.
-            let (validator, anchors, scratch) = (
+            let (validator, anchors, negative, scratch) = (
                 Arc::clone(validator),
                 Arc::clone(&anchors),
+                Arc::clone(&negative),
                 Arc::clone(&scratch),
             );
             let stepped = chase
@@ -683,7 +685,7 @@ impl Iteration {
                         chains: &chains,
                         cuts: None,
                         wall,
-                        negative: &validator.negative,
+                        negative: &negative,
                         system_time,
                         support: validator.support,
                         failure_ttl: validator.failure_ttl,

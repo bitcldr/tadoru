@@ -81,7 +81,8 @@ pub const SNAPSHOT_LAST_WRITE: &str = "dns_cache_snapshot_last_write_timestamp_s
 pub const SNAPSHOT_REFUSED: &str = "dns_cache_snapshot_refused_total";
 
 /// What a restore did, labelled `result`: `restored`, `expired`, `denial_dropped`,
-/// `not_admitted` and `flushed`.
+/// `negative_dropped`, `not_admitted` and `flushed`. `negative_dropped` counts names, because
+/// the load drops every name at or below a negative trust anchor whole.
 pub const RESTORED: &str = "dns_cache_restored_total";
 
 /// Flushes of the cache, labelled `reach`: [`REACH_NAME`], [`REACH_BELOW`] or [`REACH_ALL`]
