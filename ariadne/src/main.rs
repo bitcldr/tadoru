@@ -539,12 +539,14 @@ fn start(args: &Args) -> Result<(), Box<dyn std::error::Error>> {
     // The RFC 5011 state of the root, from `trust-anchors.toml` merged with the keys of this build.
     // The owner lock is held, so this process is the file's one writer. The floored clock is the
     // one the built-in keys are judged by (`07-dnssec-validation/04-trust-anchors.md`).
-    let root_keys = anchors::open(
-        &roots.state.path,
-        clock::floored(std::time::SystemTime::now()),
-    );
+    let started = clock::floored(std::time::SystemTime::now());
+    let root_keys = anchors::open(&roots.state.path, started);
     // What every validator reads. The anchor task is the one writer.
-    let trust_anchors = Arc::new(resolver::Anchors::new(root_keys.0.anchors()));
+    let trust_anchors = Arc::new(resolver::Anchors::new(root_keys.tracker.anchors()));
+    // What the anchor task last knew, for the health report. The task is the one writer.
+    let anchor_report = Arc::new(arc_swap::ArcSwap::from_pointee(anchors::first_report(
+        &root_keys,
+    )));
     // The entries a probe lifted. The NTA task is the one writer, and the health report reads it.
     let lifted: Arc<arc_swap::ArcSwap<HashSet<ariadne_core::NegativeAnchor>>> = Arc::default();
     {
@@ -563,6 +565,7 @@ fn start(args: &Args) -> Result<(), Box<dyn std::error::Error>> {
         anchors::watch(
             &roots.state.path,
             root_keys,
+            Arc::clone(&anchor_report),
             Arc::clone(&trust_anchors),
             service.clone(),
             Arc::clone(&live),
@@ -855,6 +858,7 @@ fn start(args: &Args) -> Result<(), Box<dyn std::error::Error>> {
             signatures: &signatures,
             clock: &clock,
             lifted: &lifted,
+            anchors: &anchor_report,
         },
         &roots.runtime.path,
         stopping,
@@ -1644,6 +1648,8 @@ struct Serving<'a> {
     clock: &'a Arc<ariadne_core::ClockGate>,
     /// The negative trust anchors a probe lifted, for the health report.
     lifted: &'a Arc<arc_swap::ArcSwap<HashSet<ariadne_core::NegativeAnchor>>>,
+    /// What the anchor task last knew about the root keys, for the health report.
+    anchors: &'a Arc<arc_swap::ArcSwap<ariadne_core::AnchorReport>>,
 }
 
 async fn run(
@@ -1664,6 +1670,7 @@ async fn run(
         signatures,
         clock,
         lifted,
+        anchors,
     } = serving;
     let snapshot = live.snapshot();
     let listen = snapshot
@@ -1750,6 +1757,7 @@ async fn run(
         signatures: Some(Arc::clone(signatures)),
         clock: Some(Arc::clone(clock)),
         lifted: Arc::clone(lifted),
+        anchors: Some(Arc::clone(anchors)),
     };
     // Outside the refresh-task block below, because the switch exists whether or not anything
     // is keeping a list current.
