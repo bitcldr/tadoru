@@ -434,8 +434,8 @@ pub enum Unproven {
     MixedParameters,
     /// NSEC3 with more iterations than `MAX_ITERATIONS`, whose signature passed.
     Iterations(u16),
-    /// The resolution spent its hash budget before the proof ended.
-    Budget,
+    /// The resolution's crypto budget stopped the proof, at this bound.
+    Budget(CryptoLimit),
 }
 
 /// The sets of the evidence that prove a claim, if their signatures pass, and
@@ -479,13 +479,13 @@ signature passed. That is the order RFC 9276 section 3.2 requires.
 
 The outcomes map to the `Validation` states of `01-chain-of-trust.md` in one match, in `denial`:
 
-| Outcome                | State                            | Extended DNS Error      |
-| ---------------------- | -------------------------------- | ----------------------- |
-| `Proof::Proven`        | `Secure`                         | none                    |
-| `Proof::OptOut`        | `Insecure(Unsigned::OptOut)`     | none                    |
-| `Unproven::Iterations` | `Insecure(Unsigned::Iterations)` | 27                      |
-| `Unproven::Budget`     | `Bogus(Fault::Budget)`           | 6, with the limit named |
-| every other `Unproven` | `Bogus(Fault::NsecMissing)`      | 12, NSEC Missing        |
+| Outcome                   | State                            | Extended DNS Error      |
+| ------------------------- | -------------------------------- | ----------------------- |
+| `Proof::Proven`           | `Secure`                         | none                    |
+| `Proof::OptOut`           | `Insecure(Unsigned::OptOut)`     | none                    |
+| `Unproven::Iterations`    | `Insecure(Unsigned::Iterations)` | 27                      |
+| `Unproven::Budget(limit)` | `Bogus(Fault::Budget(limit))`    | 6, with the limit named |
+| every other `Unproven`    | `Bogus(Fault::NsecMissing)`      | 12, NSEC Missing        |
 
 `Unsigned::OptOut` and `Unsigned::Iterations` are two variants that `01-chain-of-trust.md` adds to
 its enum, under those names, for this file. Each is a way of knowing that no chain covers a name. The query log and code
@@ -658,8 +658,10 @@ open to a forged denial, as an unsigned zone is.
 The budget counts SHA-1 calls, because that is the work. A hash of `k` iterations is `k + 1`
 calls. One resolution gets 2400 calls. That is sixteen hashes at 150 iterations, or 2400 at zero.
 The count is a fourth bound in `CryptoBudget` of `02-signature-validation.md`. That file adds
-`CryptoLimits::hashes` and `Limit::Hashes` for it (ADR-048). The walk and the forwarder already carry that budget,
-one per resolution. A spent count ends the proof with `Unproven::Budget`. Later proofs of the same
+`CryptoLimits::hashes` and `CryptoLimit::Hashes` for it (ADR-048). The walk and the forwarder already carry that budget,
+one per resolution. A spent budget ends the proof with `Unproven::Budget`, which names the first
+bound the resolution reached. That is `hashes`, or a bound that a signature check reached before
+the proof. Later proofs of the same
 resolution then end the same way at no cost, as with that file's other bounds.
 
 The NSEC3 hash is SHA-1 whatever `dnssec_sha1` says. That setting of `02-signature-validation.md`

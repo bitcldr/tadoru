@@ -671,16 +671,16 @@ client gets. A deleted trust point above the name gives `Undecided::Anchor`, and
 
 A hostile zone can make a chain long and a signature slow. This file bounds the questions, and
 `02-signature-validation.md` bounds the crypto work (ADR-048). A spent crypto budget is
-`Bogus(Fault::Budget)`: Extended DNS Error 6, with the limit named in the extra text. It is held as
-a failure entry like any other Bogus answer.
+`Bogus(Fault::Budget(limit))`: Extended DNS Error 6, with the limit named in the extra text. It is
+held as a failure entry like any other Bogus answer.
 
 - One chase asks 24 chain questions at most, `MOST_QUESTIONS`. A chain from the root to a zone
   twelve cuts deep then fits cold. The reverse tree of IPv6 is the deepest real case, at about
   seven cuts. A question asked again before its reply counts once.
 - The crypto budget of one resolution goes into each chase with `Chase::with_budget` and comes
   back with `Chase::into_budget`, so the chases of one walk share it. A zone that ends
-  `Bogus(Fault::Budget)` leaves no link in the store, because the spent budget is the resolution's,
-  not the zone's.
+  `Bogus(Fault::Budget(_))` leaves no link in the store, because the spent budget is the
+  resolution's, not the zone's.
 - A link proved under `Wall::Unconfirmed` lives `INDETERMINATE_TTL` at most, as the answer does.
 - In the walk, each chain question also spends from the walk's own query budget, the 64 queries of
   `05-recursive-resolver/01-iterative-resolution.md`. The chain is part of the resolution.
@@ -1239,7 +1239,7 @@ Each row is an interface. The shape is this file's proposal, and the owner decid
 | ---------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `02-signature-validation.md` | `ZoneKeys::verify(set, signatures, now, budget) -> Result<Verified, Unverified>`. `Verified` carries `ttl`, `expiration` and `expansion`. A signature by an unknown key is passed over (RFC 6840 section 5.12)                                                                                                 |
 | `02-signature-validation.md` | `CandidateKeys::match_ds` and `match_anchor`, answering `DsMatch`: `Matched(EntryKeys)`, `Unsupported(UnsupportedWhy)` or `Unmatched(Unmatched)`. `EntryKeys::authenticate` for the apex DNSKEY set. `Dnskey::key_tag()` in `dns-proto`                                                                    |
-| `02-signature-validation.md` | The `CryptoBudget`. `Unverified::Spent` becomes `Bogus(Fault::Budget)`, with EDE 6 and the limit named in the extra text                                                                                                                                                                                       |
+| `02-signature-validation.md` | The `CryptoBudget`. `Unverified::Spent` becomes `Bogus(Fault::Budget(limit))`, with EDE 6 and the limit named in the extra text                                                                                                                                                                                |
 | `03-denial-of-existence.md`  | A proof of no DS at a name, read with the parent's keys. It says whether the name is a cut (RFC 6840 section 4.4), and whether it is an opt-out span                                                                                                                                                           |
 | `03-denial-of-existence.md`  | The judgement of an NXDOMAIN or NODATA, and of the closer name for a wildcard, with `Fault::NsecMissing`. What `Denial` keeps as its proof                                                                                                                                                                     |
 | `03-denial-of-existence.md`  | Typed NSEC, NSEC3 and NSEC3PARAM in `dns-proto`, and those two types in the DO rule of `Reached::keeps`                                                                                                                                                                                                        |
