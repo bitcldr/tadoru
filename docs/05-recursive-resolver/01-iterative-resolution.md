@@ -868,9 +868,9 @@ goes to that forward in either mode. A denial the walk cached for its parent say
 what the router there holds. Review found the first version reading the reach for every
 route of the recursive mode.
 
-A query with the DO bit gets no signatures in this mode, because the reader keeps none. A client
-that checks DNSSEC signatures itself can refuse such an answer, and `manual/configuration.md`
-says so. Phase 07 carries the signatures and checks them.
+Phase 05 gave a query with the DO bit no signatures in this mode, because the reader kept none.
+Phase 07 keeps the signatures over each record that the reader keeps, and checks them
+(`07-dnssec-validation/01-chain-of-trust.md`).
 The pipeline's tests serve a root on loopback through `Iteration::with_route`. Only the
 `test-routes` feature of `resolver` builds it, and only a dev-dependency turns that on.
 

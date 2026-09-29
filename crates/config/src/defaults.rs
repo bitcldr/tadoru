@@ -254,10 +254,9 @@ const SERVER: &str = r#"#: server.toml - how this server resolves.
 #: hands it to the forwarders above. recurse walks from the root down to the
 #: servers that hold the name, and needs no forwarders at all.
 #:
-#: forward is the default, because this build does not yet check the signatures
-#: of an answer it walked to. A forwarder that validates does. recurse beside a
-#: forwarders list that names anything is refused, because the file then says
-#: two things.
+#: forward is the default, because nobody compared the checks of a walk with
+#: those of another validator yet. recurse beside a forwarders list that names
+#: anything is refused, because the file then says two things.
 
 # resolution = "forward"
 
