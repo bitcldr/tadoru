@@ -149,8 +149,8 @@ it drops a record. `core` turns a validation state into a code. `pipeline` decid
 and puts them all on the response. `state` keeps the codes in the query log row, and `api` returns
 them.
 
-Part of this landed. The option, the writer, the mapping in `core` and codes 18 and 20 on the wire
-are built. The other codes of the table below are not sent yet, and the tasks list them. So
+Part of this landed. The option, the writer, the mapping in `core`, and codes 4, 15, 18 and 20 on
+the wire are built. The other codes of the table below are not sent yet, and the tasks list them. So
 [RFC 8914](https://datatracker.ietf.org/doc/html/rfc8914) is `partial` in the index.
 
 ### The option in `dns-proto`
@@ -420,7 +420,9 @@ passed: Vec<ariadne_core::NegativeAnchor>,
 Each code is pushed where the fact that causes it is known, as `blocked`, `costly` and `limited`
 are today. `Answer::with_extended` pushes a code with no text:
 
-- `Answer::blocked`, `built_in_answer` and `cloaked` push code 4 or 15.
+- `Answer::blocked` and `built_in_answer` push code 4 or 15, with `Answer::with_block_code`. That
+  method reads the records of the answer it is called on, and takes the text as a closure. `cloaked`
+  and the chase out of a local zone get the code from the `Answer::blocked` they call.
 - `decide` pushes code 18 on the REFUSED for a client outside `allow_recursion`.
 - `ask_elsewhere` pushes code 20 on the REFUSED for RD clear. It also pushes code 20 on the
   NXDOMAIN it returns where no upstream exists at all. That NXDOMAIN stays as it is, and the code
@@ -605,6 +607,17 @@ and review found an allocation there once already (`04-blocking-responses.md`). 
 built only where the query carries an OPT record and `block_report` is on. A task below measures
 the blocked path before and after.
 
+As built, `Answer::blocked` takes a `Report` in place of the `block_report` flag. It holds two
+facts: whether `block_report` is on, and whether the query carries an OPT record. The first decides
+the TXT report and the text of the code. The second decides whether a code is pushed at all, so a
+query with no OPT record allocates nothing for it. A TXT report and its code share one string,
+which `report_record` builds once. A local alias to a blocked target keeps the code of the block,
+with the aliases of the zone in front of it. The code says whether the block made a record up, and
+the aliases are data of the zone. So an NXDOMAIN after an alias carries code 15. Review found this
+case. A NOERROR block on that path goes through the answer-side test again, which replaces it.
+`04-blocking-and-first-deploy/08-cname-cloaking.md` holds that task, because the second block
+predates the codes.
+
 ### Codes 18 and 20
 
 Two REFUSED answers carry a code, and each one has a different fix for the operator.
@@ -758,10 +771,13 @@ SERVFAIL.
       constructor. `handle` writes the codes into the OPT record after the client subnet option. A
       test holds that a query with no OPT record gets none, and that a code changes no response
       code and no flag.
-- [ ] Code 4 or 15 in `Answer::blocked`, `built_in_answer` and `cloaked`, chosen by whether the
+- [x] Code 4 or 15 in `Answer::blocked`, `built_in_answer` and `cloaked`, chosen by whether the
       answer holds records, with the report as text where `block_report` is on. The text is built
-      only where the query carries an OPT record. The blocked path measured before and after, with
-      the result in `docs/99-reference/benchmarks.md`.
+      only where the query carries an OPT record.
+- [ ] The blocked path measured before and after the code, with the result in
+      `docs/99-reference/benchmarks.md` (needs `dnsperf`, which the machine of this change does
+      not have). The run is `bench/run.sh load --local --loads blocked` at the commit before
+      the code and at the commit of it.
 - [x] Code 18 on the REFUSED of `decide` for a client outside `allow_recursion`, over a connection
       only. Code 20 on the
       REFUSED of `ask_elsewhere` for RD clear, and on its NXDOMAIN where no upstream exists.
@@ -788,7 +804,7 @@ SERVFAIL.
 - [ ] `manual/troubleshooting.md`: a section that lists every code in the table above, what it
       means for the operator, and what to do. It names code 33 as the NTA the operator set. Codes
       18 and 20 are there already, in the sections on the refusals they explain.
-- [ ] `manual/blocking.md`: a blocked answer carries code 4 or 15, and its text follows
+- [x] `manual/blocking.md`: a blocked answer carries code 4 or 15, and its text follows
       `block_report`.
 - [ ] `docs/00-project/03-rfc-index.md`: RFC 8914 and draft-farrokhi-dnsop-ede-nta move to
       `partial` as the first codes land, and to `done` where every task above is done. This

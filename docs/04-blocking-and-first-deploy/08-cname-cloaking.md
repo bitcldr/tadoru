@@ -343,6 +343,12 @@ about. `resolver::cacheable` treats a loop the same way.
       this server repaired. `resolver::cacheable` keeps nothing from that shape, and this path serves
       it. The refusal belongs with the task above, because both are answers no rule can be read
       against. Found by review.
+- [ ] A local alias to a blocked target is blocked once. The chase out of a local zone blocks the
+      target and keeps the aliases in front. For a NOERROR block, the answer-side test then walks
+      that answer, blocks the same target again and counts it a second time. Its answer replaces the
+      first, so the aliases of the zone are lost. The fix is one owner for the block: the test skips
+      an answer that is `Source::Blocked` already, or the chase leaves the block to the test. Found
+      by the review of `07-dnssec-validation/06-extended-dns-errors.md`.
 
 ## Testing
 

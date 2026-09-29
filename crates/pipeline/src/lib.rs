@@ -1926,7 +1926,9 @@ impl DnsService {
                 let answer = with_held(answer, Asked::of(&request));
                 let answer = match applied {
                     state::telemetry::Policy::Applied if recursion => {
-                        self.cloaked(&request.questions[0], answer, asker.group, &policy, &held)
+                        let option = request.edns.is_some();
+                        let question = &request.questions[0];
+                        self.cloaked(question, answer, asker.group, &policy, &held, option)
                     }
                     _ => answer,
                 };
@@ -2308,7 +2310,14 @@ impl DnsService {
         // A dynamic update or a two-question message never reaches here, because the checks
         // above answer those. A blocked answer to one of them is a protocol error dressed as
         // policy.
-        self.blocked(question, ctx.client.ip(), asker.group, policy, held)
+        self.blocked(
+            question,
+            ctx.client.ip(),
+            asker.group,
+            policy,
+            held,
+            request.edns.is_some(),
+        )
     }
 
     /// Everything the blocking test let through: the local zone this server holds, or the
@@ -2564,6 +2573,7 @@ impl DnsService {
                 deciding.asker.group,
                 policy,
                 deciding.held,
+                request.edns.is_some(),
             )
         {
             // The aliases stay in front of it. They are this server's own data and they are true,
@@ -2746,6 +2756,7 @@ impl DnsService {
         group: &Group,
         policy: &Arc<Policy>,
         held: &blocklist::Sources,
+        option: bool,
     ) -> (Option<Answer<'a>>, state::telemetry::Policy) {
         let blocking = &policy.settings.blocking;
         // Bypass first, whatever else the file names: a client in it reads `bypassed` even
@@ -2772,7 +2783,7 @@ impl DnsService {
         // the group.
         if let Some(kind) = built_in(&question.name, group) {
             return (
-                Some(self.built_in_answer(kind, group, policy)),
+                Some(self.built_in_answer(kind, group, policy, option)),
                 state::telemetry::Policy::Applied,
             );
         }
@@ -2784,7 +2795,7 @@ impl DnsService {
 
         match hit_of(&question.name, question.qtype, group, blocking, held) {
             Some(hit) => (
-                Some(self.blocked_answer(question, &hit, group, policy)),
+                Some(self.blocked_answer(question, &hit, group, policy, option)),
                 state::telemetry::Policy::Applied,
             ),
             // Allowed by a rule and unlisted are the same answer here: the query goes on the
@@ -2817,6 +2828,7 @@ impl DnsService {
         group: &Group,
         policy: &Policy,
         held: &blocklist::Sources,
+        option: bool,
     ) -> Answer<'a> {
         let blocking = &policy.settings.blocking;
         if !group.cname_blocking {
@@ -2856,7 +2868,7 @@ impl DnsService {
             let Some(hit) = hit_of(target, question.qtype, group, blocking, held) else {
                 continue;
             };
-            let mut blocked = self.blocked_answer(question, &hit, group, policy);
+            let mut blocked = self.blocked_answer(question, &hit, group, policy, option);
             // Which name matched, and the chain it sits in. Filled here rather than in
             // `Answer::blocked`, because the first test has no chain to report.
             if let Some(carried) = blocked.blocked.as_mut()
@@ -2916,6 +2928,7 @@ impl DnsService {
         hit: &Hit<'_>,
         group: &Group,
         policy: &Policy,
+        option: bool,
     ) -> Answer<'a> {
         count_blocked(hit.held_by(), group, policy);
         Answer::blocked(
@@ -2933,7 +2946,10 @@ impl DnsService {
             // tells a device (`06-client-groups.md`).
             group.blocked,
             policy.settings.blocking.ttl,
-            policy.settings.blocking.report,
+            Report {
+                on: policy.settings.blocking.report,
+                option,
+            },
         )
     }
 
@@ -2947,7 +2963,13 @@ impl DnsService {
     /// It takes no [`Hit`], because there is none. No list holds the name, no operator wrote the
     /// rule, and the mode of the group says nothing about it. So the three things a hit answers are
     /// all absent here, and the log row says so (`09-bypass-prevention.md`).
-    fn built_in_answer<'a>(&self, kind: BuiltIn, group: &Group, policy: &Policy) -> Answer<'a> {
+    fn built_in_answer<'a>(
+        &self,
+        kind: BuiltIn,
+        group: &Group,
+        policy: &Policy,
+        option: bool,
+    ) -> Answer<'a> {
         // The same counter as a blocked name, under a label of its own, so an operator reading
         // "why is Firefox not using DNS over HTTPS" finds the answer in the metrics as well as in
         // the log.
@@ -2966,6 +2988,13 @@ impl DnsService {
             }),
             ..Answer::code(Rcode::NXDOMAIN)
         }
+        .with_block_code(
+            Report {
+                on: policy.settings.blocking.report,
+                option,
+            },
+            || kind.report(),
+        )
     }
 
     async fn resolve(
@@ -5336,6 +5365,15 @@ impl BuiltIn {
             Self::PrivateRelay => "(private-relay)",
         }
     }
+
+    /// The extra text of the Extended DNS Error on this answer, where `block_report` is on. It
+    /// names the origin with the words the query log uses (`06-extended-dns-errors.md`).
+    const fn report(self) -> &'static str {
+        match self {
+            Self::Canary => "blocked by ariadne: canary",
+            Self::PrivateRelay => "blocked by ariadne: private-relay",
+        }
+    }
 }
 
 /// Which built-in answer covers this name, if any.
@@ -6064,8 +6102,26 @@ fn report_of(hit: &Hit<'_>) -> String {
     text
 }
 
-/// The TXT record a blocked name answers with, where the report is on.
-fn report_record<'a>(question: &Question<'a>, hit: &Hit<'_>, ttl: Ttl) -> Record<'a> {
+/// What a blocked answer tells the client about the rule that blocked it.
+///
+/// Two facts, because each one decides a different part. `block_report` decides whether a TXT
+/// question reads the report and whether the Extended DNS Error carries it as its text. The OPT
+/// record of the query decides whether a code goes out at all, because the code travels in the OPT
+/// record of the response and a query with none gets none. The code and its text are built only
+/// where one goes out, because a blocked answer comes from memory (`06-extended-dns-errors.md`).
+#[derive(Debug, Clone, Copy)]
+struct Report {
+    /// `block_report` is on.
+    on: bool,
+    /// The query carries an OPT record.
+    option: bool,
+}
+
+/// The TXT record a blocked name answers with, where the report is on, and the report it holds.
+///
+/// The report comes back as well, because the Extended DNS Error of the answer carries the same
+/// sentence, and building it once is the cheaper way (`06-extended-dns-errors.md`).
+fn report_record<'a>(question: &Question<'a>, hit: &Hit<'_>, ttl: Ttl) -> (Record<'a>, String) {
     let text = report_of(hit);
     let mut bytes = Vec::with_capacity(text.len() + 1);
     bytes.push(u8::try_from(text.len()).expect("cut to 255 octets or fewer above"));
@@ -6073,7 +6129,7 @@ fn report_record<'a>(question: &Question<'a>, hit: &Hit<'_>, ttl: Ttl) -> Record
     let txt = TxtData::new(&bytes)
         .expect("one length-prefixed string")
         .into_owned();
-    blocked_record(question, RData::Txt(txt), ttl)
+    (blocked_record(question, RData::Txt(txt), ttl), text)
 }
 
 /// How long a blocked answer lives where nothing says otherwise.
@@ -6166,6 +6222,29 @@ impl<'a> Answer<'a> {
         self
     }
 
+    /// The same answer with the Extended DNS Error of a block, where the query carries an OPT
+    /// record. Code 4 (Forged Answer) where the answer holds records, and code 15 (Blocked) where
+    /// it holds none (RFC 8914 section 4.5). The answer reads which of the two it is, so no caller
+    /// chooses the code. `text` runs only where a code goes out and `block_report` is on.
+    fn with_block_code<T>(mut self, report: Report, text: impl FnOnce() -> T) -> Self
+    where
+        T: Into<std::borrow::Cow<'static, str>>,
+    {
+        if !report.option {
+            return self;
+        }
+        let code = match self.records.is_empty() {
+            true => InfoCode::BLOCKED,
+            false => InfoCode::FORGED_ANSWER,
+        };
+        let error = match report.on {
+            true => ExtendedError::new(code).with_text(text()),
+            false => ExtendedError::new(code),
+        };
+        self.extended.push(error);
+        self
+    }
+
     /// The answer for a name a rule blocks.
     ///
     /// The null address by default, which is `0.0.0.0` for A and `::` for AAAA, and an empty
@@ -6189,7 +6268,7 @@ impl<'a> Answer<'a> {
         name: bool,
         group_answer: ariadne_core::Blocked,
         ttl: Ttl,
-        report: bool,
+        report: Report,
     ) -> Self {
         // The strings for the log row, and only where a row will carry them. Rendering them for
         // every blocked answer allocated on a path that answers from memory. Found by review.
@@ -6214,23 +6293,26 @@ impl<'a> Answer<'a> {
         // A TXT question about a blocked name explains itself, whatever the mode says for every
         // other type. This runs ahead of the mode below, so `nxdomain` does not hide the report
         // (`04-blocking-responses.md`).
-        if report && question.qtype == RecordType::TXT {
-            return Self {
+        if report.on && question.qtype == RecordType::TXT {
+            let (record, text) = report_record(question, hit, ttl);
+            let answer = Self {
                 source: Source::Blocked,
-                records: vec![report_record(question, hit, ttl)],
+                records: vec![record],
                 blocked,
                 ..Self::code(Rcode::NOERROR)
             };
+            return answer.with_block_code(report, || text);
         }
         // NXDOMAIN says the name does not exist, for every type. It blocks harder and breaks harder:
         // a resolver may take it as "and nothing under it exists either" (RFC 8020), so one blocked
         // name can take a name under it that nobody blocked (`04-blocking-responses.md`).
         if matches!(answer, ariadne_core::Blocked::NxDomain) {
-            return Self {
+            let answer = Self {
                 source: Source::Blocked,
                 blocked,
                 ..Self::code(Rcode::NXDOMAIN)
             };
+            return answer.with_block_code(report, || report_of(hit));
         }
 
         // The addresses this mode answers with, per family. `None` means an empty answer for that
@@ -6285,6 +6367,7 @@ impl<'a> Answer<'a> {
             verdict: None,
             held: None,
         }
+        .with_block_code(report, || report_of(hit))
     }
 
     /// A negative answer out of a local zone: NODATA or NXDOMAIN, with the zone's SOA.
@@ -8664,7 +8747,10 @@ mod tests {
                     false,
                     mode,
                     BLOCKED_TTL,
-                    false,
+                    Report {
+                        on: false,
+                        option: false,
+                    },
                 )
             };
 
@@ -8771,7 +8857,10 @@ mod tests {
                 false,
                 mode,
                 BLOCKED_TTL,
-                report,
+                Report {
+                    on: report,
+                    option: false,
+                },
             )
         };
         let text_of = |answer: &Answer<'_>| -> String {
@@ -10982,6 +11071,7 @@ mod tests {
             group,
             &policy,
             &held,
+            false,
         );
         let succeeded = service.cloaked(
             question,
@@ -10993,6 +11083,7 @@ mod tests {
             group,
             &policy,
             &held,
+            false,
         );
 
         assert_eq!(failed.rcode, Rcode::SERVFAIL);
@@ -19776,8 +19867,19 @@ mod tests {
             rd: bool,
             client: &str,
         ) -> (Message<'static>, Message<'static>) {
-            let mut plain = query_for(name, RecordType::A);
-            let mut opt = query_with_edns(name, RecordType::A, 1232);
+            asked_both_ways_for(service, name, RecordType::A, rd, client).await
+        }
+
+        /// [`asked_both_ways`] for a type other than A.
+        async fn asked_both_ways_for(
+            service: &DnsService,
+            name: &[u8],
+            qtype: RecordType,
+            rd: bool,
+            client: &str,
+        ) -> (Message<'static>, Message<'static>) {
+            let mut plain = query_for(name, qtype);
+            let mut opt = query_with_edns(name, qtype, 1232);
             if !rd {
                 plain[2] = 0x00;
                 opt[2] = 0x00;
@@ -19881,6 +19983,193 @@ mod tests {
                 with.edns.as_ref().map(|edns| edns.options().count()),
                 Some(0)
             );
+        }
+
+        /// The info codes of a response with their extra text.
+        fn explained(response: &Message<'_>) -> Vec<(u16, String)> {
+            response.edns.as_ref().map_or_else(Vec::new, |edns| {
+                edns.extended_errors()
+                    .map(|error| error.expect("an option this server wrote"))
+                    .map(|error| (error.code().value(), error.text().to_string()))
+                    .collect()
+            })
+        }
+
+        /// A service that blocks `ads.example.com` with this mode, and with `block_report` set.
+        fn blocking_in(mode: ariadne_core::Blocked, report: bool) -> DnsService {
+            blocking_with(&["ads.example.com"], report, |group| Group {
+                blocked: mode,
+                ..group
+            })
+        }
+
+        /// A service that blocks these names, with `block_report` set and the default group
+        /// changed by `group`.
+        fn blocking_with(
+            names: &[&str],
+            report: bool,
+            group: impl FnOnce(Group) -> Group,
+        ) -> DnsService {
+            let service = blocking(names, &[], &[], &[]);
+            let mut settings = settings_of(&service);
+            settings.blocking.report = report;
+            settings.groups = Arc::new(Groups::new(
+                group(settings.groups.default.clone()),
+                Vec::new(),
+            ));
+            service.reload(2, settings);
+            service
+        }
+
+        const ADS: &[u8] = b"\x03ads\x07example\x03com\x00";
+        const REPORT: &str = "blocked by ariadne: list ours, rule *.ads.example.com";
+
+        /// A blocked answer that holds records carries code 4, Forged Answer, with the report as
+        /// its text. That is `zero` and `address` for a type they answer, and the TXT report.
+        #[tokio::test]
+        async fn a_blocked_answer_with_records_carries_code_4() {
+            let four = std::net::Ipv4Addr::new(192, 0, 2, 99);
+            let cases = [
+                (ariadne_core::Blocked::Zero, RecordType::A),
+                (ariadne_core::Blocked::Zero, RecordType::AAAA),
+                (ariadne_core::Blocked::V4(four), RecordType::A),
+                (ariadne_core::Blocked::NxDomain, RecordType::TXT),
+            ];
+            for (mode, qtype) in cases {
+                let service = blocking_in(mode, true);
+                let (with, _) = asked_both_ways_for(&service, ADS, qtype, true, "192.0.2.1").await;
+                assert!(!with.answers.is_empty(), "{mode:?} {qtype}: no record");
+                assert_eq!(
+                    explained(&with),
+                    [(4, REPORT.to_string())],
+                    "{mode:?} {qtype}"
+                );
+            }
+        }
+
+        /// A blocked answer that holds no record carries code 15, Blocked, with the report as
+        /// its text. That is `nxdomain`, `nodata`, and a type that `zero` or `address` has no
+        /// record for.
+        #[tokio::test]
+        async fn a_blocked_answer_with_no_record_carries_code_15() {
+            let four = std::net::Ipv4Addr::new(192, 0, 2, 99);
+            let cases = [
+                (
+                    ariadne_core::Blocked::NxDomain,
+                    RecordType::A,
+                    Rcode::NXDOMAIN,
+                ),
+                (ariadne_core::Blocked::NoData, RecordType::A, Rcode::NOERROR),
+                (ariadne_core::Blocked::Zero, RecordType::MX, Rcode::NOERROR),
+                (
+                    ariadne_core::Blocked::V4(four),
+                    RecordType::AAAA,
+                    Rcode::NOERROR,
+                ),
+            ];
+            for (mode, qtype, rcode) in cases {
+                let service = blocking_in(mode, true);
+                let (with, _) = asked_both_ways_for(&service, ADS, qtype, true, "192.0.2.1").await;
+                assert_eq!(with.rcode(), rcode, "{mode:?} {qtype}");
+                assert!(with.answers.is_empty(), "{mode:?} {qtype}: a record");
+                assert_eq!(
+                    explained(&with),
+                    [(15, REPORT.to_string())],
+                    "{mode:?} {qtype}"
+                );
+            }
+        }
+
+        /// With `block_report` off, the code still goes out, and it carries no text. The TXT
+        /// question then reads the mode like any other type.
+        #[tokio::test]
+        async fn with_the_report_off_a_blocked_code_carries_no_text() {
+            let four = std::net::Ipv4Addr::new(192, 0, 2, 99);
+            let cases = [
+                (ariadne_core::Blocked::Zero, 4),
+                (ariadne_core::Blocked::V4(four), 4),
+                (ariadne_core::Blocked::NoData, 15),
+                (ariadne_core::Blocked::NxDomain, 15),
+            ];
+            for (mode, code) in cases {
+                let service = blocking_in(mode, false);
+                let (with, _) = asked_both_ways(&service, ADS, true, "192.0.2.1").await;
+                assert_eq!(explained(&with), [(code, String::new())], "{mode:?}");
+            }
+            let service = blocking_in(ariadne_core::Blocked::Zero, false);
+            let (with, _) =
+                asked_both_ways_for(&service, ADS, RecordType::TXT, true, "192.0.2.1").await;
+            assert!(with.answers.is_empty(), "the report went out while off");
+            assert_eq!(explained(&with), [(15, String::new())]);
+        }
+
+        /// The two built-in answers carry code 15, with the origin as their text.
+        #[tokio::test]
+        async fn a_built_in_answer_carries_code_15() {
+            let service = blocking_with(&["ads.example.com"], true, |group| Group {
+                private_relay_blocked: true,
+                ..group
+            });
+            let cases: [(&[u8], &str); 2] = [
+                (
+                    b"\x13use-application-dns\x03net\x00",
+                    "blocked by ariadne: canary",
+                ),
+                (
+                    b"\x04mask\x06icloud\x03com\x00",
+                    "blocked by ariadne: private-relay",
+                ),
+            ];
+            for (name, text) in cases {
+                let (with, _) = asked_both_ways(&service, name, true, "192.0.2.1").await;
+                assert_eq!(with.rcode(), Rcode::NXDOMAIN, "{text}");
+                assert_eq!(explained(&with), [(15, text.to_string())]);
+            }
+        }
+
+        /// A name that an alias chain from an upstream leads to a blocked target carries the code
+        /// of the blocked answer that replaces the chain.
+        #[tokio::test]
+        async fn a_cloaked_name_carries_the_code_of_its_block() {
+            let (upstream, _) = answering_upstream(cloaked_chain()).await;
+            let service = cloaking(&["tracker.adtech.test"], &[], upstream);
+            let (with, _) =
+                asked_both_ways(&service, &wire_of("metrics.example.com"), true, "192.0.2.1").await;
+            assert_eq!(codes(&with), [4]);
+        }
+
+        /// A local alias to a blocked target carries the code of the block. Under `nxdomain` the
+        /// alias of the zone stays in front, and the code is still 15: the alias is data of the
+        /// zone, and the block made no record up.
+        ///
+        /// Each service has an upstream, because the chase blocks the target only where it has
+        /// somewhere to send it. Nothing reaches the upstream.
+        #[tokio::test]
+        async fn a_local_alias_to_a_blocked_target_carries_the_code_of_the_block() {
+            let away = b"\x04away\x07example\x04test\x00";
+            let (upstream, _) = counting_upstream([203, 0, 113, 7]).await;
+            let service =
+                blocking(&["outside.example.com"], &[], &[], &[]).with_upstreams(vec![upstream]);
+            let (with, _) = asked_both_ways(&service, away, true, "192.0.2.1").await;
+            assert_eq!(codes(&with), [4]);
+
+            let (upstream, _) = counting_upstream([203, 0, 113, 7]).await;
+            let service = blocking_with(&["outside.example.com"], true, |group| Group {
+                blocked: ariadne_core::Blocked::NxDomain,
+                ..group
+            })
+            .with_upstreams(vec![upstream]);
+            let (with, _) = asked_both_ways(&service, away, true, "192.0.2.1").await;
+            assert_eq!(with.rcode(), Rcode::NXDOMAIN);
+            assert!(
+                with.answers
+                    .iter()
+                    .all(|record| matches!(record.rdata, RData::Cname(_)))
+                    && !with.answers.is_empty(),
+                "{:?} is not the alias of the zone",
+                with.answers
+            );
+            assert_eq!(codes(&with), [15]);
         }
     }
 }
