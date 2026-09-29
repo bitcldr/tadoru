@@ -764,6 +764,62 @@ answers it cached before, because the change decides what those answers prove.
 
 Algorithm 16 is Ed448, which this server does not check yet. No setting changes that.
 
+## An `EDE:` line in `dig`
+
+An `EDE:` line is an Extended DNS Error: a number the server adds to say why an answer is what it
+is. The server adds it only where the query carried an OPT record, and `dig` sends one by default.
+Code 18 needs more, and its row says so. The code never changes the response code or a flag. Some codes carry a text after the number.
+
+```
+$ dig @127.0.0.1 dnssec-failed.org A +dnssec
+;; ->>HEADER<<- opcode: QUERY, status: SERVFAIL, id: 4242
+;; OPT PSEUDOSECTION:
+; EDE: 9 (DNSKEY Missing)
+```
+
+The query log keeps the codes of each answer in `extended_errors`, and [query-log.md](query-log.md)
+has that column. The counter `dns_extended_errors_total` counts each code sent, with the number as
+its `code` label. A count of code 6 or 9 that climbs is a signature problem that no user reported
+yet. The server sends these codes and no others:
+
+| Code | What it says                                                                              | What to do                                                                                     |
+| ---- | ----------------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------- |
+| 1    | The zone is signed with an algorithm this server does not check, so the AD bit is clear    | Read "A signed zone answers without the AD bit" above                                           |
+| 2    | The DS record of the zone uses a digest this server does not check, so the AD bit is clear | Nothing. If the zone is yours, publish a DS record with SHA-256                                 |
+| 3    | An old answer from the cache, because no upstream answered in time                         | Read "A name keeps its old address while the upstreams are down" above                          |
+| 4    | A blocked name, answered with records such as `0.0.0.0`                                     | Read the query log row. [blocking.md](blocking.md) has how to allow a name                     |
+| 5    | The server did not check the answer, and the text says why                                  | Read the text. The two cases follow the table                                                  |
+| 6    | A signature that fails, or a check that stopped at the work limit of this server           | Read the text. The two cases follow the table                                                  |
+| 7    | The only signatures of the answer expired                                                   | Make sure that the clock of this machine is correct. If it is, the zone owner must sign again  |
+| 8    | The only signatures of the answer are not valid yet                                         | Make sure that the clock of this machine is correct. If it is, the zone owner must fix it      |
+| 9    | No key of the zone matches its DS record at the parent                                      | Nothing. The zone owner must fix the key or the DS record                                      |
+| 10   | A set of records in a signed zone has no signature                                          | Nothing. The zone owner must sign the zone again                                               |
+| 11   | The key that matches has the Zone Key flag clear                                            | Nothing. The zone owner must fix the key                                                       |
+| 12   | A denial of a name has no proof                                                             | Nothing. The zone owner must sign the zone again                                               |
+| 14   | SERVFAIL, because the server does not trust its clock yet                                   | Let a time client set the clock. The text says what the server knows of the clock              |
+| 15   | A blocked name, answered with no record, such as NXDOMAIN                                   | Read the query log row. [blocking.md](blocking.md) has how to allow a name                     |
+| 18   | REFUSED, because the client is outside `allow_recursion`                                    | Read "A client this server does not resolve for" above                                          |
+| 19   | An old NXDOMAIN from the cache, because no upstream answered in time                        | Read "A name keeps its old address while the upstreams are down" above                          |
+| 20   | REFUSED for a query with RD clear, or NXDOMAIN from a server with no upstream               | Read "A client this server does not resolve for" and "Nothing resolves" above                   |
+| 27   | The zone asks for too much work for each denial, so the server treats it as unsigned       | Nothing. The zone owner must lower its NSEC3 iteration count to 150 or fewer. RFC 9276 asks for 0 |
+
+Code 5 has two texts. `not validated: no time client has set the clock yet` is a grace name,
+which answers before the clock is set. `not validated: the clock reads earlier than this build` is
+a clock that is wrong for certain. For both, let a time client set the clock. Code 5 with no text
+is a grace answer whose grace ended while the query ran. Ask again.
+
+Code 6 with a text that starts `validation stopped at the work limit of this server` is a zone that
+asked for more signature checks than the server does for one answer. The last word names the limit.
+Code 6 with no text is a signature that does not match its records. Either the zone is broken, or
+somebody changed the answer on its way. To see the records that failed, ask with the CD bit set:
+
+```
+dig +cd +dnssec @127.0.0.1 dnssec-failed.org A
+```
+
+That answer carries the data and the same code, with the AD bit clear. A code from an upstream
+never reaches the client. The server reads its own checks and sends its own codes.
+
 ## A start with an empty cache although a snapshot is there
 
 The server loads `cache/snapshot.bin` after a start, and a file it refuses costs one start with
