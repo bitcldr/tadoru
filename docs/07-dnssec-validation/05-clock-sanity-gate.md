@@ -591,11 +591,23 @@ The joint review of the phase settled these. Each file states its own half.
       job runs. A load between the two brings the flushed names back. The task now reads the
       flush count before the wait, and the restore stops at any flush since. The tick and the stop
       ask one function, `writes`, whether a write runs. Three tests use a real `ClockGate`.
-- [ ] `clock` in `Health` in `crates/api/src/routes.rs`, with its example, and `manual/api.md`
-      regenerated from it.
-- [ ] `ariadne health`: the clock part of the line, with the exit code unchanged, and
-      `manual/cli.md` in the same commit.
-- [ ] The gauge `dns_clock_state` and the two counters.
+- [x] `clock` in `Health` in `crates/api/src/routes.rs`, with its example, and `manual/api.md`
+      regenerated from it. What was built: `ClockHealth`, filled by `clock_health` from one
+      `ClockGate::report`. `ApiState::clock` carries the gate, and it is `None` only where a test
+      builds the state by hand, so the object is absent there. The report reads atomics, so the
+      object adds no file read to the route. The route still reads `last_failure` from SQLite, as
+      it did before. No test counts file reads, and Testing says why. `Clock::as_str` gives the
+      word, and `Clock::ALL` lists the four verdicts for the gauge. Under `assumed`, the pipeline
+      counts an answer whose signatures failed on their times as refused, in `graced` in
+      `crates/pipeline/src/lib.rs`.
+- [x] `ariadne health`: the clock part of the line, with the exit code unchanged, and
+      `manual/cli.md` in the same commit. What was built: `health_line` in `ariadne/src/cli.rs`,
+      with a unit test. `unconfirmed` and `wrong` get a part, and `synchronized` and `assumed`
+      get none, because they are the normal case.
+- [x] The gauge `dns_clock_state` and the two counters. What was built: the counters landed with
+      the response task above. The gauge is `telemetry::CLOCK_STATE`, with the label `state`. The
+      watch task of `ariadne/src/clock.rs` sets all four labels each second, rather than on a
+      change, because the exporter can start after the first verdict.
 - [ ] `packaging/ariadne-clock-chrony.service`, the oneshot unit for chrony. The compose example
       mounts `/run/systemd/timesync` read-only. A test holds `packaging/ariadne.service` free of
       `time-sync.target`.
@@ -665,9 +677,12 @@ wall clock the test picks.
 - **Under `Wrong`, the task neither loads nor writes**, and a `Delete` during the wait still
   deletes.
 
-**The report.** `/api/health` carries `clock` in each state, with `grace_left` only under
-`unconfirmed`, and `witnessed` beside `wrong` for the conflict. A test counts the filesystem calls
-of 100 requests and finds none.
+**The report.** The `clock` object follows the gate in each state, with `grace_left` only under
+`unconfirmed`, and `witnessed` beside `wrong` for the conflict. A second test reads the object
+through `/api/health` for one state. A plan counted the file reads of 100 requests. That test was
+not built, because the route reads `last_failure` from SQLite on each request, and the object
+reads no file. Under `assumed`, a failure on the times counts as refused, and a grace name gets no
+grace.
 
 **On a machine.** On a test virtual machine, not the homelab, with time synchronization turned off:
 

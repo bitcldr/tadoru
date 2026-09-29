@@ -2,12 +2,14 @@
 //!
 //! The gate reads three things: the build floor, the grace window, and whether a time client set the
 //! clock. Nothing here reads a network. It is one `stat` call a second, and it stops calling once the
-//! witness appears. See `docs/07-dnssec-validation/05-clock-sanity-gate.md`.
+//! witness appears. The same tick sets the gauge `dns_clock_state`. See `docs/07-dnssec-validation/05-clock-sanity-gate.md`.
 
 use std::sync::Arc;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use ariadne_core::{Clock, ClockGate};
+use metrics::gauge;
+use pipeline::telemetry;
 
 /// How often the task looks for the witness file, and reads the verdict to log a change.
 const EVERY: Duration = Duration::from_secs(1);
@@ -37,7 +39,7 @@ pub fn gate(window: Duration) -> Arc<ClockGate> {
 /// The path comes from the live `node.toml` on each tick, so a new revision takes effect at the next
 /// second. The first time the file exists, the gate is told and the watch ends: `/run` is not
 /// cleared while the machine runs, so a witness never goes away. The task then reads the verdict
-/// once a second, only to log a change.
+/// once a second, to set the gauge and to log a change.
 pub fn watch(gate: Arc<ClockGate>, live: Arc<config::Live>) {
     tokio::spawn(async move {
         let mut every = tokio::time::interval(EVERY);
@@ -55,6 +57,12 @@ pub fn watch(gate: Arc<ClockGate>, live: Arc<config::Live>) {
             }
             let now = SystemTime::now();
             let verdict = gate.clock(now, Instant::now());
+            // Every second rather than on a change, because the exporter may start after the
+            // first verdict, and a gauge written before it exists is lost.
+            for state in Clock::ALL {
+                gauge!(telemetry::CLOCK_STATE, "state" => state.as_str())
+                    .set(f64::from(u8::from(state == verdict)));
+            }
             if said != Some(verdict) {
                 report(verdict, witnessed, &gate, now);
                 said = Some(verdict);
@@ -69,7 +77,7 @@ fn report(verdict: Clock, witnessed: bool, gate: &ClockGate, now: SystemTime) {
     match verdict {
         Clock::Unconfirmed => tracing::info!(
             grace_left = ?report.grace_left,
-            "no time client has set the clock yet, so signed names outside the grace names are not validated for now"
+            "no time client set the clock yet, so a signed name outside the grace names that fails on its times answers SERVFAIL"
         ),
         Clock::Wrong if witnessed => tracing::warn!(
             floor = ?report.floor,

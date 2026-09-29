@@ -4527,12 +4527,35 @@ fn with_held(mut answer: Answer<'_>, asked: Asked) -> Answer<'_> {
 /// for another reason, such as a trust point that was deleted, is not this file's: it stays the
 /// data with AD clear, and `04-trust-anchors.md` owns it.
 fn graced(answer: &mut Answer<'_>, question: Option<&Name<'_>>, asked: Asked, policy: &Policy) {
-    let clock = answer.verdict.as_ref().is_some_and(clock_alone);
-    let Some(validator) = policy.settings.dnssec.as_ref().filter(|_| clock) else {
+    // A client with CD set is not validated, so the gate does not touch it and counts nothing.
+    let Some(validator) = policy
+        .settings
+        .dnssec
+        .as_ref()
+        .filter(|_| !asked.checking_disabled)
+    else {
         return;
     };
-    // A client with CD set is not validated, so the gate does not touch it and counts nothing.
-    if asked.checking_disabled {
+    // Under `assumed` the gate judges nothing, but a set that failed on its times is the failure a
+    // wrong clock makes. It counts as refused, so a count that grows says the clock is the likely
+    // cause. The writer makes it SERVFAIL, as it does every Bogus answer.
+    let on_times = matches!(
+        answer.verdict.as_ref().map(|verdict| verdict.validation),
+        Some(ariadne_core::Validation::Bogus(
+            ariadne_core::Fault::Expired | ariadne_core::Fault::NotYetValid
+        ))
+    );
+    if on_times
+        && validator
+            .clock
+            .clock(std::time::SystemTime::now(), Instant::now())
+            == ariadne_core::Clock::Assumed
+    {
+        validator.clock.count_refused();
+        counter!(telemetry::CLOCK_REFUSED).increment(1);
+        return;
+    }
+    if !answer.verdict.as_ref().is_some_and(clock_alone) {
         return;
     }
     // The name the client asked about, which is what the grace names are matched against.
@@ -11977,6 +12000,12 @@ mod tests {
     /// `www.example` and the grace name `time.example` both answer with a signature that ended, so
     /// the state of each is a failure on the times alone.
     async fn unconfirmed_clock() -> (DnsService, Arc<resolver::Validator>) {
+        clock_with_window(Duration::from_secs(600)).await
+    }
+
+    /// The service of `unconfirmed_clock`, with a grace window of `window`. A window of zero has
+    /// ended at the start, so the clock is `assumed` from the first query.
+    async fn clock_with_window(window: Duration) -> (DnsService, Arc<resolver::Validator>) {
         let root = resolver::testing::Signed::around_now(".");
         let mut table = std::collections::HashMap::new();
         table.insert((".".to_string(), RecordType::DNSKEY), root.key_set());
@@ -12007,12 +12036,8 @@ mod tests {
         };
         table.insert(("time.example.".to_string(), RecordType::A), ended);
         let (upstream, _) = scripted_upstream(table).await;
-        // A gate with no witness and a window that has not ended: the clock is unconfirmed.
-        let clock = ariadne_core::ClockGate::new(
-            std::time::UNIX_EPOCH,
-            Instant::now(),
-            Duration::from_secs(600),
-        );
+        // A gate with no witness, so the window decides between unconfirmed and assumed.
+        let clock = ariadne_core::ClockGate::new(std::time::UNIX_EPOCH, Instant::now(), window);
         let validator = Arc::new(resolver::Validator {
             clock: Arc::new(clock),
             grace_names: vec![Name::from_text("time.example").unwrap()],
@@ -12049,6 +12074,38 @@ mod tests {
             .clock
             .report(std::time::SystemTime::now(), Instant::now());
         assert_eq!((report.graced, report.refused), (1, 1));
+    }
+
+    /// Under `assumed` the gate judges nothing, so a signature that ended is a Bogus answer and a
+    /// SERVFAIL, grace name or not. Each counts as refused, because a wrong clock makes that
+    /// failure. A client with CD set gets the data, and the gate counts nothing for it.
+    #[tokio::test]
+    async fn an_assumed_clock_counts_a_failure_on_the_times_as_refused() {
+        let (service, validator) = clock_with_window(Duration::ZERO).await;
+        let at = || (std::time::SystemTime::now(), Instant::now());
+        let (wall, now) = at();
+        assert_eq!(
+            validator.clock.clock(wall, now),
+            ariadne_core::Clock::Assumed
+        );
+        let wire = b"\x03www\x07example\x00";
+        let refused = answer_from(&service, &query_for(wire, RecordType::A)).await;
+        assert_eq!(refused.rcode(), Rcode::SERVFAIL);
+        let grace = b"\x04time\x07example\x00";
+        let grace = answer_from(&service, &query_for(grace, RecordType::A)).await;
+        assert_eq!(grace.rcode(), Rcode::SERVFAIL, "no grace under assumed");
+        let mut cd = query_for(wire, RecordType::A);
+        cd[3] |= 0x10;
+        assert_eq!(answer_from(&service, &cd).await.rcode(), Rcode::NOERROR);
+        let (wall, now) = at();
+        let report = validator.clock.report(wall, now);
+        assert_eq!((report.graced, report.refused), (0, 2));
+
+        // A clock a time client set is trusted, so a failure on the times says nothing of it.
+        validator.clock.witness();
+        answer_from(&service, &query_for(wire, RecordType::A)).await;
+        let (wall, now) = at();
+        assert_eq!(validator.clock.report(wall, now).refused, 2);
     }
 
     /// An entry the clock gate made is a hit while the gate holds the clock, and a miss once it
