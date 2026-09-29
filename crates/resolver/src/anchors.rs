@@ -1115,6 +1115,8 @@ mod tracker {
     /// The flags of a key signing key, and the same with REVOKE set.
     const KSK: u16 = 257;
     const REVOKED: u16 = 257 | 0x80;
+    /// The flags of a zone signing key, which the tracker ignores.
+    const ZSK: u16 = 256;
 
     fn day(days: u64) -> SystemTime {
         UNIX_EPOCH + Duration::from_secs(T0 + days * 86_400)
@@ -2060,5 +2062,136 @@ mod tracker {
         assert!(tracker.merge(&[built_in(&k1, None), built_in(&k2, None)], day(0)));
         assert!(!tracker.anchors().is_deleted());
         assert!(tracker.anchors().trusts(&k2.dnskey(KSK)));
+    }
+
+    /// The rollover of RFC 5011 section 6, one refresh a day from day 0 to day 81, as "The
+    /// rollover simulation" of `04-trust-anchors.md` lists it. K1 is the anchor, K2 the key that
+    /// replaces it, and Z a zone key that the tracker ignores. A control tracker joins on day 30,
+    /// so K2 is still pending there on day 42, and a set signed by K2 alone does not validate.
+    #[test]
+    fn a_whole_rollover_passes() {
+        let (k1, k2, z) = (Key::new(), Key::new(), Key::new());
+        let with_k2 = |days: u64, signers: &[(&Key, u16)]| {
+            set(&[(&k1, KSK), (&k2, KSK), (&z, ZSK)], signers, day(days))
+        };
+        let mut tracker = tracking(&[&k1]);
+        let mut control: Option<Tracker> = None;
+        let refresh = |tracker: &mut Tracker, days: u64, set: &RecordSet| {
+            tracker.observe(day(days), Some(DAY), set, Support::default())
+        };
+        let validated = Observed::Validated(Effect::Unchanged);
+
+        // Day 0: K1 alone, and the zone key.
+        let before = set(&[(&k1, KSK), (&z, ZSK)], &[(&k1, KSK)], day(0));
+        assert_eq!(refresh(&mut tracker, 0, &before), validated);
+        assert_eq!(tracker.keys().len(), 1, "the zone key is not tracked");
+
+        // Day 1: K2 enters AddPend with the hold-down of 30 days.
+        for days in 1..10 {
+            assert_eq!(
+                refresh(&mut tracker, days, &with_k2(days, &[(&k1, KSK)])),
+                validated
+            );
+        }
+        assert!(pending(&tracker, &k2));
+        assert!(matches!(
+            state(&tracker, &k2),
+            Some(KeyState::AddPend { first_seen, hold_down, .. })
+                if *first_seen == day(1) && *hold_down == HOLD_DOWN
+        ));
+
+        // Day 10: a set without K2 sends it back to Start, and its credit with it.
+        let without = set(&[(&k1, KSK), (&z, ZSK)], &[(&k1, KSK)], day(10));
+        assert_eq!(refresh(&mut tracker, 10, &without), validated);
+        assert_eq!(state(&tracker, &k2), None);
+
+        // Day 11 to day 40: AddPend again from day 11, and still pending on day 40.
+        for days in 11..41 {
+            let daily = with_k2(days, &[(&k1, KSK)]);
+            assert_eq!(refresh(&mut tracker, days, &daily), validated, "day {days}");
+            if days == 30 {
+                control = Some(tracking(&[&k1]));
+            }
+            if let Some(control) = control.as_mut() {
+                assert_eq!(refresh(control, days, &daily), validated, "day {days}");
+            }
+        }
+        assert!(matches!(
+            state(&tracker, &k2),
+            Some(KeyState::AddPend { first_seen, .. }) if *first_seen == day(11)
+        ));
+        assert_eq!(credit(&tracker, &k2), 29 * DAY);
+
+        // Day 41: K2 is Valid.
+        let day_41 = with_k2(41, &[(&k1, KSK)]);
+        assert_eq!(
+            refresh(&mut tracker, 41, &day_41),
+            Observed::Validated(Effect::Added)
+        );
+        assert_eq!(state(&tracker, &k2), Some(&KeyState::Valid));
+        assert!(tracker.anchors().trusts(&k2.dnskey(KSK)));
+        let mut control = control.expect("the control joined on day 30");
+        assert_eq!(refresh(&mut control, 41, &day_41), validated);
+
+        // Day 42: the zone signs with K2 alone. The control still waits for K2.
+        let by_k2 = with_k2(42, &[(&k2, KSK)]);
+        assert_eq!(refresh(&mut tracker, 42, &by_k2), validated);
+        assert!(matches!(
+            refresh(&mut control, 42, &by_k2),
+            Observed::Unvalidated(_)
+        ));
+        assert!(pending(&control, &k2));
+        // Day 30 entered AddPend with no credit, days 31 to 41 gave eleven, and day 42 gave none.
+        assert_eq!(credit(&control, &k2), 11 * DAY);
+        for days in 43..50 {
+            assert_eq!(
+                refresh(&mut tracker, days, &with_k2(days, &[(&k2, KSK)])),
+                validated
+            );
+        }
+
+        // Day 50: K1 revokes itself, signed by itself and by K2.
+        let revocation = set(
+            &[(&k1, REVOKED), (&k2, KSK), (&z, ZSK)],
+            &[(&k1, REVOKED), (&k2, KSK)],
+            day(50),
+        );
+        assert_eq!(
+            refresh(&mut tracker, 50, &revocation),
+            Observed::Validated(Effect::Revoked)
+        );
+        assert_eq!(
+            state(&tracker, &k1),
+            Some(&KeyState::Revoked { absent_since: None })
+        );
+        assert!(!tracker.anchors().trusts(&k1.dnskey(KSK)));
+        assert!(!tracker.anchors().is_deleted(), "K2 is an anchor");
+        // The set of days 43 to 49, signed by K1 alone rather than by K2.
+        let forged = with_k2(50, &[(&k1, KSK)]);
+        assert_eq!(
+            refresh(&mut tracker.clone(), 50, &forged),
+            Observed::Unvalidated(Effect::Unchanged),
+            "K1 without the bit signs nothing now"
+        );
+
+        // Day 51: K1 leaves the set. Day 81: 30 days away, and K1 is Removed.
+        let after = |days: u64| set(&[(&k2, KSK), (&z, ZSK)], &[(&k2, KSK)], day(days));
+        for days in 51..81 {
+            assert_eq!(
+                refresh(&mut tracker, days, &after(days)),
+                validated,
+                "day {days}"
+            );
+        }
+        assert_eq!(
+            state(&tracker, &k1),
+            Some(&KeyState::Revoked {
+                absent_since: Some(day(51))
+            })
+        );
+        assert_eq!(refresh(&mut tracker, 81, &after(81)), validated);
+        assert_eq!(state(&tracker, &k1), Some(&KeyState::Removed));
+        assert_eq!(tracker.trusted_keys(), vec![k2.anchor()]);
+        assert_eq!(tracker.keys().len(), 2, "K1 and K2, and never the zone key");
     }
 }
