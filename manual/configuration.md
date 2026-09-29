@@ -651,6 +651,12 @@ check reads a proof that no SOA record exists, and that proof does not test the 
 Send a `[[negative_trust_anchor]]` the same way as a `[[forward]]`: edit the file, or send the
 whole file over the API.
 
+`GET /api/health` lists each entry under `dnssec.negative_trust_anchors`, with its state. An entry
+is `active`, `lifted` where the check ended it early, or `expired` past its `until`. An entry that
+is not lifted or expired is `waiting` while the server does not trust its clock, because no entry
+acts then. The `dnssec`
+object is absent where no route validates, and the list goes with it.
+
 ## `blocking.toml`: the lists this server blocks from
 
 This file is shared, and it holds mostly entries rather than settings. A fresh install ships it

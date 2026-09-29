@@ -11,6 +11,8 @@ use std::time::SystemTime;
 
 use dns_proto::Name;
 
+use crate::Clock;
+
 /// One suffix out of validation until a time.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct NegativeAnchor {
@@ -57,9 +59,54 @@ impl NegativeAnchor {
         self.probe
     }
 
+    /// Where the entry stands at `now`, for the health report. An entry past its `until` is expired,
+    /// whatever else holds. No other entry acts while `clock` is not trusted, and the task publishes
+    /// none then, so such an entry is waiting.
+    pub fn state_at(
+        &self,
+        now: SystemTime,
+        clock: Clock,
+        lifted: &HashSet<NegativeAnchor>,
+    ) -> NegativeAnchorState {
+        if now >= self.until {
+            NegativeAnchorState::Expired
+        } else if lifted.contains(self) {
+            NegativeAnchorState::Lifted
+        } else if clock.grace() {
+            NegativeAnchorState::Waiting
+        } else {
+            NegativeAnchorState::Active
+        }
+    }
+
     /// Whether the entry stands at `now`: before its `until`, and not lifted by the probe.
     fn active_at(&self, now: SystemTime, lifted: &HashSet<NegativeAnchor>) -> bool {
         now < self.until && !lifted.contains(self)
+    }
+}
+
+/// Where one entry of the file stands.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum NegativeAnchorState {
+    /// Before its `until`, and the clock is not trusted yet, so it does not act.
+    Waiting,
+    /// It takes its suffix out of validation.
+    Active,
+    /// A probe found the names under it valid again, so it ended before its `until`.
+    Lifted,
+    /// Past its `until`. It stays in the file until somebody removes it, and it does nothing.
+    Expired,
+}
+
+impl NegativeAnchorState {
+    /// The word the health report gives this state.
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Waiting => "waiting",
+            Self::Active => "active",
+            Self::Lifted => "lifted",
+            Self::Expired => "expired",
+        }
     }
 }
 
@@ -208,5 +255,30 @@ mod tests {
             .covering(&name("x.b.example"), now)
             .map(|entry| entry.suffix().to_string());
         assert_eq!(found.as_deref(), Some("example."));
+    }
+
+    /// An expired entry is expired whatever else holds, and a lift comes before the clock, because
+    /// the lift outlives an untrusted clock.
+    #[test]
+    fn each_entry_has_one_state() {
+        let now = SystemTime::now();
+        let (past, week) = (
+            now - Duration::from_secs(1),
+            now + Duration::from_secs(7 * 86_400),
+        );
+        let (open, ended) = (entry("a.example", week), entry("b.example", past));
+        let none = HashSet::new();
+        let lifted: HashSet<NegativeAnchor> = [open.clone(), ended.clone()].into_iter().collect();
+        let state =
+            |entry: &NegativeAnchor, clock, lifts| entry.state_at(now, clock, lifts).as_str();
+
+        assert_eq!(state(&open, Clock::Synchronized, &none), "active");
+        assert_eq!(state(&open, Clock::Assumed, &none), "active");
+        assert_eq!(state(&open, Clock::Unconfirmed, &none), "waiting");
+        assert_eq!(state(&open, Clock::Wrong, &none), "waiting");
+        assert_eq!(state(&open, Clock::Synchronized, &lifted), "lifted");
+        assert_eq!(state(&open, Clock::Unconfirmed, &lifted), "lifted");
+        assert_eq!(state(&ended, Clock::Synchronized, &none), "expired");
+        assert_eq!(state(&ended, Clock::Wrong, &lifted), "expired");
     }
 }
