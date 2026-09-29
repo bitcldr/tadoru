@@ -98,6 +98,9 @@ pub struct ApiState {
     /// the object adds no file read to a route that needs no credential. `None` where the state is
     /// built by hand.
     pub clock: Option<Arc<ariadne_core::ClockGate>>,
+    /// The negative trust anchors that a probe lifted, which the NTA task publishes. Empty where
+    /// nothing probes, and then an entry reads as `active` or `waiting` on its clock.
+    pub lifted: Arc<arc_swap::ArcSwap<std::collections::HashSet<ariadne_core::NegativeAnchor>>>,
 }
 
 /// The two things a report about blocking reads, both without a lock.
@@ -632,6 +635,7 @@ pub(crate) mod testing {
             cache: None,
             signatures: None,
             clock: None,
+            lifted: Arc::default(),
         };
         (dir, state, manager, token)
     }
@@ -782,6 +786,7 @@ pub(crate) mod testing {
             cache: None,
             signatures: None,
             clock: None,
+            lifted: Arc::default(),
         };
         (dir, state, manager, whole.expose().to_string(), writer)
     }

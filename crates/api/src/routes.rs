@@ -191,6 +191,29 @@ pub struct DnssecHealth {
     /// route that drops the probe is not a route that passed it. Absent where every route answered.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub no_answer: Vec<String>,
+    /// Each `[[negative_trust_anchor]]` of the running configuration, in the order of the file, and
+    /// where it stands. Absent where the file holds none. An entry does not change `ok`, because an
+    /// operator wrote it.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub negative_trust_anchors: Vec<NegativeTrustAnchorHealth>,
+}
+
+/// One negative trust anchor: a suffix taken out of DNSSEC validation until a time.
+#[derive(Debug, Serialize, utoipa::ToSchema)]
+pub struct NegativeTrustAnchorHealth {
+    /// The suffix, as a name that ends in a dot.
+    pub suffix: String,
+    /// When the entry ends, in seconds since the Unix epoch.
+    pub until: u64,
+    /// `waiting`, `active`, `lifted` or `expired`. `active` is an entry that takes its suffix out
+    /// of validation now. `waiting` is an entry before its `until` that no probe lifted, while the
+    /// clock is not trusted, so it does not act yet. `lifted` is an entry that a probe ended before
+    /// its `until`, because its names validate again. A lift stays while the clock is not trusted.
+    /// `expired` is an entry past its `until`, which does nothing.
+    pub state: String,
+    /// The reason the file gives. Absent where it gives none.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub note: Option<String>,
 }
 
 /// Whether every list this server was told to block from is blocking.
@@ -250,7 +273,7 @@ pub struct Failure {
     path = "/api/health",
     tag = "health",
     security(),
-    responses((status = 200, body = Health, description = "The server is answering", example = json!({"live": true, "revision": 4, "listen": ["127.0.0.1:5300"], "upstreams": 2, "last_failure": {"revision": 3, "problem": "server.toml, setting max_retries: 20 is outside 0 to 10", "at": 1789137416}, "blocking": {"ok": false, "sources": 2, "serving": 1, "empty": [{"id": "hagezi-pro", "state": "refused", "problem": "it holds 3 block rules, and the fewest this source is allowed is 100"}]}, "clock": {"state": "unconfirmed", "grace": true, "witnessed": false, "now": 1789137416, "floor": 1788998400, "grace_left": 540, "graced": 3, "refused": 0}}))),
+    responses((status = 200, body = Health, description = "The server is answering", example = json!({"live": true, "revision": 4, "listen": ["127.0.0.1:5300"], "upstreams": 2, "last_failure": {"revision": 3, "problem": "server.toml, setting max_retries: 20 is outside 0 to 10", "at": 1789137416}, "blocking": {"ok": false, "sources": 2, "serving": 1, "empty": [{"id": "hagezi-pro", "state": "refused", "problem": "it holds 3 block rules, and the fewest this source is allowed is 100"}]}, "dnssec": {"ok": true, "negative_trust_anchors": [{"suffix": "broken.example.", "until": 1789223816, "state": "active", "note": "ticket 7"}]}, "clock": {"state": "unconfirmed", "grace": true, "witnessed": false, "now": 1789137416, "floor": 1788998400, "grace_left": 540, "graced": 3, "refused": 0}}))),
 )]
 async fn health(State(state): State<ApiState>) -> axum::response::Response {
     let snapshot = state.live.snapshot();
@@ -280,6 +303,9 @@ async fn health(State(state): State<ApiState>) -> axum::response::Response {
         }
     };
 
+    // One reading of each clock for the whole answer, so the state of an entry and the `clock`
+    // object never disagree about the time.
+    let (wall, instant) = (std::time::SystemTime::now(), std::time::Instant::now());
     tagged(
         snapshot.revision,
         Json(Health {
@@ -305,10 +331,22 @@ async fn health(State(state): State<ApiState>) -> axum::response::Response {
                     ok: report.ok(),
                     signatures_stripped: report.stripping,
                     no_answer: report.no_answer,
+                    negative_trust_anchors: negative_health(
+                        snapshot.server.negative_anchors(),
+                        wall,
+                        state
+                            .clock
+                            .as_ref()
+                            .map_or(ariadne_core::Clock::Assumed, |gate| {
+                                gate.clock(wall, instant)
+                            }),
+                        &state.lifted.load(),
+                    ),
                 }),
-            clock: state.clock.as_ref().map(|gate| {
-                clock_health(&gate.report(std::time::SystemTime::now(), std::time::Instant::now()))
-            }),
+            clock: state
+                .clock
+                .as_ref()
+                .map(|gate| clock_health(&gate.report(wall, instant))),
             blocking_disabled: {
                 // One reading of the clock for the test and for the body. Two readings let a
                 // disable expire between them, which put `state: "on"` inside a field that is
@@ -319,6 +357,27 @@ async fn health(State(state): State<ApiState>) -> axum::response::Response {
             },
         }),
     )
+}
+
+/// The `negative_trust_anchors` list, from the file of the running revision. A server with no clock
+/// gate reads its clock as it is, which is the state the gate ends in with no time client.
+fn negative_health(
+    file: &ariadne_core::NegativeAnchors,
+    now: std::time::SystemTime,
+    clock: ariadne_core::Clock,
+    lifted: &std::collections::HashSet<ariadne_core::NegativeAnchor>,
+) -> Vec<NegativeTrustAnchorHealth> {
+    file.iter()
+        .map(|entry| NegativeTrustAnchorHealth {
+            suffix: entry.suffix().to_string(),
+            until: entry
+                .until()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map_or(0, |since| since.as_secs()),
+            state: String::from(entry.state_at(now, clock, lifted).as_str()),
+            note: entry.note().map(String::from),
+        })
+        .collect()
 }
 
 /// The `clock` object, from one report of the gate.
@@ -4718,6 +4777,7 @@ mod tests {
             ok: true,
             signatures_stripped: Vec::new(),
             no_answer: Vec::new(),
+            negative_trust_anchors: Vec::new(),
         };
         let body = serde_json::to_value(&quiet).expect("a value");
         assert_eq!(body, serde_json::json!({ "ok": true }), "no empty lists");
@@ -4730,6 +4790,7 @@ mod tests {
             ok: report.ok(),
             signatures_stripped: report.stripping,
             no_answer: report.no_answer,
+            negative_trust_anchors: Vec::new(),
         };
         assert_eq!(
             serde_json::to_value(&loud).expect("a value"),
@@ -4739,6 +4800,55 @@ mod tests {
                 "no_answer": ["upstreams"],
             }),
             "each route is named under what it did"
+        );
+    }
+
+    /// Each entry of the file is listed in its order, with its state, and the note only where the
+    /// file gives one. The lift, the clock and the end each decide a state.
+    #[test]
+    fn the_negative_trust_anchors_are_listed_with_their_state() {
+        use ariadne_core::{Clock, NegativeAnchor, NegativeAnchors};
+        use std::time::{Duration, UNIX_EPOCH};
+        let now = UNIX_EPOCH + Duration::from_secs(1_789_000_000);
+        let entry = |suffix: &str, until: u64, note: Option<&str>| {
+            NegativeAnchor::new(
+                dns_proto::Name::from_text(suffix).expect("a name"),
+                UNIX_EPOCH + Duration::from_secs(until),
+                note.map(String::from),
+                true,
+            )
+        };
+        let open = entry("broken.example", 1_789_086_400, Some("ticket 7"));
+        let fixed = entry("fixed.example", 1_789_086_400, None);
+        let ended = entry("old.example", 1_788_999_999, None);
+        let file = NegativeAnchors::new(vec![open, fixed.clone(), ended]);
+        let lifted = [fixed].into_iter().collect();
+
+        let listed = negative_health(&file, now, Clock::Synchronized, &lifted);
+        assert_eq!(
+            serde_json::to_value(&listed).expect("a value"),
+            serde_json::json!([
+                {"suffix": "broken.example.", "until": 1_789_086_400_u64, "state": "active",
+                 "note": "ticket 7"},
+                {"suffix": "fixed.example.", "until": 1_789_086_400_u64, "state": "lifted"},
+                {"suffix": "old.example.", "until": 1_788_999_999_u64, "state": "expired"},
+            ])
+        );
+        let untrusted = negative_health(&file, now, Clock::Unconfirmed, &lifted);
+        let states: Vec<&str> = untrusted.iter().map(|entry| entry.state.as_str()).collect();
+        assert_eq!(
+            states,
+            ["waiting", "lifted", "expired"],
+            "the lift and the end still apply on an untrusted clock"
+        );
+        assert!(
+            negative_health(
+                &NegativeAnchors::default(),
+                now,
+                Clock::Synchronized,
+                &lifted
+            )
+            .is_empty()
         );
     }
 
