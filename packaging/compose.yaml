@@ -37,8 +37,16 @@ services:
     # runs as uid 65532, a bind mount keeps the host directory's owner, and a directory this user
     # cannot write stops the start at
     # `/data/config/bootstrap.toml: Permission denied (os error 13)`.
+    #
+    # The second mount is the host's witness file. A container shares the host's clock, and
+    # systemd-timesyncd on the host creates `synchronized` in this directory when it sets that
+    # clock. The server reads the file at that path by default. On a host where chrony sets the
+    # clock, mount `/run/ariadne-clock` instead, and name its file in `clock_synchronized_file`.
+    # On a host with neither, delete the line. Docker then creates an empty directory there, and
+    # each start waits out `clock_grace_minutes` for a file that never comes.
     volumes:
       - ./data:/data
+      - /run/systemd/timesync:/run/systemd/timesync:ro
 
     # What brings it back after a power cut. Without this, a reboot leaves the container stopped.
     restart: unless-stopped

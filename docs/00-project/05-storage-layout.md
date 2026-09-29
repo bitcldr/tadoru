@@ -72,7 +72,7 @@ Where each piece of it lives, one row per file.
 | File                           | Holds                                                | Same on every node |
 | ------------------------------ | ---------------------------------------------------- | ------------------ |
 | `bootstrap.toml`               | Paths and startup-only settings                      | No                 |
-| `node.toml`                    | Listen addresses, interfaces, which services run, and what this machine writes to disk how often | No |
+| `node.toml`                    | Listen addresses, interfaces, which services run, what this machine writes to disk how often, and the time client of this machine | No |
 | `server.toml`                  | Resolver, forwarders, cache policy                   | Yes                |
 | `blocking.toml`                | Blocklist source URLs, blocking defaults, rules      | Yes                |
 | `clients.toml`                 | Client identities, groups, selectors, group policies | Yes                |
