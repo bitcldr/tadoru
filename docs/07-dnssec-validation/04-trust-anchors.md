@@ -961,9 +961,10 @@ is a warning. A line where no key is trusted is an error, once per refresh rathe
 The exit criterion asks for a rollover that passes. The simulation plays one in two layers.
 
 **The tracker, on a clock the test holds.** A test zone with keys the test makes: Ed25519 (algorithm
-15), because its signatures are deterministic. The test signs each key set with the signed-data form of
-`02-signature-validation.md` and `ring`, as a development dependency. The signing is in the tests
-alone, and phase 11 owns signing for real. It walks section 6 of RFC 5011, day by day:
+15), because its signatures are deterministic. The test signs each key set with
+`crypto::testing::Signer` and `signature_for_test`, which build the signed data of
+`02-signature-validation.md`. The signing is in the tests alone, and phase 11 owns signing for real.
+It walks section 6 of RFC 5011, day by day:
 
 1. Day 0: anchor K1 Valid. The zone publishes `{K1, Z}`, signed by K1.
 2. Day 1: the zone adds K2. K2 is AddPend with a hold-down of 30 days.
@@ -1079,7 +1080,13 @@ signed by KSK-2017. One is from after it, signed by KSK-2024.
       refusal `RestoreProblem::OtherAnchors`. The two counts of "The snapshot" above are in
       `Anchors`. The anchor task must put `Anchors::change` and `Change::finish` around its publish
       and its flush.
-- [ ] The rollover simulation of the tracker, days 0 to 81, with the control tracker of day 7.
+- [x] The rollover simulation of the tracker, days 0 to 81, with the control tracker of step 7.
+      What was built: `a_whole_rollover_passes` in the tracker tests of
+      `crates/resolver/src/anchors.rs`. It plays the nine steps above with one `observe` a day.
+      Each set also holds a zone key, and the tracker never tracks it. The control joins on day 30
+      and cannot validate the set of day 42, because K2 has 11 days of credit there. The forged set
+      of day 50 is the set of the days before, signed by K1 alone. The task named "the control
+      tracker of day 7" before, which meant step 7.
 - [ ] The rollover simulation of the task, with a restart in the middle of the hold-down.
 - [ ] The real root fixture from before 11 October 2026, validating with `ROOT_ANCHORS`.
 - [ ] The real root fixture from after 11 October 2026, signed by KSK-2024 (needs a capture after
