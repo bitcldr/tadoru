@@ -333,7 +333,9 @@ pub struct NegativeTrustAnchor {
     pub suffix: Option<String>,
     /// When the entry ends: a TOML date and time with an offset, such as `2026-10-01T18:00:00Z`.
     /// The file also takes the same text in quotes, and the API answers it in UTC. Required. An
-    /// entry past it does nothing, and it stays in the file until you remove it.
+    /// entry past it does nothing, and it stays in the file until you remove it. A change refuses a
+    /// new or changed `until` that is not in the future, or that is more than 7 days after the
+    /// change.
     #[schema(value_type = Option<String>)]
     pub until: Option<Moment>,
     /// Why, in your own words. It shows in the file, on the API and in the log. Every client that

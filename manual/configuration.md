@@ -616,6 +616,16 @@ that form as well.
 After its `until`, an entry does nothing, and you delete it. The file read does not refuse an
 `until` in the past. So a server does not refuse to start because an entry ended yesterday.
 
+A change you apply holds each new or changed entry to a week. Its `until` must be in the future,
+and at most 7 days after the change. A longer entry hides a broken name for longer than the fix
+takes. When the week ends, you write the entry again. A new note makes a changed entry.
+
+An entry that the running file already holds is not checked again. So an entry that ended does not
+block an edit of another setting. If the server does not trust the clock of its machine, it
+refuses each new or changed entry. Such a clock cannot say where the week ends. The command line
+refuses only a clock that reads earlier than the release. A rollback is not checked. A start and a
+restore take the files as they are, and a log line warns of an entry that runs past a week.
+
 The root is refused as a suffix, because `dnssec_validation = false` is the switch for every
 name. Two entries for one suffix are refused, because one entry gives one end time.
 

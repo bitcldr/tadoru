@@ -213,6 +213,11 @@ pub struct ConfigManager {
     /// reader can see is a revision the query path is already running
     /// (`07-hot-reload.md`).
     commit: Option<Committed>,
+    /// The clock gate of the process, for the write-path refusal of a negative trust anchor.
+    ///
+    /// `None` where nobody handed one in, and then the refusal reads the bounds of `until` alone.
+    /// The binary hands in the gate the query path reads, so both agree on the clock.
+    clock: Option<Arc<ariadne_core::ClockGate>>,
 }
 
 /// Checked after validation and before anything is written.
@@ -281,6 +286,7 @@ impl ConfigManager {
             live: None,
             preflight: None,
             commit: None,
+            clock: None,
         };
         if ownership == Ownership::Owner {
             manager.record_a_first_boot()?;
@@ -300,6 +306,13 @@ impl ConfigManager {
     #[must_use]
     pub fn with_preflight(mut self, preflight: Preflight) -> Self {
         self.preflight = Some(preflight);
+        self
+    }
+
+    /// Read this gate before a new or changed negative trust anchor is written.
+    #[must_use]
+    pub fn with_clock(mut self, clock: Arc<ariadne_core::ClockGate>) -> Self {
+        self.clock = Some(clock);
         self
     }
 
@@ -764,7 +777,7 @@ impl ConfigManager {
         // past it. The row stays at `staged`, which is exactly what recovery
         // knows how to finish, and finishing it writes the pointer the value it
         // already holds. Found by review.
-        match self.stage_and_flip(&command, revision) {
+        match self.stage_and_flip(&command, revision, now) {
             Err(error) => {
                 let _ = self.control.set_state(
                     &command.id,
@@ -846,7 +859,12 @@ impl ConfigManager {
     /// Everything here is undoable by not having happened: a failure leaves the
     /// pointer where it was. Step 5 is the caller's, because a failure there is
     /// a different thing.
-    fn stage_and_flip(&self, command: &Command, revision: u64) -> Result<Flipped, CommandError> {
+    fn stage_and_flip(
+        &self,
+        command: &Command,
+        revision: u64,
+        now: i64,
+    ) -> Result<Flipped, CommandError> {
         let current = self.generations.current().map_err(CommandError::Invalid)?;
         self.check_not_stale(command, current)?;
 
@@ -891,6 +909,31 @@ impl ConfigManager {
         // generation current with the previous snapshot serving, so the running
         // revision and the reported one disagreed (`07-hot-reload.md`).
         let checked = validate(&files, &self.roots)?;
+        // The refusals that read the clock (`07-dnssec-validation/04-trust-anchors.md`). `Adopt`
+        // takes what a start or a restore finds, and a start that refused it takes DNS down. A
+        // rollback is the way out of a bad revision. The NTA task publishes no entry while the
+        // gate does not trust the clock. An entry this test took ends at most a week after its
+        // write, which is less than a week after now.
+        if !matches!(command.payload, Payload::Adopt | Payload::Rollback { .. }) {
+            // A time past what `SystemTime` holds reads as 1970, which refuses every new entry.
+            let wall = std::time::UNIX_EPOCH
+                .checked_add(std::time::Duration::from_secs(
+                    u64::try_from(now).unwrap_or(0),
+                ))
+                .unwrap_or(std::time::UNIX_EPOCH);
+            let clock = self
+                .clock
+                .as_ref()
+                .map(|gate| gate.clock(wall, std::time::Instant::now()));
+            crate::server::check_written_anchors(
+                &self.running_anchors(current),
+                checked.server.negative_anchors(),
+                wall,
+                clock,
+                &self.roots.config.path.join(crate::server::FILE),
+            )
+            .map_err(CommandError::Invalid)?;
+        }
         let snapshot = Snapshot::new(
             revision,
             checked.node,
@@ -1026,6 +1069,28 @@ impl ConfigManager {
                 ),
             ))
         })
+    }
+
+    /// The negative trust anchors of the running revision, which the write path compares a new
+    /// file with.
+    ///
+    /// Only `server.toml` is read. A revision this build cannot read counts as no entry, so each
+    /// entry of the new file is tested: that refuses more, and never less. With no revision
+    /// running there is nothing to compare, and each entry is new.
+    fn running_anchors(&self, current: Option<u64>) -> ariadne_core::NegativeAnchors {
+        let Some(revision) = current else {
+            return ariadne_core::NegativeAnchors::default();
+        };
+        let path = self
+            .generations
+            .directory(revision)
+            .join(crate::server::FILE);
+        std::fs::read_to_string(&path)
+            .ok()
+            .and_then(|text| toml::from_str::<crate::raw::Server>(&text).ok())
+            .and_then(|raw| crate::server::Server::validate(raw, &path).ok())
+            .map(|server| server.negative_anchors().clone())
+            .unwrap_or_default()
     }
 
     /// What is running now, as a file set.
@@ -2817,6 +2882,65 @@ mod tests {
                 .any(|row| row.problem.as_deref().is_some_and(|p| p.contains("held"))),
             "the refusal is not in the audit log: {audit:?}"
         );
+    }
+
+    /// A command that writes an `until` more than a week ahead is refused before anything moves.
+    /// The adopt of a start takes an entry that ended, and an edit of another setting beside it is
+    /// not refused. A rollback is not refused either, although the entry it restores ended. While
+    /// the gate does not trust the clock, a new entry is refused.
+    #[test]
+    fn the_write_path_holds_a_negative_anchor_to_a_week() {
+        use ariadne_core::ClockGate;
+        use std::time::{Duration, Instant, UNIX_EPOCH};
+        let now: i64 = 1_790_877_600;
+        let entry = |suffix: &str, until: &str| {
+            format!("[[negative_trust_anchor]]\nsuffix = \"{suffix}\"\nuntil = {until}\n")
+        };
+        let ended = entry("old.example", "2026-09-30T18:00:00Z");
+        let fresh = entry("x.example", "2026-10-01T19:00:00Z");
+        let far = entry("x.example", "2026-10-09T18:00:00Z");
+
+        let (_dir, manager) = manager();
+        let trusted = ClockGate::new(UNIX_EPOCH, Instant::now(), Duration::ZERO);
+        let manager = manager.with_clock(Arc::new(trusted));
+        std::fs::write(manager.roots.config.path.join("server.toml"), &ended).unwrap();
+        assert!(manager.adopt(now).unwrap().is_some(), "a start takes it");
+        let other = format!("max_retries = 7\n{ended}");
+        manager
+            .submit(command("c1", replace("server.toml", &other)), now)
+            .expect("an entry that ended and did not change refuses nothing");
+
+        let running = manager.generations.current().unwrap();
+        let error = manager
+            .submit(
+                command("c2", replace("server.toml", &format!("{ended}{far}"))),
+                now,
+            )
+            .expect_err("more than a week ahead");
+        assert!(error.to_string().contains("at most 7 days"), "{error}");
+        assert_eq!(manager.generations.current().unwrap(), running, "it moved");
+
+        let with = manager
+            .submit(
+                command("c3", replace("server.toml", &format!("{ended}{fresh}"))),
+                now,
+            )
+            .expect("an hour ahead");
+        manager
+            .submit(command("c4", replace("server.toml", &ended)), now)
+            .unwrap();
+        let rollback = Payload::Rollback { to: with.revision };
+        manager
+            .submit(command("c5", rollback), now + 7_200)
+            .expect("a rollback restores an entry that ended");
+
+        let (_other, manager) = self::manager();
+        let untrusted = ClockGate::new(UNIX_EPOCH, Instant::now(), Duration::from_secs(3_600));
+        let manager = manager.with_clock(Arc::new(untrusted));
+        let error = manager
+            .submit(command("c1", replace("server.toml", &fresh)), now)
+            .expect_err("an untrusted clock");
+        assert!(error.to_string().contains("is unconfirmed"), "{error}");
     }
 
     /// The preflight sees the revision it is being asked to bind for.
