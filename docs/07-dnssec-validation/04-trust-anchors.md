@@ -579,8 +579,8 @@ is written by rename, so damage is a failing disk or a hand edit rather than a c
 - The start writes the file where there was none, where it was damaged, or where the merge changed
   a key. Otherwise the file stays as it is. A write that fails logs a warning, and the server runs
   with the tracker in memory. A second damaged file replaces the first `.damaged` copy.
-- The damage is a warning in the log for now. The `anchors` object of the health endpoint reports
-  it, with the task that builds that object.
+- The damage is a warning in the log, and `damaged` in the `anchors` object of the health
+  endpoint. The object says so until the next start.
 - The start judges `valid_until` against the floored wall clock. A clock far ahead at a start then
   moves a built-in key with a `valid_until` to Removed for good. Neither live key has a `valid_until`,
   so today this costs nothing. A later build that adds one needs the clock gate at this step.
@@ -929,6 +929,29 @@ parts:
   where the trust point is deleted, and where the last success is older than three refresh intervals.
   A root key set that stopped validating is then a red dashboard in three days, which is long before
   the signature ends.
+
+  What was built: the anchor task publishes an `ariadne_core::AnchorReport` after each refresh,
+  and the start publishes the first one. The API does not depend on `resolver`, so the report is
+  a plain value in `core`. It carries `stale_at`, three refresh intervals after the last success.
+  A start with no success yet counts from the start, so a new install is not red before its
+  first refresh. The answer shows `stale_at`, so a report that goes red says when.
+
+  A deleted trust point trusts no key, so the empty list of tags covers it. `ok` is also false
+  under a `wrong` clock. The task does not refresh under that clock, and the same clock cannot
+  see that the report is stale. A clock in its grace window keeps `ok`, because the window ends in
+  minutes. The plan named neither case.
+
+  The day of a pending key is the last success plus the part of the hold-down that the credit
+  does not cover. The key becomes Valid at the first refresh that validates after that day. That
+  day is the earliest one. A start counts one refresh interval of the stop at the most. After a
+  longer stop, the first refresh that validates moves the day later by the rest of the stop.
+
+  `problem` is one of four sentences. No set came back, or no trusted key signed the set. The
+  check ran out of its crypto budget, or the resolver was too busy to ask. `damaged` says that
+  the start set the file aside. Neither of the two changes `ok`, because the retry and the keys of
+  the build answer for them. `ok` of the `dnssec` object is false where `ok` of `anchors` is. A dashboard
+  that reads the one flag then sees a root that no longer validates. The plan left this open.
+  `deleted` is absent unless it is true, as the other flags of the answer are.
 - `negative_trust_anchors`: each entry with its suffix, its `until`, its note, and a state of
   `waiting`, `active`, `lifted` or `expired`. `waiting` is an entry before its `until` while the clock
   is not trusted, because no entry acts then. The plan had three states, and `active` there was
@@ -1100,8 +1123,9 @@ without KSK-2017 cannot validate that set, and no capture signed by KSK-2017 com
       pending on day 14 after the start and trusted on day 15, with no flush, and the file says so.
       The test does not run `refresh` or `watch`, because both read the real clocks. The task below
       covers them.
-- [ ] Tests for the rest of the anchor task: `refresh` after `RootKeys::Failed`, after a set that
-      settles, and after a `settle` that panics, and the loop of `watch`.
+- [ ] Tests for the rest of the anchor task: `refresh` after `RootKeys::Failed`, after
+      `RootKeys::Skipped` with its report, after a set that settles, and after a `settle` that
+      panics, and the loop of `watch`.
 - [x] The real root fixture from before 11 October 2026, validating with `ROOT_ANCHORS`.
       What was built: `the_real_root_validates_with_the_built_in_keys` in the tracker tests of
       `crates/resolver/src/anchors.rs`. It reads `testdata/dnssec/root-dnskey.bin`, the capture
@@ -1209,8 +1233,14 @@ without KSK-2017 cannot validate that set, and no capture signed by KSK-2017 com
       of `api::ApiState`. `negative_health` in `crates/api/src/routes.rs` reads the two clocks once
       for the whole answer, and a test holds its list. `manual/configuration.md` names the four
       states.
-- [ ] `anchors` in the `dnssec` object of the health endpoint, and `manual/api.md` generated again
-      (needs the anchor task above).
+- [x] `anchors` in the `dnssec` object of the health endpoint, and `manual/api.md` generated again.
+      What was built: `open` in `ariadne/src/anchors.rs` says whether the file was damaged, and
+      the task stores a report into the `anchors` field of `api::ApiState` after each settle.
+      `anchors_health` in `crates/api/src/routes.rs` judges it with the two clocks of the answer.
+      Tests hold the first report, the damage, a validated set, no set, an unsigned set, a
+      revocation and the day of a pending key. A test of the route holds `ok` of `dnssec` false
+      on a stale report. Tests hold `ok` false on each of its three causes: no trusted key, a
+      stale report, and a wrong clock. The report of a skipped refresh waits for the task below.
 - [x] The three NTA counters, with a test for each label.
       What was built: `pipeline::telemetry` names `NTA_ACTIVE`, `NTA_PROBES` and `NTA_ANSWERS`.
       `DnsService::probe` counts each outcome with `Probed::as_str`, and the writer counts each
@@ -1222,6 +1252,8 @@ without KSK-2017 cannot validate that set, and no capture signed by KSK-2017 com
       endpoint says no root key is trusted: upgrade the server. A key waits in `AddPend`: that is the
       hold-down, and its end day is on the health endpoint. A broken name answers again with code 33:
       an NTA covers it. An NTA stopped acting before its `until`: the probe found the name fixed.
+      The same page says what `ok` false of `anchors` means where `stale_at` passed, and what
+      `damaged` asks the operator to do.
 - [ ] `manual/install.md` names `trust-anchors.toml` among the files of the state root, and says that
       deleting it starts again from the built-in keys.
 - [ ] `manual/backup.md` says that the archive does not carry `trust-anchors.toml`, and that a restore

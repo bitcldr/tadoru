@@ -124,6 +124,15 @@ curl -s --unix-socket $S \
     "witnessed": false
   },
   "dnssec": {
+    "anchors": {
+      "last_success": 1789130000,
+      "ok": true,
+      "stale_at": 1789389200,
+      "trusted": [
+        20326,
+        38696
+      ]
+    },
     "negative_trust_anchors": [
       {
         "note": "ticket 7",
@@ -1532,6 +1541,26 @@ One account, as a read answers it. Never a verifier.
 | `role` | string | yes | `admin`, `operator` or `viewer`. |
 | `updated_at` | integer | yes | When it last changed, in seconds since the Unix epoch. |
 
+<a id="schema-anchorshealth"></a>
+
+### AnchorsHealth
+
+The root keys this server trusts, and the refresh that keeps them current (RFC 5011).
+
+The server asks the root for its keys about once a day, and takes a new key only after it has
+seen the key for 30 days.
+
+| Field | Type | Required | Description |
+| --- | --- | --- | --- |
+| `damaged` | boolean | no | Whether the start found `trust-anchors.toml` damaged. It renamed the file to `trust-anchors.toml.damaged` and started from the keys built into the server. Absent where the file was sound. It stays until the next start. |
+| `deleted` | boolean | no | Whether the last trusted root key revoked itself. Only a new build or a deleted `trust-anchors.toml` then gives the server a key again. Absent where it did not. |
+| `last_success` | integer | no | When the last refresh that worked ended, in seconds since the Unix epoch. Absent before the first. |
+| `ok` | boolean | yes | Whether validation has a root key to start from. A key is trusted, the time is not past `stale_at`, and the clock is not `wrong`. The server does not refresh the keys under a wrong clock, and that clock cannot tell that they are stale. `false` makes every signed name fail, now or soon. |
+| `pending` | array of [`PendingKeyHealth`](#schema-pendingkeyhealth) | no | Each new root key that waits out its 30 days. Absent where none waits. |
+| `problem` | string | no | Why the last refresh failed. Absent where it worked, and before the first. The server tries again later, and keeps the keys it trusts. |
+| `stale_at` | integer | yes | When `ok` goes false if no refresh works before it, in seconds since the Unix epoch. It is three refresh intervals after `last_success`, or after the start where there is no success yet. A new install is then not red before its first refresh. |
+| `trusted` | array of integer | yes | The key tags of the root keys this server trusts. Empty where it trusts none. |
+
 <a id="schema-answertotals"></a>
 
 ### AnswerTotals
@@ -1791,9 +1820,10 @@ name under it, and this server does not turn validation off by itself.
 
 | Field | Type | Required | Description |
 | --- | --- | --- | --- |
+| `anchors` | [`AnchorsHealth`](#schema-anchorshealth) | no |  |
 | `negative_trust_anchors` | array of [`NegativeTrustAnchorHealth`](#schema-negativetrustanchorhealth) | no | Each `[[negative_trust_anchor]]` of the running configuration, in the order of the file, and where it stands. Absent where the file holds none. An entry does not change `ok`, because an operator wrote it. |
 | `no_answer` | array of string | no | The routes that brought no key back, named the same way. Nothing is known about these, and a route that drops the probe is not a route that passed it. Absent where every route answered. |
-| `ok` | boolean | yes | Whether every route that validates answered the probe with the signatures. |
+| `ok` | boolean | yes | Whether every route that validates answered the probe with the signatures, and the root keys are ok where `anchors` is present. |
 | `signatures_stripped` | array of string | no | The routes that answered the root's keys with no signature over them, by the suffix of a `[[forward]]` or `upstreams` for the ordinary route. Absent where no route did. |
 
 <a id="schema-emptysource"></a>
@@ -2046,6 +2076,17 @@ What a new token is asked for.
 | `outbound_addresses` | array of string | no | The addresses of this machine that queries go out from, chosen at random for each query among those of the destination's family. One address per entry, up to 64. Empty by default, and then the operating system picks. A family with no entry is left to the operating system. An address this machine does not hold is refused where the revision becomes active. |
 | `rate_bypass` | array of string | no | Clients no rate limit applies to, such as a monitoring box that asks every name every minute. An address or a subnet per entry, up to 64, and empty by default. |
 | `udp_workers` | integer | no | How many UDP workers to run, each with its own socket. 0 to 256, and zero means one per core, which is the default. |
+
+<a id="schema-pendingkeyhealth"></a>
+
+### PendingKeyHealth
+
+One new root key that waits out its 30 days.
+
+| Field | Type | Required | Description |
+| --- | --- | --- | --- |
+| `tag` | integer | yes | The key tag. |
+| `trusted_from` | integer | yes | The earliest time the key becomes trusted, in seconds since the Unix epoch. The first refresh that works after it makes the key trusted. A stop of the server longer than one refresh interval moves it later, because the server counts one interval of a stop at the most. |
 
 <a id="schema-portentry"></a>
 
