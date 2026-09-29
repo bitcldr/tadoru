@@ -123,6 +123,8 @@ unencrypted.
 | `blocklists/<source-id>.body`    | That body, as this server read it                                 | No                                          | It is fetched again from the source URL                       | No     |
 | `blocklists/attempts.toml`       | Per source: when it was last asked, what happened, and which body a gate refused | No | Every source reads as never checked until the next pass, and the history goes: the time of the last success and the checksum an `accept` would name | No     |
 | `cache/snapshot.bin`             | The answer cache at the last write: names, records, denials, and the wall-clock time each expires. No failure, no tailored answer, no client | No | Nothing. The next start is a cold one | No |
+| `trust-anchors.toml`             | The root's keys as RFC 5011 tracks them, and the time of the last query to the root | No | The server starts from the keys built into it. A key it learned since that build is learned again, with a new hold-down | No |
+| `trust-anchors.toml.damaged`     | The last file that a start refused as damaged, kept for the operator | No | Nothing. The server never opens it | No |
 | `secrets/dnssec/<zone-id>/`      | Zone signing keys                                                 | Yes                                         | The zone cannot be signed, and the parent's DS record changes | Yes    |
 | `pki/acme/`                      | ACME account key, certificates, private keys                      | No                                          | New certificates are ordered                                  | Yes    |
 | `cluster/node-key.pem`           | This node's identity                                              | No                                          | The node joins the cluster again as a new member              | Yes    |
@@ -218,6 +220,7 @@ One writer per file, with one exception at the end of this section:
 | `leases.sqlite`    | the DHCP engine                                                           |
 | `telemetry.sqlite` | the telemetry writer task (batched)                                       |
 | `cache/snapshot.bin` | the snapshot task of the binary, one job at a time                      |
+| `trust-anchors.toml` | the binary: the start, then the anchor task                             |
 | `auth.sqlite`      | the auth manager                                                          |
 | `control.sqlite`   | the command applier                                                       |
 
@@ -250,6 +253,9 @@ along and then be adopted (ADR-022, and `03-config-store-and-api/14-backup-resto
 
 Excluded by default: cache snapshot, compiled blocklists, signed zone output,
 secondary zone data, telemetry. Telemetry can be included on request.
+
+`trust-anchors.toml` is never in an archive, and a restore leaves it alone (ADR-052). A copy
+from before a revocation holds the revoked key as trusted.
 
 Two of those are excluded on a promise that has to hold. A compiled blocklist comes back
 from its source URL, and secondary zone data from its primary. A restore onto a machine

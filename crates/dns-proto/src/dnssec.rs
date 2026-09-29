@@ -245,6 +245,30 @@ impl<'a> Dnskey<'a> {
         }
     }
 
+    /// The record data from its text form, as [`Display`](fmt::Display) writes it and `dig`
+    /// prints it (RFC 4034 section 2.2): flags, protocol, algorithm, then the key in base64.
+    ///
+    /// Whitespace can split the base64, as it does in a zone file. The parentheses of a zone file
+    /// are not read, because no reader of this form needs them. `None` where a number does not
+    /// fit its field, where the key is missing, or where the base64 is not strict: whole groups of
+    /// four, padding at the end alone, and the bits it pads zero.
+    pub fn from_text(text: &str) -> Option<Dnskey<'static>> {
+        let mut fields = text.split_ascii_whitespace();
+        let flags = fields.next()?.parse().ok()?;
+        let protocol = fields.next()?.parse().ok()?;
+        let algorithm = fields.next()?.parse().ok()?;
+        let key: String = fields.collect();
+        if key.is_empty() {
+            return None;
+        }
+        Some(Dnskey::new(
+            DnskeyFlags::new(flags),
+            protocol,
+            Algorithm::new(algorithm),
+            read_base64(&key)?,
+        ))
+    }
+
     pub(crate) fn write(&self, out: &mut Vec<u8>) {
         out.extend_from_slice(&self.flags.0.to_be_bytes());
         out.push(self.protocol);
@@ -522,6 +546,54 @@ fn write_base64(f: &mut fmt::Formatter<'_>, bytes: &[u8]) -> fmt::Result {
     Ok(())
 }
 
+/// Base64 back to bytes, strict: whole groups of four, padding at the end alone, and the bits it
+/// pads zero. `None` otherwise, so each text has one reading and [`write_base64`] gives it back.
+fn read_base64(text: &str) -> Option<Vec<u8>> {
+    let bytes = text.as_bytes();
+    if !bytes.len().is_multiple_of(4) {
+        return None;
+    }
+    let padding = bytes.iter().rev().take_while(|byte| **byte == b'=').count();
+    let body = &bytes[..bytes.len() - padding];
+    if padding > 2 || body.contains(&b'=') {
+        return None;
+    }
+    let value = |byte: u8| -> Option<u32> {
+        let found = match byte {
+            b'A'..=b'Z' => byte - b'A',
+            b'a'..=b'z' => byte - b'a' + 26,
+            b'0'..=b'9' => byte - b'0' + 52,
+            b'+' => 62,
+            b'/' => 63,
+            _ => return None,
+        };
+        Some(u32::from(found))
+    };
+    let mut out = Vec::with_capacity(body.len() * 3 / 4);
+    for chunk in body.chunks(4) {
+        let digits: Vec<u32> = chunk
+            .iter()
+            .map(|byte| value(*byte))
+            .collect::<Option<_>>()?;
+        let word = digits
+            .iter()
+            .enumerate()
+            .fold(0u32, |word, (at, digit)| word | digit << (18 - 6 * at));
+        // A chunk holds two to four digits: groups of four, less at most two padding characters.
+        // So `whole` is 1 to 3.
+        let whole = digits.len() - 1;
+        // The bits below the last whole byte are padding, and they must be zero.
+        let unused = 24 - 8 * whole as u32;
+        if word & ((1 << unused) - 1) != 0 {
+            return None;
+        }
+        for at in 0..whole {
+            out.push((word >> (16 - 8 * at)) as u8);
+        }
+    }
+    Some(out)
+}
+
 /// A time of an RRSIG as `YYYYMMDDHHmmSS` in UTC (RFC 4034 section 3.2), read as seconds since
 /// 1970. The field wraps in 2106, and the text form reads it as the first cycle.
 fn write_time(f: &mut fmt::Formatter<'_>, seconds: u32) -> fmt::Result {
@@ -610,6 +682,54 @@ mod tests {
         ];
         for (flags, text, tag) in keys {
             assert_eq!(key(flags, 8, text).key_tag(), tag);
+        }
+    }
+
+    /// The text form reads what `Display` writes, and the base64 can be split as `dig` splits it.
+    #[test]
+    fn a_key_reads_back_from_its_text() {
+        let ksk_2010 = "AwEAAagAIKlVZrpC6Ia7gEzahOR+9W29euxhJhVVLOyQbSEW0O8gcCjFFVQUTf6v58fLjwBd0YI0EzrAcQqBGCzh/RStIoO8g0NfnfL2MTJRkxoXbfDaUeVPQuYEhg37NZWAJQ9VnMVDxP/VHL496M/QZxkjf5/Efucp2gaDX6RS6CXpoY68LsvPVjR0ZSwzz1apAzvN9dlzEheX7ICJBBtuA6G3LQpzW5hOA2hzCTMjJPJ8LbqF6dsV6DoBQzgul0sGIcGOYl7OyQdXfZ57relSQageu+ipAdTTJ25AsRTAoub8ONGcLmqrAmRLKBP1dfwhYB4N7knNnulqQxA+Uk1ihz0=";
+        let written = key(257, 8, ksk_2010);
+        let text = written.to_string();
+        assert_eq!(Dnskey::from_text(&text), Some(written.clone()));
+        let (head, tail) = ksk_2010.split_at(56);
+        let split = format!(" 257  3 8 {head}\n\t{tail} ");
+        assert_eq!(Dnskey::from_text(&split), Some(written));
+        assert_eq!(
+            Dnskey::from_text("385 3 8 AwEAAQ==").unwrap().public_key(),
+            [3, 1, 0, 1]
+        );
+        assert_eq!(
+            Dnskey::from_text("257 3 8 AwEA").unwrap().public_key(),
+            [3, 1, 0]
+        );
+    }
+
+    /// Each text that is not the form reads as nothing: a field out of range or missing, and base64
+    /// that is not strict.
+    #[test]
+    fn a_broken_text_reads_as_no_key() {
+        let broken = [
+            "",
+            "257 3",
+            "257 3 8",
+            "65536 3 8 AwEA",
+            "257 256 8 AwEA",
+            "257 3 -1 AwEA",
+            "x 3 8 AwEA",
+            "257 3 8 A-B=",
+            "257 3 8 A",
+            "257 3 8 AAAAA",
+            "257 3 8 A=AA",
+            "257 3 8 AB==",
+            "257 3 8 A===",
+            "257 3 8 AwEAAQ=",
+            "257 3 8 =AAA",
+            "257 3 8 ====",
+            "257 3 8 AwEAAQ== AwEA",
+        ];
+        for text in broken {
+            assert_eq!(Dnskey::from_text(text), None, "{text:?}");
         }
     }
 

@@ -39,6 +39,12 @@ blocklist.workspace = true
 # `ariadne blocklist import` adds entries to `blocking.toml` and leaves the comments and the
 # layout somebody wrote, which is what a document tree is for.
 toml_edit.workspace = true
+# `trust-anchors.toml`, the RFC 5011 state of the root, which a person reads and this crate
+# alone writes. A key there is DNSKEY text, and the TTL is a DNS TTL
+# (`07-dnssec-validation/04-trust-anchors.md`).
+toml.workspace = true
+serde.workspace = true
+dns-proto.workspace = true
 # The compiled sets the refresh task publishes and the query path reads. One pointer swap,
 # read without a lock (`04-blocking-and-first-deploy/02-atomic-list-compilation.md`).
 arc-swap.workspace = true
@@ -51,6 +57,3 @@ workspace = true
 
 [dev-dependencies]
 tempfile.workspace = true
-toml.workspace = true
-# A record in the cache, so a test of the snapshot task can see that the load ran.
-dns-proto.workspace = true
