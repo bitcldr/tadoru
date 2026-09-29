@@ -45,6 +45,10 @@ use crate::wall::Wall;
 /// The port a name server listens on (RFC 1035 section 4.2).
 const DNS_PORT: u16 = 53;
 
+/// The most servers one probe of a negative trust anchor asks, one address each, so a zone with
+/// many servers costs a bounded count of queries (`07-dnssec-validation/04-trust-anchors.md`).
+const PROBED_SERVERS: usize = 8;
+
 /// Resolves a question by walking from the closest known zone down to the one that holds it.
 #[derive(Debug, Clone)]
 pub struct Iteration {
@@ -232,6 +236,20 @@ struct Judging {
 }
 
 impl Judging {
+    /// The judging of one answer to `name`, with the wall clock read once for it.
+    fn new(validator: &Arc<Validator>, name: &Name<'_>, seen: Option<ariadne_core::Seen>) -> Self {
+        let system_time = std::time::SystemTime::now();
+        Self {
+            seen,
+            wall: validator.wall(name, system_time, std::time::Instant::now()),
+            system_time,
+            validator: Arc::clone(validator),
+            sets: Vec::new(),
+            budget: CryptoBudget::default(),
+            held: std::collections::HashMap::new(),
+        }
+    }
+
     /// Whether each set of `records` is new to the answer, or the same as the copy it holds. A
     /// chain can meet one DNAME twice, for two names below it, and that is the same set.
     fn admit(&mut self, records: &[Record<'static>]) -> bool {
@@ -496,19 +514,10 @@ impl Iteration {
     ) -> Result<Walked, IterationError> {
         let seen = self.flushes.as_ref().map(|flushes| flushes.seen());
         let mut walk = Walk::new(self.limits).seeing(seen);
-        let mut judging = self.validator.as_ref().map(|validator| {
-            let system_time = std::time::SystemTime::now();
-            let now = std::time::Instant::now();
-            Judging {
-                seen: walk.seen(),
-                wall: validator.wall(&request.question.name, system_time, now),
-                system_time,
-                validator: Arc::clone(validator),
-                sets: Vec::new(),
-                budget: CryptoBudget::default(),
-                held: std::collections::HashMap::new(),
-            }
-        });
+        let mut judging = self
+            .validator
+            .as_ref()
+            .map(|validator| Judging::new(validator, &request.question.name, walk.seen()));
         let resolved = self
             .walk(&mut walk, request, deadline, judging.as_mut())
             .await?;
@@ -540,6 +549,141 @@ impl Iteration {
         let mut walk = Walk::new(self.limits).seeing(seen);
         let resolved = self.walk(&mut walk, request, deadline, None).await?;
         Ok(reply_of(request, resolved))
+    }
+
+    /// Ask each server of the zone that holds `name` for the SOA record at `name`, and judge each
+    /// reply alone. The NTA task asks this before it lifts a negative trust anchor
+    /// (`07-dnssec-validation/04-trust-anchors.md`).
+    ///
+    /// Answers one state per reply, and `None` for a server that gave no reply the walk can judge.
+    /// The first state comes from an ordinary walk to the name, which also puts the zone in the
+    /// store. Each state after it comes from one server of the zone that the store knows, up to
+    /// [`PROBED_SERVERS`], asked at once. Each server is asked at the first address in the health
+    /// order. A server known by name alone is not looked up. RFC 7646 section 4 asks for a check
+    /// of every server of the zone, because a zone with one fixed server and one broken server
+    /// otherwise lifts on one reply.
+    ///
+    /// Each server is judged on its own reply, but with the links of the chain store. So the
+    /// check covers the signatures that each server gives, over the keys that the walk proved.
+    /// A server that gives other keys and the same signatures passes.
+    ///
+    /// The probe ignores every negative trust anchor, and it reads and writes no answer cache.
+    /// Empty where the walk does not validate.
+    pub async fn probe(&self, name: &Name<'static>, deadline: Instant) -> Vec<Option<Validation>> {
+        let Some(validator) = self.validator.as_deref() else {
+            return Vec::new();
+        };
+        let probing = Self {
+            cache: None,
+            validator: Some(Arc::new(validator.ignoring_negative_anchors())),
+            ..self.clone()
+        };
+        let request = Request {
+            dnssec_ok: true,
+            ..Request::new(Question {
+                name: name.clone(),
+                qtype: RecordType::SOA,
+                qclass: Class::IN,
+            })
+        };
+        let walked = probing.resolve(&request, deadline).await.ok();
+        let mut states = vec![
+            walked
+                .and_then(|walked| walked.verdict)
+                .map(|verdict| verdict.validation),
+        ];
+        let now = std::time::Instant::now();
+        let Some(zone) = probing.delegations.closest(name, RecordType::SOA, now) else {
+            return states;
+        };
+        let addresses: Vec<IpAddr> = probing
+            .health
+            .order_in(
+                &zone,
+                probing.delegations.turn(zone.apex()),
+                now,
+                probing.lame_interval,
+                probing.family,
+            )
+            .into_iter()
+            .filter_map(|server| server.addresses.first().copied())
+            .take(PROBED_SERVERS)
+            .collect();
+        // At once rather than in turn, so a silent server does not spend the deadline of the
+        // servers after it.
+        let mut asking = tokio::task::JoinSet::new();
+        for address in addresses {
+            let (probing, zone, request) = (probing.clone(), zone.clone(), request.clone());
+            asking.spawn(async move { probing.probe_at(&zone, &request, address, deadline).await });
+        }
+        while let Some(state) = asking.join_next().await {
+            // A task that panicked gave no reply the walk can judge.
+            states.push(state.ok().flatten());
+        }
+        states
+    }
+
+    /// The state of the reply of the server at `address` to `request`, judged with its own
+    /// evidence and the zone as its speaker. `None` where no reply came, where the reply says
+    /// nothing the walk can act on, and where the chase ran out of its bounds or the deadline.
+    async fn probe_at(
+        &self,
+        zone: &Delegation,
+        request: &Request<'_>,
+        address: IpAddr,
+        deadline: Instant,
+    ) -> Option<Validation> {
+        let validator = self.validator.as_ref()?;
+        let mut walk =
+            Walk::new(self.limits).seeing(self.flushes.as_ref().map(|flushes| flushes.seen()));
+        walk.permit().ok()?;
+        let now = Instant::now();
+        if now >= deadline {
+            return None;
+        }
+        let socket = self.socket(address);
+        let exchange = self
+            .client
+            .exchange(
+                request,
+                UpstreamProtocol::Udp,
+                &UpstreamAddress::plain(socket),
+                deadline.min(now + self.client.timeout()),
+                Recursion::Clear,
+                OnMismatch::MoveOn,
+            )
+            .await;
+        let reply = exchange.reply.ok()?;
+        let asked = Asked {
+            name: &request.question.name,
+            qtype: request.question.qtype,
+            zone: zone.apex(),
+            query: Query::Whole,
+        };
+        let step = self
+            .judge(
+                &mut walk,
+                &reply,
+                asked,
+                zone,
+                request,
+                Query::Whole,
+                address,
+                socket,
+            )
+            .ok()??;
+        let chase = chase_of_step(&step, &request.question, zone.apex())?;
+        let mut judging = Judging::new(validator, &request.question.name, walk.seen());
+        self.validate(
+            &mut walk,
+            &mut judging,
+            chase,
+            step_records(&step),
+            deadline,
+        )
+        .await
+        .ok()
+        .map(|verdict| verdict.validation)
     }
 
     /// One walk, from the closest zone the store knows down to an answer or a denial.
@@ -2915,9 +3059,10 @@ mod tests {
     }
 
     /// A signed root that refers `example` to one server per entry of `keeps`, `ns1.example` first.
-    /// Each server answers `www` and denies every other name. An entry of `true` keeps the
-    /// signatures and the proof, and `false` strips them. Each server counts the A questions it
-    /// hears, which are the client's. A chase also asks chain questions of any server of the zone.
+    /// Each server answers `www` and the SOA at the apex, and denies every other name. An entry of
+    /// `true` keeps the signatures and the proof, and `false` strips them. Each server counts the A
+    /// questions it hears, which are the client's. A chase also asks chain questions of any server
+    /// of the zone.
     ///
     /// Each server after the first has a measured latency, and each one is slower than the one
     /// before it. So `ns1.example` is the only unmeasured server and leads on every turn, and the
@@ -2966,13 +3111,18 @@ mod tests {
         let mut servers = Vec::new();
         for &keep in keeps {
             let keys = example.key_set();
-            let (www, proof) = match keep {
+            let (www, proof, apex) = match keep {
                 true => {
                     let mut proof = example.sign(vec![soa("example")]);
                     proof.extend(example.sign(vec![nsec.clone()]));
-                    (example.sign(vec![a("www.example", ip(9))]), proof)
+                    let apex = example.sign(vec![soa("example")]);
+                    (example.sign(vec![a("www.example", ip(9))]), proof, apex)
                 }
-                false => (vec![a("www.example", ip(9))], vec![soa("example")]),
+                false => (
+                    vec![a("www.example", ip(9))],
+                    vec![soa("example")],
+                    vec![soa("example")],
+                ),
             };
             let heard: Arc<AtomicUsize> = Arc::default();
             let counted = Arc::clone(&heard);
@@ -2987,6 +3137,7 @@ mod tests {
                         }
                         match (qname.as_str(), qtype) {
                             ("www.example", RecordType::A) => answer(query, www.clone()),
+                            ("example", RecordType::SOA) => answer(query, apex.clone()),
                             _ => {
                                 let mut message = reply(query, true);
                                 message.set_rcode(Rcode::NXDOMAIN);
@@ -3091,6 +3242,100 @@ mod tests {
             heard,
             [1, 1],
             "`nx.example` of each server, and never the whole name"
+        );
+    }
+
+    /// The probe asks every server of the zone, and each fixed server answers Secure. The first
+    /// state is the walk's own reply, and one state follows per address.
+    #[tokio::test]
+    async fn the_probe_asks_every_server_of_the_zone() {
+        let (_root, _servers, namespace) = split_example(&[true, true]).await;
+        let deadline = Instant::now() + Duration::from_secs(3);
+        let states = namespace.iteration.probe(&name("example"), deadline).await;
+        assert_eq!(states, vec![Some(Validation::Secure); 3]);
+    }
+
+    /// One broken server among fixed ones gives a Bogus state, so the entry stays (RFC 7646
+    /// section 4). The walk's own reply comes from the fixed server that leads.
+    #[tokio::test]
+    async fn one_broken_server_gives_a_bogus_state() {
+        let (_root, _servers, namespace) = split_example(&[true, false]).await;
+        let deadline = Instant::now() + Duration::from_secs(3);
+        let states = namespace.iteration.probe(&name("example"), deadline).await;
+        assert_eq!(states.len(), 3);
+        assert!(
+            states.contains(&Some(Validation::Bogus(ariadne_core::Fault::RrsigsMissing))),
+            "{states:?}"
+        );
+        assert!(states.contains(&Some(Validation::Secure)), "{states:?}");
+    }
+
+    /// The probe ignores the entry it probes. Under an active entry an answer is Insecure, and the
+    /// probe of the same broken zone is Bogus. The published list stays as it was.
+    #[tokio::test]
+    async fn the_probe_ignores_the_negative_anchors() {
+        let (_root, _servers, namespace) = split_example(&[false]).await;
+        let validator = namespace.iteration.validator.clone().unwrap();
+        let entry = ariadne_core::NegativeAnchor::new(
+            name("example"),
+            std::time::SystemTime::now() + Duration::from_secs(3_600),
+            None,
+            true,
+        );
+        let list = ariadne_core::NegativeAnchors::new(vec![entry]);
+        validator.negative.store(Arc::new(list.clone()));
+        assert!(matches!(
+            walked(&namespace, "www.example")
+                .await
+                .verdict
+                .unwrap()
+                .validation,
+            Validation::Insecure(ariadne_core::Unsigned::Operator)
+        ));
+        let deadline = Instant::now() + Duration::from_secs(3);
+        let states = namespace.iteration.probe(&name("example"), deadline).await;
+        assert!(!states.is_empty());
+        assert!(
+            states
+                .iter()
+                .all(|state| matches!(state, Some(Validation::Bogus(_)))),
+            "{states:?}"
+        );
+        assert_eq!(**validator.negative.load(), list);
+    }
+
+    /// A server that gives no reply gives no state. The other servers still answer.
+    #[tokio::test]
+    async fn a_silent_server_gives_no_state() {
+        let (_root, _servers, mut namespace) = split_example(&[true, true]).await;
+        let silent = tokio::net::UdpSocket::bind(("127.0.0.1", 0)).await.unwrap();
+        let second = IpAddr::V4(ip(3));
+        for (address, socket) in &mut namespace.iteration.routes {
+            if *address == second {
+                *socket = silent.local_addr().unwrap();
+            }
+        }
+        let deadline = Instant::now() + Duration::from_secs(3);
+        let states = namespace.iteration.probe(&name("example"), deadline).await;
+        assert_eq!(
+            states,
+            [Some(Validation::Secure), Some(Validation::Secure), None],
+            "the walk, the leading server, and the silent one last"
+        );
+    }
+
+    /// A walk that does not validate has nothing to probe with.
+    #[tokio::test]
+    async fn a_walk_that_does_not_validate_probes_nothing() {
+        let (_root, _servers, mut namespace) = split_example(&[true]).await;
+        namespace.iteration.validator = None;
+        let deadline = Instant::now() + Duration::from_secs(3);
+        assert!(
+            namespace
+                .iteration
+                .probe(&name("example"), deadline)
+                .await
+                .is_empty()
         );
     }
 

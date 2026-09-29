@@ -110,6 +110,18 @@ impl Validator {
         let clock = self.clock.clock(system_time, now);
         Wall::of(clock, system_time, grace_name(&self.grace_names, name))
     }
+
+    /// The same validator, with a list of negative trust anchors of its own that stays empty. The
+    /// probe of an entry judges with it, because the entry it probes must not decide the probe
+    /// (`04-trust-anchors.md`). The chain store is the same one, because the forwarding mode reads
+    /// the chain store of each route in any case. So the probe drops the links under the entry
+    /// before it asks, and the failure of an earlier probe does not decide it.
+    pub fn ignoring_negative_anchors(&self) -> Self {
+        Self {
+            negative: Arc::default(),
+            ..self.clone()
+        }
+    }
 }
 
 /// The weakest state of the reply, and the state of each set.

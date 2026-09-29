@@ -3,9 +3,9 @@
 //!
 //! The query path reads the published list alone. It never decides for itself whether an entry
 //! stands. The task publishes the list at the start of the process, at each `until`, and at each
-//! revision that adds, removes or changes an entry. The probe that lifts an entry before its `until`
-//! is not built yet, so the set of lifts stays empty. See
-//! `docs/07-dnssec-validation/04-trust-anchors.md`.
+//! revision that adds, removes or changes an entry. Every 5 minutes, and once when the clock is
+//! first trusted, it probes each active entry whose `probe` is on. An entry whose names validate
+//! again is lifted: it ends before its `until`. See `docs/07-dnssec-validation/04-trust-anchors.md`.
 
 use std::collections::HashSet;
 use std::sync::Arc;
@@ -14,7 +14,8 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use arc_swap::ArcSwap;
 use ariadne_core::cached::Flush;
 use ariadne_core::{Clock, ClockGate, NegativeAnchor, NegativeAnchors};
-use pipeline::DnsService;
+use pipeline::{DnsService, Probed};
+use tokio::task::{JoinError, JoinHandle};
 
 /// The longest the task sleeps while the clock is trusted. A wall clock that jumps forward past an
 /// `until` ends the entry within this time. A jump backward that stays past the floor of the gate
@@ -26,8 +27,14 @@ const EVERY: Duration = Duration::from_secs(5 * 60);
 /// second of the witness. The clock task reads the witness at the same interval.
 const UNTRUSTED: Duration = Duration::from_secs(1);
 
-/// Publish the active entries of each revision into `published`, and end each entry at its
-/// `until`.
+/// Publish the active entries of each revision into `published`, end each entry at its `until`,
+/// and lift each entry that a probe finds fixed.
+///
+/// The lifts live in the task alone, so a restart forgets them. The first round of probes starts
+/// after the first publication, so a lifted entry acts again until that round ends. A round runs
+/// beside the loop, so a slow probe does not hold back an `until` or a revision. A revision that
+/// comes during a round drops the round and starts it again, because its lifts name the entries of
+/// the older file.
 ///
 /// The receiver is taken before the task starts, so a revision published between the spawn and
 /// the first read still wakes it. The first pass reads the revision that is current then. The
@@ -41,33 +48,133 @@ pub fn watch(
 ) {
     let mut revisions = live.changed();
     tokio::spawn(async move {
+        let mut lifts = HashSet::new();
+        let mut due = Instant::now();
+        let mut round: Option<JoinHandle<Vec<NegativeAnchor>>> = None;
         loop {
             let now = SystemTime::now();
-            let (active, wake) = wanted(
-                live.snapshot().server.negative_anchors(),
-                clock.clock(now, Instant::now()),
-                now,
-            );
-            let (service, into) = (service.clone(), Arc::clone(&published));
-            if tokio::task::spawn_blocking(move || publish(&service, &into, active))
+            let file = live.snapshot().server.negative_anchors().clone();
+            let state = clock.clock(now, Instant::now());
+            kept(&mut lifts, &file);
+            let (active, wake) = wanted(&file, state, now, &lifts);
+            let (to, into) = (service.clone(), Arc::clone(&published));
+            let probing = active.clone();
+            if tokio::task::spawn_blocking(move || publish(&to, &into, active))
                 .await
                 .is_err()
             {
                 tracing::error!("the NTA task failed a publication, and it tries again");
             }
-            tokio::select! {
-                () = tokio::time::sleep(wake) => {}
-                changed = revisions.changed() => {
-                    if changed.is_err() {
-                        tracing::info!(
-                            "the NTA task stopped, because no revision can follow"
-                        );
-                        return;
+            // No entry acts while the clock is not trusted, so there is nothing to probe.
+            if state.grace() {
+                due = Instant::now();
+            } else if round.is_none() && Instant::now() >= due {
+                due = Instant::now() + EVERY;
+                round = Some(tokio::spawn(probe(service.clone(), probing)));
+            }
+            let wake = match state.grace() {
+                true => wake,
+                false => wake.min(due.saturating_duration_since(Instant::now())),
+            };
+            let woke = tokio::select! {
+                () = tokio::time::sleep(wake) => Woke::Slept,
+                changed = revisions.changed() => Woke::Revision(changed.is_ok()),
+                done = finished(&mut round) => Woke::Round(done),
+            };
+            match woke {
+                Woke::Slept => {}
+                Woke::Revision(false) => {
+                    tracing::info!("the NTA task stopped, because no revision can follow");
+                    return;
+                }
+                Woke::Revision(true) => {
+                    if let Some(stale) = round.take() {
+                        stale.abort();
+                        due = Instant::now();
+                    }
+                }
+                Woke::Round(done) => {
+                    round = None;
+                    match done {
+                        Ok(fixed) => lift(&mut lifts, fixed),
+                        Err(error) if error.is_cancelled() => {}
+                        Err(_) => tracing::error!(
+                            "a round of probes of the negative trust anchors failed, and the \
+                             entries stay"
+                        ),
                     }
                 }
             }
         }
     });
+}
+
+/// What woke the task.
+enum Woke {
+    Slept,
+    /// A revision, or `false` where no revision can follow.
+    Revision(bool),
+    Round(Result<Vec<NegativeAnchor>, JoinError>),
+}
+
+/// The end of the round of probes, and never where no round runs.
+async fn finished(
+    round: &mut Option<JoinHandle<Vec<NegativeAnchor>>>,
+) -> Result<Vec<NegativeAnchor>, JoinError> {
+    match round {
+        Some(round) => round.await,
+        None => std::future::pending().await,
+    }
+}
+
+/// Probe each entry of `active` whose `probe` is on, one after another, and answer those that a
+/// probe found fixed.
+///
+/// One probe asks up to nine questions at once: the walk and one per server. In turn rather than
+/// all at once, a round stays inside that bound, whatever the count of entries. Each probe takes a
+/// place for background work, so a server under load skips some of them until the next round. A
+/// probe that finds the names still broken, or that gets no reply, keeps the entry.
+async fn probe(service: DnsService, active: NegativeAnchors) -> Vec<NegativeAnchor> {
+    let mut fixed = Vec::new();
+    for entry in probed(&active) {
+        let outcome = service.probe(entry.suffix()).await;
+        match outcome {
+            Probed::Fixed => fixed.push(entry.clone()),
+            _ => {
+                tracing::debug!(suffix = %entry.suffix(), ?outcome, "a negative trust anchor stays")
+            }
+        }
+    }
+    fixed
+}
+
+/// Add the entries a round found fixed to `lifts`, with a log line for each.
+fn lift(lifts: &mut HashSet<NegativeAnchor>, fixed: Vec<NegativeAnchor>) {
+    for entry in fixed {
+        tracing::info!(
+            suffix = %entry.suffix(),
+            until = unix(entry.until()),
+            "a probe found that the names under a negative trust anchor validate again, so it \
+             is lifted"
+        );
+        lifts.insert(entry);
+    }
+}
+
+/// The entries of `active` that a probe can lift: those whose `probe` is on.
+fn probed(active: &NegativeAnchors) -> impl Iterator<Item = &NegativeAnchor> {
+    active.iter().filter(|entry| entry.probe())
+}
+
+/// Keep each lift whose entry is still in `file`, as the file now writes it. A new note alone
+/// keeps the lift, because it changes no answer. A new `until` or `probe` is a new entry, so an
+/// operator arms a lifted entry again with a new `until`.
+fn kept(lifts: &mut HashSet<NegativeAnchor>, file: &NegativeAnchors) {
+    *lifts = file
+        .iter()
+        .filter(|entry| lifts.iter().any(|lift| same_effect(lift, entry)))
+        .cloned()
+        .collect();
 }
 
 /// The entries of `file` that act now, and how long the task sleeps before it reads them again.
@@ -77,11 +184,16 @@ pub fn watch(
 /// broken name fails as it does with no entry, which is the side a wrong clock must fail on. A
 /// trusted clock sleeps until the earliest `until` of the active entries, and never longer than
 /// [`EVERY`].
-fn wanted(file: &NegativeAnchors, clock: Clock, now: SystemTime) -> (NegativeAnchors, Duration) {
+fn wanted(
+    file: &NegativeAnchors,
+    clock: Clock,
+    now: SystemTime,
+    lifts: &HashSet<NegativeAnchor>,
+) -> (NegativeAnchors, Duration) {
     if clock.grace() {
         return (NegativeAnchors::default(), UNTRUSTED);
     }
-    let active = file.active(now, &HashSet::new());
+    let active = file.active(now, lifts);
     let wake = active
         .iter()
         .map(|entry| entry.until().duration_since(now).unwrap_or_default())
@@ -236,7 +348,8 @@ mod tests {
     #[test]
     fn the_task_wakes_at_the_next_until() {
         let now = UNIX_EPOCH + Duration::from_secs(1_000_000);
-        let wake = |file: &NegativeAnchors| wanted(file, Clock::Synchronized, now).1;
+        let none = HashSet::new();
+        let wake = |file: &NegativeAnchors| wanted(file, Clock::Synchronized, now, &none).1;
         assert_eq!(wake(&NegativeAnchors::default()), EVERY);
         let list = NegativeAnchors::new(vec![
             entry("a.example", now + Duration::from_secs(90)),
@@ -246,7 +359,7 @@ mod tests {
         let far = NegativeAnchors::new(vec![entry("a.example", now + 2 * EVERY)]);
         assert_eq!(wake(&far), EVERY);
         assert_eq!(
-            wanted(&far, Clock::Assumed, now).0,
+            wanted(&far, Clock::Assumed, now, &none).0,
             far,
             "an assumed clock is trusted"
         );
@@ -260,7 +373,7 @@ mod tests {
         let now = UNIX_EPOCH + Duration::from_secs(60);
         let file = NegativeAnchors::new(vec![entry("broken.example", now + EVERY)]);
         for clock in [Clock::Wrong, Clock::Unconfirmed] {
-            let (active, wake) = wanted(&file, clock, now);
+            let (active, wake) = wanted(&file, clock, now, &HashSet::new());
             assert!(active.is_empty(), "{clock:?}");
             assert_eq!(wake, UNTRUSTED);
         }
@@ -347,5 +460,77 @@ mod tests {
         assert_eq!(**published.load(), noted);
         assert!(!service.flushes().since(seen));
         assert!(cached(&service, "www.broken.example"));
+    }
+
+    /// A lifted entry does not act, and the task does not wake for its `until`. The entries beside
+    /// it act as before.
+    #[test]
+    fn a_lifted_entry_does_not_act() {
+        let now = UNIX_EPOCH + Duration::from_secs(1_000_000);
+        let lifted = entry("fixed.example", now + Duration::from_secs(30));
+        let other = entry("broken.example", now + Duration::from_secs(90));
+        let file = NegativeAnchors::new(vec![lifted.clone(), other.clone()]);
+        let lifts = HashSet::from([lifted]);
+        let (active, wake) = wanted(&file, Clock::Synchronized, now, &lifts);
+        assert_eq!(active, NegativeAnchors::new(vec![other]));
+        assert_eq!(wake, Duration::from_secs(90));
+    }
+
+    /// A lift lasts while its entry stays in the file. A new `until` is a new entry, so it acts
+    /// again.
+    #[test]
+    fn a_new_until_arms_a_lifted_entry_again() {
+        let now = UNIX_EPOCH + Duration::from_secs(1_000_000);
+        let first = entry("fixed.example", now + EVERY);
+        let mut lifts = HashSet::from([first.clone()]);
+        kept(&mut lifts, &NegativeAnchors::new(vec![first.clone()]));
+        assert_eq!(lifts.len(), 1, "the entry is still in the file");
+
+        let later = entry("fixed.example", now + 2 * EVERY);
+        let file = NegativeAnchors::new(vec![later.clone()]);
+        kept(&mut lifts, &file);
+        assert!(lifts.is_empty());
+        assert_eq!(
+            wanted(&file, Clock::Synchronized, now, &lifts).0,
+            NegativeAnchors::new(vec![later])
+        );
+    }
+
+    /// A new note alone keeps the lift, so the entry does not act again and its tree is not
+    /// flushed. The lift now names the entry with its new note.
+    #[test]
+    fn a_new_note_keeps_the_lift() {
+        let now = UNIX_EPOCH + Duration::from_secs(1_000_000);
+        let lifted = entry("fixed.example", now + EVERY);
+        let noted = NegativeAnchor::new(
+            lifted.suffix().clone(),
+            lifted.until(),
+            Some("the DS is fixed".to_owned()),
+            true,
+        );
+        let mut lifts = HashSet::from([lifted]);
+        let file = NegativeAnchors::new(vec![noted.clone()]);
+        kept(&mut lifts, &file);
+        assert_eq!(lifts, HashSet::from([noted]));
+        assert!(wanted(&file, Clock::Synchronized, now, &lifts).0.is_empty());
+    }
+
+    /// An entry with `probe = false` is never probed, so it acts until its `until`.
+    #[test]
+    fn probe_false_is_never_probed() {
+        let until = SystemTime::now() + EVERY;
+        let kept = NegativeAnchor::new(Name::from_text("www.example").unwrap(), until, None, false);
+        let active = NegativeAnchors::new(vec![kept, entry("broken.example", until)]);
+        let suffixes: Vec<String> = probed(&active)
+            .map(|entry| entry.suffix().to_string())
+            .collect();
+        assert_eq!(suffixes, ["broken.example."]);
+    }
+
+    /// A service with no upstream skips each probe, so a round lifts nothing.
+    #[tokio::test]
+    async fn a_round_with_nothing_to_ask_lifts_nothing() {
+        let active = NegativeAnchors::new(vec![entry("broken.example", SystemTime::now() + EVERY)]);
+        assert!(probe(DnsService::new(), active).await.is_empty());
     }
 }

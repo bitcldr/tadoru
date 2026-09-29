@@ -754,11 +754,20 @@ and the next `until` of an active NTA. At an `until` it ends the NTA in the orde
 line, and moves a counter. It wakes at least once per probe interval, so a wall clock that jumps past
 an `until` ends the NTA within 5 minutes.
 
-Every 5 minutes it probes each active NTA whose `probe` is `true`. BIND uses the same interval for the
-same test, and 32 SOA queries every 5 minutes cost nothing. A probe is
+Every 5 minutes it probes each active NTA whose `probe` is `true`, one after another. BIND uses the
+same interval for the same test, and 32 SOA queries every 5 minutes cost nothing. A round of probes
+runs beside the timers, so a slow probe does not hold back an `until` or a revision. A revision that
+comes during a round drops the round and starts it again, because its lifts name the entries of the
+older file. A probe is
 `DnsService::probe(suffix)`: a resolution of the SOA record at the suffix, validated, with every NTA
-ignored. It reads no cache and writes none, the way a query with DO or CD skips the cache today. It is
+ignored. It reads no answer cache and writes none, the way a query with DO or CD skips the cache. It is
 background work under ADR-039, and a probe that does not start waits for the next tick.
+
+The chain stores are different. Before each probe, `DnsService::probe` drops the links at and below the
+suffix from every chain store. A Bogus link lives up to 300 seconds, which is as long as the probe
+interval. Without the drop, the failure of the last probe decides the next one, and a fixed zone is
+never lifted. No answer reads those links while the NTA acts, so the drop costs no answer. The flush
+at a lift drops the links that the probe proved, so the first answer after a lift proves them again.
 
 The probe ignores `dnssec = "insecure"` on a forward as well. Otherwise an NTA below such a forward
 probes as Insecure every time, because nothing validates
@@ -766,8 +775,16 @@ there. The probe then lifts it on a policy rather than on a proof.
 
 RFC 7646 section 4 recommends a check of every authoritative server before the NTA ends. A zone with
 one fixed server and one broken server otherwise lifts on the first answer. In the recursive mode the
-probe asks each address of the zone's servers the walk knows, up to 8, and each answer has to
-validate. In the forwarding mode the upstream is the only path this server has, so one answer through
+probe asks each server of the zone that the walk knows, up to 8. It asks each one at the first address
+in the health order, and each answer has to validate. It asks them all at once, so one silent server does not use
+the time of the others. A server that gives no answer is not evidence either way, and it does not
+keep the NTA. Otherwise one address with no route, such as an IPv6 address on a host with no IPv6,
+keeps the NTA for ever. A lift still needs one answer at least.
+
+Each server is judged on its own answer, but with the links of the chain store, which the walk
+proved first. So the check covers the signatures that each server gives, over the keys that the walk
+proved. A server that gives other keys and the same signatures passes. The check does not ask each
+server for its keys. In the forwarding mode the upstream is the only path this server has, so one answer through
 it decides. The RFC itself says that anycast makes the check incomplete, so neither mode is a proof
 that every copy of the zone is fixed.
 
@@ -779,13 +796,14 @@ The outcome of the probe, as `01-chain-of-trust.md` reports it:
 | Insecure         | Lifted, on the same condition. The chain works and proves the zone unsigned, which is not a break            |
 | Bogus            | Stays                                                                                                        |
 | Indeterminate    | Stays                                                                                                        |
-| No answer        | Stays                                                                                                        |
+| No answer at all | Stays. A silent server is left out while another server answers                                              |
 
-A lift adds the pair `(suffix, until)` to the lifts, ends the NTA in the order above, and writes a
-log line that names the suffix. The entry stays in the file, and the health endpoint shows it as
-`lifted`. A lift
-lasts until the entry changes. A new `until` is a new pair, so an operator arms a lifted NTA again by
-changing its end time.
+A lift adds the whole entry to the lifts, ends the NTA in the order above, and writes a log line that
+names the suffix. The entry stays in the file, and the health endpoint shows it as `lifted`. A lift
+lasts until the entry changes. A new `until` or `probe` makes a new entry, so an operator arms a
+lifted NTA again by changing its end time. A new note alone keeps the lift, because it changes no
+answer. The task drops a lift whose entry left the file, so a revision taken back does not bring back
+an old lift.
 
 The lifts are not kept across a restart. At a start the NTA task probes every entry with `probe` on,
 before its first sleep. So a lifted NTA acts for the length of one probe after a restart, and every
@@ -793,7 +811,8 @@ answer in that time carries code 33. That is honest, and a file for one set of n
 than those seconds are worth.
 
 `probe = false` keeps an NTA until its `until`. RFC 7646 section 4 gives the case: the SOA validates,
-and `www` does not.
+and `www` does not. A suffix below the apex of its zone is the same case. The SOA question there gets
+a proof that no SOA record exists, and that proof does not test the other records of the name.
 
 ### What an operator sees
 
@@ -1024,9 +1043,20 @@ signed by KSK-2017. One is from after it, signed by KSK-2024.
 - [x] The NTA task: the expiry at `until`. The task sleeps until the earliest `until` of the active
       entries, and 5 minutes at most. A test holds the sleep to both bounds. Each start and end
       writes a log line with the suffix. The counter is the task of the five counters below.
-- [ ] The probe every 5 minutes under ADR-039, the probe of every entry at a start, and the lifts:
+- [x] The probe every 5 minutes under ADR-039, the probe of every entry at a start, and the lifts:
       the set the task hands to `active`, which stays empty until then. A lift is where every
       answer asked validates (needs `DnsService::probe` of `01-chain-of-trust.md`).
+      What was built: `pipeline::DnsService::probe` returns a `Probed`, and
+      `resolver::Iteration::probe` asks up to 8 servers at once, one address each. Both judge with
+      `Validator::ignoring_negative_anchors`. The NTA task in `ariadne/src/negative.rs` starts a
+      round after the first publication at which the clock is trusted, and then every 5 minutes. A
+      round runs beside the timers, and a revision drops it. The task keeps the lifts in memory and
+      hands them to `active`. Review made three changes to the plan, and the probe section above
+      explains each. The probe drops the chain links first, a silent server does not keep the NTA,
+      and a new note keeps a lift. Tests hold the fixed, broken and ignored-entry cases. They also
+      hold one broken server of two, one silent server, the drop and an insecure forward. The rest
+      are a new `until`, a new note and `probe = false`. The health `lifted` state waits for
+      the health task below.
 - [ ] `anchors` and `negative_trust_anchors` in the `dnssec` object of the health endpoint, and
       `manual/api.md` generated again (needs the object of `05-clock-sanity-gate.md`).
 - [ ] The five counters, with a test for each label.
@@ -1043,9 +1073,10 @@ signed by KSK-2017. One is from after it, signed by KSK-2024.
       gets a row. The feature file says which part landed where a row is `partial`.
       RFC 7646 is `partial`. An entry takes its suffix out of validation until its `until`. The
       tree is flushed at the start and at the end, and section 4 recommends the flush at the end. The
-      probe of section 4, which ends an entry once the name validates, is not built. Each answer
-      under an entry carries code 33 of the draft on Extended DNS Errors. Section 4 recommends a lifetime of
-      one week at most. The write path refuses a new `until` later than that, and the read path
+      probe of section 4 ends an entry once the SOA at its suffix validates at every server that
+      answers. The health endpoint does not show the entries yet. Each answer under an entry carries
+      code 33 of the draft on Extended DNS Errors. Section 4 recommends a lifetime of one week at
+      most. The write path refuses a new `until` later than that, and the read path
       takes any `until`.
 - [x] `docs/99-reference/glossary.md` gains "trust anchor", "hold-down" and "SEP".
 - [x] ADR-051, an NTA is a list of its own with an end time, and ADR-052, the root anchor is built
