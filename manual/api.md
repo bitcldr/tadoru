@@ -113,6 +113,16 @@ curl -s --unix-socket $S \
     "serving": 1,
     "sources": 2
   },
+  "clock": {
+    "floor": 1788998400,
+    "grace": true,
+    "grace_left": 540,
+    "graced": 3,
+    "now": 1789137416,
+    "refused": 0,
+    "state": "unconfirmed",
+    "witnessed": false
+  },
   "last_failure": {
     "at": 1789137416,
     "problem": "server.toml, setting max_retries: 20 is outside 0 to 10",
@@ -1693,6 +1703,27 @@ group. Read `clients.toml` for the addresses that pick the name.
 | `group` | string | yes | The group this client joined, or `default` where it named none. |
 | `name` | string | yes | The name a log row carries. `default` is the client every unmatched query gets. |
 
+<a id="schema-clockhealth"></a>
+
+### ClockHealth
+
+How far the server trusts the wall clock.
+
+A signature is judged against the time, and a board with no clock battery starts in 1970. So
+until a time client sets the clock, the names of the time servers answer without validation, and
+the other signed names can fail on their times. This object says which of those holds.
+
+| Field | Type | Required | Description |
+| --- | --- | --- | --- |
+| `floor` | integer | yes | The time this build cannot come before, in seconds since the Unix epoch. |
+| `grace` | boolean | yes | Whether the grace names answer without validation, which is `wrong` and `unconfirmed`. |
+| `grace_left` | integer | no | The seconds left in the grace window. Present only under `unconfirmed`. |
+| `graced` | integer | yes | The answers a grace name got without validation, since the start. |
+| `now` | integer | yes | The clock this server reads, in seconds since the Unix epoch. |
+| `refused` | integer | yes | The SERVFAILs the clock caused, since the start. Under `assumed` this counts the answers whose signatures failed on their times, so a count that grows says the clock is wrong. |
+| `state` | string | yes | `wrong`, `unconfirmed`, `synchronized` or `assumed`. `wrong` is a clock earlier than this build. `unconfirmed` is a start with no time client yet, inside the grace window. `synchronized` is a time client that set the clock. `assumed` is a window that ended with no time client, where the clock is used as it reads. |
+| `witnessed` | boolean | yes | Whether the file that says a time client set the clock was seen. `true` beside `wrong` says that a time client and this build disagree about the time. |
+
 <a id="schema-created"></a>
 
 ### Created
@@ -1841,6 +1872,7 @@ Whether the server is answering, and what it is answering with.
 | --- | --- | --- | --- |
 | `blocking` | [`BlockingHealth`](#schema-blockinghealth) | no |  |
 | `blocking_disabled` | [`BlockingState`](#schema-blockingstate) | no |  |
+| `clock` | [`ClockHealth`](#schema-clockhealth) | no |  |
 | `dnssec` | [`DnssecHealth`](#schema-dnssechealth) | no |  |
 | `last_failure` | [`Failure`](#schema-failure) | no |  |
 | `listen` | array of string | yes | The addresses this node answers DNS on. |

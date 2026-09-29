@@ -1394,14 +1394,35 @@ fn healthy(roots: &Roots, json: bool) -> Result<String, String> {
     if json {
         return Ok(answer.body);
     }
+    Ok(health_line(revision.unwrap_or_default(), &health))
+}
 
-    // The one line, from what the endpoint holds rather than from anything this invents.
-    let mut said = format!("ok, revision {}", revision.unwrap_or_default());
+/// The one line, from what the endpoint holds rather than from anything this invents.
+///
+/// The clock gets a part only where the grace policy applies. A clock that a time client set, or
+/// one used as it reads after the window, is the normal case, and the line says nothing about it.
+/// The exit code does not follow the clock: a restart does not set a clock, so a supervisor that
+/// restarts over it restarts for ever.
+fn health_line(revision: u64, health: &serde_json::Value) -> String {
+    let mut said = format!("ok, revision {revision}");
     if let Some(lists) = health.get("blocking") {
         let count = |name: &str| lists.get(name).and_then(serde_json::Value::as_u64);
         if let (Some(serving), Some(sources)) = (count("serving"), count("sources")) {
             said.push_str(&format!(", {serving} of {sources} blocklists serving"));
         }
+    }
+    let clock = health
+        .get("clock")
+        .and_then(|clock| clock.get("state"))
+        .and_then(serde_json::Value::as_str);
+    match clock {
+        Some("unconfirmed") => {
+            said.push_str(", clock unconfirmed: time servers answer unvalidated");
+        }
+        Some("wrong") => {
+            said.push_str(", clock wrong: signed names fail, and time servers answer unvalidated");
+        }
+        _ => {}
     }
     if health.get("last_failure").is_some() {
         said.push_str(", and a past change was refused");
@@ -1409,7 +1430,7 @@ fn healthy(roots: &Roots, json: bool) -> Result<String, String> {
     if health.get("blocking_disabled").is_some() {
         said.push_str(", with blocking off");
     }
-    Ok(said)
+    said
 }
 
 /// Print the report, or the refusal, and say which of the two it was.
@@ -4123,6 +4144,39 @@ fn open(roots: &Roots) -> Result<ConfigManager, String> {
 #[cfg(test)]
 #[allow(clippy::unwrap_used, clippy::expect_used)]
 mod tests {
+    /// The line names the clock only where the grace policy applies, and in the place the manual
+    /// shows. A server with no `clock` object, which is an older build, gets no part.
+    #[test]
+    fn the_health_line_names_the_clock_only_under_grace() {
+        let with = |state: &str| {
+            serde_json::json!({
+                "blocking": { "serving": 3, "sources": 3 },
+                "clock": { "state": state },
+            })
+        };
+        assert_eq!(
+            super::health_line(12, &with("unconfirmed")),
+            "ok, revision 12, 3 of 3 blocklists serving, clock unconfirmed: time servers answer \
+             unvalidated"
+        );
+        assert_eq!(
+            super::health_line(12, &with("wrong")),
+            "ok, revision 12, 3 of 3 blocklists serving, clock wrong: signed names fail, and time \
+             servers answer unvalidated"
+        );
+        for quiet in ["synchronized", "assumed"] {
+            assert_eq!(
+                super::health_line(12, &with(quiet)),
+                "ok, revision 12, 3 of 3 blocklists serving",
+                "{quiet} is the normal case"
+            );
+        }
+        assert_eq!(
+            super::health_line(12, &serde_json::json!({})),
+            "ok, revision 12"
+        );
+    }
+
     /// A time an operator reads, against times somebody can check by hand.
     ///
     /// The formatter is here rather than from a date crate, so it is held to known answers: the

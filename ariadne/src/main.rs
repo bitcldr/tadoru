@@ -817,6 +817,7 @@ fn start(args: &Args) -> Result<(), Box<dyn std::error::Error>> {
             loaded,
             cache: cache_control,
             signatures: &signatures,
+            clock: &clock,
         },
         &roots.runtime.path,
         stopping,
@@ -1599,6 +1600,8 @@ struct Serving<'a> {
     cache: api::cache::CacheControl,
     /// What the probe of the last reload found about the signatures of each route.
     signatures: &'a Arc<ariadne_core::Signatures>,
+    /// The clock gate, for the `clock` object of the health report.
+    clock: &'a Arc<ariadne_core::ClockGate>,
 }
 
 async fn run(
@@ -1617,6 +1620,7 @@ async fn run(
         loaded,
         cache,
         signatures,
+        clock,
     } = serving;
     let snapshot = live.snapshot();
     let listen = snapshot
@@ -1701,6 +1705,7 @@ async fn run(
         switch: Arc::clone(switch),
         cache: Some(cache),
         signatures: Some(Arc::clone(signatures)),
+        clock: Some(Arc::clone(clock)),
     };
     // Outside the refresh-task block below, because the switch exists whether or not anything
     // is keeping a list current.
