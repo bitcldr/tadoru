@@ -83,7 +83,7 @@ out the question's name, the rule that matched, the name that matched and the al
 the same reason. So `state::telemetry::Column` has two variants and not one per column, and the
 count of what is still stored asks about every column the redaction clears.
 
-`block_origin` is the column neither switch covers
+`block_origin` is one column neither switch covers
 (`04-blocking-and-first-deploy/06-client-groups.md`). It holds `source`, `baseline`, `group` or
 `regex`, which name a kind of rule rather than a machine or a name. A blocked row with `store_names` off
 carries no rule and still says what kind of rule matched. That is the same reason `block_list`
@@ -99,6 +99,11 @@ features are on rather than what somebody read. The alternative is one word mean
 rule, and which one is not stored". That takes the log's answer to "why did Firefox stop using DNS
 over HTTPS" from the operator most likely to need it. The exception stops there: a reader of this
 column must not assume a future value names a name.
+
+`extended_errors` is the other (`07-dnssec-validation/06-extended-dns-errors.md`). It holds the
+numbers of the Extended DNS Error codes the client received. The text of each code is not stored.
+It holds a list name, a rule or an NTA note, and the columns above hold those under the switches.
+A number names neither a machine nor a name.
 
 ### The switches reach the metric label too
 

@@ -755,6 +755,8 @@ pub(crate) mod testing {
                 // and a row with the column empty passes a route that drops it. Found by review.
                 block_name: blocked.then(|| String::from("tracker.adtech.test.")),
                 chain: blocked.then(|| String::from(r#"["one.example.","tracker.adtech.test."]"#)),
+                // A code on the blocked row alone, so a route that drops the column fails.
+                extended_errors: Some(if blocked { vec![15] } else { Vec::new() }),
                 ..state::QueryRow::new(at, 1, 0, source)
             });
         }

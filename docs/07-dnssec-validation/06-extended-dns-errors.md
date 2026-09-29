@@ -707,7 +707,8 @@ wire order, separated by commas. It is empty for an answer that carried none. Th
 stored. It holds a list name, a rule or a note. The other columns already hold the list and the rule,
 under the rules of `store_names`. The numbers are not names, so they stay with
 `store_names` off. The API returns the column as a list of integers. A row written before the column
-existed reads as an empty list.
+existed has no value, and the API leaves the field out. The plan read such a row as an empty list.
+Review found that the builds just before the column sent codes, so an empty list is false for them.
 
 The row keeps the codes that went to the client. `Written::extended_errors` says whether the writer
 dropped them, and the row reads that rather than `Answer::extended` alone.
@@ -808,10 +809,13 @@ SERVFAIL.
 - [x] A test that an upstream's EDE option never reaches the client, in the forwarding mode and in
       the recursive mode. The test asks each upstream first, so it fails where the upstream sent
       no code.
-- [ ] `state`: the `extended_errors` column in `telemetry.sqlite`, added by a migration, holding the
+- [x] `state`: the `extended_errors` column in `telemetry.sqlite`, added by a migration, holding the
       codes the writer kept. The query log route returns it as a list of integers.
       `manual/query-log.md` names the column in the same commit, and `manual/api.md` is
-      regenerated.
+      regenerated. What was built: migration 7, a nullable column, so an older row reads as
+      `None`. `codes_received` gives the codes once, for the counter and for the row. Text that is not
+      a list of numbers is refused, the same as an unknown `block_origin`. `record` keeps 64
+      codes at most (`MAX_ROW_CODES`).
 - [x] `dns_extended_errors_total{code}` in `pipeline::telemetry`, counted from the codes the writer
       kept. A write that dropped every code counts none.
 - [ ] `manual/troubleshooting.md`: a section that lists every code in the table above, what it
