@@ -4,10 +4,15 @@
 
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::time::{SystemTime, UNIX_EPOCH};
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use arc_swap::ArcSwap;
-use dns_proto::{Algorithm, Dnskey, DnskeyFlags};
+use ariadne_core::{CryptoLimit, RecordSet};
+use dns_proto::{Algorithm, Class, Dnskey, DnskeyFlags, RData, RecordType, Ttl};
+
+use crate::keys::{CandidateKeys, DsMatch, Support};
+use crate::serial_time::{SerialTime, Window};
+use crate::signature::{CryptoBudget, Unverified, Verified};
 
 /// One root key as IANA publishes it (RFC 9718).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -128,7 +133,6 @@ enum Trust {
     /// answer is bogus.
     Keys(Vec<AnchorKey>),
     /// Every anchor was revoked by its own signature (RFC 5011 section 5).
-    #[cfg_attr(not(test), allow(dead_code))]
     Deleted,
 }
 
@@ -150,8 +154,6 @@ impl TrustAnchors {
     }
 
     /// The trust point deleted, for the tracker, after the last trusted key revoked itself.
-    // `Tracker` of `04-trust-anchors.md` is the first caller, and its commit removes this allowance.
-    #[cfg_attr(not(test), allow(dead_code))]
     pub(crate) fn deleted() -> Self {
         Self(Trust::Deleted)
     }
@@ -291,6 +293,512 @@ impl Change<'_> {
     pub fn finish(self) {
         self.0.ended.fetch_add(1, Ordering::SeqCst);
     }
+}
+
+/// One day, the unit of the RFC 5011 timers.
+const DAY: Duration = Duration::from_secs(86_400);
+/// The floor of both refresh formulas (RFC 5011 section 2.3).
+const HOUR: Duration = Duration::from_secs(3_600);
+/// The add hold-down at the least, and the remove hold-down (RFC 5011 section 2.4.1).
+const HOLD_DOWN: Duration = Duration::from_secs(30 * 86_400);
+/// The keys in AddPend, Valid or Missing together, and the keys in Revoked or Removed. Section
+/// 2.4.3 of RFC 5011 asks for room for five.
+const TRACKED: usize = 8;
+/// The original TTL of the root's key set, two days, for a tracker that fetched nothing yet.
+const ROOT_TTL: Ttl = match Ttl::new(172_800) {
+    Some(ttl) => ttl,
+    None => Ttl::ZERO,
+};
+
+/// One key the root published, and where it is in RFC 5011 section 4. A key in Start is a key the
+/// tracker does not hold, so Start has no variant.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum KeyState {
+    /// Waiting out the add hold-down.
+    AddPend {
+        /// When the tracker first saw the key, for the state file and the health endpoint. The
+        /// credit decides the hold-down, and this time does not.
+        first_seen: SystemTime,
+        /// The longer of 30 days and the original TTL of the first set that held the key.
+        hold_down: Duration,
+        /// How much of the hold-down this server saw pass, from monotonic time. See "The credit" of
+        /// `04-trust-anchors.md`.
+        credit: Duration,
+        /// The anchors whose signatures validated the sets that held this key (RFC 5011 section
+        /// 2.2). Never empty, and 8 at most.
+        introduced_by: Vec<AnchorKey>,
+    },
+    Valid,
+    Missing,
+    /// `absent_since` starts where the revoked key leaves the set, which starts RemTime.
+    Revoked {
+        absent_since: Option<SystemTime>,
+    },
+    Removed,
+}
+
+impl KeyState {
+    /// Whether the key is an anchor: Valid or Missing.
+    fn trusted(&self) -> bool {
+        matches!(self, Self::Valid | Self::Missing)
+    }
+
+    /// Whether the key counts against the first bound: AddPend, Valid or Missing.
+    fn live(&self) -> bool {
+        matches!(self, Self::AddPend { .. } | Self::Valid | Self::Missing)
+    }
+}
+
+/// The RFC 5011 state of the root, as a value. No IO and no clock: each call takes the time, so a
+/// test moves 30 days in a microsecond.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Tracker {
+    /// The keys in the order they entered, except that a key moves to the end as it becomes
+    /// Removed. The first Removed key is then the oldest.
+    keys: Vec<(AnchorKey, KeyState)>,
+    /// Set by one event only: the last Valid or Missing key revoked.
+    deleted: bool,
+    /// The wall time of the last validated set, for the credit of the first set after a start.
+    last_success: Option<SystemTime>,
+    /// From the last validated set, for the two formulas of section 2.3.
+    original_ttl: Ttl,
+    signature_expiration: Option<SystemTime>,
+}
+
+/// What one set did to the anchors, so the caller knows whether to publish and whether to flush.
+/// Ordered, so the larger of two is the one that decides.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub enum Effect {
+    /// The anchors are the same keys.
+    Unchanged,
+    /// A pending key became Valid. Trust grew, and the cache stays.
+    Added,
+    /// An anchor revoked itself. The caller publishes the new anchors and flushes the cache.
+    Revoked,
+}
+
+/// The outcome of [`Tracker::observe`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Observed {
+    /// A trusted key signed the set, and the tracker took what the set holds. The refresh timer
+    /// applies.
+    Validated(Effect),
+    /// No trusted key signed the set. Only the revocations applied, because each needs no other
+    /// key. This is a failed refresh, so the retry timer applies.
+    Unvalidated(Effect),
+    /// A crypto bound ended a check before the steps could decide, and nothing changed. Planted
+    /// signatures can spend the bound before a real one, so this is no "no". The retry applies.
+    Spent(CryptoLimit),
+}
+
+impl Tracker {
+    /// The built-in keys that are valid at `now`, each in Valid, for a first start with no file.
+    pub fn seeded(now: SystemTime) -> Self {
+        Self {
+            keys: ROOT_ANCHORS
+                .iter()
+                .filter(|built_in| built_in.valid_at(now))
+                .filter_map(BuiltIn::key)
+                .map(|key| (key, KeyState::Valid))
+                .collect(),
+            deleted: false,
+            last_success: None,
+            original_ttl: ROOT_TTL,
+            signature_expiration: None,
+        }
+    }
+
+    /// Each tracked key and its state, for the state file and the health endpoint.
+    pub fn keys(&self) -> &[(AnchorKey, KeyState)] {
+        &self.keys
+    }
+
+    /// The anchors this state gives, for the validator: the Valid and Missing keys, or `Deleted`.
+    pub fn anchors(&self) -> TrustAnchors {
+        if self.deleted {
+            return TrustAnchors::deleted();
+        }
+        TrustAnchors::keys(
+            self.keys
+                .iter()
+                .filter(|(_, state)| state.trusted())
+                .map(|(key, _)| key.clone())
+                .collect(),
+        )
+    }
+
+    /// One fetched DNSKEY set of the root, with its signatures, at `now`.
+    ///
+    /// `elapsed` is the monotonic time since the last validated set of this process, or `None` for
+    /// the first set after a start. `support` is what the configuration treats as supported, as
+    /// for every other set. The five steps of `04-trust-anchors.md` run on a copy, and the copy
+    /// replaces the tracker unless a crypto bound ended a check.
+    pub fn observe(
+        &mut self,
+        now: SystemTime,
+        elapsed: Option<Duration>,
+        set: &RecordSet,
+        support: Support,
+    ) -> Observed {
+        let mut next = self.clone();
+        match next.steps(now, elapsed, set, support) {
+            Ok(observed) => {
+                *self = next;
+                observed
+            }
+            Err(limit) => Observed::Spent(limit),
+        }
+    }
+
+    /// When to ask again after a set that validated (RFC 5011 section 2.3):
+    /// `MAX(1 hour, MIN(15 days, OrigTTL / 2, RRSigExpirationInterval / 2))`.
+    pub fn refresh_after(&self, now: SystemTime) -> Duration {
+        self.interval(now, 2, 15 * DAY)
+    }
+
+    /// When to ask again after a failure (RFC 5011 section 2.3):
+    /// `MAX(1 hour, MIN(1 day, OrigTTL / 10, RRSigExpirationInterval / 10))`.
+    pub fn retry_after(&self, now: SystemTime) -> Duration {
+        self.interval(now, 10, DAY)
+    }
+
+    /// The two formulas of section 2.3, which differ in the divisor and the ceiling. A signature
+    /// expiration in the past counts as zero, so the floor of one hour applies.
+    fn interval(&self, now: SystemTime, divisor: u32, ceiling: Duration) -> Duration {
+        let ttl = Duration::from_secs(u64::from(self.original_ttl.seconds())) / divisor;
+        let mut shortest = ceiling.min(ttl);
+        if let Some(expiration) = self.signature_expiration {
+            let left = expiration.duration_since(now).unwrap_or(Duration::ZERO);
+            shortest = shortest.min(left / divisor);
+        }
+        shortest.max(HOUR)
+    }
+
+    /// The five steps, in order. `Err` where a bound ended a check, and the caller drops the copy.
+    fn steps(
+        &mut self,
+        now: SystemTime,
+        elapsed: Option<Duration>,
+        set: &RecordSet,
+        support: Support,
+    ) -> Result<Observed, CryptoLimit> {
+        let unchanged = Ok(Observed::Unvalidated(Effect::Unchanged));
+        if set.rtype() != RecordType::DNSKEY || !set.name().is_root() || set.class() != Class::IN {
+            return unchanged;
+        }
+        let Some(candidates) = CandidateKeys::new(set, support) else {
+            return unchanged;
+        };
+        let serial = SerialTime::from_unix(
+            now.duration_since(UNIX_EPOCH)
+                .map_or(0, |since| since.as_secs()),
+        );
+        let mut budget = CryptoBudget::default();
+        // The credit reads the timers of the last set, so it comes before step 5 moves them.
+        let gain = self.gain(now, elapsed);
+
+        let revoked = match self.revocations(&candidates, serial, &mut budget)? {
+            true => Effect::Revoked,
+            false => Effect::Unchanged,
+        };
+        let Some((validator, verified)) = self.validation(set, support, serial, &mut budget)?
+        else {
+            return Ok(Observed::Unvalidated(revoked));
+        };
+        // Before step 3, so a stranger that the set shows both revoked and not revoked stays out.
+        self.revoked_strangers(&candidates, serial, &mut budget)?;
+        let added = self.presence(set, now, gain, &validator, verified.original_ttl);
+        self.absence(set, now);
+
+        self.last_success = Some(now);
+        self.original_ttl = verified.original_ttl;
+        // Inception at `now` makes the window ask only the expiration, which the check held to
+        // `now` already. So the window is open, and `left` is the time to the expiration.
+        self.signature_expiration = match serial.window(serial, verified.expiration) {
+            Window::Open { left } => Some(now + Duration::from_secs(u64::from(left))),
+            Window::NotYet | Window::Ended => Some(now),
+        };
+        Ok(Observed::Validated(revoked.max(added)))
+    }
+
+    /// What this set adds to the credit of each pending key it holds: the monotonic time since the
+    /// last validated set. After a start, the wall time since the last success, one refresh
+    /// interval at the most, and nothing where the wall clock is before that success.
+    fn gain(&self, now: SystemTime, elapsed: Option<Duration>) -> Duration {
+        match elapsed {
+            Some(elapsed) => elapsed,
+            None => self
+                .last_success
+                .and_then(|success| now.duration_since(success).ok())
+                .unwrap_or(Duration::ZERO)
+                .min(self.refresh_after(now)),
+        }
+    }
+
+    /// Step 1. Each key in AddPend, Valid or Missing that the set revokes, by the key's own
+    /// signature, goes to Revoked. `true` where an anchor was one of them.
+    ///
+    /// A pending key that revokes itself is refused for ever. RFC 5011 has no edge from AddPend,
+    /// and Start would let it enter again. The trust point is deleted where the last Valid or
+    /// Missing key goes this way. Then each pending key whose every introducer is no longer an
+    /// anchor goes back to Start, and its credit with it (RFC 5011 section 2.2).
+    fn revocations(
+        &mut self,
+        candidates: &CandidateKeys,
+        now: SerialTime,
+        budget: &mut CryptoBudget,
+    ) -> Result<bool, CryptoLimit> {
+        let trusted_before = self.keys.iter().any(|(_, state)| state.trusted());
+        let mut anchor_revoked = false;
+        for (key, state) in &mut self.keys {
+            if !state.live() || !candidates.revocation(&key.dnskey(), now, budget)? {
+                continue;
+            }
+            anchor_revoked |= state.trusted();
+            *state = KeyState::Revoked { absent_since: None };
+        }
+        if trusted_before && !self.keys.iter().any(|(_, state)| state.trusted()) {
+            self.deleted = true;
+        }
+        let anchors: Vec<AnchorKey> = self
+            .keys
+            .iter()
+            .filter(|(_, state)| state.trusted())
+            .map(|(key, _)| key.clone())
+            .collect();
+        self.keys.retain(|(_, state)| match state {
+            KeyState::AddPend { introduced_by, .. } => {
+                introduced_by.iter().any(|key| anchors.contains(key))
+            }
+            _ => true,
+        });
+        self.trim_removed();
+        Ok(anchor_revoked)
+    }
+
+    /// Step 2. The first anchor whose signature over the set verifies at `now`, with what the check
+    /// read from that signature, or `None` where no anchor's does.
+    ///
+    /// Each anchor is tried alone, so the introducer is the key that signed. A match of all at once
+    /// names the signer by its key tag, and two anchors can share a tag.
+    fn validation(
+        &self,
+        set: &RecordSet,
+        support: Support,
+        now: SerialTime,
+        budget: &mut CryptoBudget,
+    ) -> Result<Option<(AnchorKey, Verified)>, CryptoLimit> {
+        for (key, state) in &self.keys {
+            if !state.trusted() {
+                continue;
+            }
+            // `match_anchor` takes the candidates, so each anchor builds its own.
+            let Some(candidates) = CandidateKeys::new(set, support) else {
+                return Ok(None);
+            };
+            let DsMatch::Matched(entry) = candidates.match_anchor(&[key.dnskey()]) else {
+                continue;
+            };
+            match entry.authenticate(now, budget) {
+                Ok((_, verified)) => return Ok(Some((key.clone(), verified))),
+                Err(Unverified::Spent(limit)) => return Err(limit),
+                Err(_) => {}
+            }
+        }
+        Ok(None)
+    }
+
+    /// The end of step 1, for a validated set alone. A key that revokes itself and that the
+    /// tracker does not hold is recorded as Revoked, so it never enters AddPend later.
+    ///
+    /// Only a validated set records such a key. Anybody can make a key and revoke it, so an
+    /// unvalidated set could otherwise fill the second bound with keys nobody uses. Where the bound
+    /// is full, the oldest Removed key makes room. Where no key is Removed, the key is not recorded.
+    fn revoked_strangers(
+        &mut self,
+        candidates: &CandidateKeys,
+        now: SerialTime,
+        budget: &mut CryptoBudget,
+    ) -> Result<(), CryptoLimit> {
+        let mut strangers: Vec<AnchorKey> = revoked_keys(candidates.set())
+            .filter(|key| !self.keys.iter().any(|(tracked, _)| tracked == key))
+            .collect();
+        strangers.sort();
+        strangers.dedup();
+        for key in strangers {
+            if !candidates.revocation(&key.dnskey(), now, budget)? {
+                continue;
+            }
+            if self.dead() >= TRACKED {
+                match self
+                    .keys
+                    .iter()
+                    .position(|(_, state)| *state == KeyState::Removed)
+                {
+                    Some(oldest) => {
+                        self.keys.remove(oldest);
+                    }
+                    None => {
+                        tracing::warn!(
+                            tag = key.tag(),
+                            "a revoked root key is past the bound of 8 and is not recorded"
+                        );
+                        continue;
+                    }
+                }
+            }
+            self.keys
+                .push((key, KeyState::Revoked { absent_since: None }));
+        }
+        Ok(())
+    }
+
+    /// Step 3. Each key of the set with ZONE and SEP set and REVOKE clear. A new key enters
+    /// AddPend with `validator` as its introducer. A pending key gains `gain`, adds `validator`, and
+    /// becomes Valid where its credit reaches its hold-down. A Missing key becomes Valid. A Valid,
+    /// Revoked or Removed key stays.
+    fn presence(
+        &mut self,
+        set: &RecordSet,
+        now: SystemTime,
+        gain: Duration,
+        validator: &AnchorKey,
+        original_ttl: Ttl,
+    ) -> Effect {
+        let mut effect = Effect::Unchanged;
+        for key in secure_entry_points(set) {
+            let Some(at) = self.keys.iter().position(|(tracked, _)| *tracked == key) else {
+                if self.keys.iter().filter(|(_, state)| state.live()).count() >= TRACKED {
+                    tracing::warn!(
+                        tag = key.tag(),
+                        "a new root key is past the bound of 8 and is not tracked"
+                    );
+                    continue;
+                }
+                let ttl = Duration::from_secs(u64::from(original_ttl.seconds()));
+                let state = KeyState::AddPend {
+                    first_seen: now,
+                    hold_down: HOLD_DOWN.max(ttl),
+                    credit: Duration::ZERO,
+                    introduced_by: vec![validator.clone()],
+                };
+                self.keys.push((key, state));
+                continue;
+            };
+            let state = &mut self.keys[at].1;
+            match state {
+                KeyState::AddPend {
+                    hold_down,
+                    credit,
+                    introduced_by,
+                    ..
+                } => {
+                    *credit = credit.saturating_add(gain);
+                    if !introduced_by.contains(validator) && introduced_by.len() < TRACKED {
+                        introduced_by.push(validator.clone());
+                    }
+                    if *credit >= *hold_down {
+                        *state = KeyState::Valid;
+                        effect = Effect::Added;
+                    }
+                }
+                KeyState::Missing => *state = KeyState::Valid,
+                KeyState::Valid | KeyState::Revoked { .. } | KeyState::Removed => {}
+            }
+        }
+        effect
+    }
+
+    /// Step 4. Each tracked key the set does not hold. A pending key is dropped, which is Start. A
+    /// Valid key becomes Missing. A Revoked key counts its absence from the first set without it,
+    /// and becomes Removed after 30 days of that. A Revoked key back in the set starts again.
+    fn absence(&mut self, set: &RecordSet, now: SystemTime) {
+        let present: Vec<AnchorKey> = secure_entry_points(set).collect();
+        // A revoked key comes back with REVOKE set, so its presence is any key of its public key.
+        let any: Vec<AnchorKey> = dnskeys(set).map(AnchorKey::of).collect();
+        self.keys.retain(|(key, state)| {
+            !matches!(state, KeyState::AddPend { .. }) || present.contains(key)
+        });
+        let mut removed = Vec::new();
+        for (key, state) in &mut self.keys {
+            match state {
+                KeyState::Valid if !present.contains(key) => *state = KeyState::Missing,
+                KeyState::Revoked { absent_since } if any.contains(key) => *absent_since = None,
+                KeyState::Revoked { absent_since } => {
+                    let since = *absent_since.get_or_insert(now);
+                    if now
+                        .duration_since(since)
+                        .is_ok_and(|gone| gone >= HOLD_DOWN)
+                    {
+                        *state = KeyState::Removed;
+                        removed.push(key.clone());
+                    }
+                }
+                _ => {}
+            }
+        }
+        // A key that became Removed goes to the end, so the first Removed is the oldest.
+        for key in removed {
+            if let Some(at) = self.keys.iter().position(|(tracked, _)| *tracked == key) {
+                let entry = self.keys.remove(at);
+                self.keys.push(entry);
+            }
+        }
+    }
+
+    /// The keys in Revoked or Removed.
+    fn dead(&self) -> usize {
+        self.keys.len() - self.keys.iter().filter(|(_, state)| state.live()).count()
+    }
+
+    /// Drop the oldest Removed keys while the second bound is passed. A Revoked key is never
+    /// dropped here: a tracked key that revokes itself enters Revoked past the bound, because its
+    /// revocation must hold. The first bound keeps that to 8 more at the most.
+    fn trim_removed(&mut self) {
+        while self.dead() > TRACKED {
+            let Some(oldest) = self
+                .keys
+                .iter()
+                .position(|(_, state)| *state == KeyState::Removed)
+            else {
+                return;
+            };
+            self.keys.remove(oldest);
+        }
+    }
+}
+
+/// The DNSKEY records of a set.
+fn dnskeys(set: &RecordSet) -> impl Iterator<Item = &Dnskey<'static>> {
+    set.rdata().iter().filter_map(|rdata| match rdata {
+        RData::Dnskey(key) => Some(key),
+        _ => None,
+    })
+}
+
+/// The keys of a set that take part in steps 3 and 4: protocol 3, ZONE and SEP set, REVOKE clear.
+/// Each key once, because two records can differ in their other flags alone.
+fn secure_entry_points(set: &RecordSet) -> impl Iterator<Item = AnchorKey> {
+    let mut keys: Vec<AnchorKey> = dnskeys(set)
+        .filter(|key| {
+            let flags = key.flags();
+            key.protocol() == Dnskey::PROTOCOL
+                && flags.zone_key()
+                && flags.secure_entry_point()
+                && !flags.revoke()
+        })
+        .map(AnchorKey::of)
+        .collect();
+    keys.sort();
+    keys.dedup();
+    keys.into_iter()
+}
+
+/// The keys of a set with REVOKE set.
+fn revoked_keys(set: &RecordSet) -> impl Iterator<Item = AnchorKey> + '_ {
+    dnskeys(set)
+        .filter(|key| key.flags().revoke())
+        .map(AnchorKey::of)
 }
 
 /// Base64 back to bytes, for the keys this file writes as IANA does. Strict: whole groups of four,
@@ -522,5 +1030,784 @@ mod tests {
         ] {
             assert!(decode_base64(broken).is_none(), "{broken}");
         }
+    }
+}
+
+/// The RFC 5011 tracker, with keys made for each test. The wall time and the monotonic time are
+/// arguments, so each test moves days at once.
+#[cfg(test)]
+#[allow(clippy::unwrap_used, clippy::expect_used)]
+mod tracker {
+    use super::*;
+    use crate::crypto::testing::Signer;
+    use crate::signature::signature_for_test;
+    use dns_proto::{Name, Record, Rrsig};
+
+    /// A day in September 2026, the start of each test.
+    const T0: u64 = 1_790_000_000;
+    /// The flags of a key signing key, and the same with REVOKE set.
+    const KSK: u16 = 257;
+    const REVOKED: u16 = 257 | 0x80;
+
+    fn day(days: u64) -> SystemTime {
+        UNIX_EPOCH + Duration::from_secs(T0 + days * 86_400)
+    }
+
+    fn serial(at: SystemTime) -> u32 {
+        u32::try_from(at.duration_since(UNIX_EPOCH).unwrap().as_secs()).unwrap()
+    }
+
+    /// A root key made for one test.
+    struct Key(Signer);
+
+    impl Key {
+        fn new() -> Self {
+            Self(Signer::new())
+        }
+
+        fn dnskey(&self, flags: u16) -> Dnskey<'static> {
+            Dnskey::new(
+                DnskeyFlags::new(flags),
+                Dnskey::PROTOCOL,
+                Algorithm::ED25519,
+                self.0.public_key(),
+            )
+        }
+
+        fn anchor(&self) -> AnchorKey {
+            AnchorKey::new(Algorithm::ED25519, self.0.public_key())
+        }
+    }
+
+    /// A root DNSKEY set of `published`, signed by each of `signers` under the flags it gives,
+    /// inside `window` and with this original TTL.
+    fn signed(
+        published: &[(&Key, u16)],
+        signers: &[(&Key, u16)],
+        window: (u32, u32),
+        original_ttl: u32,
+    ) -> RecordSet {
+        let records = published
+            .iter()
+            .map(|(key, flags)| {
+                Record::new(
+                    Name::root(),
+                    Class::IN,
+                    Ttl::new(172_800).unwrap(),
+                    RData::Dnskey(key.dnskey(*flags)),
+                )
+            })
+            .collect();
+        let set = RecordSet::new(records).unwrap();
+        let signatures = signers
+            .iter()
+            .map(|(key, flags)| {
+                let tag = key.dnskey(*flags).key_tag();
+                signature_for_test(&set, &key.0, tag, &Name::root(), window, original_ttl)
+            })
+            .collect();
+        set.with_signatures(signatures).unwrap()
+    }
+
+    /// The same, with a signature from a day before `now` to three weeks after it, and the root's
+    /// original TTL of two days.
+    fn set(published: &[(&Key, u16)], signers: &[(&Key, u16)], now: SystemTime) -> RecordSet {
+        let at = serial(now);
+        signed(published, signers, (at - 86_400, at + 21 * 86_400), 172_800)
+    }
+
+    /// A tracker that holds these keys in Valid, and nothing else.
+    fn tracking(keys: &[&Key]) -> Tracker {
+        Tracker {
+            keys: keys
+                .iter()
+                .map(|key| (key.anchor(), KeyState::Valid))
+                .collect(),
+            deleted: false,
+            last_success: None,
+            original_ttl: ROOT_TTL,
+            signature_expiration: None,
+        }
+    }
+
+    fn state<'t>(tracker: &'t Tracker, key: &Key) -> Option<&'t KeyState> {
+        tracker
+            .keys()
+            .iter()
+            .find(|(tracked, _)| *tracked == key.anchor())
+            .map(|(_, state)| state)
+    }
+
+    fn credit(tracker: &Tracker, key: &Key) -> Duration {
+        match state(tracker, key) {
+            Some(KeyState::AddPend { credit, .. }) => *credit,
+            other => panic!("not pending: {other:?}"),
+        }
+    }
+
+    fn pending(tracker: &Tracker, key: &Key) -> bool {
+        matches!(state(tracker, key), Some(KeyState::AddPend { .. }))
+    }
+
+    /// K1 Valid, and K2 pending from a set on day 0 that K1 signed.
+    fn with_pending() -> (Key, Key, Tracker) {
+        let (k1, k2) = (Key::new(), Key::new());
+        let mut tracker = tracking(&[&k1]);
+        let first = set(&[(&k1, KSK), (&k2, KSK)], &[(&k1, KSK)], day(0));
+        assert_eq!(
+            tracker.observe(day(0), Some(DAY), &first, Support::default()),
+            Observed::Validated(Effect::Unchanged)
+        );
+        (k1, k2, tracker)
+    }
+
+    /// Start to AddPend, NewKey: a validated set with a SEP key the tracker does not hold. The key
+    /// starts with no credit, the hold-down of 30 days, and the signer as its introducer.
+    #[test]
+    fn a_new_key_enters_add_pend() {
+        let (k1, k2, tracker) = with_pending();
+        assert_eq!(
+            state(&tracker, &k2),
+            Some(&KeyState::AddPend {
+                first_seen: day(0),
+                hold_down: HOLD_DOWN,
+                credit: Duration::ZERO,
+                introduced_by: vec![k1.anchor()],
+            })
+        );
+        assert!(
+            !tracker.anchors().trusts(&k2.dnskey(KSK)),
+            "not an anchor yet"
+        );
+    }
+
+    /// AddPend to Start, KeyRem: a validated set without the key drops it, credit and all.
+    #[test]
+    fn a_pending_key_that_leaves_goes_back_to_start() {
+        let (k1, k2, mut tracker) = with_pending();
+        let without = set(&[(&k1, KSK)], &[(&k1, KSK)], day(1));
+        tracker.observe(day(1), Some(DAY), &without, Support::default());
+        assert_eq!(state(&tracker, &k2), None);
+    }
+
+    /// AddPend to Valid, AddTime: the key is pending at day 29 and Valid at the set of day 30.
+    #[test]
+    fn the_hold_down_holds() {
+        let (k1, k2, mut tracker) = with_pending();
+        for days in 1..30 {
+            let daily = set(&[(&k1, KSK), (&k2, KSK)], &[(&k1, KSK)], day(days));
+            assert_eq!(
+                tracker.observe(day(days), Some(DAY), &daily, Support::default()),
+                Observed::Validated(Effect::Unchanged),
+                "day {days}"
+            );
+        }
+        assert!(pending(&tracker, &k2), "pending at day 29");
+        let last = set(&[(&k1, KSK), (&k2, KSK)], &[(&k1, KSK)], day(30));
+        assert_eq!(
+            tracker.observe(day(30), Some(DAY), &last, Support::default()),
+            Observed::Validated(Effect::Added)
+        );
+        assert_eq!(state(&tracker, &k2), Some(&KeyState::Valid));
+        assert!(tracker.anchors().trusts(&k2.dnskey(KSK)));
+    }
+
+    /// A first set with an original TTL of 40 days holds the key for 40 days.
+    #[test]
+    fn a_longer_ttl_is_a_longer_hold_down() {
+        let (k1, k2) = (Key::new(), Key::new());
+        let mut tracker = tracking(&[&k1]);
+        let at = serial(day(0));
+        let long = |days: u32| {
+            let at = at + days * 86_400;
+            signed(
+                &[(&k1, KSK), (&k2, KSK)],
+                &[(&k1, KSK)],
+                (at - 86_400, at + 21 * 86_400),
+                40 * 86_400,
+            )
+        };
+        tracker.observe(day(0), Some(DAY), &long(0), Support::default());
+        tracker.observe(day(30), Some(30 * DAY), &long(30), Support::default());
+        assert!(pending(&tracker, &k2), "30 days of 40");
+        assert_eq!(
+            tracker.observe(day(40), Some(10 * DAY), &long(40), Support::default()),
+            Observed::Validated(Effect::Added)
+        );
+    }
+
+    /// A key that two records name, with other flags, earns its credit once per set.
+    #[test]
+    fn a_key_twice_in_a_set_earns_once() {
+        let (k1, k2, mut tracker) = with_pending();
+        let twice = set(
+            &[(&k1, KSK), (&k2, KSK), (&k2, KSK | 0x0002)],
+            &[(&k1, KSK)],
+            day(1),
+        );
+        tracker.observe(day(1), Some(DAY), &twice, Support::default());
+        assert_eq!(credit(&tracker, &k2), DAY);
+    }
+
+    /// One set a monotonic day later, with the wall clock pushed to day 60, earns one day.
+    #[test]
+    fn a_clock_jump_earns_nothing() {
+        let (k1, k2, mut tracker) = with_pending();
+        let jumped = set(&[(&k1, KSK), (&k2, KSK)], &[(&k1, KSK)], day(60));
+        tracker.observe(day(60), Some(DAY), &jumped, Support::default());
+        assert_eq!(credit(&tracker, &k2), DAY);
+        assert!(pending(&tracker, &k2));
+    }
+
+    /// Fifteen sets a monotonic day apart, with the wall clock at day 2, day 0, day 2 and so on,
+    /// earn 15 days rather than 30.
+    #[test]
+    fn a_clock_moved_back_and_forth_earns_nothing() {
+        let (k1, k2, mut tracker) = with_pending();
+        for round in 0..15 {
+            let wall = day(if round % 2 == 0 { 2 } else { 0 });
+            let swung = set(&[(&k1, KSK), (&k2, KSK)], &[(&k1, KSK)], wall);
+            tracker.observe(wall, Some(DAY), &swung, Support::default());
+        }
+        assert_eq!(credit(&tracker, &k2), 15 * DAY);
+    }
+
+    /// The first set after a start, with the last success ten days back, adds one refresh
+    /// interval, which is one day for the root. A last success in the future adds nothing.
+    #[test]
+    fn a_start_earns_one_interval() {
+        let (k1, k2, tracker) = with_pending();
+        assert_eq!(tracker.last_success, Some(day(0)));
+        let later = set(&[(&k1, KSK), (&k2, KSK)], &[(&k1, KSK)], day(10));
+        let mut restarted = tracker.clone();
+        restarted.observe(day(10), None, &later, Support::default());
+        assert_eq!(credit(&restarted, &k2), DAY);
+
+        let mut before = tracker;
+        before.last_success = Some(day(11));
+        before.observe(day(10), None, &later, Support::default());
+        assert_eq!(credit(&before, &k2), Duration::ZERO, "the clock went back");
+    }
+
+    /// Valid to Missing, KeyRem, and Missing to Valid, KeyPres. A Missing key is still an anchor,
+    /// and a set it signs still validates.
+    #[test]
+    fn missing_still_validates() {
+        let (k1, k2) = (Key::new(), Key::new());
+        let mut tracker = tracking(&[&k1, &k2]);
+        let without = set(&[(&k2, KSK)], &[(&k2, KSK)], day(0));
+        assert_eq!(
+            tracker.observe(day(0), Some(DAY), &without, Support::default()),
+            Observed::Validated(Effect::Unchanged)
+        );
+        assert_eq!(state(&tracker, &k1), Some(&KeyState::Missing));
+        assert!(tracker.anchors().trusts(&k1.dnskey(KSK)));
+
+        let back = set(&[(&k1, KSK), (&k2, KSK)], &[(&k1, KSK)], day(1));
+        assert_eq!(
+            tracker.observe(day(1), Some(DAY), &back, Support::default()),
+            Observed::Validated(Effect::Unchanged)
+        );
+        assert_eq!(state(&tracker, &k1), Some(&KeyState::Valid));
+    }
+
+    /// Valid to Revoked, RevBit: K1 with REVOKE set signs the set under its new tag. K1 is never an
+    /// anchor again, and the effect asks for a flush.
+    #[test]
+    fn a_valid_key_revokes_itself() {
+        let (k1, k2) = (Key::new(), Key::new());
+        let mut tracker = tracking(&[&k1, &k2]);
+        assert_ne!(k1.dnskey(KSK).key_tag(), k1.dnskey(REVOKED).key_tag());
+        let revocation = set(
+            &[(&k1, REVOKED), (&k2, KSK)],
+            &[(&k1, REVOKED), (&k2, KSK)],
+            day(0),
+        );
+        assert_eq!(
+            tracker.observe(day(0), Some(DAY), &revocation, Support::default()),
+            Observed::Validated(Effect::Revoked)
+        );
+        assert_eq!(
+            state(&tracker, &k1),
+            Some(&KeyState::Revoked { absent_since: None }),
+            "present with REVOKE set, so not absent"
+        );
+        assert!(!tracker.anchors().trusts(&k1.dnskey(KSK)));
+        assert!(!tracker.anchors().is_deleted(), "K2 is still an anchor");
+    }
+
+    /// Missing to Revoked, RevBit: the same revocation, from Missing.
+    #[test]
+    fn a_missing_key_revokes_itself() {
+        let (k1, k2) = (Key::new(), Key::new());
+        let mut tracker = tracking(&[&k1, &k2]);
+        tracker.observe(
+            day(0),
+            Some(DAY),
+            &set(&[(&k2, KSK)], &[(&k2, KSK)], day(0)),
+            Support::default(),
+        );
+        assert_eq!(state(&tracker, &k1), Some(&KeyState::Missing));
+        let revocation = set(
+            &[(&k1, REVOKED), (&k2, KSK)],
+            &[(&k1, REVOKED), (&k2, KSK)],
+            day(1),
+        );
+        assert_eq!(
+            tracker.observe(day(1), Some(DAY), &revocation, Support::default()),
+            Observed::Validated(Effect::Revoked)
+        );
+        assert!(matches!(
+            state(&tracker, &k1),
+            Some(KeyState::Revoked { .. })
+        ));
+    }
+
+    /// Revoked to Removed, RemTime: 30 days absent from the first set without it. A return resets
+    /// the count.
+    #[test]
+    fn a_revoked_key_is_removed_after_30_days_away() {
+        let (k1, k2) = (Key::new(), Key::new());
+        let mut tracker = tracking(&[&k2]);
+        tracker
+            .keys
+            .insert(0, (k1.anchor(), KeyState::Revoked { absent_since: None }));
+        let away = |days| set(&[(&k2, KSK)], &[(&k2, KSK)], day(days));
+        tracker.observe(day(0), Some(DAY), &away(0), Support::default());
+        assert_eq!(
+            state(&tracker, &k1),
+            Some(&KeyState::Revoked {
+                absent_since: Some(day(0))
+            })
+        );
+        tracker.observe(day(29), Some(DAY), &away(29), Support::default());
+        assert!(matches!(
+            state(&tracker, &k1),
+            Some(KeyState::Revoked { .. })
+        ));
+
+        let back = set(&[(&k1, REVOKED), (&k2, KSK)], &[(&k2, KSK)], day(29));
+        tracker.observe(day(29), Some(DAY), &back, Support::default());
+        assert_eq!(
+            state(&tracker, &k1),
+            Some(&KeyState::Revoked { absent_since: None }),
+            "back in the set"
+        );
+        tracker.observe(day(30), Some(DAY), &away(30), Support::default());
+        tracker.observe(day(59), Some(DAY), &away(59), Support::default());
+        assert!(matches!(
+            state(&tracker, &k1),
+            Some(KeyState::Revoked { .. })
+        ));
+        tracker.observe(day(60), Some(DAY), &away(60), Support::default());
+        assert_eq!(state(&tracker, &k1), Some(&KeyState::Removed));
+        assert_eq!(
+            tracker.keys().last().map(|(key, _)| key),
+            Some(&k1.anchor()),
+            "a Removed key goes to the end"
+        );
+    }
+
+    /// A pending key that revokes itself is refused for ever, rather than sent back to Start. No
+    /// anchor changed, so nothing is flushed.
+    #[test]
+    fn a_pending_key_that_revokes_itself_stays_revoked() {
+        let (k1, k2, mut tracker) = with_pending();
+        let revocation = set(
+            &[(&k1, KSK), (&k2, REVOKED)],
+            &[(&k1, KSK), (&k2, REVOKED)],
+            day(1),
+        );
+        assert_eq!(
+            tracker.observe(day(1), Some(DAY), &revocation, Support::default()),
+            Observed::Validated(Effect::Unchanged)
+        );
+        assert!(matches!(
+            state(&tracker, &k2),
+            Some(KeyState::Revoked { .. })
+        ));
+        let again = set(&[(&k1, KSK), (&k2, KSK)], &[(&k1, KSK)], day(2));
+        tracker.observe(day(2), Some(DAY), &again, Support::default());
+        assert!(
+            matches!(state(&tracker, &k2), Some(KeyState::Revoked { .. })),
+            "published again without the bit"
+        );
+    }
+
+    /// A revoked key never comes back: K1 revoked, then published without the bit and signed by
+    /// K2, stays Revoked and is no anchor.
+    #[test]
+    fn a_revoked_key_never_comes_back() {
+        let (k1, k2) = (Key::new(), Key::new());
+        let mut tracker = tracking(&[&k2]);
+        tracker
+            .keys
+            .push((k1.anchor(), KeyState::Revoked { absent_since: None }));
+        let again = set(&[(&k1, KSK), (&k2, KSK)], &[(&k2, KSK)], day(0));
+        tracker.observe(day(0), Some(DAY), &again, Support::default());
+        assert!(matches!(
+            state(&tracker, &k1),
+            Some(KeyState::Revoked { .. })
+        ));
+        assert!(!tracker.anchors().trusts(&k1.dnskey(KSK)));
+    }
+
+    /// Removed to Removed, KeyPres: a Removed key back in the set, without REVOKE set, stays
+    /// Removed and is no anchor.
+    #[test]
+    fn a_removed_key_stays_removed() {
+        let (k1, k2) = (Key::new(), Key::new());
+        let mut tracker = tracking(&[&k2]);
+        tracker.keys.push((k1.anchor(), KeyState::Removed));
+        let again = set(&[(&k1, KSK), (&k2, KSK)], &[(&k2, KSK)], day(0));
+        tracker.observe(day(0), Some(DAY), &again, Support::default());
+        assert_eq!(state(&tracker, &k1), Some(&KeyState::Removed));
+        assert!(!tracker.anchors().trusts(&k1.dnskey(KSK)));
+    }
+
+    /// A key the tracker does not hold, which a validated set shows both revoked by its own
+    /// signature and not revoked, is recorded as Revoked. It never enters AddPend.
+    #[test]
+    fn a_stranger_revoked_and_not_stays_out() {
+        let (k1, stranger) = (Key::new(), Key::new());
+        let mut tracker = tracking(&[&k1]);
+        let both = set(
+            &[(&k1, KSK), (&stranger, REVOKED), (&stranger, KSK)],
+            &[(&k1, KSK), (&stranger, REVOKED)],
+            day(0),
+        );
+        tracker.observe(day(0), Some(DAY), &both, Support::default());
+        assert_eq!(
+            state(&tracker, &stranger),
+            Some(&KeyState::Revoked { absent_since: None })
+        );
+    }
+
+    /// A set that shows K1 with REVOKE set, signed by K2 alone, does not revoke K1. K1 is absent
+    /// as a SEP key, so it is Missing and still an anchor.
+    #[test]
+    fn a_revoked_key_needs_its_own_signature() {
+        let (k1, k2) = (Key::new(), Key::new());
+        let mut tracker = tracking(&[&k1, &k2]);
+        let claimed = set(&[(&k1, REVOKED), (&k2, KSK)], &[(&k2, KSK)], day(0));
+        assert_eq!(
+            tracker.observe(day(0), Some(DAY), &claimed, Support::default()),
+            Observed::Validated(Effect::Unchanged)
+        );
+        assert_eq!(state(&tracker, &k1), Some(&KeyState::Missing));
+    }
+
+    /// A key introduced by K1 alone goes back to Start at the revocation of K1, and its credit with
+    /// it. A key that K2 vouched for too stays.
+    #[test]
+    fn a_pending_key_loses_its_revoked_introducers() {
+        let (k1, k2, k3, k4) = (Key::new(), Key::new(), Key::new(), Key::new());
+        let mut tracker = tracking(&[&k1, &k2]);
+        let by_k1 = set(
+            &[(&k1, KSK), (&k2, KSK), (&k3, KSK), (&k4, KSK)],
+            &[(&k1, KSK)],
+            day(0),
+        );
+        tracker.observe(day(0), Some(DAY), &by_k1, Support::default());
+        // K1 is tried first, so K2 vouches only for a set that K1 does not sign.
+        let by_k2 = set(&[(&k1, KSK), (&k2, KSK), (&k4, KSK)], &[(&k2, KSK)], day(1));
+        let mut both = tracker.clone();
+        both.keys.retain(|(key, _)| *key != k3.anchor());
+        both.observe(day(1), Some(DAY), &by_k2, Support::default());
+        let Some(KeyState::AddPend { introduced_by, .. }) = state(&both, &k4) else {
+            panic!("K4 pending");
+        };
+        assert_eq!(introduced_by, &[k1.anchor(), k2.anchor()]);
+
+        let revocation =
+            |published: &[(&Key, u16)]| set(published, &[(&k1, REVOKED), (&k2, KSK)], day(2));
+        tracker.observe(
+            day(2),
+            Some(DAY),
+            &revocation(&[(&k1, REVOKED), (&k2, KSK), (&k3, KSK), (&k4, KSK)]),
+            Support::default(),
+        );
+        assert!(pending(&tracker, &k3), "K3 is in the set again, and new");
+        assert_eq!(
+            credit(&tracker, &k3),
+            Duration::ZERO,
+            "its credit went to Start"
+        );
+        assert_eq!(
+            state(&tracker, &k3).map(|state| match state {
+                KeyState::AddPend { first_seen, .. } => *first_seen,
+                _ => UNIX_EPOCH,
+            }),
+            Some(day(2)),
+            "seen again from the day of the revocation"
+        );
+
+        both.observe(
+            day(2),
+            Some(DAY),
+            &revocation(&[(&k1, REVOKED), (&k2, KSK), (&k4, KSK)]),
+            Support::default(),
+        );
+        assert_eq!(credit(&both, &k4), 2 * DAY, "K2 still vouches for K4");
+    }
+
+    /// A set that only the new key signs adds no key, and `observe` answers `Unvalidated`.
+    #[test]
+    fn an_unvalidated_set_changes_nothing() {
+        let (k1, k2, tracker) = with_pending();
+        let mut after = tracker.clone();
+        let stranger = Key::new();
+        let unsigned = set(&[(&k1, KSK), (&stranger, KSK)], &[(&stranger, KSK)], day(1));
+        assert_eq!(
+            after.observe(day(1), Some(DAY), &unsigned, Support::default()),
+            Observed::Unvalidated(Effect::Unchanged)
+        );
+        assert_eq!(after, tracker, "K2 is absent, and still pending");
+        assert!(pending(&after, &k2));
+    }
+
+    /// A signature that expired at `now`, less a second, validates nothing. A set of another owner
+    /// is not the root's.
+    #[test]
+    fn a_signature_out_of_its_time_does_not_validate() {
+        let (k1, k2) = (Key::new(), Key::new());
+        let mut tracker = tracking(&[&k1]);
+        let at = serial(day(0));
+        let expired = signed(
+            &[(&k1, KSK), (&k2, KSK)],
+            &[(&k1, KSK)],
+            (at - 86_400, at - 1),
+            172_800,
+        );
+        assert_eq!(
+            tracker.observe(day(0), Some(DAY), &expired, Support::default()),
+            Observed::Unvalidated(Effect::Unchanged)
+        );
+        assert_eq!(state(&tracker, &k2), None);
+
+        let records = vec![Record::new(
+            Name::from_text("example.").unwrap(),
+            Class::IN,
+            Ttl::new(3_600).unwrap(),
+            RData::Dnskey(k1.dnskey(KSK)),
+        )];
+        let other = RecordSet::new(records).unwrap();
+        assert_eq!(
+            tracker.observe(day(0), Some(DAY), &other, Support::default()),
+            Observed::Unvalidated(Effect::Unchanged)
+        );
+    }
+
+    /// Twenty new SEP keys fill the first bound of 8, with the anchor, and none past that.
+    #[test]
+    fn the_first_bound_holds() {
+        let k1 = Key::new();
+        let new: Vec<Key> = (0..20).map(|_| Key::new()).collect();
+        let mut published = vec![(&k1, KSK)];
+        published.extend(new.iter().map(|key| (key, KSK)));
+        let mut tracker = tracking(&[&k1]);
+        tracker.observe(
+            day(0),
+            Some(DAY),
+            &set(&published, &[(&k1, KSK)], day(0)),
+            Support::default(),
+        );
+        let live = tracker.keys().iter().filter(|(_, s)| s.live()).count();
+        assert_eq!(live, TRACKED);
+        assert_eq!(tracker.keys().len(), TRACKED);
+    }
+
+    /// A key the tracker does not hold, that revokes itself in a validated set, is recorded as
+    /// Revoked. The second bound holds 8, and the oldest Removed key makes room. An unvalidated set
+    /// records none.
+    #[test]
+    fn a_revoked_stranger_is_recorded_within_the_second_bound() {
+        let k1 = Key::new();
+        let strangers: Vec<Key> = (0..10).map(|_| Key::new()).collect();
+        let mut published = vec![(&k1, KSK)];
+        published.extend(strangers.iter().map(|key| (key, REVOKED)));
+        let signers: Vec<(&Key, u16)> = published.clone();
+
+        let mut unvalidated = tracking(&[&k1]);
+        let planted = set(&published, &signers[1..], day(0));
+        assert_eq!(
+            unvalidated.observe(day(0), Some(DAY), &planted, Support::default()),
+            Observed::Unvalidated(Effect::Unchanged)
+        );
+        assert_eq!(
+            unvalidated.keys().len(),
+            1,
+            "no stranger from an unvalidated set"
+        );
+
+        let mut tracker = tracking(&[&k1]);
+        tracker.observe(
+            day(0),
+            Some(DAY),
+            &set(&published, &signers, day(0)),
+            Support::default(),
+        );
+        assert_eq!(tracker.dead(), TRACKED);
+
+        // Two Removed keys, the first older: a new stranger takes the place of the first.
+        let (old, young, late) = (Key::new(), Key::new(), Key::new());
+        let mut full = tracking(&[&k1]);
+        full.keys.push((old.anchor(), KeyState::Removed));
+        full.keys.push((young.anchor(), KeyState::Removed));
+        for stranger in &strangers[..6] {
+            full.keys
+                .push((stranger.anchor(), KeyState::Revoked { absent_since: None }));
+        }
+        let revocation = set(
+            &[(&k1, KSK), (&late, REVOKED)],
+            &[(&k1, KSK), (&late, REVOKED)],
+            day(0),
+        );
+        full.observe(day(0), Some(DAY), &revocation, Support::default());
+        assert_eq!(full.dead(), TRACKED);
+        assert_eq!(state(&full, &old), None, "the oldest Removed went");
+        assert_eq!(state(&full, &young), Some(&KeyState::Removed));
+        assert!(matches!(
+            state(&full, &late),
+            Some(KeyState::Revoked { .. })
+        ));
+    }
+
+    /// The trust point is deleted by one event: the last Valid or Missing key revoked by its own
+    /// signature. The set then validates nothing, and the deletion stays.
+    #[test]
+    fn the_last_revocation_deletes_the_trust_point() {
+        let k1 = Key::new();
+        let mut tracker = tracking(&[&k1]);
+        let revocation = set(&[(&k1, REVOKED)], &[(&k1, REVOKED)], day(0));
+        assert_eq!(
+            tracker.observe(day(0), Some(DAY), &revocation, Support::default()),
+            Observed::Unvalidated(Effect::Revoked)
+        );
+        assert!(tracker.anchors().is_deleted());
+        let fresh = Key::new();
+        tracker.observe(
+            day(1),
+            Some(DAY),
+            &set(&[(&fresh, KSK)], &[(&fresh, KSK)], day(1)),
+            Support::default(),
+        );
+        assert!(tracker.anchors().is_deleted(), "nothing validates after it");
+    }
+
+    /// No trusted key is not a deleted trust point. A tracker seeded before either built-in key was
+    /// valid trusts nothing, and a revocation of a pending key does not delete it.
+    #[test]
+    fn an_empty_list_is_not_deleted() {
+        let mut tracker = Tracker::seeded(UNIX_EPOCH);
+        assert!(tracker.keys().is_empty());
+        assert!(!tracker.anchors().is_deleted());
+        assert!(tracker.anchors().dnskeys().is_empty());
+        let (k1, k2) = (Key::new(), Key::new());
+        tracker.keys.push((
+            k2.anchor(),
+            KeyState::AddPend {
+                first_seen: day(0),
+                hold_down: HOLD_DOWN,
+                credit: Duration::ZERO,
+                introduced_by: vec![k1.anchor()],
+            },
+        ));
+        let revocation = set(&[(&k2, REVOKED)], &[(&k2, REVOKED)], day(0));
+        tracker.observe(day(0), Some(DAY), &revocation, Support::default());
+        assert!(!tracker.anchors().is_deleted());
+    }
+
+    /// Planted signatures that spend the crypto bound leave the tracker as it was.
+    #[test]
+    fn a_spent_bound_changes_nothing() {
+        let (k1, k2, tracker) = with_pending();
+        let mut after = tracker.clone();
+        let good = set(&[(&k1, KSK), (&k2, KSK)], &[(&k1, KSK)], day(1));
+        let at = serial(day(1));
+        let tag = k1.dnskey(KSK).key_tag();
+        let mut planted: Vec<Record<'static>> = (0u8..20)
+            .map(|n| {
+                let rrsig = Rrsig::new(
+                    RecordType::DNSKEY,
+                    Algorithm::ED25519,
+                    0,
+                    172_800,
+                    at + 86_400,
+                    at - 86_400,
+                    tag,
+                    Name::root(),
+                    vec![n; 64],
+                );
+                Record::new(
+                    Name::root(),
+                    Class::IN,
+                    Ttl::new(172_800).unwrap(),
+                    RData::Rrsig(rrsig),
+                )
+            })
+            .collect();
+        planted.extend(good.signature_records(good.ttl()));
+        let spent = RecordSet::new(good.to_records(good.ttl()))
+            .unwrap()
+            .with_signatures(planted)
+            .unwrap();
+        assert!(matches!(
+            after.observe(day(1), Some(DAY), &spent, Support::default()),
+            Observed::Spent(_)
+        ));
+        assert_eq!(after, tracker);
+    }
+
+    /// The formulas of RFC 5011 section 2.3. The root's original TTL of two days and a signature
+    /// three weeks away give one day and 4.8 hours. An original TTL of 600 gives the floor of one
+    /// hour for both. A set that validated sets both inputs.
+    #[test]
+    fn the_refresh_formulas() {
+        let (k1, _k2, tracker) = with_pending();
+        assert_eq!(tracker.original_ttl, ROOT_TTL);
+        assert_eq!(tracker.signature_expiration, Some(day(21)));
+        assert_eq!(tracker.refresh_after(day(0)), DAY);
+        assert_eq!(tracker.retry_after(day(0)), Duration::from_secs(17_280));
+
+        let mut short = tracking(&[&k1]);
+        let at = serial(day(0));
+        short.observe(
+            day(0),
+            Some(DAY),
+            &signed(
+                &[(&k1, KSK)],
+                &[(&k1, KSK)],
+                (at - 60, at + 21 * 86_400),
+                600,
+            ),
+            Support::default(),
+        );
+        assert_eq!(short.refresh_after(day(0)), HOUR);
+        assert_eq!(short.retry_after(day(0)), HOUR);
+
+        // A signature a day away halves to twelve hours, and one in the past gives the floor.
+        assert_eq!(
+            tracker.refresh_after(day(20)),
+            Duration::from_secs(12 * 3_600)
+        );
+        assert_eq!(tracker.refresh_after(day(22)), HOUR);
+        assert_eq!(Tracker::seeded(day(0)).refresh_after(day(0)), DAY);
+    }
+
+    /// A first start seeds both built-in keys in Valid, and a key outside its range is not added.
+    #[test]
+    fn a_first_start_seeds_the_built_in_keys() {
+        let now = UNIX_EPOCH + Duration::from_secs(1_790_000_000);
+        let seeded = Tracker::seeded(now);
+        assert_eq!(seeded.anchors(), TrustAnchors::built_in(now));
+        assert!(
+            seeded
+                .keys()
+                .iter()
+                .all(|(_, state)| *state == KeyState::Valid)
+        );
+        let before_2024 = UNIX_EPOCH + Duration::from_secs(1_721_260_800 - 1);
+        assert_eq!(Tracker::seeded(before_2024).keys().len(), 1);
     }
 }
