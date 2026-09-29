@@ -840,11 +840,11 @@ yet. The server sends these codes and no others:
 | 2    | The DS record of the zone uses a digest this server does not check, so the AD bit is clear | Nothing. If the zone is yours, publish a DS record with SHA-256                                 |
 | 3    | An old answer from the cache, because no upstream answered in time                         | Read "A name keeps its old address while the upstreams are down" above                          |
 | 4    | A blocked name, answered with records such as `0.0.0.0`                                     | Read the query log row. [blocking.md](blocking.md) has how to allow a name                     |
-| 5    | The server did not check the answer, and the text says why                                  | Read the text. The two cases follow the table                                                  |
+| 5    | The server did not check the answer, and the text says why                                  | Read the text. The cases follow the table                                                      |
 | 6    | A signature that fails, or a check that stopped at the work limit of this server           | Read the text. The two cases follow the table                                                  |
 | 7    | The only signatures of the answer expired                                                   | Make sure that the clock of this machine is correct. If it is, the zone owner must sign again  |
 | 8    | The only signatures of the answer are not valid yet                                         | Make sure that the clock of this machine is correct. If it is, the zone owner must fix it      |
-| 9    | No key of the zone matches its DS record at the parent                                      | Nothing. The zone owner must fix the key or the DS record                                      |
+| 9    | No key of the zone matches its DS record at the parent                                      | Nothing. The zone owner must fix the key or the DS record. If every name fails, read "Every name fails validation, because of the root keys" below |
 | 10   | A set of records in a signed zone has no signature                                          | Nothing. The zone owner must sign the zone again                                               |
 | 11   | The key that matches has the Zone Key flag clear                                            | Nothing. The zone owner must fix the key                                                       |
 | 12   | A denial of a name has no proof                                                             | Nothing. The zone owner must sign the zone again                                               |
@@ -859,7 +859,9 @@ yet. The server sends these codes and no others:
 Code 5 has two texts. `not validated: no time client has set the clock yet` is a grace name,
 which answers before the clock is set. `not validated: the clock reads earlier than this build` is
 a clock that is wrong for certain. For both, let a time client set the clock. Code 5 with no text
-is a grace answer whose grace ended while the query ran. Ask again.
+is a grace answer whose grace ended while the query ran. Ask again. Code 5 with no text on every
+name is a root whose trusted keys all revoked themselves. Read "Every name fails validation,
+because of the root keys" below.
 
 Code 6 with a text that starts `validation stopped at the work limit of this server` is a zone that
 asked for more signature checks than the server does for one answer. The last word names the limit.
@@ -930,6 +932,103 @@ the clock still reads earlier than this build. The log says
 wrong`. Either the time client got a wrong time, or the build machine had a clock in the future.
 Compare `now` with a clock you trust. If `now` is correct, build the binary again on a machine
 with a correct clock.
+
+## Every name fails validation, because of the root keys
+
+Validation starts at the keys of the root zone. The server needs a root key that it trusts, and
+that key must sign the root's key set. Without one, every name that the server checks answers
+SERVFAIL with code 9. The unsigned names fail too, because the proof that a name is unsigned also
+starts at the root. `ariadne health --json` shows the root keys under `dnssec.anchors`:
+
+```
+"anchors": {"ok": true, "trusted": [20326], "problem": "no trusted key signed the root's key set"}
+```
+
+That `problem` says that the server trusts only keys that the root no longer signs with. The cause
+is a build with old keys, and no `trust-anchors.toml` that saw the new key arrive. A build that
+knows only a key that the root retired is an example. `ok` stays `true` until `stale_at`, about
+three days after the start, because the server keeps its keys while it asks again.
+
+An empty `trusted` list is the same failure, and there `ok` is `false` at once. Every key of the
+build is then past its end date, or the file holds only revoked keys. The log says
+`no root key is trusted, so every answer that validation checks fails until a new build or file`.
+
+For both, upgrade the server. A new build holds the current root keys, and it trusts them from its
+first start. Until you upgrade, `dnssec_validation = false` in `server.toml` makes the names answer
+without validation.
+
+`deleted` set to `true` is a different case. Every root key that the server trusted revoked
+itself, which means that the root withdrew it. The server then answers every name without the AD
+bit, and each answer carries code 5 with no text. Only a new build or a deleted
+`trust-anchors.toml` gives the server a root key again. Before you do either, make sure from the
+IANA page of the root keys, https://www.iana.org/dnssec/files, that the root published new keys.
+
+`ok` is `false` for two more causes. The first is a time past `stale_at`. The server still trusts
+its keys, but no refresh of them worked for three refresh intervals, about three days. `problem`
+says why the last refresh failed, and the server tries again later:
+
+| `problem`                                                        | What to do                                                                 |
+| ---------------------------------------------------------------- | -------------------------------------------------------------------------- |
+| `no root key set came back`                                      | Make sure that the server can reach the root, or its upstream              |
+| `no trusted key signed the root's key set`                       | Read the case of old keys above                                            |
+| `the check of the root's key set ran out of its crypto budget`   | Nothing. The root's key set holds more signatures than the server checks   |
+| `the resolver was too busy to ask for the root's key set`        | Read "SERVFAIL for new names when the server is busy" above                |
+
+The counter `dns_trust_anchor_refreshes_total` counts each refresh by its `outcome`, so a panel
+shows which problem repeats. The second cause is a clock that reads earlier than this build. Read
+"Signed names fail, and the server does not trust the clock" above.
+
+`damaged` set to `true` says that the start found `trust-anchors.toml` damaged. The server
+renamed the file to `trust-anchors.toml.damaged` and started from its built-in keys, so the names
+keep their answers. The log line of the start names what was wrong. A new root key that the file
+waited on starts its 30 days again. A built-in key that the file held as revoked is trusted again.
+So make sure from the IANA page of the root keys that the root withdrew no key since your build.
+If it did, upgrade the server. Delete the `.damaged` copy once you read it. `damaged` stays until
+the next start.
+
+## A new root key that is not trusted yet
+
+The root publishes a new key months before it signs with it. The server trusts a new key only
+after it sees the key for 30 days, which RFC 5011 calls the hold-down. Until then, the key waits,
+and nothing is wrong. `ariadne health --json` lists it under `dnssec.anchors.pending`:
+
+```
+"pending": [{"tag": 38696, "trusted_from": 1792000000}]
+```
+
+`trusted_from` is the earliest time that the key becomes trusted, in seconds since 1970. The
+first refresh that works after that time trusts the key. The log then says
+`a new root key passed its hold-down, so it is trusted now`. A stopped server counts one refresh
+interval of its stop at the most. So after a long stop, `trusted_from` moves later. The gauge
+`dns_trust_anchor_keys` with `state="pending"` counts the keys that wait.
+
+## A broken name answers again, with code 33
+
+A name whose signatures are broken answers SERVFAIL. If such a name answers again, without the AD
+bit, and `dig` shows code 33, a `[[negative_trust_anchor]]` covers it. The server does not
+check the names under such an entry. The text of the code names the entry: its suffix, its
+`until` and its note.
+
+```
+; EDE: 33 (Negative Trust Anchor): (broken.example. until 2026-10-01T18:00:00Z: DS at the parent matches no key)
+```
+
+The entry acts until its `until`, or until its probe finds the name fixed. To check the names
+again before that, delete the entry from `server.toml`. [configuration.md](configuration.md) has
+the entry and its settings. The counter `dns_nta_answers_total` counts each answer with code 33.
+
+## A negative trust anchor that stopped before its `until`
+
+With `probe` on, the server asks for the SOA record of the suffix every 5 minutes, and that probe
+ignores the entry. When every answer passes the check, the entry stops acting before its `until`.
+`ariadne health --json` then shows the entry as `lifted` under `dnssec.negative_trust_anchors`.
+The log says
+`a probe found that the names under a negative trust anchor validate again, so it is lifted`. The
+names under the suffix are checked again, and their answers carry no code 33.
+
+If a name under the suffix still fails, turn `probe` off on the entry. The entry then acts until
+its `until`. [configuration.md](configuration.md) says what the probe asks, and what makes a
+lifted entry act again.
 
 ## A start with an empty cache although a snapshot is there
 
