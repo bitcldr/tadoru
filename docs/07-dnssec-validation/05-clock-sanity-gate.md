@@ -497,8 +497,9 @@ The server does not talk to either. The manual says four things:
 
 - **systemd-timesyncd needs nothing.** The default witness is its file, and the default grace names
   hold its fallback servers.
-- **chrony needs one unit.** A oneshot unit orders itself after `chronyd.service`, runs
-  `chronyc waitsync`, and creates a file under `/run`. `clock_synchronized_file` then names that
+- **chrony needs one unit.** A unit orders itself after `chronyd.service`, runs
+  `chronyc waitsync`, and creates a file under `/run`. It is a simple unit that stays active, not
+  a oneshot, because a boot waits for a oneshot to end. `clock_synchronized_file` then names that
   file. `packaging/` ships the unit. chrony can also use NTS (Network Time Security,
   [RFC 8915](https://datatracker.ietf.org/doc/html/rfc8915)), which authenticates the time. NTS is
   the answer to the attacker who moves the clock, and it belongs to the time client. Its key
@@ -535,14 +536,21 @@ The joint review of the phase settled these. Each file states its own half.
       clock, less one day. `cargo:rerun-if-env-changed=SOURCE_DATE_EPOCH`. A test holds the floor
       earlier than the clock of the test run and later than 2026-09-01. The test is in
       `ariadne/src/clock.rs`, beside `clock::floor`, which reads the value.
-- [ ] The release workflow and `packaging/Dockerfile` set `SOURCE_DATE_EPOCH` to the time of the
-      commit they build.
+- [x] `packaging/Dockerfile` takes `SOURCE_DATE_EPOCH` as a build argument, and the two image
+      workflows pass the time of the commit they build. The unit job of `packaging.yml` sets it
+      for its `cargo build` too. What was built: an `ARG` in the build stage, before `cargo
+      build`. The build context holds no `.git`, so the workflow reads the time and passes it. An
+      empty value parses as no value, and the floor then comes from the build clock. A test in
+      `ariadne/tests/packaging.rs` holds the `ARG` before the build.
+- [ ] The release workflow sets `SOURCE_DATE_EPOCH` in the same way (needs the release workflow,
+      which does not exist yet).
 - [x] `clock_grace_names`, `clock_grace_minutes` and `clock_synchronized_file` in `node.toml`, read
       in `crates/config/src/raw.rs` with the rules above, and carried into the checked node
       settings. A test says none of them moves the cache generation. None of the three is in
       `AnswerIdentity`, whose destructure names every field, so that holds by construction.
       `clock_synchronized_file` has one default on every platform: where the file never appears,
-      the window ends and the verdict is `Assumed`, which an empty string gives at once. The file
+      the window ends and the verdict is `Assumed`, which `clock_grace_minutes = 0` gives at once.
+      An empty string alone still waits out the window. The file
       of the default text and the code cannot state two defaults.
 - [x] `manual/configuration.md`: the three rows, in the same commit as the settings.
 - [x] `ariadne/src/clock.rs`: the witness task and its five log lines. The binary builds the gate
@@ -608,19 +616,29 @@ The joint review of the phase settled these. Each file states its own half.
       the response task above. The gauge is `telemetry::CLOCK_STATE`, with the label `state`. The
       watch task of `ariadne/src/clock.rs` sets all four labels each second, rather than on a
       change, because the exporter can start after the first verdict.
-- [ ] `packaging/ariadne-clock-chrony.service`, the oneshot unit for chrony. The compose example
+- [x] `packaging/ariadne-clock-chrony.service`, the unit for chrony. The compose example
       mounts `/run/systemd/timesync` read-only. A test holds `packaging/ariadne.service` free of
-      `time-sync.target`.
-- [ ] `manual/install.md`: the time client, with systemd-timesyncd, chrony and the container
+      `time-sync.target`. What was built: the unit is `Type=simple` with `RemainAfterExit=yes`,
+      rather than a oneshot, because a boot target waits for a oneshot to end. One `sh -c` line
+      runs `chronyc waitsync` and then `touch`, because the `ExecStartPost` of a simple unit runs
+      at the start of the process. `RuntimeDirectoryPreserve=yes` keeps the directory across a
+      restart of the unit, because a container mount holds the directory it found at its start.
+      The unit runs as root with no capability rather than as a dynamic user, because systemd
+      moves the preserved directory of a dynamic user. chronyc asks over the local UDP port with
+      `-h 127.0.0.1,::1`, because the Unix socket of chronyd needs a directory the unit cannot
+      write. Review found that the manual promised an empty `clock_synchronized_file` a trusted
+      clock at once, and it now names `clock_grace_minutes = 0` as well. Four tests in `ariadne/tests/packaging.rs`
+      hold the unit, the compose mount, the server unit and the build argument.
+- [x] `manual/install.md`: the time client, with systemd-timesyncd, chrony and the container
       mount, the grace names, and the warning about `time-sync.target`.
-- [ ] `manual/troubleshooting.md`: a SERVFAIL with code 14 and each refusal text, a time server
+- [x] `manual/troubleshooting.md`: a SERVFAIL with code 14 and each refusal text, a time server
       answered with code 5, the conflict between the witness and the build, and the `clock` object
       of the health report.
-- [ ] `docs/00-project/02-decisions.md`: ADR-053, the clock gate and the grace policy.
-- [ ] `docs/00-project/03-rfc-index.md`: RFC 4035 stays `partial`, with this file as the owner of
+- [x] `docs/00-project/02-decisions.md`: ADR-053, the clock gate and the grace policy.
+- [x] `docs/00-project/03-rfc-index.md`: RFC 4035 stays `partial`, with this file as the owner of
       the deviation for the grace names.
-- [ ] `docs/99-reference/glossary.md`: "clock gate", "grace name" and "witness file".
-- [ ] `docs/00-project/05-storage-layout.md`: the `node.toml` row names the time client among what
+- [x] `docs/99-reference/glossary.md`: "clock gate", "grace name" and "witness file".
+- [x] `docs/00-project/05-storage-layout.md`: the `node.toml` row names the time client among what
       it holds. No new file.
 - [ ] Measure a cold boot of the homelab Raspberry Pi: the seconds from the start of this server to
       the witness. Record them in `docs/99-reference/benchmarks.md` and set the default of

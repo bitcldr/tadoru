@@ -37,8 +37,12 @@ jobs:
       - name: Make sure that dig is there
         run: command -v dig >/dev/null || sudo apt-get install -y --no-install-recommends dnsutils
 
+      # The commit time gives the binary its clock floor. The build context holds no `.git`, so the
+      # time goes in as an argument.
       - name: Build the image
-        run: docker build -f packaging/Dockerfile -t ariadne:ci .
+        run: |
+          docker build -f packaging/Dockerfile -t ariadne:ci \
+            --build-arg SOURCE_DATE_EPOCH="$(git log -1 --format=%ct)" .
 
       # No server, so this must refuse. The entrypoint is the binary, so the argument is the
       # subcommand.
@@ -196,8 +200,9 @@ jobs:
       - name: Make sure that dig is there
         run: command -v dig >/dev/null || sudo apt-get install -y --no-install-recommends dnsutils
 
+      # The commit time gives the binary its clock floor, the same as the image.
       - name: Build the binary
-        run: cargo build --release --bin ariadne
+        run: SOURCE_DATE_EPOCH="$(git log -1 --format=%ct)" cargo build --release --bin ariadne
 
       - name: Install it
         run: sudo ./packaging/install.sh --binary target/release/ariadne
