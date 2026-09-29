@@ -639,9 +639,14 @@ where a forward that validates takes that name.
 the note of a forward, it goes to clients. Every answer under the suffix carries it in the text of
 Extended DNS Error 33, so do not write anything private in it.
 
-With `probe` on, a later release will ask the name again from time to time. The entry will then
-end as soon as the name validates again, before its `until`. This release reads `probe` and does
-nothing with it. Turn it off to keep the entry until its `until` in any case.
+With `probe` on, the server asks for the SOA record of the suffix every 5 minutes. The check of
+the answer ignores every entry. When every answer validates, the entry ends before its `until`. A
+server that does not answer is left out of the check. The entry stays in the file, and a new
+`until` makes it act again. A new note alone does not. A restart forgets that an entry ended
+early, so the entry acts again until the first check, which runs at the start. Turn `probe` off to
+keep the entry until its `until` in any case. For example, turn it off where the SOA record
+validates and `www` does not. Turn it off also for a suffix below the apex of its zone. There the
+check reads a proof that no SOA record exists, and that proof does not test the other records.
 
 Send a `[[negative_trust_anchor]]` the same way as a `[[forward]]`: edit the file, or send the
 whole file over the API.
