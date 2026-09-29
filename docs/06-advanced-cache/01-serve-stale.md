@@ -98,9 +98,8 @@ data, because it is not cached at all.
 ### What this file does not take
 
 RFC 8914 (Extended DNS Errors) gives a code to say an answer is stale: 3, "Stale Answer", in
-section 4.4, and 19, "Stale NXDOMAIN Answer", in section 4.20. Phase 07 owns RFC 8914, and
-`dns-proto` does not write the option yet. A task below waits on
-`07-dnssec-validation/06-extended-dns-errors.md`.
+section 4.4, and 19, "Stale NXDOMAIN Answer", in section 4.20. Phase 07 owns RFC 8914.
+`07-dnssec-validation/06-extended-dns-errors.md` sends both codes, from `from_cache`.
 
 ## Design
 
@@ -626,9 +625,9 @@ leader alone. A refusal of a refresh keeps its side effects, the capacity counte
 the prefix, and only the answer differs. And where live data and a live failure of one type stand
 together, the data answers, which the section on failures says.
 
-What did not land waits for phase 07: Extended DNS Error 3 and 19, the rules for a bogus or
-expired secure entry, and stale data for a DO query. That is why the RFC index marks RFC 8767
-partial. The flush counter landed with `04-cache-api.md`. `DnsService::fetch` reads it before it
+Three parts waited for phase 07, and all three landed there: Extended DNS Error 3 and 19, the
+rules for a bogus or expired secure entry, and stale data for a DO query. So the RFC index marks
+RFC 8767 done. The flush counter landed with `04-cache-api.md`. `DnsService::fetch` reads it before it
 forwards, which is inside the leader task `refresh` spawns rather than in `refresh` itself. A flush
 moves the count before and after it removes, so a read at either place drops the same writes. Only the hit path
 reads the prefetch claim of `02-prefetch.md`. So a stale read and a stale refresh ignore it, as the
@@ -711,7 +710,7 @@ is a reading of section 4 rather than a deviation.
       without AA is written there as a reading of section 4 rather than a deviation.
 - [x] `docs/99-reference/glossary.md` gains "stale window" and "refresh", because
       `02-prefetch.md` and `03-persistent-cache.md` use both.
-- [ ] Extended DNS Error 3 on a stale answer, and 19 on a stale NXDOMAIN (needs the option from
+- [x] Extended DNS Error 3 on a stale answer, and 19 on a stale NXDOMAIN (needs the option from
       `07-dnssec-validation/06-extended-dns-errors.md`).
 - [x] No stale window for a bogus entry, and no secure answer served past its signatures (needs
       the validation states of phase 07). A bogus answer is a failure entry, and a failure has no
@@ -793,7 +792,9 @@ test controls. A three-day window costs a microsecond.
 
 - **RD clear gets no stale data.** A stale entry and a query with RD clear answer REFUSED, as a
   miss does today.
-- **DO and CD get no stale data.** Both go past the cache as today.
+- **DO and CD get no stale data with validation off.** Both go past the cache as today. With
+  validation on, both read stale data under the rules of
+  `07-dnssec-validation/01-chain-of-trust.md`.
 - **A client past its limit gets stale data.** The client is at its resolution limit, the answer is
   stale, and no resolution is charged.
 - **The cap serves stale data.** At `max_concurrent_resolutions`, a stale name answers stale and a
@@ -825,7 +826,7 @@ Every name answers for the window, each with a TTL of 30, and the query log says
 - [RFC 9520](https://datatracker.ietf.org/doc/html/rfc9520) section 3.2 - the failure cache, which
   becomes the failure recheck timer here.
 - [RFC 8914](https://datatracker.ietf.org/doc/html/rfc8914) sections 4.4 and 4.20 - the codes of a
-  stale answer, which phase 07 delivers.
+  stale answer, which `07-dnssec-validation/06-extended-dns-errors.md` sends.
 - [RFC 4035](https://datatracker.ietf.org/doc/html/rfc4035) section 5.3.1 - a signature ends at its
   expiration, which a stale window does not extend.
 - ADR-004 (generations), ADR-009 (DNSSEC state on every entry) and ADR-011 (an enum rather than a

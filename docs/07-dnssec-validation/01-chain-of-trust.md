@@ -1367,7 +1367,8 @@ The order is the build order. Each line is one commit.
       not a grace name. Review by Codex added three rules. The aliases of a zone this server
       holds fold `Unchecked` into the answer they lead to. A stale answer sets no AD, until
       `get_or_stale` ends its window at its signatures. And a Bogus answer that a CD client read
-      holds nothing off for the next one.
+      holds nothing off for the next one. The stale rule went with the `pipeline` task of
+      `06-extended-dns-errors.md`, so a stale Secure answer sets AD as a fresh one does.
 - [x] `Reached::keeps` reading the client's DO bit. A positive answer written with no authority
       records. What was built: the scrub in `fetch` keeps the DNSSEC records whoever asked.
       `written` takes the RRSIG, NSEC and NSEC3 records out for a client with DO clear. A question

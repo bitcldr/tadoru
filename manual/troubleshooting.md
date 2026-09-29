@@ -698,6 +698,14 @@ get SERVFAIL until an upstream answers. To stop all old answers, put `stale_ttl 
 `server.toml`. The counter `dns_cache_stale_served_total` counts old answers by reason: `refused` is a limit or
 the cap, and `waited`, `failed` and `held` are an upstream that did not answer.
 
+A query with an OPT record also gets an Extended DNS Error on an old answer. `dig` shows code 3 on
+an old address or an old empty answer, and code 19 on an old NXDOMAIN:
+
+```
+; EDE: 3 (Stale Answer)
+; EDE: 19 (Stale NXDOMAIN Answer)
+```
+
 ## A name that answers its old address
 
 A site changed its address, or a domain moved to a new DNS provider, and this server still answers
