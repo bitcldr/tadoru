@@ -125,12 +125,6 @@ pub enum Problem {
     /// A backslash before the end of a line. A word does not carry the line end, so escaping it
     /// would let one word run into the next line and leave the line count behind.
     EscapedLineEnd,
-    /// An owner name starting with `*`, which RFC 1034 section 4.3.3 gives a meaning this build
-    /// does not have. Compiling it as a label named `*` is worse than refusing it: the zone then
-    /// answers for the one name nobody asks for, and answers NXDOMAIN for every name the line was
-    /// written to cover. Wildcards arrive with the authoritative zones of phase 09. Found by
-    /// review.
-    WildcardOwner { text: String },
 }
 
 impl core::fmt::Display for Problem {
@@ -170,11 +164,6 @@ impl core::fmt::Display for Problem {
                 "a quoted word belongs to a TXT record, not to a name or a number"
             ),
             Self::BadName { text } => write!(out, "{text} is not a domain name"),
-            Self::WildcardOwner { text } => write!(
-                out,
-                "{text} is a wildcard owner, and this build answers for the names it holds \
-                 rather than for a pattern. Write the names out"
-            ),
             Self::BadAddress { word } => write!(out, "{word} is not an address of that kind"),
             Self::BadNumber { word } => write!(out, "{word} is not a number"),
             Self::MissingWords { rtype } => write!(out, "a {rtype} record needs more words"),
@@ -291,21 +280,7 @@ pub fn read(text: &str, apex: &Name<'_>) -> Result<Vec<Record<'static>>, Refused
             false => {
                 let (first, tail) = rest.split_first().ok_or_else(|| refuse(Problem::NoOwner))?;
                 rest = tail;
-                let named = name_of(first, &origin, line)?;
-                // The first label of the name, not the text that wrote it. `\052` is the same
-                // label written as an escape, and `@` under `$ORIGIN *.example.` is that name
-                // without writing a star at all. Review found all three walking past a text
-                // test.
-                //
-                // The owner alone, because `*` inside the payload of a record is a name like
-                // any other: a CNAME target spelled that way names a host, and nothing here
-                // promises it exists.
-                if named.labels().next() == Some(b"*".as_slice()) {
-                    return Err(refuse(Problem::WildcardOwner {
-                        text: named.to_string(),
-                    }));
-                }
-                named
+                name_of(first, &origin, line)?
             }
         };
         owner = Some(at.clone());
@@ -1305,13 +1280,13 @@ mod tests {
         ));
     }
 
-    /// A wildcard owner is refused rather than compiled into a label named `*`.
+    /// A wildcard owner compiles into a label named `*`, the same as any other label.
     ///
-    /// RFC 1034 section 4.3.3 gives it a meaning this build does not have, so the line used to
-    /// answer for the one name nobody asks for and NXDOMAIN for every name it was written to
-    /// cover. Phase 09 is where the meaning arrives. Found by review.
+    /// RFC 1034 section 4.3.3 gives that label a meaning the query path reads at lookup time
+    /// (`Zone::wildcard_look_up`), so the parser's job stops at reading the name correctly,
+    /// including the escaped and the origin-built spellings of it.
     #[test]
-    fn a_wildcard_owner_is_refused() {
+    fn a_wildcard_owner_compiles() {
         for text in [
             "*.home.arpa. IN A 192.168.1.10",
             "* IN A 192.168.1.10",
@@ -1321,19 +1296,18 @@ mod tests {
             "\\042 IN A 192.168.1.10",
             "\\042.sub IN A 192.168.1.10",
         ] {
-            assert!(
-                matches!(refusal(text).problem, Problem::WildcardOwner { .. }),
-                "{text} compiled into a name"
+            let name = one(text).name;
+            assert_eq!(
+                name.labels().next(),
+                Some(b"*".as_slice()),
+                "{text} did not keep its wildcard label"
             );
         }
 
         // And the star arriving through the origin rather than through the owner.
-        assert!(matches!(
-            records("$TTL 300\n$ORIGIN *.example.\n@ IN A 192.168.1.10\n")
-                .expect_err("the origin made a wildcard owner")
-                .problem,
-            Problem::WildcardOwner { .. }
-        ));
+        let star_origin = records("$TTL 300\n$ORIGIN *.example.\n@ IN A 192.168.1.10\n")
+            .expect("the origin can name a wildcard");
+        assert_eq!(star_origin[0].name.to_string(), "*.example.");
 
         // Inside a payload it is a name like any other, and nothing here promises it exists.
         let record = one("alias IN CNAME *.example.");
