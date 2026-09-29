@@ -36,6 +36,9 @@ What works today:
   session cookies, and three roles.
 - A query log in SQLite, hourly aggregates read back over the API, and redaction
   decided at write time.
+- Recursion from the root, as an alternative to forwarding.
+- DNSSEC validation of every forwarded and walked answer, with the root keys kept up to date
+  (RFC 5011), negative trust anchors, and extended DNS errors (RFC 8914).
 - `ariadne backup` and `ariadne restore`, with a checksum for every file and the
   secrets encrypted under a passphrase.
 - A Prometheus metrics endpoint.
@@ -44,7 +47,7 @@ What works today:
 - Local zones: a zone directory of two files, answered from this server with the AA bit
   set, a chased alias, and NXDOMAIN told apart from NODATA.
 
-What does **not** exist yet: recursion, DNSSEC, zone transfers, dynamic updates, DHCP,
+What does **not** exist yet: zone transfers, dynamic updates, DHCP,
 and a management API on a network address. There is no release binary and no package.
 
 ## Quick start

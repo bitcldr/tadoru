@@ -112,8 +112,8 @@ pub struct Server {
     pub forwarders: Option<Vec<String>>,
     /// How a question no zone and no `[[forward]]` covers is answered. `forward` hands it to
     /// `forwarders`, and `recurse` walks from the root down to the servers that hold the name.
-    /// `forward` by default, because this build does not yet check the signatures of an answer it
-    /// walked to. `recurse` beside a non-empty `forwarders` is refused, because the file then says
+    /// `forward` by default, because nobody compared the checks of a walk with those of another
+    /// validator yet. `recurse` beside a non-empty `forwarders` is refused, because the file then says
     /// two things.
     pub resolution: Option<String>,
     /// The addresses the recursive mode asks for the root's servers when it has none, one IP
