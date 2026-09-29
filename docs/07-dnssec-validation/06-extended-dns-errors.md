@@ -151,9 +151,9 @@ them.
 
 Part of this landed. The option, the writer and the mapping in `core` are built. The validation
 codes 1, 2, 5 to 12, 14 and 27 go on the wire. Codes 3, 4, 15, 18, 19 and 20 go too. The query
-log row, the counter and the troubleshooting page carry them. Code 33 is not sent yet, because no
-NTA reaches the validator, and the tasks list it. So [RFC 8914](https://datatracker.ietf.org/doc/html/rfc8914)
-is `partial` in the index. The draft of code 33 stays `planned`, because it is that code alone.
+log row, the counter and the troubleshooting page carry them. Code 33 goes out under an NTA. So
+[RFC 8914](https://datatracker.ietf.org/doc/html/rfc8914) is `partial` in the index. The draft of
+code 33 is `partial` too, because its JSON form of the text is not built.
 
 ### The option in `dns-proto`
 
@@ -408,16 +408,17 @@ An answer that is not in the table carries no option. Each of these was a choice
 
 ### Where each code is decided
 
-`Answer` in `pipeline` gains two fields:
+`Answer` in `pipeline` gains one field:
 
 ```rust
 /// The Extended DNS Errors this answer carries (`07-dnssec-validation/06-extended-dns-errors.md`).
 /// Empty for nearly every answer, so it costs no allocation there.
 extended: Vec<ExtendedError<'static>>,
-/// The negative trust anchors this resolution passed, in chain order, for code 33. Empty for
-/// nearly every answer.
-passed: Vec<ariadne_core::NegativeAnchor>,
 ```
+
+The plan had a second field, `passed`, for the NTAs a resolution passed. What was built keeps them
+on the verdict instead, in `resolver::Judged::negative`. The verdict already goes with the answer
+through the single flight and the alias chase, and a second list can disagree with it.
 
 Each code is pushed where the fact that causes it is known, as `blocked`, `costly` and `limited`
 are today. `Answer::with_extended` pushes a code with no text:
@@ -546,20 +547,25 @@ covered a link of the answer. It also says that no client receives the `note` of
 
 `handle` finds those NTAs in two places, and it takes both:
 
-- **The NTAs the resolution passed.** The validator lists each NTA it applied to a link, and the
-  resolution carries the list in `Answer::passed`, with a copy of each entry. A waiter of the single
-  flight gets the same list. That closes a race. A resolution that started under an NTA can finish
-  after the NTA ends. Its data was not validated, so its answer says so, although the NTA is gone.
+- **The NTAs the resolution passed.** The validator writes the NTA it applied to a set into
+  `resolver::Judged::negative`, with a copy of the entry. `Verdict::passed` lists each NTA once, in
+  the order of the sets. A waiter of the single flight gets the same list. That closes a race. A
+  resolution that started under an NTA can finish after the NTA ends. Its data was not validated, so its answer says so, although the NTA is gone.
 - **The NTAs that cover a name of a cached answer.** A cache read has no resolution to list them.
-  `handle` walks the names of the answer with `chain_of`, the question's name first. It asks
+  So an answer whose verdict holds no set is walked, and a fresh answer never is. An NTA that
+  started after a resolution did not act on it. `handle` walks the names of the answer with `chain_of`, the question's name first. It asks
   `NegativeAnchors::covering` for each name that no zone of this server answers, and keeps each
   active entry. The flush at the start and at the end of each NTA (`04-trust-anchors.md`) keeps the
   cache in step with that test.
 
-Each NTA counts once, in chain order. A name that a zone of this server answers is never counted,
-because an authoritative answer never carries the code. A blocked answer and a refusal get none,
-because nothing was resolved. The code goes on NXDOMAIN and NODATA as well as on records. A query
-with CD set gets it as well, which is the rule `04-trust-anchors.md` chose.
+Each NTA counts once, by its suffix. The entries of the verdict come first, in the order of the
+sets, and then those of the chain walk. So two sets under one NTA name it once. A name that a zone
+of this server answers is never counted, because an authoritative answer never carries the code. A
+Secure answer gets none, because no NTA acted on it. A blocked answer and a refusal get none,
+because nothing was resolved. An answer that goes out as SERVFAIL gets none either, because no NTA
+let its data through. That includes a Bogus answer to a client with CD clear. An answer with no
+verdict was not validated, so it gets none. The code goes on NXDOMAIN and NODATA as well as on
+records. A query with CD set gets it as well, which is the rule `04-trust-anchors.md` chose.
 
 The number of codes 33 is bounded twice. An alias chain has 16 links at most (`MAX_HOPS` in
 `resolver::assemble`), and a revision has 32 NTAs at most.
@@ -779,7 +785,7 @@ SERVFAIL.
       the mapping (needs the states from `01-chain-of-trust.md` and `Clock` from
       `05-clock-sanity-gate.md`). `Fault::Budget` carries its `CryptoLimit` for the text of code 6.
 - [x] `pipeline`: `Answer::extended` and `Answer::passed`, empty in `Answer::code` and in every
-      constructor. `handle` writes the codes into the OPT record after the client subnet option. A
+      constructor. The code 33 task removed `passed` later, because the verdict holds the list. `handle` writes the codes into the OPT record after the client subnet option. A
       test holds that a query with no OPT record gets none, and that a code changes no response
       code and no flag.
 - [x] Code 4 or 15 in `Answer::blocked`, `built_in_answer` and `cloaked`, chosen by whether the
@@ -799,12 +805,14 @@ SERVFAIL.
       `Indeterminate(Undecided::Clock)`, because the gate gives it none (`05-clock-sanity-gate.md`).
       `Validation::extended_error` does not know the CD bit, so its caller skips that state, and a
       test holds it. Built in `written`, which covers all three, as the Design section says.
-- [ ] Code 33 in `written`, before `in_wire_order`, from `Answer::passed` and from `NegativeAnchors::covering` over the names
-      of `chain_of`, never for a name a zone of this server answers. The text is the suffix, the
-      end time and the note, and the suffix is the kept part. It needs `[[negative_trust_anchor]]`
-      and the published list of active NTAs from `04-trust-anchors.md`. Until they land, no NTA
-      reaches the validator. The same commit adds code 33 to the table of `manual/troubleshooting.md`,
-      as the NTA the operator set.
+- [x] Code 33 in `written`, before `in_wire_order`, from `Answer::passed` and from
+      `NegativeAnchors::covering` over the names of `chain_of`, never for a name a zone of this
+      server answers. The text is the suffix, the end time and the note, and the suffix is the kept
+      part. The same commit adds code 33 to the table of `manual/troubleshooting.md`, as the NTA the
+      operator set. What was built: `negative_codes`, with the list of the resolution in
+      `resolver::Judged::negative` rather than in `Answer::passed`. The end time is written to the
+      second. Tests hold a cached alias chain with a local link, NXDOMAIN, CD, an entry that ended
+      during the resolution, a Bogus answer and a refusal.
 - [x] The fixed order on the wire: the validation code, then 3 or 19, then each 33 in chain order,
       then 4, 15, 18 or 20. The same code twice is sent once. What was built: `in_wire_order`
       at the end of the codes in `written`, with a stable sort. A second code 33 is the same one
@@ -831,7 +839,9 @@ SERVFAIL.
 - [x] `docs/00-project/03-rfc-index.md`: RFC 8914 and draft-farrokhi-dnsop-ede-nta move to
       `partial` as the first codes land, and to `done` where every task above is done. This
       file's Design section then says which codes landed. What was built: RFC 8914 is `partial`.
-      The draft stays `planned`, because it describes code 33 alone, and code 33 is not sent.
+      The draft stayed `planned` until the code 33 task sent the code. It is now `partial`,
+      because the text is plain rather than the JSON form it offers. The Design section explains
+      why.
 - [x] `docs/99-reference/glossary.md` gains "info code" and "extra text".
 - [ ] The exit criterion: `dnssec-failed.org` answers SERVFAIL with an EDE option, tested live and
       against Unbound with `ede: yes`. Each code that differs from Unbound is written down here with

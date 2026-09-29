@@ -12,7 +12,8 @@ use std::time::{Duration, Instant, SystemTime};
 use arc_swap::ArcSwap;
 use ariadne_core::cached::Seen;
 use ariadne_core::{
-    ClockGate, Evidence, Fault, NegativeAnchors, RecordSet, Undecided, Unsigned, Validation,
+    ClockGate, Evidence, Fault, NegativeAnchor, NegativeAnchors, RecordSet, Undecided, Unsigned,
+    Validation,
 };
 use cache::INDETERMINATE_TTL;
 use dns_proto::{Class, Message, Name, Question, RData, Rcode, Record, RecordType, Rewrite, Ttl};
@@ -131,6 +132,22 @@ impl Verdict {
         };
         Self { validation, sets }
     }
+
+    /// Each negative trust anchor that took a set of the reply out of validation, once, in the order
+    /// of the sets. Code 33 names each one (`06-extended-dns-errors.md`).
+    pub fn passed(&self) -> Vec<&NegativeAnchor> {
+        let mut passed: Vec<&NegativeAnchor> = Vec::new();
+        for entry in self
+            .sets
+            .iter()
+            .filter_map(|judged| judged.negative.as_ref())
+        {
+            if !passed.contains(&entry) {
+                passed.push(entry);
+            }
+        }
+        passed
+    }
 }
 
 /// The state of one set of a reply.
@@ -143,6 +160,9 @@ pub struct Judged {
     pub validation: Validation,
     /// The TTL RFC 4035 section 5.3.3 allows, for a Secure set. `None` otherwise.
     pub ttl: Option<Ttl>,
+    /// The negative trust anchor that took the set out of validation, as it stood then. The answer
+    /// names it even where the entry ended before the answer went out.
+    pub negative: Option<NegativeAnchor>,
 }
 
 /// One answer under judgement.
@@ -390,7 +410,8 @@ impl Chase {
             Item::Denial { name, qtype, .. } => (name.clone(), Class::IN, *qtype),
         };
         // The operator took the name out of validation, or nothing can be judged: no question.
-        let (validation, ttl) = if trust.negative.covering(&owner, trust.system_time).is_some() {
+        let negative = trust.negative.covering(&owner, trust.system_time).cloned();
+        let (validation, ttl) = if negative.is_some() {
             (Validation::Insecure(Unsigned::Operator), None)
         } else if trust.wall == Wall::Implausible {
             (Validation::Indeterminate(Undecided::Clock), None)
@@ -408,6 +429,7 @@ impl Chase {
             rtype,
             validation,
             ttl,
+            negative,
         };
         self.judged[index] = Some((judged.clone(), now));
         Ok(judged)
@@ -1836,15 +1858,15 @@ mod tests {
 
         let mut world = World::new();
         let until = UNIX_EPOCH + Duration::from_secs(u64::from(NOW) + 3_600);
-        world.negative = NegativeAnchors::new(vec![NegativeAnchor::new(
-            name("example"),
-            until,
-            None,
-            true,
-        )]);
+        let entry = NegativeAnchor::new(name("example"), until, None, true);
+        world.negative = NegativeAnchors::new(vec![entry.clone()]);
         let (verdict, asked) = world.judge(&www(&world), Speaker::Resolver);
         assert_eq!(verdict.validation, Validation::Insecure(Unsigned::Operator));
         assert!(asked.is_empty());
+        // The verdict names the entry once, for code 33, however many sets it covered.
+        assert_eq!(verdict.sets[0].negative.as_ref(), Some(&entry));
+        let twice = Verdict::of(vec![verdict.sets[0].clone(), verdict.sets[0].clone()]);
+        assert_eq!(twice.passed(), vec![&entry]);
     }
 
     /// The root proves `example` has no DS set, so its unsigned answer is Insecure. The forwarding

@@ -997,8 +997,12 @@ signed by KSK-2017. One is from after it, signed by KSK-2024.
       setting. The test shows that a change from `insecure` to `validate` moves the generation and
       refuses a snapshot. The note stays out of the identity, because it changes no stored answer.
       The form of the identity bytes went to 3.
-- [ ] The NTA test on each resolved answer, with CD on the query and code 33 on the answer (needs the
-      walk hook of `01-chain-of-trust.md` and the option of `06-extended-dns-errors.md`).
+- [x] The NTA test on each resolved answer, with CD on the query and code 33 on the answer (needs the
+      walk hook of `01-chain-of-trust.md` and the option of `06-extended-dns-errors.md`). What was
+      built: the chase writes the entry it applied into `resolver::Judged::negative`, and the
+      forward and the walk both carry the verdict to the answer. `negative_codes` in `pipeline`
+      writes code 33 from it, and from the entries over the alias chain of a cached answer. A
+      forwarded test holds code 33 fresh and from the cache.
 - [x] The NTA task: the expiry at `until`. The task sleeps until the earliest `until` of the active
       entries, and 5 minutes at most. A test holds the sleep to both bounds. Each start and end
       writes a log line with the suffix. The counter is the task of the five counters below.
@@ -1021,8 +1025,8 @@ signed by KSK-2017. One is from after it, signed by KSK-2024.
       gets a row. The feature file says which part landed where a row is `partial`.
       RFC 7646 is `partial`. An entry takes its suffix out of validation until its `until`. The
       tree is flushed at the start and at the end, and section 4 recommends the flush at the end. The
-      probe of section 4, which ends an entry once the name validates, is not built. The code 33
-      of the draft on Extended DNS Errors is not built either. Section 4 recommends a lifetime of
+      probe of section 4, which ends an entry once the name validates, is not built. Each answer
+      under an entry carries code 33 of the draft on Extended DNS Errors. Section 4 recommends a lifetime of
       one week at most. The read path takes any `until`, and the refusal of a later one is a task
       above.
 - [x] `docs/99-reference/glossary.md` gains "trust anchor", "hold-down" and "SEP".

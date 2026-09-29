@@ -842,6 +842,7 @@ yet. The server sends these codes and no others:
 | 19   | An old NXDOMAIN from the cache, because no upstream answered in time                        | Read "A name keeps its old address while the upstreams are down" above                          |
 | 20   | REFUSED for a query with RD clear, or NXDOMAIN from a server with no upstream               | Read "A client this server does not resolve for" and "Nothing resolves" above                   |
 | 27   | The zone asks for too much work for each denial, so the server treats it as unsigned       | Nothing. The zone owner must lower its NSEC3 iteration count to 150 or fewer. RFC 9276 asks for 0 |
+| 33   | A `[[negative_trust_anchor]]` entry covers the name, so the server did not check it        | Read the text: the suffix, the end and the note. Remove the entry once the zone is fixed        |
 
 Code 5 has two texts. `not validated: no time client has set the clock yet` is a grace name,
 which answers before the clock is set. `not validated: the clock reads earlier than this build` is
