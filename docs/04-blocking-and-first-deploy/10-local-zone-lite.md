@@ -11,8 +11,10 @@ TXT records, with a SOA at the apex. The lookup keeps the semantics a resolver e
 authoritative answer bit, NODATA against NXDOMAIN, and a CNAME followed the way a recursive server
 follows one.
 
-Nothing here does zone transfers, dynamic updates, wildcards or DNSSEC. Phase 09 is the zone
-engine, and this is the part of it a first deploy cannot do without.
+Nothing here does zone transfers, dynamic updates or DNSSEC. Phase 09 is the zone engine, and
+this is the part of it a first deploy cannot do without. Wildcard owners are the one piece of
+phase 09 feature 1 that landed early. This engine holds no delegation at all, and RFC 4592 has
+one rule about delegation (ADR-056). That rule never applies here.
 
 ## Why
 
@@ -160,23 +162,26 @@ zone is validated, which is where a zone with a mistake in it belongs.
 
 ### What is not here, and where it is
 
-| Not here                         | Where    |
-| -------------------------------- | -------- |
-| Wildcards, such as `*.home.arpa` | Phase 09 |
-| Zone transfers and NOTIFY        | Phase 10 |
-| Dynamic updates                  | Phase 09 |
-| DNSSEC signing                   | Phase 11 |
-| MX, SRV, NAPTR and the rest      | Phase 09 |
+| Not here                    | Where    |
+| ---------------------------- | -------- |
+| Zone transfers and NOTIFY    | Phase 10 |
+| Dynamic updates              | Phase 09 |
+| DNSSEC signing               | Phase 11 |
+| MX, SRV, NAPTR and the rest  | Phase 09 |
 
-Wildcards are left out on purpose rather than for time. The rules
-([RFC 4592](https://datatracker.ietf.org/doc/html/rfc4592)) are subtle: a wildcard does not match
-a name that exists, it does not match across a delegation, and it interacts with NODATA. Half a
-wildcard is worse than none, because an operator writes one and believes it.
+Wildcards landed here, ahead of phase 09. ADR-056 found that this engine's own limits remove the
+hard part of [RFC 4592](https://datatracker.ietf.org/doc/html/rfc4592). A wildcard does not match
+a name that exists. `Zone::wildcard_look_up` runs the closest-encloser algorithm for that rule. A
+wildcard does not match across a delegation, but no code here needs that rule. An NS record below
+the apex is always a refused revision. So no delegation ever exists to cross. A wildcard also
+interacts with NODATA. A wildcard owner with no record of the asked type answers NODATA, not
+NXDOMAIN. The name exists. The type does not.
 
-So an owner name starting with `*` is a refused revision naming the line. The reader compiled it
-into a label spelled `*` before, which is the half wildcard this paragraph argues against: the
-zone answered for the one name nobody asks for, and NXDOMAIN for every name the line was written
-to cover. Found by review.
+An owner name starting with `*` compiles into a label spelled `*`, the same as any other label.
+RFC 1034 section 4.3.3 gives that label its meaning at lookup time, not at parse time. Two things
+still refuse a revision. A `*` label outside the wildcard rules stays a plain label, never a
+pattern. An NS or SOA record at a wildcard owner is refused too, by the apex-only rules already
+in place for both.
 
 The record types are the ones a homelab writes by hand. A file holding a type this build does not
 know is a refused revision naming the type and the line. So nobody discovers the gap from a missing
@@ -561,4 +566,5 @@ dig @127.0.0.1 files.home.arpa CNAME +short   # the alias, not the address
   the file format.
 - [RFC 2308](https://datatracker.ietf.org/doc/html/rfc2308) - negative answers and the SOA.
 - [RFC 8375](https://datatracker.ietf.org/doc/html/rfc8375) - `home.arpa`.
-- [RFC 4592](https://datatracker.ietf.org/doc/html/rfc4592) - the wildcard rules this defers.
+- [RFC 4592](https://datatracker.ietf.org/doc/html/rfc4592) section 2.2 - closest-encloser
+  wildcard matching, less the delegation rule this engine has no use for.

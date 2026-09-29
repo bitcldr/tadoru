@@ -124,6 +124,29 @@ A name that exists only because something below it does answers NOERROR with no 
 How long a resolver remembers a denial is the smaller of the SOA's own lifetime and its
 minimum. Lower the minimum while you are changing the zone, and raise it afterwards.
 
+## A wildcard name
+
+An owner name can start with a star, written `*`. It answers for every name below it that no
+other line covers.
+
+```
+*.iot   IN A 192.168.1.99
+```
+
+A query for `bulb.iot.home.arpa` answers `192.168.1.99`, the same as `lamp.iot.home.arpa` or
+`hall.bulb.iot.home.arpa`. A name of your own wins over the star: add `bulb.iot IN A
+192.168.1.5`, and that one name keeps its own address.
+
+A star answers only in the exact place it sits. `*.iot` answers a name below `iot.home.arpa`. A
+different name you also wrote, such as `kitchen.iot`, does not share that star once it holds a
+record of its own. Write a star under `kitchen.iot` too for the same address there.
+
+A star name that holds no record of the type you asked for answers NOERROR with no records, the
+same as an ordinary name.
+
+The star must be the whole first label. `*.iot` works. `iot.*` and `io*t` do not: this server
+reads the star there as a plain name, and answers only a query for that exact text.
+
 ## An alias
 
 A CNAME record makes one name an alias for another, and this server follows it.
@@ -204,8 +227,6 @@ name gives the zone its answer back.
 - No zone transfers, in or out. A query of type AXFR or IXFR is refused.
 - No secondary zones. `kind` takes `primary` only, so every record is here.
 - No dynamic updates. A record arrives by an edit to the file.
-- No wildcards. An owner name starting with `*` is refused, and the message names the line.
-  Write the names out. A `*` inside a record, such as a CNAME target, is a name like any other.
 - No DNSSEC. A zone is not signed, and nothing sets the AD bit.
 - No delegation. An NS record below the apex is a refused revision, because answering one
   needs a referral this build does not send.

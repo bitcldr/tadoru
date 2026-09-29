@@ -1614,3 +1614,44 @@ Decided 2026-09-27, with the design of `07-dnssec-validation/06-extended-dns-err
   - A client loses the text before it loses the code. In the rare third step, a complete answer can
     carry TC and cost the client a retry over TCP.
   - Every caller of `write_within` reads the field of `Written` it needs.
+
+## ADR-056: A wildcard owner answers by closest-encloser matching, ahead of phase 09, because this
+engine has no delegation for the hard part of the rule to meet
+
+Decided 2026-09-29, with the design of `04-blocking-and-first-deploy/10-local-zone-lite.md`. This
+reverses the wildcard refusal that file recorded at the start of phase 04.
+
+- **Context:** That file refused a `*` owner on purpose rather than for time. RFC 4592 has three
+  rules an implementation must get right together, or an operator's wildcard misleads them: it does
+  not match a name that already exists, it does not match across a delegation, and it changes NODATA
+  against NXDOMAIN. Getting the first and third right while skipping the second is the half wildcard
+  the phase 04 file warned against. This engine refuses every NS record below the apex, so it holds
+  no delegation to begin with. The second rule has nothing to apply to here, so the risk the phase 04
+  design note raised does not exist in this engine.
+- **Decision:**
+  - The master file reader accepts an owner name whose first label is `*`, the same as any other
+    label. It still refuses one anywhere else in a name, because only the leftmost label carries the
+    rule.
+  - `Zone::look_up` tries an exact match first, as before. `Zone::wildcard_look_up` runs only after
+    that name and every empty non-terminal above it miss.
+  - `wildcard_look_up` walks the query name's ancestors by key bytes, not by `Name::parent`. A
+    `Name` walk borrows from its own last step, and that is the problem this avoids. The first
+    ancestor found in `names` or `empty` is the closest encloser. A `*` label prepended to that
+    encloser's key is the one wildcard this query can match.
+  - A match synthesizes `Found::Made` or the new `Found::MadeAlias`, with the record's owner
+    rewritten to the name that was asked for. No match answers `Found::Missing`, the ordinary
+    NXDOMAIN a name with no wildcard above it already got.
+  - `Found::MadeAlias(Record<'static>)` exists because `Found::Alias` borrows a record under its own
+    name, and a synthesized CNAME is a record under a name the zone never wrote.
+- **Consequences:**
+  - RFC 4592's delegation rule is untested here, because nothing in this engine can build the zone
+    that exercise needs. Phase 09 owns that zone shape, and its own feature file inherits the
+    algorithm this ADR describes rather than writing a new one.
+  - A zone with a wildcard answers a name three or more labels below it, as long as nothing between
+    the wildcard and that name is a real node of its own. A closer empty non-terminal still wins over
+    a wildcard higher up. That is the subtle case RFC 4592 warns about, and a fuzz target alone
+    cannot prove it.
+  - `crates/zone/fuzz/fuzz_targets/zone_read.rs` no longer asserts NXDOMAIN for an absent name once
+    the fuzzed file holds any wildcard owner, because a wildcard can make that assertion false on
+    input the fuzzer is free to generate. The zone crate's own unit tests hold the wildcard rule
+    itself to RFC 4592, which a generic fuzz assertion cannot.
