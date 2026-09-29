@@ -69,6 +69,14 @@ point it lost. `unchecked` means nobody looked, which is the answer of a server 
 `dnssec_validation` off. The column is empty for an answer this server wrote itself: a zone it
 holds, a blocked name, and a refusal.
 
+Every row carries `extended_errors`, the Extended DNS Error codes the client received, in the
+order they went out. The API answers them as a list of numbers, for example `[6]` for an answer
+that failed its signature check. The list is empty where the answer carried no code, and for a
+query with no OPT record, because the codes go in that record. A row that an older build wrote
+has no such field, because that build did not record its codes. The text that goes with each
+code is not kept. Neither privacy setting clears the numbers, because a number names neither a machine
+nor a name.
+
 There is a column for the upstream that answered, and nothing fills it in yet. The reply
 does not carry which address gave it, and reporting that is still to be built.
 

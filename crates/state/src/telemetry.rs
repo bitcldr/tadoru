@@ -411,6 +411,14 @@ pub struct QueryRow {
     /// against, so a normalized table would be a row per hop on the highest
     /// volume writer here.
     pub chain: Option<String>,
+    /// The Extended DNS Error codes the client received, in wire order. Empty for an answer
+    /// that carried none, and `None` for a row written before the column existed, whose codes
+    /// nobody recorded.
+    ///
+    /// The numbers and not the text. The text holds a list name, a rule or a note, and the
+    /// other columns hold those under the privacy switches. A number is neither a machine nor a
+    /// name, so neither switch covers it (`07-dnssec-validation/06-extended-dns-errors.md`).
+    pub extended_errors: Option<Vec<u16>>,
 }
 
 impl QueryRow {
@@ -436,6 +444,7 @@ impl QueryRow {
             block_rule: None,
             block_name: None,
             chain: None,
+            extended_errors: None,
         }
     }
 }
@@ -624,6 +633,20 @@ const MIGRATIONS: &[Migration] = &[
         ALTER TABLE queries ADD COLUMN block_origin TEXT;
     ",
     },
+    Migration {
+        version: 7,
+        statements: "
+        -- The Extended DNS Error codes the client received, as numbers in wire order and
+        -- separated by commas (`07-dnssec-validation/06-extended-dns-errors.md`). The text of
+        -- each code is not stored: it holds a list name, a rule or a note, and the columns that
+        -- hold those follow the privacy switches.
+        --
+        -- Nullable, with empty text for an answer that carried no code. The builds just before
+        -- this migration sent codes and did not record them, so an empty default says `none`
+        -- about rows that carried some. Review found it: nothing written is the truth.
+        ALTER TABLE queries ADD COLUMN extended_errors TEXT;
+    ",
+    },
 ];
 
 /// The query log's database.
@@ -679,6 +702,13 @@ pub const MAX_CHAIN_TEXT: usize = 4096;
 /// `pipeline` holds the two numbers together in a test, because `state` knows nothing of
 /// patterns (`04-blocking-and-first-deploy/07-regex-rules.md`).
 pub const MAX_RULE_TEXT: usize = 1024;
+
+/// The most Extended DNS Error codes a row holds.
+///
+/// The writer sends each code once, and there are 36 of them, but code 33 can come once per
+/// negative trust anchor an alias chain passed. So this is the net under a bug rather than a
+/// limit a real answer meets.
+pub const MAX_ROW_CODES: usize = 64;
 
 /// Cut one field to a length, on a character boundary.
 ///
@@ -790,6 +820,12 @@ impl QueryLog {
         cut(&mut row.block_name, MAX_NAME_TEXT);
         cut(&mut row.client_name, MAX_ROW_TEXT);
         cut(&mut row.chain, MAX_CHAIN_TEXT);
+        // Rebuilt rather than truncated, for the reason `cut` gives.
+        if let Some(codes) = &mut row.extended_errors
+            && codes.len() > MAX_ROW_CODES
+        {
+            *codes = codes[..MAX_ROW_CODES].to_vec();
+        }
 
         let at = row.at;
         if self.rows.try_send(Work::Row(row)).is_err() {
@@ -1184,7 +1220,8 @@ impl Reader {
                     .prepare(
                         "SELECT at, client, name, qtype, rcode, answers, elapsed_us, source,
                                 upstream, dnssec, block_group, block_list, block_rule,
-                                block_name, chain, policy, client_name, block_origin
+                                block_name, chain, policy, client_name, block_origin,
+                                extended_errors
                          FROM queries
                          WHERE client = ?1 AND at >= ?2 AND at <= ?3
                          ORDER BY at DESC, rowid DESC LIMIT ?4",
@@ -1208,7 +1245,8 @@ impl Reader {
                     .prepare(
                         "SELECT at, client, name, qtype, rcode, answers, elapsed_us, source,
                                 upstream, dnssec, block_group, block_list, block_rule,
-                                block_name, chain, policy, client_name, block_origin
+                                block_name, chain, policy, client_name, block_origin,
+                                extended_errors
                          FROM queries
                          WHERE at >= ?1 AND at <= ?2
                          ORDER BY at DESC, rowid DESC LIMIT ?3",
@@ -1592,9 +1630,9 @@ fn write_batch(
             "INSERT INTO queries
                  (at, client, name, qtype, rcode, answers, elapsed_us, source,
                   upstream, dnssec, block_group, block_list, block_rule, block_name, chain,
-                  policy, client_name, block_origin)
+                  policy, client_name, block_origin, extended_errors)
              VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16,
-                     ?17, ?18)",
+                     ?17, ?18, ?19)",
         )?;
         for row in rows {
             // One read for the whole row rather than one per column. A switch covers
@@ -1644,6 +1682,9 @@ fn write_batch(
                 // empty and this still says what matched
                 // (`03-config-store-and-api/12-privacy-levels.md`).
                 row.block_origin.map(Origin::label),
+                // Under neither switch, like the origin. A code is a number, and neither the
+                // machine that asked nor the name it asked for.
+                row.extended_errors.as_deref().map(codes_text),
             ])?;
         }
         Ok(())
@@ -1887,6 +1928,22 @@ fn read_query_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<Result<QueryRow, 
         },
         None => None,
     };
+    // A piece that is not a number is refused like an unknown origin. Nothing this build writes
+    // produces one, so the column holds something a newer build wrote in another shape.
+    let codes: Option<String> = row.get(18)?;
+    let extended_errors = match codes {
+        Some(text) => match codes_of(&text) {
+            Some(codes) => Some(codes),
+            None => {
+                return Ok(Err(StoreError::unreadable(
+                    "queries",
+                    at.to_string(),
+                    format!("Extended DNS Error codes this build cannot read: {text}"),
+                )));
+            }
+        },
+        None => None,
+    };
     Ok(Ok(QueryRow {
         at,
         // An address a newer build wrote in a shape this one cannot parse is left
@@ -1909,7 +1966,25 @@ fn read_query_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<Result<QueryRow, 
         block_rule: row.get(12)?,
         block_name: row.get(13)?,
         chain: row.get(14)?,
+        extended_errors,
     }))
+}
+
+/// The codes as the column holds them: numbers separated by commas, and empty for none.
+fn codes_text(codes: &[u16]) -> String {
+    codes
+        .iter()
+        .map(u16::to_string)
+        .collect::<Vec<_>>()
+        .join(",")
+}
+
+/// The codes back from the column, or `None` where a piece is not a number.
+fn codes_of(text: &str) -> Option<Vec<u16>> {
+    match text {
+        "" => Some(Vec::new()),
+        text => text.split(',').map(|code| code.parse().ok()).collect(),
+    }
 }
 
 /// The metric names this store publishes.
@@ -2644,6 +2719,142 @@ mod tests {
             .between(0, 2_000, None, 10)
             .expect_err("the origin is unknown");
         assert!(error.to_string().contains("from-the-future"), "{error}");
+    }
+
+    /// A row from before the column reads as `None`. The builds before it sent codes and did
+    /// not record them, so an empty list would say something nobody knows.
+    #[test]
+    fn a_database_from_before_the_extended_errors_column_upgrades() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join(FILE);
+        {
+            // Migration 7 is the one that adds `extended_errors`.
+            let connection = open(&path, Durability::Relaxed, &MIGRATIONS[..6]).unwrap();
+            connection
+                .execute(
+                    "INSERT INTO queries (at, qtype, rcode, answers, elapsed_us, source)
+                     VALUES (1000, 1, 2, 0, 0, 'forwarded')",
+                    [],
+                )
+                .unwrap();
+        }
+
+        let telemetry = opened(dir.path(), Retention::default());
+        let rows = telemetry
+            .store
+            .reader()
+            .unwrap()
+            .between(0, 2_000, None, 10)
+            .unwrap()
+            .rows;
+        assert_eq!(
+            rows.len(),
+            1,
+            "the row from before the migration went missing"
+        );
+        assert_eq!(
+            rows[0].extended_errors, None,
+            "a row nobody recorded codes for read as a row with none"
+        );
+    }
+
+    /// The codes read back in the order they were written, through both SELECTs, and with both
+    /// privacy switches off. The column holds the numbers as `6,3,15`.
+    #[test]
+    fn extended_errors_read_back_in_their_order() {
+        let dir = tempfile::tempdir().unwrap();
+        let telemetry = opened(dir.path(), Retention::default());
+        telemetry.store.privacy.set(false, false);
+        telemetry.log.record(QueryRow {
+            extended_errors: Some(vec![6, 3, 15]),
+            block_origin: Some(Origin::Source),
+            ..row(1_000, "192.0.2.10", "ads.example.com")
+        });
+        telemetry.log.record(QueryRow {
+            extended_errors: Some(Vec::new()),
+            ..row(1_500, "192.0.2.10", "www.example.com")
+        });
+        let reader = telemetry.store.reader().unwrap();
+        wait_for_rows(&reader, 2);
+
+        let rows = reader.between(0, 2_000, None, 10).unwrap().rows;
+        assert_eq!(rows[1].extended_errors, Some(vec![6, 3, 15]));
+        assert_eq!(
+            rows[0].extended_errors,
+            Some(Vec::new()),
+            "a row with no code holds none, which is not the same as nobody recording it"
+        );
+        let stored: String = rusqlite::Connection::open(&telemetry.store.path)
+            .unwrap()
+            .query_row(
+                "SELECT extended_errors FROM queries WHERE at = 1000",
+                [],
+                |row| row.get(0),
+            )
+            .unwrap();
+        assert_eq!(stored, "6,3,15");
+
+        // The client filter is a second SELECT with its own column list. With `store_clients`
+        // off no row holds an address, so this reads with the switch on again.
+        telemetry.store.privacy.set(true, true);
+        telemetry.log.record(QueryRow {
+            extended_errors: Some(vec![9]),
+            ..row(1_800, "192.0.2.11", "broken.example.com")
+        });
+        // A caller that hands over more codes than a row holds gets the first of them.
+        telemetry.log.record(QueryRow {
+            extended_errors: Some((0..1000).collect()),
+            ..row(1_900, "192.0.2.12", "many.example.com")
+        });
+        wait_for_rows(&reader, 4);
+        let filtered = reader
+            .between(0, 2_000, Some("192.0.2.11".parse().unwrap()), 10)
+            .unwrap()
+            .rows;
+        assert_eq!(filtered.len(), 1);
+        assert_eq!(filtered[0].extended_errors, Some(vec![9]));
+        assert_eq!(filtered[0].block_origin, None);
+        let many = reader
+            .between(0, 2_000, Some("192.0.2.12".parse().unwrap()), 10)
+            .unwrap()
+            .rows;
+        assert_eq!(
+            many[0].extended_errors,
+            Some((0..64).collect::<Vec<u16>>()),
+            "{MAX_ROW_CODES} codes at most"
+        );
+    }
+
+    /// Text that is not a list of numbers is refused, like an origin this build does not know.
+    #[test]
+    fn extended_errors_this_build_cannot_read_are_refused() {
+        assert_eq!(codes_of(""), Some(Vec::new()));
+        assert_eq!(codes_of("22"), Some(vec![22]));
+        assert_eq!(codes_of("6,,3"), None);
+        assert_eq!(codes_of("6,70000"), None, "past a u16");
+        assert_eq!(codes_text(&[]), "");
+        assert_eq!(codes_text(&[33, 33]), "33,33");
+
+        let dir = tempfile::tempdir().unwrap();
+        let telemetry = opened(dir.path(), Retention::default());
+        {
+            let connection = open(&telemetry.store.path, Durability::Relaxed, MIGRATIONS).unwrap();
+            connection
+                .execute(
+                    "INSERT INTO queries
+                         (at, qtype, rcode, answers, elapsed_us, source, extended_errors)
+                     VALUES (1000, 1, 0, 0, 0, 'forwarded', '6;stale')",
+                    [],
+                )
+                .unwrap();
+        }
+        let error = telemetry
+            .store
+            .reader()
+            .unwrap()
+            .between(0, 2_000, None, 10)
+            .expect_err("the codes are unreadable");
+        assert!(error.to_string().contains("6;stale"), "{error}");
     }
 
     /// The names follow the rule `pipeline::telemetry` sets, which this crate
