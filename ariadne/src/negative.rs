@@ -14,7 +14,8 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use arc_swap::ArcSwap;
 use ariadne_core::cached::Flush;
 use ariadne_core::{Clock, ClockGate, NegativeAnchor, NegativeAnchors};
-use pipeline::{DnsService, Probed};
+use metrics::gauge;
+use pipeline::{DnsService, Probed, telemetry};
 use tokio::task::{JoinError, JoinHandle};
 
 /// The longest the task sleeps while the clock is trusted. A wall clock that jumps forward past an
@@ -22,6 +23,9 @@ use tokio::task::{JoinError, JoinHandle};
 /// starts an ended entry again, because `until` is a time on that clock. The probe runs at the same
 /// interval, which BIND uses for the same test.
 const EVERY: Duration = Duration::from_secs(5 * 60);
+
+/// How often [`report`] samples the list that the task publishes.
+const SAMPLED: Duration = Duration::from_secs(10);
 
 /// How often the task reads the gate while the clock is not trusted, so the entries start within a
 /// second of the witness. The clock task reads the witness at the same interval.
@@ -50,6 +54,7 @@ pub fn watch(
     live: Arc<config::Live>,
     clock: Arc<ClockGate>,
 ) {
+    report(Arc::clone(&published), SAMPLED);
     let mut revisions = live.changed();
     tokio::spawn(async move {
         let mut lifts = HashSet::new();
@@ -112,6 +117,23 @@ pub fn watch(
                     }
                 }
             }
+        }
+    });
+}
+
+/// Write the length of the list in `published` into [`telemetry::NTA_ACTIVE`] at each tick of
+/// `every`, which is [`SAMPLED`] outside the tests. The file holds a few entries, so the cast
+/// loses nothing.
+///
+/// On a clock rather than at each publication, as the other gauges of the binary are. The exporter
+/// can start at a later revision, and a value written before it starts is lost.
+#[allow(clippy::cast_precision_loss)]
+fn report(published: Arc<ArcSwap<NegativeAnchors>>, every: Duration) {
+    tokio::spawn(async move {
+        let mut every = tokio::time::interval(every);
+        loop {
+            every.tick().await;
+            gauge!(telemetry::NTA_ACTIVE).set(published.load().len() as f64);
         }
     });
 }
@@ -532,6 +554,43 @@ mod tests {
             .map(|entry| entry.suffix().to_string())
             .collect();
         assert_eq!(suffixes, ["broken.example."]);
+    }
+
+    /// The sampler reads the published list at each tick, so the gauge follows each publication
+    /// up and down.
+    ///
+    /// A plain test rather than `#[tokio::test]`, because the recorder is installed for this
+    /// thread and the runtime has to run inside it.
+    #[test]
+    fn the_gauge_follows_the_published_list() {
+        let recorder = metrics_exporter_prometheus::PrometheusBuilder::new().build_recorder();
+        let handle = recorder.handle();
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .expect("a runtime");
+        let published: Arc<ArcSwap<NegativeAnchors>> = Arc::default();
+        let until = SystemTime::now() + EVERY;
+        let two = NegativeAnchors::new(vec![
+            entry("one.example", until),
+            entry("two.example", until),
+        ]);
+        let tick = Duration::from_millis(10);
+        metrics::with_local_recorder(&recorder, || {
+            runtime.block_on(async {
+                report(Arc::clone(&published), tick);
+                for (list, gauge) in [
+                    (NegativeAnchors::default(), "dns_nta_active 0"),
+                    (two, "dns_nta_active 2"),
+                    (NegativeAnchors::default(), "dns_nta_active 0"),
+                ] {
+                    published.store(Arc::new(list));
+                    tokio::time::sleep(tick * 5).await;
+                    let text = handle.render();
+                    assert!(text.contains(gauge), "{text}");
+                }
+            });
+        });
     }
 
     /// A service with no upstream skips each probe, so a round lifts nothing.

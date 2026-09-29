@@ -1153,6 +1153,16 @@ pub enum Probed {
 }
 
 impl Probed {
+    /// The word of this outcome, which is the `outcome` label of [`telemetry::NTA_PROBES`].
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Fixed => "fixed",
+            Self::Broken => "broken",
+            Self::Failed => "failed",
+            Self::Skipped => "skipped",
+        }
+    }
+
     /// The outcome of these states, one per server asked, and `None` where a server gave no
     /// reply. One Bogus reply keeps the entry, whatever the others say. A server that gives no
     /// reply is not evidence either way, so it does not keep the entry. Otherwise one address
@@ -1427,7 +1437,16 @@ impl DnsService {
     /// a time, so a round stays inside that bound. It reads and writes no answer cache. First it
     /// drops the links of every chain store at and below the suffix, so a Bogus link that an earlier
     /// probe stored does not decide this one. While the entry acts, no answer reads those links.
+    /// Each probe that ends moves [`telemetry::NTA_PROBES`] under its outcome. A probe that a
+    /// revision drops before its end counts nothing.
     pub async fn probe(&self, suffix: &Name<'static>) -> Probed {
+        let outcome = self.probe_uncounted(suffix).await;
+        counter!(telemetry::NTA_PROBES, "outcome" => outcome.as_str()).increment(1);
+        outcome
+    }
+
+    /// The probe of [`DnsService::probe`], with no count.
+    async fn probe_uncounted(&self, suffix: &Name<'static>) -> Probed {
         let policy = self.policy.load_full();
         let Some(_running) = self.capacity.start(policy.settings.max_resolutions / 2) else {
             return Probed::Skipped;
@@ -2151,6 +2170,15 @@ impl DnsService {
                 );
                 for code in &sent {
                     counter!(telemetry::EXTENDED_ERRORS, "code" => code.to_string()).increment(1);
+                }
+                // From the answer rather than from what the client received, so a query with no OPT
+                // record counts too.
+                if answer
+                    .extended
+                    .iter()
+                    .any(|error| error.code() == InfoCode::NEGATIVE_TRUST_ANCHOR)
+                {
+                    counter!(telemetry::NTA_ANSWERS).increment(1);
                 }
                 Response::Answered
             }
@@ -20854,6 +20882,64 @@ mod tests {
             assert_eq!(reply.rcode(), Rcode::SERVFAIL, "after the end");
         }
 
+        /// One count per answer that carries code 33. The fresh answer to a query with no OPT
+        /// record counts too, although the client gets no code. A Secure answer counts nothing.
+        ///
+        /// A plain test rather than `#[tokio::test]`, because the recorder is installed for this
+        /// thread and the runtime has to run inside it.
+        #[test]
+        fn each_answer_under_a_negative_anchor_is_counted() {
+            let tally = super::browsing::Tally::default();
+            let runtime = tokio::runtime::Builder::new_current_thread()
+                .enable_all()
+                .build()
+                .expect("a runtime");
+            metrics::with_local_recorder(&tally, || {
+                runtime.block_on(async {
+                    let wire = b"\x03www\x07example\x00";
+                    let (service, _) = signed_forwarding(tampered).await;
+                    let validator = service.settings().dnssec.expect("the route validates");
+                    validator
+                        .negative
+                        .store(Arc::new(ariadne_core::NegativeAnchors::new(vec![
+                            ariadne_core::NegativeAnchor::new(
+                                Name::from_text("example").unwrap(),
+                                std::time::SystemTime::now() + Duration::from_secs(3_600),
+                                None,
+                                true,
+                            ),
+                        ])));
+                    // The query with no OPT record goes first, so its answer is a fresh one.
+                    let reply = answer_from(&service, &query_for(wire, RecordType::A)).await;
+                    assert_eq!(reply.rcode(), Rcode::NOERROR, "under the entry");
+                    assert!(
+                        codes(&reply).is_empty(),
+                        "a query with no OPT record got a code"
+                    );
+                    let reply =
+                        answer_from(&service, &query_with_edns(wire, RecordType::A, 1232)).await;
+                    assert_eq!(codes(&reply), [33], "from the cache");
+
+                    let (secure, _) =
+                        signed_forwarding(|example| example.sign(vec![a_record("www.example")]))
+                            .await;
+                    let reply =
+                        answer_from(&secure, &query_with_edns(wire, RecordType::A, 1232)).await;
+                    assert!(codes(&reply).is_empty(), "a Secure answer carried a code");
+                });
+            });
+            assert_eq!(
+                tally.of(telemetry::NTA_ANSWERS, None),
+                2,
+                "the two answers under the entry"
+            );
+            assert_eq!(
+                tally.of(telemetry::EXTENDED_ERRORS, Some(("code", "33"))),
+                1,
+                "the one code 33 that went out"
+            );
+        }
+
         /// A signature that ended is code 7, fresh and from the cache.
         #[tokio::test]
         async fn an_expired_signature_carries_code_7() {
@@ -21573,6 +21659,56 @@ mod tests {
                 ..settings()
             });
             assert_eq!(service.probe(&example()).await, Probed::Skipped);
+        }
+
+        /// Each probe is counted once, under the word of its outcome. An upstream that gives no
+        /// reply is `failed`, and a service with no upstream is `skipped`.
+        #[test]
+        fn each_outcome_is_counted_under_its_word() {
+            let tally = super::browsing::Tally::default();
+            let runtime = tokio::runtime::Builder::new_current_thread()
+                .enable_all()
+                .build()
+                .expect("a runtime");
+            metrics::with_local_recorder(&tally, || {
+                runtime.block_on(async {
+                    let (upstream, validator) = probed(signed).await;
+                    let fixed = service(upstream, validator).probe(&example()).await;
+                    assert_eq!(fixed, Probed::Fixed);
+                    let (upstream, validator) = probed(tampered).await;
+                    let broken = service(upstream, validator).probe(&example()).await;
+                    assert_eq!(broken, Probed::Broken);
+                    // Nothing listens there. The client carries a short timeout, or the probe
+                    // waits the default on a host that drops the reply that the port is closed.
+                    let silent = Upstream::udp(["127.0.0.1:1".parse().expect("an address")]);
+                    let (_, validator) = probed(signed).await;
+                    let failed = DnsService::new()
+                        .built_with(Settings {
+                            forwarding: Forwarding {
+                                resolution: Resolution::new(
+                                    resolver::UpstreamClient::new()
+                                        .with_timeout(Duration::from_millis(100)),
+                                    resolver::RetryPolicy {
+                                        deadline: Duration::from_millis(300),
+                                        max_retries: 0,
+                                        ..resolver::RetryPolicy::default()
+                                    },
+                                ),
+                                ..Forwarding::to(vec![silent])
+                            },
+                            dnssec: Some(validator),
+                            ..settings()
+                        })
+                        .probe(&example())
+                        .await;
+                    assert_eq!(failed, Probed::Failed);
+                    assert_eq!(DnsService::new().probe(&example()).await, Probed::Skipped);
+                });
+            });
+            for word in ["fixed", "broken", "failed", "skipped"] {
+                let count = tally.of(telemetry::NTA_PROBES, Some(("outcome", word)));
+                assert_eq!(count, 1, "{word}");
+            }
         }
 
         /// One Bogus reply keeps the entry, whatever the others say. An Indeterminate reply keeps
