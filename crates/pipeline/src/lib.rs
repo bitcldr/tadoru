@@ -2034,6 +2034,18 @@ impl DnsService {
                 if written.truncated {
                     counter!(telemetry::TRUNCATED).increment(1);
                 }
+                // The codes the client received: none where the response has no OPT record,
+                // and every one unless the writer dropped them all to fit the records. Review
+                // found the first: an answer to a query with no OPT record still holds its codes.
+                if response.edns.is_some() && written.extended_errors != dns_proto::Kept::Nothing {
+                    for error in &answer.extended {
+                        counter!(
+                            telemetry::EXTENDED_ERRORS,
+                            "code" => error.code().value().to_string(),
+                        )
+                        .increment(1);
+                    }
+                }
                 Response::Answered
             }
             Err(error) => {
@@ -4560,10 +4572,10 @@ fn written<'a>(
         asked,
         policy,
     );
-    // The validation code goes first on the wire (`07-dnssec-validation/06-extended-dns-errors.md`).
     if let Some(error) = validation_code(&answer, asked, policy) {
-        answer.extended.insert(0, error);
+        answer.extended.push(error);
     }
+    in_wire_order(&mut answer.extended);
     let validation = answer.validation();
     if matches!(validation, ariadne_core::Validation::Bogus(_)) && !asked.checking_disabled {
         answer.rcode = Rcode::SERVFAIL;
@@ -4666,6 +4678,45 @@ fn validation_code(
         false => Clock::Synchronized,
     };
     state.extended_error(clock, answer.rcode)
+}
+
+/// The codes of one answer in the order the wire carries them, each code once
+/// (`07-dnssec-validation/06-extended-dns-errors.md`).
+///
+/// The validation code goes first, then 3 or 19, then each 33 in the order of the alias chain,
+/// and 4, 15, 18 or 20 last. The sort is stable, so the codes 33 keep the order they came in. A
+/// code 33 names one negative trust anchor in its text, so a second 33 is the same one only where
+/// its text is the same. Every other code goes out once, with the text it came with first.
+fn in_wire_order(extended: &mut Vec<ExtendedError<'static>>) {
+    if extended.len() < 2 {
+        return;
+    }
+    let rank = |error: &ExtendedError<'_>| match error.code() {
+        InfoCode::STALE_ANSWER | InfoCode::STALE_NXDOMAIN_ANSWER => 1,
+        InfoCode::NEGATIVE_TRUST_ANCHOR => 2,
+        InfoCode::FORGED_ANSWER
+        | InfoCode::BLOCKED
+        | InfoCode::PROHIBITED
+        | InfoCode::NOT_AUTHORITATIVE => 3,
+        _ => 0,
+    };
+    extended.sort_by_key(rank);
+    let same = |kept: &ExtendedError<'_>, error: &ExtendedError<'_>| match error.code() {
+        InfoCode::NEGATIVE_TRUST_ANCHOR => kept.text() == error.text(),
+        code => kept.code() == code,
+    };
+    let mut index = 1;
+    while index < extended.len() {
+        match extended[..index]
+            .iter()
+            .any(|kept| same(kept, &extended[index]))
+        {
+            true => {
+                extended.remove(index);
+            }
+            false => index += 1,
+        }
+    }
 }
 
 /// The answer where the chain of trust cannot be built: a chain question got no answer, or the
@@ -17535,12 +17586,21 @@ mod tests {
 
         /// A root on loopback that holds every name: it primes with one server at [`ROOT`], answers
         /// an address for any A question, denies anything under `gone.test`, and fails anything
-        /// under `broken.test`. It counts the questions that are not the priming one.
+        /// under `broken.test`. It counts the questions that are not the priming one. Every reply
+        /// to a query with an OPT record carries code 6, which no client may receive.
         pub(super) async fn fake_root() -> (SocketAddr, Arc<AtomicUsize>) {
+            let (root, asked, _) = coding_root().await;
+            (root, asked)
+        }
+
+        /// [`fake_root`], with a count of the replies that carried its code.
+        pub(super) async fn coding_root() -> (SocketAddr, Arc<AtomicUsize>, Arc<AtomicUsize>) {
             let socket = tokio::net::UdpSocket::bind(("127.0.0.1", 0)).await.unwrap();
             let local = socket.local_addr().unwrap();
             let asked = Arc::new(AtomicUsize::new(0));
             let counted = Arc::clone(&asked);
+            let coded = Arc::new(AtomicUsize::new(0));
+            let coding = Arc::clone(&coded);
             tokio::spawn(async move {
                 let mut buffer = vec![0u8; 4096];
                 while let Ok((len, from)) = socket.recv_from(&mut buffer).await {
@@ -17591,12 +17651,23 @@ mod tests {
                             ));
                         }
                     }
+                    // A code of the root's own, which no client of the walk may receive.
+                    if let Some(edns) = reply.edns.take() {
+                        coding.fetch_add(1, Ordering::SeqCst);
+                        reply.edns =
+                            Some(
+                                edns.with_extended_errors(&[ExtendedError::new(
+                                    InfoCode::DNSSEC_BOGUS,
+                                )
+                                .with_text("from the root")]),
+                            );
+                    }
                     let mut out = Vec::new();
                     reply.write(&mut out).unwrap();
                     let _ = socket.send_to(&out, from).await;
                 }
             });
-            (local, asked)
+            (local, asked, coded)
         }
 
         /// A service in the recursive mode, whose walk primes from the fake root.
@@ -19778,14 +19849,14 @@ mod tests {
 
         /// A counter per labelled name, for the tests that read what a flush counted.
         #[derive(Default)]
-        struct Tally {
+        pub(super) struct Tally {
             counts: std::sync::Mutex<
                 std::collections::HashMap<String, Arc<std::sync::atomic::AtomicU64>>,
             >,
         }
 
         impl Tally {
-            fn of(&self, name: &str, label: Option<(&str, &str)>) -> u64 {
+            pub(super) fn of(&self, name: &str, label: Option<(&str, &str)>) -> u64 {
                 let key = match label {
                     Some((key, value)) => format!("{name}{{{key}={value}}}"),
                     None => String::from(name),
@@ -20521,6 +20592,163 @@ mod tests {
                     .collect();
                 assert_eq!(codes, [(5, "")], "{asked:?}");
             }
+        }
+
+        /// The codes go out in the fixed order, each once. A code 33 is the same one only where
+        /// its text is the same, because each names one negative trust anchor.
+        #[test]
+        fn the_codes_go_out_in_one_order_each_once() {
+            let code = |value| ExtendedError::new(InfoCode::new(value));
+            let anchor = |suffix: &'static str| {
+                ExtendedError::new(InfoCode::NEGATIVE_TRUST_ANCHOR).with_text(suffix)
+            };
+            let mut extended = vec![
+                code(15),
+                code(3).with_text("first"),
+                anchor("b.example."),
+                code(6),
+                anchor("a.example."),
+                anchor("b.example."),
+                code(3).with_text("second"),
+                code(15),
+            ];
+            in_wire_order(&mut extended);
+            let written: Vec<(u16, &str)> = extended
+                .iter()
+                .map(|error| (error.code().value(), error.text()))
+                .collect();
+            assert_eq!(
+                written,
+                [
+                    (6, ""),
+                    (3, "first"),
+                    (33, "b.example."),
+                    (33, "a.example."),
+                    (15, ""),
+                ]
+            );
+        }
+
+        /// The counter counts each code a client received, by its number, and nothing for a
+        /// query with no OPT record.
+        #[test]
+        fn each_code_sent_is_counted() {
+            let tally = super::browsing::Tally::default();
+            let runtime = tokio::runtime::Builder::new_current_thread()
+                .enable_all()
+                .build()
+                .expect("a runtime");
+            metrics::with_local_recorder(&tally, || {
+                runtime.block_on(async {
+                    let service = blocking_in(ariadne_core::Blocked::NxDomain, true);
+                    let (with, _) = asked_both_ways(&service, ADS, true, "192.0.2.1").await;
+                    assert_eq!(codes(&with), [15]);
+                    // A refusal holds its code whether or not the query carried OPT.
+                    let silent: SocketAddr = "127.0.0.1:1".parse().expect("an address");
+                    let service = forwarding_suffixes(
+                        zoned(),
+                        vec![forward_to("home.lan", silent)],
+                        Vec::new(),
+                    );
+                    let tablet = b"\x06tablet\x04home\x03lan\x00";
+                    let (with, _) = asked_both_ways(&service, tablet, false, "192.0.2.1").await;
+                    assert_eq!(codes(&with), [20]);
+                });
+            });
+            let of = |code| tally.of(telemetry::EXTENDED_ERRORS, Some(("code", code)));
+            assert_eq!(of("15"), 1, "the query with no OPT record counted a code");
+            assert_eq!(
+                of("20"),
+                1,
+                "the refusal with no OPT record counted its code"
+            );
+            assert_eq!(of("4"), 0);
+        }
+
+        /// An upstream that answers every name with an address and code 6, where the query
+        /// carries an OPT record. It counts the replies that carried the code.
+        async fn coding_upstream() -> (Upstream, Arc<AtomicUsize>) {
+            let socket = tokio::net::UdpSocket::bind(("127.0.0.1", 0))
+                .await
+                .expect("a socket");
+            let local = socket.local_addr().expect("an address");
+            let coded = Arc::new(AtomicUsize::new(0));
+            let counted = Arc::clone(&coded);
+            tokio::spawn(async move {
+                let mut buffer = vec![0u8; 4096];
+                while let Ok((len, from)) = socket.recv_from(&mut buffer).await {
+                    let query = Message::parse(&buffer[..len]).expect("a query");
+                    let mut reply = Message::response_to(&query, 1232).into_owned();
+                    reply.answers.push(Record::new(
+                        query.questions[0].name.clone().into_owned(),
+                        Class::IN,
+                        Ttl::new(300).expect("a lifetime"),
+                        RData::A([192, 0, 2, 7].into()),
+                    ));
+                    if let Some(edns) = reply.edns.take() {
+                        counted.fetch_add(1, Ordering::SeqCst);
+                        reply.edns = Some(
+                            edns.with_extended_errors(&[ExtendedError::new(
+                                InfoCode::DNSSEC_BOGUS,
+                            )
+                            .with_text("from the upstream")]),
+                        );
+                    }
+                    let mut out = Vec::new();
+                    reply.write(&mut out).expect("a reply");
+                    let _ = socket.send_to(&out, from).await;
+                }
+            });
+            (Upstream::udp([local]), coded)
+        }
+
+        /// An upstream's Extended DNS Error never reaches the client, in the forwarding mode and
+        /// in the recursive mode. The answer is built from records alone, and the option comes
+        /// from this server. A code passed on would say something of an answer this server did
+        /// not judge.
+        #[tokio::test]
+        async fn an_upstream_code_never_reaches_the_client() {
+            // The query with OPT goes first, so that it reaches the upstream and not the cache.
+            let (upstream, coded) = coding_upstream().await;
+            let service = service().with_upstreams(vec![upstream]);
+            let www = b"\x03www\x07example\x03com\x00";
+            let with = answer_as(
+                &service,
+                &query_with_edns(www, RecordType::A, 1232),
+                "192.0.2.1",
+            )
+            .await;
+            assert_eq!(with.rcode(), Rcode::NOERROR);
+            assert!(!with.answers.is_empty());
+            assert_eq!(
+                coded.load(Ordering::SeqCst),
+                1,
+                "the upstream sent no code, so the test proves nothing"
+            );
+            assert!(
+                codes(&with).is_empty(),
+                "the upstream's code reached the client"
+            );
+
+            let (root, _, coded) = super::recursing::coding_root().await;
+            let service = super::recursing::recursing(root);
+            let www = b"\x03www\x07example\x04test\x00";
+            let with = answer_as(
+                &service,
+                &query_with_edns(www, RecordType::A, 1232),
+                "192.0.2.10",
+            )
+            .await;
+            assert_eq!(with.rcode(), Rcode::NOERROR);
+            assert!(!with.answers.is_empty());
+            assert!(
+                coded.load(Ordering::SeqCst) >= 1,
+                "the root sent no code, so the test proves nothing"
+            );
+            assert!(
+                codes(&with).is_empty(),
+                "the root's code reached the client"
+            );
         }
     }
 }
