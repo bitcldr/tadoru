@@ -568,7 +568,8 @@ fn signed_data(rrsig: &Rrsig<'_>, set: &RecordSet, payloads: &Payloads, out: &mu
 }
 
 /// `set` signed by `signer` under `tag`, for the tests of the other files. The signature starts
-/// at `inception` and ends at `expiration`, with the label count of the set's owner.
+/// at `inception` and ends at `expiration`, with the label count of the set's owner. Its original
+/// TTL is the TTL of the set, as a signer writes it (RFC 4034 section 3.1.4).
 #[cfg(any(test, feature = "test-signing"))]
 #[allow(clippy::unwrap_used)]
 pub(crate) fn signed_for_test(
@@ -578,7 +579,7 @@ pub(crate) fn signed_for_test(
     zone: &Name<'_>,
     window: (u32, u32),
 ) -> RecordSet {
-    let record = signature_for_test(&set, signer, tag, zone, window, 3600);
+    let record = signature_for_test(&set, signer, tag, zone, window, set.ttl().seconds());
     set.with_signatures(vec![record]).unwrap()
 }
 
