@@ -29,7 +29,12 @@
 
 use std::path::{Path, PathBuf};
 
-use dns_proto::{Message, Name, ProtoError, RData, RecordType};
+use std::net::Ipv4Addr;
+
+use dns_proto::{
+    Class, Edns, ExtendedError, InfoCode, Kept, Message, Name, ProtoError, RData, Record,
+    RecordType, Ttl,
+};
 
 /// The targets that have a replay below. A regression directory for anything
 /// else would sit there untested, so `every_regression_directory_is_replayed`
@@ -195,6 +200,55 @@ fn a_payload_that_grows_past_rdlength_is_refused() {
         matches!(error, ProtoError::RdataTooLong { .. }),
         "unexpected error: {error:?}"
     );
+}
+
+/// A later step of the truncating writer can fail where an earlier one succeeded. Here step 1
+/// drops a record to make room for a long error text, and so never reaches the SIG record that
+/// cannot be written. Step 2 cuts the text, keeps that record, and reaches the SIG. The answer
+/// is step 1, not a failure. Found by review.
+#[test]
+fn a_later_step_that_fails_leaves_the_earlier_answer() {
+    let bytes = input("message_parse", "sig-signer-name-expands-past-rdlength");
+    let mut message = Message::parse(&bytes).expect("the fixture is a parsable message");
+    let small = Record::new(
+        Name::from_text("a.example.").expect("a valid name"),
+        Class::IN,
+        Ttl::new(300).expect("a valid time to live"),
+        RData::A(Ipv4Addr::new(192, 0, 2, 1)),
+    );
+    message.answers.insert(0, small);
+    let long = ExtendedError::new(InfoCode::DNSSEC_BOGUS).with_text("x".repeat(100));
+    message.edns = Some(Edns::new(1232).with_extended_errors(&[long]));
+
+    // Room for the whole text alone, and for the small record beside the code alone, and not
+    // for the small record beside the whole text.
+    let mut bare = message.clone();
+    bare.answers.clear();
+    let mut fits = Vec::new();
+    bare.write(&mut fits)
+        .expect("the header and the OPT record write");
+    let limit = fits.len() + 10;
+
+    let mut out = b"prefix".to_vec();
+    let written = message
+        .write_within(&mut out, limit)
+        .expect("step 1 wrote an answer");
+    assert_eq!(written.extended_errors, Kept::Whole);
+    assert!(written.truncated);
+    assert!(
+        out.starts_with(b"prefix"),
+        "the bytes before the message stay"
+    );
+    let parsed = Message::parse(&out[6..]).expect("the answer is step 1, written whole");
+    assert!(parsed.answers.is_empty(), "step 1 dropped both records");
+    assert!(parsed.flags.truncated());
+    let texts: Vec<usize> = parsed
+        .edns
+        .expect("the OPT record stays")
+        .extended_errors()
+        .map(|error| error.expect("the error reads").text().len())
+        .collect();
+    assert_eq!(texts, [100], "step 1 keeps the whole text");
 }
 
 /// A name of exactly the wire limit is accepted, and one byte more is not.

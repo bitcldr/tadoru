@@ -2019,8 +2019,8 @@ impl DnsService {
         // client gets SERVFAIL rather than silence.
         let mut replaced = false;
         let outcome = match response.write_within(out, budget) {
-            Ok(truncated) => {
-                if truncated {
+            Ok(written) => {
+                if written.truncated {
                     counter!(telemetry::TRUNCATED).increment(1);
                 }
                 Response::Answered

@@ -46,6 +46,31 @@ enum Body {
     Overflowed { section: usize, index: usize },
 }
 
+/// What the truncating writer did ([`Message::write_within`]).
+///
+/// A struct rather than a second `bool`, so a call site reads what it tests.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Written {
+    /// This call set the TC bit, because it dropped a record or an Extended DNS
+    /// Error. A message that arrived with TC keeps it, and this stays `false`
+    /// for it where the call dropped nothing.
+    pub truncated: bool,
+    /// How much of the Extended DNS Errors went out.
+    pub extended_errors: Kept,
+}
+
+/// How much of the Extended DNS Errors the truncating writer kept (RFC 8914
+/// section 3).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Kept {
+    /// Every code, with its text. A message with no error is this too.
+    Whole,
+    /// Every code, with the kept part of its text.
+    Codes,
+    /// No code.
+    Nothing,
+}
+
 /// The plan for the attempt after the record at `index` of `section` did not
 /// fit.
 ///
@@ -357,21 +382,39 @@ impl<'a> Message<'a> {
         }
     }
 
-    /// Write the OPT record, carrying the upper eight bits of the response code.
-    fn write_edns(&self, out: &mut Vec<u8>) -> Result<(), ProtoError> {
+    /// Write `edns` as the OPT record, carrying the upper eight bits of the
+    /// response code.
+    ///
+    /// The record is a parameter, because a later step of the truncating writer
+    /// writes a copy of `self.edns` with fewer options. It is `Some` exactly
+    /// where `self.edns` is.
+    fn write_edns(&self, out: &mut Vec<u8>, edns: Option<&Edns<'_>>) -> Result<(), ProtoError> {
         let (_, extended_rcode) = self.wire_flags_and_extension()?;
-        match &self.edns {
+        match edns {
             Some(edns) => edns.write_with_extended_rcode(out, extended_rcode),
             None => Ok(()),
         }
     }
 
-    /// Write the message, dropping records until it fits `limit`.
+    /// Write the message, dropping what does not fit `limit`.
     ///
-    /// Returns `true` when this call dropped something. The written header then
-    /// carries the TC bit, and the peer must ask again over TCP (RFC 1035
-    /// section 4.1.1). A message that already carried TC keeps it, so a
-    /// truncated answer we forward never advertises itself as complete.
+    /// The writer drops an explanation before it drops an answer (RFC 8914
+    /// section 3). It works in three steps, and it stops at the first that
+    /// drops no record and does not fail:
+    ///
+    /// 1. The message as it is.
+    /// 2. The text of every Extended DNS Error cut to its kept part
+    ///    ([`ExtendedError::with_kept`](crate::ExtendedError::with_kept)). The
+    ///    codes stay, and TC stays clear.
+    /// 3. No Extended DNS Error at all, and TC set. This step drops records
+    ///    where they still do not fit, and it can still fail.
+    ///
+    /// A step that changes nothing is not tried, so a message with no error
+    /// has one step. [`Written`] says which step went out.
+    ///
+    /// A dropped record sets the TC bit, and the peer must ask again over TCP
+    /// (RFC 1035 section 4.1.1). A message that already carried TC keeps it, so
+    /// a truncated answer we forward never advertises itself as complete.
     ///
     /// What the writer will not do:
     ///
@@ -381,6 +424,7 @@ impl<'a> Message<'a> {
     ///   the peer needs to understand the truncated answer. Its space is
     ///   reserved before anything else is written, and it goes back where it was
     ///   found, so a trailing TSIG record stays last (RFC 8945 section 5.2).
+    ///   Step 3 removes options from it, and the record stays.
     /// - Split a record set. RFC 2181 section 9 permits a partial set when TC is
     ///   set, on the understanding that the client asks again over TCP. Our
     ///   policy is stricter, because a client that uses the partial answer
@@ -390,22 +434,78 @@ impl<'a> Message<'a> {
     ///
     /// Records are dropped from the end: additional first, then authority, then
     /// answer. Nothing is reordered.
-    pub fn write_within(&self, out: &mut Vec<u8>, limit: usize) -> Result<bool, ProtoError> {
+    pub fn write_within(&self, out: &mut Vec<u8>, limit: usize) -> Result<Written, ProtoError> {
         let start = out.len();
-        match self.write_within_inner(out, start, limit) {
-            Ok(truncated) => Ok(truncated),
-            Err(error) => {
-                out.truncate(start);
-                Err(error)
+        let edns = self.edns.as_ref();
+        let mut result = self
+            .write_within_inner(out, start, limit, edns, false)
+            .map(|truncated| Written {
+                truncated,
+                extended_errors: Kept::Whole,
+            });
+
+        // Steps 2 and 3. An answer that fits the first time builds no copy.
+        //
+        // A later step can fail where an earlier one succeeded, because more
+        // records fit and one of them cannot be written. The answer is then the
+        // last step that succeeded, which `best` holds with its OPT record, and
+        // `stale` says that the buffer holds the failed step instead.
+        let mut best = None;
+        let mut stale = false;
+        for step in [Kept::Codes, Kept::Nothing] {
+            if matches!(
+                result,
+                Ok(Written {
+                    truncated: false,
+                    ..
+                })
+            ) {
+                break;
+            }
+            let Some(cut) = edns.and_then(|edns| edns.cut_extended_errors(step)) else {
+                continue;
+            };
+            let dropped_errors = step == Kept::Nothing;
+            match self.write_within_inner(out, start, limit, Some(&cut), dropped_errors) {
+                Ok(truncated) => {
+                    result = Ok(Written {
+                        truncated,
+                        extended_errors: step,
+                    });
+                    best = Some(cut);
+                    stale = false;
+                }
+                Err(error) if result.is_err() => result = Err(error),
+                Err(_) => stale = true,
             }
         }
+
+        if let (true, Ok(written)) = (stale, &result) {
+            // The same step again, so the same bytes. It succeeded once, and the
+            // writer reads nothing that changed since.
+            let edns = best.as_ref().or(edns);
+            let dropped_errors = written.extended_errors == Kept::Nothing;
+            if let Err(error) = self.write_within_inner(out, start, limit, edns, dropped_errors) {
+                result = Err(error);
+            }
+        }
+        if result.is_err() {
+            out.truncate(start);
+        }
+        result
     }
 
+    /// One step of [`Message::write_within`], with `edns` as the OPT record.
+    ///
+    /// Returns whether this step set TC: it dropped a record, or the caller
+    /// says with `dropped_errors` that it removed an Extended DNS Error.
     fn write_within_inner(
         &self,
         out: &mut Vec<u8>,
         start: usize,
         limit: usize,
+        edns: Option<&Edns<'_>>,
+        dropped_errors: bool,
     ) -> Result<bool, ProtoError> {
         let (flags, _) = self.wire_flags_and_extension()?;
 
@@ -442,7 +542,7 @@ impl<'a> Message<'a> {
             );
 
             out.truncate(start);
-            match self.write_body(out, start, limit, stop, cut)? {
+            match self.write_body(out, start, limit, edns, stop, cut)? {
                 Body::Fits(counts) => {
                     written = Some(counts);
                     break;
@@ -462,7 +562,7 @@ impl<'a> Message<'a> {
                 len: out.len() - start,
             });
         };
-        let truncated = stop < SECTIONS;
+        let truncated = stop < SECTIONS || dropped_errors;
 
         let mut header = Header::from_parts(
             self.id,
@@ -486,20 +586,21 @@ impl<'a> Message<'a> {
     /// Write one attempt at the header, the question, and the sections the plan
     /// allows.
     ///
-    /// `stop` and `cut` are the plan: sections before `stop` go in whole,
+    /// `edns` is the OPT record of this step. `stop` and `cut` are the plan: sections before `stop` go in whole,
     /// section `stop` keeps its first `cut` records, and the rest are dropped.
     fn write_body(
         &self,
         out: &mut Vec<u8>,
         start: usize,
         limit: usize,
+        edns: Option<&Edns<'_>>,
         stop: usize,
         cut: usize,
     ) -> Result<Body, ProtoError> {
         let mut offsets = NameOffsets::new(start);
         // Space held back for the OPT record until it is written. It is the one
         // record the writer will not drop.
-        let mut opt_reserve = self.edns.as_ref().map_or(0, Edns::wire_len);
+        let mut opt_reserve = edns.map_or(0, Edns::wire_len);
 
         // The header and the question are not droppable, so they decide whether
         // a truncated answer is possible at all.
@@ -540,7 +641,7 @@ impl<'a> Message<'a> {
                 // OPT goes back where it was found, so a trailing TSIG record
                 // stays last. Its space is already reserved, so it always fits.
                 if section_index == ADDITIONAL && opt_at == Some(index) {
-                    self.write_edns(out)?;
+                    self.write_edns(out, edns)?;
                     opt_reserve = 0;
                 }
 
@@ -560,7 +661,7 @@ impl<'a> Message<'a> {
         // Anything the plan dropped took OPT's remembered position with it, so
         // it lands last instead.
         if opt_reserve > 0 {
-            self.write_edns(out)?;
+            self.write_edns(out, edns)?;
         }
 
         Ok(Body::Fits(counts))
@@ -597,12 +698,12 @@ impl<'a> Message<'a> {
         let opt_at = self.opt_index();
         for (index, record) in self.additionals.iter().enumerate() {
             if opt_at == Some(index) {
-                self.write_edns(out)?;
+                self.write_edns(out, self.edns.as_ref())?;
             }
             record.write_compressed(out, &mut offsets)?;
         }
         if opt_at == Some(self.additionals.len()) {
-            self.write_edns(out)?;
+            self.write_edns(out, self.edns.as_ref())?;
         }
 
         // Names expand when written, so a message that arrived inside the limit
@@ -712,7 +813,10 @@ fn section_len(section: Section, len: usize) -> Result<u16, ProtoError> {
 #[allow(clippy::unwrap_used, clippy::expect_used)]
 mod tests {
     use super::*;
-    use crate::{Class, MessageKind, Name, Opcode, RData, Record, RecordType, Ttl};
+    use crate::{
+        Class, EXTENDED_ERROR, ExtendedError, InfoCode, MessageKind, Name, Opcode, RData, Record,
+        RecordType, Ttl,
+    };
     use std::net::Ipv4Addr;
 
     /// A complete response to `example.com A`: header, question, one answer whose
@@ -1402,7 +1506,7 @@ mod tests {
         // parses, keeps its question, and holds a prefix of the answers.
         for limit in 40..full.len() {
             let mut out = Vec::new();
-            let truncated = message.write_within(&mut out, limit).unwrap();
+            let truncated = message.write_within(&mut out, limit).unwrap().truncated;
 
             assert!(truncated, "limit {limit} is below the whole message");
             assert!(out.len() <= limit, "limit {limit}");
@@ -1498,7 +1602,7 @@ mod tests {
         ));
 
         let mut out = Vec::new();
-        let dropped = message.write_within(&mut out, 512).unwrap();
+        let dropped = message.write_within(&mut out, 512).unwrap().truncated;
 
         assert!(!dropped, "everything fit, so this call dropped nothing");
         assert!(
@@ -1537,7 +1641,10 @@ mod tests {
         message.write(&mut full).unwrap();
 
         let mut out = Vec::new();
-        let dropped = message.write_within(&mut out, full.len() - 1).unwrap();
+        let dropped = message
+            .write_within(&mut out, full.len() - 1)
+            .unwrap()
+            .truncated;
 
         assert!(dropped);
         let parsed = Message::parse(&out).unwrap();
@@ -1581,7 +1688,7 @@ mod tests {
 
         for limit in 90..full.len() + 20 {
             let mut out = Vec::new();
-            let truncated = message.write_within(&mut out, limit).unwrap();
+            let truncated = message.write_within(&mut out, limit).unwrap().truncated;
 
             assert!(
                 out.len() <= limit,
@@ -1650,8 +1757,14 @@ mod tests {
             );
 
             let mut given_up = Vec::new();
-            let Ok(Body::Fits(counts)) = message.write_body(&mut given_up, 0, generous, section, 0)
-            else {
+            let Ok(Body::Fits(counts)) = message.write_body(
+                &mut given_up,
+                0,
+                generous,
+                message.edns.as_ref(),
+                section,
+                0,
+            ) else {
                 panic!("a plan that keeps nothing from section {section} must fit");
             };
             for (index, count) in counts.iter().enumerate().skip(section) {
@@ -1660,8 +1773,14 @@ mod tests {
 
             for cut in 1..=records.len() {
                 let mut partial = Vec::new();
-                let Ok(Body::Fits(_)) = message.write_body(&mut partial, 0, generous, section, cut)
-                else {
+                let Ok(Body::Fits(_)) = message.write_body(
+                    &mut partial,
+                    0,
+                    generous,
+                    message.edns.as_ref(),
+                    section,
+                    cut,
+                ) else {
                     panic!("a generous limit fits any plan");
                 };
                 assert!(
@@ -1726,7 +1845,10 @@ mod tests {
 
         // One byte short of the whole message drops the TSIG record.
         let mut out = Vec::new();
-        let truncated = message.write_within(&mut out, full.len() - 1).unwrap();
+        let truncated = message
+            .write_within(&mut out, full.len() - 1)
+            .unwrap()
+            .truncated;
 
         assert!(truncated);
         let parsed = Message::parse(&out).unwrap();
@@ -1769,7 +1891,7 @@ mod tests {
         );
 
         let mut out = Vec::new();
-        let dropped = message.write_within(&mut out, 512).unwrap();
+        let dropped = message.write_within(&mut out, 512).unwrap().truncated;
 
         assert!(!dropped, "everything fit");
         assert_eq!(out, bytes, "OPT must stay ahead of TSIG");
@@ -2203,7 +2325,7 @@ mod tests {
         let message = Message::parse(&bytes).unwrap();
 
         let mut out = Vec::new();
-        let truncated = message.write_within(&mut out, 512).unwrap();
+        let truncated = message.write_within(&mut out, 512).unwrap().truncated;
 
         assert!(!truncated);
         assert_eq!(out, bytes);
@@ -2218,7 +2340,7 @@ mod tests {
         let message = Message::parse(&bytes).unwrap();
 
         let mut out = Vec::new();
-        let truncated = message.write_within(&mut out, 80).unwrap();
+        let truncated = message.write_within(&mut out, 80).unwrap().truncated;
 
         assert!(truncated);
         assert!(out.len() <= 80, "wrote {} bytes", out.len());
@@ -2264,7 +2386,10 @@ mod tests {
 
         // One byte short of the whole set.
         let mut out = Vec::new();
-        let truncated = message.write_within(&mut out, full.len() - 1).unwrap();
+        let truncated = message
+            .write_within(&mut out, full.len() - 1)
+            .unwrap()
+            .truncated;
 
         assert!(truncated);
         let parsed = Message::parse(&out).unwrap();
@@ -2284,7 +2409,7 @@ mod tests {
         message.edns = Some(Edns::new(1232));
 
         let mut out = Vec::new();
-        let truncated = message.write_within(&mut out, 90).unwrap();
+        let truncated = message.write_within(&mut out, 90).unwrap().truncated;
 
         assert!(truncated);
         assert!(out.len() <= 90);
@@ -2324,10 +2449,222 @@ mod tests {
         );
 
         let mut out = Vec::new();
-        let truncated = message.write_within(&mut out, limit).unwrap();
+        let truncated = message.write_within(&mut out, limit).unwrap().truncated;
         assert!(truncated);
         assert!(out.len() <= 512);
         assert!(Message::parse(&out).unwrap().flags.truncated());
+    }
+
+    /// A response with `answers` A records and an OPT record that carries `errors`.
+    fn explained(answers: usize, errors: &[ExtendedError<'_>]) -> Message<'static> {
+        let bytes = response_with_answers(answers);
+        let mut message = Message::parse(&bytes).unwrap().into_owned();
+        message.edns = Some(Edns::new(1232).with_extended_errors(errors));
+        message
+    }
+
+    /// The length of `message` written whole.
+    fn whole_len(message: &Message<'_>) -> usize {
+        let mut out = Vec::new();
+        message.write(&mut out).unwrap();
+        out.len()
+    }
+
+    /// The errors of a written message, as code and text.
+    fn errors_of(out: &[u8]) -> Vec<(u16, String)> {
+        let parsed = Message::parse(out).unwrap();
+        parsed
+            .edns
+            .unwrap()
+            .extended_errors()
+            .map(|error| {
+                let error = error.unwrap();
+                (error.code().value(), error.text().to_owned())
+            })
+            .collect()
+    }
+
+    fn nta(suffix: &str, rest: &str) -> ExtendedError<'static> {
+        ExtendedError::new(InfoCode::NEGATIVE_TRUST_ANCHOR)
+            .with_text(format!("{suffix}{rest}"))
+            .with_kept(suffix.len())
+    }
+
+    #[test]
+    fn a_message_whose_errors_fit_goes_out_whole() {
+        let message = explained(3, &[nta("a.example.", " until 2026-10-01")]);
+        let mut out = Vec::new();
+        let written = message.write_within(&mut out, 512).unwrap();
+
+        assert_eq!(
+            written,
+            Written {
+                truncated: false,
+                extended_errors: Kept::Whole,
+            }
+        );
+        assert_eq!(
+            errors_of(&out),
+            [(33, "a.example. until 2026-10-01".to_owned())]
+        );
+    }
+
+    /// Step 2: the codes stay with their kept part, every record stays, and TC stays clear.
+    #[test]
+    fn a_message_that_fits_without_its_texts_keeps_the_codes() {
+        let errors = [
+            nta("a.example.", " until 2026-10-01, a note"),
+            nta("b.example.", " until 2026-10-02"),
+            ExtendedError::new(InfoCode::STALE_ANSWER).with_text("no kept part"),
+        ];
+        let message = explained(3, &errors);
+        let cut = explained(
+            3,
+            &[
+                nta("a.example.", ""),
+                nta("b.example.", ""),
+                ExtendedError::new(InfoCode::STALE_ANSWER),
+            ],
+        );
+        let limit = whole_len(&cut);
+        assert!(whole_len(&message) > limit);
+
+        let mut out = Vec::new();
+        let written = message.write_within(&mut out, limit).unwrap();
+
+        assert_eq!(
+            written,
+            Written {
+                truncated: false,
+                extended_errors: Kept::Codes,
+            }
+        );
+        let parsed = Message::parse(&out).unwrap();
+        assert!(!parsed.flags.truncated());
+        assert_eq!(parsed.answers, message.answers);
+        assert_eq!(
+            errors_of(&out),
+            [
+                (33, "a.example.".to_owned()),
+                (33, "b.example.".to_owned()),
+                (3, String::new()),
+            ]
+        );
+    }
+
+    /// Step 3: every error goes, every record that fits stays, and TC is set even where every
+    /// record fits.
+    #[test]
+    fn a_message_that_fits_only_without_errors_sets_tc() {
+        let message = explained(3, &[nta("a.example.", " until 2026-10-01")]);
+        let bare = explained(3, &[]);
+        let limit = whole_len(&bare);
+
+        let mut out = Vec::new();
+        let written = message.write_within(&mut out, limit).unwrap();
+
+        assert_eq!(
+            written,
+            Written {
+                truncated: true,
+                extended_errors: Kept::Nothing,
+            }
+        );
+        let parsed = Message::parse(&out).unwrap();
+        assert!(parsed.flags.truncated());
+        assert_eq!(parsed.answers, message.answers, "every record fits");
+        assert!(errors_of(&out).is_empty());
+        assert!(parsed.edns.is_some(), "the OPT record stays");
+    }
+
+    /// Step 3 drops records where the message still does not fit without its errors.
+    #[test]
+    fn step_three_drops_records_where_they_still_do_not_fit() {
+        let message = explained(10, &[ExtendedError::new(InfoCode::DNSSEC_BOGUS)]);
+        let mut out = Vec::new();
+        let written = message.write_within(&mut out, 100).unwrap();
+
+        assert_eq!(written.extended_errors, Kept::Nothing);
+        assert!(written.truncated);
+        let parsed = Message::parse(&out).unwrap();
+        assert!(parsed.answers.len() < message.answers.len());
+        assert!(errors_of(&out).is_empty());
+    }
+
+    /// A text too long for a 512-byte client made the whole write fail, and the client got
+    /// SERVFAIL for an explanation. Step 2 now sends the code alone.
+    #[test]
+    fn a_text_larger_than_the_limit_no_longer_fails_the_write() {
+        let long = ExtendedError::new(InfoCode::DNSSEC_BOGUS).with_text("x".repeat(600));
+        let message = explained(1, &[long]);
+        let mut out = Vec::new();
+        let written = message.write_within(&mut out, 512).unwrap();
+
+        assert_eq!(written.extended_errors, Kept::Codes);
+        assert!(!written.truncated);
+        assert_eq!(errors_of(&out), [(6, String::new())]);
+    }
+
+    /// Where no text is longer than its kept part, step 2 is the same message, and the writer
+    /// goes to step 3.
+    #[test]
+    fn step_two_is_skipped_where_it_cuts_nothing() {
+        let message = explained(3, &[ExtendedError::new(InfoCode::DNSSEC_BOGUS)]);
+        let limit = whole_len(&explained(3, &[]));
+
+        let mut out = Vec::new();
+        let written = message.write_within(&mut out, limit).unwrap();
+
+        assert_eq!(written.extended_errors, Kept::Nothing);
+        assert!(written.truncated);
+    }
+
+    /// Options other than code 15 keep their place and their bytes through step 2.
+    #[test]
+    fn step_two_leaves_the_other_options_alone() {
+        let subnet = crate::ClientSubnet::parse(&[0, 1, 24, 0, 192, 0, 2]).unwrap();
+        let mut message = explained(3, &[nta("a.example.", " until 2026-10-01")]);
+        let edns = message.edns.take().unwrap();
+        message.edns = Some(edns.with_client_subnet(Some(&subnet)));
+        let mut cut = explained(3, &[nta("a.example.", "")]);
+        let edns = cut.edns.take().unwrap();
+        cut.edns = Some(edns.with_client_subnet(Some(&subnet)));
+
+        let mut out = Vec::new();
+        let written = message.write_within(&mut out, whole_len(&cut)).unwrap();
+
+        assert_eq!(written.extended_errors, Kept::Codes);
+        let parsed = Message::parse(&out).unwrap();
+        let codes: Vec<u16> = parsed
+            .edns
+            .unwrap()
+            .options()
+            .map(|(code, _)| code)
+            .collect();
+        assert_eq!(codes, [EXTENDED_ERROR, crate::CLIENT_SUBNET]);
+        assert_eq!(errors_of(&out), [(33, "a.example.".to_owned())]);
+    }
+
+    /// An error read from the wire has no kept part, so step 2 leaves its code alone, and a
+    /// malformed one stays as it came.
+    #[test]
+    fn step_two_cuts_a_parsed_error_to_its_code() {
+        let mut message = explained(3, &[]);
+        let edns = message.edns.take().unwrap();
+        message.edns = Some(edns.with_extended_errors(&[
+            ExtendedError::new(InfoCode::DNSSEC_BOGUS).with_text("from the wire"),
+        ]));
+        // Through the wire and back, so the record forgets every kept part.
+        let mut bytes = Vec::new();
+        message.write(&mut bytes).unwrap();
+        let parsed = Message::parse(&bytes).unwrap();
+        let limit = whole_len(&explained(3, &[ExtendedError::new(InfoCode::DNSSEC_BOGUS)]));
+
+        let mut out = Vec::new();
+        let written = parsed.write_within(&mut out, limit).unwrap();
+
+        assert_eq!(written.extended_errors, Kept::Codes);
+        assert_eq!(errors_of(&out), [(6, String::new())]);
     }
 
     #[test]
