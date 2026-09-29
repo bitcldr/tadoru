@@ -477,6 +477,7 @@ Role: `operator` or `admin`.
 | body | `max_retries` | integer | no | How many attempts after the first failure. 0 to 10, and 2 by default. Every upstream is tried at least once whatever this says. |
 | body | `maximum_ttl` | integer | no | The longest, in seconds, so a week-long answer cannot pin a name that changed. 60 to 604800, and 86400 by default. |
 | body | `minimum_ttl` | integer | no | The shortest time to live an answer is stored with, in seconds. 0 to 86400, and 0 by default. It must not exceed `maximum_ttl`. |
+| body | `negative_trust_anchor` | array of [`NegativeTrustAnchor`](#schema-negativetrustanchor) | no | The suffixes this server does not validate for a while, because their signatures are broken and their names still have to answer (RFC 7646). 32 at most, and none by default. Each is a `[[negative_trust_anchor]]` table. This release reads and checks the entries, and answering through one arrives in a later release. |
 | body | `prefetch_minimum_ttl` | integer | no | The shortest time to live an answer needs, in seconds, to be refreshed before it expires. 1 to 86400, and 10 by default. It must not exceed `maximum_ttl`. |
 | body | `prefetch_trigger_percent` | integer | no | The share of an answer's time to live left, in percent, where a hit refreshes it before it expires. 0 to 50, and 10 by default. 0 turns prefetch off. |
 | body | `qname_minimization` | string | no | How much of a name the recursive mode tells each server on the way down (RFC 9156). `relaxed` tells each one only the next label, and where a server denies a name in the middle of a chain, asks the whole name once at that zone. `strict` never sends the whole name to a server that has not earned it, so a zone whose servers answer such a name wrongly stops resolving here while other resolvers still reach it. `off` sends the whole name to every server. `relaxed` by default. The forwarding mode sends whole names whatever this says, because the resolver it forwards to sees the whole name anyway. |
@@ -1825,7 +1826,7 @@ itself.
 | Field | Type | Required | Description |
 | --- | --- | --- | --- |
 | `dnssec` | string | no | Whether this suffix is validated: `validate`, which is the default, or `insecure` for a local zone with no chain to the root. A validating resolver treats unsigned data from a zone the public tree does not hold as bogus, and answers SERVFAIL for every name in it. |
-| `note` | string | no | Why this suffix is `insecure`, in your own words. A later release sends it to whoever asks about a name here, so write it for a stranger and leave private information out. 255 bytes at most, no control characters, and only on an entry whose `dnssec` is `insecure`. |
+| `note` | string | no | Why this suffix is `insecure`, in your own words. It shows in the file, on the API and in the log, and no client receives it. 255 bytes at most, no control characters, and only on an entry whose `dnssec` is `insecure`. |
 | `rebind_protection` | boolean | no | Whether an answer from this destination that points at a private address is refused. On by default, the same as the setting of that name. Turn it off for a forward to a resolver on your own network, which answers private addresses for the names it handed out. It then applies to the names of this suffix alone, and a name outside the suffix in the same answer is still refused. |
 | `suffix` | string | no | The name this entry is about, and every name under it, such as `home.lan` or `1.168.192.in-addr.arpa`. The longest matching suffix wins. The root is refused, because that is what `forwarders` already means, and so are `localhost` and `invalid`. |
 | `to` | array of string | no | Where to send a query for a name inside the suffix. An address with a port after it, or without one to default to 53. 8 at most, and one is required. A wildcard address and a port of zero are refused, and so is one of this machine's own listening addresses, which is a query that comes back here and waits for itself. |
@@ -1917,6 +1918,22 @@ The denial of the whole name: it does not exist, for any type.
 | `stale` | boolean | yes |  |
 | `ttl` | integer | yes |  |
 | `validation` | [`ValidationState`](#schema-validationstate) | yes |  |
+
+<a id="schema-negativetrustanchor"></a>
+
+### NegativeTrustAnchor
+
+One `[[negative_trust_anchor]]`: a suffix that is not validated until a time.
+
+It changes whether an answer is validated, and not where a query goes. So a name under it goes
+to the upstream or the zone it went to before.
+
+| Field | Type | Required | Description |
+| --- | --- | --- | --- |
+| `note` | string | no | Why, in your own words. It shows in the file, on the API and in the log, and no client receives it. 255 bytes at most, and no control characters. |
+| `probe` | boolean | no | Whether a later release asks the suffix again from time to time, and ends the entry early once its answers validate. This release reads it and does nothing with it. On by default. |
+| `suffix` | string | no | The name this entry is about, and every name under it, such as `broken.example`. The root is refused, and so is a name at or below a zone of your own, which answers before any validation. |
+| `until` | string | no | When the entry ends: a TOML date and time with an offset, such as `2026-10-01T18:00:00Z`. The file also takes the same text in quotes, and the API answers it in UTC. Required. An entry past it does nothing, and it stays in the file until you remove it. |
 
 <a id="schema-newaccount"></a>
 
@@ -2119,6 +2136,7 @@ One revision, as the history shows it.
 | `max_retries` | integer | no | How many attempts after the first failure. 0 to 10, and 2 by default. Every upstream is tried at least once whatever this says. |
 | `maximum_ttl` | integer | no | The longest, in seconds, so a week-long answer cannot pin a name that changed. 60 to 604800, and 86400 by default. |
 | `minimum_ttl` | integer | no | The shortest time to live an answer is stored with, in seconds. 0 to 86400, and 0 by default. It must not exceed `maximum_ttl`. |
+| `negative_trust_anchor` | array of [`NegativeTrustAnchor`](#schema-negativetrustanchor) | no | The suffixes this server does not validate for a while, because their signatures are broken and their names still have to answer (RFC 7646). 32 at most, and none by default. Each is a `[[negative_trust_anchor]]` table. This release reads and checks the entries, and answering through one arrives in a later release. |
 | `prefetch_minimum_ttl` | integer | no | The shortest time to live an answer needs, in seconds, to be refreshed before it expires. 1 to 86400, and 10 by default. It must not exceed `maximum_ttl`. |
 | `prefetch_trigger_percent` | integer | no | The share of an answer's time to live left, in percent, where a hit refreshes it before it expires. 0 to 50, and 10 by default. 0 turns prefetch off. |
 | `qname_minimization` | string | no | How much of a name the recursive mode tells each server on the way down (RFC 9156). `relaxed` tells each one only the next label, and where a server denies a name in the middle of a chain, asks the whole name once at that zone. `strict` never sends the whole name to a server that has not earned it, so a zone whose servers answer such a name wrongly stops resolving here while other resolvers still reach it. `off` sends the whole name to every server. `relaxed` by default. The forwarding mode sends whole names whatever this says, because the resolver it forwards to sees the whole name anyway. |

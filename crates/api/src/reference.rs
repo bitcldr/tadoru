@@ -620,8 +620,9 @@ fn without_citations(line: &str) -> String {
     out
 }
 
-/// True when a parenthesis holds nothing but citations, such as `ADR-013` or
-/// `` `11-query-log.md` `` , alone or in a comma-separated list.
+/// True when a parenthesis holds nothing but citations, such as `ADR-013`,
+/// `` `11-query-log.md` `` or `` `07-dnssec-validation/04-trust-anchors.md` ``, alone or in
+/// a comma-separated list.
 fn all_citations(inside: &str) -> bool {
     let mut any = false;
     for piece in inside.split(',') {
@@ -632,13 +633,29 @@ fn all_citations(inside: &str) -> bool {
         let file = piece
             .strip_prefix('`')
             .and_then(|piece| piece.strip_suffix('`'))
-            .is_some_and(feature_file);
+            .is_some_and(design_path);
         if !file && !decision(piece) {
             return false;
         }
         any = true;
     }
     any
+}
+
+/// True for a feature file, with or without its phase directory in front, such as
+/// `04-trust-anchors.md` or `07-dnssec-validation/04-trust-anchors.md`.
+///
+/// A phase directory has the shape of a feature file without the `.md`. The page test found the
+/// directory form walking past a check that took the bare file name alone.
+fn design_path(path: &str) -> bool {
+    match path.rsplit_once('/') {
+        None => feature_file(path),
+        Some((directory, file)) => {
+            !directory.contains('/')
+                && feature_file(&format!("{directory}.md"))
+                && feature_file(file)
+        }
+    }
 }
 
 /// True for a phase feature file, such as `12-privacy-levels.md`.
@@ -947,6 +964,10 @@ mod tests {
             plain("both (ADR-013, `03-generations.md`) hold\n"),
             "both hold\n"
         );
+        assert_eq!(
+            plain("went before (`07-dnssec-validation/04-trust-anchors.md`).\n"),
+            "went before.\n"
+        );
     }
 
     /// A link keeps its target, and a citation that opens a line takes the space after it.
@@ -974,6 +995,8 @@ mod tests {
         assert_eq!(plain("(ADR-12)\n"), "(ADR-12)\n");
         assert_eq!(plain("(`12--name.md`)\n"), "(`12--name.md`)\n");
         assert_eq!(plain("(`readme.md`)\n"), "(`readme.md`)\n");
+        assert_eq!(plain("(`src/04-x.md`)\n"), "(`src/04-x.md`)\n");
+        assert_eq!(plain("(`a/07-b/04-c.md`)\n"), "(`a/07-b/04-c.md`)\n");
         assert!(feature_file("09-http-api.md"));
         assert!(!feature_file("9-http-api.md"));
         assert!(decision("ADR-013"));
