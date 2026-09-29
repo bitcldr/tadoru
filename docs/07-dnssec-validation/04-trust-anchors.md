@@ -1128,11 +1128,29 @@ without KSK-2017 cannot validate that set, and no capture signed by KSK-2017 com
       days, and then `open` reads the file as a new start does. The first set after the start
       credits the ten minutes the server was down, and the test holds that credit. K2 is still
       pending on day 14 after the start and trusted on day 15, with no flush, and the file says so.
-      The test does not run `refresh` or `watch`, because both read the real clocks. The task below
+      The test does not run `refresh` or `watch`, because both read the real clocks. The next task
       covers them.
-- [ ] Tests for the rest of the anchor task: `refresh` after `RootKeys::Failed`, after a set that
+- [x] Tests for the rest of the anchor task: `refresh` after `RootKeys::Failed`, after a set that
       settles, and after a `settle` that panics, and the loop of `watch`. The report of
       `RootKeys::Skipped` has its test in `a_skipped_fetch_is_not_an_attempt`.
+      What was built: five tests in `ariadne/src/anchors.rs`, with the service of the restart test
+      moved into `root_service`. `a_refresh_with_no_set_waits_one_retry` and
+      `a_refresh_with_a_validated_set_waits_one_refresh` run `refresh` against a fixture upstream.
+      Each checks the next try, the file and the report. The file keeps whole seconds, and
+      `refresh` reads the real clock, so the tests compare the file with the attempts rounded down.
+      The validated set carries a TTL of two days, so its refresh and retry intervals differ.
+      The test signer wrote an original TTL of 3600 on every signature, which put both intervals
+      at the floor of one hour. It now writes the TTL of the set, as a real signer does.
+      Nothing inside `settle` can be made to panic from outside. So `refresh` hands its work to
+      `blocking`, which runs a closure on the blocking pool and keeps the task where it panics.
+      `a_settle_that_panics_keeps_the_task` gives it a closure that changes the task and then
+      panics. Two tests run `watch` itself, each with one gate open, so each tests one gate.
+      `the_task_asks_once_validation_is_on` holds a trusted clock. The task asks nothing while
+      validation is off, and a revision that turns it on makes it ask. A later revision does not make it
+      ask again before the refresh interval ends. `the_task_asks_once_the_clock_is_trusted` holds
+      validation on. The task asks nothing while no time client set the clock, and asks within
+      three seconds of the witness. No test holds that `refresh` reads `dnssec_sha1` after the
+      fetch, because the fixture signs with Ed25519 alone, and SHA-1 changes nothing for it.
 - [x] The real root fixture from before 11 October 2026, validating with `ROOT_ANCHORS`.
       What was built: `the_real_root_validates_with_the_built_in_keys` in the tracker tests of
       `crates/resolver/src/anchors.rs`. It reads `testdata/dnssec/root-dnskey.bin`, the capture
