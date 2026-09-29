@@ -123,6 +123,17 @@ curl -s --unix-socket $S \
     "state": "unconfirmed",
     "witnessed": false
   },
+  "dnssec": {
+    "negative_trust_anchors": [
+      {
+        "note": "ticket 7",
+        "state": "active",
+        "suffix": "broken.example.",
+        "until": 1789223816
+      }
+    ],
+    "ok": true
+  },
   "last_failure": {
     "at": 1789137416,
     "problem": "server.toml, setting max_retries: 20 is outside 0 to 10",
@@ -1780,6 +1791,7 @@ name under it, and this server does not turn validation off by itself.
 
 | Field | Type | Required | Description |
 | --- | --- | --- | --- |
+| `negative_trust_anchors` | array of [`NegativeTrustAnchorHealth`](#schema-negativetrustanchorhealth) | no | Each `[[negative_trust_anchor]]` of the running configuration, in the order of the file, and where it stands. Absent where the file holds none. An entry does not change `ok`, because an operator wrote it. |
 | `no_answer` | array of string | no | The routes that brought no key back, named the same way. Nothing is known about these, and a route that drops the probe is not a route that passed it. Absent where every route answered. |
 | `ok` | boolean | yes | Whether every route that validates answered the probe with the signatures. |
 | `signatures_stripped` | array of string | no | The routes that answered the root's keys with no signature over them, by the suffix of a `[[forward]]` or `upstreams` for the ordinary route. Absent where no route did. |
@@ -1966,6 +1978,19 @@ to the upstream or the zone it went to before.
 | `probe` | boolean | no | Whether a later release asks the suffix again from time to time, and ends the entry early once its answers validate. This release reads it and does nothing with it. On by default. |
 | `suffix` | string | no | The name this entry is about, and every name under it, such as `broken.example`. The root is refused, and so is a name at or below a zone of your own, which answers before any validation. |
 | `until` | string | no | When the entry ends: a TOML date and time with an offset, such as `2026-10-01T18:00:00Z`. The file also takes the same text in quotes, and the API answers it in UTC. Required. An entry past it does nothing, and it stays in the file until you remove it. A change refuses a new or changed `until` that is not in the future, or that is more than 7 days after the change. |
+
+<a id="schema-negativetrustanchorhealth"></a>
+
+### NegativeTrustAnchorHealth
+
+One negative trust anchor: a suffix taken out of DNSSEC validation until a time.
+
+| Field | Type | Required | Description |
+| --- | --- | --- | --- |
+| `note` | string | no | The reason the file gives. Absent where it gives none. |
+| `state` | string | yes | `waiting`, `active`, `lifted` or `expired`. `active` is an entry that takes its suffix out of validation now. `waiting` is an entry before its `until` that no probe lifted, while the clock is not trusted, so it does not act yet. `lifted` is an entry that a probe ended before its `until`, because its names validate again. A lift stays while the clock is not trusted. `expired` is an entry past its `until`, which does nothing. |
+| `suffix` | string | yes | The suffix, as a name that ends in a dot. |
+| `until` | integer | yes | When the entry ends, in seconds since the Unix epoch. |
 
 <a id="schema-newaccount"></a>
 

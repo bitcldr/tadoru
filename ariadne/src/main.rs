@@ -12,6 +12,7 @@ mod negative;
 mod snapshots;
 mod socket;
 
+use std::collections::HashSet;
 use std::net::SocketAddr;
 use std::path::PathBuf;
 use std::time::Duration;
@@ -534,6 +535,8 @@ fn start(args: &Args) -> Result<(), Box<dyn std::error::Error>> {
     // The active negative trust anchors. The NTA task is the one writer, and every validator reads
     // it (`07-dnssec-validation/04-trust-anchors.md`).
     let negative: Arc<arc_swap::ArcSwap<ariadne_core::NegativeAnchors>> = Arc::default();
+    // The entries a probe lifted. The NTA task is the one writer, and the health report reads it.
+    let lifted: Arc<arc_swap::ArcSwap<HashSet<ariadne_core::NegativeAnchor>>> = Arc::default();
     {
         // The witness, watched from here rather than after the listeners, so the first answer of a
         // machine whose time client is quick reads `Synchronized` rather than `Unconfirmed`.
@@ -543,6 +546,7 @@ fn start(args: &Args) -> Result<(), Box<dyn std::error::Error>> {
         negative::watch(
             service.clone(),
             Arc::clone(&negative),
+            Arc::clone(&lifted),
             Arc::clone(&live),
             Arc::clone(&clock),
         );
@@ -831,6 +835,7 @@ fn start(args: &Args) -> Result<(), Box<dyn std::error::Error>> {
             cache: cache_control,
             signatures: &signatures,
             clock: &clock,
+            lifted: &lifted,
         },
         &roots.runtime.path,
         stopping,
@@ -1621,6 +1626,8 @@ struct Serving<'a> {
     signatures: &'a Arc<ariadne_core::Signatures>,
     /// The clock gate, for the `clock` object of the health report.
     clock: &'a Arc<ariadne_core::ClockGate>,
+    /// The negative trust anchors a probe lifted, for the health report.
+    lifted: &'a Arc<arc_swap::ArcSwap<HashSet<ariadne_core::NegativeAnchor>>>,
 }
 
 async fn run(
@@ -1640,6 +1647,7 @@ async fn run(
         cache,
         signatures,
         clock,
+        lifted,
     } = serving;
     let snapshot = live.snapshot();
     let listen = snapshot
@@ -1725,6 +1733,7 @@ async fn run(
         cache: Some(cache),
         signatures: Some(Arc::clone(signatures)),
         clock: Some(Arc::clone(clock)),
+        lifted: Arc::clone(lifted),
     };
     // Outside the refresh-task block below, because the switch exists whether or not anything
     // is keeping a list current.

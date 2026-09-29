@@ -39,7 +39,7 @@ pub use forward::{Dnssec, Forward, Forwards};
 pub use identity::{Delegated, Derived, Identity, Observed};
 pub use ip_net::IpNet;
 pub use key::{CacheKey, Generation};
-pub use negative::{NegativeAnchor, NegativeAnchors};
+pub use negative::{NegativeAnchor, NegativeAnchorState, NegativeAnchors};
 pub use prefetch::Prefetch;
 pub use rates::RateLimits;
 pub use rebinding::{Reach, Rebinding};

@@ -30,7 +30,10 @@ const UNTRUSTED: Duration = Duration::from_secs(1);
 /// Publish the active entries of each revision into `published`, end each entry at its `until`,
 /// and lift each entry that a probe finds fixed.
 ///
-/// The lifts live in the task alone, so a restart forgets them. The first round of probes starts
+/// The lifts live in memory, so a restart forgets them. The task publishes them into `lifted` for
+/// the health report, which reads them and never writes them. It stores them before it publishes
+/// the active list, so for the time of the flushes the report can call an entry lifted that still
+/// acts. The first round of probes starts
 /// after the first publication, so a lifted entry acts again until that round ends. A round runs
 /// beside the loop, so a slow probe does not hold back an `until` or a revision. A revision that
 /// comes during a round drops the round and starts it again, because its lifts name the entries of
@@ -43,6 +46,7 @@ const UNTRUSTED: Duration = Duration::from_secs(1);
 pub fn watch(
     service: DnsService,
     published: Arc<ArcSwap<NegativeAnchors>>,
+    lifted: Arc<ArcSwap<HashSet<NegativeAnchor>>>,
     live: Arc<config::Live>,
     clock: Arc<ClockGate>,
 ) {
@@ -56,6 +60,9 @@ pub fn watch(
             let file = live.snapshot().server.negative_anchors().clone();
             let state = clock.clock(now, Instant::now());
             kept(&mut lifts, &file);
+            if **lifted.load() != lifts {
+                lifted.store(Arc::new(lifts.clone()));
+            }
             let (active, wake) = wanted(&file, state, now, &lifts);
             let (to, into) = (service.clone(), Arc::clone(&published));
             let probing = active.clone();

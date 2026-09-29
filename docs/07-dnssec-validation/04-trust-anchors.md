@@ -824,9 +824,12 @@ parts:
   where the trust point is deleted, and where the last success is older than three refresh intervals.
   A root key set that stopped validating is then a red dashboard in three days, which is long before
   the signature ends.
-- `negative_trust_anchors`: each entry with its suffix, its `until`, and a state of `active`, `lifted`
-  or `expired`. Absent where the file holds none, the way `blocking_disabled` is absent while blocking
-  is on.
+- `negative_trust_anchors`: each entry with its suffix, its `until`, its note, and a state of
+  `waiting`, `active`, `lifted` or `expired`. `waiting` is an entry before its `until` while the clock
+  is not trusted, because no entry acts then. The plan had three states, and `active` there was
+  false. Absent where the file holds none, the way `blocking_disabled` is absent while blocking is on.
+  The NTA task publishes its lifts, and the health answer reads them with the file of the running
+  revision.
 
 The counters, beside the resolver's own:
 
@@ -887,8 +890,8 @@ signed by KSK-2017. One is from after it, signed by KSK-2024.
   CD set. It reads no cache, writes none, and is charged as background work under ADR-039. The anchor
   task calls it for the root.
 - `DnsService::probe(suffix)`: the SOA at a name, validated with every NTA and every `insecure`
-  forward ignored. In the recursive mode it asks each known address of the zone's servers, up to 8,
-  and answers the state of each.
+  forward ignored. In the recursive mode it asks each known server of the zone, up to 8, at one
+  address each, and answers the state of each.
 - The NTA test on each name of the walk and of an alias chain, with the data under an active NTA
   stored as `Insecure(Unsigned::Operator)`. The answer lists the NTAs it passed, for code 33.
 - Every validating query to an upstream carries CD. A validating upstream then returns the data of a
@@ -1055,10 +1058,16 @@ signed by KSK-2017. One is from after it, signed by KSK-2024.
       explains each. The probe drops the chain links first, a silent server does not keep the NTA,
       and a new note keeps a lift. Tests hold the fixed, broken and ignored-entry cases. They also
       hold one broken server of two, one silent server, the drop and an insecure forward. The rest
-      are a new `until`, a new note and `probe = false`. The health `lifted` state waits for
-      the health task below.
-- [ ] `anchors` and `negative_trust_anchors` in the `dnssec` object of the health endpoint, and
-      `manual/api.md` generated again (needs the object of `05-clock-sanity-gate.md`).
+      are a new `until`, a new note and `probe = false`.
+- [x] `negative_trust_anchors` in the `dnssec` object of the health endpoint, and `manual/api.md`
+      generated again.
+      What was built: `NegativeAnchor::state_at` in `core` gives a `NegativeAnchorState`, and a test
+      holds each state against each clock. The NTA task publishes its lifts into the `lifted` field
+      of `api::ApiState`. `negative_health` in `crates/api/src/routes.rs` reads the two clocks once
+      for the whole answer, and a test holds its list. `manual/configuration.md` names the four
+      states.
+- [ ] `anchors` in the `dnssec` object of the health endpoint, and `manual/api.md` generated again
+      (needs the anchor task above).
 - [ ] The five counters, with a test for each label.
 - [ ] `manual/troubleshooting.md` gains four cases. Every name answers SERVFAIL, and the health
       endpoint says no root key is trusted: upgrade the server. A key waits in `AddPend`: that is the
@@ -1074,9 +1083,9 @@ signed by KSK-2017. One is from after it, signed by KSK-2024.
       RFC 7646 is `partial`. An entry takes its suffix out of validation until its `until`. The
       tree is flushed at the start and at the end, and section 4 recommends the flush at the end. The
       probe of section 4 ends an entry once the SOA at its suffix validates at every server that
-      answers. The health endpoint does not show the entries yet. Each answer under an entry carries
-      code 33 of the draft on Extended DNS Errors. Section 4 recommends a lifetime of one week at
-      most. The write path refuses a new `until` later than that, and the read path
+      answers. The health endpoint lists the entries and their states. Each answer under an entry
+      carries code 33 of the draft on Extended DNS Errors. Section 4 recommends a lifetime of one
+      week at most. The write path refuses a new `until` later than that, and the read path
       takes any `until`.
 - [x] `docs/99-reference/glossary.md` gains "trust anchor", "hold-down" and "SEP".
 - [x] ADR-051, an NTA is a list of its own with an end time, and ADR-052, the root anchor is built
