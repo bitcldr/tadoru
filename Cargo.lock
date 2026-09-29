@@ -160,6 +160,7 @@ dependencies = [
  "metrics-exporter-prometheus",
  "pipeline",
  "resolver",
+ "serde",
  "serde_json",
  "server",
  "sha2",
