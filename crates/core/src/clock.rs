@@ -22,6 +22,24 @@ pub enum Clock {
 }
 
 impl Clock {
+    /// Every verdict, for the gauge that gives 1 to the current one and 0 to the others.
+    pub const ALL: [Self; 4] = [
+        Self::Wrong,
+        Self::Unconfirmed,
+        Self::Synchronized,
+        Self::Assumed,
+    ];
+
+    /// The word the health report and the gauge give this verdict.
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Wrong => "wrong",
+            Self::Unconfirmed => "unconfirmed",
+            Self::Synchronized => "synchronized",
+            Self::Assumed => "assumed",
+        }
+    }
+
     /// Whether the grace policy applies: the grace names skip validation, and a failure on the times
     /// is this server's own rather than the zone's.
     pub const fn grace(self) -> bool {

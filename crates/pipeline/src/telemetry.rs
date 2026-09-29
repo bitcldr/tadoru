@@ -132,9 +132,14 @@ pub const DNSSEC_CHAIN_QUESTIONS: &str = "dns_dnssec_chain_questions_total";
 /// (`07-dnssec-validation/05-clock-sanity-gate.md`).
 pub const CLOCK_GRACED: &str = "dns_dnssec_clock_graced_total";
 
-/// SERVFAILs the clock gate caused: a name that is not a grace name, whose state this server could
-/// not decide because of the clock.
+/// SERVFAILs the clock caused. Under `unconfirmed` and `wrong` these are the names outside the grace
+/// names, whose state the gate did not decide. Under `assumed` these are the answers whose
+/// signatures failed on their times.
 pub const CLOCK_REFUSED: &str = "dns_dnssec_clock_refused_total";
+
+/// The verdict of the clock gate, labelled by `state`: 1 on the current verdict and 0 on the other
+/// three. The binary sets it once a second, beside the task that watches for the time client.
+pub const CLOCK_STATE: &str = "dns_clock_state";
 
 /// Bucket edges for [`QUERY_DURATION`], in seconds.
 ///
@@ -173,6 +178,7 @@ mod tests {
         DNSSEC_CHAIN_QUESTIONS,
         CLOCK_GRACED,
         CLOCK_REFUSED,
+        CLOCK_STATE,
         EXTENDED_ERRORS,
     ];
 
@@ -213,6 +219,7 @@ mod tests {
         // A gauge holds a number that goes up and down, and `_total` claims a
         // number that only rises.
         assert!(!TCP_CONNECTIONS.ends_with("_total"));
+        assert!(!CLOCK_STATE.ends_with("_total"));
         // A histogram carries its unit instead.
         assert!(QUERY_DURATION.ends_with("_seconds"));
     }

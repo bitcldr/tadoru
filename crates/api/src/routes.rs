@@ -137,6 +137,42 @@ pub struct Health {
     /// the first probe of a start finishes.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub dnssec: Option<DnssecHealth>,
+    /// How far the server trusts the wall clock for DNSSEC
+    /// (`07-dnssec-validation/05-clock-sanity-gate.md`). Present on every running server, in
+    /// every state, whether or not anything validates.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub clock: Option<ClockHealth>,
+}
+
+/// How far the server trusts the wall clock.
+///
+/// A signature is judged against the time, and a board with no clock battery starts in 1970. So
+/// until a time client sets the clock, the names of the time servers answer without validation, and
+/// the other signed names can fail on their times. This object says which of those holds.
+#[derive(Debug, Serialize, utoipa::ToSchema)]
+pub struct ClockHealth {
+    /// `wrong`, `unconfirmed`, `synchronized` or `assumed`. `wrong` is a clock earlier than this
+    /// build. `unconfirmed` is a start with no time client yet, inside the grace window.
+    /// `synchronized` is a time client that set the clock. `assumed` is a window that ended with
+    /// no time client, where the clock is used as it reads.
+    pub state: String,
+    /// Whether the grace names answer without validation, which is `wrong` and `unconfirmed`.
+    pub grace: bool,
+    /// Whether the file that says a time client set the clock was seen. `true` beside `wrong` says
+    /// that a time client and this build disagree about the time.
+    pub witnessed: bool,
+    /// The clock this server reads, in seconds since the Unix epoch.
+    pub now: u64,
+    /// The time this build cannot come before, in seconds since the Unix epoch.
+    pub floor: u64,
+    /// The seconds left in the grace window. Present only under `unconfirmed`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub grace_left: Option<u64>,
+    /// The answers a grace name got without validation, since the start.
+    pub graced: u64,
+    /// The SERVFAILs the clock caused, since the start. Under `assumed` this counts the answers
+    /// whose signatures failed on their times, so a count that grows says the clock is wrong.
+    pub refused: u64,
 }
 
 /// What DNSSEC validation is doing.
@@ -214,7 +250,7 @@ pub struct Failure {
     path = "/api/health",
     tag = "health",
     security(),
-    responses((status = 200, body = Health, description = "The server is answering", example = json!({"live": true, "revision": 4, "listen": ["127.0.0.1:5300"], "upstreams": 2, "last_failure": {"revision": 3, "problem": "server.toml, setting max_retries: 20 is outside 0 to 10", "at": 1789137416}, "blocking": {"ok": false, "sources": 2, "serving": 1, "empty": [{"id": "hagezi-pro", "state": "refused", "problem": "it holds 3 block rules, and the fewest this source is allowed is 100"}]}}))),
+    responses((status = 200, body = Health, description = "The server is answering", example = json!({"live": true, "revision": 4, "listen": ["127.0.0.1:5300"], "upstreams": 2, "last_failure": {"revision": 3, "problem": "server.toml, setting max_retries: 20 is outside 0 to 10", "at": 1789137416}, "blocking": {"ok": false, "sources": 2, "serving": 1, "empty": [{"id": "hagezi-pro", "state": "refused", "problem": "it holds 3 block rules, and the fewest this source is allowed is 100"}]}, "clock": {"state": "unconfirmed", "grace": true, "witnessed": false, "now": 1789137416, "floor": 1788998400, "grace_left": 540, "graced": 3, "refused": 0}}))),
 )]
 async fn health(State(state): State<ApiState>) -> axum::response::Response {
     let snapshot = state.live.snapshot();
@@ -270,6 +306,9 @@ async fn health(State(state): State<ApiState>) -> axum::response::Response {
                     signatures_stripped: report.stripping,
                     no_answer: report.no_answer,
                 }),
+            clock: state.clock.as_ref().map(|gate| {
+                clock_health(&gate.report(std::time::SystemTime::now(), std::time::Instant::now()))
+            }),
             blocking_disabled: {
                 // One reading of the clock for the test and for the body. Two readings let a
                 // disable expire between them, which put `state: "on"` inside a field that is
@@ -280,6 +319,28 @@ async fn health(State(state): State<ApiState>) -> axum::response::Response {
             },
         }),
     )
+}
+
+/// The `clock` object, from one report of the gate.
+///
+/// A time before 1970 reads as zero here. The gate reads that clock as `wrong`, because it comes
+/// before the floor.
+fn clock_health(report: &ariadne_core::ClockReport) -> ClockHealth {
+    let seconds = |at: std::time::SystemTime| {
+        at.duration_since(std::time::UNIX_EPOCH)
+            .map_or(0, |since| since.as_secs())
+    };
+    ClockHealth {
+        state: String::from(report.clock.as_str()),
+        grace: report.clock.grace(),
+        witnessed: report.witnessed,
+        now: seconds(report.wall),
+        floor: seconds(report.floor),
+        grace_left: (report.clock == ariadne_core::Clock::Unconfirmed)
+            .then_some(report.grace_left.as_secs()),
+        graced: report.graced,
+        refused: report.refused,
+    }
 }
 
 /// Whether every source is serving, from what the refresh task published.
@@ -4679,6 +4740,78 @@ mod tests {
             }),
             "each route is named under what it did"
         );
+    }
+
+    /// The `clock` object follows the gate in each of its four states. `grace_left` is there only
+    /// under `unconfirmed`, and `witnessed` stays beside `wrong`, which is the conflict an operator
+    /// looks for.
+    #[test]
+    fn the_clock_object_follows_the_gate() {
+        use std::time::{Duration, Instant, UNIX_EPOCH};
+        let floor = UNIX_EPOCH + Duration::from_secs(1_788_998_400);
+        let started = Instant::now();
+        let later = floor + Duration::from_secs(3_600);
+        let gate = ariadne_core::ClockGate::new(floor, started, Duration::from_secs(600));
+        gate.count_graced();
+        gate.count_graced();
+        gate.count_refused();
+
+        let unconfirmed = clock_health(&gate.report(later, started));
+        assert_eq!(
+            serde_json::to_value(&unconfirmed).expect("a value"),
+            serde_json::json!({
+                "state": "unconfirmed",
+                "grace": true,
+                "witnessed": false,
+                "now": 1_789_002_000_u64,
+                "floor": 1_788_998_400_u64,
+                "grace_left": 600,
+                "graced": 2,
+                "refused": 1,
+            })
+        );
+
+        let ended = started + Duration::from_secs(601);
+        let assumed = clock_health(&gate.report(later, ended));
+        assert_eq!(assumed.state, "assumed");
+        assert!(!assumed.grace);
+        assert_eq!(assumed.grace_left, None, "no window is left to count");
+
+        gate.witness();
+        let synchronized = clock_health(&gate.report(later, started));
+        assert_eq!(synchronized.state, "synchronized");
+        assert!(!synchronized.grace && synchronized.witnessed);
+        assert_eq!(synchronized.grace_left, None);
+
+        let before = floor - Duration::from_secs(60);
+        let wrong = clock_health(&gate.report(before, started));
+        assert_eq!(wrong.state, "wrong");
+        assert!(wrong.grace, "the grace names answer under a wrong clock");
+        assert!(wrong.witnessed, "the witness stays, so the conflict shows");
+        assert_eq!(wrong.grace_left, None);
+        assert!(wrong.now < wrong.floor);
+    }
+
+    /// A server with a gate carries `clock` on `/api/health`, and one without it says nothing.
+    #[tokio::test]
+    async fn the_health_route_carries_the_clock_of_its_gate() {
+        let (_dir, router, _) = served();
+        let (_, body) = call(&router, get("/api/health")).await;
+        let health: serde_json::Value = serde_json::from_str(&body).expect("json");
+        assert!(health.get("clock").is_none(), "{health}");
+
+        let (_dir, mut state, _manager, _token) = crate::testing::served();
+        state.clock = Some(std::sync::Arc::new(ariadne_core::ClockGate::new(
+            std::time::UNIX_EPOCH,
+            std::time::Instant::now(),
+            std::time::Duration::ZERO,
+        )));
+        let router = crate::router(state);
+        let (status, body) = call(&router, get("/api/health")).await;
+        assert_eq!(status, StatusCode::OK);
+        let health: serde_json::Value = serde_json::from_str(&body).expect("json");
+        assert_eq!(health["clock"]["state"], "assumed", "{health}");
+        assert!(health["clock"].get("grace_left").is_none(), "{health}");
     }
 
     /// A source that is serving nothing makes the health line say which one, and why.

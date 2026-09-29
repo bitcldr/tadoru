@@ -93,6 +93,11 @@ pub struct ApiState {
     /// (`07-dnssec-validation/01-chain-of-trust.md`). `None` where nothing probes at all, which is
     /// every test that builds this state by hand.
     pub signatures: Option<Arc<ariadne_core::Signatures>>,
+    /// How far the wall clock is trusted, for the `clock` object of the health report
+    /// (`07-dnssec-validation/05-clock-sanity-gate.md`). The report reads atomics and no file, so
+    /// the object adds no file read to a route that needs no credential. `None` where the state is
+    /// built by hand.
+    pub clock: Option<Arc<ariadne_core::ClockGate>>,
 }
 
 /// The two things a report about blocking reads, both without a lock.
@@ -626,6 +631,7 @@ pub(crate) mod testing {
             switch: Arc::new(arc_swap::ArcSwap::from_pointee(ariadne_core::Switch::On)),
             cache: None,
             signatures: None,
+            clock: None,
         };
         (dir, state, manager, token)
     }
@@ -775,6 +781,7 @@ pub(crate) mod testing {
             switch: Arc::new(arc_swap::ArcSwap::from_pointee(ariadne_core::Switch::On)),
             cache: None,
             signatures: None,
+            clock: None,
         };
         (dir, state, manager, whole.expose().to_string(), writer)
     }

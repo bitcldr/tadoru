@@ -453,6 +453,18 @@ ever, because of one bad edit. A blocklist serving no rules is the other, becaus
 answering and the list keeps whatever it held. The line says both where they are there, so you
 read them without the exit code changing.
 
+The line also names the clock, where no time client set it yet or where it reads earlier than this
+build:
+
+```
+ok, revision 12, 3 of 3 blocklists serving, clock unconfirmed: time servers answer unvalidated
+```
+
+The names of the time servers then answer without DNSSEC validation, so a time client can reach
+them and set the clock. With `clock wrong`, other signed names fail until the clock is right. The
+exit code stays zero in both cases, because a restart does not set a clock. The `clock` object of
+`--json` holds the whole report.
+
 So this answers "is it running", and the endpoint answers "is it doing its job". Read
 `blocking.ok` from `--json`, or the health route over the API, for the second question. A
 supervisor that restarts a server over an empty blocklist restarts it for ever. The list comes
