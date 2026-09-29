@@ -29,7 +29,7 @@ pub mod value;
 pub mod verifier;
 
 pub use account::{Role, check_display, check_name};
-pub use anchors::{AnchorProblem, AnchorReport, PendingAnchor};
+pub use anchors::{AnchorProblem, AnchorReport, AnchorStates, PendingAnchor};
 pub use blocked::Blocked;
 pub use cached::{Flushes, Seen};
 pub use client::{
