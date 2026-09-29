@@ -48,6 +48,7 @@ No RFC. What is recorded is chosen so a question has one answer.
 | `block_rule`  | Which rule in it                                      |
 | `block_name`  | The name that matched, when it is not the one asked   |
 | `chain`       | The alias chain the answer followed, as JSON          |
+| `extended_errors` | The Extended DNS Error codes sent, from phase 07  |
 
 `elapsed_us` runs from the moment the transport handed the query over to the
 moment the answer was written. That is what this server can see. The time on
@@ -64,6 +65,12 @@ Phase 04 adds two more, `policy` and `block_origin`, one migration each.
 a word a later feature adds. `block_list` alone cannot say it. A source id is any name an
 operator picks, so a source called `baseline` collides with the word for an operator's own entry.
 The column is empty for a query nothing blocked, and empty in every row an older build wrote.
+
+Phase 07 adds `extended_errors`, migration 7: the Extended DNS Error codes the client received, as
+numbers in wire order, separated by commas (`07-dnssec-validation/06-extended-dns-errors.md`). The
+text of each code is not stored, so neither privacy switch covers the column. The column is
+nullable: an older row holds nothing, because the builds just before it sent codes and did not
+record them.
 
 `policy` holds `applied`, `bypassed`, `disabled` or
 `group-off`.

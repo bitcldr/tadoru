@@ -2941,6 +2941,13 @@ pub struct Query {
     /// for a row written with `store_names` off, and absent for a chain too long for the column.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub chain: Option<Vec<String>>,
+    /// The Extended DNS Error codes the client received, as numbers in the order they went out:
+    /// 6 is DNSSEC Bogus, 15 is Blocked, 20 is Not Authoritative. Empty for an answer that
+    /// carried none, and for a query with no OPT record. Absent for a row a build before this
+    /// field wrote, because that build did not record the codes it sent. The text of each code
+    /// is not kept. Neither privacy setting clears the numbers.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub extended_errors: Option<Vec<u16>>,
 }
 
 /// What a range query answered, and whether it is the whole answer.
@@ -2973,7 +2980,7 @@ pub const MAX_QUERY_ROWS: usize = 1000;
     tag = "query log",
     params(Range),
     responses(
-        (status = 200, body = Queries, description = "The rows, newest first", example = json!({"rows": [{"at": 1789137428125_i64, "client": "192.0.2.10", "name": "example.com.", "qtype": 1, "rcode": 0, "answers": 2, "elapsed_us": 14213, "source": "forwarded", "policy": "applied"}], "dropped_in_range": 0})),
+        (status = 200, body = Queries, description = "The rows, newest first", example = json!({"rows": [{"at": 1789137428125_i64, "client": "192.0.2.10", "name": "example.com.", "qtype": 1, "rcode": 0, "answers": 2, "elapsed_us": 14213, "source": "forwarded", "policy": "applied", "extended_errors": []}], "dropped_in_range": 0})),
         (status = 400, body = Problem, content_type = "application/problem+json", description = "A range or a client this cannot read"),
         (status = 401, body = Problem, content_type = "application/problem+json", description = "No credentials, or none this server knows"),
         (status = 503, body = Problem, content_type = "application/problem+json", description = "The query log is not running"),
@@ -3053,6 +3060,7 @@ async fn queries(
                     chain: row
                         .chain
                         .and_then(|text| serde_json::from_str::<Vec<String>>(&text).ok()),
+                    extended_errors: row.extended_errors,
                 })
                 .collect(),
             dropped_in_range: answered.dropped_in_range,
@@ -7529,6 +7537,15 @@ mod tests {
             "{body}"
         );
         assert!(rows[0]["chain"].is_null(), "{body}");
+
+        // The codes answer as a list of numbers, and a row with none as an empty list. An absent
+        // field is a row nobody recorded codes for, which is a different thing.
+        assert_eq!(
+            rows[1]["extended_errors"],
+            serde_json::json!([15]),
+            "{body}"
+        );
+        assert_eq!(rows[0]["extended_errors"], serde_json::json!([]), "{body}");
 
         // A range that holds one of them.
         let (_, body) = call(&router, get("/api/queries?from=1500&to=2500")).await;
