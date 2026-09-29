@@ -265,6 +265,19 @@ asks for, and those names answer without validation until the clock is set.
 whose presence says a time client set the clock. `manual/install.md` says which file your
 time client writes.
 
+The server keeps the root's keys current with no setting. About once a day, it asks the root
+for its key set. It trusts a new key only after it sees that key for 30 days.
+`GET /api/health` shows the keys under `dnssec.anchors`.
+
+Two metrics follow the refresh. The counter `dns_trust_anchor_refreshes_total` counts each
+refresh by its `outcome`. The outcome is `validated` where a trusted key signed the set, and
+`unvalidated` where none did. It is `failed` where no set came back, and `budget` where the set
+held more signatures than the server checks. It is `skipped` where the resolver was too busy to
+ask. A skipped refresh sent no query, so the total is not a count of queries to the root.
+The gauge `dns_trust_anchor_keys` counts the root keys by `state`: `pending`, `valid`,
+`missing`, `revoked` or `removed`. The server trusts the `valid` keys and the `missing` keys.
+A `missing` key is one that the last validated set did not hold.
+
 ### Answering through an outage
 
 When every upstream stops answering, the server keeps answering the names it already knows.
