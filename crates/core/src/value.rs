@@ -1,6 +1,10 @@
 //! What the cache holds for one name.
 
-use dns_proto::{Class, Name, RData, Rcode, Record, RecordType, Rrsig, Ttl};
+use dns_proto::{
+    Class, ExtendedError, InfoCode, Name, RData, Rcode, Record, RecordType, Rrsig, Ttl,
+};
+
+use crate::clock::Clock;
 
 /// The records at one name, of one type, in one class.
 ///
@@ -569,8 +573,44 @@ pub enum Fault {
     SignerOutside,
     /// A denial whose NSEC or NSEC3 records do not prove it (`03-denial-of-existence.md`).
     NsecMissing,
-    /// A bound on the crypto work was reached before the check ended (ADR-048).
-    Budget,
+    /// A bound on the crypto work was reached before the check ended, and this is the bound
+    /// (ADR-048).
+    Budget(CryptoLimit),
+}
+
+/// A bound on the crypto work of one resolution (`07-dnssec-validation/02-signature-validation.md`).
+///
+/// In `core` because [`Fault::Budget`] names it, so the text of the Extended DNS Error can name it
+/// too. A unit variant, so `Validation` stays `Copy`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CryptoLimit {
+    PerSet,
+    Calls,
+    Failures,
+    Hashes,
+}
+
+impl CryptoLimit {
+    /// The name the counter and the Extended DNS Error text use.
+    pub const fn label(self) -> &'static str {
+        match self {
+            Self::PerSet => "per_set",
+            Self::Calls => "calls",
+            Self::Failures => "failures",
+            Self::Hashes => "hashes",
+        }
+    }
+
+    /// The extra text of code 6 for a check this bound stopped. A literal for each bound, so the
+    /// answer allocates nothing for it.
+    const fn stopped_text(self) -> &'static str {
+        match self {
+            Self::PerSet => "validation stopped at the work limit of this server: per_set",
+            Self::Calls => "validation stopped at the work limit of this server: calls",
+            Self::Failures => "validation stopped at the work limit of this server: failures",
+            Self::Hashes => "validation stopped at the work limit of this server: hashes",
+        }
+    }
 }
 
 impl Fault {
@@ -586,7 +626,7 @@ impl Fault {
             Self::DsMismatch => "ds_mismatch",
             Self::SignerOutside => "signer_outside",
             Self::NsecMissing => "nsec_missing",
-            Self::Budget => "budget",
+            Self::Budget(_) => "budget",
         }
     }
 }
@@ -642,6 +682,50 @@ impl Validation {
                 synthesized: false,
             }),
         }
+    }
+
+    /// The Extended DNS Error that says why this state is not Secure, where there is one
+    /// (`07-dnssec-validation/06-extended-dns-errors.md`).
+    ///
+    /// A `match` with no wildcard arm, on the state and on each reason. A new reason then fails to
+    /// compile until it names its code, or says it has none. `clock` picks the text of codes 5 and
+    /// 14. `rcode` says which of the two the clock gate gave: SERVFAIL is its refusal, and an answer
+    /// with its data is a grace answer. Each text is a `&'static str`, so the answer allocates
+    /// nothing for it.
+    pub fn extended_error(self, clock: Clock, rcode: Rcode) -> Option<ExtendedError<'static>> {
+        let (code, text) = match self {
+            Self::Unchecked | Self::Secure => return None,
+            Self::Insecure(reason) => match reason {
+                // Insecure is the true state of this data, so there is nothing to explain. Code 33
+                // comes from the negative trust anchor, and a private suffix has none.
+                Unsigned::Proved | Unsigned::OptOut | Unsigned::Operator => return None,
+                Unsigned::Algorithm => (InfoCode::UNSUPPORTED_DNSKEY_ALGORITHM, ""),
+                Unsigned::Digest => (InfoCode::UNSUPPORTED_DS_DIGEST_TYPE, ""),
+                Unsigned::Iterations => (InfoCode::UNSUPPORTED_NSEC3_ITERATIONS_VALUE, ""),
+            },
+            Self::Bogus(fault) => match fault {
+                Fault::Expired => (InfoCode::SIGNATURE_EXPIRED, ""),
+                Fault::NotYetValid => (InfoCode::SIGNATURE_NOT_YET_VALID, ""),
+                // The key tag and the algorithm match and the digest does not, so no key matches
+                // the DS set (RFC 8914 section 4.10).
+                Fault::DnskeyMissing | Fault::DsMismatch => (InfoCode::DNSKEY_MISSING, ""),
+                Fault::RrsigsMissing => (InfoCode::RRSIGS_MISSING, ""),
+                Fault::NoZoneKey => (InfoCode::NO_ZONE_KEY_BIT_SET, ""),
+                Fault::NsecMissing => (InfoCode::NSEC_MISSING, ""),
+                // A limit and not a forgery. The code counts it with the other failures, and the
+                // text says which it was.
+                Fault::Budget(limit) => (InfoCode::DNSSEC_BOGUS, limit.stopped_text()),
+                Fault::Signature | Fault::SignerOutside => (InfoCode::DNSSEC_BOGUS, ""),
+            },
+            Self::Indeterminate(reason) => match reason {
+                Undecided::Anchor => (InfoCode::DNSSEC_INDETERMINATE, ""),
+                Undecided::Clock if rcode == Rcode::SERVFAIL => {
+                    (InfoCode::NOT_READY, clock.refusal_text())
+                }
+                Undecided::Clock => (InfoCode::DNSSEC_INDETERMINATE, clock.grace_text()),
+            },
+        };
+        Some(ExtendedError::new(code).with_text(text))
     }
 
     /// Lower is weaker.
@@ -924,7 +1008,10 @@ mod tests {
             Fault::DsMismatch,
             Fault::SignerOutside,
             Fault::NsecMissing,
-            Fault::Budget,
+            Fault::Budget(CryptoLimit::PerSet),
+            Fault::Budget(CryptoLimit::Calls),
+            Fault::Budget(CryptoLimit::Failures),
+            Fault::Budget(CryptoLimit::Hashes),
         ] {
             all.push(Validation::Bogus(fault));
         }
@@ -943,6 +1030,154 @@ mod tests {
             Validation::Insecure(_) => 3,
             Validation::Secure => 4,
         }
+    }
+
+    /// The code and the text an answer in `state` carries, with `clock` and `rcode`.
+    fn explained(state: Validation, clock: Clock, rcode: Rcode) -> Option<(InfoCode, String)> {
+        state
+            .extended_error(clock, rcode)
+            .map(|error| (error.code(), error.text().to_owned()))
+    }
+
+    /// Each row of the mapping in `07-dnssec-validation/06-extended-dns-errors.md`, apart from the
+    /// clock rows. A new state fails here until it has a row.
+    #[test]
+    fn each_state_carries_the_code_of_its_row() {
+        let limit = "validation stopped at the work limit of this server";
+        let rows = [
+            (Validation::Unchecked, None),
+            (Validation::Secure, None),
+            (Validation::Insecure(Unsigned::Proved), None),
+            (Validation::Insecure(Unsigned::OptOut), None),
+            (Validation::Insecure(Unsigned::Operator), None),
+            (
+                Validation::Insecure(Unsigned::Algorithm),
+                Some((1, String::new())),
+            ),
+            (
+                Validation::Insecure(Unsigned::Digest),
+                Some((2, String::new())),
+            ),
+            (
+                Validation::Insecure(Unsigned::Iterations),
+                Some((27, String::new())),
+            ),
+            (Validation::Bogus(Fault::Expired), Some((7, String::new()))),
+            (
+                Validation::Bogus(Fault::NotYetValid),
+                Some((8, String::new())),
+            ),
+            (
+                Validation::Bogus(Fault::DnskeyMissing),
+                Some((9, String::new())),
+            ),
+            (
+                Validation::Bogus(Fault::DsMismatch),
+                Some((9, String::new())),
+            ),
+            (
+                Validation::Bogus(Fault::RrsigsMissing),
+                Some((10, String::new())),
+            ),
+            (
+                Validation::Bogus(Fault::NoZoneKey),
+                Some((11, String::new())),
+            ),
+            (
+                Validation::Bogus(Fault::NsecMissing),
+                Some((12, String::new())),
+            ),
+            (
+                Validation::Bogus(Fault::Signature),
+                Some((6, String::new())),
+            ),
+            (
+                Validation::Bogus(Fault::SignerOutside),
+                Some((6, String::new())),
+            ),
+            (
+                Validation::Bogus(Fault::Budget(CryptoLimit::PerSet)),
+                Some((6, format!("{limit}: per_set"))),
+            ),
+            (
+                Validation::Bogus(Fault::Budget(CryptoLimit::Calls)),
+                Some((6, format!("{limit}: calls"))),
+            ),
+            (
+                Validation::Bogus(Fault::Budget(CryptoLimit::Failures)),
+                Some((6, format!("{limit}: failures"))),
+            ),
+            (
+                Validation::Bogus(Fault::Budget(CryptoLimit::Hashes)),
+                Some((6, format!("{limit}: hashes"))),
+            ),
+            (
+                Validation::Indeterminate(Undecided::Anchor),
+                Some((5, String::new())),
+            ),
+        ];
+        for state in every_state() {
+            if state == Validation::Indeterminate(Undecided::Clock) {
+                continue;
+            }
+            let row = rows
+                .iter()
+                .find(|(of, _)| *of == state)
+                .unwrap_or_else(|| panic!("{state:?} has no row"));
+            let expected = row
+                .1
+                .clone()
+                .map(|(code, text)| (InfoCode::new(code), text));
+            // The code is a fact about the data, so no response code and no clock changes it. A
+            // query with CD set gets a Bogus answer on NOERROR, with the same code.
+            for clock in [
+                Clock::Wrong,
+                Clock::Unconfirmed,
+                Clock::Synchronized,
+                Clock::Assumed,
+            ] {
+                for rcode in [Rcode::NOERROR, Rcode::NXDOMAIN, Rcode::SERVFAIL] {
+                    assert_eq!(
+                        explained(state, clock, rcode),
+                        expected,
+                        "{state:?} {clock:?}"
+                    );
+                }
+            }
+        }
+    }
+
+    /// The clock rows: code 5 with the grace text on an answer with data, code 14 with the refusal
+    /// text on SERVFAIL (`07-dnssec-validation/05-clock-sanity-gate.md`).
+    #[test]
+    fn a_clock_state_carries_the_text_of_the_gate() {
+        let clock = Validation::Indeterminate(Undecided::Clock);
+        let grace = |text: &str| Some((InfoCode::DNSSEC_INDETERMINATE, text.to_owned()));
+        let refusal = |text: &str| Some((InfoCode::NOT_READY, text.to_owned()));
+        for rcode in [Rcode::NOERROR, Rcode::NXDOMAIN] {
+            assert_eq!(
+                explained(clock, Clock::Wrong, rcode),
+                grace("not validated: the clock reads earlier than this build")
+            );
+            assert_eq!(
+                explained(clock, Clock::Unconfirmed, rcode),
+                grace("not validated: no time client has set the clock yet")
+            );
+            assert_eq!(explained(clock, Clock::Synchronized, rcode), grace(""));
+            assert_eq!(explained(clock, Clock::Assumed, rcode), grace(""));
+        }
+        assert_eq!(
+            explained(clock, Clock::Wrong, Rcode::SERVFAIL),
+            refusal("the clock reads earlier than this build, so no signature can be judged")
+        );
+        assert_eq!(
+            explained(clock, Clock::Unconfirmed, Rcode::SERVFAIL),
+            refusal("a signature time failed, and no time client has set the clock yet")
+        );
+        assert_eq!(
+            explained(clock, Clock::Synchronized, Rcode::SERVFAIL),
+            refusal("")
+        );
     }
 
     /// Over every pair: the fold answers one of the two, the weaker class, the first where both are

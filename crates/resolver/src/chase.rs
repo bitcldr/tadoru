@@ -795,7 +795,7 @@ impl Chase {
             Zone::Insecure(reason) => Some(Link::Insecure(*reason)),
             // A spent budget is this resolution's, not the zone's: the budget is shared by every
             // set of the resolution (ADR-048). So the store keeps nothing of it.
-            Zone::Bogus(Fault::Budget) | Zone::Indeterminate(_) => None,
+            Zone::Bogus(Fault::Budget(_)) | Zone::Indeterminate(_) => None,
             Zone::Bogus(fault) => Some(Link::Bogus(*fault)),
             Zone::Inside(apex) => Some(Link::Inside { apex: apex.clone() }),
         };
@@ -1238,7 +1238,7 @@ fn fault_state(unverified: Unverified, wall: Wall) -> Validation {
         Unverified::Malformed | Unverified::Invalid => Fault::Signature,
         Unverified::Expired => Fault::Expired,
         Unverified::NotYetValid => Fault::NotYetValid,
-        Unverified::Spent(_) => Fault::Budget,
+        Unverified::Spent(limit) => Fault::Budget(limit),
     })
 }
 
@@ -2363,7 +2363,10 @@ mod tests {
         let Chased::Done(verdict) = world.run(&mut chase, None).0 else {
             panic!("the chase ends")
         };
-        assert_eq!(verdict.validation, Validation::Bogus(Fault::Budget));
+        assert_eq!(
+            verdict.validation,
+            Validation::Bogus(Fault::Budget(ariadne_core::CryptoLimit::Calls))
+        );
         assert!(world.chain.get(&name("example"), Instant::now()).is_none());
     }
 
@@ -2415,7 +2418,7 @@ mod tests {
             .unwrap_err();
         release.send(()).unwrap();
         let budget = late.into_budget();
-        assert_eq!(budget.stopped(), Some(crate::signature::Limit::Calls));
+        assert_eq!(budget.stopped(), Some(ariadne_core::CryptoLimit::Calls));
         assert_eq!(budget.calls(), 0);
     }
 }
