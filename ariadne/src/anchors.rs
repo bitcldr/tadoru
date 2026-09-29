@@ -1,13 +1,19 @@
 //! The RFC 5011 state of the root in `STATE_ROOT/trust-anchors.toml`: the read at a start, the
-//! merge with the keys of this build, and the write.
+//! merge with the keys of this build, the write, and the anchor task that refreshes the root's key
+//! set and writes the file after each refresh.
 //!
-//! See "The state file" in `docs/07-dnssec-validation/04-trust-anchors.md`.
+//! See "The state file" and "When the tracker asks" in
+//! `docs/07-dnssec-validation/04-trust-anchors.md`.
 
-use std::path::Path;
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
+use ariadne_core::cached::Flush;
+use ariadne_core::{ClockGate, RecordSet};
 use dns_proto::{Dnskey, Ttl};
-use resolver::{AnchorKey, KeyState, Tracker};
+use pipeline::{DnsService, RootKeys};
+use resolver::{AnchorKey, Effect, KeyState, Observed, Support, Tracker};
 use serde::{Deserialize, Serialize};
 use toml::value::Datetime;
 
@@ -26,9 +32,12 @@ const HEADER: &str = "# Written by Ariadne. It says which root keys this server 
                       it waits on (RFC 5011).\n# Delete it to start again from the keys built into \
                       the server.\n";
 
+/// How often the task reads the gate while the clock is not trusted, as the NTA task does.
+const UNTRUSTED: Duration = Duration::from_secs(1);
+
 /// The times of the anchor task, which the file carries and the tracker does not.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
-struct Attempts {
+pub(crate) struct Attempts {
     last: Option<SystemTime>,
     next: Option<SystemTime>,
 }
@@ -91,8 +100,9 @@ enum State {
 /// With no file, the keys built into the server. With a file, what it holds, merged with the build.
 /// A file that does not read is renamed to `trust-anchors.toml.damaged`, and the start goes on
 /// from the build. The start writes the file where there was none, where it was damaged, or where
-/// the merge changed a key. `now` is the floored wall clock.
-pub(crate) fn open(state_root: &Path, now: SystemTime) -> Tracker {
+/// the merge changed a key. `now` is the floored wall clock. The times of the file go to the anchor
+/// task.
+pub(crate) fn open(state_root: &Path, now: SystemTime) -> (Tracker, Attempts) {
     let path = state_root.join(FILE);
     let (mut tracker, attempts, fresh) = match read(&path) {
         Ok(Some((tracker, attempts))) => (tracker, attempts, false),
@@ -132,7 +142,228 @@ pub(crate) fn open(state_root: &Path, now: SystemTime) -> Tracker {
             "no root key is trusted, so every answer that validation checks fails until a new build or file"
         );
     }
-    tracker
+    (tracker, attempts)
+}
+
+/// What the configuration treats as a supported algorithm, for the validator and for the tracker.
+pub(crate) fn support(server: &config::Server) -> Support {
+    Support::new(match server.dnssec_sha1() {
+        config::Sha1::Insecure => resolver::Sha1::Insecure,
+        config::Sha1::Validate => resolver::Sha1::Validate,
+    })
+}
+
+/// The anchor task: it refreshes the root's DNSKEY set by RFC 5011, writes the file after each
+/// refresh, and puts a change of the anchors in force.
+///
+/// It asks only while validation is on and the clock gate trusts the clock. The first refresh runs
+/// at once where the file names no next attempt, or one in the past. Otherwise it waits for that
+/// attempt, and never longer than one refresh interval, so a file written under a clock far ahead
+/// does not hold the task back. The wait is on the monotonic clock, so a jump of the wall clock
+/// does not move it.
+///
+/// The fetch waits on the network, so it runs on the runtime. The observation, the write and the
+/// flush run on the blocking pool, as the flushes of the NTA task do. The receiver is taken before
+/// the task starts, so a revision published between the spawn and the first read still wakes it.
+pub(crate) fn watch(
+    state_root: &Path,
+    (tracker, attempts): (Tracker, Attempts),
+    anchors: Arc<resolver::Anchors>,
+    service: DnsService,
+    live: Arc<config::Live>,
+    clock: Arc<ClockGate>,
+) {
+    let mut revisions = live.changed();
+    let mut task = Task {
+        path: state_root.join(FILE),
+        due: Instant::now() + first_wait(&tracker, attempts.next, SystemTime::now()),
+        tracker,
+        attempts,
+        validated: None,
+        anchors,
+    };
+    tokio::spawn(async move {
+        loop {
+            let snapshot = live.snapshot();
+            let on = snapshot.revision != config::Live::NOTHING_PUBLISHED
+                && snapshot.server.dnssec_validation();
+            let at = Instant::now();
+            let wake = if !on {
+                None
+            } else if clock.clock(SystemTime::now(), at).grace() {
+                Some(UNTRUSTED)
+            } else if at < task.due {
+                Some(task.due.saturating_duration_since(at))
+            } else {
+                task = refresh(task, &service, &live).await;
+                continue;
+            };
+            let slept = async {
+                match wake {
+                    Some(wake) => tokio::time::sleep(wake).await,
+                    None => std::future::pending().await,
+                }
+            };
+            tokio::select! {
+                () = slept => {}
+                changed = revisions.changed() => {
+                    if changed.is_err() {
+                        tracing::info!("the anchor task stopped, because no revision can follow");
+                        return;
+                    }
+                }
+            }
+        }
+    });
+}
+
+/// How long the first refresh after a start waits: nothing where `next` is `None` or in the past,
+/// and one refresh interval at the most.
+fn first_wait(tracker: &Tracker, next: Option<SystemTime>, now: SystemTime) -> Duration {
+    next.and_then(|next| next.duration_since(now).ok())
+        .map_or(Duration::ZERO, |left| left.min(tracker.refresh_after(now)))
+}
+
+/// What the anchor task holds between two refreshes.
+#[derive(Debug, Clone)]
+struct Task {
+    path: PathBuf,
+    tracker: Tracker,
+    attempts: Attempts,
+    /// When the next refresh is due.
+    due: Instant,
+    /// When the last validated set of this process arrived, for the credit of a pending key.
+    validated: Option<Instant>,
+    anchors: Arc<resolver::Anchors>,
+}
+
+/// One refresh: the fetch, then [`Task::settle`] on the blocking pool.
+///
+/// A fetch that did not start is not an attempt. It changes neither the tracker nor the file, and
+/// the task tries again at the retry time. The algorithm support is read after the fetch, so a
+/// reload of `dnssec_sha1` while it waits applies to this set. A settle that panics keeps the task
+/// as it was before the refresh, and tries again at the retry time too.
+async fn refresh(mut task: Task, service: &DnsService, live: &config::Live) -> Task {
+    let fetched = match service.root_keys().await {
+        RootKeys::Skipped => {
+            let retry = task.tracker.retry_after(SystemTime::now());
+            tracing::debug!(?retry, "the anchor task did not ask for the root's keys");
+            task.due = Instant::now() + retry;
+            return task;
+        }
+        RootKeys::Failed => None,
+        RootKeys::Fetched(set) => Some(set),
+    };
+    let support = support(&live.snapshot().server);
+    let (kept, flusher) = (task.clone(), service.clone());
+    let settled = tokio::task::spawn_blocking(move || {
+        task.settle(
+            fetched.as_ref(),
+            SystemTime::now(),
+            Instant::now(),
+            support,
+            &flusher,
+        );
+        task
+    })
+    .await;
+    match settled {
+        Ok(task) => task,
+        Err(_) => {
+            // A panic inside a change leaves it open, and an open change stops every later cache
+            // snapshot, which is the safe side: the flush that goes with it did not run.
+            tracing::error!(
+                "the anchor task failed a refresh and tries again later. If the anchors changed, no \
+                 cache snapshot is written until a restart"
+            );
+            let mut task = kept;
+            task.due = Instant::now() + task.tracker.retry_after(SystemTime::now());
+            task
+        }
+    }
+}
+
+impl Task {
+    /// Apply one fetch at `now`, and `at` on the monotonic clock: `fetched` is the root's key set,
+    /// or `None` where no set came back.
+    ///
+    /// The tracker observes the set, and the file is written, validated or not. Then a change of
+    /// the anchors is published, and a lost anchor flushes the whole cache before the change ends.
+    /// The write comes first, so a crash after it still knows a revocation. A write that fails
+    /// still publishes, because the tracker in memory is what the task knows.
+    fn settle(
+        &mut self,
+        fetched: Option<&RecordSet>,
+        now: SystemTime,
+        at: Instant,
+        support: Support,
+        service: &DnsService,
+    ) {
+        let before = self.tracker.clone();
+        let elapsed = self
+            .validated
+            .map(|last| at.saturating_duration_since(last));
+        let observed = fetched.map(|set| self.tracker.observe(now, elapsed, set, support));
+        let interval = match observed {
+            Some(Observed::Validated(_)) => {
+                self.validated = Some(at);
+                self.tracker.refresh_after(now)
+            }
+            _ => self.tracker.retry_after(now),
+        };
+        self.due = at + interval;
+        self.attempts = Attempts {
+            last: Some(now),
+            next: now.checked_add(interval),
+        };
+        if let Err(error) =
+            config::atomic::write(&self.path, &write(&self.tracker, self.attempts), MODE)
+        {
+            tracing::error!(%error, "the trust anchor file cannot be written, so a restart forgets this refresh");
+        }
+        match observed {
+            None => tracing::info!(
+                ?interval,
+                "no root key set came back, so the anchor task asks again later"
+            ),
+            Some(Observed::Spent(limit)) => tracing::warn!(
+                ?limit,
+                "a check of the root's key set ran out of its crypto budget, so nothing changed"
+            ),
+            Some(Observed::Unvalidated(_)) => tracing::warn!(
+                "no trusted key signed the root's key set, so only a revocation in it applied"
+            ),
+            Some(Observed::Validated(_)) => {}
+        }
+        let (old, new) = (before.anchors(), self.tracker.anchors());
+        if old.to_bytes() == new.to_bytes() {
+            return;
+        }
+        // Everything that can be worked out comes before the change begins, so that only the store
+        // and the flush run while it is open.
+        let lost = lost(&before, &self.tracker);
+        let change = self.anchors.change();
+        change.store(new);
+        if lost {
+            service.flush(&Flush::All);
+            tracing::warn!(
+                deleted = self.tracker.is_deleted(),
+                "a root key revoked itself, so it is no longer trusted and the cache was flushed"
+            );
+        } else if matches!(observed, Some(Observed::Validated(Effect::Added))) {
+            tracing::info!("a new root key passed its hold-down, so it is trusted now");
+        }
+        change.finish();
+    }
+}
+
+/// Whether `after` trusts less than `before`: a key `before` trusted that `after` does not, or a
+/// trust point deleted. Every secure answer in the cache descends from a root key set that one of
+/// the old anchors proved, possibly the one gone.
+fn lost(before: &Tracker, after: &Tracker) -> bool {
+    let kept = after.trusted_keys();
+    (after.is_deleted() && !before.is_deleted())
+        || before.trusted_keys().iter().any(|key| !kept.contains(key))
 }
 
 /// The tracker and the times the file holds, or `None` where there is no file.
@@ -349,7 +580,7 @@ mod tests {
     #[test]
     fn a_first_start_writes_the_built_in_keys() {
         let root = tempfile::tempdir().unwrap();
-        let tracker = open(root.path(), today());
+        let tracker = open(root.path(), today()).0;
         assert_eq!(tracker, Tracker::seeded(today()));
         let text = file(root.path());
         assert!(text.starts_with(HEADER), "{text}");
@@ -357,7 +588,7 @@ mod tests {
         assert!(text.contains("tag = 20326"), "{text}");
         assert!(text.contains("tag = 38696"), "{text}");
         assert!(text.contains("original_ttl = 172800"), "{text}");
-        assert_eq!(open(root.path(), today()), tracker);
+        assert_eq!(open(root.path(), today()).0, tracker);
     }
 
     /// Every state writes and reads back as it was, with the times of the task.
@@ -420,7 +651,7 @@ mod tests {
         .unwrap();
         let text = write(&tracker, Attempts::default());
         std::fs::write(root.path().join(FILE), &text).unwrap();
-        assert_eq!(open(root.path(), today()), tracker);
+        assert_eq!(open(root.path(), today()).0, tracker);
         assert_eq!(file(root.path()), text);
         assert!(!root.path().join(DAMAGED).exists());
     }
@@ -438,7 +669,7 @@ mod tests {
             Tracker::restore(keys, false, None, Ttl::new(172_800).unwrap(), None).unwrap();
         let text = write(&tracker, Attempts::default());
         std::fs::write(root.path().join(FILE), &text).unwrap();
-        let opened = open(root.path(), today());
+        let opened = open(root.path(), today()).0;
         assert!(opened.trusted_keys().is_empty());
         assert!(!opened.is_deleted());
         assert_eq!(file(root.path()), text);
@@ -464,7 +695,7 @@ mod tests {
             next: None,
         };
         std::fs::write(root.path().join(FILE), write(&older, attempts)).unwrap();
-        let tracker = open(root.path(), today());
+        let tracker = open(root.path(), today()).0;
         assert_eq!(
             tracker.keys(),
             &[(first, KeyState::Valid), (second, KeyState::Valid)]
@@ -493,7 +724,7 @@ mod tests {
             let root = tempfile::tempdir().unwrap();
             std::fs::write(root.path().join(FILE), &text).unwrap();
             assert_eq!(
-                open(root.path(), today()),
+                open(root.path(), today()).0,
                 Tracker::seeded(today()),
                 "{text}"
             );
@@ -553,7 +784,7 @@ mod tests {
         let valid = write(&Tracker::seeded(today()), Attempts::default());
         std::fs::write(&elsewhere, &valid).unwrap();
         std::os::unix::fs::symlink(&elsewhere, root.path().join(FILE)).unwrap();
-        assert_eq!(open(root.path(), today()), Tracker::seeded(today()));
+        assert_eq!(open(root.path(), today()).0, Tracker::seeded(today()));
         assert!(
             std::fs::symlink_metadata(root.path().join(DAMAGED))
                 .unwrap()
@@ -578,8 +809,269 @@ mod tests {
             "x".repeat(usize::try_from(LIMIT).unwrap())
         );
         std::fs::write(root.path().join(FILE), &text).unwrap();
-        assert_eq!(open(root.path(), today()), Tracker::seeded(today()));
+        assert_eq!(open(root.path(), today()).0, Tracker::seeded(today()));
         assert!(root.path().join(DAMAGED).exists());
+    }
+
+    /// A whole second near the clock of this machine, which the signatures of `Signed` hold at, so
+    /// a time reads back from the file as it was.
+    fn about_now() -> SystemTime {
+        let seconds = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap()
+            .as_secs();
+        UNIX_EPOCH + Duration::from_secs(seconds)
+    }
+
+    /// A tracker that trusts the key of `root` alone.
+    fn trusting(root: &resolver::testing::Signed) -> Tracker {
+        Tracker::restore(
+            vec![(AnchorKey::of(&root.dnskey), KeyState::Valid)],
+            false,
+            None,
+            Ttl::new(172_800).unwrap(),
+            None,
+        )
+        .unwrap()
+    }
+
+    fn set(records: Vec<dns_proto::Record<'static>>) -> RecordSet {
+        let (keys, signatures) = records
+            .into_iter()
+            .partition(|record| record.record_type() == dns_proto::RecordType::DNSKEY);
+        RecordSet::new(keys)
+            .unwrap()
+            .with_signatures(signatures)
+            .unwrap()
+    }
+
+    fn task(path: PathBuf, tracker: Tracker) -> Task {
+        Task {
+            path,
+            anchors: Arc::new(resolver::Anchors::new(tracker.anchors())),
+            tracker,
+            attempts: Attempts::default(),
+            due: Instant::now(),
+            validated: None,
+        }
+    }
+
+    /// The anchors the task put in force, where no change of them runs.
+    fn in_force(task: &Task) -> Option<Vec<u8>> {
+        task.anchors.unchanged(resolver::TrustAnchors::to_bytes)
+    }
+
+    /// The first refresh after a start waits for the next attempt the file names, and one refresh
+    /// interval at the most. With no attempt named, or one in the past, it runs at once.
+    #[test]
+    fn the_first_refresh_waits_for_the_file() {
+        let tracker = Tracker::seeded(today());
+        let minute = Duration::from_secs(60);
+        assert_eq!(first_wait(&tracker, None, today()), Duration::ZERO);
+        assert_eq!(
+            first_wait(&tracker, Some(today() - minute), today()),
+            Duration::ZERO
+        );
+        assert_eq!(
+            first_wait(&tracker, Some(today() + minute), today()),
+            minute
+        );
+        let far = today() + Duration::from_secs(365 * DAY);
+        assert_eq!(
+            first_wait(&tracker, Some(far), today()),
+            tracker.refresh_after(today()),
+            "a file written under a clock far ahead"
+        );
+    }
+
+    /// A set a trusted key signed moves the tracker, and the file says so. The next refresh is a
+    /// refresh interval away, the anchors stay, and nothing is flushed.
+    #[test]
+    fn a_validated_set_is_written_and_waits_one_refresh() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = resolver::testing::Signed::around_now(".");
+        let mut task = task(dir.path().join(FILE), trusting(&root));
+        let before = in_force(&task);
+        let service = DnsService::new();
+        let seen = service.flushes().seen();
+        let (now, at) = (about_now(), Instant::now());
+        task.settle(
+            Some(&set(root.key_set())),
+            now,
+            at,
+            Support::default(),
+            &service,
+        );
+        let refresh = task.tracker.refresh_after(now);
+        assert_eq!(task.tracker.last_success(), Some(now));
+        assert_eq!(task.validated, Some(at));
+        assert_eq!(task.due, at + refresh);
+        let (read, attempts) = parse(toml::from_str(&file(dir.path())).unwrap()).unwrap();
+        assert_eq!(read, task.tracker);
+        assert_eq!(
+            attempts,
+            Attempts {
+                last: Some(now),
+                next: Some(now + refresh)
+            }
+        );
+        assert_eq!(in_force(&task), before);
+        assert!(!service.flushes().since(seen));
+
+        // The second set credits the monotonic time since the first.
+        let later = at + Duration::from_secs(60);
+        task.settle(
+            Some(&set(root.key_set())),
+            now,
+            later,
+            Support::default(),
+            &service,
+        );
+        assert_eq!(task.validated, Some(later));
+    }
+
+    /// No set is a failed refresh: the file records the attempt, the tracker keeps its last
+    /// success, and the next refresh is a retry interval away.
+    #[test]
+    fn no_set_is_written_and_waits_one_retry() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = resolver::testing::Signed::around_now(".");
+        let mut task = task(dir.path().join(FILE), trusting(&root));
+        let (now, at) = (about_now(), Instant::now());
+        task.settle(None, now, at, Support::default(), &DnsService::new());
+        let retry = task.tracker.retry_after(now);
+        assert_eq!(task.tracker.last_success(), None);
+        assert_eq!(task.validated, None);
+        assert_eq!(task.due, at + retry);
+        let (_, attempts) = parse(toml::from_str(&file(dir.path())).unwrap()).unwrap();
+        assert_eq!(
+            attempts,
+            Attempts {
+                last: Some(now),
+                next: Some(now + retry)
+            }
+        );
+    }
+
+    /// A key that revokes itself leaves the anchors. The file says so, the new anchors are in
+    /// force, the cache is flushed, and the change ends, so a snapshot can run again. A file that
+    /// cannot be written still leaves the new anchors in force.
+    #[test]
+    fn a_revocation_is_written_published_and_flushed() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = resolver::testing::Signed::around_now(".");
+        let paths = [dir.path().join(FILE), dir.path().join("missing").join(FILE)];
+        for path in paths {
+            let mut task = task(path.clone(), trusting(&root));
+            let service = DnsService::new();
+            let seen = service.flushes().seen();
+            task.settle(
+                Some(&set(root.revoked_key_set())),
+                about_now(),
+                Instant::now(),
+                Support::default(),
+                &service,
+            );
+            assert!(task.tracker.is_deleted(), "the last anchor revoked itself");
+            assert!(task.tracker.trusted_keys().is_empty());
+            assert_eq!(
+                in_force(&task),
+                Some(task.tracker.anchors().to_bytes()),
+                "{}",
+                path.display()
+            );
+            assert!(service.flushes().since(seen));
+            if path.exists() {
+                let text = std::fs::read_to_string(&path).unwrap();
+                assert!(text.contains("deleted = true"), "{text}");
+                assert!(text.contains("state = \"revoked\""), "{text}");
+            }
+        }
+    }
+
+    /// A pending key that passes its hold-down joins the anchors. The new anchors are in force, the
+    /// change ends, and nothing is flushed, because the anchors trust more than before.
+    #[test]
+    fn a_key_past_its_hold_down_is_published_without_a_flush() {
+        use dns_proto::{Algorithm, Class, DnskeyFlags, Name, RData, Record};
+        let dir = tempfile::tempdir().unwrap();
+        let root = resolver::testing::Signed::around_now(".");
+        let new = Dnskey::new(
+            DnskeyFlags::new(257),
+            Dnskey::PROTOCOL,
+            Algorithm::ED25519,
+            vec![7; 32],
+        );
+        let hold_down = Duration::from_secs(30 * DAY);
+        let tracker = Tracker::restore(
+            vec![
+                (AnchorKey::of(&root.dnskey), KeyState::Valid),
+                (
+                    AnchorKey::of(&new),
+                    KeyState::AddPend {
+                        first_seen: about_now() - hold_down,
+                        hold_down,
+                        credit: hold_down - Duration::from_secs(60),
+                        introduced_by: vec![AnchorKey::of(&root.dnskey)],
+                    },
+                ),
+            ],
+            false,
+            None,
+            Ttl::new(172_800).unwrap(),
+            None,
+        )
+        .unwrap();
+        let mut task = task(dir.path().join(FILE), tracker);
+        let before = in_force(&task);
+        let at = Instant::now();
+        task.validated = Some(at);
+        let service = DnsService::new();
+        let seen = service.flushes().seen();
+        let key = |dnskey: &Dnskey<'static>| {
+            Record::new(
+                Name::root(),
+                Class::IN,
+                Ttl::new(3_600).unwrap(),
+                RData::Dnskey(dnskey.clone()),
+            )
+        };
+        let records = root.sign(vec![key(&root.dnskey), key(&new)]);
+        task.settle(
+            Some(&set(records)),
+            about_now(),
+            at + Duration::from_secs(3_600),
+            Support::default(),
+            &service,
+        );
+        assert!(task.tracker.anchors().trusts(&new));
+        assert_ne!(in_force(&task), before);
+        assert_eq!(in_force(&task), Some(task.tracker.anchors().to_bytes()));
+        assert!(!service.flushes().since(seen));
+    }
+
+    /// A fetch that does not start is not an attempt: no file, no change of the tracker, and the
+    /// next try is a retry interval away.
+    #[tokio::test]
+    async fn a_skipped_fetch_is_not_an_attempt() {
+        let dir = tempfile::tempdir().unwrap();
+        let tracker = Tracker::seeded(today());
+        let task = task(dir.path().join(FILE), tracker.clone());
+        let start = Instant::now();
+        let live = config::Live::new(config::Snapshot::new(
+            1,
+            config::Node::default(),
+            config::Server::default(),
+            config::Blocking::default(),
+            config::clients::Checked::default(),
+            std::collections::BTreeMap::new(),
+            std::sync::Arc::default(),
+        ));
+        let task = refresh(task, &DnsService::new(), &live).await;
+        assert_eq!(task.tracker, tracker);
+        assert_eq!(task.attempts, Attempts::default());
+        assert!(task.due >= start + Duration::from_secs(3_600));
+        assert!(!dir.path().join(FILE).exists());
     }
 
     /// The file is private to the service account and its group, as the configuration is.
