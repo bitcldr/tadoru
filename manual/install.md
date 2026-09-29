@@ -204,6 +204,63 @@ recursion.
 This list is not a firewall rule. A client that asks another resolver never reaches this
 server, and the rule that stops that client belongs on your router.
 
+## The time client
+
+The server needs a file that says a time client set the clock. A signed name is judged against
+the clock, and a board with no clock battery, such as a Raspberry Pi, starts in 1970. So until
+that file appears, the server does not trust the clock.
+
+While the clock is not trusted, the names of the time servers answer without validation, so the
+time client can reach them. That lasts for `clock_grace_minutes`, 10 minutes by default. After
+that time the server uses a clock that reads later than the build of this binary. An earlier clock
+is wrong for certain. The names of the time servers then keep their answers, and every other signed
+name fails until the clock is set.
+
+| Time client       | What to do                                                                       |
+| ----------------- | -------------------------------------------------------------------------------- |
+| systemd-timesyncd | Nothing. It writes `/run/systemd/timesync/synchronized`, the default file        |
+| chrony            | Install the unit below, and name its file in `clock_synchronized_file`           |
+| A container       | Mount the directory of the host's file read-only                                 |
+| None              | Set `clock_synchronized_file = ""` and `clock_grace_minutes = 0`                 |
+
+chrony writes no such file, so `packaging/ariadne-clock-chrony.service` writes one. It waits with
+`chronyc waitsync` and then creates `/run/ariadne-clock/synchronized`.
+
+```bash
+sudo cp packaging/ariadne-clock-chrony.service /etc/systemd/system/
+sudo systemctl daemon-reload
+sudo systemctl enable --now ariadne-clock-chrony
+```
+
+Then name the file in `node.toml`:
+
+```toml
+clock_synchronized_file = "/run/ariadne-clock/synchronized"
+```
+
+A container reads the clock of its host, so the host's time client is the one that counts. Mount
+the directory of the host's file at the same path, read-only. `packaging/compose.yaml` mounts the
+directory of systemd-timesyncd. With `docker run`, add this flag:
+
+```bash
+-v /run/systemd/timesync:/run/systemd/timesync:ro
+```
+
+On a host with chrony, mount `/run/ariadne-clock` in the same way. A file created later in the
+mounted directory appears inside the container. A directory that is deleted and made again does
+not. If the file never appears inside the container, restart the container.
+
+Every name that your time client asks for must be in `clock_grace_names`. Read the names from
+`/etc/systemd/timesyncd.conf` or `/etc/chrony/chrony.conf`. The default holds the NTP Pool, which
+covers the pools of Debian, Raspberry Pi OS and Fedora, and the public servers of most operating
+systems. A time client with NTS (Network Time Security) also asks for its key server, and that
+name needs an entry too.
+
+Do not make the server wait for the time. Do not add `After=time-sync.target` to its unit. The
+server can be the resolver that the time client asks, and then each of the two waits for the
+other. `ariadne health` says what the server thinks of the clock, and
+[troubleshooting.md](troubleshooting.md) says what each state means.
+
 ## Ask it something
 
 A new install holds no name and forwards to nobody, so every name answers NXDOMAIN. Give it

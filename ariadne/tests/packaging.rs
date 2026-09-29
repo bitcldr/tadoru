@@ -333,6 +333,104 @@ fn the_compose_file_uses_the_deployment_that_answers() {
     );
 }
 
+/// The container sees the host's witness file at the path the server reads by default.
+///
+/// A container shares the host's clock, so the host's time client is the one that sets it. Without
+/// the mount the file never appears inside, and every start waits out the whole grace window.
+#[test]
+fn the_compose_file_mounts_the_witness_of_the_default() {
+    let file = packaged("compose.yaml");
+    let witness = config::Node::default()
+        .clock_synchronized_file()
+        .expect("the default names a witness file")
+        .to_path_buf();
+    let directory = witness
+        .parent()
+        .expect("the witness file is inside a directory")
+        .display()
+        .to_string();
+    let mount = format!("- {directory}:{directory}:ro");
+    assert!(
+        live(&file).contains(&mount.as_str()),
+        "the example does not mount `{directory}` read-only, where the default witness is"
+    );
+}
+
+/// The unit of this server never waits for the time.
+///
+/// The server can be the resolver that the time client asks for the names of its time servers. An
+/// `After=time-sync.target` with `systemd-time-wait-sync.service` enabled then waits for the time,
+/// and the time waits for this server.
+#[test]
+fn the_unit_does_not_wait_for_the_time() {
+    let unit = packaged("ariadne.service");
+    for line in live(&unit) {
+        assert!(
+            !line.contains("time-sync.target") && !line.contains("ariadne-clock"),
+            "`{line}` makes the server wait for a time client that can need the server"
+        );
+    }
+}
+
+/// The chrony unit creates its file only after chrony set the clock, and no boot waits for it.
+#[test]
+fn the_chrony_unit_writes_its_file_after_the_clock_is_set() {
+    let unit = packaged("ariadne-clock-chrony.service");
+
+    // A oneshot unit holds up the boot target until chrony set the clock. A simple unit with
+    // `RemainAfterExit` stays active once it ends, so systemd keeps its runtime directory.
+    assert_eq!(setting(&unit, "Type").as_deref(), Some("simple"));
+    assert_eq!(setting(&unit, "RemainAfterExit").as_deref(), Some("yes"));
+    assert_eq!(
+        setting(&unit, "RuntimeDirectory").as_deref(),
+        Some("ariadne-clock")
+    );
+
+    // One command, with `&&`, so the file comes after the wait and only on its success. An
+    // `ExecStartPost` of a simple unit runs when the process starts, which is before the wait ends.
+    let start = setting(&unit, "ExecStart").expect("the unit has an ExecStart");
+    let wait = start.find("waitsync").expect("the unit waits for chrony");
+    let touch = start
+        .find("&& exec touch /run/ariadne-clock/synchronized")
+        .expect("the unit creates the witness file after the wait succeeds");
+    assert!(wait < touch, "`{start}` creates the file before the wait");
+    assert!(setting(&unit, "ExecStartPost").is_none());
+
+    // Nothing in the server waits for this unit, and this unit does not order itself before the
+    // server either.
+    for line in live(&unit) {
+        assert!(
+            !line.contains("ariadne.service"),
+            "`{line}` ties the server to the time"
+        );
+    }
+}
+
+/// The image build takes the commit time, so the clock floor of an image is that of its commit.
+#[test]
+fn the_image_build_takes_the_commit_time() {
+    let file = packaged("Dockerfile");
+    let lines = live(&file);
+    let argument = lines
+        .iter()
+        .position(|line| *line == "ARG SOURCE_DATE_EPOCH")
+        .expect("the build stage declares SOURCE_DATE_EPOCH, or the argument never reaches cargo");
+    let build = lines
+        .iter()
+        .position(|line| line.starts_with("RUN cargo build"))
+        .expect("the image builds the binary");
+    // An ARG belongs to the stage of the FROM before it, and a RUN sees only those of its own
+    // stage. So the argument comes after the last FROM before the build.
+    let stage = lines[..build]
+        .iter()
+        .rposition(|line| line.starts_with("FROM "))
+        .expect("the build is inside a stage");
+    assert!(
+        stage < argument && argument < build,
+        "the argument is declared outside the stage that builds the binary"
+    );
+}
+
 /// The installer stops before starting the service, and says where the token is.
 #[test]
 fn the_installer_does_not_start_the_service() {

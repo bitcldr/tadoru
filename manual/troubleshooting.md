@@ -860,6 +860,64 @@ dig +cd +dnssec @127.0.0.1 dnssec-failed.org A
 That answer carries the data and the same code, with the AD bit clear. A code from an upstream
 never reaches the client. The server reads its own checks and sends its own codes.
 
+## Signed names fail, and the server does not trust the clock
+
+A signature is valid between two times, so the server needs a correct clock. It trusts the clock
+once a time client set it. Until then, a signature time that fails gives SERVFAIL with code 14,
+and the names of the time servers answer with code 5. [install.md](install.md) says how the server
+learns that a time client set the clock.
+
+`ariadne health` names the clock while the server does not trust it:
+
+```
+ok, revision 12, 3 of 3 blocklists serving, clock unconfirmed: time servers answer unvalidated
+```
+
+The `clock` object of `ariadne health --json` holds the whole report:
+
+| Field        | What it says                                                              |
+| ------------ | ------------------------------------------------------------------------- |
+| `state`      | `wrong`, `unconfirmed`, `synchronized` or `assumed`, from the table below |
+| `grace`      | `true` while the time servers answer without validation                   |
+| `witnessed`  | `true` once the file that says a time client set the clock appeared       |
+| `now`        | The clock of this server, in seconds since 1970                           |
+| `floor`      | The earliest time this build accepts, in seconds since 1970               |
+| `grace_left` | The seconds left before `assumed`. Only `unconfirmed` has this field      |
+| `graced`     | The answers that a time server got without validation, since the start    |
+| `refused`    | The SERVFAILs that the clock caused, since the start                      |
+
+Under `assumed`, `refused` counts each answer whose signatures failed on their times.
+
+| State          | What it means                                                           | What to do                                                                  |
+| -------------- | ----------------------------------------------------------------------- | --------------------------------------------------------------------------- |
+| `unconfirmed`  | No time client set the clock yet, and `clock_grace_minutes` did not end | Wait. If the state becomes `assumed`, read the log of the time client       |
+| `wrong`        | The clock reads earlier than the build of this binary                   | Set the clock. Read the case of `witnessed` below                           |
+| `synchronized` | A time client set the clock                                             | Nothing                                                                     |
+| `assumed`      | `clock_grace_minutes` ended with no file from a time client             | Make sure that the clock is correct. A `refused` that climbs says it is not |
+
+The text of code 14 says which case holds:
+
+```
+; EDE: 14 (Not Ready): (a signature time failed, and no time client has set the clock yet)
+; EDE: 14 (Not Ready): (the clock reads earlier than this build, so no signature can be judged)
+```
+
+The first is `unconfirmed`. The signature can be correct, and the clock can be wrong, so the
+server gives no verdict. Ask again after the time client sets the clock. The second is `wrong`.
+No signature can be judged against that clock, so set it.
+
+A time server that answers with code 5 is the grace policy at work. The text is
+`not validated: no time client has set the clock yet` or
+`not validated: the clock reads earlier than this build`. The answer carries no AD bit. The code
+stops once a time client sets the clock.
+
+A `wrong` state with `witnessed` set to `true` is a conflict. A time client set the clock, and
+the clock still reads earlier than this build. The log says
+`a time client set the clock and it reads earlier than this build, so one of the two times is
+wrong`. Either the time client got a wrong time, or the build machine had a clock in the future.
+Compare `now` with a clock you trust. If `now` is correct, build the binary again on a machine
+with a correct clock.
+
 ## A start with an empty cache although a snapshot is there
 
 The server loads `cache/snapshot.bin` after a start, and a file it refuses costs one start with
