@@ -149,6 +149,10 @@ it drops a record. `core` turns a validation state into a code. `pipeline` decid
 and puts them all on the response. `state` keeps the codes in the query log row, and `api` returns
 them.
 
+Part of this landed. The option, the writer, the mapping in `core` and codes 18 and 20 on the wire
+are built. The other codes of the table below are not sent yet, and the tasks list them. So
+[RFC 8914](https://datatracker.ietf.org/doc/html/rfc8914) is `partial` in the index.
+
 ### The option in `dns-proto`
 
 A new module `ede.rs`, beside `ecs.rs`, and with the same shape:
@@ -352,7 +356,7 @@ This is the whole list. A code that is not in this table is not sent.
 | 12   | A bogus answer, because a denial has no proof                                                                      | none                                                           |
 | 14   | The SERVFAIL the clock gate gives a name outside the grace names                                                   | The refusal text of `05-clock-sanity-gate.md`                  |
 | 15   | A blocked answer that holds no record: `nxdomain`, `nodata`, and the two built-in answers                          | The block report, where `block_report` is on                   |
-| 18   | The REFUSED for a client outside `allow_recursion`                                                                 | none                                                           |
+| 18   | The REFUSED for a client outside `allow_recursion`, over a connection only                                         | none                                                           |
 | 19   | A stale NXDOMAIN                                                                                                   | none                                                           |
 | 20   | The REFUSED for RD clear, and the NXDOMAIN of a server with no upstream                                            | none                                                           |
 | 27   | An answer that is Insecure because of an NSEC3 iteration count (`Unsigned::Iterations`)                            | none                                                           |
@@ -414,7 +418,7 @@ passed: Vec<ariadne_core::NegativeAnchor>,
 ```
 
 Each code is pushed where the fact that causes it is known, as `blocked`, `costly` and `limited`
-are today:
+are today. `Answer::with_extended` pushes a code with no text:
 
 - `Answer::blocked`, `built_in_answer` and `cloaked` push code 4 or 15.
 - `decide` pushes code 18 on the REFUSED for a client outside `allow_recursion`.
@@ -616,6 +620,13 @@ Section 4.21 also lists "not configured for recursion" as a case for code 20. A 
 list is that case from its own side. Code 18 is chosen there because it names the reason exactly.
 The server does recurse, and not for this client.
 
+Code 18 goes over a connection only: TCP, TLS, HTTPS and QUIC. The refusal over UDP carries none.
+`11-first-deploy-safety.md` holds that a refusal to a stranger is no larger than its query. A
+stranger is not rate limited, and the source of a datagram can be forged. The code adds six octets,
+so the UDP refusal made this server an amplifier (RFC 5358). A connection proves the address, so
+the code costs nothing there. Review found it. Code 20 goes on every transport, because a client
+that gets it is on the list, and the rate limit counts its queries.
+
 ### The stale codes
 
 `from_cache` builds the answer from a stale read. A stale answer with records, and a stale NODATA,
@@ -743,22 +754,24 @@ SERVFAIL.
 - [x] `core`: `Validation::extended_error`, a `match` with no wildcard arm, and one test per row of
       the mapping (needs the states from `01-chain-of-trust.md` and `Clock` from
       `05-clock-sanity-gate.md`). `Fault::Budget` carries its `CryptoLimit` for the text of code 6.
-- [ ] `pipeline`: `Answer::extended` and `Answer::passed`, empty in `Answer::code` and in every
+- [x] `pipeline`: `Answer::extended` and `Answer::passed`, empty in `Answer::code` and in every
       constructor. `handle` writes the codes into the OPT record after the client subnet option. A
       test holds that a query with no OPT record gets none, and that a code changes no response
-      code and no flag. A query with CD set gets no code for `Indeterminate(Undecided::Clock)`,
-      because the gate gives it none (`05-clock-sanity-gate.md`). `Validation::extended_error`
-      does not know the CD bit, so `handle` skips that state, and a test holds it.
+      code and no flag.
 - [ ] Code 4 or 15 in `Answer::blocked`, `built_in_answer` and `cloaked`, chosen by whether the
       answer holds records, with the report as text where `block_report` is on. The text is built
       only where the query carries an OPT record. The blocked path measured before and after, with
       the result in `docs/99-reference/benchmarks.md`.
-- [ ] Code 18 on the REFUSED of `decide` for a client outside `allow_recursion`. Code 20 on the
+- [x] Code 18 on the REFUSED of `decide` for a client outside `allow_recursion`, over a connection
+      only. Code 20 on the
       REFUSED of `ask_elsewhere` for RD clear, and on its NXDOMAIN where no upstream exists.
 - [ ] Codes 3 and 19 in `from_cache` for `Source::Stale`. Tick the task for them in
       `06-advanced-cache/01-serve-stale.md` in the same commit.
 - [ ] The validation code in `from_cache` and on the answer of a resolution, forwarded and walked
-      (needs `01-chain-of-trust.md`).
+      (needs `01-chain-of-trust.md`). A query with CD set gets no code for
+      `Indeterminate(Undecided::Clock)`, because the gate gives it none (`05-clock-sanity-gate.md`).
+      `Validation::extended_error` does not know the CD bit, so its caller skips that state, and a
+      test holds it.
 - [ ] Code 33 in `handle`, from `Answer::passed` and from `NegativeAnchors::covering` over the names
       of `chain_of`, never for a name a zone of this server answers. The text is the suffix, the
       end time and the note, and the suffix is the kept part (needs `04-trust-anchors.md`).
@@ -773,7 +786,8 @@ SERVFAIL.
 - [ ] `dns_extended_errors_total{code}` in `pipeline::telemetry`, counted from the codes the writer
       kept.
 - [ ] `manual/troubleshooting.md`: a section that lists every code in the table above, what it
-      means for the operator, and what to do. It names code 33 as the NTA the operator set.
+      means for the operator, and what to do. It names code 33 as the NTA the operator set. Codes
+      18 and 20 are there already, in the sections on the refusals they explain.
 - [ ] `manual/blocking.md`: a blocked answer carries code 4 or 15, and its text follows
       `block_report`.
 - [ ] `docs/00-project/03-rfc-index.md`: RFC 8914 and draft-farrokhi-dnsop-ede-nta move to
@@ -814,8 +828,9 @@ against the constants of `ede.rs` (`06-rust-style.md`).
   and `nodata` it carries code 15. An MX question under `zero` gets an empty answer and code 15.
   With `block_report` off each one carries its code with no text. A query with no OPT record gets
   no option.
-- A client outside `allow_recursion` gets REFUSED with code 18. A query with RD clear for a name
-  nobody holds gets REFUSED with code 20.
+- A client outside `allow_recursion` gets REFUSED with code 18 over TCP, and REFUSED with no code
+  over UDP, no larger than the query. A query with RD clear for a name nobody holds gets REFUSED
+  with code 20.
 - A stale answer carries code 3, a stale NODATA code 3, and a stale NXDOMAIN code 19 alone.
 - A name under an NTA with a note carries code 33 with the suffix, the end time and the note. A name
   under a `[[forward]]` with `dnssec = "insecure"` carries nothing. An alias from a validated name
