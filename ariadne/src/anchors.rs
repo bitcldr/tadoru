@@ -367,8 +367,7 @@ struct Task {
 ///
 /// A fetch that did not start is not an attempt. It changes neither the tracker nor the file, and
 /// the task tries again at the retry time. The algorithm support is read after the fetch, so a
-/// reload of `dnssec_sha1` while it waits applies to this set. A settle that panics keeps the task
-/// as it was before the refresh, and tries again at the retry time too.
+/// reload of `dnssec_sha1` while it waits applies to this set.
 async fn refresh(mut task: Task, service: &DnsService, live: &config::Live) -> Task {
     let fetched = match service.root_keys().await {
         RootKeys::Skipped => {
@@ -382,8 +381,8 @@ async fn refresh(mut task: Task, service: &DnsService, live: &config::Live) -> T
         RootKeys::Fetched(set) => Some(set),
     };
     let support = support(&live.snapshot().server);
-    let (kept, flusher) = (task.clone(), service.clone());
-    let settled = tokio::task::spawn_blocking(move || {
+    let flusher = service.clone();
+    blocking(task, move |task| {
         task.settle(
             fetched.as_ref(),
             SystemTime::now(),
@@ -391,6 +390,17 @@ async fn refresh(mut task: Task, service: &DnsService, live: &config::Live) -> T
             support,
             &flusher,
         );
+    })
+    .await
+}
+
+/// Run `settle` on `task` on the blocking pool. A `settle` that panics keeps the task as it was
+/// before, and the task tries again at the retry time.
+async fn blocking(task: Task, settle: impl FnOnce(&mut Task) + Send + 'static) -> Task {
+    let kept = task.clone();
+    let settled = tokio::task::spawn_blocking(move || {
+        let mut task = task;
+        settle(&mut task);
         task
     })
     .await;
@@ -1322,6 +1332,270 @@ mod tests {
         local
     }
 
+    /// A service that validates with the key of `root`, and forwards to a [`root_upstream`] that
+    /// answers with `records`. `DnsService::root_keys` asks only where validation is on.
+    async fn root_service(
+        root: &resolver::testing::Signed,
+        records: Vec<dns_proto::Record<'static>>,
+    ) -> DnsService {
+        let upstream = root_upstream(records).await;
+        let clock = ClockGate::new(UNIX_EPOCH, Instant::now(), Duration::ZERO);
+        clock.witness();
+        let service = DnsService::new();
+        service.reload(
+            1,
+            pipeline::Settings {
+                forwarding: pipeline::Forwarding::to(vec![pipeline::Upstream::udp([upstream])]),
+                dnssec: Some(Arc::new(resolver::Validator {
+                    anchors: Arc::new(resolver::Anchors::new(root.anchor())),
+                    chain: Arc::default(),
+                    clock: Arc::new(clock),
+                    grace_names: Vec::new(),
+                    negative: Arc::default(),
+                    support: Support::default(),
+                    failure_ttl: Duration::from_secs(60),
+                })),
+                ..pipeline::Settings::default()
+            },
+        );
+        service
+    }
+
+    /// A published revision of `server.toml` as `text` gives it.
+    fn revision(revision: u64, text: &str) -> config::Snapshot {
+        let raw: config::raw::Server = toml::from_str(text).unwrap();
+        config::Snapshot::new(
+            revision,
+            config::Node::default(),
+            config::Server::validate(raw, Path::new("server.toml")).unwrap(),
+            config::Blocking::default(),
+            config::clients::Checked::default(),
+            std::collections::BTreeMap::new(),
+            Arc::default(),
+        )
+    }
+
+    /// The attempts as the file keeps them, in whole seconds. `refresh` reads the wall clock itself,
+    /// so its times hold the part of a second that the file drops.
+    fn whole(attempts: Attempts) -> Attempts {
+        let whole = |time: Option<SystemTime>| {
+            time.map(|time| {
+                let seconds = time.duration_since(UNIX_EPOCH).unwrap().as_secs();
+                UNIX_EPOCH + Duration::from_secs(seconds)
+            })
+        };
+        Attempts {
+            last: whole(attempts.last),
+            next: whole(attempts.next),
+        }
+    }
+
+    /// A fetch that brings no set back is a failed refresh. `refresh` settles it: the file records
+    /// the attempt, the report names the problem, and the next try is a retry interval away.
+    #[tokio::test]
+    async fn a_refresh_with_no_set_waits_one_retry() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = resolver::testing::Signed::around_now(".");
+        let service = root_service(&root, Vec::new()).await;
+        assert_eq!(service.root_keys().await, RootKeys::Failed);
+        let start = Instant::now();
+        let task = task(dir.path().join(FILE), trusting(&root));
+        let task = refresh(task, &service, &config::Live::new(revision(1, ""))).await;
+        let retry = task.tracker.retry_after(SystemTime::now());
+        assert!(task.due >= start + retry && task.due <= Instant::now() + retry);
+        assert_eq!(task.validated, None);
+        assert_eq!(task.tracker.last_success(), None);
+        assert!(task.attempts.last.is_some());
+        let (_, attempts) = parse(toml::from_str(&file(dir.path())).unwrap()).unwrap();
+        assert_eq!(attempts, whole(task.attempts));
+        assert_eq!(task.report.load().problem, Some(AnchorProblem::NoKeySet));
+    }
+
+    /// The key set of `root` with the TTL of the real root, two days. Its signature ends in a day,
+    /// so a refresh interval is 12 hours and a retry interval is 2.4 hours. With the one hour TTL
+    /// of `Signed::key_set`, both are the floor of one hour, and a test cannot tell them apart.
+    fn long_key_set(root: &resolver::testing::Signed) -> Vec<dns_proto::Record<'static>> {
+        root.sign(vec![dns_proto::Record::new(
+            dns_proto::Name::root(),
+            dns_proto::Class::IN,
+            Ttl::new(172_800).unwrap(),
+            dns_proto::RData::Dnskey(root.dnskey.clone()),
+        )])
+    }
+
+    /// A set that a trusted key signed settles through `refresh`: the tracker records the success,
+    /// the file says so, and the next refresh is a refresh interval away.
+    #[tokio::test]
+    async fn a_refresh_with_a_validated_set_waits_one_refresh() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = resolver::testing::Signed::around_now(".");
+        let service = root_service(&root, long_key_set(&root)).await;
+        let start = Instant::now();
+        let task = task(dir.path().join(FILE), trusting(&root));
+        let task = refresh(task, &service, &config::Live::new(revision(1, ""))).await;
+        let now = SystemTime::now();
+        let refresh = task.tracker.refresh_after(now);
+        assert_ne!(
+            refresh,
+            task.tracker.retry_after(now),
+            "the two intervals differ"
+        );
+        assert!(task.due >= start + refresh && task.due <= Instant::now() + refresh);
+        assert!(task.validated.is_some());
+        assert!(task.tracker.last_success().is_some());
+        let (read, attempts) = parse(toml::from_str(&file(dir.path())).unwrap()).unwrap();
+        assert_eq!(read.keys(), task.tracker.keys());
+        assert_eq!(
+            read.last_success(),
+            whole(task.attempts).last,
+            "the success is the attempt"
+        );
+        assert_eq!(attempts, whole(task.attempts));
+        let published = task.report.load();
+        assert_eq!(published.problem, None);
+        assert_eq!(published.last_success, task.tracker.last_success());
+    }
+
+    /// A `settle` that panics leaves the task as it was before the refresh, whatever it changed
+    /// first, and the next try is a retry interval away.
+    #[tokio::test]
+    async fn a_settle_that_panics_keeps_the_task() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = resolver::testing::Signed::around_now(".");
+        let before = task(dir.path().join(FILE), trusting(&root));
+        let start = Instant::now();
+        let task = blocking(before.clone(), |task| {
+            task.tracker = Tracker::seeded(today());
+            task.validated = Some(Instant::now());
+            task.attempts.last = Some(today());
+            panic!("a settle that panics");
+        })
+        .await;
+        assert_eq!(task.tracker, before.tracker);
+        assert_eq!(task.validated, None);
+        assert_eq!(task.attempts, Attempts::default());
+        let retry = task.tracker.retry_after(SystemTime::now());
+        assert!(task.due >= start + retry && task.due <= Instant::now() + retry);
+        assert!(!dir.path().join(FILE).exists());
+    }
+
+    /// Start `watch` on a tracker that trusts `root`, with its file in `dir`. The report it
+    /// publishes comes back.
+    fn watching(
+        dir: &Path,
+        root: &resolver::testing::Signed,
+        service: DnsService,
+        live: &Arc<config::Live>,
+        clock: &Arc<ClockGate>,
+    ) -> Arc<ArcSwap<AnchorReport>> {
+        let opened = Opened {
+            tracker: trusting(root),
+            attempts: Attempts::default(),
+            started: today(),
+            damaged: false,
+        };
+        let report = Arc::new(ArcSwap::from_pointee(first_report(&opened)));
+        let anchors = Arc::new(resolver::Anchors::new(opened.tracker.anchors()));
+        watch(
+            dir,
+            opened,
+            Arc::clone(&report),
+            anchors,
+            service,
+            Arc::clone(live),
+            Arc::clone(clock),
+        );
+        report
+    }
+
+    /// How long a test waits to see that the task did not ask.
+    const QUIET: Duration = Duration::from_millis(300);
+
+    /// Wait for the task to publish a report after `before`. It publishes after each fetch,
+    /// whatever came back, and after it wrote the file. The bound is far past what the test waits
+    /// for, so a slow machine does not fail it.
+    async fn published(
+        report: &ArcSwap<AnchorReport>,
+        before: &Arc<AnchorReport>,
+        what: &str,
+    ) -> Arc<AnchorReport> {
+        let deadline = Instant::now() + Duration::from_secs(10);
+        loop {
+            let now = report.load_full();
+            if !Arc::ptr_eq(&now, before) {
+                return now;
+            }
+            assert!(Instant::now() < deadline, "no refresh {what}");
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    }
+
+    /// The loop of `watch` under a clock the gate trusts. It asks nothing while validation is off,
+    /// and a revision that turns it on wakes it. After the refresh, a new revision does not make it
+    /// ask again before the refresh interval ends.
+    #[tokio::test]
+    async fn the_task_asks_once_validation_is_on() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join(FILE);
+        let root = resolver::testing::Signed::around_now(".");
+        let service = root_service(&root, long_key_set(&root)).await;
+        let live = Arc::new(config::Live::new(revision(
+            1,
+            "dnssec_validation = false\n",
+        )));
+        let clock = Arc::new(ClockGate::new(UNIX_EPOCH, Instant::now(), Duration::ZERO));
+        assert!(!clock.clock(SystemTime::now(), Instant::now()).grace());
+        let report = watching(dir.path(), &root, service, &live, &clock);
+        let first = report.load_full();
+        tokio::time::sleep(QUIET).await;
+        assert!(!path.exists(), "validation is off");
+
+        live.publish(revision(2, "dnssec_validation = true\n"));
+        let refreshed = published(&report, &first, "after validation turned on").await;
+        assert_eq!(refreshed.problem, None);
+        assert!(refreshed.last_success.is_some());
+        assert!(path.exists());
+
+        // Each refresh publishes a new report, and a second one in the same second writes the same
+        // file, so the report is what tells them apart.
+        live.publish(revision(3, "dnssec_validation = true\n"));
+        tokio::time::sleep(QUIET).await;
+        assert!(
+            Arc::ptr_eq(&report.load_full(), &refreshed),
+            "the next refresh is 12 hours away"
+        );
+    }
+
+    /// The loop of `watch` with validation on. It asks nothing while no time client set the clock,
+    /// and it reads the gate again each second, so a witness lets it ask.
+    #[tokio::test]
+    async fn the_task_asks_once_the_clock_is_trusted() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join(FILE);
+        let root = resolver::testing::Signed::around_now(".");
+        let service = root_service(&root, long_key_set(&root)).await;
+        let live = Arc::new(config::Live::new(revision(1, "dnssec_validation = true\n")));
+        let clock = Arc::new(ClockGate::new(
+            UNIX_EPOCH,
+            Instant::now(),
+            Duration::from_secs(3_600),
+        ));
+        let report = watching(dir.path(), &root, service, &live, &clock);
+        let first = report.load_full();
+        tokio::time::sleep(QUIET).await;
+        assert!(!path.exists(), "no time client set the clock");
+
+        let witnessed = Instant::now();
+        clock.witness();
+        let refreshed = published(&report, &first, "after the witness").await;
+        assert!(
+            witnessed.elapsed() < UNTRUSTED * 3,
+            "the task reads the gate each second"
+        );
+        assert_eq!(refreshed.problem, None);
+        assert!(path.exists());
+    }
+
     /// The rollover simulation of the task. A service forwards to an upstream that serves the root
     /// keys K1 and K2, signed by K1. The task fetches and settles once a day, and the server stops
     /// on day 15 of the hold-down of K2. The start reads the file back, and the hold-down goes on
@@ -1353,26 +1627,7 @@ mod tests {
                 RData::Dnskey(dnskey.clone()),
             )
         };
-        let upstream = root_upstream(root.sign(vec![key(&root.dnskey), key(&k2)])).await;
-        let clock = ClockGate::new(UNIX_EPOCH, Instant::now(), Duration::ZERO);
-        clock.witness();
-        let service = DnsService::new();
-        service.reload(
-            1,
-            pipeline::Settings {
-                forwarding: pipeline::Forwarding::to(vec![pipeline::Upstream::udp([upstream])]),
-                dnssec: Some(Arc::new(resolver::Validator {
-                    anchors: Arc::new(resolver::Anchors::new(root.anchor())),
-                    chain: Arc::default(),
-                    clock: Arc::new(clock),
-                    grace_names: Vec::new(),
-                    negative: Arc::default(),
-                    support: Support::default(),
-                    failure_ttl: Duration::from_secs(60),
-                })),
-                ..pipeline::Settings::default()
-            },
-        );
+        let service = root_service(&root, root.sign(vec![key(&root.dnskey), key(&k2)])).await;
         let seen = service.flushes().seen();
         let pending = |tracker: &Tracker| {
             tracker.keys().iter().find_map(|(tracked, state)| {
@@ -1471,15 +1726,7 @@ mod tests {
         let tracker = Tracker::seeded(today());
         let task = task(dir.path().join(FILE), tracker.clone());
         let start = Instant::now();
-        let live = config::Live::new(config::Snapshot::new(
-            1,
-            config::Node::default(),
-            config::Server::default(),
-            config::Blocking::default(),
-            config::clients::Checked::default(),
-            std::collections::BTreeMap::new(),
-            std::sync::Arc::default(),
-        ));
+        let live = config::Live::new(revision(1, ""));
         let task = refresh(task, &DnsService::new(), &live).await;
         assert_eq!(task.tracker, tracker);
         assert_eq!(task.attempts, Attempts::default());
@@ -1553,15 +1800,7 @@ mod tests {
                 );
                 assert_eq!(task.report.load().problem, problem);
             }
-            let live = config::Live::new(config::Snapshot::new(
-                1,
-                config::Node::default(),
-                config::Server::default(),
-                config::Blocking::default(),
-                config::clients::Checked::default(),
-                std::collections::BTreeMap::new(),
-                std::sync::Arc::default(),
-            ));
+            let live = config::Live::new(revision(1, ""));
             let task = runtime.block_on(refresh(task, &service, &live));
             assert_eq!(task.report.load().problem, Some(AnchorProblem::Skipped));
         });
