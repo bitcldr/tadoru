@@ -334,8 +334,9 @@ What each one is strongest at, and what that costs you:
 | AdGuard    | Advertising and tracking blocked before your own lists see the name | Two lists block one name, so a name that goes missing has two places to look         |
 | DNS4EU     | One jurisdiction you can name, for every answer it gives            | Its servers sit in the European Union, so a client far from there waits longer       |
 
-Cloudflare, Google, Quad9 and AdGuard validate DNSSEC. This server does not validate yet,
-so the upstream you name is what rejects a forged answer for a signed name on your behalf.
+Cloudflare, Google, Quad9 and AdGuard validate DNSSEC. This server also checks the signatures
+of each answer, with `dnssec_validation`. The upstream must keep the signatures, and
+[troubleshooting.md](troubleshooting.md) says what happens where it removes them.
 
 Every address above answers plain DNS on port 53, with no encryption. The service you name
 reads every question your house asks. These services also publish endpoints that encrypt,
@@ -455,10 +456,14 @@ names forwarders, because the file then says two things.
 
 In this mode the server asks the root's servers first. Then it asks the servers of each zone,
 down to the zone that holds the name. No single upstream sees every question your house asks.
-The cost is that this build does not check DNSSEC signatures yet. A forwarder that validates
-does, so forwarding to one stays the default. This mode also passes no signatures on. If a
-machine on your network validates DNSSEC itself, it gets unsigned answers for signed names, and
-it can refuse them. Keep forwarding for such a network.
+The server checks the DNSSEC signatures of each answer that it walks to. It passes the
+signatures on to a client that asks with DO. Nobody compared the checks of this mode with those
+of another validator yet, so forwarding stays the default. Where the two disagree, a good signed
+name can fail, or a forged one can pass.
+
+With `dnssec_validation = false`, the server checks nothing and leaves the AD bit clear. It still
+asks for the signatures where a client asks with DO, and passes them on. So a machine on your
+network that validates DNSSEC itself does its own checks.
 
 The server learns the root's servers from a list of addresses built into it, which is the list
 the root's operator publishes. Set `root_hints` only for a root of your own. `delegation_bytes`
