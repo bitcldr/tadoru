@@ -488,7 +488,7 @@ fn load(
 }
 
 /// Why `read_within` read nothing.
-enum Unread {
+pub(crate) enum Unread {
     TooLarge,
     Io(std::io::Error),
 }
@@ -496,7 +496,7 @@ enum Unread {
 /// The file's bytes, or `None` where there is no file. One open serves the size and the read, and
 /// the read stops one byte past `limit`. A file that grows, or a pipe put where the file was, then
 /// costs no more than a file of the limit.
-fn read_within(path: &Path, limit: u64) -> Result<Option<Vec<u8>>, Unread> {
+pub(crate) fn read_within(path: &Path, limit: u64) -> Result<Option<Vec<u8>>, Unread> {
     // A look at the entry itself first, so a link is refused, and a pipe is never opened, which
     // would wait for a writer for ever.
     match std::fs::symlink_metadata(path) {

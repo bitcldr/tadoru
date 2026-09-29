@@ -58,10 +58,14 @@ pub const ROOT_ANCHORS: [BuiltIn; 2] = [
 impl BuiltIn {
     /// The key as an anchor, or `None` where the base64 does not read, which a test rules out.
     pub fn key(&self) -> Option<AnchorKey> {
-        Some(AnchorKey::new(
-            self.algorithm,
-            decode_base64(self.public_key)?,
-        ))
+        let text = format!(
+            "{} {} {} {}",
+            self.flags.value(),
+            Dnskey::PROTOCOL,
+            self.algorithm.value(),
+            self.public_key
+        );
+        Some(AnchorKey::of(&Dnskey::from_text(&text)?))
     }
 
     /// Whether `now` is inside the key's range (RFC 9718 section 2).
@@ -408,9 +412,155 @@ impl Tracker {
         }
     }
 
+    /// A tracker from the state file, or `None` where the parts cannot be one that this type builds.
+    ///
+    /// The refusals: a key named twice. A pending key with no introducer, more than 8, or one that
+    /// is not a Valid or Missing key of the list. A hold-down under 30 days, or a credit that
+    /// reached it. More keys than the bounds and the built-in keys together allow. A trust
+    /// point deleted that still has an anchor or a pending key.
+    pub fn restore(
+        keys: Vec<(AnchorKey, KeyState)>,
+        deleted: bool,
+        last_success: Option<SystemTime>,
+        original_ttl: Ttl,
+        signature_expiration: Option<SystemTime>,
+    ) -> Option<Self> {
+        let tracker = Self {
+            keys,
+            deleted,
+            last_success,
+            original_ttl,
+            signature_expiration,
+        };
+        let twice = tracker
+            .keys
+            .iter()
+            .enumerate()
+            .any(|(at, (key, _))| tracker.keys[..at].iter().any(|(seen, _)| seen == key));
+        let anchors = tracker.trusted_keys();
+        let pending_holds = tracker.keys.iter().all(|(_, state)| match state {
+            KeyState::AddPend {
+                hold_down,
+                credit,
+                introduced_by,
+                ..
+            } => {
+                *hold_down >= HOLD_DOWN
+                    && credit < hold_down
+                    && !introduced_by.is_empty()
+                    && introduced_by.len() <= TRACKED
+                    && introduced_by.iter().all(|key| anchors.contains(key))
+            }
+            _ => true,
+        });
+        let live = tracker.keys.len() - tracker.dead();
+        let bounded = live <= TRACKED + ROOT_ANCHORS.len()
+            && tracker.dead() <= 2 * TRACKED + ROOT_ANCHORS.len();
+        let deletion_holds = !deleted
+            || tracker
+                .keys
+                .iter()
+                .all(|(_, state)| matches!(state, KeyState::Revoked { .. } | KeyState::Removed));
+        (!twice && pending_holds && bounded && deletion_holds).then_some(tracker)
+    }
+
     /// Each tracked key and its state, for the state file and the health endpoint.
     pub fn keys(&self) -> &[(AnchorKey, KeyState)] {
         &self.keys
+    }
+
+    /// Whether the last trusted key revoked itself, which deletes the trust point.
+    pub fn is_deleted(&self) -> bool {
+        self.deleted
+    }
+
+    /// The wall time of the last validated set, for the state file.
+    pub fn last_success(&self) -> Option<SystemTime> {
+        self.last_success
+    }
+
+    /// The original TTL of the last validated set, for the state file.
+    pub fn original_ttl(&self) -> Ttl {
+        self.original_ttl
+    }
+
+    /// The expiration of the signature that validated the last set, for the state file.
+    pub fn signature_expiration(&self) -> Option<SystemTime> {
+        self.signature_expiration
+    }
+
+    /// Bring in the keys built into this server, at a start with a state file.
+    ///
+    /// A built-in key the tracker does not hold enters as Valid where it is valid at `now`, and
+    /// that ends a deleted trust point. A new build is the operator's new anchor, which RFC 5011
+    /// section 5 asks for. A built-in key the tracker holds keeps its state, so a revocation holds
+    /// whatever an older build says. A built-in key past its `valid_until` becomes Removed, in any
+    /// state. `true` where a key changed.
+    pub fn merge_built_in(&mut self, now: SystemTime) -> bool {
+        self.merge(&ROOT_ANCHORS, now)
+    }
+
+    /// [`Tracker::merge_built_in`] with another list, for a test.
+    fn merge(&mut self, built_in: &[BuiltIn], now: SystemTime) -> bool {
+        let before = self.keys.clone();
+        let seconds = now
+            .duration_since(UNIX_EPOCH)
+            .map_or(0, |since| since.as_secs());
+        let mut removed = Vec::new();
+        for entry in built_in {
+            let Some(key) = entry.key() else {
+                continue;
+            };
+            match self.keys.iter_mut().find(|(tracked, _)| *tracked == key) {
+                Some((_, state)) => {
+                    if entry.valid_until.is_some_and(|until| seconds > until) {
+                        *state = KeyState::Removed;
+                        removed.push(key);
+                    }
+                }
+                None if entry.valid_at(now) => {
+                    self.keys.push((key, KeyState::Valid));
+                    self.deleted = false;
+                }
+                None => {}
+            }
+        }
+        for key in removed {
+            self.move_to_end(&key);
+        }
+        self.forget_orphans();
+        self.trim_removed();
+        self.keys != before
+    }
+
+    /// Each pending key keeps the introducers that are still anchors, and a pending key with none
+    /// left goes back to Start, its credit with it (RFC 5011 section 2.2).
+    fn forget_orphans(&mut self) {
+        let anchors = self.trusted_keys();
+        self.keys.retain_mut(|(_, state)| match state {
+            KeyState::AddPend { introduced_by, .. } => {
+                introduced_by.retain(|key| anchors.contains(key));
+                !introduced_by.is_empty()
+            }
+            _ => true,
+        });
+    }
+
+    /// The Valid and Missing keys, which the validator trusts where the trust point is not deleted.
+    pub fn trusted_keys(&self) -> Vec<AnchorKey> {
+        self.keys
+            .iter()
+            .filter(|(_, state)| state.trusted())
+            .map(|(key, _)| key.clone())
+            .collect()
+    }
+
+    /// Move a key to the end, as it becomes Removed, so the first Removed key is the oldest.
+    fn move_to_end(&mut self, key: &AnchorKey) {
+        if let Some(at) = self.keys.iter().position(|(tracked, _)| tracked == key) {
+            let entry = self.keys.remove(at);
+            self.keys.push(entry);
+        }
     }
 
     /// The anchors this state gives, for the validator: the Valid and Missing keys, or `Deleted`.
@@ -418,13 +568,7 @@ impl Tracker {
         if self.deleted {
             return TrustAnchors::deleted();
         }
-        TrustAnchors::keys(
-            self.keys
-                .iter()
-                .filter(|(_, state)| state.trusted())
-                .map(|(key, _)| key.clone())
-                .collect(),
-        )
+        TrustAnchors::keys(self.trusted_keys())
     }
 
     /// One fetched DNSKEY set of the root, with its signatures, at `now`.
@@ -560,18 +704,7 @@ impl Tracker {
         if trusted_before && !self.keys.iter().any(|(_, state)| state.trusted()) {
             self.deleted = true;
         }
-        let anchors: Vec<AnchorKey> = self
-            .keys
-            .iter()
-            .filter(|(_, state)| state.trusted())
-            .map(|(key, _)| key.clone())
-            .collect();
-        self.keys.retain(|(_, state)| match state {
-            KeyState::AddPend { introduced_by, .. } => {
-                introduced_by.iter().any(|key| anchors.contains(key))
-            }
-            _ => true,
-        });
+        self.forget_orphans();
         self.trim_removed();
         Ok(anchor_revoked)
     }
@@ -737,12 +870,8 @@ impl Tracker {
                 _ => {}
             }
         }
-        // A key that became Removed goes to the end, so the first Removed is the oldest.
         for key in removed {
-            if let Some(at) = self.keys.iter().position(|(tracked, _)| *tracked == key) {
-                let entry = self.keys.remove(at);
-                self.keys.push(entry);
-            }
+            self.move_to_end(&key);
         }
     }
 
@@ -801,52 +930,6 @@ fn revoked_keys(set: &RecordSet) -> impl Iterator<Item = AnchorKey> + '_ {
         .map(AnchorKey::of)
 }
 
-/// Base64 back to bytes, for the keys this file writes as IANA does. Strict: whole groups of four,
-/// padding at the end alone, and the bits it pads zero. `None` otherwise.
-fn decode_base64(text: &str) -> Option<Vec<u8>> {
-    let bytes = text.as_bytes();
-    if !bytes.len().is_multiple_of(4) {
-        return None;
-    }
-    let padding = bytes.iter().rev().take_while(|byte| **byte == b'=').count();
-    let body = &bytes[..bytes.len() - padding];
-    if padding > 2 || body.contains(&b'=') {
-        return None;
-    }
-    let value = |byte: u8| -> Option<u32> {
-        let found = match byte {
-            b'A'..=b'Z' => byte - b'A',
-            b'a'..=b'z' => byte - b'a' + 26,
-            b'0'..=b'9' => byte - b'0' + 52,
-            b'+' => 62,
-            b'/' => 63,
-            _ => return None,
-        };
-        Some(u32::from(found))
-    };
-    let mut out = Vec::with_capacity(body.len() * 3 / 4);
-    for chunk in body.chunks(4) {
-        let digits: Vec<u32> = chunk
-            .iter()
-            .map(|byte| value(*byte))
-            .collect::<Option<_>>()?;
-        let word = digits
-            .iter()
-            .enumerate()
-            .fold(0u32, |word, (at, digit)| word | digit << (18 - 6 * at));
-        let whole = digits.len() - 1;
-        // The bits below the last whole byte are padding, and they must be zero.
-        let unused = 24 - 8 * whole as u32;
-        if unused < 24 && word & ((1 << unused) - 1) != 0 {
-            return None;
-        }
-        for at in 0..whole {
-            out.push((word >> (16 - 8 * at)) as u8);
-        }
-    }
-    Some(out)
-}
-
 #[cfg(test)]
 #[allow(clippy::unwrap_used, clippy::expect_used)]
 mod tests {
@@ -878,12 +961,7 @@ mod tests {
         ];
         for (built_in, (label, tag, ds)) in ROOT_ANCHORS.iter().zip(expected) {
             assert_eq!(built_in.label, label);
-            let key = Dnskey::new(
-                built_in.flags,
-                3,
-                built_in.algorithm,
-                decode_base64(built_in.public_key).unwrap(),
-            );
+            let key = built_in.key().unwrap().dnskey();
             assert_eq!(key.key_tag(), tag, "{label}");
             let mut data = vec![0];
             RData::Dnskey(key).write(&mut data);
@@ -1019,17 +1097,6 @@ mod tests {
             short.to_bytes(),
             [KEYS, 8, 2, 0, 0, 0, 1, 2, 13, 1, 0, 0, 0, 3]
         );
-    }
-
-    #[test]
-    fn base64_reads_what_iana_writes_and_nothing_else() {
-        assert_eq!(decode_base64("AwEAAQ==").unwrap(), [3, 1, 0, 1]);
-        assert_eq!(decode_base64("AwEA").unwrap(), [3, 1, 0]);
-        for broken in [
-            "A-B=", "A", "AAAAA", "A=AA", "AB==", "A===", "AwEAAQ=", "=AAA",
-        ] {
-            assert!(decode_base64(broken).is_none(), "{broken}");
-        }
     }
 }
 
@@ -1809,5 +1876,189 @@ mod tracker {
         );
         let before_2024 = UNIX_EPOCH + Duration::from_secs(1_721_260_800 - 1);
         assert_eq!(Tracker::seeded(before_2024).keys().len(), 1);
+    }
+
+    /// A tracker the state file gives back is the tracker that wrote it.
+    #[test]
+    fn a_restored_tracker_is_the_one_saved() {
+        let (_, _, tracker) = with_pending();
+        let restored = Tracker::restore(
+            tracker.keys().to_vec(),
+            tracker.is_deleted(),
+            tracker.last_success(),
+            tracker.original_ttl(),
+            tracker.signature_expiration(),
+        );
+        assert_eq!(restored, Some(tracker));
+    }
+
+    /// Each state this type never reaches is refused, rather than taken from a file.
+    #[test]
+    fn a_state_the_tracker_cannot_reach_is_refused() {
+        let (k1, k2, tracker) = with_pending();
+        let restore = |keys: Vec<(AnchorKey, KeyState)>, deleted: bool| {
+            Tracker::restore(keys, deleted, None, ROOT_TTL, None)
+        };
+        let pending = |hold_down: Duration, credit: Duration, introduced_by: Vec<AnchorKey>| {
+            KeyState::AddPend {
+                first_seen: day(0),
+                hold_down,
+                credit,
+                introduced_by,
+            }
+        };
+        let valid = (k1.anchor(), KeyState::Valid);
+        let cases = [
+            ("a key twice", vec![valid.clone(), valid.clone()], false),
+            (
+                "a short hold-down",
+                vec![
+                    valid.clone(),
+                    (k2.anchor(), pending(DAY, Duration::ZERO, vec![k1.anchor()])),
+                ],
+                false,
+            ),
+            (
+                "a credit that reached the hold-down",
+                vec![
+                    valid.clone(),
+                    (
+                        k2.anchor(),
+                        pending(HOLD_DOWN, HOLD_DOWN, vec![k1.anchor()]),
+                    ),
+                ],
+                false,
+            ),
+            (
+                "no introducer",
+                vec![
+                    valid.clone(),
+                    (k2.anchor(), pending(HOLD_DOWN, Duration::ZERO, vec![])),
+                ],
+                false,
+            ),
+            (
+                "an introducer that is no anchor",
+                vec![
+                    (k1.anchor(), KeyState::Revoked { absent_since: None }),
+                    (
+                        k2.anchor(),
+                        pending(HOLD_DOWN, Duration::ZERO, vec![k1.anchor()]),
+                    ),
+                ],
+                false,
+            ),
+            (
+                "a deleted trust point with an anchor",
+                vec![valid.clone()],
+                true,
+            ),
+        ];
+        for (case, keys, deleted) in cases {
+            assert_eq!(restore(keys, deleted), None, "{case}");
+        }
+        let many: Vec<(AnchorKey, KeyState)> = (0..=TRACKED + ROOT_ANCHORS.len())
+            .map(|_| (Key::new().anchor(), KeyState::Valid))
+            .collect();
+        assert_eq!(restore(many, false), None, "past the bound");
+        assert!(
+            restore(tracker.keys().to_vec(), false).is_some(),
+            "and the state it reached reads"
+        );
+        let revoked = vec![(k1.anchor(), KeyState::Revoked { absent_since: None })];
+        assert!(restore(revoked, true).is_some(), "a deleted trust point");
+    }
+
+    /// A built-in key, from a key made for the test, with the range it gives.
+    fn built_in(key: &Key, valid_until: Option<u64>) -> BuiltIn {
+        let text = key.dnskey(KSK).to_string();
+        let base64 = text.rsplit(' ').next().unwrap().to_owned();
+        BuiltIn {
+            label: "KSK-TEST",
+            flags: DnskeyFlags::new(KSK),
+            algorithm: Algorithm::ED25519,
+            public_key: Box::leak(base64.into_boxed_str()),
+            valid_from: T0 - 86_400,
+            valid_until,
+        }
+    }
+
+    /// A start with a file: a built-in key the file does not know enters Valid, one it holds keeps
+    /// its state, and a merge that adds nothing changes nothing.
+    #[test]
+    fn a_start_adds_the_new_built_in_keys_and_keeps_the_rest() {
+        let (k1, k2, k3) = (Key::new(), Key::new(), Key::new());
+        let mut tracker = tracking(&[&k1]);
+        tracker
+            .keys
+            .push((k2.anchor(), KeyState::Revoked { absent_since: None }));
+        let build = [
+            built_in(&k1, None),
+            built_in(&k2, None),
+            built_in(&k3, None),
+        ];
+        assert!(tracker.merge(&build, day(0)));
+        assert_eq!(state(&tracker, &k1), Some(&KeyState::Valid));
+        assert_eq!(
+            state(&tracker, &k2),
+            Some(&KeyState::Revoked { absent_since: None }),
+            "a revocation holds whatever the build says"
+        );
+        assert_eq!(state(&tracker, &k3), Some(&KeyState::Valid), "an upgrade");
+        assert!(
+            !tracker.merge(&build, day(0)),
+            "the second time adds nothing"
+        );
+        let later = [built_in(&Key::new(), None)];
+        let mut early = tracking(&[&k1]);
+        assert!(
+            !early.merge(&later, day(0) - 2 * DAY),
+            "a key before its valid_from stays out"
+        );
+    }
+
+    /// A built-in key past its range becomes Removed in any state, at the end of the list, and a
+    /// pending key it alone introduced goes back to Start.
+    #[test]
+    fn a_built_in_key_past_its_range_is_removed() {
+        let (k1, k2, mut tracker) = with_pending();
+        let k3 = Key::new();
+        tracker.keys.insert(0, (k3.anchor(), KeyState::Valid));
+        let build = [built_in(&k1, Some(T0)), built_in(&k3, None)];
+        assert!(tracker.merge(&build, day(1)));
+        assert_eq!(state(&tracker, &k1), Some(&KeyState::Removed));
+        assert_eq!(
+            tracker.keys().last().map(|(key, _)| key),
+            Some(&k1.anchor())
+        );
+        assert_eq!(
+            state(&tracker, &k2),
+            None,
+            "its introducer is no anchor now"
+        );
+        assert!(tracker.anchors().trusts(&k3.dnskey(KSK)));
+        assert!(!tracker.anchors().trusts(&k1.dnskey(KSK)));
+    }
+
+    /// A deleted trust point ends where a new build brings a key it does not hold.
+    #[test]
+    fn a_new_build_ends_a_deleted_trust_point() {
+        let (k1, k2) = (Key::new(), Key::new());
+        let mut tracker = Tracker::restore(
+            vec![(k1.anchor(), KeyState::Revoked { absent_since: None })],
+            true,
+            None,
+            ROOT_TTL,
+            None,
+        )
+        .unwrap();
+        assert!(!tracker.merge(&[built_in(&k1, None)], day(0)));
+        assert!(
+            tracker.anchors().is_deleted(),
+            "the same build keeps it deleted"
+        );
+        assert!(tracker.merge(&[built_in(&k1, None), built_in(&k2, None)], day(0)));
+        assert!(!tracker.anchors().is_deleted());
+        assert!(tracker.anchors().trusts(&k2.dnskey(KSK)));
     }
 }

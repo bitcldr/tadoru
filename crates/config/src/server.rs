@@ -11,7 +11,7 @@
 
 use std::net::{IpAddr, SocketAddr};
 use std::path::Path;
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use std::time::{Duration, SystemTime};
 
 use crate::check;
 use crate::error::ConfigError;
@@ -1655,13 +1655,6 @@ pub(crate) fn check_written_anchors(
     Ok(())
 }
 
-/// The first day this file can name, 1970-01-01, and the day after the last, 10000-01-01, as days
-/// since 1970.
-///
-/// Inside these bounds a moment writes back as a TOML date and time that reads again. A time before
-/// 1970 is not one a clock of this machine reads, and TOML writes no year past 9999.
-const MOMENTS: std::ops::Range<i64> = 0..2_932_897;
-
 /// A date and time of this file as a moment. It has a date, a time of day and an offset.
 ///
 /// Without an offset, the text names a different moment in every time zone, and each node of a
@@ -1680,97 +1673,13 @@ fn moment(file: &Path, setting: &str, text: &str) -> Result<SystemTime, ConfigEr
     let datetime: toml::value::Datetime = text
         .parse()
         .map_err(|_| refuse("that is not a date and time"))?;
-    let (Some(date), Some(time)) = (datetime.date, datetime.time) else {
-        return Err(refuse("it needs both a date and a time of day"));
-    };
-    let offset = match datetime.offset {
-        None => {
-            return Err(refuse(
-                "it has no offset, so it names a different moment in every time zone",
-            ));
-        }
-        Some(toml::value::Offset::Z) => 0,
-        Some(toml::value::Offset::Custom { minutes }) => i64::from(minutes),
-    };
-    let days = days_from_civil(
-        i64::from(date.year),
-        i64::from(date.month),
-        i64::from(date.day),
-    );
-    // A second of 60 is a leap second, and it reads as the first second of the next minute.
-    let seconds = days * 86_400
-        + i64::from(time.hour) * 3_600
-        + i64::from(time.minute) * 60
-        + i64::from(time.second)
-        - offset * 60;
-    if !MOMENTS.contains(&seconds.div_euclid(86_400)) {
-        return Err(refuse("that is before 1970 or after 9999"));
-    }
-    // The range test above keeps `seconds` at or above zero. The conversion says so again, so a
-    // change to `MOMENTS` cannot turn a time before 1970 into one after it.
-    let whole = Duration::from_secs(
-        u64::try_from(seconds).map_err(|_| refuse("that is before 1970 or after 9999"))?,
-    );
-    UNIX_EPOCH
-        .checked_add(whole + Duration::from_nanos(u64::from(time.nanosecond)))
-        .ok_or_else(|| refuse("this machine cannot hold that time"))
+    crate::moment::from_datetime(&datetime).map_err(|why| refuse(why.reason()))
 }
 
-/// A moment back as the text of the file, in UTC with `Z`.
-///
-/// The offset the operator wrote is not kept, because the moment is the fact. So
-/// `2026-10-01T20:00:00+02:00` reads back as `2026-10-01T18:00:00Z`, which names the same moment.
+/// A moment back as the text of the file, in UTC with `Z`, which [`crate::moment::to_datetime`]
+/// explains.
 fn moment_text(at: SystemTime) -> String {
-    // A moment of this type came through `moment`, so it is after 1970. `unwrap_or_default` keeps
-    // an impossible one from a panic in configuration code.
-    let since = at.duration_since(UNIX_EPOCH).unwrap_or_default();
-    let seconds = i64::try_from(since.as_secs()).unwrap_or(i64::MAX);
-    let (year, month, day) = civil_from_days(seconds.div_euclid(86_400));
-    let left = seconds.rem_euclid(86_400);
-    let datetime = toml::value::Datetime {
-        date: Some(toml::value::Date {
-            year: u16::try_from(year).unwrap_or(u16::MAX),
-            month: u8::try_from(month).unwrap_or(1),
-            day: u8::try_from(day).unwrap_or(1),
-        }),
-        time: Some(toml::value::Time {
-            hour: u8::try_from(left / 3_600).unwrap_or(0),
-            minute: u8::try_from(left / 60 % 60).unwrap_or(0),
-            second: u8::try_from(left % 60).unwrap_or(0),
-            nanosecond: since.subsec_nanos(),
-        }),
-        offset: Some(toml::value::Offset::Z),
-    };
-    datetime.to_string()
-}
-
-/// The days since 1970 of a civil date, by the method of Howard Hinnant's `days_from_civil`.
-fn days_from_civil(year: i64, month: i64, day: i64) -> i64 {
-    let year = if month <= 2 { year - 1 } else { year };
-    let era = year.div_euclid(400);
-    let of_era = year.rem_euclid(400);
-    let shifted_month = if month > 2 { month - 3 } else { month + 9 };
-    let of_year = (153 * shifted_month + 2) / 5 + day - 1;
-    let day_of_era = of_era * 365 + of_era / 4 - of_era / 100 + of_year;
-    era * 146_097 + day_of_era - 719_468
-}
-
-/// The civil date of a count of days since 1970, by Howard Hinnant's `civil_from_days`.
-fn civil_from_days(days: i64) -> (i64, i64, i64) {
-    let shifted = days + 719_468;
-    let era = shifted.div_euclid(146_097);
-    let of_era = shifted.rem_euclid(146_097);
-    let year_of_era = (of_era - of_era / 1_460 + of_era / 36_524 - of_era / 146_096) / 365;
-    let of_year = of_era - (365 * year_of_era + year_of_era / 4 - year_of_era / 100);
-    let month_shifted = (5 * of_year + 2) / 153;
-    let day = of_year - (153 * month_shifted + 2) / 5 + 1;
-    let month = if month_shifted < 10 {
-        month_shifted + 3
-    } else {
-        month_shifted - 9
-    };
-    let year = year_of_era + era * 400 + i64::from(month <= 2);
-    (year, month, day)
+    crate::moment::to_datetime(at).to_string()
 }
 
 /// The suffix of one entry, checked.
@@ -2182,6 +2091,7 @@ impl From<&ariadne_core::NegativeAnchor> for raw::NegativeTrustAnchor {
 #[allow(clippy::unwrap_used, clippy::expect_used)]
 mod tests {
     use super::*;
+    use std::time::UNIX_EPOCH;
 
     fn parse(text: &str) -> Result<Server, ConfigError> {
         let raw: raw::Server = toml::from_str(text).expect("the test wrote valid TOML");
@@ -3240,25 +3150,6 @@ mod tests {
         }
     }
 
-    /// The two date functions are inverses on every day the file can name, at its ends and at the
-    /// turns of the calendar between them.
-    #[test]
-    fn the_civil_calendar_turns_both_ways() {
-        let days = [0, 59, 60, 365, 11_016, 11_017, 20_512, MOMENTS.end - 1];
-        for day in days {
-            let (year, month, day_of_month) = civil_from_days(day);
-            assert_eq!(days_from_civil(year, month, day_of_month), day);
-        }
-        assert_eq!(
-            civil_from_days(11_016),
-            (2000, 2, 29),
-            "2000 is a leap year"
-        );
-        assert_eq!(civil_from_days(MOMENTS.end - 1), (9999, 12, 31));
-        assert_eq!(days_from_civil(10_000, 1, 1), MOMENTS.end);
-    }
-
-    /// Both caps are caps, and the cap itself is permitted.
     #[test]
     fn too_many_forwards_and_too_many_destinations_are_refused() {
         let entry =
