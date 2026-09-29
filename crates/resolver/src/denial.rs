@@ -1002,6 +1002,7 @@ pub(crate) mod tests {
             expansion: Expansion::None,
             key_tag: 7,
             algorithm: Algorithm::ED25519,
+            original_ttl: Ttl::ZERO,
         };
         assert_eq!(
             plan.finish(&[verified(300), verified(60)]),
@@ -1320,6 +1321,7 @@ pub(crate) mod tests {
             expansion: Expansion::None,
             key_tag: 7,
             algorithm: Algorithm::ED25519,
+            original_ttl: Ttl::ZERO,
         };
         for (proof, rfc_2308, checked, least) in
             [(60, 300, 900, 60), (900, 60, 300, 60), (300, 900, 60, 60)]
@@ -1706,6 +1708,7 @@ pub(crate) mod tests {
             expansion: Expansion::None,
             key_tag: 7,
             algorithm: Algorithm::ED25519,
+            original_ttl: Ttl::ZERO,
         };
         assert_eq!(plan.finish(&[verified]), Err(Unproven::Iterations(151)));
     }

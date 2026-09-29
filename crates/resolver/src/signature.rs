@@ -184,6 +184,9 @@ pub struct Verified {
     pub expansion: Expansion,
     pub key_tag: u16,
     pub algorithm: Algorithm,
+    /// The original TTL of the signature that verified, zero where its high bit is set. RFC 5011
+    /// section 2.3 reads it for the refresh of a trust point.
+    pub original_ttl: Ttl,
 }
 
 /// Whether the owner of a set is the name that was signed.
@@ -461,11 +464,13 @@ fn check(
 fn verified(set: &RecordSet, rrsig: &Rrsig<'_>, expiration: SerialTime, left: u32) -> Verified {
     // An original TTL with its high bit set is zero (RFC 2181 section 8). The raw value stays in the
     // signed data, where the signer put it.
-    let original = match Ttl::new(rrsig.original_ttl()) {
-        Some(original) => original.seconds(),
-        None => 0,
-    };
-    let seconds = set.ttl().seconds().min(original).min(left).min(Ttl::MAX);
+    let original = Ttl::new(rrsig.original_ttl()).unwrap_or(Ttl::ZERO);
+    let seconds = set
+        .ttl()
+        .seconds()
+        .min(original.seconds())
+        .min(left)
+        .min(Ttl::MAX);
     let expansion = match usize::from(rrsig.labels()) < labels_without_wildcard(set.name()) {
         true => Expansion::Wildcard {
             closest_encloser: rightmost(set.name(), rrsig.labels()),
@@ -478,6 +483,7 @@ fn verified(set: &RecordSet, rrsig: &Rrsig<'_>, expiration: SerialTime, left: u3
         expansion,
         key_tag: rrsig.key_tag(),
         algorithm: rrsig.algorithm(),
+        original_ttl: original,
     }
 }
 
@@ -572,13 +578,29 @@ pub(crate) fn signed_for_test(
     zone: &Name<'_>,
     window: (u32, u32),
 ) -> RecordSet {
+    let record = signature_for_test(&set, signer, tag, zone, window, 3600);
+    set.with_signatures(vec![record]).unwrap()
+}
+
+/// One RRSIG record over `set` by `signer` under `tag`, with this original TTL, for a test that
+/// gives a set several signatures.
+#[cfg(any(test, feature = "test-signing"))]
+#[allow(clippy::unwrap_used)]
+pub(crate) fn signature_for_test(
+    set: &RecordSet,
+    signer: &crate::crypto::testing::Signer,
+    tag: u16,
+    zone: &Name<'_>,
+    window: (u32, u32),
+    original_ttl: u32,
+) -> dns_proto::Record<'static> {
     let labels = u8::try_from(labels_without_wildcard(set.name())).unwrap();
     let rrsig = |signature| {
         Rrsig::new(
             set.rtype(),
             Algorithm::ED25519,
             labels,
-            3600,
+            original_ttl,
             window.1,
             window.0,
             tag,
@@ -587,19 +609,13 @@ pub(crate) fn signed_for_test(
         )
     };
     let mut data = Vec::new();
-    signed_data(
-        &rrsig(vec![]),
-        &set,
-        &Payloads::of(&set).unwrap(),
-        &mut data,
-    );
-    let record = dns_proto::Record::new(
+    signed_data(&rrsig(vec![]), set, &Payloads::of(set).unwrap(), &mut data);
+    dns_proto::Record::new(
         set.name().clone(),
         set.class(),
         set.ttl(),
         dns_proto::RData::Rrsig(rrsig(signer.sign(&data))),
-    );
-    set.with_signatures(vec![record]).unwrap()
+    )
 }
 
 #[cfg(test)]

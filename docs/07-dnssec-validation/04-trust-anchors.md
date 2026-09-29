@@ -304,9 +304,8 @@ pub struct Tracker {
     keys: Vec<(AnchorKey, KeyState)>,
     /// Set by one event only: the last Valid or Missing key revoked.
     deleted: bool,
-    /// The monotonic time of the last validated set in this process, for the credit. `None`
-    /// after a start.
-    last_observed: Option<Instant>,
+    /// The wall time of the last validated set, for the credit of the first set after a start.
+    last_success: Option<SystemTime>,
     /// From the last validated set, for the two formulas of section 2.3.
     original_ttl: Ttl,
     signature_expiration: Option<SystemTime>,
@@ -315,14 +314,14 @@ pub struct Tracker {
 impl Tracker {
     /// The built-in keys, each in Valid, for a first start with no file.
     pub fn seeded(now: SystemTime) -> Self;
-    /// One fetched key set and its signatures. What changed, so the caller knows what to write
+    /// One fetched key set, with its signatures. What changed, so the caller knows what to write
     /// and whether to flush.
     pub fn observe(
         &mut self,
         now: SystemTime,
         elapsed: Option<Duration>,
-        keys: &RecordSet,
-        signatures: &RecordSet,
+        set: &RecordSet,
+        support: Support,
     ) -> Observed;
     /// The anchors this state gives, for the validator.
     pub fn anchors(&self) -> TrustAnchors;
@@ -330,7 +329,30 @@ impl Tracker {
     pub fn refresh_after(&self, now: SystemTime) -> Duration;
     pub fn retry_after(&self, now: SystemTime) -> Duration;
 }
+
+/// What one set did to the anchors. The larger of two effects decides.
+pub enum Effect {
+    Unchanged,
+    /// A key became Valid.
+    Added,
+    /// A trusted key revoked itself, so the caller flushes everything.
+    Revoked,
+}
+
+pub enum Observed {
+    /// A trusted key signed the set, so the refresh timer applies.
+    Validated(Effect),
+    /// No trusted key signed the set, so the retry timer applies. A revocation still counts.
+    Unvalidated(Effect),
+    /// A bound ended a check. The tracker is as it was before the call.
+    Spent(CryptoLimit),
+}
 ```
+
+A `RecordSet` in this code carries its own signatures, so `observe` takes one set. The plan gave it
+a second set for the signatures. The tracker keeps `last_success` rather than the monotonic time of
+the last set, because the task passes that time as `elapsed`. `observe` works on a copy and keeps it
+only where no bound ended a check. So a set of planted signatures changes nothing.
 
 The names `AddPend`, `Valid`, `Missing`, `Revoked` and `Removed` are the RFC's own. A reader of
 section 4 then greps a state and lands on it. The Start state has no variant, because a key in Start
@@ -341,31 +363,48 @@ is a key the tracker does not hold.
 1. **Revocations.** A key in the set with REVOKE set, whose own signature over the set verifies, is
    revoked. A tracked key it matches goes to Revoked from AddPend, Valid or Missing. RFC 5011 has no
    edge from AddPend, and a pending key that revokes itself is refused for ever rather than sent back
-   to Start. A revoked key the tracker does not hold is recorded as Revoked too, so it never enters
-   AddPend later. This step needs no other anchor, because only the key's own private key can make
+   to Start. This step needs no other anchor, because only the key's own private key can make
    that signature. Where the last Valid or Missing key goes this way, the trust point is `Deleted`.
    A pending key whose every introducer is now Revoked goes back to Start, and its credit with it.
    RFC 5011 section 2.2 gives that reset: the keys that vouched for it are the ones that were stolen.
 2. **Validation.** The set is validated where one signature over it verifies with a key that is Valid
    or Missing, and not revoked. The signature's inception and expiration are held to `now`. Without
    such a signature, the steps below do not run, and `observe` answers `Observed::Unvalidated`. That
-   is a failed refresh, so the retry timer applies.
+   is a failed refresh, so the retry timer applies. The tracker tries each anchor alone, so the
+   introducer is the key that signed, also where two anchors share a key tag. After a validated set,
+   a revoked key the tracker does not hold is recorded as Revoked, so it never enters AddPend later.
+   The plan recorded it in step 1. But anybody can make a key and revoke it, so an unvalidated set
+   then fills the second bound below.
 3. **The keys in the set.** Only a key with `zone_key` and `secure_entry_point` set and `revoke`
-   clear takes part. A
+   clear takes part. RFC 5011 section 4 asks only that the key is in the set, so this is narrower. A
+   pending key that the root publishes once without the SEP bit is absent, and loses its credit. A
    key the tracker does not hold enters AddPend, with the validating anchor as its introducer. A
    pending key gains credit, adds the validating anchor to its introducers, and becomes Valid where
    the credit reaches its hold-down. A Missing key becomes Valid again. A Revoked or Removed key stays
    as it is.
 4. **The tracked keys not in the set.** A pending key is dropped, which is Start. A Valid key becomes
    Missing. A Revoked key sets `absent_since` where it is not set yet, and becomes Removed after 30
-   days of that.
+   days of that. For a Revoked key, any key of its public key counts as present, whatever its flags,
+   because a revoked key comes back with REVOKE set.
 5. **The timers.** `original_ttl` and `signature_expiration` take the values of this set.
 
 A key set with many keys cannot grow the tracker. At most 8 keys are in AddPend, Valid or Missing
-together, which is more than the five section 2.4.3 requires. At most 8 more are in Revoked or
-Removed, and the oldest Removed goes first. A new SEP key past the first bound is not tracked, and a
-log line names it. `02-signature-validation.md` bounds the size of a key set and the signatures one
-check tries. Those bounds apply to `observe` too.
+together, which is more than the five section 2.4.3 requires. A new SEP key past that bound is not
+tracked, and a log line names it. A revoked key that the tracker does not hold takes one of 8 more
+places, in Revoked or Removed. Where they are full, the oldest Removed key goes first, and without
+one, a log line names the key. A tracked key that revokes itself always goes to Revoked, so 16 keys
+at most are in Revoked or Removed. A Revoked key is never dropped, because only its absence of 30
+days makes it Removed.
+
+A Removed key that goes first is forgotten. If the root publishes that key again, the tracker sees a
+new key, and it takes the full hold-down in AddPend. Only a set that a trusted key signs can do
+that, so an attacker needs a root private key. A trusted key must also sign the set that asks for
+the eviction. That set must hold 8 revoked keys, and each of them signs it.
+
+One `CryptoBudget` covers each call of `observe`, over all its steps. So a call makes 128 signature
+checks and 16 failed ones at most, and each check tries 8 signatures of one key tag at most. The
+revocations run on a set that nobody validated, so a spoofed set can spend that budget. The refresh
+timers keep that to one call per hour at the most.
 
 ### The credit
 
@@ -912,7 +951,7 @@ signed by KSK-2017. One is from after it, signed by KSK-2024.
 - The key tag of RFC 4034 Appendix B, over the record data as it is, so a revoked key has its own tag.
 - The SHA-256 DS digest, for the test that holds `ROOT_ANCHORS` to IANA's digests.
 - The signed data of RFC 4034 section 3.1.8.1 as a public function, so the simulation signs with it.
-- Its bounds on a key set and on the signatures one check tries, applied to `observe` too.
+- Its crypto budget, one for each call of `observe`, and its bound on the signatures of one check.
 
 **From `03-denial-of-existence.md`:**
 
@@ -945,13 +984,15 @@ signed by KSK-2017. One is from after it, signed by KSK-2024.
       by the chain (needs the chain start of `01-chain-of-trust.md`). The types and the handle
       landed, with `TrustAnchors::built_in` for a start with no state file. The binary builds it and
       the chain reads it with the tasks that own those places.
-- [ ] `Tracker` and `KeyState` with the five steps of `observe`, and the removal of the `dead_code`
+- [x] `Tracker` and `KeyState` with the five steps of `observe`, and the removal of the `dead_code`
       allowance on `TrustAnchors::deleted` in `crates/resolver/src/anchors.rs`, the two bounds of 8, the introducers
       of a pending key, and the credit from monotonic time. Every edge of the RFC 5011 table has a
       test. So do the AddPend key that revokes itself, and
       the reset where every introducer is revoked. `TrustAnchors::Deleted` only from the revocation of
-      the last trusted key.
-- [ ] `Tracker::refresh_after` and `retry_after` with the formulas of section 2.3. A test holds the
+      the last trusted key. The tracker landed with `Effect` and `Observed`, and `Verified` carries
+      the original TTL of its signature. The Design section above gives where the build differs
+      from the plan.
+- [x] `Tracker::refresh_after` and `retry_after` with the formulas of section 2.3. A test holds the
       root's numbers: one day and 4.8 hours.
 - [ ] The state file: its TOML form, the read with the damaged-file rule, the merge with the build,
       and the atomic write. The row for `trust-anchors.toml` in `docs/00-project/05-storage-layout.md`,
@@ -1145,12 +1186,16 @@ The tracker and the NTA list take the time as an argument, so no test below wait
 - **A revoked key needs its own signature.** A set that shows K1 with REVOKE set, signed by K2 alone,
   does not revoke K1.
 - **A revoked key never comes back.** K1 revoked, then published again without the bit, stays Revoked.
+- **A stranger revoked and not revoked stays out.** A validated set shows a new key once with REVOKE
+  set and signed by it, and once without the bit. The key is Revoked, and never AddPend.
 - **A revoked key matches its anchor.** The key tag changed with the bit, and the match still finds it.
 - **Missing still validates.** A Valid key absent from one set is Missing, and a set signed by it still
   validates.
-- **The bounds.** A set with twenty new SEP keys puts 8 in AddPend and none past that.
+- **The bounds.** A set with twenty new SEP keys fills the 8 places with the anchor and 7 keys in
+  AddPend, and none past that. Ten revoked strangers in a validated set take the 8 other places, and
+  in an unvalidated set they take none.
 - **A deleted trust point.** Every anchor revoked gives `TrustAnchors::Deleted`, and a start keeps it.
-- **An empty list is not deleted.** Every built-in key past its range, with no file, gives
+- **An empty list is not deleted.** Every built-in key out of its range, with no file, gives
   `TrustAnchors::Keys` with no key, and the root's key set is bogus.
 - **The refresh formulas.** An original TTL of 172800 and a signature three weeks away give one day
   and 4.8 hours. An original TTL of 600 gives the one-hour floor for both.
