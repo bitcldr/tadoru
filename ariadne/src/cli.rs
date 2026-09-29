@@ -4131,6 +4131,10 @@ const RESTORE_WAY_OUT: &str = "Stop the process that holds it, which is usually 
 /// Only an activation reads it. A command that reads the configuration never reaches the preflight,
 /// so `config show` and `backup` are unaffected. Review found `config apply` activating a revision
 /// the next start then refused, and reporting success.
+///
+/// The clock gate here has no grace window, because this process did not see the machine start. So
+/// a new or changed negative trust anchor is refused only while the clock reads earlier than the
+/// build (`07-dnssec-validation/04-trust-anchors.md`).
 fn open(roots: &Roots) -> Result<ConfigManager, String> {
     config::make_roots(roots).map_err(|error| error.to_string())?;
     let root = roots.config.path.clone();
@@ -4138,7 +4142,8 @@ fn open(roots: &Roots) -> Result<ConfigManager, String> {
         .map_err(|error| error.to_string())?
         .with_preflight(Box::new(move |snapshot: &config::Snapshot| {
             crate::node_refusals(&root, &snapshot.server, &snapshot.node)
-        })))
+        }))
+        .with_clock(crate::clock::gate(std::time::Duration::ZERO)))
 }
 
 #[cfg(test)]

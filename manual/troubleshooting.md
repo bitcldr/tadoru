@@ -271,6 +271,18 @@ These refusals come from `server.toml` alone, so `ariadne config validate` repor
 A note over 255 bytes is refused with a message that gives its size. Write one sentence, and put
 the rest in a `#` comment.
 
+Three more refusals come from a change you apply, and not from `ariadne config validate`. Each is
+about a new or changed entry. An entry that the running file already holds is not checked again.
+
+| The refusal says                                       | What to change                                   |
+| ------------------------------------------------------ | ------------------------------------------------ |
+| `which is not in the future`                           | Write an `until` after now, or delete the entry  |
+| `An entry ends at most 7 days after it is written`     | Write an `until` within 7 days of now            |
+| `cannot be checked, because the clock of this machine` | Wait until a time client sets the clock          |
+
+While the clock is not trusted, you can still delete an entry. A shorter `until` is a changed entry,
+so it waits for the clock.
+
 One more refusal needs the zones beside the file. It comes from `ariadne config validate` with no
 file named, and from any change you apply:
 

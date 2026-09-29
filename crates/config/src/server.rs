@@ -484,9 +484,17 @@ impl Server {
 
     /// How long the note of a `[[forward]]` or of a `[[negative_trust_anchor]]` may be, in bytes.
     ///
-    /// A note shows in the file, on the API and in the log line of a load. No client receives it
-    /// (ADR-051). 255 bytes is a sentence, which is what the reader of a log line wants.
+    /// A note shows in the file, on the API and in the log line of a load. No client receives the
+    /// note of a forward (ADR-051). The note of a negative trust anchor goes to each client under its
+    /// suffix, in the text of Extended DNS Error 33. 255 bytes is a sentence, which is what the
+    /// reader of a log line wants.
     pub const MAX_NOTE_BYTES: usize = 255;
+
+    /// The longest a `[[negative_trust_anchor]]` entry runs, from the write that makes it.
+    ///
+    /// RFC 7646 section 4 recommends one week at most. An entry is a repair while the owner of the
+    /// zone fixes it, and an entry that nobody removes ends by itself.
+    pub const LONGEST_NEGATIVE_ANCHOR: Duration = Duration::from_secs(7 * 86_400);
 
     /// The names a `[[forward]]` cannot cover, with the reason each one gives.
     ///
@@ -1580,6 +1588,71 @@ fn negative_anchors(
         ));
     }
     Ok(ariadne_core::NegativeAnchors::new(anchors))
+}
+
+/// The refusals of the write path for `[[negative_trust_anchor]]`: the tests that read the clock.
+///
+/// Only an entry that is new or changed against `running` is read, so an entry that ended yesterday
+/// does not refuse an edit of another setting. An entry with a new note is a changed entry, because
+/// somebody wrote it again. A new or changed `until` is after `now`, and at most
+/// [`Server::LONGEST_NEGATIVE_ANCHOR`] after it. While `clock` says the grace policy applies, each
+/// new or changed entry is refused, because such a clock cannot say where a week ends. `clock` is
+/// `None` where no gate was handed in, and then only the two bounds apply.
+///
+/// A start never runs this, because a start that refused the active generation takes DNS down. So
+/// the file read above takes any `until`.
+pub(crate) fn check_written_anchors(
+    running: &ariadne_core::NegativeAnchors,
+    written: &ariadne_core::NegativeAnchors,
+    now: SystemTime,
+    clock: Option<ariadne_core::Clock>,
+    file: &Path,
+) -> Result<(), ConfigError> {
+    for (at, entry) in written.iter().enumerate() {
+        if running.iter().any(|held| held == entry) {
+            continue;
+        }
+        let setting = format!("negative_trust_anchor[{at}].until");
+        if let Some(clock) = clock.filter(|clock| clock.grace()) {
+            return Err(ConfigError::invalid(
+                file,
+                &setting,
+                format!(
+                    "cannot be checked, because the clock of this machine is {}. Such a clock \
+                     cannot say where a week ends. A new or changed entry waits until a time \
+                     client sets the clock",
+                    clock.as_str()
+                ),
+            ));
+        }
+        let until = entry.until();
+        if until <= now {
+            return Err(ConfigError::invalid(
+                file,
+                &setting,
+                format!(
+                    "is {}, which is not in the future. An entry that already ended does nothing",
+                    moment_text(until)
+                ),
+            ));
+        }
+        let Some(latest) = now.checked_add(Server::LONGEST_NEGATIVE_ANCHOR) else {
+            continue;
+        };
+        if until > latest {
+            return Err(ConfigError::invalid(
+                file,
+                &setting,
+                format!(
+                    "is {}. An entry ends at most 7 days after it is written, so by {}. Write it \
+                     again when that time comes",
+                    moment_text(until),
+                    moment_text(latest)
+                ),
+            ));
+        }
+    }
+    Ok(())
 }
 
 /// The first day this file can name, 1970-01-01, and the day after the last, 10000-01-01, as days
@@ -3069,6 +3142,86 @@ mod tests {
             parse(&text).unwrap().negative_anchors().len(),
             Server::MAX_NEGATIVE_ANCHORS
         );
+    }
+
+    /// The write path takes an `until` 7 days ahead and refuses one a second later, and 8 days. It
+    /// refuses a new entry that already ended. An unchanged entry that ended does not refuse an edit
+    /// of another setting, and a new note is a changed entry. While the grace policy applies, each
+    /// new or changed entry is refused, and an unchanged one is not.
+    #[test]
+    fn the_write_path_holds_until_to_a_week_ahead() {
+        use ariadne_core::{Clock, NegativeAnchor, NegativeAnchors};
+        let file = Path::new("server.toml");
+        let now = UNIX_EPOCH + Duration::from_secs(1_790_877_600);
+        let week = Server::LONGEST_NEGATIVE_ANCHOR;
+        let entry = |suffix: &str, until: SystemTime, note: Option<&str>| {
+            NegativeAnchor::new(name(suffix), until, note.map(str::to_owned), true)
+        };
+        let ended = entry("old.example", now - Duration::from_secs(86_400), None);
+        let running = NegativeAnchors::new(vec![ended.clone()]);
+        let check = |written: Vec<NegativeAnchor>, clock: Option<Clock>| {
+            check_written_anchors(&running, &NegativeAnchors::new(written), now, clock, file)
+        };
+        let refused = |written: Vec<NegativeAnchor>, clock: Option<Clock>, says: &str| {
+            let error = check(written, clock).expect_err(says);
+            assert_eq!(
+                error.setting.as_deref(),
+                Some("negative_trust_anchor[1].until")
+            );
+            assert!(error.problem.contains(says), "{}", error.problem);
+        };
+
+        assert!(
+            check(
+                vec![ended.clone(), entry("x.example", now + week, None)],
+                None
+            )
+            .is_ok()
+        );
+        refused(
+            vec![
+                ended.clone(),
+                entry("x.example", now + week + Duration::from_secs(1), None),
+            ],
+            None,
+            "at most 7 days after it is written",
+        );
+        refused(
+            vec![
+                ended.clone(),
+                entry("x.example", now + 8 * Duration::from_secs(86_400), None),
+            ],
+            None,
+            "so by 2026-10-08T18:00:00Z",
+        );
+        refused(
+            vec![ended.clone(), entry("x.example", now, None)],
+            None,
+            "is 2026-10-01T18:00:00Z, which is not in the future",
+        );
+        assert!(
+            check(vec![ended.clone()], None).is_ok(),
+            "an unchanged entry that ended refuses nothing"
+        );
+        let noted = entry("old.example", ended.until(), Some("written again"));
+        let error = check(vec![noted], None).expect_err("a new note is a changed entry");
+        assert_eq!(
+            error.setting.as_deref(),
+            Some("negative_trust_anchor[0].until")
+        );
+
+        let fresh = entry("x.example", now + Duration::from_secs(3_600), None);
+        for clock in [Clock::Wrong, Clock::Unconfirmed] {
+            refused(
+                vec![ended.clone(), fresh.clone()],
+                Some(clock),
+                &format!("the clock of this machine is {}", clock.as_str()),
+            );
+            assert!(check(vec![ended.clone()], Some(clock)).is_ok());
+        }
+        for clock in [Clock::Synchronized, Clock::Assumed] {
+            assert!(check(vec![ended.clone(), fresh.clone()], Some(clock)).is_ok());
+        }
     }
 
     /// A moment writes back in UTC, and what it writes reads as the same moment.

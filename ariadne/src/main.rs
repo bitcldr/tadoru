@@ -581,7 +581,8 @@ fn start(args: &Args) -> Result<(), Box<dyn std::error::Error>> {
         .with_commit({
             let reload = Arc::clone(&reload);
             Box::new(move |snapshot: &config::Snapshot| reload.commit(snapshot))
-        });
+        })
+        .with_clock(Arc::clone(&clock));
 
     // Only when there is no configuration yet. Afterwards the generation is
     // what the configuration is, and a missing file is somebody's deletion.
