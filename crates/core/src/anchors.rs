@@ -27,6 +27,39 @@ pub struct AnchorReport {
     pub problem: Option<AnchorProblem>,
     /// Whether the start found the state file damaged and set it aside.
     pub damaged: bool,
+    /// How many keys the tracker holds in each state, for the `dns_trust_anchor_keys` gauge.
+    pub states: AnchorStates,
+}
+
+/// How many keys the tracker holds in each of the five states of RFC 5011 section 4 that it keeps.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct AnchorStates {
+    /// AddPend: seen, and waiting out the hold-down.
+    pub pending: usize,
+    /// Trusted, and in the last set that validated. The trusted keys are the Valid and the
+    /// Missing ones.
+    pub valid: usize,
+    /// Trusted, and absent from the last set that validated.
+    pub missing: usize,
+    /// Revoked by its own signature, and never trusted again.
+    pub revoked: usize,
+    /// Revoked, and absent from the set for longer than RemTime. Kept, so the key cannot enter
+    /// again.
+    pub removed: usize,
+}
+
+impl AnchorStates {
+    /// Each count with its `state` label, the word the state file uses, in the order of the file.
+    #[must_use]
+    pub fn labelled(self) -> [(&'static str, usize); 5] {
+        [
+            ("pending", self.pending),
+            ("valid", self.valid),
+            ("missing", self.missing),
+            ("revoked", self.revoked),
+            ("removed", self.removed),
+        ]
+    }
 }
 
 impl AnchorReport {
@@ -66,6 +99,18 @@ pub enum AnchorProblem {
 }
 
 impl AnchorProblem {
+    /// The `outcome` label of `dns_trust_anchor_refreshes_total`. A refresh that validated counts
+    /// as `validated`.
+    #[must_use]
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::NoKeySet => "failed",
+            Self::Unsigned => "unvalidated",
+            Self::Budget => "budget",
+            Self::Skipped => "skipped",
+        }
+    }
+
     /// The sentence the health report gives.
     #[must_use]
     pub fn text(self) -> &'static str {
@@ -92,6 +137,10 @@ mod tests {
             stale_at: at + Duration::from_secs(3 * 86_400),
             problem: None,
             damaged: false,
+            states: AnchorStates {
+                valid: 2,
+                ..AnchorStates::default()
+            },
         }
     }
 
