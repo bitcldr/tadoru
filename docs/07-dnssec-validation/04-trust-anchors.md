@@ -980,11 +980,12 @@ It walks section 6 of RFC 5011, day by day:
 
 Each day of it is one call of `observe`, so the whole run takes milliseconds.
 
-**The task, with the file and a fixture.** The anchor task runs in the forwarding mode. A fixture
-upstream serves the test zone's root key set. The state root is a temporary directory. The run
+**The task, with the file and a fixture.** A `Task` settles against a service that forwards to a
+fixture upstream. The fixture serves the test zone's root key set. The state root is a temporary directory. The run
 restarts the task in the middle of the hold-down, reads the file back, and checks that the hold-down
-continues where it stopped. The task takes the time as an argument there too, so this layer is fast as
-well.
+continues where it stopped. `Task::settle` takes both clocks as arguments, so this layer is fast as
+well. `refresh` reads the clocks itself, so the run calls its two halves: `DnsService::root_keys`
+and then `Task::settle`.
 
 **The real root.** A fixture holds the root's DNSKEY set and its signatures, captured with `dig` on a
 known day. It validates with the built-in keys at that day. One capture is from before 11 October 2026,
@@ -1087,7 +1088,16 @@ signed by KSK-2017. One is from after it, signed by KSK-2024.
       and cannot validate the set of day 42, because K2 has 11 days of credit there. The forged set
       of day 50 is the set of the days before, signed by K1 alone. The task named "the control
       tracker of day 7" before, which meant step 7.
-- [ ] The rollover simulation of the task, with a restart in the middle of the hold-down.
+- [x] The rollover simulation of the task, with a restart in the middle of the hold-down.
+      What was built: `a_restart_keeps_the_hold_down` in `ariadne/src/anchors.rs`. A service
+      forwards to a fixture that serves K1 and K2, signed by K1. The task settles once a day for 15
+      days, and then `open` reads the file as a new start does. The first set after the start
+      credits the ten minutes the server was down, and the test holds that credit. K2 is still
+      pending on day 14 after the start and trusted on day 15, with no flush, and the file says so.
+      The test does not run `refresh` or `watch`, because both read the real clocks. The task below
+      covers them.
+- [ ] Tests for the rest of the anchor task: `refresh` after `RootKeys::Failed`, after a set that
+      settles, and after a `settle` that panics, and the loop of `watch`.
 - [ ] The real root fixture from before 11 October 2026, validating with `ROOT_ANCHORS`.
 - [ ] The real root fixture from after 11 October 2026, signed by KSK-2024 (needs a capture after
       that day).

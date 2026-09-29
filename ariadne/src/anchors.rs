@@ -1050,6 +1050,166 @@ mod tests {
         assert!(!service.flushes().since(seen));
     }
 
+    /// An upstream that answers every question with `records`, as the root answers its DNSKEY
+    /// question.
+    async fn root_upstream(records: Vec<dns_proto::Record<'static>>) -> std::net::SocketAddr {
+        let socket = tokio::net::UdpSocket::bind(("127.0.0.1", 0)).await.unwrap();
+        let local = socket.local_addr().unwrap();
+        tokio::spawn(async move {
+            let mut buffer = vec![0u8; 4096];
+            while let Ok((read, from)) = socket.recv_from(&mut buffer).await {
+                let Ok(query) = dns_proto::Message::parse(&buffer[..read]) else {
+                    continue;
+                };
+                let mut reply = dns_proto::Message::response_to(&query, 1232).into_owned();
+                reply.answers = records.clone();
+                let mut out = Vec::new();
+                reply.write(&mut out).unwrap();
+                let _ = socket.send_to(&out, from).await;
+            }
+        });
+        local
+    }
+
+    /// The rollover simulation of the task. A service forwards to an upstream that serves the root
+    /// keys K1 and K2, signed by K1. The task fetches and settles once a day, and the server stops
+    /// on day 15 of the hold-down of K2. The start reads the file back, and the hold-down goes on
+    /// where it stopped: K2 is trusted 15 days later, not 30.
+    ///
+    /// The days pass on the monotonic clock, which `Task::settle` takes as an argument. The wall
+    /// clock moves by minutes, so the signatures of `Signed` hold. `refresh` reads both clocks
+    /// itself, so the test runs its two halves: `DnsService::root_keys`, then `Task::settle`.
+    ///
+    /// The first process starts from `trusting`, not from `open`, so the file holds no built-in
+    /// key. The `open` of the restart adds KSK-2017 and KSK-2024, and the fixture set leaves them
+    /// Missing. A real first start writes them at once, and they change nothing K2 waits for.
+    #[tokio::test]
+    async fn a_restart_keeps_the_hold_down() {
+        use dns_proto::{Algorithm, Class, DnskeyFlags, Name, RData, Record};
+        let dir = tempfile::tempdir().unwrap();
+        let root = resolver::testing::Signed::around_now(".");
+        let k2 = Dnskey::new(
+            DnskeyFlags::new(257),
+            Dnskey::PROTOCOL,
+            Algorithm::ED25519,
+            vec![7; 32],
+        );
+        let key = |dnskey: &Dnskey<'static>| {
+            Record::new(
+                Name::root(),
+                Class::IN,
+                Ttl::new(3_600).unwrap(),
+                RData::Dnskey(dnskey.clone()),
+            )
+        };
+        let upstream = root_upstream(root.sign(vec![key(&root.dnskey), key(&k2)])).await;
+        let clock = ClockGate::new(UNIX_EPOCH, Instant::now(), Duration::ZERO);
+        clock.witness();
+        let service = DnsService::new();
+        service.reload(
+            1,
+            pipeline::Settings {
+                forwarding: pipeline::Forwarding::to(vec![pipeline::Upstream::udp([upstream])]),
+                dnssec: Some(Arc::new(resolver::Validator {
+                    anchors: Arc::new(resolver::Anchors::new(root.anchor())),
+                    chain: Arc::default(),
+                    clock: Arc::new(clock),
+                    grace_names: Vec::new(),
+                    negative: Arc::default(),
+                    support: Support::default(),
+                    failure_ttl: Duration::from_secs(60),
+                })),
+                ..pipeline::Settings::default()
+            },
+        );
+        let seen = service.flushes().seen();
+        let pending = |tracker: &Tracker| {
+            tracker.keys().iter().find_map(|(tracked, state)| {
+                (*tracked == AnchorKey::of(&k2)).then_some(state.clone())
+            })
+        };
+        let wall = about_now();
+        let minute = Duration::from_secs(60);
+        let day = Duration::from_secs(DAY);
+
+        // One refresh a day, days 0 to 15 of the hold-down, on one monotonic clock.
+        let mut running = task(dir.path().join(FILE), trusting(&root));
+        let start = Instant::now();
+        let mut last = wall;
+        for days in 0..16 {
+            let RootKeys::Fetched(set) = service.root_keys().await else {
+                panic!("the root keys on day {days}")
+            };
+            last = wall + minute * days;
+            running.settle(
+                Some(&set),
+                last,
+                start + day * days,
+                Support::default(),
+                &service,
+            );
+        }
+        let Some(KeyState::AddPend {
+            first_seen, credit, ..
+        }) = pending(&running.tracker)
+        else {
+            panic!("K2 waits out its hold-down")
+        };
+        assert_eq!(first_seen, wall);
+        assert_eq!(credit, day * 15);
+
+        // The restart: a new process, with the file and no monotonic time from before. It was down
+        // for ten minutes, and that is what the first set after it credits.
+        drop(running);
+        let now = last + minute * 10;
+        let (tracker, attempts) = open(dir.path(), now);
+        let Some(KeyState::AddPend { credit, .. }) = pending(&tracker) else {
+            panic!("K2 still waits after the restart")
+        };
+        assert_eq!(credit, day * 15, "the file kept the credit");
+        assert_eq!(attempts.last, Some(last));
+        let mut restarted = task(dir.path().join(FILE), tracker);
+        restarted.attempts = attempts;
+        let start = Instant::now();
+        for days in 0..16 {
+            assert!(
+                !restarted.tracker.anchors().trusts(&k2),
+                "K2 is trusted on day {days} after the restart"
+            );
+            let RootKeys::Fetched(set) = service.root_keys().await else {
+                panic!("the root keys on day {days} after the restart")
+            };
+            restarted.settle(
+                Some(&set),
+                now + minute * days,
+                start + day * days,
+                Support::default(),
+                &service,
+            );
+            if days == 0 {
+                let Some(KeyState::AddPend { credit, .. }) = pending(&restarted.tracker) else {
+                    panic!("K2 still waits after the first set")
+                };
+                assert_eq!(
+                    credit,
+                    day * 15 + minute * 10,
+                    "the ten minutes it was down"
+                );
+            }
+        }
+        assert_eq!(pending(&restarted.tracker), Some(KeyState::Valid));
+        assert_eq!(
+            in_force(&restarted),
+            Some(restarted.tracker.anchors().to_bytes())
+        );
+        let (read, _) = parse(toml::from_str(&file(dir.path())).unwrap()).unwrap();
+        assert_eq!(read, restarted.tracker, "the file says K2 is trusted");
+        assert!(
+            !service.flushes().since(seen),
+            "trust grew, so nothing was flushed"
+        );
+    }
+
     /// A fetch that does not start is not an attempt: no file, no change of the tracker, and the
     /// next try is a retry interval away.
     #[tokio::test]
