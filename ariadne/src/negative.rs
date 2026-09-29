@@ -161,6 +161,7 @@ fn publish(
             "a negative trust anchor ended, so the names under it are validated again"
         );
     }
+    let latest = SystemTime::now().checked_add(config::server::Server::LONGEST_NEGATIVE_ANCHOR);
     for entry in &change.started {
         tracing::info!(
             suffix = %entry.suffix(),
@@ -168,6 +169,16 @@ fn publish(
             note = entry.note().unwrap_or(""),
             "a negative trust anchor started, so the names under it are not validated"
         );
+        // The write path refuses such an entry. A start, a restore and a rollback do not, so an
+        // entry written by hand before a start can run for longer.
+        if latest.is_some_and(|latest| entry.until() > latest) {
+            tracing::warn!(
+                suffix = %entry.suffix(),
+                until = unix(entry.until()),
+                "a negative trust anchor runs for more than 7 days, so a broken name stays out \
+                 of validation for longer than a repair takes. Write an until within 7 days"
+            );
+        }
     }
     change
 }

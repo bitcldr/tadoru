@@ -732,7 +732,9 @@ const SERVER: &str = r#"#: server.toml - how this server resolves.
 #:
 #: until is a date, a time of day and an offset, such as Z for UTC. Without an
 #: offset, the time names a different moment in every time zone, so it is
-#: refused. After that moment the entry does nothing, and you delete it.
+#: refused. After that moment the entry does nothing, and you delete it. A
+#: change you apply refuses a new or changed until that is not in the future,
+#: or that is more than 7 days after the change.
 #:
 #: note is optional, with the same bounds as the note of a forward. Unlike that
 #: note, every answer under the suffix carries it to the client. probe is

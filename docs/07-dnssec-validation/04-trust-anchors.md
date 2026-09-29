@@ -641,6 +641,15 @@ yesterday then does not refuse an edit of another setting. And a start never rep
 start that refuses the active generation takes DNS down. While `05-clock-sanity-gate.md` says the clock
 is implausible, a new or changed entry is refused. Such a clock cannot say where a week ends.
 
+Two commands skip the test. The adopt takes the files as a start or a restore finds them, and a
+start must not refuse. A rollback is the way out of a bad revision. If the gate does not trust the
+clock, the NTA task publishes no entry. An entry that the test took ends at most a week after its
+write. So a rollback restores it with less than a week to run. An entry that the adopt took, or a
+build before this test, has no such bound. At the start of such an entry, the NTA task logs a
+warning.
+The command line has no process that saw the machine start, so its gate has no grace window. There,
+only a clock that reads earlier than the build refuses a new entry.
+
 An expired entry stays in the file until somebody removes it. It does nothing, and the health endpoint
 lists it as `expired`. A cluster reads the same file on every node (phase 12). The primary's write path
 runs the clock test, and each node reads `until` against its own clock.
@@ -957,8 +966,17 @@ signed by KSK-2017. One is from after it, signed by KSK-2024.
       `server.toml` documents the entry after the forward section. `manual/troubleshooting.md` has
       a section for these refusals. The entries acted nowhere at first, and the publish task below
       made them act.
-- [ ] The write-path refusal of `until`: in the future, at most 7 days ahead, only for a new or
+- [x] The write-path refusal of `until`: in the future, at most 7 days ahead, only for a new or
       changed entry, never at a start, and every new or changed entry while the clock is implausible.
+      What was built: `config::server::check_written_anchors`, which `stage_and_flip` runs after
+      `validate` for every command but the adopt and a rollback. The design named the API, the
+      command line and the watcher, and those three are what remain. The running entries come from
+      the `server.toml` of the running generation, and a file it cannot read counts as no entry. So
+      the test refuses more, never less. An entry with a new note is a changed entry.
+      `ConfigManager::with_clock` hands in the gate of the server. The command line hands in a gate
+      with no grace window. `Server::LONGEST_NEGATIVE_ANCHOR` holds the week. Review found that the
+      adopt also records a restore, and that an entry it took is never tested again. So at the start
+      of an entry that runs past a week, the NTA task logs a warning.
 - [x] `manual/configuration.md` gains the NTA table and its paragraphs in the same commit as the
       setting. Its row and paragraph for the forward's `note` say that no client receives it, and that
       a broken public name belongs in `[[negative_trust_anchor]]`.
@@ -1027,8 +1045,8 @@ signed by KSK-2017. One is from after it, signed by KSK-2024.
       tree is flushed at the start and at the end, and section 4 recommends the flush at the end. The
       probe of section 4, which ends an entry once the name validates, is not built. Each answer
       under an entry carries code 33 of the draft on Extended DNS Errors. Section 4 recommends a lifetime of
-      one week at most. The read path takes any `until`, and the refusal of a later one is a task
-      above.
+      one week at most. The write path refuses a new `until` later than that, and the read path
+      takes any `until`.
 - [x] `docs/99-reference/glossary.md` gains "trust anchor", "hold-down" and "SEP".
 - [x] ADR-051, an NTA is a list of its own with an end time, and ADR-052, the root anchor is built
       in and tracked in a node-local file, appended to `docs/00-project/02-decisions.md`.
