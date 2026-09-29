@@ -589,7 +589,9 @@ note = "their key rollover failed, and they expect a fix today"
 An entry starts to act a moment after the revision that holds it starts to run, and it stops at
 its `until`. At both moments the server removes the cached answers at and under the suffix. A
 failure cached at a name outside the suffix, whose alias leads into it, stays for its own
-`failure_ttl`. The answers do not carry Extended DNS Error 33 yet, and a later release adds it.
+`failure_ttl`. Each answer under an entry carries Extended DNS Error 33. Its text names the suffix,
+the `until` in UTC and the `note`, such as
+`broken.example. until 2026-10-01T18:00:00Z: DS at the parent matches no key`.
 
 No entry acts while the server does not trust its clock. A board with no clock battery starts in
 1970, and then every `until` is in the future. A broken name then fails as it does with no entry.
@@ -623,8 +625,9 @@ suffix at or inside a zone of your own is one. A suffix that goes to a `[[forwar
 `home.arpa`, is the third. A `[[forward]]` comes first, so a suffix under `home.arpa` is accepted
 where a forward that validates takes that name.
 
-`note` has the rules of a forward's `note`: 255 bytes at most, and no control character. No
-client receives it.
+`note` has the rules of a forward's `note`: 255 bytes at most, and no control character. Unlike
+the note of a forward, it goes to clients. Every answer under the suffix carries it in the text of
+Extended DNS Error 33, so do not write anything private in it.
 
 With `probe` on, a later release will ask the name again from time to time. The entry will then
 end as soon as the name validates again, before its `until`. This release reads `probe` and does

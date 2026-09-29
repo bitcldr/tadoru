@@ -46,7 +46,8 @@ impl NegativeAnchor {
         self.until
     }
 
-    /// The operator's reason, shown in the file, on the API and in a log line. No client receives it.
+    /// The operator's reason, shown in the file, on the API and in a log line. Each client of a name
+    /// under the suffix receives it as well, in the text of code 33.
     pub fn note(&self) -> Option<&str> {
         self.note.as_deref()
     }

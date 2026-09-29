@@ -1962,7 +1962,7 @@ to the upstream or the zone it went to before.
 
 | Field | Type | Required | Description |
 | --- | --- | --- | --- |
-| `note` | string | no | Why, in your own words. It shows in the file, on the API and in the log, and no client receives it. 255 bytes at most, and no control characters. |
+| `note` | string | no | Why, in your own words. It shows in the file, on the API and in the log. Every client that asks for a name under the suffix receives it too, in the text of Extended DNS Error 33, so write nothing private. 255 bytes at most, and no control characters. |
 | `probe` | boolean | no | Whether a later release asks the suffix again from time to time, and ends the entry early once its answers validate. This release reads it and does nothing with it. On by default. |
 | `suffix` | string | no | The name this entry is about, and every name under it, such as `broken.example`. The root is refused, and so is a name at or below a zone of your own, which answers before any validation. |
 | `until` | string | no | When the entry ends: a TOML date and time with an offset, such as `2026-10-01T18:00:00Z`. The file also takes the same text in quotes, and the API answers it in UTC. Required. An entry past it does nothing, and it stays in the file until you remove it. |
