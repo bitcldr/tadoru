@@ -177,6 +177,8 @@ const SECRET_DIRECTORIES: &[&str] = &["secrets", "pki", "cluster"];
 ///
 /// The cache snapshot, the compiled blocklists, the signed zone output and the
 /// secondary zone data are all left out, because the server rebuilds them.
+/// `trust-anchors.toml` is left out too, because each machine tracks the root's keys for
+/// itself, and a copy from before a revocation trusts the revoked key again.
 ///
 /// `leases.sqlite` is not here. Phase 13 builds the DHCP engine that writes it, and
 /// this list grows with that phase. A file nothing writes cannot be backed up wrongly,
@@ -2098,6 +2100,36 @@ mod tests {
             "a restore left a file the archive does not carry"
         );
         assert!(what.state_root.join("generations/1/server.toml").exists());
+    }
+
+    /// The root's trust anchor file belongs to the machine, so the archive does not carry it and a
+    /// restore leaves it as it is. A copy from before a revocation trusts the revoked key again.
+    #[test]
+    fn the_archive_and_the_restore_leave_the_trust_anchor_file_alone() {
+        let (dir, what) = a_server();
+        let anchors = what.state_root.join("trust-anchors.toml");
+        std::fs::write(&anchors, "# before\n").unwrap();
+        let archive = dir.path().join("backup.tar.gz");
+        let backed = write(&what, &archive).unwrap();
+        assert!(
+            backed
+                .manifest
+                .entries
+                .iter()
+                .all(|entry| !entry.path.ends_with("trust-anchors.toml")),
+            "the archive carries the trust anchor file"
+        );
+
+        std::fs::write(&anchors, "# after\n").unwrap();
+        let staged = stage(&archive, "0.1.0", what.passphrase.as_ref()).unwrap();
+        assert!(
+            !would_remove(&staged, &what.state_root)
+                .unwrap()
+                .contains(&anchors),
+            "the preview names the trust anchor file"
+        );
+        put_in_place(&staged, &what.state_root).unwrap();
+        assert_eq!(std::fs::read_to_string(&anchors).unwrap(), "# after\n");
     }
 
     /// A database's write-ahead log goes with the database it belonged to. Left

@@ -1278,16 +1278,32 @@ without KSK-2017 cannot validate that set, and no capture signed by KSK-2017 com
       the refresh, and `sample` writes the gauge. A test counts each of the five outcomes,
       with a skipped fetch through `refresh`. A second test holds the gauge of each state up and
       down. `manual/configuration.md` names both metrics.
-- [ ] `manual/troubleshooting.md` gains four cases. Every name answers SERVFAIL, and the health
+- [x] `manual/troubleshooting.md` gains four cases. Every name answers SERVFAIL, and the health
       endpoint says no root key is trusted: upgrade the server. A key waits in `AddPend`: that is the
       hold-down, and its end day is on the health endpoint. A broken name answers again with code 33:
       an NTA covers it. An NTA stopped acting before its `until`: the probe found the name fixed.
       The same page says what `ok` false of `anchors` means where `stale_at` passed, and what
       `damaged` asks the operator to do.
-- [ ] `manual/install.md` names `trust-anchors.toml` among the files of the state root, and says that
+      What was built: the first case leads with a list of trusted keys that is not empty and
+      signs nothing. A build with old keys gives that list, because the built-in keys have no
+      `valid_until`, and `ok` stays true until `stale_at`. An empty list is the rarer form. The
+      case also covers `deleted`, whose answers carry code 5 with no text. The page gave that
+      code to a grace that ended. The paragraph on code 5 and the row of code 9 now point at the
+      case. `ariadne health` prints nothing on the anchors, so the page reads
+      `ariadne health --json`. A table gives each `problem` its action, and the page names the
+      wrong clock as the other cause of `ok` false. Review found that a damaged file loses a
+      revocation of a built-in key, so the page sends the operator to the IANA page there too.
+      The case of a lifted NTA says what the operator sees and does. It leaves the probe to
+      `manual/configuration.md`, which now names the `lifted` state.
+- [x] `manual/install.md` names `trust-anchors.toml` among the files of the state root, and says that
       deleting it starts again from the built-in keys.
-- [ ] `manual/backup.md` says that the archive does not carry `trust-anchors.toml`, and that a restore
+      What was built: the page says to delete it with the server stopped. A running task writes
+      its tracker back after the next refresh.
+- [x] `manual/backup.md` says that the archive does not carry `trust-anchors.toml`, and that a restore
       leaves the machine's own.
+      What was built: `the_archive_and_the_restore_leave_the_trust_anchor_file_alone` in `crates/state/src/backup.rs`
+      holds both halves. The restore removes files only in `generations` and in the directories of
+      secrets, so no code changed.
 - [x] The `description` of the `resolver` crate in its `Cargo.toml` names the trust anchors.
 - [ ] `docs/00-project/03-rfc-index.md`: RFC 5011 and RFC 7646 move as their tasks land. RFC 9718
       gets a row. The feature file says which part landed where a row is `partial`.

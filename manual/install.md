@@ -334,6 +334,12 @@ so a restart starts warm. `cache_snapshot_minutes` in `node.toml` sets how often
 off. The file is at mode 0600, because it holds the names the house asked. You can delete it
 while the server is stopped. That costs one start with an empty cache and nothing else.
 
+The server keeps the root keys it trusts in `STATE/trust-anchors.toml`, at mode 0640. It writes
+the file at the first start and after each refresh of the keys, about once a day. You can delete
+it while the server is stopped. The next start then begins again from the root keys built into
+the server. A root key that the server learned after its build waits its 30 days again. The file
+belongs to one machine, so a backup does not carry it and a restore does not replace it.
+
 The API socket is `RUNTIME/api.sock` at mode 0660, owned by the user and the group the
 server runs as. That user and that group reach it, and nobody else does. Reaching it also
 needs a runtime root the group can enter, which is how the server makes that directory. A
