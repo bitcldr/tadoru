@@ -204,6 +204,8 @@ impl<'a> ExtendedError<'a> {
 pub enum MalformedExtendedError {
     /// Shorter than the two bytes of its INFO-CODE.
     TooShort,
+    /// Longer than the length field of an option holds.
+    TooLong,
     /// The extra text is not UTF-8.
     TextNotUtf8,
 }
@@ -235,6 +237,17 @@ impl<'a> Edns<'a> {
 ```
 
 `with_extended_errors(&[])` removes every option of code 15. The writer below needs exactly that.
+
+The option bytes cannot hold the kept part of a text, which the writer below cuts to. So `Edns`
+keeps one more field, the kept length of each option of code 15, in the order of the options.
+`with_extended_errors` fills it, and `extended_errors` gives each error its kept part again. A
+record read from the wire has an empty field, so it keeps nothing of any text. The first plan
+carried the kept part only on `ExtendedError`. A review found that `with_extended_errors` then lost
+it, and step 2 of the writer had nothing to cut to.
+
+`ExtendedError::parse` also refuses a value longer than 65535 bytes, with `TooLong`. No option on
+the wire is that long, but the reader takes any slice. Without the refusal, it can hold a text that
+the writer cannot write back whole.
 
 A malformed option of code 15 does not make the message malformed. Section 3 says a receiver must
 accept the option in every message. So `Message::parse` still asks only that the options tile the
@@ -680,15 +693,15 @@ SERVFAIL.
 
 ## Tasks
 
-- [ ] `dns-proto`: `ede.rs` with `EXTENDED_ERROR`, `InfoCode`, `ExtendedError` and
+- [x] `dns-proto`: `ede.rs` with `EXTENDED_ERROR`, `InfoCode`, `ExtendedError` and
       `MalformedExtendedError`, exported from `lib.rs`. `InfoCode` names every code of the registry,
       0 to 35, with a `Display` that writes the number and the name. The tests compare with bytes
       written by hand. They cover a code with no text, a code with text, and a text with a NUL at
       its end. They also cover a one-byte option and a text that is not UTF-8.
-- [ ] `ExtendedError::with_text` cuts a text past 65533 bytes at a character boundary, and
+- [x] `ExtendedError::with_text` cuts a text past 65533 bytes at a character boundary, and
       `with_kept` holds its length to a character boundary inside the text. A test holds that both
       results are UTF-8.
-- [ ] `Edns::extended_errors` and `Edns::with_extended_errors`. Tests: the options of other codes
+- [x] `Edns::extended_errors` and `Edns::with_extended_errors`. Tests: the options of other codes
       keep their order, `with_extended_errors(&[])` removes every option of code 15, and a malformed
       option of code 15 leaves the message readable.
 - [ ] `Message::write_within` in three steps: as it is, with each text cut to its kept part, then
@@ -698,7 +711,7 @@ SERVFAIL.
       the field it needs.
 - [ ] The `write_within` fuzz target asserts two more rules. No record is dropped while an EDE
       option remains. And an EDE option dropped means TC set.
-- [ ] A fuzz target `extended_error_parse` in `crates/dns-proto/fuzz`, with seeds, in the matrix of
+- [x] A fuzz target `extended_error_parse` in `crates/dns-proto/fuzz`, with seeds, in the matrix of
       `.github/workflows/ci.yml` and `fuzz-scheduled.yml`, and in the target list of `AGENTS.md`.
 - [ ] `core`: `Validation::extended_error`, a `match` with no wildcard arm, and one test per row of
       the mapping (needs the states from `01-chain-of-trust.md` and `Clock` from

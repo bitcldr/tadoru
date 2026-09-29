@@ -18,6 +18,7 @@
 //! That is what lets [`crate::Record`] hold a plain `Ttl`.
 
 use crate::ecs::{CLIENT_SUBNET, ClientSubnet, SubnetError};
+use crate::ede::{EXTENDED_ERROR, ExtendedError, MalformedExtendedError};
 use crate::{ProtoError, RecordType, Section};
 use std::borrow::Cow;
 
@@ -47,6 +48,10 @@ pub struct Edns<'a> {
     pub dnssec_ok: bool,
     /// Options as they arrived, validated to tile exactly.
     options: Cow<'a, [u8]>,
+    /// The kept part of each Extended DNS Error, in the order of the options of code 15. The
+    /// bytes cannot carry it, and step 2 of the writer needs it. Empty for a record read from the
+    /// wire, which keeps nothing of any text.
+    kept: Vec<u16>,
 }
 
 impl<'a> Edns<'a> {
@@ -72,6 +77,7 @@ impl<'a> Edns<'a> {
             version: 0,
             dnssec_ok: false,
             options: Cow::Borrowed(&[]),
+            kept: Vec::new(),
         }
     }
 
@@ -121,6 +127,7 @@ impl<'a> Edns<'a> {
             version: (metadata >> wire::VERSION_SHIFT) as u8,
             dnssec_ok: metadata & wire::DNSSEC_OK != 0,
             options: Cow::Borrowed(options),
+            kept: Vec::new(),
         };
         let extended_rcode = (metadata >> wire::EXTENDED_RCODE_SHIFT) as u8;
 
@@ -230,6 +237,53 @@ impl<'a> Edns<'a> {
             version: self.version,
             dnssec_ok: self.dnssec_ok,
             options: Cow::Owned(options),
+            kept: self.kept,
+        }
+    }
+
+    /// The Extended DNS Errors, in their order (RFC 8914). `Err` is an option of code 15 that does
+    /// not read, and the options after it still read. Each error has the kept part that
+    /// [`Edns::with_extended_errors`] was given.
+    pub fn extended_errors(
+        &self,
+    ) -> impl Iterator<Item = Result<ExtendedError<'_>, MalformedExtendedError>> {
+        self.options()
+            .filter(|(code, _)| *code == EXTENDED_ERROR)
+            .enumerate()
+            .map(|(index, (_, value))| {
+                let kept = self.kept.get(index).copied().unwrap_or(0);
+                ExtendedError::parse(value).map(|error| error.with_kept(usize::from(kept)))
+            })
+    }
+
+    /// The same record with `errors` as its only Extended DNS Errors, in this order and after
+    /// every other option. Every other option is kept, in its order, so `&[]` removes the errors.
+    #[must_use]
+    pub fn with_extended_errors(self, errors: &[ExtendedError<'_>]) -> Edns<'static> {
+        let added: usize = errors
+            .iter()
+            .map(|error| OPTION_HEADER_LEN + 2 + error.text().len())
+            .sum();
+        let mut options = Vec::with_capacity(self.options.len() + added);
+        for (code, value) in self.options() {
+            if code == EXTENDED_ERROR {
+                continue;
+            }
+            push_option(&mut options, code, value);
+        }
+        for error in errors {
+            push_option(&mut options, EXTENDED_ERROR, &error.to_value());
+        }
+        Edns {
+            payload_size: self.payload_size,
+            version: self.version,
+            dnssec_ok: self.dnssec_ok,
+            options: Cow::Owned(options),
+            // A text is at most 65533 bytes, so its kept part fits.
+            kept: errors
+                .iter()
+                .map(|error| u16::try_from(error.kept().len()).unwrap_or(u16::MAX))
+                .collect(),
         }
     }
 
@@ -240,6 +294,7 @@ impl<'a> Edns<'a> {
             version: self.version,
             dnssec_ok: self.dnssec_ok,
             options: Cow::Owned(self.options.into_owned()),
+            kept: self.kept,
         }
     }
 }
@@ -301,6 +356,7 @@ fn validate_options(options: &[u8], start: usize) -> Result<(), ProtoError> {
 #[allow(clippy::unwrap_used, clippy::expect_used)]
 mod tests {
     use super::*;
+    use crate::InfoCode;
 
     /// The option is set, read back, replaced and removed, and the other options stay.
     #[test]
@@ -313,6 +369,143 @@ mod tests {
         assert_eq!(replaced.client_subnet(), Some(Ok(wider)));
         assert_eq!(replaced.options().count(), 1);
         assert_eq!(replaced.with_client_subnet(None).client_subnet(), None);
+    }
+
+    /// The options on the wire, as the writer puts them in RDATA.
+    fn option_bytes(edns: &Edns<'_>) -> Vec<u8> {
+        let mut out = Vec::new();
+        edns.write_with_extended_rcode(&mut out, 0).unwrap();
+        out.split_off(11)
+    }
+
+    /// Every byte written by hand (RFC 8914 section 2): code 15, the length, the info code, the
+    /// text.
+    #[test]
+    fn extended_errors_are_written_as_the_rfc_draws_them() {
+        let bogus = Edns::new(1232).with_extended_errors(&[ExtendedError::new(InfoCode::new(6))]);
+        assert_eq!(option_bytes(&bogus), [0x00, 0x0f, 0x00, 0x02, 0x00, 0x06]);
+
+        let anchor = Edns::new(1232)
+            .with_extended_errors(&[ExtendedError::new(InfoCode::new(33)).with_text("a.")]);
+        assert_eq!(
+            option_bytes(&anchor),
+            [0x00, 0x0f, 0x00, 0x04, 0x00, 0x21, 0x61, 0x2e]
+        );
+    }
+
+    /// The errors go after the other options, which keep their order, and `&[]` removes every
+    /// option of code 15.
+    #[test]
+    fn extended_errors_leave_the_other_options_in_order() {
+        let bytes = opt_with(&[
+            0x00, 0x0a, 0x00, 0x02, 0xaa, 0xbb, // COOKIE
+            0x00, 0x0f, 0x00, 0x02, 0x00, 0x03, // EDE 3
+            0x00, 0x0c, 0x00, 0x00, // PADDING
+        ]);
+        let (edns, _, _) = Edns::parse(&bytes, 0).unwrap();
+        let errors = [
+            ExtendedError::new(InfoCode::new(9)),
+            ExtendedError::new(InfoCode::new(33)).with_text("b."),
+        ];
+        let replaced = edns.with_extended_errors(&errors);
+        assert_eq!(
+            option_bytes(&replaced),
+            [
+                0x00, 0x0a, 0x00, 0x02, 0xaa, 0xbb, // COOKIE
+                0x00, 0x0c, 0x00, 0x00, // PADDING
+                0x00, 0x0f, 0x00, 0x02, 0x00, 0x09, // EDE 9
+                0x00, 0x0f, 0x00, 0x04, 0x00, 0x21, 0x62, 0x2e, // EDE 33 "b."
+            ]
+        );
+        let read: Vec<_> = replaced.extended_errors().collect();
+        assert_eq!(read, errors.map(Ok));
+
+        let removed = replaced.with_extended_errors(&[]);
+        assert_eq!(
+            option_bytes(&removed),
+            [
+                0x00, 0x0a, 0x00, 0x02, 0xaa, 0xbb, // COOKIE
+                0x00, 0x0c, 0x00, 0x00, // PADDING
+            ]
+        );
+        assert_eq!(removed.extended_errors().count(), 0);
+    }
+
+    /// The kept part of each error comes back out of the record, because step 2 of the writer
+    /// cuts each text to it. Another option set later leaves it alone, and a record read from the
+    /// wire keeps nothing.
+    #[test]
+    fn the_kept_part_of_each_error_survives_the_record() {
+        let errors = [
+            ExtendedError::new(InfoCode::new(33))
+                .with_text("a.example. until 2026-10-01")
+                .with_kept(10),
+            ExtendedError::new(InfoCode::new(6)).with_text("work limit"),
+            ExtendedError::new(InfoCode::new(33))
+                .with_text("b.example.")
+                .with_kept(1000),
+        ];
+        let subnet = ClientSubnet::new("192.0.2.77".parse().unwrap(), 24);
+        let edns = Edns::new(1232)
+            .with_extended_errors(&errors)
+            .with_client_subnet(Some(&subnet))
+            .into_owned();
+        let kept: Vec<_> = edns
+            .extended_errors()
+            .map(|error| error.unwrap().kept().to_owned())
+            .collect();
+        assert_eq!(kept, ["a.example.", "", "b.example."]);
+
+        let bytes = opt_with(&option_bytes(&edns));
+        let (read, _, _) = Edns::parse(&bytes, 0).unwrap();
+        assert!(
+            read.extended_errors()
+                .all(|error| error.unwrap().kept().is_empty())
+        );
+    }
+
+    /// RFC 8914 section 3: a receiver accepts the option in any message. A bad option of code 15
+    /// is an `Err` for that option alone, and the options after it still read.
+    #[test]
+    fn a_malformed_extended_error_leaves_the_record_readable() {
+        let bytes = opt_with(&[
+            0x00, 0x0f, 0x00, 0x01, 0x00, // one byte, shorter than a code
+            0x00, 0x0f, 0x00, 0x04, 0x00, 0x06, 0xff, 0xfe, // text that is not UTF-8
+            0x00, 0x0f, 0x00, 0x02, 0x00, 0x12, // EDE 18
+        ]);
+        let (edns, _, _) = Edns::parse(&bytes, 0).unwrap();
+        let read: Vec<_> = edns.extended_errors().collect();
+        assert_eq!(
+            read,
+            [
+                Err(MalformedExtendedError::TooShort),
+                Err(MalformedExtendedError::TextNotUtf8),
+                Ok(ExtendedError::new(InfoCode::new(18))),
+            ]
+        );
+    }
+
+    /// The same bad option inside a whole message: the message reads, and only the errors of
+    /// its OPT record say what is wrong.
+    #[test]
+    fn a_malformed_extended_error_leaves_the_message_readable() {
+        let mut bytes = vec![
+            0x12, 0x34, 0x81, 0x80, // ID, a response with RD and RA
+            0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x01, // one additional record
+        ];
+        bytes.extend_from_slice(&opt_with(&[0x00, 0x0f, 0x00, 0x01, 0x00]));
+        let message = crate::Message::parse(&bytes).unwrap();
+        let edns = message.edns.unwrap();
+        let read: Vec<_> = edns.extended_errors().collect();
+        assert_eq!(read, [Err(MalformedExtendedError::TooShort)]);
+    }
+
+    /// An OPT record with `options` as its RDATA.
+    fn opt_with(options: &[u8]) -> Vec<u8> {
+        let mut bytes = OPT.to_vec();
+        bytes[9..11].copy_from_slice(&u16::try_from(options.len()).unwrap().to_be_bytes());
+        bytes.extend_from_slice(options);
+        bytes
     }
 
     /// A real OPT record as `dig` sends it: root name, type 41, payload size
