@@ -485,11 +485,16 @@ addresses, which no option carries, and the answer does not change. The counter
 
 A client outside `allow_recursion` gets REFUSED for every name this server does not hold
 itself. The RA bit in that answer is clear, because recursion is what this client is not
-offered.
+offered. Over TCP, TLS, HTTPS and QUIC, a query with an OPT record also gets Extended DNS Error 18
+(Prohibited). `dig` prints it in the OPT section. Over UDP the refusal carries no code, because the
+source of a datagram can be forged. A refusal larger than the query then sends traffic to somebody
+who did not ask.
 
 ```
+$ dig +tcp @192.0.2.53 example.com
 ;; ->>HEADER<<- opcode: QUERY, status: REFUSED, id: 4919
 ;; flags: qr rd; QUERY: 1, ANSWER: 0
+; EDE: 18 (Prohibited)
 ```
 
 The default list is loopback and the private ranges. A client on a global address gets a
@@ -511,6 +516,8 @@ A client on the list can clear the RD bit. It then gets REFUSED for a name that 
 and the cache does not hold. That client asked this server not to resolve for it. A
 query that also sets the CD or the DO bit skips the cache, so it gets REFUSED for every name
 outside a zone. The counter above does not count these, because the list allowed the client.
+This refusal carries Extended DNS Error 20 (Not Authoritative) in place of 18. So the code tells
+you which of the two refusals a client got.
 
 If every client on your network is refused, read the `listen` entry you wrote. The server
 refuses an IPv4 address written as an IPv6 address. A socket bound to one reports every client
@@ -613,8 +620,9 @@ The counter is the same: `dns_refused_total` with `reason="rebinding"`.
 ## Nothing resolves
 
 Forwarding is off by default, so every name the server does not hold itself answers
-NXDOMAIN. Name some upstreams in `forwarders`, or set `resolution = "recurse"` to walk from
-the root. [configuration.md](configuration.md) shows both.
+NXDOMAIN. That NXDOMAIN carries Extended DNS Error 20 (Not Authoritative), where the query sent
+an OPT record. Name some upstreams in `forwarders`, or set `resolution = "recurse"` to walk
+from the root. [configuration.md](configuration.md) shows both.
 
 To tell a resolution problem from a listener problem, ask for a name one of your zones holds.
 A zone answers with no upstream at all, so an answer there means the listener is fine.
