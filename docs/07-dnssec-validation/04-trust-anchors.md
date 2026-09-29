@@ -1305,7 +1305,7 @@ without KSK-2017 cannot validate that set, and no capture signed by KSK-2017 com
       holds both halves. The restore removes files only in `generations` and in the directories of
       secrets, so no code changed.
 - [x] The `description` of the `resolver` crate in its `Cargo.toml` names the trust anchors.
-- [ ] `docs/00-project/03-rfc-index.md`: RFC 5011 and RFC 7646 move as their tasks land. RFC 9718
+- [x] `docs/00-project/03-rfc-index.md`: RFC 5011 and RFC 7646 move as their tasks land. RFC 9718
       gets a row. The feature file says which part landed where a row is `partial`.
       RFC 7646 is `partial`. An entry takes its suffix out of validation until its `until`. The
       tree is flushed at the start and at the end, and section 4 recommends the flush at the end. The
@@ -1313,7 +1313,30 @@ without KSK-2017 cannot validate that set, and no capture signed by KSK-2017 com
       answers. The health endpoint lists the entries and their states. Each answer under an entry
       carries code 33 of the draft on Extended DNS Errors. Section 4 recommends a lifetime of one
       week at most. The write path refuses a new `until` later than that, and the read path
-      takes any `until`.
+      takes any `until`. The part that did not land is section 3, an NTA at a name with a positive
+      anchor. The one positive anchor is the root, and the root is refused as a `suffix`. The
+      deviations are in the probe. Section 4 recommends a check of every server. The probe leaves
+      out a server that gives no answer, and asks 8 servers of a zone at most. In the forwarding
+      mode, one answer through the upstream decides. Each server is judged on the keys that the
+      walk proved, and the probe does not ask each server for its keys. An Insecure answer lifts
+      the entry too, because a chain that proves the zone unsigned is not broken.
+      RFC 5011 is `partial`. The tracker takes every state and every event of section 4. It takes
+      the timers of sections 2.3 and 2.4, the revocation of section 2.1 and the deletion of section 5.
+      `trust-anchors.toml` keeps the states across a restart. The part that did not land is a trust
+      point other than the root, because no setting takes an anchor for another name. The
+      deviations: a pending key that revokes itself goes to Revoked, and section 4 has no such edge.
+      Only a key with protocol 3, the ZONE bit and the SEP bit set, and the REVOKE bit clear takes
+      part. Section 4 asks only that the key is in the set. Inside one process, the credit of a
+      pending key counts monotonic time. The first set after a start credits the wall time since the
+      last success, up to one refresh interval. So a clock pushed forward gains one refresh interval
+      per restart at most. A refresh does not start while the budgets are half full, or while the
+      clock gate does not trust the clock. The schedule of section 2.3 then waits. A ninth SEP key
+      is not tracked, so it cannot become an anchor. A revoked key that the tracker does not hold is
+      not recorded where the 8 places of revoked keys hold no Removed key.
+      RFC 9718 is `partial`, and "The built-in keys" above says which part landed. The refresh of
+      the list from the published file is a task by hand.
+      What was built: the three rows were there already, each at `partial` since its first task.
+      So this task added the notes above and changed no status.
 - [x] `docs/99-reference/glossary.md` gains "trust anchor", "hold-down" and "SEP".
 - [x] ADR-051, an NTA is a list of its own with an end time, and ADR-052, the root anchor is built
       in and tracked in a node-local file, appended to `docs/00-project/02-decisions.md`.
