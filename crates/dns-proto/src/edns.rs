@@ -19,7 +19,7 @@
 
 use crate::ecs::{CLIENT_SUBNET, ClientSubnet, SubnetError};
 use crate::ede::{EXTENDED_ERROR, ExtendedError, MalformedExtendedError};
-use crate::{ProtoError, RecordType, Section};
+use crate::{Kept, ProtoError, RecordType, Section};
 use std::borrow::Cow;
 
 /// Bit layout of the 32-bit word that sits where a TTL sits
@@ -285,6 +285,50 @@ impl<'a> Edns<'a> {
                 .map(|error| u16::try_from(error.kept().len()).unwrap_or(u16::MAX))
                 .collect(),
         }
+    }
+
+    /// The record that a later step of the truncating writer tries, or `None` where that step
+    /// changes nothing.
+    ///
+    /// [`Kept::Codes`] cuts the text of each option of code 15 to its kept part, in place, so the
+    /// order of the options stays. A value too short for its code has nothing to cut.
+    /// [`Kept::Nothing`] removes every option of code 15. Every other option stays as it is.
+    pub(crate) fn cut_extended_errors(&self, to: Kept) -> Option<Edns<'static>> {
+        // Most answers that do not fit carry no error, and pay for no copy here.
+        if to == Kept::Whole || !self.options().any(|(code, _)| code == EXTENDED_ERROR) {
+            return None;
+        }
+        let mut options = Vec::with_capacity(self.options.len());
+        let mut changed = false;
+        let mut index = 0;
+        for (code, value) in self.options() {
+            if code != EXTENDED_ERROR {
+                push_option(&mut options, code, value);
+                continue;
+            }
+            let kept = usize::from(self.kept.get(index).copied().unwrap_or(0));
+            index += 1;
+            if to == Kept::Codes {
+                // The kept part is on a character boundary of the text, so the cut value
+                // is still UTF-8 after its two bytes of code.
+                let end = value.len().min(2 + kept);
+                changed |= end < value.len();
+                push_option(&mut options, code, &value[..end]);
+            } else {
+                changed = true;
+            }
+        }
+        changed.then(|| Edns {
+            payload_size: self.payload_size,
+            version: self.version,
+            dnssec_ok: self.dnssec_ok,
+            options: Cow::Owned(options),
+            kept: if to == Kept::Codes {
+                self.kept.clone()
+            } else {
+                Vec::new()
+            },
+        })
     }
 
     /// Take ownership, so the record can outlive the packet it was read from.

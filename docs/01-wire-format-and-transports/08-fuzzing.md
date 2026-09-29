@@ -52,7 +52,7 @@ poisons whatever caches the value downstream.
 | `header_parse`  | `Header::parse`, then asserts the written bytes equal the input with only the reserved Z bit cleared - a mistyped flags mask shows up here                      | done           |
 | `record_parse`  | `Question::parse` and `Record::parse` at every offset, each with a write and reparse                                                                            | done           |
 | `message_parse` | `Message::parse` on arbitrary bytes, then write, reparse, and write again: the round trip must preserve the value and the second write must be byte-identical   | done           |
-| `write_within`  | `Message::write_within` with the limit taken from the first two input bytes: the answer must fit the limit, parse, split no record set, and reorder nothing     | done           |
+| `write_within`  | `Message::write_within`, with the limit taken from the first two input bytes. The answer must fit the limit, parse, split no record set, and reorder nothing. No record is dropped while an Extended DNS Error remains, and a dropped error means TC set (`07-dnssec-validation/06-extended-dns-errors.md`) | done |
 | `client_subnet_parse` | `ClientSubnet::parse` on arbitrary bytes: an option that reads writes back to exactly its input, because the reader refuses every form the writer would change (`05-recursive-resolver/08-ecs.md`) | done |
 | `extended_error_parse` | `ExtendedError::parse` on arbitrary bytes: an option that reads writes back to exactly its input. The same bytes as the one option of an OPT record leave the message readable and read the same through `Edns::extended_errors` (`07-dnssec-validation/06-extended-dns-errors.md`) | done |
 | `canonical_write` | `RData::write_canonical`, with the type from the first two input bytes. It never panics. A parsed canonical form writes the same bytes again. A listed name in another case writes the same bytes (`07-dnssec-validation/02-signature-validation.md`) | done |
@@ -81,7 +81,9 @@ where a valid file is at risk, one per rule the reader adds beyond syntax.
 it is there because the truncating writer is what the UDP path calls on every
 answer (`crates/pipeline/src/lib.rs`). Its rules are invisible in its output, so
 the target states them: the message fits, it parses, no record set is written in
-part, and what survives is a subsequence of what went in. The limit comes from
+part, and what survives is a subsequence of what went in. The writer drops an Extended
+DNS Error before a record. The target holds that order, and the TC bit that a
+dropped error sets. The limit comes from
 the input for the same reason the record type does in `rdata_parse` - the bugs
 live at the boundary, where a limit lands one byte inside a record or exactly on
 the edge of a set.
