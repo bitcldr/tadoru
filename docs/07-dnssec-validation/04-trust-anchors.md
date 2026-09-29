@@ -836,9 +836,16 @@ The counters, beside the resolver's own:
 - `dns_trust_anchor_refreshes_total`, labelled by `outcome`: `validated`, `unvalidated`, `failed` or
   `skipped`.
 - `dns_trust_anchor_keys`, a gauge labelled by `state`, one of the five states.
-- `dns_nta_active`, a gauge of the active NTAs.
-- `dns_nta_probes_total`, labelled by `outcome`: `lifted`, `broken`, `failed` or `skipped`.
-- `dns_nta_answers_total`, the answers that carried code 33.
+- `dns_nta_active`, a gauge of the active NTAs. The binary samples the published list every ten
+  seconds, as it does the other gauges, because the exporter can start at a later revision.
+- `dns_nta_probes_total`, labelled by `outcome`: `fixed`, `broken`, `failed` or `skipped`, the word
+  of each `Probed` variant. The plan named the first label `lifted`. A revision drops a round that
+  runs, and then a fixed probe lifts nothing, so the label names what the probe found.
+- `dns_nta_answers_total`, the answers that carry code 33, one per answer. The count reads the
+  answer, not the codes the client received. A query with no OPT record gets no code, and its
+  answer counts all the same. `dns_extended_errors_total` with code 33 counts the codes that went
+  out. The count is not a count of the answers that an NTA changed. A client with CD set gets the
+  data with no entry too, and a cached answer carries the code of each entry over its chain.
 
 The log gets one line per change of a key's state and one per start, end or lift of an NTA. A line
 where a key enters AddPend names its tag and the day it becomes trusted. A line where a key is revoked
@@ -1045,7 +1052,7 @@ signed by KSK-2017. One is from after it, signed by KSK-2024.
       forwarded test holds code 33 fresh and from the cache.
 - [x] The NTA task: the expiry at `until`. The task sleeps until the earliest `until` of the active
       entries, and 5 minutes at most. A test holds the sleep to both bounds. Each start and end
-      writes a log line with the suffix. The counter is the task of the five counters below.
+      writes a log line with the suffix. The gauge is the task of the three NTA counters below.
 - [x] The probe every 5 minutes under ADR-039, the probe of every entry at a start, and the lifts:
       the set the task hands to `active`, which stays empty until then. A lift is where every
       answer asked validates (needs `DnsService::probe` of `01-chain-of-trust.md`).
@@ -1068,7 +1075,13 @@ signed by KSK-2017. One is from after it, signed by KSK-2024.
       states.
 - [ ] `anchors` in the `dnssec` object of the health endpoint, and `manual/api.md` generated again
       (needs the anchor task above).
-- [ ] The five counters, with a test for each label.
+- [x] The three NTA counters, with a test for each label.
+      What was built: `pipeline::telemetry` names `NTA_ACTIVE`, `NTA_PROBES` and `NTA_ANSWERS`.
+      `DnsService::probe` counts each outcome with `Probed::as_str`, and the writer counts each
+      answer whose codes hold 33. The NTA task starts a sampler for the gauge. A test holds each
+      outcome, a fresh answer with no OPT and a cached one with OPT, and the sampler up and down.
+      A probe that a revision drops counts nothing.
+- [ ] The two trust anchor counters, with a test for each label (needs the anchor task above).
 - [ ] `manual/troubleshooting.md` gains four cases. Every name answers SERVFAIL, and the health
       endpoint says no root key is trusted: upgrade the server. A key waits in `AddPend`: that is the
       hold-down, and its end day is on the health endpoint. A broken name answers again with code 33:

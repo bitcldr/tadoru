@@ -657,6 +657,13 @@ is not lifted or expired is `waiting` while the server does not trust its clock,
 acts then. The `dnssec`
 object is absent where no route validates, and the list goes with it.
 
+Three metrics follow the entries. `dns_nta_active` is the count of entries that act now. The
+counter `dns_nta_probes_total` counts each check by its `outcome`. The outcome is `fixed` where
+every reply was signed and valid or proved unsigned, and `broken` where one reply failed
+validation. It is `failed` where no reply came or the server left a reply undecided, and `skipped`
+where the server asked nothing. The counter `dns_nta_answers_total` counts the answers that carry
+code 33, one per answer. It also counts an answer to a query with no EDNS, which gets no code.
+
 ## `blocking.toml`: the lists this server blocks from
 
 This file is shared, and it holds mostly entries rather than settings. A fresh install ships it
