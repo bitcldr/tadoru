@@ -428,11 +428,13 @@ are today. `Answer::with_extended` pushes a code with no text:
   NXDOMAIN it returns where no upstream exists at all. That NXDOMAIN stays as it is, and the code
   says what it means: this server holds no zone for the name, and has nobody to ask.
 - `from_cache` pushes code 3 or 19 where the source is `Source::Stale`.
-- `written` pushes the validation code in front of the others, with `validation_code`, for every
-  answer that is not `Source::Local` or `Source::Blocked`.
+- `written` pushes the validation code, with `validation_code`, for every answer that is not
+  `Source::Local` or `Source::Blocked`. Then `in_wire_order` puts the codes in the order below, and
+  sends each code once.
 
-Code 33 is the one code `handle` adds, just before it writes. It is a fact about the policy and
-about the resolution together, so it has its own section below.
+Code 33 will go in `written` too, before `in_wire_order`, so that the sort and the one-of-each rule
+cover it. It is a fact about the policy and about the resolution together, so it has its own
+section below.
 
 `handle` then writes the whole list into the OPT record, with `Edns::with_extended_errors`, right
 after it sets the client subnet option. The `failure` response, which replaces an answer that did
@@ -794,19 +796,24 @@ SERVFAIL.
       `Indeterminate(Undecided::Clock)`, because the gate gives it none (`05-clock-sanity-gate.md`).
       `Validation::extended_error` does not know the CD bit, so its caller skips that state, and a
       test holds it. Built in `written`, which covers all three, as the Design section says.
-- [ ] Code 33 in `handle`, from `Answer::passed` and from `NegativeAnchors::covering` over the names
+- [ ] Code 33 in `written`, before `in_wire_order`, from `Answer::passed` and from `NegativeAnchors::covering` over the names
       of `chain_of`, never for a name a zone of this server answers. The text is the suffix, the
-      end time and the note, and the suffix is the kept part (needs `04-trust-anchors.md`).
-- [ ] The fixed order on the wire: the validation code, then 3 or 19, then each 33 in chain order,
-      then 4, 15, 18 or 20. The same code twice is sent once.
-- [ ] A test that an upstream's EDE option never reaches the client, in the forwarding mode and in
-      the recursive mode.
+      end time and the note, and the suffix is the kept part. It needs `[[negative_trust_anchor]]`
+      and the published list of active NTAs from `04-trust-anchors.md`. Until they land, no NTA
+      reaches the validator.
+- [x] The fixed order on the wire: the validation code, then 3 or 19, then each 33 in chain order,
+      then 4, 15, 18 or 20. The same code twice is sent once. What was built: `in_wire_order`
+      at the end of the codes in `written`, with a stable sort. A second code 33 is the same one
+      only where its text is the same, because each names one NTA.
+- [x] A test that an upstream's EDE option never reaches the client, in the forwarding mode and in
+      the recursive mode. The test asks each upstream first, so it fails where the upstream sent
+      no code.
 - [ ] `state`: the `extended_errors` column in `telemetry.sqlite`, added by a migration, holding the
       codes the writer kept. The query log route returns it as a list of integers.
       `manual/query-log.md` names the column in the same commit, and `manual/api.md` is
       regenerated.
-- [ ] `dns_extended_errors_total{code}` in `pipeline::telemetry`, counted from the codes the writer
-      kept.
+- [x] `dns_extended_errors_total{code}` in `pipeline::telemetry`, counted from the codes the writer
+      kept. A write that dropped every code counts none.
 - [ ] `manual/troubleshooting.md`: a section that lists every code in the table above, what it
       means for the operator, and what to do. It names code 33 as the NTA the operator set. Codes
       18 and 20 are there already, in the sections on the refusals they explain.
