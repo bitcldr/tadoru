@@ -2419,6 +2419,32 @@ impl DnsService {
                         }
                     }
                 }
+                // A wildcard's CNAME, its owner already the name that was asked for. The chase
+                // from here is the same as an ordinary alias, on an owned record instead of a
+                // borrowed one (`10-local-zone-lite.md`).
+                zone::Found::MadeAlias(alias) => {
+                    let RData::Cname(target) = &alias.rdata else {
+                        return Answer::code(Rcode::SERVFAIL);
+                    };
+                    let target = target.clone();
+                    answer.push(alias);
+                    let chased = Question {
+                        name: target.clone(),
+                        qtype: question.qtype,
+                        qclass: question.qclass,
+                    };
+                    match policy.route(&chased, dnssec_ok(request)) {
+                        Route::Zone(next) => {
+                            holder = next;
+                            name = target;
+                        }
+                        Route::Forwarded(_) | Route::Upstream => {
+                            return self
+                                .chase_outside(request, answer, target, policy, deciding, recursion)
+                                .await;
+                        }
+                    }
+                }
             }
         }
         // A chain longer than the budget, which a checked revision does not hold. SERVFAIL says
@@ -5477,6 +5503,10 @@ impl LeadsTo {
                 RData::Cname(target) => Self::Alias(target.clone().into_owned()),
                 // A zone answers `Alias` for a CNAME and nothing else, so this arm is unreachable
                 // today. Refusing rather than serving is the safe answer to a shape that changed.
+                _ => Self::Inside,
+            },
+            zone::Found::MadeAlias(record) => match &record.rdata {
+                RData::Cname(target) => Self::Alias(target.clone().into_owned()),
                 _ => Self::Inside,
             },
             zone::Found::NoData | zone::Found::Missing => Self::Outside,

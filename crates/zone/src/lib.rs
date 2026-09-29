@@ -337,14 +337,33 @@ pub enum Found<'a> {
     /// Records of the type asked for.
     Data(&'a [Record<'static>]),
     /// Records this zone made for the name that was asked for, rather than records its file
-    /// holds. A [`Shape::Addresses`] zone answers this way for a name below its apex.
+    /// holds. A [`Shape::Addresses`] zone answers this way for a name below its apex, and a
+    /// wildcard owner answers this way for a name it covers (`10-local-zone-lite.md`,
+    /// [RFC 4592](https://datatracker.ietf.org/doc/html/rfc4592) section 3.3.1).
     Made(Vec<Record<'static>>),
     /// A CNAME to follow, and its record.
     Alias(&'a Record<'static>),
+    /// A CNAME a wildcard owner made, its owner rewritten to the name that was asked for.
+    ///
+    /// Owned rather than borrowed, because the record the zone holds is named `*.<something>`,
+    /// and the one a wildcard answers with is not. [`Found::Alias`] cannot carry that name
+    /// without a copy, so this variant exists instead of widening it.
+    MadeAlias(Record<'static>),
     /// The name is here, with records of another type or with none at all.
     NoData,
     /// The name is not in this zone.
     Missing,
+}
+
+/// What [`Zone::wildcard_source`] found standing in for a name no more specific name covers.
+#[derive(Debug, Clone, Copy)]
+enum WildcardSource<'z> {
+    /// A wildcard owner with records of its own.
+    Data(&'z Held),
+    /// A wildcard owner that exists only because a name below it does.
+    Empty,
+    /// No wildcard covers this name.
+    None,
 }
 
 /// What a zone answers for a name below its apex that its file does not hold.
@@ -487,6 +506,19 @@ pub fn under_localhost(name: &Name<'_>) -> bool {
 fn key_of(name: &Name<'_>) -> Vec<u8> {
     let mut buffer = [0u8; KEY];
     key_in(name, &mut buffer).to_vec()
+}
+
+/// The key one label up, or `None` for the root's own key, the empty slice.
+///
+/// [`key_in`] writes a key the same way [`Name::labels`] reads one: each label as its length
+/// byte and then its bytes, outermost first. So the parent's key is what is left after the
+/// first length byte and the bytes it counts, the same walk [`Name::parent`] does on a `Name`,
+/// done here on the bytes a lookup already holds instead. [`wildcard_look_up`](Zone::wildcard_look_up)
+/// is why: walking parents through `Name` there would borrow from a local on every step, which
+/// borrows a slice out of a buffer that outlives the walk instead.
+fn strip_label(key: &[u8]) -> Option<&[u8]> {
+    let (&length, rest) = key.split_first()?;
+    rest.get(usize::from(length)..)
 }
 
 /// One name's records, sorted by type, and the name itself.
@@ -791,7 +823,7 @@ impl Zone {
         for start in self.names.values() {
             let mut seen: Vec<Name<'static>> = vec![start.name.clone()];
             let mut at = start.name.clone();
-            while let Some(alias) = self.held(&at).and_then(Held::alias) {
+            while let Some(alias) = self.chain_alias(&at) {
                 let RData::Cname(target) = &alias.rdata else {
                     break;
                 };
@@ -819,6 +851,32 @@ impl Zone {
     /// What one name holds, or `None` for a name this zone does not hold records for.
     fn held(&self, name: &Name<'_>) -> Option<&Held> {
         self.names.get(key_in(name, &mut [0; KEY]))
+    }
+
+    /// The alias at `name`, from its own file line or from a wildcard that covers it.
+    ///
+    /// A chain check needs this rather than plain `held`, because a wildcard-owned CNAME is a
+    /// real edge in the chain graph. Its target is the same whatever name matched the wildcard,
+    /// so the graph this walks is exactly as static as one built from ordinary CNAMEs alone
+    /// (`02-decisions.md` ADR-056). Skipping it let `*.a IN CNAME x.b` beside `*.b IN CNAME x.a`
+    /// pass validation and loop at query time instead, found by Codex review.
+    ///
+    /// An empty non-terminal is checked before the wildcard, the same order `look_up` already
+    /// keeps. `name` existing as one, on its own, is reason enough to stop there with no alias:
+    /// it is a real name in the zone, and a wildcard only ever covers a name with no existence
+    /// of its own. A second Codex pass found this order missing here, where a CNAME target that
+    /// only an empty non-terminal explains read as a wildcard match and a false loop.
+    fn chain_alias(&self, name: &Name<'_>) -> Option<&Record<'static>> {
+        if let Some(held) = self.held(name) {
+            return held.alias();
+        }
+        if self.empty.contains(key_in(name, &mut [0; KEY])) {
+            return None;
+        }
+        match self.wildcard_source(name) {
+            WildcardSource::Data(held) => held.alias(),
+            WildcardSource::Empty | WildcardSource::None => None,
+        }
     }
 
     pub fn id(&self) -> &ZoneId {
@@ -892,10 +950,10 @@ impl Zone {
             if self.shape == Shape::Addresses && name.is_subdomain_of(&self.apex) {
                 return self.addresses_under(name, rtype);
             }
-            return match self.empty.contains(key) {
-                true => Found::NoData,
-                false => Found::Missing,
-            };
+            if self.empty.contains(key) {
+                return Found::NoData;
+            }
+            return self.wildcard_look_up(name, rtype);
         };
 
         // A zone whose names do not exist answers so for its own apex as well. The record it holds
@@ -920,6 +978,106 @@ impl Zone {
         }
         match held.alias() {
             Some(alias) => Found::Alias(alias),
+            None => Found::NoData,
+        }
+    }
+
+    /// The wildcard that is `name`'s source of synthesis, if this zone holds one
+    /// ([RFC 4592](https://datatracker.ietf.org/doc/html/rfc4592) sections 2.2 and 4.9).
+    ///
+    /// Meant for a `name` no more specific name already covers: `look_up` calls it once `name`
+    /// itself is missing from `names`, and `check_chains` calls it once a chain's next hop is.
+    /// The rule is the closest encloser: walk up from `name` until a name is found that exists in
+    /// this zone, whether it holds records or is an empty non-terminal. A wildcard matches only
+    /// where that closest encloser is the wildcard's own immediate parent, which is why
+    /// `*.example.com` answers `a.example.com` and `a.b.example.com` alike, but not
+    /// `a.b.example.com` where `b.example.com` itself exists and holds no wildcard of its own.
+    /// `name` always has an encloser at or above the apex, because the apex always holds the SOA.
+    ///
+    /// [`WildcardSource::Empty`] is the wildcard itself existing only because a name below it
+    /// does, such as `x.*.example.com` with nothing owned by `*.example.com`. It is still the
+    /// source of synthesis, so a caller answers NODATA there rather than treating it as no
+    /// wildcard at all.
+    fn wildcard_source(&self, name: &Name<'_>) -> WildcardSource<'_> {
+        let mut buffer = [0u8; KEY];
+        let full = key_in(name, &mut buffer);
+        // One label up from `name`. A caller reaches here only once `name` itself is missing
+        // from `names`, and the apex is always there, so `name` holds strictly more labels than
+        // the apex and this is never the root.
+        let mut ancestor = strip_label(full);
+        let closest = loop {
+            let Some(candidate) = ancestor else {
+                // Unreachable: a descendant's key ends in the apex's own key, byte for byte, and
+                // the apex is always in `names`. `None` rather than a panic, because a query path
+                // that can panic is a query path a bug can stop.
+                return WildcardSource::None;
+            };
+            if self.names.contains_key(candidate) || self.empty.contains(candidate) {
+                break candidate;
+            }
+            ancestor = strip_label(candidate);
+        };
+
+        let mut wildcard_key = Vec::with_capacity(2 + closest.len());
+        wildcard_key.push(1u8);
+        wildcard_key.push(b'*');
+        wildcard_key.extend_from_slice(closest);
+        match self.names.get(wildcard_key.as_slice()) {
+            Some(held) => WildcardSource::Data(held),
+            None if self.empty.contains(wildcard_key.as_slice()) => WildcardSource::Empty,
+            None => WildcardSource::None,
+        }
+    }
+
+    /// What a wildcard owner in this zone answers for a name no more specific name covers.
+    ///
+    /// Called once `look_up` has already found that `name` itself holds nothing, so
+    /// [`Zone::wildcard_source`] can only answer here, never a name that exists.
+    fn wildcard_look_up<'z>(&'z self, name: &Name<'_>, rtype: RecordType) -> Found<'z> {
+        let held = match self.wildcard_source(name) {
+            WildcardSource::Data(held) => held,
+            // The wildcard exists only because a name below it does, such as `x.*.example.com`
+            // with nothing owned by `*.example.com` itself (RFC 4592 section 4.9). It is still
+            // the source of synthesis for `name`, so this answers NODATA rather than NXDOMAIN.
+            WildcardSource::Empty => return Found::NoData,
+            WildcardSource::None => return Found::Missing,
+        };
+
+        let owner = name.clone().into_owned();
+        if rtype == RecordType::ANY {
+            let made: Vec<Record<'static>> = held
+                .records
+                .iter()
+                .map(|record| {
+                    let mut copy = record.clone();
+                    copy.name = owner.clone();
+                    copy
+                })
+                .collect();
+            return match made.is_empty() {
+                true => Found::NoData,
+                false => Found::Made(made),
+            };
+        }
+
+        let records = held.of(rtype);
+        if !records.is_empty() {
+            let made: Vec<Record<'static>> = records
+                .iter()
+                .map(|record| {
+                    let mut copy = record.clone();
+                    copy.name = owner.clone();
+                    copy
+                })
+                .collect();
+            return Found::Made(made);
+        }
+        match held.alias() {
+            Some(alias) => {
+                let mut copy = alias.clone();
+                copy.name = owner;
+                Found::MadeAlias(copy)
+            }
             None => Found::NoData,
         }
     }
@@ -1095,8 +1253,7 @@ impl Zones {
                     }
                     let target = self
                         .covering(&at)
-                        .and_then(|held| held.held(&at))
-                        .and_then(Held::alias)
+                        .and_then(|zone| zone.chain_alias(&at))
                         .and_then(|alias| match &alias.rdata {
                             RData::Cname(target) => Some(target.clone().into_owned()),
                             _ => None,
@@ -1480,6 +1637,107 @@ files   IN CNAME nas
     }
 
     #[test]
+    fn a_wildcard_answers_a_name_below_it_at_any_depth() {
+        let zone = with_line("*.iot IN A 192.168.1.99").expect("a wildcard owner compiles");
+        let Found::Made(records) = zone.look_up(&name("bulb.iot.home.arpa"), RecordType::A) else {
+            panic!("the wildcard covers the name directly below it");
+        };
+        assert_eq!(
+            records[0].name,
+            name("bulb.iot.home.arpa"),
+            "not *.iot.home.arpa"
+        );
+        assert_eq!(records[0].rdata, RData::A("192.168.1.99".parse().unwrap()));
+
+        let Found::Made(records) = zone.look_up(&name("a.b.iot.home.arpa"), RecordType::A) else {
+            panic!("nothing between the wildcard and this name blocks it");
+        };
+        assert_eq!(records[0].name, name("a.b.iot.home.arpa"));
+    }
+
+    #[test]
+    fn a_wildcard_does_not_match_a_name_that_exists() {
+        let zone = with_line("* IN A 192.168.1.200").expect("a wildcard at the apex");
+        let Found::Data(records) = zone.look_up(&name("nas.home.arpa"), RecordType::A) else {
+            panic!("an exact name answers its own data, never the wildcard's");
+        };
+        assert_eq!(records[0].rdata, RData::A("192.168.1.10".parse().unwrap()));
+    }
+
+    #[test]
+    fn a_wildcard_answers_nodata_for_a_type_it_does_not_hold() {
+        let zone = with_line("*.iot IN A 192.168.1.99").expect("a wildcard owner compiles");
+        assert_eq!(
+            zone.look_up(&name("bulb.iot.home.arpa"), RecordType::AAAA),
+            Found::NoData,
+            "the wildcard exists as a name, and NODATA says so rather than NXDOMAIN"
+        );
+    }
+
+    /// RFC 4592 section 4.9: a wildcard owner can itself be an empty non-terminal, holding no
+    /// record of its own because a name below it does. Codex review found this returning
+    /// NXDOMAIN, the same defect the phase 04 file's "half a wildcard" argument warned against.
+    #[test]
+    fn a_wildcard_that_is_only_an_empty_non_terminal_still_answers_nodata() {
+        let zone = with_line("x.* IN A 192.168.1.1").expect("a name below an unowned wildcard");
+        assert_eq!(
+            zone.look_up(&name("foo.home.arpa"), RecordType::A),
+            Found::NoData,
+            "*.home.arpa exists because x.*.home.arpa does, so it is a source of synthesis"
+        );
+        // The name actually below the wildcard is unaffected: an exact match, not a synthesis.
+        let Found::Data(records) = zone.look_up(&name("x.*.home.arpa"), RecordType::A) else {
+            panic!("x.*.home.arpa is a literal name with its own record");
+        };
+        assert_eq!(records[0].rdata, RData::A("192.168.1.1".parse().unwrap()));
+    }
+
+    #[test]
+    fn a_closer_empty_non_terminal_blocks_a_wildcard_above_it() {
+        let zone = read(&format!(
+            "{HOME}* IN A 192.168.1.200\nlight.kitchen.iot IN A 192.168.1.30\n"
+        ))
+        .expect("a wildcard beside a name three labels deep");
+        // The closest encloser of `other.kitchen.iot.home.arpa` is `kitchen.iot.home.arpa`, an
+        // empty non-terminal, not the apex. `*.home.arpa` is not that encloser's own wildcard,
+        // so RFC 4592 says the name does not exist, even though a wildcard exists higher up.
+        assert_eq!(
+            zone.look_up(&name("other.kitchen.iot.home.arpa"), RecordType::A),
+            Found::Missing,
+            "the wildcard at the apex does not reach past a closer name"
+        );
+        // A name whose closest encloser really is the apex still gets the wildcard.
+        let Found::Made(records) = zone.look_up(&name("elsewhere.home.arpa"), RecordType::A) else {
+            panic!("the apex is the closest encloser here, and it holds the wildcard");
+        };
+        assert_eq!(records[0].rdata, RData::A("192.168.1.200".parse().unwrap()));
+    }
+
+    #[test]
+    fn a_wildcard_can_hold_a_cname() {
+        let zone = with_line("*.iot IN CNAME nas").expect("a wildcard alias compiles");
+        let Found::MadeAlias(record) = zone.look_up(&name("bulb.iot.home.arpa"), RecordType::A)
+        else {
+            panic!("the wildcard's CNAME is the alias to follow");
+        };
+        assert_eq!(
+            record.name,
+            name("bulb.iot.home.arpa"),
+            "not *.iot.home.arpa"
+        );
+        assert_eq!(record.rdata, RData::Cname(name("nas.home.arpa")));
+    }
+
+    #[test]
+    fn the_wildcard_name_itself_is_an_ordinary_name() {
+        let zone = with_line("*.iot IN A 192.168.1.99").expect("a wildcard owner compiles");
+        let Found::Data(records) = zone.look_up(&name("*.iot.home.arpa"), RecordType::A) else {
+            panic!("a literal query for the wildcard name is an exact match, not a synthesis");
+        };
+        assert_eq!(records[0].name, name("*.iot.home.arpa"));
+    }
+
+    #[test]
     fn a_cname_question_is_answered_with_the_cname() {
         let zone = home();
         let Found::Data(records) = zone.look_up(&name("files.home.arpa"), RecordType::CNAME) else {
@@ -1695,6 +1953,34 @@ files   IN CNAME nas
 
         let refused = read(&format!("{HOME}self IN CNAME self\n")).expect_err("a name at itself");
         assert!(matches!(refused, ZoneError::ChainLoops { .. }), "{refused}");
+    }
+
+    /// Two wildcards whose CNAMEs point into each other loop the same as two ordinary names do.
+    ///
+    /// Codex review found this passing validation and looping at query time instead, because
+    /// `check_chains` only ever followed a literal owner's alias. `q.a.home.arpa` never has one
+    /// of its own: it synthesizes from `*.a.home.arpa`, to `x.b.home.arpa`, which synthesizes
+    /// from `*.b.home.arpa`, back to `x.a.home.arpa`, which synthesizes from `*.a.home.arpa`
+    /// again (`02-decisions.md` ADR-056).
+    #[test]
+    fn a_loop_of_wildcard_aliases_is_refused() {
+        let refused = read(&format!("{HOME}*.a IN CNAME x.b\n*.b IN CNAME x.a\n"))
+            .expect_err("two wildcards pointing into each other");
+        assert!(matches!(refused, ZoneError::ChainLoops { .. }), "{refused}");
+    }
+
+    /// A wildcard's CNAME target can be an empty non-terminal without that being a loop.
+    ///
+    /// A second Codex pass found `chain_alias` skipping the `empty` check `look_up` already
+    /// keeps: `q.a.home.arpa` is a real name here, because `z.q.a.home.arpa` holds a record, and
+    /// a real name with no alias of its own ends a chain. Reading it as covered by `*.a`'s own
+    /// wildcard instead made this valid zone refuse itself as a false loop.
+    #[test]
+    fn a_wildcard_cname_to_an_empty_non_terminal_is_not_a_loop() {
+        read(&format!(
+            "{HOME}*.a IN CNAME q.a\nz.q.a IN A 192.168.1.40\n"
+        ))
+        .expect("a wildcard alias to a real, if empty, name");
     }
 
     #[test]
