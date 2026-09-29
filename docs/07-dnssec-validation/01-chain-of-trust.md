@@ -1435,11 +1435,13 @@ The order is the build order. Each line is one commit.
 - [x] The three counters, with the labels above. `DNSSEC_VALIDATIONS` and `DNSSEC_BOGUS` are
       counted where the answer is written, and `DNSSEC_CHAIN_QUESTIONS` in `Forwarder::ask_chain`.
       A Bogus answer writes its one `debug` line there as well.
-- [ ] `manual/troubleshooting.md` gains four cases. Every signed name answers SERVFAIL, which is an
+- [x] `manual/troubleshooting.md` gains four cases. Every signed name answers SERVFAIL, which is an
       upstream that strips signatures, and the health endpoint names it. One name answers SERVFAIL
       and `dig +cd` answers it, which is a Bogus zone, and a negative trust anchor is the way past.
       AD is never set, which is a client without DO or AD, or validation off. A name answers
-      SERVFAIL after its owner fixed it, which a flush of the name ends.
+      SERVFAIL after its owner fixed it, which a flush of the name ends. The case of AD carries a
+      table of the query log word, because `insecure` has six causes and the reader must tell
+      them apart. Row 10 of the code table points at the first case.
 - [ ] `manual/dnssec.md`, a new page on what AD, CD and a Bogus SERVFAIL mean to a client, in the
       tables of `manual/README.md` and of the repository `README.md`. The other files of the phase
       add their sections to it.

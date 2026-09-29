@@ -798,6 +798,112 @@ resolution mode. An answer from the old upstreams is not an answer from the new 
 server stops using what it cached under them. The next queries go to the new upstreams. This is
 expected, and nothing needs to change.
 
+## Every signed name answers SERVFAIL, and the health endpoint names a route
+
+An upstream that removes the DNSSEC signatures breaks every signed name. Some home routers do it.
+Each signed name then answers SERVFAIL with code 10. At each start and each reload, the server asks
+each forwarding route that checks answers for the root's keys, with their signatures.
+`ariadne health --json` names each route that answered without the signatures:
+
+```
+"dnssec": {"ok": false, "signatures_stripped": ["upstreams"]}
+```
+
+`upstreams` is the ordinary route, which asks the `forwarders`. Any other name is the suffix of a
+`[[forward]]`. The log names the route too:
+
+```
+WARN this route answers the root's keys with no signature, so every signed name under it fails validation route=upstreams
+```
+
+The `dnssec` object is absent where no route checks answers. It is also absent until the first
+probe of a start finishes, so read it again a few seconds after a start. With
+`resolution = "recurse"`, the server asks the servers of each zone itself. Nothing sits between
+them to remove a signature, so the server does not probe that route.
+
+The server does not turn validation off by itself. An answer that turned it off is an attack that
+anybody can send. So change the route:
+
+| Route        | What to do                                                                                 |
+| ------------ | ------------------------------------------------------------------------------------------ |
+| `upstreams`  | Name forwarders that keep the signatures. Or empty `forwarders` and set `resolution = "recurse"` in the same change |
+| A suffix     | Point the `[[forward]]` at a server that keeps the signatures                              |
+| A suffix of a local zone | Set `dnssec = "insecure"` on its `[[forward]]`, because the zone has no chain to the root |
+
+`dnssec_validation = false` in `server.toml` turns validation off for every name, and the
+`dnssec` object goes away. The server asks the routes again at the reload that applies a change.
+
+`no_answer` names a route that brought back no key at all. It gave no reply, a failure code, or a
+reply with no DNSKEY record. Nothing is known about such a route, so `ok` is `false` for it too. The
+log says
+`this route brought back none of the root's keys, so nothing is known about whether it keeps their signatures`.
+Make sure that each server of the route answers `dig +dnssec @ADDRESS . DNSKEY`. For `upstreams`,
+`ADDRESS` is each address in `forwarders`.
+
+## One signed name answers SERVFAIL, and `dig +cd` answers it
+
+A signed zone whose signatures fail is Bogus. The server answers SERVFAIL for each name in it, with
+a code that names the fault. "An `EDE:` line in `dig`" below lists the codes. The CD bit asks for
+the records even where the check fails. So `dig +cd` gives the records, with the AD bit clear:
+
+```
+dig @127.0.0.1 dnssec-failed.org A        # SERVFAIL
+dig +cd @127.0.0.1 dnssec-failed.org A    # the records
+```
+
+The server checks the answer in both cases. So the query log says `bogus` for both, and the
+Bogus counter counts both.
+
+The zone is broken, and its owner must fix it. The server cannot tell a broken zone from an answer
+that somebody changed on its way, so SERVFAIL is the correct answer. If the names in the zone must
+answer before the fix, add a `[[negative_trust_anchor]]` for the zone, with an `until` a few days
+away. [configuration.md](configuration.md) has the entry.
+
+## No answer has the AD bit
+
+The AD bit says that the server checked the answer, and that every signature passed. The server
+sets it only for a client that asks with the DO bit or the AD bit. `dig` sets the AD bit by
+default, so `dig` sees it. Many programs set neither, and those programs never see the AD bit. The
+`dnssec` column of the query log says what the server found for each answer:
+
+| `dnssec`        | Why the AD bit is clear                                                           |
+| --------------- | --------------------------------------------------------------------------------- |
+| `secure`        | The program asked with neither DO nor AD. Ask the same name with `dig` to see the bit |
+| `insecure`      | The server proved that the answer has no chain to the root. The next table says why |
+| `bogus`         | The check failed. The program got SERVFAIL. With CD set, it got the records       |
+| `unchecked`     | `dnssec_validation = false` in `server.toml`                                      |
+| `indeterminate` | The server did not decide. Code 5 or 14 with a text is the clock. Code 5 with no text is the root keys |
+| empty           | The server wrote the answer itself: a zone of yours, a blocked name, or a refusal |
+
+An `insecure` answer has one of six causes. The code in `dig` tells most of them apart:
+
+| Code in `dig` | Cause                                                                            |
+| ------------- | -------------------------------------------------------------------------------- |
+| None          | The zone is not signed, or an NSEC3 opt-out record covers its delegation         |
+| None          | A `[[forward]]` with `dnssec = "insecure"` takes the name                        |
+| 1             | The zone uses an algorithm that the server does not check                        |
+| 2             | The DS record of the zone uses a digest that the server does not check           |
+| 27            | The zone asks for too many NSEC3 iterations                                      |
+| 33            | A `[[negative_trust_anchor]]` covers the name                                    |
+
+An NSEC3 opt-out record says that the parent did not sign the delegation to an unsigned zone.
+"A signed zone answers without the AD bit" below covers the algorithms.
+
+## A name answers SERVFAIL after its owner fixed it
+
+The server keeps what it learned about a zone. A Bogus answer stays for `failure_ttl`, 60 seconds
+by default. A zone whose keys or DS record failed stays failed for `failure_ttl` too, and never
+more than 5 minutes. The good keys of a zone stay for their TTL, and that can be hours. So a zone
+that changed its keys can fail until the old keys expire. To end the wait at once, flush the zone:
+
+```
+ariadne cache flush example.com --below
+```
+
+The flush removes the answers at and below the name, and what the check proved about each zone at
+and below it. The next question checks the zone again. If the name still fails, ask the upstream:
+`dig +dnssec @ADDRESS example.com DNSKEY`. An upstream can hold the old answer too.
+
 ## A signed zone answers without the AD bit
 
 A zone signed only with SHA-1 answers without the AD bit, and so does a zone signed only with
@@ -845,7 +951,7 @@ yet. The server sends these codes and no others:
 | 7    | The only signatures of the answer expired                                                   | Make sure that the clock of this machine is correct. If it is, the zone owner must sign again  |
 | 8    | The only signatures of the answer are not valid yet                                         | Make sure that the clock of this machine is correct. If it is, the zone owner must fix it      |
 | 9    | No key of the zone matches its DS record at the parent                                      | Nothing. The zone owner must fix the key or the DS record. If every name fails, read "Every name fails validation, because of the root keys" below |
-| 10   | A set of records in a signed zone has no signature                                          | Nothing. The zone owner must sign the zone again                                               |
+| 10   | A set of records in a signed zone has no signature                                          | Nothing. The zone owner must sign the zone again. If every signed name fails, read "Every signed name answers SERVFAIL, and the health endpoint names a route" above |
 | 11   | The key that matches has the Zone Key flag clear                                            | Nothing. The zone owner must fix the key                                                       |
 | 12   | A denial of a name has no proof                                                             | Nothing. The zone owner must sign the zone again                                               |
 | 14   | SERVFAIL, because the server does not trust its clock yet                                   | Let a time client set the clock. The text says what the server knows of the clock              |
