@@ -4,7 +4,7 @@
 //! No IO, no lock, and no clock: the time comes in as an argument. So every rule is a unit test with
 //! hand-written records. See `docs/07-dnssec-validation/02-signature-validation.md`.
 
-use ariadne_core::RecordSet;
+use ariadne_core::{CryptoLimit, RecordSet};
 use dns_proto::{Algorithm, Dnskey, Name, ProtoError, Rrsig, Ttl};
 
 use metrics::counter;
@@ -39,29 +39,8 @@ impl Default for CryptoLimits {
     }
 }
 
-/// The bound a check reached.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Limit {
-    PerSet,
-    Calls,
-    Failures,
-    Hashes,
-}
-
-impl Limit {
-    /// The name the counter and the Extended DNS Error text use.
-    pub const fn label(self) -> &'static str {
-        match self {
-            Self::PerSet => "per_set",
-            Self::Calls => "calls",
-            Self::Failures => "failures",
-            Self::Hashes => "hashes",
-        }
-    }
-}
-
 /// Count one bound reached.
-fn reached(limit: Limit) -> Limit {
+fn reached(limit: CryptoLimit) -> CryptoLimit {
     counter!(telemetry::DNSSEC_CRYPTO_LIMITS, "limit" => limit.label()).increment(1);
     limit
 }
@@ -78,7 +57,7 @@ pub struct CryptoBudget {
     calls: u32,
     failures: u32,
     hashes: u32,
-    stopped: Option<Limit>,
+    stopped: Option<CryptoLimit>,
 }
 
 impl CryptoBudget {
@@ -97,7 +76,7 @@ impl CryptoBudget {
     /// resolution ends on its deadline before it reads the reason.
     pub fn spent() -> Self {
         Self {
-            stopped: Some(Limit::Calls),
+            stopped: Some(CryptoLimit::Calls),
             ..Self::default()
         }
     }
@@ -105,7 +84,7 @@ impl CryptoBudget {
     /// Reserve `count` SHA-1 calls for NSEC3 hashing. One hash of a name costs its iterations plus
     /// one. `Err` where the reservation passes `hashes`, and then nothing is charged and the
     /// resolution stops its checks. A hash never charges `calls`.
-    pub fn hash(&mut self, count: u32) -> Result<(), Limit> {
+    pub fn hash(&mut self, count: u32) -> Result<(), CryptoLimit> {
         if let Some(limit) = self.stopped {
             return Err(limit);
         }
@@ -113,17 +92,17 @@ impl CryptoBudget {
             Some(total) if total <= self.limits.hashes => {
                 self.hashes = total;
                 if total == self.limits.hashes {
-                    self.latch(Limit::Hashes);
+                    self.latch(CryptoLimit::Hashes);
                 }
                 Ok(())
             }
-            _ => Err(self.latch(Limit::Hashes)),
+            _ => Err(self.latch(CryptoLimit::Hashes)),
         }
     }
 
     /// Stop the resolution's checks at `limit`, where nothing stopped them yet, and count it once.
     /// A first reason is never replaced, so the operator reads the bound that was reached first.
-    fn latch(&mut self, limit: Limit) -> Limit {
+    fn latch(&mut self, limit: CryptoLimit) -> CryptoLimit {
         match self.stopped {
             Some(first) => first,
             None => *self.stopped.insert(reached(limit)),
@@ -131,22 +110,22 @@ impl CryptoBudget {
     }
 
     /// Reserve one crypto call for a set that has made `made` already.
-    fn reserve(&mut self, made: u32) -> Result<(), Limit> {
+    fn reserve(&mut self, made: u32) -> Result<(), CryptoLimit> {
         if let Some(limit) = self.stopped {
             return Err(limit);
         }
         if made >= self.limits.per_set {
-            return Err(reached(Limit::PerSet));
+            return Err(reached(CryptoLimit::PerSet));
         }
         // A bound of zero allows no call. The charge alone let one through. Found by review.
         if self.calls >= self.limits.calls {
-            return Err(self.latch(Limit::Calls));
+            return Err(self.latch(CryptoLimit::Calls));
         }
         self.calls += 1;
         // The bound latches the moment it is reached, so a later set that would spend no call is
         // spent too, rather than judged.
         if self.calls >= self.limits.calls {
-            self.latch(Limit::Calls);
+            self.latch(CryptoLimit::Calls);
         }
         Ok(())
     }
@@ -155,12 +134,12 @@ impl CryptoBudget {
     fn failed(&mut self) {
         self.failures += 1;
         if self.failures >= self.limits.failures {
-            self.latch(Limit::Failures);
+            self.latch(CryptoLimit::Failures);
         }
     }
 
     /// The bound that stopped the resolution's checks, if one did.
-    pub fn stopped(&self) -> Option<Limit> {
+    pub fn stopped(&self) -> Option<CryptoLimit> {
         self.stopped
     }
 
@@ -231,7 +210,7 @@ pub enum Unverified {
     /// A signature reached the crypto call and failed.
     Invalid,
     /// A bound was reached before any signature verified.
-    Spent(Limit),
+    Spent(CryptoLimit),
 }
 
 impl Unverified {
@@ -328,7 +307,7 @@ impl CandidateKeys {
         anchor: &Dnskey<'_>,
         now: SerialTime,
         budget: &mut CryptoBudget,
-    ) -> Result<bool, Limit> {
+    ) -> Result<bool, CryptoLimit> {
         let twins = self.revoked_twins(anchor);
         if twins.is_empty() {
             return Ok(false);
@@ -989,7 +968,7 @@ mod tests {
         let now = SerialTime::new(NOW);
         assert_eq!(
             zone.keys.verify(&set, now, &mut budget).unwrap_err(),
-            Unverified::Spent(Limit::PerSet)
+            Unverified::Spent(CryptoLimit::PerSet)
         );
         assert_eq!(budget.calls, 8);
         assert_eq!(budget.stopped(), None, "per_set ends one set alone");
@@ -1013,11 +992,11 @@ mod tests {
         assert!(zone.keys.verify(&good(), now, &mut budget).is_ok());
         assert_eq!(
             zone.keys.verify(&good(), now, &mut budget).unwrap_err(),
-            Unverified::Spent(Limit::Calls)
+            Unverified::Spent(CryptoLimit::Calls)
         );
         assert_eq!(
             zone.keys.verify(&good(), now, &mut budget).unwrap_err(),
-            Unverified::Spent(Limit::Calls)
+            Unverified::Spent(CryptoLimit::Calls)
         );
         assert_eq!(budget.calls, 2);
 
@@ -1028,7 +1007,7 @@ mod tests {
         });
         assert_eq!(
             zone.keys.verify(&good(), now, &mut none).unwrap_err(),
-            Unverified::Spent(Limit::Calls)
+            Unverified::Spent(CryptoLimit::Calls)
         );
         assert_eq!(none.calls, 0);
 
@@ -1052,7 +1031,7 @@ mod tests {
         );
         assert_eq!(
             zone.keys.verify(&good(), now, &mut failing).unwrap_err(),
-            Unverified::Spent(Limit::Failures)
+            Unverified::Spent(CryptoLimit::Failures)
         );
     }
 
@@ -1095,8 +1074,8 @@ mod tests {
         });
         assert_eq!(budget.reserve(0), Ok(()));
         budget.failed();
-        assert_eq!(budget.stopped(), Some(Limit::Calls));
-        assert_eq!(budget.reserve(0), Err(Limit::Calls));
+        assert_eq!(budget.stopped(), Some(CryptoLimit::Calls));
+        assert_eq!(budget.reserve(0), Err(CryptoLimit::Calls));
     }
 
     /// A hash never charges `calls`, and a hash past the bound charges nothing and stops the checks.
@@ -1108,10 +1087,10 @@ mod tests {
         });
         assert_eq!(budget.hash(6), Ok(()));
         assert_eq!(budget.calls, 0);
-        assert_eq!(budget.hash(5), Err(Limit::Hashes));
+        assert_eq!(budget.hash(5), Err(CryptoLimit::Hashes));
         assert_eq!(budget.hashes, 6, "nothing is charged past the bound");
-        assert_eq!(budget.stopped(), Some(Limit::Hashes));
-        assert_eq!(budget.hash(1), Err(Limit::Hashes));
+        assert_eq!(budget.stopped(), Some(CryptoLimit::Hashes));
+        assert_eq!(budget.hash(1), Err(CryptoLimit::Hashes));
     }
 
     /// A signature of the wrong length spends no call. Nine short ones before a good one still leave
@@ -1233,7 +1212,7 @@ mod tests {
         );
         assert_eq!(
             zone.keys.verify(&unknown, now, &mut budget).unwrap_err(),
-            Unverified::Spent(Limit::Failures)
+            Unverified::Spent(CryptoLimit::Failures)
         );
 
         let mut hashing = CryptoBudget::new(CryptoLimits {
@@ -1243,7 +1222,7 @@ mod tests {
         assert_eq!(hashing.hash(4), Ok(()));
         assert_eq!(
             hashing.stopped(),
-            Some(Limit::Hashes),
+            Some(CryptoLimit::Hashes),
             "the bound reached exactly"
         );
     }
@@ -1555,7 +1534,7 @@ mod key_set_tests {
         let candidates = CandidateKeys::new(&planted, Support::default()).unwrap();
         let found =
             candidates.revocation(&anchor, SerialTime::new(NOW), &mut CryptoBudget::default());
-        assert_eq!(found, Err(Limit::PerSet));
+        assert_eq!(found, Err(CryptoLimit::PerSet));
     }
 
     /// A key without the Revoke flag revokes nothing, and a revoked key verifies no other set.
@@ -1632,7 +1611,7 @@ mod key_set_tests {
         let mut one = CryptoBudget::default();
         assert_eq!(
             zone_keys.verify(&trap(tag, 1), now, &mut one).unwrap_err(),
-            Unverified::Spent(Limit::PerSet)
+            Unverified::Spent(CryptoLimit::PerSet)
         );
         assert_eq!((one.calls, one.failures), (8, 8));
 
@@ -1642,7 +1621,7 @@ mod key_set_tests {
         }
         assert_eq!(resolution.failures, 16);
         assert_eq!(resolution.calls, 16);
-        assert_eq!(resolution.stopped(), Some(Limit::Failures));
+        assert_eq!(resolution.stopped(), Some(CryptoLimit::Failures));
     }
 }
 

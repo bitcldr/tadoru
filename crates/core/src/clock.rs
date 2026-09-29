@@ -27,6 +27,28 @@ impl Clock {
     pub const fn grace(self) -> bool {
         matches!(self, Self::Wrong | Self::Unconfirmed)
     }
+
+    /// The extra text of Extended DNS Error 5 on a grace answer. Empty where the grace policy does
+    /// not apply. The text is fixed, so a client and an operator can search for it.
+    pub const fn grace_text(self) -> &'static str {
+        match self {
+            Self::Wrong => "not validated: the clock reads earlier than this build",
+            Self::Unconfirmed => "not validated: no time client has set the clock yet",
+            Self::Synchronized | Self::Assumed => "",
+        }
+    }
+
+    /// The extra text of Extended DNS Error 14 on the SERVFAIL the gate causes. Empty where the
+    /// grace policy does not apply.
+    pub const fn refusal_text(self) -> &'static str {
+        match self {
+            Self::Wrong => "the clock reads earlier than this build, so no signature can be judged",
+            Self::Unconfirmed => {
+                "a signature time failed, and no time client has set the clock yet"
+            }
+            Self::Synchronized | Self::Assumed => "",
+        }
+    }
 }
 
 /// The clock gate: the floor, the grace deadline and the witness.

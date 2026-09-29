@@ -56,7 +56,7 @@ pub use request::{Recursion, Request, Sending};
 pub use resolution::{Resolution, RetryPolicy, is_failure_code};
 pub use selection::{Family, ServerHealth};
 pub use serial_time::{SerialTime, Window};
-pub use signature::{CryptoBudget, CryptoLimits, Expansion, Limit, Unverified, Verified};
+pub use signature::{CryptoBudget, CryptoLimits, Expansion, Unverified, Verified};
 pub use step::{Asked, Denial, DenialKind, Intermediate, Query, Reading, Step, Useless};
 pub use upstream::{Upstream, UpstreamAddress, UpstreamProtocol};
 pub use walk::{Bound, Limits, Spent, Walk};
