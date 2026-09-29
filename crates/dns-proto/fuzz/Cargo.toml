@@ -66,6 +66,13 @@ test = false
 doc = false
 
 [[bin]]
+name = "extended_error_parse"
+path = "fuzz_targets/extended_error_parse.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
 name = "canonical_write"
 path = "fuzz_targets/canonical_write.rs"
 test = false
