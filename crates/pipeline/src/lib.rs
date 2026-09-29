@@ -4050,7 +4050,6 @@ impl Forwarder {
                 Answer {
                     arrived: Some(arrived),
                     extended: Vec::new(),
-                    passed: Vec::new(),
                     rcode: reply.rcode(),
                     source: Source::Forwarded,
                     // Which upstream answered is not in the reply. `resolve`
@@ -4305,7 +4304,6 @@ impl Forwarder {
                 Answer {
                     arrived: None,
                     extended: Vec::new(),
-                    passed: Vec::new(),
                     scope,
                     verdict,
                     held: None,
@@ -4621,9 +4619,17 @@ fn written<'a>(
     if let Some(error) = validation_code(&answer, asked, policy) {
         answer.extended.push(error);
     }
-    in_wire_order(&mut answer.extended);
+    // A Bogus answer is SERVFAIL to a client with CD clear. No NTA let its data through, so it gets
+    // no code 33.
     let validation = answer.validation();
-    if matches!(validation, ariadne_core::Validation::Bogus(_)) && !asked.checking_disabled {
+    let failed =
+        matches!(validation, ariadne_core::Validation::Bogus(_)) && !asked.checking_disabled;
+    if !failed {
+        let negative = negative_codes(&answer, question, asked, policy);
+        answer.extended.extend(negative);
+    }
+    in_wire_order(&mut answer.extended);
+    if failed {
         answer.rcode = Rcode::SERVFAIL;
         answer.records = Vec::new();
         answer.authorities = Vec::new();
@@ -4726,6 +4732,107 @@ fn validation_code(
     state.extended_error(clock, answer.rcode)
 }
 
+/// One code 33 for each negative trust anchor that took a link of `answer` out of validation, in
+/// the order of the alias chain (`07-dnssec-validation/06-extended-dns-errors.md`).
+///
+/// A resolution names the entries itself: the verdict holds each entry the resolution applied, as
+/// it stood then, so an entry that ended while the resolution ran is still named. A cached answer
+/// has no resolution and judged sets, so each name of its alias chain is matched against the
+/// entries that stand now. A fresh answer is never matched that way, because an entry that started
+/// after its resolution did not act on it. A name a zone of this server answers is never matched,
+/// because nothing validates it. A Secure answer gets none, and one with no verdict was not
+/// validated. The caller leaves out an answer it sends as SERVFAIL, and this leaves out the rest
+/// but NOERROR and NXDOMAIN, because no entry let their data through.
+fn negative_codes(
+    answer: &Answer<'_>,
+    question: Option<&Question<'_>>,
+    asked: Asked,
+    policy: &Policy,
+) -> Vec<ExtendedError<'static>> {
+    let (Some(verdict), Some(validator), Some(question)) = (
+        answer.verdict.as_ref(),
+        policy.settings.dnssec.as_ref(),
+        question,
+    ) else {
+        return Vec::new();
+    };
+    if verdict.validation == ariadne_core::Validation::Secure
+        || !matches!(answer.rcode, Rcode::NOERROR | Rcode::NXDOMAIN)
+    {
+        return Vec::new();
+    }
+    let standing = validator.negative.load();
+    let mut entries: Vec<&ariadne_core::NegativeAnchor> = verdict.passed();
+    if verdict.sets.is_empty() && !standing.is_empty() {
+        let now = std::time::SystemTime::now();
+        let chain = chain_of(question, &answer.records);
+        for name in std::iter::once(&question.name).chain(chain.targets) {
+            let Some(entry) = standing.covering(name, now) else {
+                continue;
+            };
+            let asked_here = Question {
+                name: name.clone(),
+                ..question.clone()
+            };
+            if !matches!(policy.route(&asked_here, asked.dnssec_ok), Route::Zone(_)) {
+                entries.push(entry);
+            }
+        }
+    }
+    let mut codes: Vec<ExtendedError<'static>> = Vec::new();
+    let mut named: Vec<&Name<'static>> = Vec::new();
+    for entry in entries {
+        // One code for each suffix: two sets under one entry name it once.
+        if named.contains(&entry.suffix()) {
+            continue;
+        }
+        named.push(entry.suffix());
+        let suffix = entry.suffix().to_string();
+        let mut text = format!("{suffix} until {}", moment_text(entry.until()));
+        if let Some(note) = entry.note() {
+            text.push_str(": ");
+            text.push_str(note);
+        }
+        codes.push(
+            ExtendedError::new(InfoCode::NEGATIVE_TRUST_ANCHOR)
+                .with_text(text)
+                .with_kept(suffix.len()),
+        );
+    }
+    codes
+}
+
+/// A moment as the text of RFC 3339, in UTC with `Z` and to the second, such as
+/// `2026-10-01T18:00:00Z`. A moment before 1970 reads as 1970.
+fn moment_text(at: std::time::SystemTime) -> String {
+    let seconds = at
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_secs();
+    let days = i64::try_from(seconds / 86_400).unwrap_or(i64::MAX);
+    let left = seconds % 86_400;
+    // The civil date of the days since 1970, by the method of Howard Hinnant's `civil_from_days`.
+    let shifted = days.saturating_add(719_468);
+    let era = shifted.div_euclid(146_097);
+    let of_era = shifted.rem_euclid(146_097);
+    let year_of_era = (of_era - of_era / 1_460 + of_era / 36_524 - of_era / 146_096) / 365;
+    let of_year = of_era - (365 * year_of_era + year_of_era / 4 - year_of_era / 100);
+    let month_shifted = (5 * of_year + 2) / 153;
+    let day = of_year - (153 * month_shifted + 2) / 5 + 1;
+    let month = if month_shifted < 10 {
+        month_shifted + 3
+    } else {
+        month_shifted - 9
+    };
+    let year = year_of_era + era * 400 + i64::from(month <= 2);
+    format!(
+        "{year:04}-{month:02}-{day:02}T{:02}:{:02}:{:02}Z",
+        left / 3_600,
+        left / 60 % 60,
+        left % 60
+    )
+}
+
 /// The codes a client received, by number, from the codes of the answer and what the writer did.
 ///
 /// None where the response has no OPT record, because the codes go in that record. None where
@@ -4820,7 +4927,6 @@ fn from_cache(found: resolver::CachedAnswer, source: Source) -> Answer<'static> 
     Answer {
         arrived: None,
         extended,
-        passed: Vec::new(),
         rcode: found.rcode,
         records: found.records,
         source,
@@ -5287,13 +5393,6 @@ struct Answer<'a> {
     /// Empty for nearly every answer, so it costs no allocation there. Each code is pushed where
     /// the fact that causes it is known, and `handle` writes the list into the OPT record.
     extended: Vec<ExtendedError<'static>>,
-    /// The negative trust anchors this resolution passed, in chain order, for code 33. Empty for
-    /// nearly every answer.
-    #[expect(
-        dead_code,
-        reason = "code 33 reads it, which is a later task of the same file"
-    )]
-    passed: Vec<ariadne_core::NegativeAnchor>,
 }
 
 /// What a blocked answer tells the query log.
@@ -6368,7 +6467,6 @@ impl<'a> Answer<'a> {
         Self {
             arrived: None,
             extended: Vec::new(),
-            passed: Vec::new(),
             rcode,
             records: Vec::new(),
             // Decided here, without asking anybody, which is what `local` means.
@@ -6522,7 +6620,6 @@ impl<'a> Answer<'a> {
         Self {
             arrived: None,
             extended: Vec::new(),
-            passed: Vec::new(),
             rcode: Rcode::NOERROR,
             records,
             source: Source::Blocked,
@@ -6565,7 +6662,6 @@ impl<'a> Answer<'a> {
         Self {
             arrived: None,
             extended: Vec::new(),
-            passed: Vec::new(),
             rcode: Rcode::NOERROR,
             records,
             source: Source::Local,
@@ -20620,6 +20716,12 @@ mod tests {
                 !reply.flags.authentic_data(),
                 "and no AD, because nothing proved it"
             );
+            // Code 33 names the entry, from the resolution and again from the cache.
+            let until = validator.negative.load().iter().next().unwrap().until();
+            let text = format!("example. until {}", moment_text(until));
+            assert_eq!(explained(&reply), [(33, text.clone())], "fresh");
+            let reply = answer_from(&service, &query_with_edns(wire, RecordType::A, 1232)).await;
+            assert_eq!(explained(&reply), [(33, text)], "from the cache");
 
             let example = Name::from_text("example").unwrap();
             service.flush(&cached::Flush::Below(example.clone()));
@@ -20764,6 +20866,7 @@ mod tests {
                 rtype: Some(RecordType::A),
                 validation: state,
                 ttl: None,
+                negative: None,
             };
             answer.verdict = Some(resolver::Verdict {
                 validation: Validation::Indeterminate(Undecided::Clock),
@@ -20789,6 +20892,185 @@ mod tests {
                     .collect();
                 assert_eq!(codes, [(5, "")], "{asked:?}");
             }
+        }
+
+        /// An entry that ends on 2100-01-01T00:00:00Z.
+        fn standing(suffix: &str, note: Option<&str>) -> ariadne_core::NegativeAnchor {
+            ariadne_core::NegativeAnchor::new(
+                Name::from_text(suffix).expect("a name"),
+                std::time::UNIX_EPOCH + Duration::from_secs(4_102_444_800),
+                note.map(str::to_owned),
+                true,
+            )
+        }
+
+        /// The policy of a route that validates under these entries, with the zone of `zoned`.
+        fn under_anchors(entries: Vec<ariadne_core::NegativeAnchor>) -> Arc<Policy> {
+            let validator = validating(resolver::TrustAnchors::built_in(
+                std::time::SystemTime::now(),
+            ));
+            validator
+                .negative
+                .store(Arc::new(ariadne_core::NegativeAnchors::new(entries)));
+            let service = DnsService::new().built_with(Settings {
+                dnssec: Some(validator),
+                zones: zoned(),
+                ..settings()
+            });
+            service.policy.load_full()
+        }
+
+        /// A forwarded answer in the state `validation`, with these sets judged, as a cache read
+        /// or a resolution gives it.
+        fn judged_answer(
+            records: Vec<Record<'static>>,
+            validation: ariadne_core::Validation,
+            sets: Vec<resolver::Judged>,
+        ) -> Answer<'static> {
+            let mut answer = Answer::authoritative(records);
+            answer.source = Source::Forwarded;
+            answer.authoritative = false;
+            answer.verdict = Some(resolver::Verdict { validation, sets });
+            answer
+        }
+
+        fn anchor_codes(answer: &Answer<'_>) -> Vec<(String, String)> {
+            answer
+                .extended
+                .iter()
+                .filter(|e| e.code() == InfoCode::NEGATIVE_TRUST_ANCHOR)
+                .map(|e| (e.text().to_owned(), e.kept().to_owned()))
+                .collect()
+        }
+
+        /// A cached answer has no resolution, so each name of its alias chain is matched against
+        /// the entries that stand. The local alias is never matched, because nothing validated it,
+        /// although the entry for `test` covers it. The code goes on NXDOMAIN, and to a client with
+        /// CD set. A Secure answer gets none.
+        #[test]
+        fn a_cached_answer_names_the_anchor_over_its_chain_and_not_a_local_name() {
+            let policy = under_anchors(vec![
+                standing("test", None),
+                standing("example.com", Some("DS at the parent matches no key")),
+            ]);
+            let records = vec![
+                Record {
+                    name: Name::from_text("away.example.test").unwrap(),
+                    class: Class::IN,
+                    ttl: Ttl::new(300).unwrap(),
+                    rdata: RData::Cname(Name::from_text("outside.example.com").unwrap()),
+                },
+                a_record("outside.example.com"),
+            ];
+            let question = Question {
+                name: Name::from_text("away.example.test").unwrap(),
+                qtype: RecordType::A,
+                qclass: Class::IN,
+            };
+            let operator = ariadne_core::Validation::Insecure(ariadne_core::Unsigned::Operator);
+            let expected = vec![(
+                "example.com. until 2100-01-01T00:00:00Z: DS at the parent matches no key"
+                    .to_owned(),
+                "example.com.".to_owned(),
+            )];
+            for rcode in [Rcode::NOERROR, Rcode::NXDOMAIN] {
+                for asked in [
+                    PLAIN,
+                    Asked {
+                        checking_disabled: true,
+                        ..PLAIN
+                    },
+                ] {
+                    let mut answer = judged_answer(records.clone(), operator, Vec::new());
+                    answer.rcode = rcode;
+                    let (answer, _) = written(answer, Some(&question), asked, &policy);
+                    assert_eq!(anchor_codes(&answer), expected, "{rcode:?} {asked:?}");
+                }
+            }
+            let secure = judged_answer(records, ariadne_core::Validation::Secure, Vec::new());
+            let (answer, _) = written(secure, Some(&question), PLAIN, &policy);
+            assert!(anchor_codes(&answer).is_empty(), "a Secure answer");
+        }
+
+        /// The verdict names the entry the resolution passed, as it stood then. The list that
+        /// stands now holds the same suffix with a new note and one more entry, and a fresh answer
+        /// reads neither. Two sets under one entry name it once. An answer the writer turns into
+        /// SERVFAIL names none, nor does one that was not validated.
+        #[test]
+        fn a_resolution_names_the_anchor_it_passed_once() {
+            use ariadne_core::{Fault, Unsigned, Validation};
+            let policy = under_anchors(vec![
+                standing("example", Some("a note written after the resolution")),
+                standing("www.example", None),
+            ]);
+            let entry = standing("example", None);
+            let set =
+                |validation, negative: Option<ariadne_core::NegativeAnchor>| resolver::Judged {
+                    owner: Name::from_text("www.example").unwrap(),
+                    class: Class::IN,
+                    rtype: Some(RecordType::A),
+                    validation,
+                    ttl: None,
+                    negative,
+                };
+            let operator = Validation::Insecure(Unsigned::Operator);
+            let passed = judged_answer(
+                vec![a_record("www.example")],
+                operator,
+                vec![
+                    set(operator, Some(entry.clone())),
+                    set(operator, Some(entry.clone())),
+                ],
+            );
+            let question = question_of(&passed);
+            let (answer, _) = written(passed.clone(), Some(&question), PLAIN, &policy);
+            assert_eq!(
+                anchor_codes(&answer),
+                [(
+                    "example. until 2100-01-01T00:00:00Z".to_owned(),
+                    "example.".to_owned()
+                )]
+            );
+
+            // A later link failed. The client with CD clear gets SERVFAIL and code 6 alone. The
+            // client with CD set gets the data, so it learns both.
+            let bogus = Validation::Bogus(Fault::Signature);
+            let failed = judged_answer(
+                vec![a_record("www.example")],
+                bogus,
+                vec![set(operator, Some(entry.clone())), set(bogus, None)],
+            );
+            let (answer, _) = written(failed.clone(), Some(&question), PLAIN, &policy);
+            assert_eq!(answer.rcode, Rcode::SERVFAIL);
+            assert!(anchor_codes(&answer).is_empty());
+            let cd = Asked {
+                checking_disabled: true,
+                ..PLAIN
+            };
+            let (answer, _) = written(failed, Some(&question), cd, &policy);
+            assert_eq!(anchor_codes(&answer).len(), 1);
+
+            let mut refused = passed.clone();
+            refused.rcode = Rcode::REFUSED;
+            let (answer, _) = written(refused, Some(&question), PLAIN, &policy);
+            assert!(anchor_codes(&answer).is_empty(), "a refusal");
+            let mut plain = passed;
+            plain.verdict = None;
+            let (answer, _) = written(plain, Some(&question), PLAIN, &policy);
+            assert!(anchor_codes(&answer).is_empty(), "no validation");
+        }
+
+        /// The end time is RFC 3339 in UTC, to the second.
+        #[test]
+        fn the_end_time_reads_as_rfc_3339() {
+            let at = |seconds| std::time::UNIX_EPOCH + Duration::from_secs(seconds);
+            assert_eq!(moment_text(at(0)), "1970-01-01T00:00:00Z");
+            assert_eq!(moment_text(at(951_782_400)), "2000-02-29T00:00:00Z");
+            assert_eq!(
+                moment_text(at(1_790_877_600) + Duration::from_millis(900)),
+                "2026-10-01T18:00:00Z"
+            );
+            assert_eq!(moment_text(at(253_402_300_799)), "9999-12-31T23:59:59Z");
         }
 
         /// The codes go out in the fixed order, each once. A code 33 is the same one only where

@@ -336,8 +336,9 @@ pub struct NegativeTrustAnchor {
     /// entry past it does nothing, and it stays in the file until you remove it.
     #[schema(value_type = Option<String>)]
     pub until: Option<Moment>,
-    /// Why, in your own words. It shows in the file, on the API and in the log, and no client
-    /// receives it. 255 bytes at most, and no control characters.
+    /// Why, in your own words. It shows in the file, on the API and in the log. Every client that
+    /// asks for a name under the suffix receives it too, in the text of Extended DNS Error 33, so
+    /// write nothing private. 255 bytes at most, and no control characters.
     pub note: Option<String>,
     /// Whether a later release asks the suffix again from time to time, and ends the entry early
     /// once its answers validate. This release reads it and does nothing with it. On by default.

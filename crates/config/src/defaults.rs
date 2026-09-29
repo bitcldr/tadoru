@@ -734,7 +734,8 @@ const SERVER: &str = r#"#: server.toml - how this server resolves.
 #: offset, the time names a different moment in every time zone, so it is
 #: refused. After that moment the entry does nothing, and you delete it.
 #:
-#: note is optional, with the same rules as the note of a forward. probe is
+#: note is optional, with the same bounds as the note of a forward. Unlike that
+#: note, every answer under the suffix carries it to the client. probe is
 #: optional and true by default. With probe on, a later release will end the
 #: entry early once the names validate again.
 #:
