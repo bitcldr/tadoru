@@ -2194,4 +2194,93 @@ mod tracker {
         assert_eq!(tracker.trusted_keys(), vec![k2.anchor()]);
         assert_eq!(tracker.keys().len(), 2, "K1 and K2, and never the zone key");
     }
+
+    /// The root's DNSKEY set as `dig` fetched it in September 2026, with its one signature. The
+    /// set holds KSK-2017, KSK-2024 and two zone keys. KSK-2017 signs it from 19 September 00:00
+    /// UTC to 10 October 00:00 UTC, before KSK-2024 signs the root on 11 October.
+    ///
+    /// The day of the capture is not recorded. The test reads the set on 27 September 2026, the
+    /// day the file came into the repository, which is inside the window of the signature. Both the
+    /// refresh of the tracker and the match of the query path accept it.
+    #[test]
+    fn the_real_root_validates_with_the_built_in_keys() {
+        // 2026-09-27T00:00:00Z and 2026-10-10T00:00:00Z.
+        const CAPTURED: u64 = 1_790_467_200;
+        const EXPIRATION: u64 = 1_791_590_400;
+        let reply = include_bytes!("../testdata/dnssec/root-dnskey.bin");
+        let reply = dns_proto::Message::parse(reply).unwrap();
+        let of_type = |rtype: RecordType| -> Vec<Record<'static>> {
+            reply
+                .answers
+                .iter()
+                .filter(|record| record.record_type() == rtype)
+                .map(|record| record.clone().into_owned())
+                .collect()
+        };
+        let set = RecordSet::new(of_type(RecordType::DNSKEY))
+            .unwrap()
+            .with_signatures(of_type(RecordType::RRSIG))
+            .unwrap();
+        let [signature] = set.signatures() else {
+            panic!("one signature over the set")
+        };
+        assert_eq!(signature.key_tag(), 20326, "KSK-2017 signs the set");
+        assert_eq!(u64::from(signature.signature_expiration()), EXPIRATION);
+        let [ksk_2017, ksk_2024] = ROOT_ANCHORS.map(|built_in| built_in.key().unwrap());
+        assert_eq!((ksk_2017.tag(), ksk_2024.tag()), (20326, 38696));
+        let captured = UNIX_EPOCH + Duration::from_secs(CAPTURED);
+        let expired = UNIX_EPOCH + Duration::from_secs(EXPIRATION + 1);
+
+        // The query path matches the set against every anchor at once, as `chase` does.
+        let anchored = |at: SystemTime| {
+            let candidates = CandidateKeys::new(&set, Support::default()).unwrap();
+            let DsMatch::Matched(entry) =
+                candidates.match_anchor(&TrustAnchors::built_in(at).dnskeys())
+            else {
+                return false;
+            };
+            let serial = SerialTime::from_unix(at.duration_since(UNIX_EPOCH).unwrap().as_secs());
+            entry
+                .authenticate(serial, &mut CryptoBudget::default())
+                .is_ok()
+        };
+        assert!(anchored(captured));
+        assert!(!anchored(expired), "one second after the expiration");
+
+        let mut tracker = Tracker::seeded(captured);
+        assert_eq!(
+            tracker.observe(captured, None, &set, Support::default()),
+            Observed::Validated(Effect::Unchanged)
+        );
+        assert_eq!(
+            tracker.keys(),
+            [
+                (ksk_2017.clone(), KeyState::Valid),
+                (ksk_2024.clone(), KeyState::Valid)
+            ],
+            "both key signing keys stay trusted, and the zone keys are never tracked"
+        );
+        assert_eq!(
+            tracker.refresh_after(captured),
+            DAY,
+            "half the original TTL of two days, under half the 13 days the signature has left"
+        );
+
+        // KSK-2024 is in the set with the flags of a key signing key, so it matches. It does not
+        // sign the set yet, so the check of the signature fails.
+        let mut waiting = Tracker {
+            keys: vec![(ksk_2024, KeyState::Valid)],
+            ..Tracker::seeded(captured)
+        };
+        assert_eq!(
+            waiting.observe(captured, None, &set, Support::default()),
+            Observed::Unvalidated(Effect::Unchanged)
+        );
+
+        // One second after the expiration, the signature of KSK-2017 is out of its window.
+        assert_eq!(
+            Tracker::seeded(expired).observe(expired, None, &set, Support::default()),
+            Observed::Unvalidated(Effect::Unchanged)
+        );
+    }
 }

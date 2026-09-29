@@ -987,9 +987,13 @@ continues where it stopped. `Task::settle` takes both clocks as arguments, so th
 well. `refresh` reads the clocks itself, so the run calls its two halves: `DnsService::root_keys`
 and then `Task::settle`.
 
-**The real root.** A fixture holds the root's DNSKEY set and its signatures, captured with `dig` on a
-known day. It validates with the built-in keys at that day. One capture is from before 11 October 2026,
-signed by KSK-2017. One is from after it, signed by KSK-2024.
+**The real root.** A fixture holds the root's DNSKEY set and its signature, captured with `dig`. It
+validates with the built-in keys on a day inside the window of the signature. One capture is from
+before 11 October 2026, signed by KSK-2017. One is from after it, signed by KSK-2024. The first
+capture reuses the file of the signature tests. Its day was not recorded, so the test reads it on
+the day the file came into the repository. Both the refresh of the tracker and the anchor match of
+the query path read it. The first test lasts only while KSK-2017 is in `ROOT_ANCHORS`. A build
+without KSK-2017 cannot validate that set, and no capture signed by KSK-2017 comes after it.
 
 ## What this file needs from the other five
 
@@ -1098,7 +1102,15 @@ signed by KSK-2017. One is from after it, signed by KSK-2024.
       covers them.
 - [ ] Tests for the rest of the anchor task: `refresh` after `RootKeys::Failed`, after a set that
       settles, and after a `settle` that panics, and the loop of `watch`.
-- [ ] The real root fixture from before 11 October 2026, validating with `ROOT_ANCHORS`.
+- [x] The real root fixture from before 11 October 2026, validating with `ROOT_ANCHORS`.
+      What was built: `the_real_root_validates_with_the_built_in_keys` in the tracker tests of
+      `crates/resolver/src/anchors.rs`. It reads `testdata/dnssec/root-dnskey.bin`, the capture
+      that the signature tests already use. KSK-2017 signs that set from 19 September 00:00 UTC to
+      10 October 00:00 UTC. A tracker from `Tracker::seeded` validates it on 27 September and keeps
+      both built-in keys Valid, and so does the anchor match of the query path. A tracker with
+      KSK-2024 alone does not validate it. One second after the expiration, neither layer
+      validates it with the built-in keys. The day of the capture is not recorded, and 27
+      September is the day the file came into the repository.
 - [ ] The real root fixture from after 11 October 2026, signed by KSK-2024 (needs a capture after
       that day).
 - [x] `NegativeAnchor` and `NegativeAnchors` in `core`, with `active` and `covering` and their
