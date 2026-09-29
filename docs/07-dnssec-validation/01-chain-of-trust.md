@@ -941,15 +941,34 @@ The response writer in `DnsService::handle` reads the answer's state and the cli
 | Indeterminate, anchor | The data, AD clear, as `04-trust-anchors.md` decides          | The data, AD clear |
 | Unchecked             | The data, AD clear, as in phase 06                            | The same           |
 
-Four more rules:
+Six more rules:
 
 - **DO clear strips the DNSSEC records.** A client without DO gets no RRSIG, NSEC or NSEC3 record,
   unless its question asked for that type. `Reached::keeps` holds the rule for RRSIG today, with its
   `signed` field. It reads the client's DO bit rather than the outgoing one, and gains the two
   denial types, with `03-denial-of-existence.md`.
-- **AD covers what is sent.** A positive answer goes out with no authority records. Their state is
-  not judged, and AD says every set in both sections is Secure. A denial goes out with its SOA and
-  its proof, and both are judged.
+- **AD covers what is sent.** A positive answer goes out with no authority records but the proof of
+  the next rule. The state of the rest is not judged, and AD says every set in both sections is
+  Secure. A denial goes out with its SOA and its proof, and both are judged.
+- **A wildcard answer keeps its proof.** A set that a wildcard made is Secure only with the NSEC or
+  NSEC3 records that prove no closer name exists. A validator behind this server needs the same
+  records (RFC 4035 section 3.1.3.3), and without them it treats the answer as Bogus. The first
+  version of the rule above dropped them. So `Judged` carries the proof of each set whose plan
+  verified. That is a Secure wildcard set, and an opt-out set, which a stub cannot judge without it.
+  The chase reads the proof out of the plan before `verify` consumes it. `written` puts the proof
+  of each set in the authority section, once, for a client with DO. The chase judged those records,
+  so AD still covers what is sent. A client with DO clear gets none of them, as before.
+- **The cache keeps the proof in memory.** A cached set carries its signatures and, where the
+  rule above gave it one, its proof. Each cache read that builds an answer puts that proof in the
+  authority section, and the network-aware store does the same. A cache hit costs no resolution,
+  so a client with DO keeps its budget. The first plan treated such a hit as a miss for a client
+  with DO. Review rejected it, because each hit then spent the resolution budget of the client. A
+  client over its limit got SERVFAIL for a name in the cache.
+- **The snapshot leaves out what it cannot prove.** The snapshot format holds no proof. It leaves
+  out a set that carries a proof, and a Secure denial, because a restored one lost the NSEC records
+  that the rule above sends. Before this rule, a restored signed NXDOMAIN went out with AD set and
+  no proof. A cold name costs one question after a restart. A new version of the format can carry
+  the proof later.
 - **CD and DO are copied**, as phase 01 already does in `Message::response_to` and
   `Flags::response_to`.
 - **An answer this server wrote itself has AD clear.** That is an answer from a zone it holds, a
@@ -1442,6 +1461,11 @@ The order is the build order. Each line is one commit.
       SERVFAIL after its owner fixed it, which a flush of the name ends. The case of AD carries a
       table of the query log word, because `insecure` has six causes and the reader must tell
       them apart. Row 10 of the code table points at the first case.
+- [ ] A wildcard answer and an opt-out answer keep their proof for a client with DO, on the forward
+      path, the walk and each cache read. `Judged` carries the proof, and `written` sends it.
+      Pipeline tests cover each path.
+- [ ] The snapshot leaves out a set that carries a proof, and a Secure denial, with a test that a
+      restored signed NXDOMAIN is asked again.
 - [ ] `manual/dnssec.md`, a new page on what AD, CD and a Bogus SERVFAIL mean to a client, in the
       tables of `manual/README.md` and of the repository `README.md`. The other files of the phase
       add their sections to it.
