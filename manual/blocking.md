@@ -540,6 +540,29 @@ The report answers ahead of `nxdomain`, so it still explains a name that mode de
 resolver that ignores the missing SOA and caches the earlier A or AAAA answer anyway can still
 hide it behind that wrong cache.
 
+A blocked answer also carries an Extended DNS Error, which is a numbered code in the OPT record of
+the response. You read it with an ordinary question, of any type:
+
+```bash
+dig @127.0.0.1 -p 5300 ads.example.com A
+```
+
+```
+; EDE: 4 (Forged Answer): (blocked by ariadne: list hagezi-pro, rule *.ads.example.com)
+```
+
+Code 4 (Forged Answer) goes on an answer that holds a record this server made up. That is `zero`
+and `address` for a type they answer, and the TXT report. Code 15 (Blocked) goes on an answer with
+no made-up record. That is `nodata`, `nxdomain`, a type the mode has no record for, and the canary
+and Private Relay answers. An alias from a zone of your own can stand in front of a code 15 answer.
+The alias is your data, and the block made nothing up.
+
+The text of the code follows `block_report`. With the setting on, a block by a rule carries the
+sentence of the TXT report. The canary answer carries `blocked by ariadne: canary`, and the Private
+Relay answer carries `blocked by ariadne: private-relay`. With the setting off, the code goes out
+with no text, and says that a block happened and nothing more. A query with no OPT record gets no
+code, because the code has nowhere to go.
+
 ## A client that is never blocked
 
 ```toml
