@@ -586,8 +586,15 @@ until = 2026-10-01T18:00:00Z
 note = "their key rollover failed, and they expect a fix today"
 ```
 
-This release reads these entries and checks them. Answering through one arrives in a later
-release.
+An entry starts to act a moment after the revision that holds it starts to run, and it stops at
+its `until`. At both moments the server removes the cached answers at and under the suffix. A
+failure cached at a name outside the suffix, whose alias leads into it, stays for its own
+`failure_ttl`. The answers do not carry Extended DNS Error 33 yet, and a later release adds it.
+
+No entry acts while the server does not trust its clock. A board with no clock battery starts in
+1970, and then every `until` is in the future. A broken name then fails as it does with no entry.
+The server trusts the clock once a time client sets it. It also trusts a clock later than its own
+build once `clock_grace_minutes` ends. `ariadne health` shows the state of the clock.
 
 | Setting                 | Default | Range                     | What it does                                          |
 | ----------------------- | ------- | ------------------------- | ----------------------------------------------------- |

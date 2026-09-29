@@ -446,6 +446,7 @@ fn load(
                 ("restored", restored.restored.filed),
                 ("expired", restored.restored.expired),
                 ("denial_dropped", restored.denials_dropped),
+                ("negative_dropped", restored.negative_dropped),
                 ("not_admitted", restored.restored.not_admitted),
                 ("flushed", restored.restored.flushed),
             ];

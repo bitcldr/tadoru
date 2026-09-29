@@ -8,6 +8,7 @@ mod cache_routes;
 mod cli;
 mod clock;
 mod listeners;
+mod negative;
 mod snapshots;
 mod socket;
 
@@ -530,11 +531,21 @@ fn start(args: &Args) -> Result<(), Box<dyn std::error::Error>> {
     // path writes it and the health endpoint reads it
     // (`07-dnssec-validation/01-chain-of-trust.md`).
     let signatures: Arc<ariadne_core::Signatures> = Arc::default();
+    // The active negative trust anchors. The NTA task is the one writer, and every validator reads
+    // it (`07-dnssec-validation/04-trust-anchors.md`).
+    let negative: Arc<arc_swap::ArcSwap<ariadne_core::NegativeAnchors>> = Arc::default();
     {
         // The witness, watched from here rather than after the listeners, so the first answer of a
         // machine whose time client is quick reads `Synchronized` rather than `Unconfirmed`.
         let _runtime = runtime.enter();
         clock::watch(Arc::clone(&clock), Arc::clone(&live));
+        // Before the first revision, so the task wakes to it.
+        negative::watch(
+            service.clone(),
+            Arc::clone(&negative),
+            Arc::clone(&live),
+            Arc::clone(&clock),
+        );
     }
     let (listeners, stopping) =
         listeners::Listeners::new(MAX_UDP_PAYLOAD, runtime.handle().clone());
@@ -546,6 +557,7 @@ fn start(args: &Args) -> Result<(), Box<dyn std::error::Error>> {
         queries: queries.clone(),
         walking: std::sync::Mutex::new(Walking {
             clock: Some(Arc::clone(&clock)),
+            negative,
             ..Walking::default()
         }),
         metrics: std::sync::OnceLock::new(),
@@ -1078,6 +1090,9 @@ struct Walking {
     /// gets a new store, because a link is an answer like any other.
     chain: Arc<resolver::Chain>,
     anchors: Arc<resolver::Anchors>,
+    /// The active negative trust anchors, which the NTA task publishes. One list for the life of
+    /// the process (`07-dnssec-validation/04-trust-anchors.md`).
+    negative: Arc<arc_swap::ArcSwap<ariadne_core::NegativeAnchors>>,
     /// How far the wall clock is trusted, which one gate answers for the life of the process
     /// (`07-dnssec-validation/05-clock-sanity-gate.md`).
     clock: Option<Arc<ariadne_core::ClockGate>>,
@@ -1101,6 +1116,7 @@ impl Default for Walking {
             anchors: Arc::new(resolver::Anchors::new(resolver::TrustAnchors::built_in(
                 now,
             ))),
+            negative: Arc::default(),
             clock: None,
         }
     }
@@ -1220,8 +1236,7 @@ fn build_settings(snapshot: &config::Snapshot, walking: &Walking) -> pipeline::S
                 chain: Arc::clone(&walking.chain),
                 clock: Arc::clone(clock),
                 grace_names: snapshot.node.clock_grace_names().to_vec(),
-                // The active negative trust anchors, which `04-trust-anchors.md` publishes.
-                negative: ariadne_core::NegativeAnchors::default(),
+                negative: Arc::clone(&walking.negative),
                 support: resolver::Support::new(match settings.dnssec_sha1() {
                     config::Sha1::Insecure => resolver::Sha1::Insecure,
                     config::Sha1::Validate => resolver::Sha1::Validate,
@@ -1231,6 +1246,9 @@ fn build_settings(snapshot: &config::Snapshot, walking: &Walking) -> pipeline::S
         });
     pipeline::Settings {
         dnssec,
+        // Every entry of the file, for the snapshot load. The validator reads the active entries,
+        // which the NTA task publishes (`07-dnssec-validation/04-trust-anchors.md`).
+        negative_anchors: settings.negative_anchors().clone(),
         // Serve-stale (`06-advanced-cache/01-serve-stale.md`). The window and the stale answer time
         // to live go to the cache instead, in `cache_policy`, because the sweep reads them there.
         stale_wait: settings.stale_max_wait(),
@@ -2137,6 +2155,10 @@ mod tests {
         assert!(
             Arc::ptr_eq(&validator.chain, &walking.chain),
             "the route's store"
+        );
+        assert!(
+            Arc::ptr_eq(&validator.negative, &walking.negative),
+            "the list the NTA task publishes into"
         );
 
         assert_eq!(

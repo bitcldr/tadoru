@@ -51,7 +51,10 @@ impl AnswerIdentity {
     /// deadlines, lifetimes and limits change when an answer is fetched, not what it is; blocking,
     /// client groups and clients run on each answer as a query arrives, because the cache is
     /// policy-neutral (ADR-015); local zones answer before the cache is read (ADR-004); and nothing
-    /// stored depends on the log settings or on `recursion`, which says who may ask.
+    /// stored depends on the log settings or on `recursion`, which says who may ask. The negative
+    /// trust anchors are left out because the flushes do the work: each start, end and change of
+    /// an entry flushes its tree, and the snapshot load drops that tree. Moving the generation
+    /// empties the whole cache for one name (`07-dnssec-validation/04-trust-anchors.md`).
     pub(crate) fn of(settings: &Settings) -> Self {
         let Settings {
             deadline: _,
@@ -74,6 +77,7 @@ impl AnswerIdentity {
             groups: _,
             zones: _,
             dnssec,
+            negative_anchors: _,
         } = settings;
         let upstreams = forwarding
             .upstreams
