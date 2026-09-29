@@ -75,7 +75,8 @@ that failed its signature check. The list is empty where the answer carried no c
 query with no OPT record, because the codes go in that record. A row that an older build wrote
 has no such field, because that build did not record its codes. The text that goes with each
 code is not kept. Neither privacy setting clears the numbers, because a number names neither a machine
-nor a name.
+nor a name. [troubleshooting.md](troubleshooting.md) says what each code means, under "An `EDE:` line
+in `dig`".
 
 There is a column for the upstream that answered, and nothing fills it in yet. The reply
 does not carry which address gave it, and reporting that is still to be built.

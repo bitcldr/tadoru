@@ -150,8 +150,10 @@ and puts them all on the response. `state` keeps the codes in the query log row,
 them.
 
 Part of this landed. The option, the writer and the mapping in `core` are built. The validation
-codes and codes 3, 4, 15, 18, 19 and 20 go on the wire. Code 33 is not sent yet, and the tasks list
-it. So [RFC 8914](https://datatracker.ietf.org/doc/html/rfc8914) is `partial` in the index.
+codes 1, 2, 5 to 12, 14 and 27 go on the wire. Codes 3, 4, 15, 18, 19 and 20 go too. The query
+log row, the counter and the troubleshooting page carry them. Code 33 is not sent yet, because no
+NTA reaches the validator, and the tasks list it. So [RFC 8914](https://datatracker.ietf.org/doc/html/rfc8914)
+is `partial` in the index. The draft of code 33 stays `planned`, because it is that code alone.
 
 ### The option in `dns-proto`
 
@@ -801,7 +803,8 @@ SERVFAIL.
       of `chain_of`, never for a name a zone of this server answers. The text is the suffix, the
       end time and the note, and the suffix is the kept part. It needs `[[negative_trust_anchor]]`
       and the published list of active NTAs from `04-trust-anchors.md`. Until they land, no NTA
-      reaches the validator.
+      reaches the validator. The same commit adds code 33 to the table of `manual/troubleshooting.md`,
+      as the NTA the operator set.
 - [x] The fixed order on the wire: the validation code, then 3 or 19, then each 33 in chain order,
       then 4, 15, 18 or 20. The same code twice is sent once. What was built: `in_wire_order`
       at the end of the codes in `written`, with a stable sort. A second code 33 is the same one
@@ -818,18 +821,21 @@ SERVFAIL.
       codes at most (`MAX_ROW_CODES`).
 - [x] `dns_extended_errors_total{code}` in `pipeline::telemetry`, counted from the codes the writer
       kept. A write that dropped every code counts none.
-- [ ] `manual/troubleshooting.md`: a section that lists every code in the table above, what it
-      means for the operator, and what to do. It names code 33 as the NTA the operator set. Codes
-      18 and 20 are there already, in the sections on the refusals they explain.
+- [x] `manual/troubleshooting.md`: a section that lists every code in the table above, what it
+      means for the operator, and what to do. Codes 18 and 20 are there already, in the sections on
+      the refusals they explain. What was built: the section "An `EDE:` line in `dig`", with a
+      table of the codes this build sends. Code 33 is left out, because the manual says what the
+      server does, and the code 33 task adds its row.
 - [x] `manual/blocking.md`: a blocked answer carries code 4 or 15, and its text follows
       `block_report`.
-- [ ] `docs/00-project/03-rfc-index.md`: RFC 8914 and draft-farrokhi-dnsop-ede-nta move to
+- [x] `docs/00-project/03-rfc-index.md`: RFC 8914 and draft-farrokhi-dnsop-ede-nta move to
       `partial` as the first codes land, and to `done` where every task above is done. This
-      file's Design section then says which codes landed.
-- [ ] `docs/99-reference/glossary.md` gains "info code" and "extra text".
+      file's Design section then says which codes landed. What was built: RFC 8914 is `partial`.
+      The draft stays `planned`, because it describes code 33 alone, and code 33 is not sent.
+- [x] `docs/99-reference/glossary.md` gains "info code" and "extra text".
 - [ ] The exit criterion: `dnssec-failed.org` answers SERVFAIL with an EDE option, tested live and
       against Unbound with `ede: yes`. Each code that differs from Unbound is written down here with
-      the reason.
+      the reason (needs `dnssec-failed.org` and Unbound, which this machine does not reach).
 
 ## Testing
 
