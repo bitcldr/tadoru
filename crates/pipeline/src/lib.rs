@@ -1191,6 +1191,20 @@ impl Probed {
     }
 }
 
+/// What one fetch of the root's DNSKEY set for the anchor task found
+/// (`07-dnssec-validation/04-trust-anchors.md`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum RootKeys {
+    /// The set, with the signatures over it, as the route of the root gave it. Nobody judged it:
+    /// the tracker validates it itself.
+    Fetched(RecordSet),
+    /// No reply came, or the reply held no DNSKEY set at the root.
+    Failed,
+    /// Nothing was asked. Validation is off, a zone this server holds answers the root, the root
+    /// has no route, or the server has no place left for background work.
+    Skipped,
+}
+
 impl Default for DnsService {
     fn default() -> Self {
         Self::new()
@@ -1477,6 +1491,48 @@ impl DnsService {
             chain.flush(&below);
         }
         Probed::of(&forwarder.probe(validator, &question, &policy).await)
+    }
+
+    /// Ask the route of the root for its DNSKEY set, with DO and CD set, for the anchor task.
+    ///
+    /// The fetch reads no cache and writes none, because the tracker judges the set against its
+    /// own keys, and a set from the cache is one the tracker saw before. It is background work, so
+    /// it takes a place only where fewer than half are in use (ADR-039).
+    pub async fn root_keys(&self) -> RootKeys {
+        let policy = self.policy.load_full();
+        let Some(_running) = self.capacity.start(policy.settings.max_resolutions / 2) else {
+            return RootKeys::Skipped;
+        };
+        if policy.settings.dnssec.is_none() {
+            return RootKeys::Skipped;
+        }
+        let question = Question {
+            name: Name::root(),
+            qtype: RecordType::DNSKEY,
+            qclass: Class::IN,
+        };
+        // The same route as the chain of trust takes. A root zone this server holds answers the
+        // root, and its keys are the operator's.
+        let Some(forwarder) = policy.chain_route(&question) else {
+            return RootKeys::Skipped;
+        };
+        let Some(reply) = forwarder.ask_with_dnssec(&question).await else {
+            return RootKeys::Failed;
+        };
+        let (keys, signatures): (Vec<_>, Vec<_>) = reply
+            .answers
+            .iter()
+            .filter(|record| record.name.is_root() && record.class == Class::IN)
+            .filter(|record| match &record.rdata {
+                RData::Rrsig(rrsig) => rrsig.type_covered() == RecordType::DNSKEY,
+                _ => record.record_type() == RecordType::DNSKEY,
+            })
+            .map(|record| record.clone().into_owned())
+            .partition(|record| record.record_type() == RecordType::DNSKEY);
+        match RecordSet::new(keys).and_then(|set| set.with_signatures(signatures)) {
+            Some(set) => RootKeys::Fetched(set),
+            None => RootKeys::Failed,
+        }
     }
 
     /// Whether these settings would move the cache generation, which is what makes every answer
@@ -11988,6 +12044,49 @@ mod tests {
         let service = probed_route(Some(bare(&root)), None).await;
         service.probe_signatures(&found).await;
         assert_eq!(found.report(), None, "no route validates");
+    }
+
+    /// The fetch of the anchor task gives the root's keys with their signature, as the route gave
+    /// them. It fails where the route brings no key back, and it asks nothing while validation is
+    /// off or while background work has no place.
+    #[tokio::test]
+    async fn the_root_keys_come_back_with_their_signature() {
+        let root = resolver::testing::Signed::around_now(".");
+        let service = probed_route(Some(root.key_set()), Some(validating(root.anchor()))).await;
+        let RootKeys::Fetched(set) = service.root_keys().await else {
+            panic!("the keys")
+        };
+        assert!(set.name().is_root());
+        assert_eq!(set.rtype(), RecordType::DNSKEY);
+        assert_eq!(set.signatures().len(), 1);
+
+        // Unsigned is still a set: the tracker, not the fetch, decides what it proves.
+        let service = probed_route(Some(bare(&root)), Some(validating(root.anchor()))).await;
+        let RootKeys::Fetched(set) = service.root_keys().await else {
+            panic!("the keys")
+        };
+        assert!(set.signatures().is_empty());
+
+        let service = probed_route(None, Some(validating(root.anchor()))).await;
+        assert_eq!(service.root_keys().await, RootKeys::Failed);
+
+        let service = probed_route(Some(root.key_set()), None).await;
+        assert_eq!(
+            service.root_keys().await,
+            RootKeys::Skipped,
+            "validation is off"
+        );
+
+        let service = probed_route(Some(root.key_set()), Some(validating(root.anchor()))).await;
+        let half = service.policy.load().settings.max_resolutions / 2;
+        let _held: Vec<_> = (0..half)
+            .map(|_| service.capacity.start(usize::MAX).unwrap())
+            .collect();
+        assert_eq!(
+            service.root_keys().await,
+            RootKeys::Skipped,
+            "half is in use"
+        );
     }
 
     /// A route that brings no key back is named apart, and it is not a route that passed. A router
