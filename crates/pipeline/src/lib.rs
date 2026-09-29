@@ -37,8 +37,8 @@ use state::telemetry::Source;
 pub use resolver::Upstream;
 
 use dns_proto::{
-    Class, ClientSubnet, Edns, MAX_MESSAGE_LEN, Message, MessageKind, Name, Opcode, Question,
-    RData, Rcode, Record, RecordType, Ttl, TxtData,
+    Class, ClientSubnet, Edns, ExtendedError, InfoCode, MAX_MESSAGE_LEN, Message, MessageKind,
+    Name, Opcode, Question, RData, Rcode, Record, RecordType, Ttl, TxtData,
 };
 
 // `QueryContext` carries this type, so a transport that cannot name it cannot
@@ -2002,6 +2002,15 @@ impl DnsService {
                 .take()
                 .map(|edns| edns.with_client_subnet(Some(&option.with_scope(scope))));
         }
+        // The Extended DNS Errors go after the client subnet option. A query with no OPT record
+        // gets none, because the option lives in the OPT record (RFC 8914 section 2). An empty
+        // list leaves the record as it is, so an answer with no code rebuilds nothing.
+        if !answer.extended.is_empty() {
+            response.edns = response
+                .edns
+                .take()
+                .map(|edns| edns.with_extended_errors(&answer.extended));
+        }
         response.set_rcode(answer.rcode);
         response.answers = answer.records;
         response.authorities = answer.authorities;
@@ -2258,10 +2267,20 @@ impl DnsService {
                     "reason" => telemetry::REFUSED_RECURSION,
                 )
                 .increment(1);
-                return (
-                    Some(Answer::code(Rcode::REFUSED)),
-                    state::telemetry::Policy::Applied,
-                );
+                // Code 18 names the reason: this server recurses, and not for this client. The fix
+                // is `allow_recursion`, on the operator's side
+                // (`07-dnssec-validation/06-extended-dns-errors.md`).
+                //
+                // Over UDP the refusal goes without it. A stranger is not rate limited, and the
+                // source of a datagram can be forged, so a refusal larger than its query makes this
+                // server an amplifier (RFC 5358). A connection proved the address, so the code costs
+                // nothing there. Found by review.
+                let refused = Answer::code(Rcode::REFUSED);
+                let refused = match ctx.transport.is_datagram() {
+                    true => refused,
+                    false => refused.with_extended(InfoCode::PROHIBITED),
+                };
+                return (Some(refused), state::telemetry::Policy::Applied);
             }
             // `Applied` because no rule of the blocking policy was skipped for this client:
             // the policy does not apply to them at all, which `manual/query-log.md` says this
@@ -2619,8 +2638,10 @@ impl DnsService {
         // The forwarder of this name's suffix, where it has one, and the ordinary list otherwise.
         // A suffix that names a destination is never NXDOMAIN for want of somewhere to ask, even on
         // a server with an empty `forwarders` (`12-reverse-forwarding.md`).
+        // Code 20 says what that NXDOMAIN means: this server holds no zone for the name, and has
+        // nobody to ask (`07-dnssec-validation/06-extended-dns-errors.md`).
         let Some(forwarder) = suffix.or_else(|| policy.forwarder.clone()) else {
-            return Answer::code(Rcode::NXDOMAIN);
+            return Answer::code(Rcode::NXDOMAIN).with_extended(InfoCode::NOT_AUTHORITATIVE);
         };
 
         let Some(mut forward) = Request::from_query(request) else {
@@ -2657,7 +2678,10 @@ impl DnsService {
                     .or_else(|| self.cached(&forward, policy, &forwarder)),
                 true => None,
             }
-            .unwrap_or_else(|| Answer::code(Rcode::REFUSED));
+            // Code 20, which RFC 8914 section 4.21 asks for here. The fix is on the client's side.
+            .unwrap_or_else(|| {
+                Answer::code(Rcode::REFUSED).with_extended(InfoCode::NOT_AUTHORITATIVE)
+            });
         }
 
         self.resolve(&forwarder, &forward, policy, client, deciding.asker())
@@ -3966,6 +3990,8 @@ impl Forwarder {
                 let spent = u32::try_from(arrived.elapsed().as_secs()).unwrap_or(u32::MAX);
                 Answer {
                     arrived: Some(arrived),
+                    extended: Vec::new(),
+                    passed: Vec::new(),
                     rcode: reply.rcode(),
                     source: Source::Forwarded,
                     // Which upstream answered is not in the reply. `resolve`
@@ -4216,6 +4242,8 @@ impl Forwarder {
                     .map_or(0, |option| option.scope());
                 Answer {
                     arrived: None,
+                    extended: Vec::new(),
+                    passed: Vec::new(),
                     scope,
                     verdict,
                     held: None,
@@ -4596,6 +4624,8 @@ fn unvalidated() -> Answer<'static> {
 fn from_cache(found: resolver::CachedAnswer, source: Source) -> Answer<'static> {
     Answer {
         arrived: None,
+        extended: Vec::new(),
+        passed: Vec::new(),
         rcode: found.rcode,
         records: found.records,
         source,
@@ -5051,6 +5081,17 @@ struct Answer<'a> {
     /// from then (RFC 1035 section 3.2.1), so the time a chase takes comes off every record.
     /// `None` where the store takes the time it runs, which the walk does. Found by review.
     arrived: Option<Instant>,
+    /// The Extended DNS Errors this answer carries (`07-dnssec-validation/06-extended-dns-errors.md`).
+    /// Empty for nearly every answer, so it costs no allocation there. Each code is pushed where
+    /// the fact that causes it is known, and `handle` writes the list into the OPT record.
+    extended: Vec<ExtendedError<'static>>,
+    /// The negative trust anchors this resolution passed, in chain order, for code 33. Empty for
+    /// nearly every answer.
+    #[expect(
+        dead_code,
+        reason = "code 33 reads it, which is a later task of the same file"
+    )]
+    passed: Vec<ariadne_core::NegativeAnchor>,
 }
 
 /// What a blocked answer tells the query log.
@@ -6097,6 +6138,8 @@ impl<'a> Answer<'a> {
     fn code(rcode: Rcode) -> Self {
         Self {
             arrived: None,
+            extended: Vec::new(),
+            passed: Vec::new(),
             rcode,
             records: Vec::new(),
             // Decided here, without asking anybody, which is what `local` means.
@@ -6114,6 +6157,13 @@ impl<'a> Answer<'a> {
             verdict: None,
             held: None,
         }
+    }
+
+    /// The same answer with one more Extended DNS Error, with no text. It goes after the codes the
+    /// answer holds already.
+    fn with_extended(mut self, code: InfoCode) -> Self {
+        self.extended.push(ExtendedError::new(code));
+        self
     }
 
     /// The answer for a name a rule blocks.
@@ -6216,6 +6266,8 @@ impl<'a> Answer<'a> {
 
         Self {
             arrived: None,
+            extended: Vec::new(),
+            passed: Vec::new(),
             rcode: Rcode::NOERROR,
             records,
             source: Source::Blocked,
@@ -6256,6 +6308,8 @@ impl<'a> Answer<'a> {
     fn authoritative(records: Vec<Record<'a>>) -> Self {
         Self {
             arrived: None,
+            extended: Vec::new(),
+            passed: Vec::new(),
             rcode: Rcode::NOERROR,
             records,
             source: Source::Local,
@@ -19695,6 +19749,137 @@ mod tests {
                 tally.of(t::EVICTIONS, None),
                 0,
                 "a flush is not an eviction"
+            );
+        }
+    }
+
+    /// The Extended DNS Errors `handle` writes (`07-dnssec-validation/06-extended-dns-errors.md`).
+    mod extended_errors {
+        use super::*;
+
+        /// The info codes of a response, in the order they arrived.
+        fn codes(response: &Message<'_>) -> Vec<u16> {
+            response.edns.as_ref().map_or_else(Vec::new, |edns| {
+                edns.extended_errors()
+                    .map(|error| error.expect("an option this server wrote").code().value())
+                    .collect()
+            })
+        }
+
+        /// Asks `name` twice from `client`, with and without an OPT record, and returns both.
+        ///
+        /// Both answers must carry the same response code and the same flags, because a code
+        /// explains an answer and changes nothing in it. The one without OPT carries no option.
+        async fn asked_both_ways(
+            service: &DnsService,
+            name: &[u8],
+            rd: bool,
+            client: &str,
+        ) -> (Message<'static>, Message<'static>) {
+            let mut plain = query_for(name, RecordType::A);
+            let mut opt = query_with_edns(name, RecordType::A, 1232);
+            if !rd {
+                plain[2] = 0x00;
+                opt[2] = 0x00;
+            }
+            let without = answer_as(service, &plain, client).await;
+            let with = answer_as(service, &opt, client).await;
+            assert!(without.edns.is_none(), "a query with no OPT record got one");
+            assert_eq!(
+                with.rcode(),
+                without.rcode(),
+                "a code changed the response code"
+            );
+            assert_eq!(with.flags, without.flags, "a code changed a flag");
+            (with, without)
+        }
+
+        /// A client outside `allow_recursion` gets REFUSED with code 18, Prohibited, over a
+        /// connection. Over UDP the refusal carries no code, and it is no larger than the query.
+        #[tokio::test]
+        async fn a_stranger_is_refused_with_code_18_over_a_connection() {
+            let service = service();
+            let settings = Settings {
+                recursion: ariadne_core::Recursion::default(),
+                ..settings_of(&service)
+            };
+            let service = service.built_with(settings);
+            let query = query_with_edns(b"\x07example\x03com\x00", RecordType::A, 1232);
+            let stranger = |transport| QueryContext {
+                client: "198.51.100.7:53535".parse().expect("a valid address"),
+                ..context(transport)
+            };
+
+            let mut out = Vec::new();
+            service
+                .handle(&query, stranger(Transport::Tcp), &mut out)
+                .await;
+            let over_tcp = Message::parse(&out).expect("a response").into_owned();
+            assert_eq!(over_tcp.rcode(), Rcode::REFUSED);
+            assert_eq!(codes(&over_tcp), [18]);
+
+            out.clear();
+            service
+                .handle(&query, stranger(Transport::Udp), &mut out)
+                .await;
+            assert!(
+                out.len() <= query.len(),
+                "a refusal of {} octets answered a query of {}",
+                out.len(),
+                query.len()
+            );
+            let over_udp = Message::parse(&out).expect("a response");
+            assert_eq!(over_udp.rcode(), Rcode::REFUSED);
+            assert!(codes(&over_udp).is_empty(), "a UDP refusal carried a code");
+            assert_eq!(over_udp.flags, over_tcp.flags, "the code changed a flag");
+        }
+
+        /// A query with RD clear, for a name that no zone and no cache entry holds, gets REFUSED
+        /// with code 20, Not Authoritative.
+        ///
+        /// The suffix names a destination nothing listens on. RD clear sends nothing there, so
+        /// the test waits for no timeout.
+        #[tokio::test]
+        async fn a_query_with_rd_clear_is_refused_with_code_20() {
+            let silent: std::net::SocketAddr = "127.0.0.1:1".parse().expect("an address");
+            let service =
+                forwarding_suffixes(zoned(), vec![forward_to("home.lan", silent)], Vec::new());
+            let (with, _) = asked_both_ways(
+                &service,
+                b"\x06tablet\x04home\x03lan\x00",
+                false,
+                "192.0.2.1",
+            )
+            .await;
+            assert_eq!(with.rcode(), Rcode::REFUSED);
+            assert_eq!(codes(&with), [20]);
+        }
+
+        /// A server with no upstream answers a name no zone holds NXDOMAIN, with code 20.
+        #[tokio::test]
+        async fn a_server_with_nobody_to_ask_says_so_with_code_20() {
+            let (with, _) =
+                asked_both_ways(&service(), b"\x07example\x03com\x00", true, "192.0.2.1").await;
+            assert_eq!(with.rcode(), Rcode::NXDOMAIN);
+            assert_eq!(codes(&with), [20]);
+        }
+
+        /// An answer that no fact explains carries no code, and its OPT record no option.
+        #[tokio::test]
+        async fn a_zone_answer_carries_no_code() {
+            let service = forwarding_suffixes(zoned(), Vec::new(), Vec::new());
+            let (with, _) = asked_both_ways(
+                &service,
+                b"\x02ns\x07example\x04test\x00",
+                true,
+                "192.0.2.1",
+            )
+            .await;
+            assert_eq!(with.rcode(), Rcode::NOERROR);
+            assert!(codes(&with).is_empty(), "a zone answer carried a code");
+            assert_eq!(
+                with.edns.as_ref().map(|edns| edns.options().count()),
+                Some(0)
             );
         }
     }
