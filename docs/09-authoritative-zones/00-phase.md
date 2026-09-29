@@ -17,7 +17,11 @@ authoritative engine.
 ## Features
 
 1. `01-zone-lookup.md` - the RFC 1034 section 4.3.2 algorithm: exact match, wildcard
-   (RFC 4592), delegation, CNAME/DNAME processing, NXDOMAIN vs NODATA.
+   (RFC 4592), delegation, CNAME/DNAME processing, NXDOMAIN vs NODATA. The wildcard part
+   landed early in phase 04's `zone` crate (ADR-056), because that engine has no
+   delegation for RFC 4592's delegation rule to apply to. This feature inherits
+   `Zone::wildcard_look_up` rather than writing its own, and adds the delegation rule
+   once a zone here can hold one.
 2. `02-record-catalog.md` - remaining RR types: NAPTR, APL, CAA, TLSA (with automatic
    hash generation from PEM certificates), SSHFP, SVCB/HTTPS, URI, DNAME.
 3. `03-aname.md` - proprietary ANAME (CNAME flattening at apex and subdomains,

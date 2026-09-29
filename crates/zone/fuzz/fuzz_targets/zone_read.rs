@@ -147,6 +147,11 @@ fuzz_target!(|data: &[u8]| {
                 Found::Made(made) => {
                     panic!("{rtype} at {owner} made {made:?} in a zone read from a file")
                 }
+                // `owner` is a name the file holds, so it is always the exact match `look_up`
+                // finds in `names`, never a name `wildcard_look_up` synthesized one for.
+                Found::MadeAlias(made) => {
+                    panic!("{rtype} at {owner} made an alias {made:?}, and the owner is in the file")
+                }
             }
         }
 
@@ -173,8 +178,14 @@ fuzz_target!(|data: &[u8]| {
         true => String::from("no-line-wrote-this."),
         false => format!("no-line-wrote-this.{apex}"),
     };
+    // A wildcard owner can answer a name no line wrote about that name directly, so this check
+    // is only safe where the file holds none. Whether a wildcard answers a given name correctly
+    // is what the zone crate's own unit tests hold to RFC 4592, not this fuzz target.
+    let has_wildcard = owners
+        .keys()
+        .any(|owner| owner.labels().next() == Some(b"*".as_slice()));
     if let Some(absent) = Name::from_text(&absent) {
-        if !owners.keys().any(|owner| owner.is_subdomain_of(&absent)) {
+        if !has_wildcard && !owners.keys().any(|owner| owner.is_subdomain_of(&absent)) {
             assert_eq!(
                 zone.look_up(&absent, RecordType::A),
                 Found::Missing,
