@@ -278,6 +278,12 @@ pub struct Server {
     /// most, and none by default. Each is a `[[forward]]` table.
     #[serde(rename = "forward", skip_serializing_if = "Option::is_none")]
     pub forward: Option<Vec<Forward>>,
+    /// The suffixes this server does not validate for a while, because their signatures are
+    /// broken and their names still have to answer (RFC 7646). 32 at most, and none by default.
+    /// Each is a `[[negative_trust_anchor]]` table. This release reads and checks the entries, and
+    /// answering through one arrives in a later release.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub negative_trust_anchor: Option<Vec<NegativeTrustAnchor>>,
 }
 
 /// One `[[forward]]`: a suffix, and where the names inside it go.
@@ -301,9 +307,9 @@ pub struct Forward {
     /// local zone with no chain to the root. A validating resolver treats unsigned data from a
     /// zone the public tree does not hold as bogus, and answers SERVFAIL for every name in it.
     pub dnssec: Option<String>,
-    /// Why this suffix is `insecure`, in your own words. A later release sends it to whoever asks
-    /// about a name here, so write it for a stranger and leave private information out. 255 bytes
-    /// at most, no control characters, and only on an entry whose `dnssec` is `insecure`.
+    /// Why this suffix is `insecure`, in your own words. It shows in the file, on the API and in
+    /// the log, and no client receives it. 255 bytes at most, no control characters, and only on
+    /// an entry whose `dnssec` is `insecure`.
     pub note: Option<String>,
     /// Whether an answer from this destination that points at a private address is refused. On by
     /// default, the same as the setting of that name. Turn it off for a forward to a resolver on
@@ -311,6 +317,68 @@ pub struct Forward {
     /// applies to the names of this suffix alone, and a name outside the suffix in the same answer
     /// is still refused.
     pub rebind_protection: Option<bool>,
+}
+
+/// One `[[negative_trust_anchor]]`: a suffix that is not validated until a time.
+///
+/// It changes whether an answer is validated, and not where a query goes. So a name under it goes
+/// to the upstream or the zone it went to before.
+#[derive(Debug, Default, Deserialize, Serialize, utoipa::ToSchema)]
+#[serde(deny_unknown_fields)]
+pub struct NegativeTrustAnchor {
+    /// The name this entry is about, and every name under it, such as `broken.example`. The root
+    /// is refused, and so is a name at or below a zone of your own, which answers before any
+    /// validation.
+    pub suffix: Option<String>,
+    /// When the entry ends: a TOML date and time with an offset, such as `2026-10-01T18:00:00Z`.
+    /// The file also takes the same text in quotes, and the API answers it in UTC. Required. An
+    /// entry past it does nothing, and it stays in the file until you remove it.
+    #[schema(value_type = Option<String>)]
+    pub until: Option<Moment>,
+    /// Why, in your own words. It shows in the file, on the API and in the log, and no client
+    /// receives it. 255 bytes at most, and no control characters.
+    pub note: Option<String>,
+    /// Whether a later release asks the suffix again from time to time, and ends the entry early
+    /// once its answers validate. This release reads it and does nothing with it. On by default.
+    pub probe: Option<bool>,
+}
+
+/// A date and time as the file wrote it, before anything is checked.
+///
+/// The text rather than a TOML date, because the API answers with this type as JSON, and JSON has
+/// no date. The file takes a TOML date and time, and the same text in quotes. Both read to the same
+/// text. `config show server.negative_trust_anchor` writes the text in quotes, which reads back.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(transparent)]
+pub struct Moment(pub String);
+
+impl<'de> Deserialize<'de> for Moment {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        struct Visitor;
+
+        impl<'de> serde::de::Visitor<'de> for Visitor {
+            type Value = Moment;
+
+            fn expecting(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+                formatter.write_str("a date and time, such as 2026-10-01T18:00:00Z")
+            }
+
+            fn visit_str<E: serde::de::Error>(self, text: &str) -> Result<Moment, E> {
+                Ok(Moment(String::from(text)))
+            }
+
+            // A TOML date and time arrives as a map of one private key. `toml` reads that map
+            // itself, so the name of the key stays its own.
+            fn visit_map<A: serde::de::MapAccess<'de>>(self, map: A) -> Result<Moment, A::Error> {
+                let datetime = toml::value::Datetime::deserialize(
+                    serde::de::value::MapAccessDeserializer::new(map),
+                )?;
+                Ok(Moment(datetime.to_string()))
+            }
+        }
+
+        deserializer.deserialize_any(Visitor)
+    }
 }
 
 /// `blocking.toml`: the lists this server blocks from, and the names an operator decided
@@ -758,6 +826,38 @@ mod tests {
         out
     }
 
+    /// Every key one `[[negative_trust_anchor]]` of `server.toml` can carry, and the table's own
+    /// name, enumerated from one example for the reason [`forward_keys`] gives.
+    fn negative_anchor_keys() -> Vec<String> {
+        let example = NegativeTrustAnchor {
+            suffix: Some(String::from("broken.example")),
+            until: Some(Moment(String::from("2026-10-01T18:00:00Z"))),
+            note: Some(String::from("why")),
+            probe: Some(true),
+        };
+        let mut out = vec![String::from("negative_trust_anchor")];
+        out.extend(settings(&example));
+        out
+    }
+
+    /// The one default a `[[negative_trust_anchor]]` has, which is its probe.
+    ///
+    /// The other three keys have none. An entry with no suffix or no end is refused, and a note is
+    /// the operator's own words or nothing. From a checked entry, as [`forward_defaults`] is.
+    fn negative_anchor_defaults() -> Vec<(String, String)> {
+        let text = "[[negative_trust_anchor]]\nsuffix = \"broken.example\"\nuntil = 2026-10-01T18:00:00Z\n";
+        let raw: Server = toml::from_str(text).expect("valid TOML");
+        let checked = crate::Server::validate(raw, std::path::Path::new("server.toml"))
+            .expect("an entry with neither note nor probe set");
+        let back = Server::from(&checked);
+        let anchors = back.negative_trust_anchor.expect("one entry");
+        let first = anchors.first().expect("one entry");
+        vec![(
+            String::from("probe"),
+            toml::Value::try_from(first.probe).unwrap().to_string(),
+        )]
+    }
+
     /// The one default a `[[forward]]` has, which is its DNSSEC policy.
     ///
     /// The other three keys have none. A forward with no suffix and no destination is refused,
@@ -818,6 +918,7 @@ mod tests {
         out.extend(clients_defaults());
         out.extend(zones_defaults());
         out.extend(forward_defaults());
+        out.extend(negative_anchor_defaults());
         out
     }
 
@@ -911,6 +1012,7 @@ mod tests {
             .chain(clients_keys())
             .chain(zones_keys())
             .chain(forward_keys())
+            .chain(negative_anchor_keys())
         {
             *wanted.entry(setting).or_default() += 1;
         }
@@ -961,6 +1063,7 @@ mod tests {
             .chain(clients_keys())
             .chain(zones_keys())
             .chain(forward_keys())
+            .chain(negative_anchor_keys())
             .collect();
         for line in text.lines().filter(|line| line.starts_with("| `")) {
             let setting = line
