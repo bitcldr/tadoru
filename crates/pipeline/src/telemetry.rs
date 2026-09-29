@@ -157,6 +157,18 @@ pub const NTA_PROBES: &str = "dns_nta_probes_total";
 /// data with no entry as well. A cached answer counts where an entry covers a name of its chain.
 pub const NTA_ANSWERS: &str = "dns_nta_answers_total";
 
+/// Refreshes of the root's key set by the anchor task, labelled by `outcome`: `validated`,
+/// `unvalidated`, `failed`, `budget` or `skipped` (`07-dnssec-validation/04-trust-anchors.md`).
+/// `failed` is a refresh that got no set back, and `skipped` is one the resolver was too busy to
+/// send, so the total is not a count of queries. A panic in the tracker counts nothing. A panic
+/// in the anchors change comes after the count, so its retry counts a second time.
+pub const TRUST_ANCHOR_REFRESHES: &str = "dns_trust_anchor_refreshes_total";
+
+/// The root keys the tracker holds, labelled by `state`: `pending`, `valid`, `missing`, `revoked`
+/// or `removed`, the words of the state file. The binary samples the published report every ten
+/// seconds.
+pub const TRUST_ANCHOR_KEYS: &str = "dns_trust_anchor_keys";
+
 /// Bucket edges for [`QUERY_DURATION`], in seconds.
 ///
 /// The default buckets of most exporters start at a few milliseconds, which is
@@ -199,6 +211,8 @@ mod tests {
         NTA_ACTIVE,
         NTA_PROBES,
         NTA_ANSWERS,
+        TRUST_ANCHOR_REFRESHES,
+        TRUST_ANCHOR_KEYS,
     ];
 
     /// Counters, named apart from the rest because only they end in `_total`.
@@ -219,6 +233,7 @@ mod tests {
         EXTENDED_ERRORS,
         NTA_PROBES,
         NTA_ANSWERS,
+        TRUST_ANCHOR_REFRESHES,
     ];
 
     /// A dashboard breaks when a metric is renamed, so the names follow one rule
@@ -242,6 +257,7 @@ mod tests {
         assert!(!TCP_CONNECTIONS.ends_with("_total"));
         assert!(!CLOCK_STATE.ends_with("_total"));
         assert!(!NTA_ACTIVE.ends_with("_total"));
+        assert!(!TRUST_ANCHOR_KEYS.ends_with("_total"));
         // A histogram carries its unit instead.
         assert!(QUERY_DURATION.ends_with("_seconds"));
     }

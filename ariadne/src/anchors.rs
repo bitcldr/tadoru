@@ -11,9 +11,12 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use arc_swap::ArcSwap;
 use ariadne_core::cached::Flush;
-use ariadne_core::{AnchorProblem, AnchorReport, ClockGate, PendingAnchor, RecordSet};
+use ariadne_core::{
+    AnchorProblem, AnchorReport, AnchorStates, ClockGate, PendingAnchor, RecordSet,
+};
 use dns_proto::{Dnskey, Ttl};
-use pipeline::{DnsService, RootKeys};
+use metrics::{counter, gauge};
+use pipeline::{DnsService, RootKeys, telemetry};
 use resolver::{AnchorKey, Effect, KeyState, Observed, Support, Tracker};
 use serde::{Deserialize, Serialize};
 use toml::value::Datetime;
@@ -35,6 +38,8 @@ const HEADER: &str = "# Written by Ariadne. It says which root keys this server 
 
 /// How often the task reads the gate while the clock is not trusted, as the NTA task does.
 const UNTRUSTED: Duration = Duration::from_secs(1);
+/// How often the binary writes the published report into [`telemetry::TRUST_ANCHOR_KEYS`].
+const SAMPLED: Duration = Duration::from_secs(10);
 
 /// The times of the anchor task, which the file carries and the tracker does not.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
@@ -181,6 +186,17 @@ fn report(
     let stale_at = base
         .checked_add(3 * tracker.refresh_after(base))
         .unwrap_or(base);
+    let mut states = AnchorStates::default();
+    for (_, state) in tracker.keys() {
+        let count = match state {
+            KeyState::AddPend { .. } => &mut states.pending,
+            KeyState::Valid => &mut states.valid,
+            KeyState::Missing => &mut states.missing,
+            KeyState::Revoked { .. } => &mut states.revoked,
+            KeyState::Removed => &mut states.removed,
+        };
+        *count += 1;
+    }
     let pending = tracker
         .keys()
         .iter()
@@ -212,7 +228,27 @@ fn report(
         stale_at,
         problem,
         damaged,
+        states,
     }
+}
+
+/// Write the key counts of the report in `published` into [`telemetry::TRUST_ANCHOR_KEYS`] at each
+/// tick of `every`, which is [`SAMPLED`] outside the tests. The tracker holds 28 keys at the most,
+/// so the cast loses nothing.
+///
+/// On a clock rather than at each refresh, as the other gauges of the binary are. The exporter can
+/// start at a later revision, and a refresh runs about once a day.
+#[allow(clippy::cast_precision_loss)]
+fn sample(published: Arc<ArcSwap<AnchorReport>>, every: Duration) {
+    tokio::spawn(async move {
+        let mut every = tokio::time::interval(every);
+        loop {
+            every.tick().await;
+            for (state, count) in published.load().states.labelled() {
+                gauge!(telemetry::TRUST_ANCHOR_KEYS, "state" => state).set(count as f64);
+            }
+        }
+    });
 }
 
 /// What the configuration treats as a supported algorithm, for the validator and for the tracker.
@@ -248,6 +284,7 @@ pub(crate) fn watch(
     clock: Arc<ClockGate>,
 ) {
     let mut revisions = live.changed();
+    sample(Arc::clone(&report), SAMPLED);
     let Opened {
         tracker,
         attempts,
@@ -374,8 +411,12 @@ async fn refresh(mut task: Task, service: &DnsService, live: &config::Live) -> T
 }
 
 impl Task {
-    /// Store the report of the tracker as it is now, with `problem`, for the health endpoint.
+    /// Store the report of the tracker as it is now, with `problem`, for the health endpoint, and
+    /// count the refresh in [`telemetry::TRUST_ANCHOR_REFRESHES`]. `None` is a refresh that
+    /// validated.
     fn publish(&self, problem: Option<AnchorProblem>) {
+        let outcome = problem.map_or("validated", AnchorProblem::as_str);
+        counter!(telemetry::TRUST_ANCHOR_REFRESHES, "outcome" => outcome).increment(1);
         self.report.store(Arc::new(report(
             &self.tracker,
             self.started,
@@ -1117,6 +1158,7 @@ mod tests {
             let published = task.report.load();
             assert!(published.deleted && published.trusted.is_empty());
             assert!(!published.ok(about_now()));
+            assert_eq!(published.states.revoked, 1);
             if path.exists() {
                 let text = std::fs::read_to_string(&path).unwrap();
                 assert!(text.contains("deleted = true"), "{text}");
@@ -1177,6 +1219,14 @@ mod tests {
             .unwrap()
         };
         let pending = |tracker: &Tracker| report(tracker, today(), None, false).pending;
+        assert_eq!(
+            report(&restore(None), today(), None, false).states,
+            AnchorStates {
+                pending: 1,
+                valid: 1,
+                ..AnchorStates::default()
+            }
+        );
         assert_eq!(
             pending(&restore(Some(today()))),
             [PendingAnchor {
@@ -1435,6 +1485,154 @@ mod tests {
         assert_eq!(task.attempts, Attempts::default());
         assert!(task.due >= start + Duration::from_secs(3_600));
         assert!(!dir.path().join(FILE).exists());
+        let published = task.report.load();
+        assert_eq!(published.problem, Some(AnchorProblem::Skipped));
+        assert_eq!(published.trusted, tracker.anchors().tags());
+    }
+
+    /// A set whose planted signatures spend the crypto budget, beside the real ones of `root`.
+    fn spent(root: &resolver::testing::Signed) -> RecordSet {
+        let at = u32::try_from(about_now().duration_since(UNIX_EPOCH).unwrap().as_secs()).unwrap();
+        let tag = AnchorKey::of(&root.dnskey).tag();
+        let mut records: Vec<dns_proto::Record<'static>> = (0u8..20)
+            .map(|n| {
+                dns_proto::Record::new(
+                    dns_proto::Name::root(),
+                    dns_proto::Class::IN,
+                    Ttl::new(172_800).unwrap(),
+                    dns_proto::RData::Rrsig(dns_proto::Rrsig::new(
+                        dns_proto::RecordType::DNSKEY,
+                        dns_proto::Algorithm::ED25519,
+                        0,
+                        172_800,
+                        at + 86_400,
+                        at - 86_400,
+                        tag,
+                        dns_proto::Name::root(),
+                        vec![n; 64],
+                    )),
+                )
+            })
+            .collect();
+        records.extend(root.key_set());
+        set(records)
+    }
+
+    /// Each refresh counts once under its outcome: a validated set, no set, an unsigned set, a
+    /// spent budget, and a fetch the resolver skipped.
+    ///
+    /// A plain test rather than `#[tokio::test]`, because the recorder is installed for this
+    /// thread and the runtime has to run inside it.
+    #[test]
+    fn each_refresh_counts_its_outcome() {
+        let recorder = metrics_exporter_prometheus::PrometheusBuilder::new().build_recorder();
+        let handle = recorder.handle();
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        let dir = tempfile::tempdir().unwrap();
+        let root = resolver::testing::Signed::around_now(".");
+        let stranger = resolver::testing::Signed::around_now(".");
+        let service = DnsService::new();
+        metrics::with_local_recorder(&recorder, || {
+            let mut task = task(dir.path().join(FILE), trusting(&root));
+            for (fetched, problem) in [
+                (Some(set(root.key_set())), None),
+                (None, Some(AnchorProblem::NoKeySet)),
+                (Some(set(stranger.key_set())), Some(AnchorProblem::Unsigned)),
+                (Some(spent(&root)), Some(AnchorProblem::Budget)),
+            ] {
+                let support = Support::default();
+                task.settle(
+                    fetched.as_ref(),
+                    about_now(),
+                    Instant::now(),
+                    support,
+                    &service,
+                );
+                assert_eq!(task.report.load().problem, problem);
+            }
+            let live = config::Live::new(config::Snapshot::new(
+                1,
+                config::Node::default(),
+                config::Server::default(),
+                config::Blocking::default(),
+                config::clients::Checked::default(),
+                std::collections::BTreeMap::new(),
+                std::sync::Arc::default(),
+            ));
+            let task = runtime.block_on(refresh(task, &service, &live));
+            assert_eq!(task.report.load().problem, Some(AnchorProblem::Skipped));
+        });
+        let text = handle.render();
+        for outcome in ["validated", "failed", "unvalidated", "budget", "skipped"] {
+            let line = format!("dns_trust_anchor_refreshes_total{{outcome=\"{outcome}\"}} 1\n");
+            assert!(text.contains(&line), "{line} in {text}");
+        }
+    }
+
+    /// The sampler reads the published report at each tick, so the gauge follows each state up
+    /// and down, and a state that holds no key reads 0. Each state holds a different count, so a
+    /// label on the wrong count fails.
+    #[test]
+    fn the_key_gauge_follows_the_published_report() {
+        let recorder = metrics_exporter_prometheus::PrometheusBuilder::new().build_recorder();
+        let handle = recorder.handle();
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        let dir = tempfile::tempdir().unwrap();
+        let root = resolver::testing::Signed::around_now(".");
+        let task = task(dir.path().join(FILE), trusting(&root));
+        let tick = Duration::from_millis(10);
+        metrics::with_local_recorder(&recorder, || {
+            runtime.block_on(async {
+                sample(Arc::clone(&task.report), tick);
+                let revoked = KeyState::Revoked { absent_since: None };
+                let mut keys = vec![
+                    (AnchorKey::of(&root.dnskey), revoked.clone()),
+                    (
+                        stranger(1),
+                        KeyState::AddPend {
+                            first_seen: today(),
+                            hold_down: Duration::from_secs(30 * DAY),
+                            credit: Duration::ZERO,
+                            introduced_by: vec![stranger(2)],
+                        },
+                    ),
+                ];
+                let states = [
+                    (2..4, KeyState::Valid),
+                    (4..7, KeyState::Missing),
+                    (7..10, revoked),
+                    (10..15, KeyState::Removed),
+                ];
+                for (seeds, state) in states {
+                    keys.extend(seeds.map(|seed| (stranger(seed), state.clone())));
+                }
+                let revoked =
+                    Tracker::restore(keys, false, None, Ttl::new(172_800).unwrap(), None).unwrap();
+                for (tracker, gauges) in [
+                    (trusting(&root), [0, 1, 0, 0, 0]),
+                    (revoked, [1, 2, 3, 4, 5]),
+                    (trusting(&root), [0, 1, 0, 0, 0]),
+                ] {
+                    task.report
+                        .store(Arc::new(report(&tracker, today(), None, false)));
+                    tokio::time::sleep(tick * 5).await;
+                    let text = handle.render();
+                    for (state, count) in ["pending", "valid", "missing", "revoked", "removed"]
+                        .into_iter()
+                        .zip(gauges)
+                    {
+                        let line = format!("dns_trust_anchor_keys{{state=\"{state}\"}} {count}\n");
+                        assert!(text.contains(&line), "{line} in {text}");
+                    }
+                }
+            });
+        });
     }
 
     /// The file is private to the service account and its group, as the configuration is.

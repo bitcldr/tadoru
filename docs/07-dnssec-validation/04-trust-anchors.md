@@ -961,9 +961,16 @@ parts:
 
 The counters, beside the resolver's own:
 
-- `dns_trust_anchor_refreshes_total`, labelled by `outcome`: `validated`, `unvalidated`, `failed` or
-  `skipped`.
-- `dns_trust_anchor_keys`, a gauge labelled by `state`, one of the five states.
+- `dns_trust_anchor_refreshes_total`, labelled by `outcome`: `validated`, `unvalidated`, `failed`,
+  `budget` or `skipped`. The plan had four labels. A set that spends the crypto budget is neither
+  unvalidated nor absent, so it has a label of its own. Its `problem` on the health endpoint is
+  separate too. `AnchorProblem::as_str` gives the word. `Task::publish` counts the outcome, so a
+  panic in the tracker counts nothing, and its log line is the record. A panic in the anchors
+  change comes after the publish. That refresh counts, and its retry counts again. A `skipped`
+  refresh sent no query, so the total is not a count of queries to the root.
+- `dns_trust_anchor_keys`, a gauge labelled by `state`, one of the five states, in the words of the
+  state file. The report carries the count of each state, and the binary samples it every ten
+  seconds, as it does `dns_nta_active`. A state that holds no key reads 0.
 - `dns_nta_active`, a gauge of the active NTAs. The binary samples the published list every ten
   seconds, as it does the other gauges, because the exporter can start at a later revision.
 - `dns_nta_probes_total`, labelled by `outcome`: `fixed`, `broken`, `failed` or `skipped`, the word
@@ -1123,9 +1130,9 @@ without KSK-2017 cannot validate that set, and no capture signed by KSK-2017 com
       pending on day 14 after the start and trusted on day 15, with no flush, and the file says so.
       The test does not run `refresh` or `watch`, because both read the real clocks. The task below
       covers them.
-- [ ] Tests for the rest of the anchor task: `refresh` after `RootKeys::Failed`, after
-      `RootKeys::Skipped` with its report, after a set that settles, and after a `settle` that
-      panics, and the loop of `watch`.
+- [ ] Tests for the rest of the anchor task: `refresh` after `RootKeys::Failed`, after a set that
+      settles, and after a `settle` that panics, and the loop of `watch`. The report of
+      `RootKeys::Skipped` has its test in `a_skipped_fetch_is_not_an_attempt`.
 - [x] The real root fixture from before 11 October 2026, validating with `ROOT_ANCHORS`.
       What was built: `the_real_root_validates_with_the_built_in_keys` in the tracker tests of
       `crates/resolver/src/anchors.rs`. It reads `testdata/dnssec/root-dnskey.bin`, the capture
@@ -1240,14 +1247,19 @@ without KSK-2017 cannot validate that set, and no capture signed by KSK-2017 com
       Tests hold the first report, the damage, a validated set, no set, an unsigned set, a
       revocation and the day of a pending key. A test of the route holds `ok` of `dnssec` false
       on a stale report. Tests hold `ok` false on each of its three causes: no trusted key, a
-      stale report, and a wrong clock. The report of a skipped refresh waits for the task below.
+      stale report, and a wrong clock.
 - [x] The three NTA counters, with a test for each label.
       What was built: `pipeline::telemetry` names `NTA_ACTIVE`, `NTA_PROBES` and `NTA_ANSWERS`.
       `DnsService::probe` counts each outcome with `Probed::as_str`, and the writer counts each
       answer whose codes hold 33. The NTA task starts a sampler for the gauge. A test holds each
       outcome, a fresh answer with no OPT and a cached one with OPT, and the sampler up and down.
       A probe that a revision drops counts nothing.
-- [ ] The two trust anchor counters, with a test for each label (needs the anchor task above).
+- [x] The two trust anchor counters, with a test for each label.
+      What was built: `pipeline::telemetry` names `TRUST_ANCHOR_REFRESHES` and
+      `TRUST_ANCHOR_KEYS`. `Task::publish` in `ariadne/src/anchors.rs` stores the report and counts
+      the refresh, and `sample` writes the gauge. A test counts each of the five outcomes,
+      with a skipped fetch through `refresh`. A second test holds the gauge of each state up and
+      down. `manual/configuration.md` names both metrics.
 - [ ] `manual/troubleshooting.md` gains four cases. Every name answers SERVFAIL, and the health
       endpoint says no root key is trusted: upgrade the server. A key waits in `AddPend`: that is the
       hold-down, and its end day is on the health endpoint. A broken name answers again with code 33:

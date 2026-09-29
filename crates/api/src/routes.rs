@@ -4917,6 +4917,7 @@ mod tests {
             stale_at: at(1_790_726_400),
             problem: Some(AnchorProblem::NoKeySet),
             damaged: true,
+            states: ariadne_core::AnchorStates::default(),
         };
         let now = at(1_790_467_300);
         assert_eq!(
@@ -4999,6 +5000,7 @@ mod tests {
             stale_at,
             problem: None,
             damaged: false,
+            states: ariadne_core::AnchorStates::default(),
         };
         let published = Arc::new(arc_swap::ArcSwap::from_pointee(report(
             std::time::SystemTime::now() + Duration::from_secs(86_400),
