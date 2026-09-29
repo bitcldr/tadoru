@@ -113,7 +113,9 @@ bytes. That is the rule of [RFC 3597](https://datatracker.ietf.org/doc/html/rfc3
 Version 2 is what phase 07 wrote first, and version 3 adds the `anchors` field. A set of kind 1
 writes its own records, and then the RRSIG records over it. A signature is part of the set it
 covers. The load splits them back. The state byte holds the states a load can keep. A Bogus entry is a failure entry, and no failure
-is written. An Indeterminate one is a fact about one moment of this server. The load drops a Secure
+is written. An Indeterminate one is a fact about one moment of this server. An answer that a
+negative trust anchor let through is not written either. Nothing proved it, and the next start can
+read a file without that entry (`07-dnssec-validation/04-trust-anchors.md`). The load drops a Secure
 set past its earliest signature, and caps the rest by what is left of it
 (`07-dnssec-validation/01-chain-of-trust.md`).
 
@@ -468,7 +470,7 @@ the interval to cut the wear.
 | `dns_cache_snapshot_bytes`                        | gauge   | none. The size of the last file written                        |
 | `dns_cache_snapshot_last_write_timestamp_seconds` | gauge   | none. Unix time of the last write that succeeded               |
 | `dns_cache_snapshot_refused_total`                | counter | `reason`: one per variant of `SnapshotProblem`, `identity` and `anchors` |
-| `dns_cache_restored_total`                        | counter | `result`: `restored`, `expired`, `denial_dropped`, `not_admitted`, `flushed` |
+| `dns_cache_restored_total`                        | counter | `result`: `restored`, `expired`, `denial_dropped`, `negative_dropped`, `not_admitted`, `flushed` |
 
 The names live in `cache::telemetry`, beside `dns_cache_refused_total`. A graph of the last write
 time is how an operator sees a disk that stopped taking writes.

@@ -9,6 +9,7 @@ use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 use std::time::{Duration, Instant, SystemTime};
 
+use arc_swap::ArcSwap;
 use ariadne_core::cached::Seen;
 use ariadne_core::{
     ClockGate, Evidence, Fault, NegativeAnchors, RecordSet, Undecided, Unsigned, Validation,
@@ -92,8 +93,10 @@ pub struct Validator {
     pub clock: Arc<ClockGate>,
     /// The names that answer while the clock is unconfirmed, `clock_grace_names`.
     pub grace_names: Vec<Name<'static>>,
-    /// The negative trust anchors that stand.
-    pub negative: NegativeAnchors,
+    /// The negative trust anchors that stand, which the NTA task of the binary publishes at each
+    /// start, end and reload of an entry. One list for the life of the process, like `anchors`
+    /// (`04-trust-anchors.md`).
+    pub negative: Arc<ArcSwap<NegativeAnchors>>,
     pub support: Support,
     /// How long a Bogus link lives, 1 to 300 seconds.
     pub failure_ttl: Duration,

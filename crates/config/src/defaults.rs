@@ -738,8 +738,9 @@ const SERVER: &str = r#"#: server.toml - how this server resolves.
 #: optional and true by default. With probe on, a later release will end the
 #: entry early once the names validate again.
 #:
-#: This release reads these entries and checks them. Answering through one
-#: arrives in a later release.
+#: An entry acts while a revision that holds it runs, and stops at its until.
+#: At both moments the server removes the cached answers under the suffix.
+#: No entry acts while the server does not trust its clock.
 #:
 #: This file carries 32 entries, one per suffix.
 

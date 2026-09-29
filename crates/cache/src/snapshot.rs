@@ -295,11 +295,16 @@ fn encode_block(block: &Block) -> Option<Vec<u8>> {
 
 /// The byte of a state, or `None` for one the file does not hold.
 ///
-/// `Unchecked`, `Secure` and each reason of `Insecure` have a byte. Bogus and Indeterminate have
-/// none: a Bogus answer is a failure entry, and the snapshot writes no failure, and an
+/// `Unchecked`, `Secure` and each reason of `Insecure` but one have a byte. Bogus and Indeterminate
+/// have none: a Bogus answer is a failure entry, and the snapshot writes no failure, and an
 /// Indeterminate one is a fact about one moment of this server
-/// (`07-dnssec-validation/01-chain-of-trust.md`). The encoder leaves out a value it cannot write,
-/// as it does for a set too large for its count.
+/// (`07-dnssec-validation/01-chain-of-trust.md`). `Insecure(Unsigned::Operator)` has none either.
+/// A negative trust anchor gave that state, and nothing proved the data. The load drops the trees
+/// of the entries in the file it reads, and an entry that the operator removed is not in that
+/// file. Without this rule, a restart after the entry ended serves the data it let through, which
+/// review found (`07-dnssec-validation/04-trust-anchors.md`). The byte 7 that named it is not used,
+/// and a file that holds it is refused. The encoder
+/// leaves out a value it cannot write, as it does for a set too large for its count.
 fn validation_byte(validation: Validation) -> Option<u8> {
     let byte = match validation {
         Validation::Unchecked => 0,
@@ -309,8 +314,9 @@ fn validation_byte(validation: Validation) -> Option<u8> {
         Validation::Insecure(Unsigned::Digest) => 4,
         Validation::Insecure(Unsigned::OptOut) => 5,
         Validation::Insecure(Unsigned::Iterations) => 6,
-        Validation::Insecure(Unsigned::Operator) => 7,
-        Validation::Bogus(_) | Validation::Indeterminate(_) => return None,
+        Validation::Insecure(Unsigned::Operator)
+        | Validation::Bogus(_)
+        | Validation::Indeterminate(_) => return None,
     };
     Some(byte)
 }
@@ -338,7 +344,6 @@ fn validation_of(byte: u8) -> Option<Validation> {
         4 => Validation::Insecure(Unsigned::Digest),
         5 => Validation::Insecure(Unsigned::OptOut),
         6 => Validation::Insecure(Unsigned::Iterations),
-        7 => Validation::Insecure(Unsigned::Operator),
         _ => return None,
     };
     Some(state)

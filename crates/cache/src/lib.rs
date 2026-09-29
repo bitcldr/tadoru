@@ -1093,10 +1093,14 @@ impl Cache {
                     // A Bogus answer is a failure entry, and the snapshot writes no failure. An
                     // Indeterminate one is a fact about one moment of this server: the clock it did
                     // not trust, or the trust point it had lost
-                    // (`07-dnssec-validation/01-chain-of-trust.md`).
+                    // (`07-dnssec-validation/01-chain-of-trust.md`). A negative trust anchor's
+                    // answer was never proved, and the entry that let it through can be gone from
+                    // the file the next start reads (`07-dnssec-validation/04-trust-anchors.md`).
                     if matches!(
                         entry.validation,
-                        Validation::Bogus(_) | Validation::Indeterminate(_)
+                        Validation::Bogus(_)
+                            | Validation::Indeterminate(_)
+                            | Validation::Insecure(ariadne_core::Unsigned::Operator)
                     ) {
                         return None;
                     }
@@ -2065,7 +2069,8 @@ mod tests {
     }
 
     /// The snapshot at version 2 holds a Secure and an Insecure entry, with the reason of the
-    /// second, and leaves out a Bogus and an Indeterminate one. The load drops a Secure set whose
+    /// second. It leaves out a Bogus one, an Indeterminate one, and one that a negative trust
+    /// anchor let through. The load drops a Secure set whose
     /// signature ended and caps the rest by what is left of it.
     #[test]
     fn the_snapshot_holds_the_states_a_load_can_keep() {
@@ -2120,6 +2125,14 @@ mod tests {
             undecided,
             now
         ));
+        let operator = Validation::Insecure(Unsigned::Operator).kept().unwrap();
+        let excepted = b"\x08excepted\x07example\x03com\x00";
+        assert!(cache.insert(
+            Generation::INITIAL,
+            addresses(excepted, 300, 1),
+            operator,
+            now
+        ));
         let question = dns_proto::Question {
             name: name(EXAMPLE),
             qtype: RecordType::A,
@@ -2160,6 +2173,11 @@ mod tests {
         assert_eq!(held(long), Some(Validation::Secure));
         assert_eq!(held(unsigned), Some(Validation::Insecure(Unsigned::OptOut)));
         assert_eq!(held(waiting), None, "an Indeterminate entry stays out");
+        assert_eq!(
+            held(excepted),
+            None,
+            "an entry an NTA let through stays out"
+        );
         assert_eq!(held(EXAMPLE), None, "and so does a Bogus one");
 
         // The load: the signature that ended drops its entry, and the one ending in a minute caps

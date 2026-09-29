@@ -280,8 +280,9 @@ pub struct Server {
     pub forward: Option<Vec<Forward>>,
     /// The suffixes this server does not validate for a while, because their signatures are
     /// broken and their names still have to answer (RFC 7646). 32 at most, and none by default.
-    /// Each is a `[[negative_trust_anchor]]` table. This release reads and checks the entries, and
-    /// answering through one arrives in a later release.
+    /// Each is a `[[negative_trust_anchor]]` table. An entry acts until its `until`, and the
+    /// cached answers under its suffix go when it starts and when it ends. No entry acts while
+    /// the server does not trust its clock.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub negative_trust_anchor: Option<Vec<NegativeTrustAnchor>>,
 }

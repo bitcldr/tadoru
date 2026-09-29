@@ -670,10 +670,15 @@ impl NegativeAnchors {
 
 An NTA is **active** while `now` is before `until` and the probe has not lifted it. The query path
 does not decide that for itself. The NTA task decides it, and publishes the active entries as a
-`NegativeAnchors` of their own, through an `ArcSwap` beside the policy. A query reads that list alone,
+`NegativeAnchors` of their own, into `resolver::Validator::negative`. A query reads that list alone,
 so `covering` finds the longest active entry. An expired `b.a.example` then never hides an active
 `a.example`. An earlier draft took the longest entry first and tested it after, and review found that
 case. The task publishes the list again at every start, end and lift, and at each reload.
+
+No entry acts while the clock gate of `05-clock-sanity-gate.md` does not trust the clock, which is
+`Clock::grace()`. A board with no clock battery starts in 1970, and then every `until` is in the
+future. An entry that acted then takes a name out of validation on a clock nobody set. So the task
+publishes an empty list, and reads the gate again each second until it trusts the clock.
 
 For a name an active NTA covers, three things change:
 
@@ -720,15 +725,18 @@ flush differs between the two:
   goes out without code 33 while an Insecure entry from the NTA remains.
 
 The flush moves `ariadne_core::Flushes`, so a resolution in flight across the change stores nothing.
-A reload that adds, removes or changes an entry flushes the tree of that entry. A change of any of the
-four keys counts, because a change of `until` or `probe` moves the end of the NTA. The cache
-generation does not move. A flush of one tree is enough, and moving the generation empties the whole
-cache for one name.
+A reload that adds, removes or changes an entry flushes the tree of that entry. A change of the
+suffix, `until` or `probe` counts, because a change of `until` or `probe` moves the end of the NTA. A
+change of the note alone publishes the new list with no flush, because the note changes no answer.
+The cache generation does not move. A flush of one tree is enough, and moving the generation empties
+the whole cache for one name.
 
 `AnswerIdentity::of` names `negative_anchors: _`, with the reason: the flushes do the work. A snapshot
 load drops every entry at or below the suffix of every entry in the running file, active or not. A
 snapshot written while an NTA acted and loaded after it ended then holds nothing it proved. NTAs are
-rare, so the load loses a few names.
+rare, so the load loses a few names. The snapshot also never writes an answer an NTA let through,
+because the file has no byte for `Insecure(Unsigned::Operator)`. A load then cannot bring back such an
+answer under a file that no longer lists the entry.
 
 ### The probe
 
@@ -947,8 +955,8 @@ signed by KSK-2017. One is from after it, signed by KSK-2024.
       already follows `local_zones`. Review found the first plan, which refused only the operator's
       zones, letting an entry under `home.arpa` through, where it never acts. The default
       `server.toml` documents the entry after the forward section. `manual/troubleshooting.md` has
-      a section for these refusals. The entries act nowhere yet:
-      `main.rs` still hands the resolver an empty list, and the publish task below changes that.
+      a section for these refusals. The entries acted nowhere at first, and the publish task below
+      made them act.
 - [ ] The write-path refusal of `until`: in the future, at most 7 days ahead, only for a new or
       changed entry, never at a start, and every new or changed entry while the clock is implausible.
 - [x] `manual/configuration.md` gains the NTA table and its paragraphs in the same commit as the
@@ -959,11 +967,30 @@ signed by KSK-2017. One is from after it, signed by KSK-2024.
       reads the entries and does not act on them yet. The default `server.toml` and the API
       reference say the same about the forward's note. The API page generator now also removes a
       citation written with its phase directory, which the page test found.
-- [ ] `Settings::negative_anchors`, `AnswerIdentity::of` naming it with its reason, and the snapshot
+- [x] `Settings::negative_anchors`, `AnswerIdentity::of` naming it with its reason, and the snapshot
       load dropping every entry at or below a configured suffix.
-- [ ] The published list of active NTAs in `pipeline`, and the lifts. The publish and the flush of
-      the tree in the two orders of the design: at a start, and at an end or a lift. A reload that
-      adds, removes or changes an entry does the same.
+      What was built: the load drops each name whole and counts it as `negative_dropped` in
+      `dns_cache_restored_total`. A pipeline test writes three names, loads them under an entry
+      that already ended, and finds the one name beside it. Review found that a snapshot wrote
+      an answer an entry let through, and a load under another file then served it as
+      Insecure. The snapshot now leaves out `Insecure(Unsigned::Operator)`, and a load refuses a
+      file that holds its old byte.
+- [x] The published list of active NTAs. The publish and the flush of the tree in the two orders
+      of the design: at a start, and at an end. A reload that adds, removes or changes an entry
+      does the same.
+      What was built: the list is `resolver::Validator::negative`, an `ArcSwap` that one process
+      shares, and not a field beside the policy. The walk judges with it too, and the walk does
+      not read the policy. The chase reads it once per answer, as it reads the anchors. The NTA
+      task in `ariadne/src/negative.rs` is its one writer. It wakes at each revision, reads the
+      running file, and compares the active entries with the published ones by whole entry. So a
+      changed `until` ends the old entry and starts the new one. It flushes the tree of each
+      entry that ended, publishes, and then flushes the tree of each entry that started or ended.
+      Nothing is published where nothing changed. A new note alone publishes with no flush. The
+      flushes run on the blocking pool, as a flush of the API does. No entry acts while the clock
+      gate does not trust the clock, and the task then reads the gate each second. The lifts moved
+      to the probe task below, because only the probe adds one. The tests cover a start, an end, a
+      changed entry, a new note and an untrusted clock. A pipeline test stores a list with no
+      reload and sees a broken name answer with AD clear.
 - [x] The forward's `dnssec` word in `AnswerIdentity` and so in `cache_generation_after`, with a test
       (found again by review of the `dnssec_validation` switch). The word decides whether an answer
       of that suffix was validated. Before this, a change to it kept the answers of the other
@@ -972,9 +999,12 @@ signed by KSK-2017. One is from after it, signed by KSK-2024.
       The form of the identity bytes went to 3.
 - [ ] The NTA test on each resolved answer, with CD on the query and code 33 on the answer (needs the
       walk hook of `01-chain-of-trust.md` and the option of `06-extended-dns-errors.md`).
-- [ ] The NTA task: the expiry at `until`, the probe every 5 minutes under ADR-039, the probe of every
-      entry at a start, and the lift where every answer asked validates (needs `DnsService::probe` of
-      `01-chain-of-trust.md`).
+- [x] The NTA task: the expiry at `until`. The task sleeps until the earliest `until` of the active
+      entries, and 5 minutes at most. A test holds the sleep to both bounds. Each start and end
+      writes a log line with the suffix. The counter is the task of the five counters below.
+- [ ] The probe every 5 minutes under ADR-039, the probe of every entry at a start, and the lifts:
+      the set the task hands to `active`, which stays empty until then. A lift is where every
+      answer asked validates (needs `DnsService::probe` of `01-chain-of-trust.md`).
 - [ ] `anchors` and `negative_trust_anchors` in the `dnssec` object of the health endpoint, and
       `manual/api.md` generated again (needs the object of `05-clock-sanity-gate.md`).
 - [ ] The five counters, with a test for each label.
@@ -989,6 +1019,12 @@ signed by KSK-2017. One is from after it, signed by KSK-2024.
 - [x] The `description` of the `resolver` crate in its `Cargo.toml` names the trust anchors.
 - [ ] `docs/00-project/03-rfc-index.md`: RFC 5011 and RFC 7646 move as their tasks land. RFC 9718
       gets a row. The feature file says which part landed where a row is `partial`.
+      RFC 7646 is `partial`. An entry takes its suffix out of validation until its `until`. The
+      tree is flushed at the start and at the end, and section 4 recommends the flush at the end. The
+      probe of section 4, which ends an entry once the name validates, is not built. The code 33
+      of the draft on Extended DNS Errors is not built either. Section 4 recommends a lifetime of
+      one week at most. The read path takes any `until`, and the refusal of a later one is a task
+      above.
 - [x] `docs/99-reference/glossary.md` gains "trust anchor", "hold-down" and "SEP".
 - [x] ADR-051, an NTA is a list of its own with an end time, and ADR-052, the root anchor is built
       in and tracked in a node-local file, appended to `docs/00-project/02-decisions.md`.
