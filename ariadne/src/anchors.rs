@@ -9,8 +9,9 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
+use arc_swap::ArcSwap;
 use ariadne_core::cached::Flush;
-use ariadne_core::{ClockGate, RecordSet};
+use ariadne_core::{AnchorProblem, AnchorReport, ClockGate, PendingAnchor, RecordSet};
 use dns_proto::{Dnskey, Ttl};
 use pipeline::{DnsService, RootKeys};
 use resolver::{AnchorKey, Effect, KeyState, Observed, Support, Tracker};
@@ -40,6 +41,16 @@ const UNTRUSTED: Duration = Duration::from_secs(1);
 pub(crate) struct Attempts {
     last: Option<SystemTime>,
     next: Option<SystemTime>,
+}
+
+/// What a start read: the tracker, the times of the file, and whether the file was damaged.
+#[derive(Debug)]
+pub(crate) struct Opened {
+    pub(crate) tracker: Tracker,
+    attempts: Attempts,
+    /// The floored wall clock of the start, for a report with no success yet.
+    started: SystemTime,
+    damaged: bool,
 }
 
 /// The file as TOML. A field this build does not know is ignored, so a newer build can add one.
@@ -99,14 +110,14 @@ enum State {
 ///
 /// With no file, the keys built into the server. With a file, what it holds, merged with the build.
 /// A file that does not read is renamed to `trust-anchors.toml.damaged`, and the start goes on
-/// from the build. The start writes the file where there was none, where it was damaged, or where
-/// the merge changed a key. `now` is the floored wall clock. The times of the file go to the anchor
-/// task.
-pub(crate) fn open(state_root: &Path, now: SystemTime) -> (Tracker, Attempts) {
+/// from the build, and [`Opened`] says so. The start writes the file where there was none, where
+/// it was damaged, or where the merge changed a key. `now` is the floored wall clock. The times of
+/// the file go to the anchor task.
+pub(crate) fn open(state_root: &Path, now: SystemTime) -> Opened {
     let path = state_root.join(FILE);
-    let (mut tracker, attempts, fresh) = match read(&path) {
-        Ok(Some((tracker, attempts))) => (tracker, attempts, false),
-        Ok(None) => (Tracker::seeded(now), Attempts::default(), true),
+    let (mut tracker, attempts, fresh, damaged) = match read(&path) {
+        Ok(Some((tracker, attempts))) => (tracker, attempts, false, false),
+        Ok(None) => (Tracker::seeded(now), Attempts::default(), true, false),
         Err(damage) => {
             let aside = state_root.join(DAMAGED);
             match std::fs::rename(&path, &aside) {
@@ -123,7 +134,7 @@ pub(crate) fn open(state_root: &Path, now: SystemTime) -> (Tracker, Attempts) {
                      starts from its built-in keys"
                 ),
             }
-            (Tracker::seeded(now), Attempts::default(), true)
+            (Tracker::seeded(now), Attempts::default(), true, true)
         }
     };
     let merged = tracker.merge_built_in(now);
@@ -142,7 +153,66 @@ pub(crate) fn open(state_root: &Path, now: SystemTime) -> (Tracker, Attempts) {
             "no root key is trusted, so every answer that validation checks fails until a new build or file"
         );
     }
-    (tracker, attempts)
+    Opened {
+        tracker,
+        attempts,
+        started: now,
+        damaged,
+    }
+}
+
+/// The first report of a start, before any refresh: no problem yet, and a stale time counted from
+/// the start where the file names no success.
+pub(crate) fn first_report(opened: &Opened) -> AnchorReport {
+    report(&opened.tracker, opened.started, None, opened.damaged)
+}
+
+/// The report of `tracker` for the health endpoint. `started` is when this process started, which
+/// counts in place of a success before the first one. A time past the range of the clock reads as
+/// the time it starts from.
+fn report(
+    tracker: &Tracker,
+    started: SystemTime,
+    problem: Option<AnchorProblem>,
+    damaged: bool,
+) -> AnchorReport {
+    let last_success = tracker.last_success();
+    let base = last_success.unwrap_or(started);
+    let stale_at = base
+        .checked_add(3 * tracker.refresh_after(base))
+        .unwrap_or(base);
+    let pending = tracker
+        .keys()
+        .iter()
+        .filter_map(|(key, state)| match state {
+            KeyState::AddPend {
+                first_seen,
+                hold_down,
+                credit,
+                ..
+            } => {
+                // The credit counts up to the last success, so the rest of the hold-down starts
+                // there.
+                let from = last_success.unwrap_or(*first_seen);
+                Some(PendingAnchor {
+                    tag: key.tag(),
+                    trusted_from: from
+                        .checked_add(hold_down.saturating_sub(*credit))
+                        .unwrap_or(from),
+                })
+            }
+            _ => None,
+        })
+        .collect();
+    AnchorReport {
+        trusted: tracker.anchors().tags(),
+        pending,
+        deleted: tracker.is_deleted(),
+        last_success,
+        stale_at,
+        problem,
+        damaged,
+    }
 }
 
 /// What the configuration treats as a supported algorithm, for the validator and for the tracker.
@@ -165,15 +235,25 @@ pub(crate) fn support(server: &config::Server) -> Support {
 /// The fetch waits on the network, so it runs on the runtime. The observation, the write and the
 /// flush run on the blocking pool, as the flushes of the NTA task do. The receiver is taken before
 /// the task starts, so a revision published between the spawn and the first read still wakes it.
+///
+/// `report` holds the [`first_report`] of `opened`, and the task publishes a new one after each
+/// refresh.
 pub(crate) fn watch(
     state_root: &Path,
-    (tracker, attempts): (Tracker, Attempts),
+    opened: Opened,
+    report: Arc<ArcSwap<AnchorReport>>,
     anchors: Arc<resolver::Anchors>,
     service: DnsService,
     live: Arc<config::Live>,
     clock: Arc<ClockGate>,
 ) {
     let mut revisions = live.changed();
+    let Opened {
+        tracker,
+        attempts,
+        started,
+        damaged,
+    } = opened;
     let mut task = Task {
         path: state_root.join(FILE),
         due: Instant::now() + first_wait(&tracker, attempts.next, SystemTime::now()),
@@ -181,6 +261,9 @@ pub(crate) fn watch(
         attempts,
         validated: None,
         anchors,
+        report,
+        started,
+        damaged,
     };
     tokio::spawn(async move {
         loop {
@@ -235,6 +318,12 @@ struct Task {
     /// When the last validated set of this process arrived, for the credit of a pending key.
     validated: Option<Instant>,
     anchors: Arc<resolver::Anchors>,
+    /// What the health endpoint reads. The task is the one writer.
+    report: Arc<ArcSwap<AnchorReport>>,
+    /// When this process started, for a report with no success yet.
+    started: SystemTime,
+    /// Whether the start found the file damaged. The report keeps saying so until a restart.
+    damaged: bool,
 }
 
 /// One refresh: the fetch, then [`Task::settle`] on the blocking pool.
@@ -249,6 +338,7 @@ async fn refresh(mut task: Task, service: &DnsService, live: &config::Live) -> T
             let retry = task.tracker.retry_after(SystemTime::now());
             tracing::debug!(?retry, "the anchor task did not ask for the root's keys");
             task.due = Instant::now() + retry;
+            task.publish(Some(AnchorProblem::Skipped));
             return task;
         }
         RootKeys::Failed => None,
@@ -284,11 +374,22 @@ async fn refresh(mut task: Task, service: &DnsService, live: &config::Live) -> T
 }
 
 impl Task {
+    /// Store the report of the tracker as it is now, with `problem`, for the health endpoint.
+    fn publish(&self, problem: Option<AnchorProblem>) {
+        self.report.store(Arc::new(report(
+            &self.tracker,
+            self.started,
+            problem,
+            self.damaged,
+        )));
+    }
+
     /// Apply one fetch at `now`, and `at` on the monotonic clock: `fetched` is the root's key set,
     /// or `None` where no set came back.
     ///
-    /// The tracker observes the set, and the file is written, validated or not. Then a change of
-    /// the anchors is published, and a lost anchor flushes the whole cache before the change ends.
+    /// The tracker observes the set, and the file is written, validated or not. The report for the
+    /// health endpoint follows. Then a change of the anchors is published, and a lost anchor
+    /// flushes the whole cache before the change ends.
     /// The write comes first, so a crash after it still knows a revocation. A write that fails
     /// still publishes, because the tracker in memory is what the task knows.
     fn settle(
@@ -321,6 +422,13 @@ impl Task {
         {
             tracing::error!(%error, "the trust anchor file cannot be written, so a restart forgets this refresh");
         }
+        let problem = match observed {
+            None => Some(AnchorProblem::NoKeySet),
+            Some(Observed::Unvalidated(_)) => Some(AnchorProblem::Unsigned),
+            Some(Observed::Spent(_)) => Some(AnchorProblem::Budget),
+            Some(Observed::Validated(_)) => None,
+        };
+        self.publish(problem);
         match observed {
             None => tracing::info!(
                 ?interval,
@@ -577,10 +685,22 @@ mod tests {
     }
 
     /// A first start writes the built-in keys, each Valid, and a second start reads them back.
+    /// Its first report trusts both, with no success, and turns stale three refresh intervals
+    /// after the start.
     #[test]
     fn a_first_start_writes_the_built_in_keys() {
         let root = tempfile::tempdir().unwrap();
-        let tracker = open(root.path(), today()).0;
+        let opened = open(root.path(), today());
+        assert!(!opened.damaged);
+        let first = first_report(&opened);
+        assert_eq!(first.trusted, [20326, 38696]);
+        assert_eq!(first.last_success, None);
+        assert_eq!(
+            first.stale_at,
+            today() + 3 * opened.tracker.refresh_after(today())
+        );
+        assert!(first.ok(today()));
+        let tracker = opened.tracker;
         assert_eq!(tracker, Tracker::seeded(today()));
         let text = file(root.path());
         assert!(text.starts_with(HEADER), "{text}");
@@ -588,7 +708,7 @@ mod tests {
         assert!(text.contains("tag = 20326"), "{text}");
         assert!(text.contains("tag = 38696"), "{text}");
         assert!(text.contains("original_ttl = 172800"), "{text}");
-        assert_eq!(open(root.path(), today()).0, tracker);
+        assert_eq!(open(root.path(), today()).tracker, tracker);
     }
 
     /// Every state writes and reads back as it was, with the times of the task.
@@ -651,7 +771,7 @@ mod tests {
         .unwrap();
         let text = write(&tracker, Attempts::default());
         std::fs::write(root.path().join(FILE), &text).unwrap();
-        assert_eq!(open(root.path(), today()).0, tracker);
+        assert_eq!(open(root.path(), today()).tracker, tracker);
         assert_eq!(file(root.path()), text);
         assert!(!root.path().join(DAMAGED).exists());
     }
@@ -669,7 +789,7 @@ mod tests {
             Tracker::restore(keys, false, None, Ttl::new(172_800).unwrap(), None).unwrap();
         let text = write(&tracker, Attempts::default());
         std::fs::write(root.path().join(FILE), &text).unwrap();
-        let opened = open(root.path(), today()).0;
+        let opened = open(root.path(), today()).tracker;
         assert!(opened.trusted_keys().is_empty());
         assert!(!opened.is_deleted());
         assert_eq!(file(root.path()), text);
@@ -695,7 +815,7 @@ mod tests {
             next: None,
         };
         std::fs::write(root.path().join(FILE), write(&older, attempts)).unwrap();
-        let tracker = open(root.path(), today()).0;
+        let tracker = open(root.path(), today()).tracker;
         assert_eq!(
             tracker.keys(),
             &[(first, KeyState::Valid), (second, KeyState::Valid)]
@@ -723,11 +843,10 @@ mod tests {
         for text in damaged {
             let root = tempfile::tempdir().unwrap();
             std::fs::write(root.path().join(FILE), &text).unwrap();
-            assert_eq!(
-                open(root.path(), today()).0,
-                Tracker::seeded(today()),
-                "{text}"
-            );
+            let opened = open(root.path(), today());
+            assert_eq!(opened.tracker, Tracker::seeded(today()), "{text}");
+            assert!(opened.damaged, "{text}");
+            assert!(first_report(&opened).damaged, "{text}");
             assert_eq!(
                 std::fs::read_to_string(root.path().join(DAMAGED)).unwrap(),
                 text
@@ -784,7 +903,7 @@ mod tests {
         let valid = write(&Tracker::seeded(today()), Attempts::default());
         std::fs::write(&elsewhere, &valid).unwrap();
         std::os::unix::fs::symlink(&elsewhere, root.path().join(FILE)).unwrap();
-        assert_eq!(open(root.path(), today()).0, Tracker::seeded(today()));
+        assert_eq!(open(root.path(), today()).tracker, Tracker::seeded(today()));
         assert!(
             std::fs::symlink_metadata(root.path().join(DAMAGED))
                 .unwrap()
@@ -809,7 +928,7 @@ mod tests {
             "x".repeat(usize::try_from(LIMIT).unwrap())
         );
         std::fs::write(root.path().join(FILE), &text).unwrap();
-        assert_eq!(open(root.path(), today()).0, Tracker::seeded(today()));
+        assert_eq!(open(root.path(), today()).tracker, Tracker::seeded(today()));
         assert!(root.path().join(DAMAGED).exists());
     }
 
@@ -849,10 +968,18 @@ mod tests {
         Task {
             path,
             anchors: Arc::new(resolver::Anchors::new(tracker.anchors())),
+            report: Arc::new(ArcSwap::from_pointee(report(
+                &tracker,
+                today(),
+                None,
+                false,
+            ))),
             tracker,
             attempts: Attempts::default(),
             due: Instant::now(),
             validated: None,
+            started: today(),
+            damaged: false,
         }
     }
 
@@ -917,6 +1044,11 @@ mod tests {
         );
         assert_eq!(in_force(&task), before);
         assert!(!service.flushes().since(seen));
+        let published = task.report.load();
+        assert_eq!(published.trusted, task.tracker.anchors().tags());
+        assert_eq!(published.last_success, Some(now));
+        assert_eq!(published.stale_at, now + 3 * refresh);
+        assert_eq!(published.problem, None);
 
         // The second set credits the monotonic time since the first.
         let later = at + Duration::from_secs(60);
@@ -943,6 +1075,7 @@ mod tests {
         assert_eq!(task.tracker.last_success(), None);
         assert_eq!(task.validated, None);
         assert_eq!(task.due, at + retry);
+        assert_eq!(task.report.load().problem, Some(AnchorProblem::NoKeySet));
         let (_, attempts) = parse(toml::from_str(&file(dir.path())).unwrap()).unwrap();
         assert_eq!(
             attempts,
@@ -981,12 +1114,80 @@ mod tests {
                 path.display()
             );
             assert!(service.flushes().since(seen));
+            let published = task.report.load();
+            assert!(published.deleted && published.trusted.is_empty());
+            assert!(!published.ok(about_now()));
             if path.exists() {
                 let text = std::fs::read_to_string(&path).unwrap();
                 assert!(text.contains("deleted = true"), "{text}");
                 assert!(text.contains("state = \"revoked\""), "{text}");
             }
         }
+    }
+
+    /// A set that no trusted key signed is a failed refresh, and the report says why. The last
+    /// success stays where it was, so the report turns stale on the same day.
+    #[test]
+    fn an_unsigned_set_is_reported() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = resolver::testing::Signed::around_now(".");
+        let stranger = resolver::testing::Signed::around_now(".");
+        let mut task = task(dir.path().join(FILE), trusting(&root));
+        let before = task.report.load().stale_at;
+        task.settle(
+            Some(&set(stranger.key_set())),
+            about_now(),
+            Instant::now(),
+            Support::default(),
+            &DnsService::new(),
+        );
+        let published = task.report.load();
+        assert_eq!(published.problem, Some(AnchorProblem::Unsigned));
+        assert_eq!(published.stale_at, before);
+        assert_eq!(published.trusted, [AnchorKey::of(&root.dnskey).tag()]);
+    }
+
+    /// A pending key is reported with the day it becomes trusted: the last success, plus the part
+    /// of its hold-down that the credit does not cover. Before any success, its first sight counts.
+    #[test]
+    fn a_pending_key_is_reported_with_its_day() {
+        let [first, _] = <[AnchorKey; 2]>::try_from(built_in()).unwrap();
+        let hold_down = Duration::from_secs(30 * DAY);
+        let credit = Duration::from_secs(12 * DAY);
+        let seen = today() - credit;
+        let restore = |last_success| {
+            Tracker::restore(
+                vec![
+                    (first.clone(), KeyState::Valid),
+                    (
+                        stranger(1),
+                        KeyState::AddPend {
+                            first_seen: seen,
+                            hold_down,
+                            credit,
+                            introduced_by: vec![first.clone()],
+                        },
+                    ),
+                ],
+                false,
+                last_success,
+                Ttl::new(172_800).unwrap(),
+                None,
+            )
+            .unwrap()
+        };
+        let pending = |tracker: &Tracker| report(tracker, today(), None, false).pending;
+        assert_eq!(
+            pending(&restore(Some(today()))),
+            [PendingAnchor {
+                tag: stranger(1).tag(),
+                trusted_from: today() + Duration::from_secs(18 * DAY),
+            }]
+        );
+        assert_eq!(
+            pending(&restore(None))[0].trusted_from,
+            seen + Duration::from_secs(18 * DAY)
+        );
     }
 
     /// A pending key that passes its hold-down joins the anchors. The new anchors are in force, the
@@ -1162,7 +1363,9 @@ mod tests {
         // for ten minutes, and that is what the first set after it credits.
         drop(running);
         let now = last + minute * 10;
-        let (tracker, attempts) = open(dir.path(), now);
+        let Opened {
+            tracker, attempts, ..
+        } = open(dir.path(), now);
         let Some(KeyState::AddPend { credit, .. }) = pending(&tracker) else {
             panic!("K2 still waits after the restart")
         };

@@ -101,6 +101,9 @@ pub struct ApiState {
     /// The negative trust anchors that a probe lifted, which the NTA task publishes. Empty where
     /// nothing probes, and then an entry reads as `active` or `waiting` on its clock.
     pub lifted: Arc<arc_swap::ArcSwap<std::collections::HashSet<ariadne_core::NegativeAnchor>>>,
+    /// What the anchor task last knew about the root keys, which it publishes after each refresh.
+    /// `None` where the state is built by hand, and then the `anchors` object is absent.
+    pub anchors: Option<Arc<arc_swap::ArcSwap<ariadne_core::AnchorReport>>>,
 }
 
 /// The two things a report about blocking reads, both without a lock.
@@ -636,6 +639,7 @@ pub(crate) mod testing {
             signatures: None,
             clock: None,
             lifted: Arc::default(),
+            anchors: None,
         };
         (dir, state, manager, token)
     }
@@ -787,6 +791,7 @@ pub(crate) mod testing {
             signatures: None,
             clock: None,
             lifted: Arc::default(),
+            anchors: None,
         };
         (dir, state, manager, whole.expose().to_string(), writer)
     }

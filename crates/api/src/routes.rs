@@ -181,7 +181,8 @@ pub struct ClockHealth {
 /// name under it, and this server does not turn validation off by itself.
 #[derive(Debug, Serialize, utoipa::ToSchema)]
 pub struct DnssecHealth {
-    /// Whether every route that validates answered the probe with the signatures.
+    /// Whether every route that validates answered the probe with the signatures, and the root
+    /// keys are ok where `anchors` is present.
     pub ok: bool,
     /// The routes that answered the root's keys with no signature over them, by the suffix of a
     /// `[[forward]]` or `upstreams` for the ordinary route. Absent where no route did.
@@ -196,6 +197,60 @@ pub struct DnssecHealth {
     /// operator wrote it.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub negative_trust_anchors: Vec<NegativeTrustAnchorHealth>,
+    /// The root keys that validation starts from, and how their refresh goes.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub anchors: Option<AnchorsHealth>,
+}
+
+/// The root keys this server trusts, and the refresh that keeps them current (RFC 5011).
+///
+/// The server asks the root for its keys about once a day, and takes a new key only after it has
+/// seen the key for 30 days.
+#[derive(Debug, Serialize, utoipa::ToSchema)]
+pub struct AnchorsHealth {
+    /// Whether validation has a root key to start from. A key is trusted, the time is not past
+    /// `stale_at`, and the clock is not `wrong`. The server does not refresh the keys under a wrong
+    /// clock, and that clock cannot tell that they are stale. `false` makes every signed name fail,
+    /// now or soon.
+    pub ok: bool,
+    /// The key tags of the root keys this server trusts. Empty where it trusts none.
+    pub trusted: Vec<u16>,
+    /// Each new root key that waits out its 30 days. Absent where none waits.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub pending: Vec<PendingKeyHealth>,
+    /// Whether the last trusted root key revoked itself. Only a new build or a deleted
+    /// `trust-anchors.toml` then gives the server a key again. Absent where it did not.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub deleted: bool,
+    /// When the last refresh that worked ended, in seconds since the Unix epoch. Absent before
+    /// the first.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub last_success: Option<u64>,
+    /// When `ok` goes false if no refresh works before it, in seconds since the Unix epoch. It is
+    /// three refresh intervals after `last_success`, or after the start where there is no success
+    /// yet. A new install is then not red before its first refresh.
+    pub stale_at: u64,
+    /// Why the last refresh failed. Absent where it worked, and before the first. The server
+    /// tries again later, and keeps the keys it trusts.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub problem: Option<String>,
+    /// Whether the start found `trust-anchors.toml` damaged. It renamed the file to
+    /// `trust-anchors.toml.damaged` and started from the keys built into the server. Absent where
+    /// the file was sound. It stays until the next start.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub damaged: bool,
+}
+
+/// One new root key that waits out its 30 days.
+#[derive(Debug, Serialize, utoipa::ToSchema)]
+pub struct PendingKeyHealth {
+    /// The key tag.
+    pub tag: u16,
+    /// The earliest time the key becomes trusted, in seconds since the Unix epoch. The first
+    /// refresh that works after it makes the key trusted. A stop of the server longer than one
+    /// refresh interval moves it later, because the server counts one interval of a stop at the
+    /// most.
+    pub trusted_from: u64,
 }
 
 /// One negative trust anchor: a suffix taken out of DNSSEC validation until a time.
@@ -273,7 +328,7 @@ pub struct Failure {
     path = "/api/health",
     tag = "health",
     security(),
-    responses((status = 200, body = Health, description = "The server is answering", example = json!({"live": true, "revision": 4, "listen": ["127.0.0.1:5300"], "upstreams": 2, "last_failure": {"revision": 3, "problem": "server.toml, setting max_retries: 20 is outside 0 to 10", "at": 1789137416}, "blocking": {"ok": false, "sources": 2, "serving": 1, "empty": [{"id": "hagezi-pro", "state": "refused", "problem": "it holds 3 block rules, and the fewest this source is allowed is 100"}]}, "dnssec": {"ok": true, "negative_trust_anchors": [{"suffix": "broken.example.", "until": 1789223816, "state": "active", "note": "ticket 7"}]}, "clock": {"state": "unconfirmed", "grace": true, "witnessed": false, "now": 1789137416, "floor": 1788998400, "grace_left": 540, "graced": 3, "refused": 0}}))),
+    responses((status = 200, body = Health, description = "The server is answering", example = json!({"live": true, "revision": 4, "listen": ["127.0.0.1:5300"], "upstreams": 2, "last_failure": {"revision": 3, "problem": "server.toml, setting max_retries: 20 is outside 0 to 10", "at": 1789137416}, "blocking": {"ok": false, "sources": 2, "serving": 1, "empty": [{"id": "hagezi-pro", "state": "refused", "problem": "it holds 3 block rules, and the fewest this source is allowed is 100"}]}, "dnssec": {"ok": true, "negative_trust_anchors": [{"suffix": "broken.example.", "until": 1789223816, "state": "active", "note": "ticket 7"}], "anchors": {"ok": true, "trusted": [20326, 38696], "last_success": 1789130000, "stale_at": 1789389200}}, "clock": {"state": "unconfirmed", "grace": true, "witnessed": false, "now": 1789137416, "floor": 1788998400, "grace_left": 540, "graced": 3, "refused": 0}}))),
 )]
 async fn health(State(state): State<ApiState>) -> axum::response::Response {
     let snapshot = state.live.snapshot();
@@ -327,21 +382,29 @@ async fn health(State(state): State<ApiState>) -> axum::response::Response {
                 .signatures
                 .as_ref()
                 .and_then(|found| found.report())
-                .map(|report| DnssecHealth {
-                    ok: report.ok(),
-                    signatures_stripped: report.stripping,
-                    no_answer: report.no_answer,
-                    negative_trust_anchors: negative_health(
-                        snapshot.server.negative_anchors(),
-                        wall,
-                        state
-                            .clock
-                            .as_ref()
-                            .map_or(ariadne_core::Clock::Assumed, |gate| {
-                                gate.clock(wall, instant)
-                            }),
-                        &state.lifted.load(),
-                    ),
+                .map(|report| {
+                    let clock = state
+                        .clock
+                        .as_ref()
+                        .map_or(ariadne_core::Clock::Assumed, |gate| {
+                            gate.clock(wall, instant)
+                        });
+                    let anchors = state
+                        .anchors
+                        .as_ref()
+                        .map(|published| anchors_health(&published.load(), wall, clock));
+                    DnssecHealth {
+                        ok: report.ok() && anchors.as_ref().is_none_or(|anchors| anchors.ok),
+                        signatures_stripped: report.stripping,
+                        no_answer: report.no_answer,
+                        negative_trust_anchors: negative_health(
+                            snapshot.server.negative_anchors(),
+                            wall,
+                            clock,
+                            &state.lifted.load(),
+                        ),
+                        anchors,
+                    }
                 }),
             clock: state
                 .clock
@@ -357,6 +420,36 @@ async fn health(State(state): State<ApiState>) -> axum::response::Response {
             },
         }),
     )
+}
+
+/// The `anchors` object, from what the anchor task published, judged at `now` under `clock`. A
+/// server with no clock gate reads its clock as it is, as [`negative_health`] does.
+fn anchors_health(
+    report: &ariadne_core::AnchorReport,
+    now: std::time::SystemTime,
+    clock: ariadne_core::Clock,
+) -> AnchorsHealth {
+    let seconds = |at: std::time::SystemTime| {
+        at.duration_since(std::time::UNIX_EPOCH)
+            .map_or(0, |since| since.as_secs())
+    };
+    AnchorsHealth {
+        ok: report.ok(now) && clock != ariadne_core::Clock::Wrong,
+        trusted: report.trusted.clone(),
+        pending: report
+            .pending
+            .iter()
+            .map(|key| PendingKeyHealth {
+                tag: key.tag,
+                trusted_from: seconds(key.trusted_from),
+            })
+            .collect(),
+        deleted: report.deleted,
+        last_success: report.last_success.map(seconds),
+        stale_at: seconds(report.stale_at),
+        problem: report.problem.map(|problem| String::from(problem.text())),
+        damaged: report.damaged,
+    }
 }
 
 /// The `negative_trust_anchors` list, from the file of the running revision. A server with no clock
@@ -4778,6 +4871,7 @@ mod tests {
             signatures_stripped: Vec::new(),
             no_answer: Vec::new(),
             negative_trust_anchors: Vec::new(),
+            anchors: None,
         };
         let body = serde_json::to_value(&quiet).expect("a value");
         assert_eq!(body, serde_json::json!({ "ok": true }), "no empty lists");
@@ -4791,6 +4885,7 @@ mod tests {
             signatures_stripped: report.stripping,
             no_answer: report.no_answer,
             negative_trust_anchors: Vec::new(),
+            anchors: None,
         };
         assert_eq!(
             serde_json::to_value(&loud).expect("a value"),
@@ -4801,6 +4896,126 @@ mod tests {
             }),
             "each route is named under what it did"
         );
+    }
+
+    /// The `anchors` object says which keys are trusted and which wait, and a field that holds
+    /// nothing is absent. The stale time, no trusted key and a wrong clock each make it not ok. A
+    /// failed refresh, a damaged file and a clock in its grace window alone do not.
+    #[test]
+    fn the_anchors_object_follows_the_report() {
+        use ariadne_core::{AnchorProblem, AnchorReport, Clock, PendingAnchor};
+        use std::time::{Duration, UNIX_EPOCH};
+        let at = |seconds: u64| UNIX_EPOCH + Duration::from_secs(seconds);
+        let report = AnchorReport {
+            trusted: vec![20326],
+            pending: vec![PendingAnchor {
+                tag: 38696,
+                trusted_from: at(1_792_000_000),
+            }],
+            deleted: false,
+            last_success: Some(at(1_790_467_200)),
+            stale_at: at(1_790_726_400),
+            problem: Some(AnchorProblem::NoKeySet),
+            damaged: true,
+        };
+        let now = at(1_790_467_300);
+        assert_eq!(
+            serde_json::to_value(anchors_health(&report, now, Clock::Synchronized))
+                .expect("a value"),
+            serde_json::json!({
+                "ok": true,
+                "trusted": [20326],
+                "pending": [{"tag": 38696, "trusted_from": 1_792_000_000_u64}],
+                "last_success": 1_790_467_200_u64,
+                "stale_at": 1_790_726_400_u64,
+                "problem": "no root key set came back",
+                "damaged": true,
+            })
+        );
+        assert!(anchors_health(&report, at(1_790_726_400), Clock::Synchronized).ok);
+        assert!(
+            !anchors_health(&report, at(1_790_726_401), Clock::Synchronized).ok,
+            "stale"
+        );
+        assert!(anchors_health(&report, now, Clock::Unconfirmed).ok);
+        assert!(anchors_health(&report, now, Clock::Assumed).ok);
+        assert!(
+            !anchors_health(&report, now, Clock::Wrong).ok,
+            "no refresh runs under a wrong clock"
+        );
+
+        let first = AnchorReport {
+            pending: Vec::new(),
+            last_success: None,
+            problem: None,
+            damaged: false,
+            ..report.clone()
+        };
+        assert_eq!(
+            serde_json::to_value(anchors_health(&first, now, Clock::Synchronized))
+                .expect("a value"),
+            serde_json::json!({"ok": true, "trusted": [20326], "stale_at": 1_790_726_400_u64}),
+            "a start before its first refresh"
+        );
+        let deleted = AnchorReport {
+            trusted: Vec::new(),
+            deleted: true,
+            problem: Some(AnchorProblem::Skipped),
+            ..first.clone()
+        };
+        assert_eq!(
+            serde_json::to_value(anchors_health(&deleted, now, Clock::Synchronized))
+                .expect("a value"),
+            serde_json::json!({
+                "ok": false,
+                "trusted": [],
+                "deleted": true,
+                "stale_at": 1_790_726_400_u64,
+                "problem": "the resolver was too busy to ask for the root's key set",
+            }),
+        );
+        let none = AnchorReport {
+            trusted: Vec::new(),
+            ..first
+        };
+        assert!(!anchors_health(&none, now, Clock::Synchronized).ok);
+    }
+
+    /// The `dnssec` object of the route is not ok where its `anchors` object is not, even where
+    /// every route answered the probe with the signatures.
+    #[tokio::test]
+    async fn stale_anchors_make_the_dnssec_object_not_ok() {
+        use std::sync::Arc;
+        use std::time::{Duration, UNIX_EPOCH};
+        let (_dir, mut state, _, _) = crate::testing::served();
+        let signatures = Arc::new(ariadne_core::Signatures::default());
+        signatures.record(0, Some(ariadne_core::Report::default()));
+        state.signatures = Some(signatures);
+        let report = |stale_at| ariadne_core::AnchorReport {
+            trusted: vec![20326, 38696],
+            pending: Vec::new(),
+            deleted: false,
+            last_success: Some(UNIX_EPOCH),
+            stale_at,
+            problem: None,
+            damaged: false,
+        };
+        let published = Arc::new(arc_swap::ArcSwap::from_pointee(report(
+            std::time::SystemTime::now() + Duration::from_secs(86_400),
+        )));
+        state.anchors = Some(Arc::clone(&published));
+        let router = crate::router(state);
+
+        let (_, body) = call(&router, get("/api/health")).await;
+        let health: serde_json::Value = serde_json::from_str(&body).expect("json");
+        assert_eq!(health["dnssec"]["ok"], true, "{body}");
+        assert_eq!(health["dnssec"]["anchors"]["ok"], true, "{body}");
+
+        published.store(Arc::new(report(UNIX_EPOCH + Duration::from_secs(1))));
+        let (_, body) = call(&router, get("/api/health")).await;
+        let health: serde_json::Value = serde_json::from_str(&body).expect("json");
+        assert_eq!(health["dnssec"]["ok"], false, "{body}");
+        assert_eq!(health["dnssec"]["anchors"]["ok"], false, "{body}");
     }
 
     /// Each entry of the file is listed in its order, with its state, and the note only where the
