@@ -491,7 +491,8 @@ is what `dig` prints. `tag` is there for a reader and is computed again on a rea
 disagrees with its key is a damaged file.
 
 The task writes the file after every refresh, validated or not, by temporary file, `fsync`, rename and
-`fsync` of the directory. It is the only writer. The row the storage layout gains:
+`fsync` of the directory. The anchor module of the binary is the one writer. The start writes
+first and the task after it, and the owner lock keeps both in one process. The row the storage layout gains:
 
 | Path                 | Holds                                                                               | Same on every node | If it goes                                                                                                              | Secret |
 | -------------------- | ----------------------------------------------------------------------------------- | ------------------ | ----------------------------------------------------------------------------------------------------------------------- | ------ |
@@ -512,12 +513,48 @@ same zone.
 4. A built-in key past its `valid_until` moves to Removed, whatever state the file holds for it.
 
 **A damaged file** is one that does not read, or whose tag disagrees with its key. The start renames it
-to `trust-anchors.toml.damaged`, starts from the built-in keys as in step 1, and reports the problem on
-the health endpoint. DNS keeps working. The cost is what a lost file costs, and one more thing: a
+to `trust-anchors.toml.damaged`, starts from the built-in keys as in step 1, and logs a warning. The
+`anchors` object of the health endpoint reports it too. DNS keeps working. The cost is what a lost file costs, and one more thing: a
 revocation that the damaged file held and the build does not know. Failing closed on a damaged file
 was the other choice. It stops DNS for the house until an operator deletes the file, and the start
 after that deletion seeds from the build all the same. So it buys a delay and nothing else. The file
 is written by rename, so damage is a failing disk or a hand edit rather than a crash.
+
+**What the start does, as built** (`ariadne/src/anchors.rs`). The points the plan left open:
+
+- A time in the file is whole seconds in UTC with `Z`. `hold_down` and `credit` are whole seconds.
+  A credit rounded down waits one second more at the most. `deleted = true` appears only on a
+  trust point deleted. A field this build does not know is ignored, so a newer build can add one.
+- `config::moment` turns a TOML date and time into a moment and back. The configuration uses the
+  same module, so the calendar code exists once. `Dnskey::from_text` in `dns-proto` reads the
+  `dnskey` field, and `BuiltIn::key` reads the built-in keys through it too.
+- Damage is more than a file that does not parse. Each of these is damage too:
+  - A key whose text does not read, or whose flags are not 257.
+  - A pending key with a field missing.
+  - A tag in `introduced_by` that names no Valid or Missing key of the file. A tag that two
+    trusted keys share names both. The root publishes keys with distinct tags, so this costs
+    nothing in practice.
+  - A time with no offset, or an `original_ttl` past the range of a TTL.
+  - A file over 64 KiB, or a link or anything else that is not a plain file.
+  - A state that `Tracker::restore` refuses, because the five steps cannot reach it.
+- `Tracker::restore` refuses a key named twice, and a pending key with no introducer. It refuses a
+  hold-down under 30 days, and more keys than the bounds allow. It also refuses a deleted trust
+  point that still has an anchor.
+- A trust point that is not deleted and trusts no key reads, and the start logs a warning. A file
+  where each key is revoked gives it, and so does a build whose keys are all past `valid_until`.
+  Validation then fails closed. A refusal was the other choice. The seed of such a build gives the
+  same state, so each start then sets a good file aside as damaged.
+- Merge step 2 also ends a deleted trust point. A new build is the operator's new anchor, which RFC
+  5011 section 5 asks for. After the merge, a pending key keeps only the introducers that are still
+  anchors, and a pending key with none left is dropped.
+- The start writes the file where there was none, where it was damaged, or where the merge changed
+  a key. Otherwise the file stays as it is. A write that fails logs a warning, and the server runs
+  with the tracker in memory. A second damaged file replaces the first `.damaged` copy.
+- The damage is a warning in the log for now. The `anchors` object of the health endpoint reports
+  it, with the task that builds that object.
+- The start judges `valid_until` against the floored wall clock. A clock far ahead at a start then
+  moves a built-in key with a `valid_until` to Removed for good. Neither live key has a `valid_until`,
+  so today this costs nothing. A later build that adds one needs the clock gate at this step.
 
 **It is not in a backup, and a restore leaves it alone.** An archive is a copy from the past. A copy of
 this file from before a revocation holds the revoked key as Valid. A restore that put it back makes a
@@ -994,7 +1031,7 @@ signed by KSK-2017. One is from after it, signed by KSK-2024.
       from the plan.
 - [x] `Tracker::refresh_after` and `retry_after` with the formulas of section 2.3. A test holds the
       root's numbers: one day and 4.8 hours.
-- [ ] The state file: its TOML form, the read with the damaged-file rule, the merge with the build,
+- [x] The state file: its TOML form, the read with the damaged-file rule, the merge with the build,
       and the atomic write. The row for `trust-anchors.toml` in `docs/00-project/05-storage-layout.md`,
       in the state root table and in the write-ownership table, in the same commit.
 - [ ] The anchor task in `ariadne/src/anchors.rs`: the refresh, the retry, the half-budget rule of

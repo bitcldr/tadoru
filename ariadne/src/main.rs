@@ -4,6 +4,7 @@
 //! wires the crates together, and runs. See `docs/00-project/01-architecture.md`.
 
 mod accounts;
+mod anchors;
 mod cache_routes;
 mod cli;
 mod clock;
@@ -535,6 +536,13 @@ fn start(args: &Args) -> Result<(), Box<dyn std::error::Error>> {
     // The active negative trust anchors. The NTA task is the one writer, and every validator reads
     // it (`07-dnssec-validation/04-trust-anchors.md`).
     let negative: Arc<arc_swap::ArcSwap<ariadne_core::NegativeAnchors>> = Arc::default();
+    // The RFC 5011 state of the root, from `trust-anchors.toml` merged with the keys of this build.
+    // The owner lock is held, so this process is the file's one writer. The floored clock is the
+    // one the built-in keys are judged by (`07-dnssec-validation/04-trust-anchors.md`).
+    let root_keys = anchors::open(
+        &roots.state.path,
+        clock::floored(std::time::SystemTime::now()),
+    );
     // The entries a probe lifted. The NTA task is the one writer, and the health report reads it.
     let lifted: Arc<arc_swap::ArcSwap<HashSet<ariadne_core::NegativeAnchor>>> = Arc::default();
     {
@@ -562,6 +570,7 @@ fn start(args: &Args) -> Result<(), Box<dyn std::error::Error>> {
         walking: std::sync::Mutex::new(Walking {
             clock: Some(Arc::clone(&clock)),
             negative,
+            anchors: Arc::new(resolver::Anchors::new(root_keys.anchors())),
             ..Walking::default()
         }),
         metrics: std::sync::OnceLock::new(),

@@ -16,6 +16,7 @@ pub mod defaults;
 pub mod error;
 pub mod generation;
 pub mod live;
+pub mod moment;
 pub mod node;
 pub mod patterns;
 pub mod projected;
