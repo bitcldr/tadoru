@@ -933,13 +933,32 @@ signed by KSK-2017. One is from after it, signed by KSK-2024.
       that day).
 - [x] `NegativeAnchor` and `NegativeAnchors` in `core`, with `active` and `covering` and their
       tests: the longest active entry wins, and a name above or beside an entry is not covered.
-- [ ] `[[negative_trust_anchor]]` in `crates/config/src/raw.rs`, with the four keys and the refusals
+- [x] `[[negative_trust_anchor]]` in `crates/config/src/raw.rs`, with the four keys and the refusals
       of the file read. The note shares the function of the forward's note.
+      What was built: `raw::NegativeTrustAnchor`, and `Server::negative_anchors` checked by
+      `negative_anchors` in `server.rs`. `until` is `raw::Moment`, which holds text, because the API
+      answers the same type as JSON and JSON has no date. The file takes a TOML date and time and
+      the same text in quotes. The checked moment writes back in UTC with `Z`, so `+02:00` does not
+      survive a round trip, and the moment does. A time with no offset, a date alone, and a time
+      before 1970 or past 9999 are refused. `check_note` serves both notes. `cross_file` refuses a
+      suffix whose answers are never validated, in the order the query path answers. A zone of the
+      operator's own comes first. Then a forward with `dnssec = "insecure"` is refused, and a forward
+      that validates is accepted. Then a zone of this build's own is refused, because the set
+      already follows `local_zones`. Review found the first plan, which refused only the operator's
+      zones, letting an entry under `home.arpa` through, where it never acts. The default
+      `server.toml` documents the entry after the forward section. `manual/troubleshooting.md` has
+      a section for these refusals. The entries act nowhere yet:
+      `main.rs` still hands the resolver an empty list, and the publish task below changes that.
 - [ ] The write-path refusal of `until`: in the future, at most 7 days ahead, only for a new or
       changed entry, never at a start, and every new or changed entry while the clock is implausible.
-- [ ] `manual/configuration.md` gains the NTA table and its paragraphs in the same commit as the
+- [x] `manual/configuration.md` gains the NTA table and its paragraphs in the same commit as the
       setting. Its row and paragraph for the forward's `note` say that no client receives it, and that
       a broken public name belongs in `[[negative_trust_anchor]]`.
+      What was built: the section "Taking a broken name out of validation". The page test holds its
+      five rows to the code, and its `probe` row to the default. The page says that this release
+      reads the entries and does not act on them yet. The default `server.toml` and the API
+      reference say the same about the forward's note. The API page generator now also removes a
+      citation written with its phase directory, which the page test found.
 - [ ] `Settings::negative_anchors`, `AnswerIdentity::of` naming it with its reason, and the snapshot
       load dropping every entry at or below a configured suffix.
 - [ ] The published list of active NTAs in `pipeline`, and the lifts. The publish and the flush of
@@ -970,13 +989,13 @@ signed by KSK-2017. One is from after it, signed by KSK-2024.
 - [x] The `description` of the `resolver` crate in its `Cargo.toml` names the trust anchors.
 - [ ] `docs/00-project/03-rfc-index.md`: RFC 5011 and RFC 7646 move as their tasks land. RFC 9718
       gets a row. The feature file says which part landed where a row is `partial`.
-- [ ] `docs/99-reference/glossary.md` gains "trust anchor", "hold-down" and "SEP".
-- [ ] ADR-051, an NTA is a list of its own with an end time, and ADR-052, the root anchor is built
+- [x] `docs/99-reference/glossary.md` gains "trust anchor", "hold-down" and "SEP".
+- [x] ADR-051, an NTA is a list of its own with an end time, and ADR-052, the root anchor is built
       in and tracked in a node-local file, appended to `docs/00-project/02-decisions.md`.
-- [ ] `docs/07-dnssec-validation/00-phase.md`: the key design notes say that an NTA is a list of its
+- [x] `docs/07-dnssec-validation/00-phase.md`: the key design notes say that an NTA is a list of its
       own, and that an `insecure` forward is never one. The lead makes this edit in the same change
       as this file, to match ADR-051.
-- [ ] `docs/04-blocking-and-first-deploy/12-reverse-forwarding.md`: the section on the note says
+- [x] `docs/04-blocking-and-first-deploy/12-reverse-forwarding.md`: the section on the note says
       what this file changed: an `insecure` forward is never an NTA, and no client receives its note.
       The lead makes this edit in the same change as this file, to match ADR-051.
 

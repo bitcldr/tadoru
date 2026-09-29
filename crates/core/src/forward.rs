@@ -24,7 +24,8 @@ pub enum Dnssec {
     Validate,
     /// Do not validate it, because the operator says the chain to the root is absent or broken.
     Insecure {
-        /// The operator's own words about why, for a client to read. `None` where they wrote none.
+        /// The operator's own words about why, for whoever reads the file. `None` where they wrote
+        /// none.
         note: Option<String>,
     },
 }
@@ -100,7 +101,7 @@ impl Forward {
     /// an invariant written in a comment (ADR-011). Review asked for this twice.
     ///
     /// The note, where there is one, is inside `dnssec`. `config` bounds its length and refuses a
-    /// control character in it, because the text reaches a log line and later a client.
+    /// control character in it, because the text reaches a log line.
     ///
     /// `rebind_protection` is whether an answer from this destination is held to the rebinding
     /// check. An operator gets `true`, and a forward to a router on this network is what `false` is
@@ -160,14 +161,12 @@ impl Forward {
         &self.dnssec
     }
 
-    /// What the operator wrote about this suffix, for a client to read.
+    /// What the operator wrote about this suffix.
     ///
-    /// A suffix that the public tree holds signed, forwarded with [`Dnssec::Insecure`], is a
-    /// negative trust anchor. This is the text that says why. A private suffix is not one of those,
-    /// because there is no chain to the root to turn off.
-    ///
-    /// Nothing publishes it yet. Extended DNS Errors arrive with validation, and the note is here
-    /// because it belongs beside the setting it explains.
+    /// It is shown where the forward is shown: in the file, on the API and in the log line of a
+    /// load. No client receives it. An `insecure` forward is never a negative trust anchor, and a
+    /// broken public name goes in `[[negative_trust_anchor]]`, which has a note of its own
+    /// (ADR-051).
     #[must_use]
     pub fn note(&self) -> Option<&str> {
         self.dnssec.note()

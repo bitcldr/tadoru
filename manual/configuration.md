@@ -558,11 +558,13 @@ has no chain to the root. A resolver that validates reads unsigned data from suc
 bogus. It then answers SERVFAIL for every name in the suffix. Leave it at `validate` for a
 suffix that a public signed zone holds, or the guarantee goes away with no sign of it.
 
-`note` is for the case where you turn validation off for a public name. Write why, and a
-later release sends the text to whoever asks about a name in the suffix. It reaches
-strangers, so leave private information out of it. It goes only on a forward that says
-`insecure`, because that is what it explains. For anything else you want to write down, use
-a `#` comment.
+`note` says why the suffix is `insecure`. It shows in this file, in the API and in the log
+line of a load, and no client receives it. It goes only on a forward that says `insecure`,
+because that is what it explains. For anything else you want to write down, use a `#` comment.
+
+`insecure` is for a suffix that you forward to a resolver of your own. A public name whose
+signatures are broken goes in a `[[negative_trust_anchor]]` instead, which the next section
+describes. That entry ends by itself, and a forward does not.
 
 Send a `[[forward]]` by editing the file, or by sending the whole file over the API. The
 JSON body of a change to one setting cannot carry a table, so it cannot carry one of these.
@@ -570,6 +572,59 @@ That is true of every `[[table]]` in these files.
 
 `store_names`, `store_clients` and `retention_days` are about the query log.
 [query-log.md](query-log.md) says what they do to the rows you already have.
+
+### Taking a broken name out of validation
+
+A public name whose signatures are broken answers SERVFAIL for every name under it. A
+`[[negative_trust_anchor]]` takes that name out of validation until a time you give. Its names
+then answer again, without the AD bit, because nothing proved them.
+
+```toml
+[[negative_trust_anchor]]
+suffix = "broken.example"
+until = 2026-10-01T18:00:00Z
+note = "their key rollover failed, and they expect a fix today"
+```
+
+This release reads these entries and checks them. Answering through one arrives in a later
+release.
+
+| Setting                 | Default | Range                     | What it does                                          |
+| ----------------------- | ------- | ------------------------- | ----------------------------------------------------- |
+| `negative_trust_anchor` | `[]`    | Up to 32 entries          | One `[[negative_trust_anchor]]` per suffix            |
+| `suffix`                |         | A name, not the root      | The name this entry is about, and every name under it |
+| `until`                 |         | A date, a time, an offset | When the entry stops acting                           |
+| `note`                  |         | 255 bytes                 | Why the name is out of validation, in your own words  |
+| `probe`                 | `true`  | On or off                 | Whether the entry ends early once the name validates  |
+
+`until` is a TOML date and time with an offset, such as `Z` for UTC or `+02:00`. Without an
+offset, the time names a different moment in every time zone. Each node of a cluster then ends
+the entry at a different time, so an `until` with no offset is refused. A date with no time of
+day is refused too. The server keeps the moment and not the offset. So the API and `ariadne
+config show server.negative_trust_anchor` give it back in UTC, as a quoted string. The file reads
+that form as well.
+
+After its `until`, an entry does nothing, and you delete it. The file read does not refuse an
+`until` in the past. So a server does not refuse to start because an entry ended yesterday.
+
+The root is refused as a suffix, because `dnssec_validation = false` is the switch for every
+name. Two entries for one suffix are refused, because one entry gives one end time.
+
+A suffix whose answers are never validated is refused as well, because the entry never acts. A
+suffix at or inside a zone of your own is one. A suffix that goes to a `[[forward]]` with
+`dnssec = "insecure"` is another. A suffix under a name that this server answers itself, such as
+`home.arpa`, is the third. A `[[forward]]` comes first, so a suffix under `home.arpa` is accepted
+where a forward that validates takes that name.
+
+`note` has the rules of a forward's `note`: 255 bytes at most, and no control character. No
+client receives it.
+
+With `probe` on, a later release will ask the name again from time to time. The entry will then
+end as soon as the name validates again, before its `until`. This release reads `probe` and does
+nothing with it. Turn it off to keep the entry until its `until` in any case.
+
+Send a `[[negative_trust_anchor]]` the same way as a `[[forward]]`: edit the file, or send the
+whole file over the API.
 
 ## `blocking.toml`: the lists this server blocks from
 
