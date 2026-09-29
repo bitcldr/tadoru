@@ -288,25 +288,37 @@ Protocol) to get a sentence costs one connection for nothing that changes an ans
 
 The steps live in `dns-proto` rather than in the pipeline. The order is a rule about the wire
 format, and `write_within` is already where the order of what to drop is written. The writer takes
-the OPT record as a parameter inside the crate, so steps 2 and 3 do not copy
-the message. Only the
+the OPT record as a parameter inside the crate, so steps 2 and 3 do not copy the message. Only the
 options are rebuilt, and only for an answer that did not fit. An answer that fits the first time
 pays nothing.
 
+`Edns::cut_extended_errors` builds the record of a step, inside the crate. Step 2 cuts each value
+of code 15 in its place, to the two bytes of the code and the kept part. So the order of the
+options stays, and an option of another code keeps its bytes. A record read from the wire keeps
+nothing of any text, so step 2 cuts each of its errors to the code. A value too short for a code
+has nothing to cut and stays as it came.
+
+A step that changes nothing is not tried. Where no text is longer than its kept part, step 2 is
+the same message, and the writer goes from step 1 to step 3. A message with no EDE option has one
+step, as before. The writer tries the next step after any failure, not only after a dropped record.
+A failure that has nothing to do with the options fails again in each step, and the writer
+reports it. A later step can also fail where an earlier step succeeded by dropping records. The
+writer then sends the last step that succeeded, because that answer fits and parses.
+
 The writer also says which step it took, because the query log row records the codes that went
-out. `write_within` returns `Written` in place of its `bool` today:
+out. `write_within` returns `Written` in place of the `bool` it returned before:
 
 ```rust
 /// What the truncating writer did.
 pub struct Written {
-    /// The TC bit went out set.
+    /// This call set the TC bit, because it dropped a record or an Extended DNS Error.
     pub truncated: bool,
     /// How much of the Extended DNS Errors went out.
     pub extended_errors: Kept,
 }
 
 pub enum Kept {
-    /// Every code, with its text.
+    /// Every code, with its text. A message with no error is this too.
     Whole,
     /// Every code, with the kept part of its text (step 2).
     Codes,
@@ -315,7 +327,10 @@ pub enum Kept {
 }
 ```
 
-A struct rather than a second `bool`, so a call site reads what it tests (ADR-011).
+`truncated` says what this call did, as the `bool` did. A message that arrived with TC keeps the
+bit, and `truncated` stays `false` for it where the call dropped nothing. The plan said "the TC bit
+went out set". With that meaning, the pipeline counter counts every forwarded answer that came
+truncated. A struct rather than a second `bool`, so a call site reads what it tests (ADR-011).
 
 ### Every code this server sends
 
@@ -704,13 +719,16 @@ SERVFAIL.
 - [x] `Edns::extended_errors` and `Edns::with_extended_errors`. Tests: the options of other codes
       keep their order, `with_extended_errors(&[])` removes every option of code 15, and a malformed
       option of code 15 leaves the message readable.
-- [ ] `Message::write_within` in three steps: as it is, with each text cut to its kept part, then
+- [x] `Message::write_within` in three steps: as it is, with each text cut to its kept part, then
       with no EDE option. TC set on the third step and not on the second. The writer takes the OPT
       record as a parameter inside the crate, so no step copies the message. It returns `Written`
       in place of `bool`, and every caller in the pipeline, the server and the fuzz targets reads
       the field it needs.
-- [ ] The `write_within` fuzz target asserts two more rules. No record is dropped while an EDE
-      option remains. And an EDE option dropped means TC set.
+- [x] The `write_within` fuzz target asserts two more rules. No record is dropped while an EDE
+      option remains. And an EDE option dropped means TC set. It also holds `Kept` to the bytes of
+      the options that went out, and to the first step that fits whole. An odd message id gives
+      each error its own kept part. The buffer starts with bytes the writer must leave. A seed
+      with three errors and a client subnet option gives it a start.
 - [x] A fuzz target `extended_error_parse` in `crates/dns-proto/fuzz`, with seeds, in the matrix of
       `.github/workflows/ci.yml` and `fuzz-scheduled.yml`, and in the target list of `AGENTS.md`.
 - [ ] `core`: `Validation::extended_error`, a `match` with no wildcard arm, and one test per row of

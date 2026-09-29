@@ -37,7 +37,7 @@ pub use edns::{Edns, EdnsOptions};
 pub use error::{ProtoError, Section};
 pub use flags::{Flags, MessageKind};
 pub use header::Header;
-pub use message::{MAX_MESSAGE_LEN, Message};
+pub use message::{Kept, MAX_MESSAGE_LEN, Message, Written};
 pub use name::{Labels, Name, Rewrite};
 pub use nsec::{Nsec, Nsec3, Nsec3Hash, Nsec3Param, TypeBitmap};
 pub use opcode::Opcode;
