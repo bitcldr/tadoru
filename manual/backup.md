@@ -75,6 +75,12 @@ server fetches again at no cost. A restore does not touch the file. The next sta
 where the part of the configuration that decides an answer did not change after the write. So a
 restore that changed that part starts with an empty cache.
 
+The root keys file, `trust-anchors.toml`, is never in the archive either, and a restore leaves
+the file of the machine as it is. The root can withdraw a key because somebody else holds it. A
+copy from before that withdrawal trusts the withdrawn key again. So each machine keeps the keys
+it tracked itself. A restore onto a new machine starts from the root keys built into the server
+there.
+
 ## The passphrase
 
 A passphrase encrypts the secrets. Give one, and the signing keys, the node key and the
