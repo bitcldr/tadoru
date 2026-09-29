@@ -543,6 +543,8 @@ fn start(args: &Args) -> Result<(), Box<dyn std::error::Error>> {
         &roots.state.path,
         clock::floored(std::time::SystemTime::now()),
     );
+    // What every validator reads. The anchor task is the one writer.
+    let trust_anchors = Arc::new(resolver::Anchors::new(root_keys.0.anchors()));
     // The entries a probe lifted. The NTA task is the one writer, and the health report reads it.
     let lifted: Arc<arc_swap::ArcSwap<HashSet<ariadne_core::NegativeAnchor>>> = Arc::default();
     {
@@ -558,6 +560,14 @@ fn start(args: &Args) -> Result<(), Box<dyn std::error::Error>> {
             Arc::clone(&live),
             Arc::clone(&clock),
         );
+        anchors::watch(
+            &roots.state.path,
+            root_keys,
+            Arc::clone(&trust_anchors),
+            service.clone(),
+            Arc::clone(&live),
+            Arc::clone(&clock),
+        );
     }
     let (listeners, stopping) =
         listeners::Listeners::new(MAX_UDP_PAYLOAD, runtime.handle().clone());
@@ -570,7 +580,7 @@ fn start(args: &Args) -> Result<(), Box<dyn std::error::Error>> {
         walking: std::sync::Mutex::new(Walking {
             clock: Some(Arc::clone(&clock)),
             negative,
-            anchors: Arc::new(resolver::Anchors::new(root_keys.anchors())),
+            anchors: trust_anchors,
             ..Walking::default()
         }),
         metrics: std::sync::OnceLock::new(),
@@ -1252,10 +1262,7 @@ fn build_settings(snapshot: &config::Snapshot, walking: &Walking) -> pipeline::S
                 clock: Arc::clone(clock),
                 grace_names: snapshot.node.clock_grace_names().to_vec(),
                 negative: Arc::clone(&walking.negative),
-                support: resolver::Support::new(match settings.dnssec_sha1() {
-                    config::Sha1::Insecure => resolver::Sha1::Insecure,
-                    config::Sha1::Validate => resolver::Sha1::Validate,
-                }),
+                support: anchors::support(settings),
                 failure_ttl: Duration::from_secs(u64::from(settings.failure_ttl())),
             })
         });

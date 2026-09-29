@@ -1472,6 +1472,25 @@ pub mod testing {
             self.sign(vec![self.at_apex(RData::Dnskey(self.dnskey.clone()))])
         }
 
+        /// The zone's DNSKEY set with its key revoked, the REVOKE bit set, and signed by that key
+        /// under its new tag. That is how a zone revokes a key (RFC 5011 section 2.1).
+        pub fn revoked_key_set(&self) -> Vec<Record<'static>> {
+            // The REVOKE bit is bit 8, `0x0080` (RFC 5011 section 2.1).
+            let revoked = Dnskey::new(
+                DnskeyFlags::new(self.dnskey.flags().value() | 0x0080),
+                self.dnskey.protocol(),
+                self.dnskey.algorithm(),
+                self.dnskey.public_key().to_vec(),
+            );
+            let set = RecordSet::new(vec![self.at_apex(RData::Dnskey(revoked.clone()))]).unwrap();
+            let ttl = set.ttl();
+            let signed =
+                signed_for_test(set, &self.key, revoked.key_tag(), &self.apex, self.window);
+            let mut out = signed.to_records(ttl);
+            out.extend(signed.signature_records(ttl));
+            out
+        }
+
         /// The DS record the parent holds for this zone's key.
         pub fn ds(&self) -> Record<'static> {
             let mut data = Vec::new();

@@ -458,6 +458,34 @@ The tracker reads the wall clock through the time the task passes it. While
 against a wrong clock proves nothing, and neither does a hold-down counted on one. It tries again at
 the retry time.
 
+**What the task does, as built** (`ariadne/src/anchors.rs`, `DnsService::root_keys`). The points the
+plan left open:
+
+- `DnsService::root_keys` owns the fetch rather than `01-chain-of-trust.md`. It routes `. DNSKEY`
+  as a query does and asks with `ask_with_dnssec`, as the probe of the routes does. It gives the
+  DNSKEY set at the root with the signatures over DNSKEY, and nothing else of the reply. A zone the
+  server holds at the root is skipped, because its keys are the operator's.
+- A fetch that does not start is not an attempt. That is validation off in the running policy, a
+  zone the server holds at the root, no route, or a full budget. The tracker and the file stay as they were, and the task tries again
+  at the retry time. A fetch with no reply, or no DNSKEY set in the reply, is a failed refresh, and
+  the file records it.
+- While the clock gate does not trust the clock, the task reads the gate each second, as the NTA
+  task does. It does not wait for the retry time. A board that starts in 1970 then asks as soon as
+  its time client sets the clock.
+- The waits are on the monotonic clock. The first wait after a start is the time to the file's
+  `next_attempt`, and one refresh interval at the most. A file written under a clock far ahead then
+  does not hold the task back for longer than one interval.
+- The task begins a change only where the anchors differ. It flushes the cache only where the new
+  anchors trust less: a key gone, or the trust point deleted. A key that passed its hold-down
+  changes the anchors with no flush.
+- A write that fails is an error in the log, and the task still puts the new anchors in force. The
+  tracker in memory is what the task knows, and a revocation is not held back for a disk.
+- The observation, the write and the flush run on the blocking pool, as the flushes of the NTA task
+  do. A panic there keeps the tracker from before the refresh, and the task tries again at the retry
+  time. A panic while a change of the anchors is open leaves it open, so no cache snapshot is
+  written until a restart. The task works out the flush before the change begins, and the log says
+  so at the error.
+
 ### The state file
 
 `STATE_ROOT/trust-anchors.toml` holds the tracker. ADR-052 records the file, the build it starts
@@ -491,8 +519,9 @@ is what `dig` prints. `tag` is there for a reader and is computed again on a rea
 disagrees with its key is a damaged file.
 
 The task writes the file after every refresh, validated or not, by temporary file, `fsync`, rename and
-`fsync` of the directory. The anchor module of the binary is the one writer. The start writes
-first and the task after it, and the owner lock keeps both in one process. The row the storage layout gains:
+`fsync` of the directory. The anchor module of the binary is the one writer. The start writes first
+and the task after it, and the owner lock keeps both in one process. The row the storage layout
+gains:
 
 | Path                 | Holds                                                                               | Same on every node | If it goes                                                                                                              | Secret |
 | -------------------- | ----------------------------------------------------------------------------------- | ------------------ | ----------------------------------------------------------------------------------------------------------------------- | ------ |
@@ -1034,7 +1063,7 @@ signed by KSK-2017. One is from after it, signed by KSK-2024.
 - [x] The state file: its TOML form, the read with the damaged-file rule, the merge with the build,
       and the atomic write. The row for `trust-anchors.toml` in `docs/00-project/05-storage-layout.md`,
       in the state root table and in the write-ownership table, in the same commit.
-- [ ] The anchor task in `ariadne/src/anchors.rs`: the refresh, the retry, the half-budget rule of
+- [x] The anchor task in `ariadne/src/anchors.rs`: the refresh, the retry, the half-budget rule of
       ADR-039, the clock gate, and the monotonic time it passes to `observe`. On a revocation it
       writes the file, publishes `Anchors` and runs `Flush::All`, in that order. The publish and
       the flush go inside one `Anchors::change`. It runs `revocation` on the blocking pool of

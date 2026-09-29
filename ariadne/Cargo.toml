@@ -57,3 +57,5 @@ workspace = true
 
 [dev-dependencies]
 tempfile.workspace = true
+# The signed root of `resolver::testing`, for the tests of the anchor task.
+resolver = { workspace = true, features = ["test-signing"] }
