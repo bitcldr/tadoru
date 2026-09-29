@@ -7,7 +7,9 @@
 //!
 //! `server.toml` and the zone files are the second such pair. A `[[forward]]` and a zone that
 //! both answer one name are two answers for it, and neither file sees the other
-//! (`04-blocking-and-first-deploy/12-reverse-forwarding.md`).
+//! (`04-blocking-and-first-deploy/12-reverse-forwarding.md`). A `[[negative_trust_anchor]]` inside
+//! a zone is an entry that never acts, for the same reason
+//! (`07-dnssec-validation/04-trust-anchors.md`).
 //!
 //! It runs where a whole revision is checked. That is `command::validate`, which the write
 //! path, every start and a restore all go through, and `load` in this crate, which reads a
@@ -61,7 +63,8 @@ pub fn check(
 ) -> Result<(), ConfigError> {
     every_source_a_group_names_exists(root, blocking, clients)?;
     every_group_a_pattern_names_exists(root, blocking, clients)?;
-    no_forward_lands_in_a_zone(root, server, zones)
+    no_forward_lands_in_a_zone(root, server, zones)?;
+    no_negative_anchor_lands_where_nothing_validates(root, server, zones)
 }
 
 /// A `[[forward]]` that points at one of this node's own listeners is refused.
@@ -216,6 +219,57 @@ fn no_forward_lands_in_a_zone(
             &root.join(crate::server::FILE),
             &format!("forward[{at}].suffix"),
             problem,
+        ));
+    }
+    Ok(())
+}
+
+/// A `[[negative_trust_anchor]]` whose names are answered without validation is a refused revision.
+///
+/// Such an entry never acts. An operator who wrote it believes a broken name is handled, and it is
+/// not. The walk follows the order the query path answers in, because the first answer decides.
+///
+/// 1. A zone of the operator's own covers the suffix. The zone answers before any resolution.
+/// 2. A forward covers it with `dnssec = "insecure"`. That forward already validates nothing.
+/// 3. A forward covers it and validates. The entry acts, whatever the built-in zones hold.
+/// 4. A zone this build serves itself covers it. The set passed here already follows
+///    `local_zones`, so a reverse zone of RFC 6303 counts only where this server answers it.
+fn no_negative_anchor_lands_where_nothing_validates(
+    root: &Path,
+    server: &Server,
+    zones: &Zones,
+) -> Result<(), ConfigError> {
+    for (at, anchor) in server.negative_anchors().iter().enumerate() {
+        let suffix = anchor.suffix();
+        let place = if let Some(zone) = zones.covering_in(suffix, zone::Origin::Operator) {
+            match suffix == zone.apex() {
+                true => format!("is the name of the zone {}", zone.id()),
+                false => format!(
+                    "is inside the zone {}, whose name is {}",
+                    zone.id(),
+                    zone.apex()
+                ),
+            }
+        } else if let Some((number, forward)) = server.forwards().for_name(suffix) {
+            match forward.dnssec() {
+                ariadne_core::Dnssec::Validate => continue,
+                ariadne_core::Dnssec::Insecure { .. } => format!(
+                    "goes to forward[{number}], whose suffix is {} and which sets \
+                     dnssec = \"insecure\"",
+                    forward.suffix()
+                ),
+            }
+        } else if let Some(zone) = zones.covering_in(suffix, zone::Origin::BuiltIn) {
+            format!("is inside {}, a name answered here", zone.apex())
+        } else {
+            continue;
+        };
+        return Err(ConfigError::invalid(
+            &root.join(crate::server::FILE),
+            &format!("negative_trust_anchor[{at}].suffix"),
+            format!(
+                "{place}, and this server validates none of those answers. So the entry never acts"
+            ),
         ));
     }
     Ok(())
@@ -653,6 +707,126 @@ mod tests {
             assert!(
                 check(root(), &blocking(""), &Checked::default(), &server, &zones).is_ok(),
                 "{suffix} is nothing the zone answers"
+            );
+        }
+    }
+
+    /// A negative trust anchor at or inside a zone of the operator's own is refused, and one beside
+    /// it or under a zone of this build's own is not.
+    ///
+    /// The zone answers before any validation, so an entry there never acts. The second entry
+    /// carries the mistake, so the message has to name its place in the file.
+    #[test]
+    fn a_negative_anchor_inside_a_zone_is_refused() {
+        let zones = with_zone("corp.example");
+        let entry = |suffix: &str| {
+            format!(
+                "[[negative_trust_anchor]]\nsuffix = \"broken.example\"\n\
+                 until = 2026-10-01T18:00:00Z\n\
+                 [[negative_trust_anchor]]\nsuffix = \"{suffix}\"\n\
+                 until = 2026-10-01T18:00:00Z\n"
+            )
+        };
+        for (suffix, says) in [
+            ("corp.example", "is the name of the zone corp-example"),
+            ("a.b.corp.example", "is inside the zone corp-example"),
+        ] {
+            let error = check(
+                root(),
+                &blocking(""),
+                &Checked::default(),
+                &server(&entry(suffix)),
+                &zones,
+            )
+            .expect_err("the zone answers it without validation");
+            assert_eq!(
+                error.setting.as_deref(),
+                Some("negative_trust_anchor[1].suffix")
+            );
+            assert_eq!(error.file, root().join(crate::server::FILE));
+            let said = error.to_string();
+            assert!(said.contains(says), "{said} does not say {says:?}");
+            assert!(said.contains("never acts"), "{said}");
+        }
+
+        // Above the zone and beside it, where a name resolves and validates.
+        for suffix in ["example", "other.example"] {
+            assert!(
+                check(
+                    root(),
+                    &blocking(""),
+                    &Checked::default(),
+                    &server(&entry(suffix)),
+                    &zones
+                )
+                .is_ok(),
+                "{suffix} is nothing the zone answers"
+            );
+        }
+    }
+
+    /// An entry that a forward or a built-in zone answers is held to the order of the query path.
+    ///
+    /// A forward comes before a built-in zone. So a forward that validates lets an entry under
+    /// `home.arpa` act, and one that sets `dnssec = "insecure"` makes an entry under it useless.
+    #[test]
+    fn a_negative_anchor_follows_the_order_a_query_is_answered_in() {
+        let zones = with_zone("corp.example");
+        let text = |forward: &str, suffix: &str| {
+            format!(
+                "{forward}[[negative_trust_anchor]]\nsuffix = \"{suffix}\"\n\
+                 until = 2026-10-01T18:00:00Z\n"
+            )
+        };
+        let validates = "[[forward]]\nsuffix = \"home.arpa\"\nto = [\"192.168.1.1\"]\n";
+        let insecure = "[[forward]]\nsuffix = \"lan.example\"\nto = [\"192.168.1.1\"]\n\
+                        dnssec = \"insecure\"\n";
+        let outcome = |forward: &str, suffix: &str| {
+            check(
+                root(),
+                &blocking(""),
+                &Checked::default(),
+                &server(&text(forward, suffix)),
+                &zones,
+            )
+        };
+
+        for (forward, suffix, says) in [
+            (
+                "",
+                "home.arpa",
+                "is inside home.arpa., a name answered here",
+            ),
+            ("", "x.test", "is inside test., a name answered here"),
+            (
+                insecure,
+                "lan.example",
+                "goes to forward[0], whose suffix is lan.example.",
+            ),
+            (
+                insecure,
+                "a.lan.example",
+                "goes to forward[0], whose suffix is lan.example.",
+            ),
+        ] {
+            let error = outcome(forward, suffix).expect_err("nothing validates that answer");
+            assert_eq!(
+                error.setting.as_deref(),
+                Some("negative_trust_anchor[0].suffix")
+            );
+            let said = error.to_string();
+            assert!(said.contains(says), "{said} does not say {says:?}");
+            assert!(said.contains("never acts"), "{said}");
+        }
+
+        for (forward, suffix) in [
+            (validates, "home.arpa"),
+            (validates, "printer.home.arpa"),
+            (insecure, "example"),
+        ] {
+            assert!(
+                outcome(forward, suffix).is_ok(),
+                "{suffix} resolves through a path that validates"
             );
         }
     }

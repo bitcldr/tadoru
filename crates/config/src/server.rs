@@ -11,7 +11,7 @@
 
 use std::net::{IpAddr, SocketAddr};
 use std::path::Path;
-use std::time::Duration;
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use crate::check;
 use crate::error::ConfigError;
@@ -69,6 +69,7 @@ pub struct Server {
     rebinding: ariadne_core::Rebinding,
     local_zones: zone::Served,
     forwards: ariadne_core::Forwards,
+    negative_anchors: ariadne_core::NegativeAnchors,
     store_names: bool,
     store_clients: bool,
     retention_days: u32,
@@ -361,6 +362,13 @@ impl Server {
         &self.forwards
     }
 
+    /// The suffixes the operator took out of validation until a time, in the order of the file.
+    /// Every entry is here, including one past its `until`. Which of them act is a question of the
+    /// clock, and the file read does not ask it.
+    pub fn negative_anchors(&self) -> &ariadne_core::NegativeAnchors {
+        &self.negative_anchors
+    }
+
     /// Whether the query log stores the name that was asked for.
     pub fn store_names(&self) -> bool {
         self.store_names
@@ -467,15 +475,17 @@ impl Server {
     /// shared. A router answers on one address, or two where it has an address of each family.
     pub const MAX_DESTINATIONS: usize = 8;
 
-    /// How long a `[[forward]]` note may be, in bytes.
+    /// How many `[[negative_trust_anchor]]` entries this file may hold.
     ///
-    /// A later release sends the note to whoever asks about a name in the suffix, in the same
-    /// answer as the answer itself. 255 bytes is a sentence, which is what a reader of one wants.
+    /// The bound `[[forward]]` has. An entry is a suffix test on every resolved name, and the probe
+    /// asks each one every 5 minutes. RFC 7646 keeps an entry to one broken domain, and a house
+    /// meets few of those at one time.
+    pub const MAX_NEGATIVE_ANCHORS: usize = 32;
+
+    /// How long the note of a `[[forward]]` or of a `[[negative_trust_anchor]]` may be, in bytes.
     ///
-    /// It is a policy cap rather than a guarantee that the text fits. The room depends on the whole
-    /// answer and on what the client advertised, and RFC 8914 section 2 says to leave the extra
-    /// text out rather than cut the answer short. Phase 07 owns that decision. Review found the
-    /// earlier claim that a short bound always fits.
+    /// A note shows in the file, on the API and in the log line of a load. No client receives it
+    /// (ADR-051). 255 bytes is a sentence, which is what the reader of a log line wants.
     pub const MAX_NOTE_BYTES: usize = 255;
 
     /// The names a `[[forward]]` cannot cover, with the reason each one gives.
@@ -1292,6 +1302,7 @@ impl Server {
                 Some(false) => zone::Served::Upstream,
             },
             forwards: forwards(raw.forward, file)?,
+            negative_anchors: negative_anchors(raw.negative_trust_anchor, file)?,
             store_names: raw.store_names.unwrap_or(defaults.store_names),
             store_clients: raw.store_clients.unwrap_or(defaults.store_clients),
             retention_days: match raw.retention_days {
@@ -1424,13 +1435,12 @@ fn forwards(
 
 /// The DNSSEC policy of one entry, carrying the note the entry wrote.
 ///
-/// Three rules about the note. It explains why validation is off, so an entry that validates has
-/// nothing for it to explain and a TOML comment is the place for anything else. 255 bytes, because
-/// the text travels in an answer beside the answer itself. And no control character, because it
-/// reaches a log line now and a client later, and a line break in it makes one log line read as two.
+/// The note explains why validation is off, so an entry that validates has nothing for it to
+/// explain, and a TOML comment is the place for anything else. [`check_note`] holds the bounds that
+/// every note of this file has.
 ///
-/// `Dnssec::with_note` is what refuses the first of the three, because the type has no place to put
-/// a note on a forward that validates. This function turns that refusal into the message.
+/// `Dnssec::with_note` is what refuses a note on a forward that validates, because the type has no
+/// place to put one. This function turns that refusal into the message.
 fn with_note(
     entry: &raw::Forward,
     at: usize,
@@ -1441,26 +1451,7 @@ fn with_note(
         return Ok(dnssec);
     };
     let setting = format!("forward[{at}].note");
-    if note.len() > Server::MAX_NOTE_BYTES {
-        return Err(ConfigError::invalid(
-            file,
-            &setting,
-            format!(
-                "holds {} bytes, and a note carries {} at most. It travels to a client in an \
-                 answer, beside the answer itself",
-                note.len(),
-                Server::MAX_NOTE_BYTES
-            ),
-        ));
-    }
-    if note.chars().any(char::is_control) {
-        return Err(ConfigError::invalid(
-            file,
-            &setting,
-            "holds a control character. The note reaches a log line now and a client later, and a \
-             line break in it makes one log line read as two",
-        ));
-    }
+    check_note(file, &setting, note)?;
     dnssec.with_note(String::from(note)).ok_or_else(|| {
         ConfigError::invalid(
             file,
@@ -1469,6 +1460,244 @@ fn with_note(
              `dnssec = \"insecure\"` beside it, or write the text as a TOML comment with `#`",
         )
     })
+}
+
+/// A note of this file, checked: [`Server::MAX_NOTE_BYTES`] at most, and no control character.
+///
+/// One function for the note of a `[[forward]]` and the note of a `[[negative_trust_anchor]]`, so
+/// the two rules cannot drift apart. The bound keeps a log line to a sentence. A line break in a
+/// note makes one log line read as two.
+fn check_note(file: &Path, setting: &str, note: &str) -> Result<(), ConfigError> {
+    if note.len() > Server::MAX_NOTE_BYTES {
+        return Err(ConfigError::invalid(
+            file,
+            setting,
+            format!(
+                "holds {} bytes, and a note carries {} at most. Write one sentence, and put more \
+                 in a TOML comment with `#`",
+                note.len(),
+                Server::MAX_NOTE_BYTES
+            ),
+        ));
+    }
+    if note.chars().any(char::is_control) {
+        return Err(ConfigError::invalid(
+            file,
+            setting,
+            "holds a control character. The note reaches a log line, and a line break in it makes \
+             one log line read as two",
+        ));
+    }
+    Ok(())
+}
+
+/// Check every `[[negative_trust_anchor]]` entry, and answer with the list a revision runs.
+///
+/// These are the refusals of the file read, which every node and every start repeat. None of them
+/// reads the clock. An entry past its `until` passes here, because it does nothing, and a start
+/// that refused it would take DNS down for an entry that ended yesterday. The test of `until`
+/// against the clock belongs to the write path (`07-dnssec-validation/04-trust-anchors.md`).
+///
+/// A suffix inside a zone of the operator's own is refused too, by `cross_file`, because this file
+/// alone cannot see the zones.
+fn negative_anchors(
+    raw: Option<Vec<raw::NegativeTrustAnchor>>,
+    file: &Path,
+) -> Result<ariadne_core::NegativeAnchors, ConfigError> {
+    let Some(entries) = raw else {
+        return Ok(ariadne_core::NegativeAnchors::default());
+    };
+    if entries.len() > Server::MAX_NEGATIVE_ANCHORS {
+        return Err(ConfigError::invalid(
+            file,
+            "negative_trust_anchor",
+            format!(
+                "holds {} entries, and this file carries {}",
+                entries.len(),
+                Server::MAX_NEGATIVE_ANCHORS
+            ),
+        ));
+    }
+
+    let mut anchors: Vec<ariadne_core::NegativeAnchor> = Vec::with_capacity(entries.len());
+    for (at, entry) in entries.iter().enumerate() {
+        let setting = format!("negative_trust_anchor[{at}].suffix");
+        let Some(text) = entry.suffix.as_deref() else {
+            return Err(ConfigError::invalid(
+                file,
+                &setting,
+                "is missing, and an entry says which names it takes out of validation",
+            ));
+        };
+        let suffix = dns_proto::Name::from_text(text).ok_or_else(|| {
+            ConfigError::invalid(file, &setting, format!("{text:?} is not a name"))
+        })?;
+        // RFC 7646 section 2.1 keeps an entry to one domain. The root is every domain, and it is
+        // also where the one trusted key of this server is.
+        if suffix.is_root() {
+            return Err(ConfigError::invalid(
+                file,
+                &setting,
+                "is the root, which takes every name out of validation. An entry is for one domain \
+                 whose signatures are broken. `dnssec_validation = false` is the switch for every \
+                 name",
+            ));
+        }
+        // Two end times for one name is a mistake somebody makes once. The earlier entry is named
+        // as well, because the file is where the pair is.
+        if let Some(twin) = anchors.iter().position(|held| held.suffix() == &suffix) {
+            return Err(ConfigError::invalid(
+                file,
+                &setting,
+                format!(
+                    "is {suffix}, and negative_trust_anchor[{twin}] already names that suffix. One \
+                     entry gives one end time"
+                ),
+            ));
+        }
+
+        let setting = format!("negative_trust_anchor[{at}].until");
+        let Some(until) = entry.until.as_ref() else {
+            return Err(ConfigError::invalid(
+                file,
+                &setting,
+                "is missing. An entry ends by itself, so it says when, such as \
+                 2026-10-01T18:00:00Z",
+            ));
+        };
+        let until = moment(file, &setting, &until.0)?;
+
+        if let Some(note) = entry.note.as_deref() {
+            check_note(file, &format!("negative_trust_anchor[{at}].note"), note)?;
+        }
+        // On unless the entry says otherwise, so an entry ends as soon as its names validate again.
+        let probe = entry.probe.unwrap_or(true);
+        anchors.push(ariadne_core::NegativeAnchor::new(
+            suffix,
+            until,
+            entry.note.clone(),
+            probe,
+        ));
+    }
+    Ok(ariadne_core::NegativeAnchors::new(anchors))
+}
+
+/// The first day this file can name, 1970-01-01, and the day after the last, 10000-01-01, as days
+/// since 1970.
+///
+/// Inside these bounds a moment writes back as a TOML date and time that reads again. A time before
+/// 1970 is not one a clock of this machine reads, and TOML writes no year past 9999.
+const MOMENTS: std::ops::Range<i64> = 0..2_932_897;
+
+/// A date and time of this file as a moment. It has a date, a time of day and an offset.
+///
+/// Without an offset, the text names a different moment in every time zone, and each node of a
+/// cluster ends the entry at a different time. A date alone has no time of day to end at.
+fn moment(file: &Path, setting: &str, text: &str) -> Result<SystemTime, ConfigError> {
+    let refuse = |why: &str| {
+        ConfigError::invalid(
+            file,
+            setting,
+            format!(
+                "is {text:?}, and {why}. Write a date, a time and an offset, such as \
+                 2026-10-01T18:00:00Z"
+            ),
+        )
+    };
+    let datetime: toml::value::Datetime = text
+        .parse()
+        .map_err(|_| refuse("that is not a date and time"))?;
+    let (Some(date), Some(time)) = (datetime.date, datetime.time) else {
+        return Err(refuse("it needs both a date and a time of day"));
+    };
+    let offset = match datetime.offset {
+        None => {
+            return Err(refuse(
+                "it has no offset, so it names a different moment in every time zone",
+            ));
+        }
+        Some(toml::value::Offset::Z) => 0,
+        Some(toml::value::Offset::Custom { minutes }) => i64::from(minutes),
+    };
+    let days = days_from_civil(
+        i64::from(date.year),
+        i64::from(date.month),
+        i64::from(date.day),
+    );
+    // A second of 60 is a leap second, and it reads as the first second of the next minute.
+    let seconds = days * 86_400
+        + i64::from(time.hour) * 3_600
+        + i64::from(time.minute) * 60
+        + i64::from(time.second)
+        - offset * 60;
+    if !MOMENTS.contains(&seconds.div_euclid(86_400)) {
+        return Err(refuse("that is before 1970 or after 9999"));
+    }
+    // The range test above keeps `seconds` at or above zero. The conversion says so again, so a
+    // change to `MOMENTS` cannot turn a time before 1970 into one after it.
+    let whole = Duration::from_secs(
+        u64::try_from(seconds).map_err(|_| refuse("that is before 1970 or after 9999"))?,
+    );
+    UNIX_EPOCH
+        .checked_add(whole + Duration::from_nanos(u64::from(time.nanosecond)))
+        .ok_or_else(|| refuse("this machine cannot hold that time"))
+}
+
+/// A moment back as the text of the file, in UTC with `Z`.
+///
+/// The offset the operator wrote is not kept, because the moment is the fact. So
+/// `2026-10-01T20:00:00+02:00` reads back as `2026-10-01T18:00:00Z`, which names the same moment.
+fn moment_text(at: SystemTime) -> String {
+    // A moment of this type came through `moment`, so it is after 1970. `unwrap_or_default` keeps
+    // an impossible one from a panic in configuration code.
+    let since = at.duration_since(UNIX_EPOCH).unwrap_or_default();
+    let seconds = i64::try_from(since.as_secs()).unwrap_or(i64::MAX);
+    let (year, month, day) = civil_from_days(seconds.div_euclid(86_400));
+    let left = seconds.rem_euclid(86_400);
+    let datetime = toml::value::Datetime {
+        date: Some(toml::value::Date {
+            year: u16::try_from(year).unwrap_or(u16::MAX),
+            month: u8::try_from(month).unwrap_or(1),
+            day: u8::try_from(day).unwrap_or(1),
+        }),
+        time: Some(toml::value::Time {
+            hour: u8::try_from(left / 3_600).unwrap_or(0),
+            minute: u8::try_from(left / 60 % 60).unwrap_or(0),
+            second: u8::try_from(left % 60).unwrap_or(0),
+            nanosecond: since.subsec_nanos(),
+        }),
+        offset: Some(toml::value::Offset::Z),
+    };
+    datetime.to_string()
+}
+
+/// The days since 1970 of a civil date, by the method of Howard Hinnant's `days_from_civil`.
+fn days_from_civil(year: i64, month: i64, day: i64) -> i64 {
+    let year = if month <= 2 { year - 1 } else { year };
+    let era = year.div_euclid(400);
+    let of_era = year.rem_euclid(400);
+    let shifted_month = if month > 2 { month - 3 } else { month + 9 };
+    let of_year = (153 * shifted_month + 2) / 5 + day - 1;
+    let day_of_era = of_era * 365 + of_era / 4 - of_era / 100 + of_year;
+    era * 146_097 + day_of_era - 719_468
+}
+
+/// The civil date of a count of days since 1970, by Howard Hinnant's `civil_from_days`.
+fn civil_from_days(days: i64) -> (i64, i64, i64) {
+    let shifted = days + 719_468;
+    let era = shifted.div_euclid(146_097);
+    let of_era = shifted.rem_euclid(146_097);
+    let year_of_era = (of_era - of_era / 1_460 + of_era / 36_524 - of_era / 146_096) / 365;
+    let of_year = of_era - (365 * year_of_era + year_of_era / 4 - year_of_era / 100);
+    let month_shifted = (5 * of_year + 2) / 153;
+    let day = of_year - (153 * month_shifted + 2) / 5 + 1;
+    let month = if month_shifted < 10 {
+        month_shifted + 3
+    } else {
+        month_shifted - 9
+    };
+    let year = year_of_era + era * 400 + i64::from(month <= 2);
+    (year, month, day)
 }
 
 /// The suffix of one entry, checked.
@@ -1647,6 +1876,7 @@ impl Default for Server {
             rebinding: ariadne_core::Rebinding::default(),
             local_zones: zone::Served::Locally,
             forwards: ariadne_core::Forwards::default(),
+            negative_anchors: ariadne_core::NegativeAnchors::default(),
             store_names: true,
             store_clients: true,
             retention_days: 30,
@@ -1827,6 +2057,14 @@ impl From<&Server> for raw::Server {
             // `None`: it made `GET /api/server` answer without a field the schema names, and
             // `ariadne config show server.forward` say there is no such setting.
             forward: Some(server.forwards.iter().map(raw::Forward::from).collect()),
+            // Always written, for the reason `forward` is.
+            negative_trust_anchor: Some(
+                server
+                    .negative_anchors
+                    .iter()
+                    .map(raw::NegativeTrustAnchor::from)
+                    .collect(),
+            ),
             store_names: Some(server.store_names),
             store_clients: Some(server.store_clients),
             retention_days: Some(server.retention_days),
@@ -1848,6 +2086,21 @@ impl From<&ariadne_core::Forward> for raw::Forward {
             dnssec: Some(String::from(forward.dnssec().as_str())),
             note: forward.note().map(String::from),
             rebind_protection: Some(forward.rebind_protection()),
+        }
+    }
+}
+
+/// One negative trust anchor back in the shape of the file.
+///
+/// Every key is written, `probe` too, so a reader sees what the entry does without knowing the
+/// default. `until` is written in UTC, which [`moment_text`] explains.
+impl From<&ariadne_core::NegativeAnchor> for raw::NegativeTrustAnchor {
+    fn from(anchor: &ariadne_core::NegativeAnchor) -> Self {
+        Self {
+            suffix: Some(anchor.suffix().to_string()),
+            until: Some(raw::Moment(moment_text(anchor.until()))),
+            note: anchor.note().map(String::from),
+            probe: Some(anchor.probe()),
         }
     }
 }
@@ -2660,6 +2913,198 @@ mod tests {
         assert!(error.to_string().contains("control character"), "{error}");
     }
 
+    /// The one entry of a negative trust anchor, with `until` as the test writes it.
+    fn anchor(suffix: &str, until: &str) -> String {
+        format!("[[negative_trust_anchor]]\nsuffix = \"{suffix}\"\nuntil = {until}\n")
+    }
+
+    /// `until` is a TOML date and time in the file and a string in JSON, and both name one moment.
+    /// The offset counts: 20:00 at +02:00 is 18:00 in UTC.
+    #[test]
+    fn a_negative_anchor_reaches_the_domain_type() {
+        let at = UNIX_EPOCH + Duration::from_secs(1_790_877_600); // 2026-10-01T18:00:00Z
+        for until in [
+            "2026-10-01T18:00:00Z",
+            "\"2026-10-01T18:00:00Z\"",
+            "2026-10-01T20:00:00+02:00",
+            "2026-10-01 18:00:00z",
+        ] {
+            let server = parse(&anchor("broken.example", until)).unwrap();
+            let entry = server.negative_anchors().iter().next().unwrap();
+            assert_eq!(entry.suffix(), &name("broken.example"), "{until}");
+            assert_eq!(entry.until(), at, "{until}");
+            assert_eq!(entry.note(), None);
+            assert!(
+                entry.probe(),
+                "the probe is on unless the entry says otherwise"
+            );
+        }
+
+        let text = format!(
+            "{}note = \"their key rollover failed\"\nprobe = false\n",
+            anchor("broken.example", "2026-10-01T18:00:00.5Z")
+        );
+        let server = parse(&text).unwrap();
+        let entry = server.negative_anchors().iter().next().unwrap();
+        assert_eq!(entry.until(), at + Duration::from_millis(500));
+        assert_eq!(entry.note(), Some("their key rollover failed"));
+        assert!(!entry.probe());
+    }
+
+    #[test]
+    fn no_negative_anchor_is_permitted_and_means_every_name_validates() {
+        assert!(parse("").unwrap().negative_anchors().is_empty());
+        assert!(
+            parse("negative_trust_anchor = []")
+                .unwrap()
+                .negative_anchors()
+                .is_empty()
+        );
+    }
+
+    /// Each refusal of the file read names the entry and the key, so the operator finds the line.
+    #[test]
+    fn every_negative_anchor_refusal_names_the_entry_and_the_key() {
+        let good = anchor("good.example", "2026-10-01T18:00:00Z");
+        let cases = [
+            (
+                "[[negative_trust_anchor]]\nuntil = 2026-10-01T18:00:00Z\n".to_owned(),
+                "negative_trust_anchor[1].suffix",
+                "is missing",
+            ),
+            (
+                anchor("bad..name", "2026-10-01T18:00:00Z"),
+                "negative_trust_anchor[1].suffix",
+                "is not a name",
+            ),
+            (
+                anchor(".", "2026-10-01T18:00:00Z"),
+                "negative_trust_anchor[1].suffix",
+                "dnssec_validation = false",
+            ),
+            (
+                anchor("GOOD.example.", "2026-11-01T18:00:00Z"),
+                "negative_trust_anchor[1].suffix",
+                "negative_trust_anchor[0] already names",
+            ),
+            (
+                "[[negative_trust_anchor]]\nsuffix = \"x.example\"\n".to_owned(),
+                "negative_trust_anchor[1].until",
+                "is missing",
+            ),
+            (
+                anchor("x.example", "2026-10-01T18:00:00"),
+                "negative_trust_anchor[1].until",
+                "no offset",
+            ),
+            (
+                anchor("x.example", "2026-10-01"),
+                "negative_trust_anchor[1].until",
+                "both a date and a time",
+            ),
+            (
+                anchor("x.example", "18:00:00"),
+                "negative_trust_anchor[1].until",
+                "both a date and a time",
+            ),
+            (
+                anchor("x.example", "\"tomorrow\""),
+                "negative_trust_anchor[1].until",
+                "not a date and time",
+            ),
+            (
+                anchor("x.example", "1969-12-31T23:59:59Z"),
+                "negative_trust_anchor[1].until",
+                "before 1970",
+            ),
+            (
+                anchor("x.example", "\"2026-02-30T18:00:00Z\""),
+                "negative_trust_anchor[1].until",
+                "not a date and time",
+            ),
+            (
+                format!(
+                    "{}note = \"one\\ntwo\"\n",
+                    anchor("x.example", "2026-10-01T18:00:00Z")
+                ),
+                "negative_trust_anchor[1].note",
+                "control character",
+            ),
+        ];
+        for (entry, setting, says) in cases {
+            let error = parse(&format!("{good}{entry}")).expect_err(&entry);
+            assert_eq!(error.setting.as_deref(), Some(setting), "{entry}");
+            assert!(error.to_string().contains(says), "{entry}: {error}");
+        }
+
+        // A key the entry does not have is refused by the file read, with its name.
+        let text = format!("{good}probes = true\n");
+        let error = toml::from_str::<raw::Server>(&text).expect_err("a misspelled key");
+        assert!(error.to_string().contains("probes"), "{error}");
+    }
+
+    /// The first and the last moment the file can name read, and one past either end is refused.
+    #[test]
+    fn until_is_held_to_what_the_file_can_write_back() {
+        for (until, kept) in [
+            ("1970-01-01T00:00:00Z", true),
+            ("1970-01-01T00:30:00+01:00", false),
+            ("9999-12-31T23:59:59.999999999Z", true),
+            ("9999-12-31T23:30:00-01:00", false),
+        ] {
+            let result = parse(&anchor("x.example", until));
+            assert_eq!(result.is_ok(), kept, "{until}: {result:?}");
+        }
+    }
+
+    /// The cap is a cap, and the cap itself is permitted.
+    #[test]
+    fn too_many_negative_anchors_are_refused() {
+        let entry = |at: usize| anchor(&format!("s{at}.example"), "2026-10-01T18:00:00Z");
+        let text: String = (0..=Server::MAX_NEGATIVE_ANCHORS).map(entry).collect();
+        let error = parse(&text).expect_err("one entry past the cap");
+        assert_eq!(error.setting.as_deref(), Some("negative_trust_anchor"));
+        let text: String = (0..Server::MAX_NEGATIVE_ANCHORS).map(entry).collect();
+        assert_eq!(
+            parse(&text).unwrap().negative_anchors().len(),
+            Server::MAX_NEGATIVE_ANCHORS
+        );
+    }
+
+    /// A moment writes back in UTC, and what it writes reads as the same moment.
+    #[test]
+    fn a_moment_writes_back_as_the_same_moment_in_utc() {
+        for (written, back) in [
+            ("2026-10-01T20:00:00+02:00", "2026-10-01T18:00:00Z"),
+            ("2028-02-29T23:59:60Z", "2028-03-01T00:00:00Z"),
+            ("2026-10-01T18:00:00.25Z", "2026-10-01T18:00:00.25Z"),
+            ("1970-01-01T00:00:00Z", "1970-01-01T00:00:00Z"),
+            ("9999-12-31T23:59:59Z", "9999-12-31T23:59:59Z"),
+        ] {
+            let at = moment(Path::new("server.toml"), "until", written).unwrap();
+            assert_eq!(moment_text(at), back, "{written}");
+            assert_eq!(moment(Path::new("server.toml"), "until", back).unwrap(), at);
+        }
+    }
+
+    /// The two date functions are inverses on every day the file can name, at its ends and at the
+    /// turns of the calendar between them.
+    #[test]
+    fn the_civil_calendar_turns_both_ways() {
+        let days = [0, 59, 60, 365, 11_016, 11_017, 20_512, MOMENTS.end - 1];
+        for day in days {
+            let (year, month, day_of_month) = civil_from_days(day);
+            assert_eq!(days_from_civil(year, month, day_of_month), day);
+        }
+        assert_eq!(
+            civil_from_days(11_016),
+            (2000, 2, 29),
+            "2000 is a leap year"
+        );
+        assert_eq!(civil_from_days(MOMENTS.end - 1), (9999, 12, 31));
+        assert_eq!(days_from_civil(10_000, 1, 1), MOMENTS.end);
+    }
+
     /// Both caps are caps, and the cap itself is permitted.
     #[test]
     fn too_many_forwards_and_too_many_destinations_are_refused() {
@@ -2748,6 +3193,16 @@ mod tests {
             [[forward]]
             suffix = \"1.168.192.in-addr.arpa\"
             to = [\"192.168.1.1\"]
+
+            [[negative_trust_anchor]]
+            suffix = \"broken.example\"
+            until = 2026-10-01T20:00:00.125+02:00
+            note = \"their key rollover failed\"
+            probe = false
+
+            [[negative_trust_anchor]]
+            suffix = \"other.example\"
+            until = \"2026-10-02T18:00:00Z\"
         ";
 
         for server in [Server::default(), parse(far_end).unwrap()] {

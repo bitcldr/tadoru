@@ -645,10 +645,10 @@ const SERVER: &str = r#"#: server.toml - how this server resolves.
 
 #: Suffix forwarding {{{
 
-#: Keep this section last in the file, and put every [[forward]] you write at the
-#: end of it. In TOML, a setting written after a [[table]] belongs to that table,
-#: so a store_names below a [[forward]] is a key of the forward and the server
-#: refuses the file.
+#: Keep this section and the next one last in the file, and put every [[forward]]
+#: you write at the end of it. In TOML, a setting written after a [[table]]
+#: belongs to that table, so a store_names below a [[forward]] is a key of the
+#: forward and the server refuses the file.
 
 #: Which names go to a resolver you choose, rather than to the forwarders above.
 #: Each one is a table with a suffix and one or more addresses:
@@ -697,17 +697,51 @@ const SERVER: &str = r#"#: server.toml - how this server resolves.
 #: no chain to the root. A validating resolver reads unsigned data from a zone the
 #: public tree does not hold as bogus, and answers SERVFAIL for every name in it.
 #:
-#: The note says why validation is off. A later release sends it to whoever asks
-#: about a name in the suffix, so write it for a stranger and leave private
-#: information out. 255 bytes at most, no control characters, and only on a
-#: forward that says "insecure". Use a # comment for anything else you want to
-#: write down.
+#: The note says why validation is off. It shows in this file, in the API and in
+#: the log line of a load, and no client receives it. 255 bytes at most, no
+#: control characters, and only on a forward that says "insecure". Use a #
+#: comment for anything else you want to write down.
+#:
+#: "insecure" is for a suffix you forward to a resolver of your own. A public
+#: name whose signatures are broken goes in a [[negative_trust_anchor]] below,
+#: which ends by itself.
 #:
 #: The root is refused as a suffix, because forwarders above is the list for every
 #: name. localhost and invalid are refused as well, because this server has to
 #: answer those two itself. test is allowed.
 #:
 #: This file carries 32 forwards, each with 8 addresses at most.
+
+#: }}}
+
+#: Negative trust anchors {{{
+
+#: A public name whose DNSSEC signatures are broken answers SERVFAIL for every
+#: name under it. A negative trust anchor takes that name out of validation until
+#: a time you give, so its names answer again, without the AD bit:
+#:
+#:     [[negative_trust_anchor]]
+#:     suffix = "broken.example"
+#:     until = 2026-10-01T18:00:00Z
+#:     note = "their key rollover failed, and they expect a fix today"
+#:
+#: suffix is the name, and every name under it is covered. The root is refused,
+#: because dnssec_validation above is the switch for every name. A name that is
+#: never validated is refused too: a zone of your own, a forward with
+#: dnssec = "insecure", or a name this server answers itself, such as home.arpa.
+#:
+#: until is a date, a time of day and an offset, such as Z for UTC. Without an
+#: offset, the time names a different moment in every time zone, so it is
+#: refused. After that moment the entry does nothing, and you delete it.
+#:
+#: note is optional, with the same rules as the note of a forward. probe is
+#: optional and true by default. With probe on, a later release will end the
+#: entry early once the names validate again.
+#:
+#: This release reads these entries and checks them. Answering through one
+#: arrives in a later release.
+#:
+#: This file carries 32 entries, one per suffix.
 
 #: }}}
 "#;
@@ -1183,7 +1217,7 @@ mod tests {
         // every setting and an operator reads `[]` there. `raw::forward_keys` is what holds the
         // manual page to its four keys, so leaving it out here hides nothing.
         let mut named = keys(&to_text(&raw::Server::from(&Server::default())));
-        named.retain(|key| key != "forward");
+        named.retain(|key| key != "forward" && key != "negative_trust_anchor");
         assert_eq!(
             keys(&text),
             named,

@@ -244,6 +244,46 @@ A loop with one end elsewhere is the case nothing catches. If your router forwar
 to this server, each side waits for the other. The log says the forward timed out, and the section
 above says where to look.
 
+## A `[[negative_trust_anchor]]` the server will not take
+
+Each refusal names the entry by its place in `server.toml`, counting from zero, and the key inside
+it. So `negative_trust_anchor[0].until` is the `until` of the first entry.
+
+```
+ariadne: ./data/config/server.toml, setting negative_trust_anchor[0].until: is "2026-10-01T18:00:00", and it has no offset, so it names a different moment in every time zone. Write a date, a time and an offset, such as 2026-10-01T18:00:00Z
+```
+
+These refusals come from `server.toml` alone, so `ariadne config validate` reports them:
+
+| The refusal says                           | What to change                                              |
+| ------------------------------------------ | ----------------------------------------------------------- |
+| `holds 33 entries`                         | Delete entries that ended. A file carries 32 at most        |
+| `is missing`                               | Write the `suffix` or the `until` that the entry lacks      |
+| `is not a name`                            | The suffix. Write one domain name                           |
+| `is the root`                              | Use `dnssec_validation = false` to stop validation for all  |
+| `already names that suffix`                | Delete one of the two entries with the same suffix          |
+| `it has no offset`                         | Add an offset to `until`, such as `Z` for UTC               |
+| `it needs both a date and a time of day`   | Add a time of day to `until`                                |
+| `that is not a date and time`              | Write `until` as a date, a time and an offset               |
+| `that is before 1970 or after 9999`        | Write an `until` between those years                        |
+| `holds a control character`                | The note. Write one line of plain text                      |
+
+A note over 255 bytes is refused with a message that gives its size. Write one sentence, and put
+the rest in a `#` comment.
+
+One more refusal needs the zones beside the file. It comes from `ariadne config validate` with no
+file named, and from any change you apply:
+
+```
+ariadne: ./data/config/server.toml, setting negative_trust_anchor[0].suffix: is inside the zone home, whose name is home.arpa., and this server validates none of those answers. So the entry never acts
+```
+
+The entry is refused because no answer under it goes through validation, so it changes
+nothing. That is true of a zone of your own and of a `[[forward]]` with `dnssec = "insecure"`. It
+is true too of a name this server answers itself, such as `home.arpa`. A `[[forward]]` answers
+before those names. So where a forward with `dnssec = "validate"` takes the name, the entry is
+accepted. Delete an entry that is refused.
+
 ## A forwarded suffix that answers nothing
 
 Every name under one suffix answers SERVFAIL, and the rest of DNS works. The destination of that
