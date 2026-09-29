@@ -572,9 +572,10 @@ The joint review of the phase settled these. Each file states its own half.
       not this file's. And a CD query counts nothing, because it is not validated. It also found
       that the store of tailored answers dropped the state, so an answer of one network skipped the
       gate. That store keeps the state now.
-- [ ] The two texts on codes 5 and 14. `Clock::grace_text` and `Clock::refusal_text` hold them,
+- [x] The two texts on codes 5 and 14. `Clock::grace_text` and `Clock::refusal_text` hold them,
       and `Validation::extended_error` picks them. They reach the wire with the `pipeline` task of
-      `06-extended-dns-errors.md`.
+      `06-extended-dns-errors.md`. What was built: `written` reads the gate again for an answer
+      the gate made. A CD client gets no code, because the gate did not act for it.
 - [x] A hit on an entry the gate made is a miss once grace ends, and gets no stale window.
       `DnsService::decided` reads the verdict once for such a hit, which is one comparison, and the
       stale read drops such an entry. With validation off nothing made one, so a stored entry of an

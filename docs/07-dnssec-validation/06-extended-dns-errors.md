@@ -149,9 +149,9 @@ it drops a record. `core` turns a validation state into a code. `pipeline` decid
 and puts them all on the response. `state` keeps the codes in the query log row, and `api` returns
 them.
 
-Part of this landed. The option, the writer, the mapping in `core`, and codes 4, 15, 18 and 20 on
-the wire are built. The other codes of the table below are not sent yet, and the tasks list them. So
-[RFC 8914](https://datatracker.ietf.org/doc/html/rfc8914) is `partial` in the index.
+Part of this landed. The option, the writer and the mapping in `core` are built. The validation
+codes and codes 3, 4, 15, 18, 19 and 20 go on the wire. Code 33 is not sent yet, and the tasks list
+it. So [RFC 8914](https://datatracker.ietf.org/doc/html/rfc8914) is `partial` in the index.
 
 ### The option in `dns-proto`
 
@@ -427,9 +427,9 @@ are today. `Answer::with_extended` pushes a code with no text:
 - `ask_elsewhere` pushes code 20 on the REFUSED for RD clear. It also pushes code 20 on the
   NXDOMAIN it returns where no upstream exists at all. That NXDOMAIN stays as it is, and the code
   says what it means: this server holds no zone for the name, and has nobody to ask.
-- `from_cache` pushes code 3 or 19 where the source is `Source::Stale`, and the validation code of
-  the answer it builds.
-- The resolution, forwarded or walked, pushes the validation code of the answer it returns.
+- `from_cache` pushes code 3 or 19 where the source is `Source::Stale`.
+- `written` pushes the validation code in front of the others, with `validation_code`, for every
+  answer that is not `Source::Local` or `Source::Blocked`.
 
 Code 33 is the one code `handle` adds, just before it writes. It is a fact about the policy and
 about the resolution together, so it has its own section below.
@@ -437,6 +437,12 @@ about the resolution together, so it has its own section below.
 `handle` then writes the whole list into the OPT record, with `Edns::with_extended_errors`, right
 after it sets the client subnet option. The `failure` response, which replaces an answer that did
 not serialize, carries none.
+
+The plan put the validation code in `from_cache` and in the resolution, forwarded and walked. It
+moved to `written`, because two facts of the client decide it. The first is the CD bit: the clock
+gate does not act for a client with CD set, so that client gets no code for the clock. The second
+is the response code the gate left, which picks code 5 or code 14. Both are known only as the
+answer is written for one client. One place also covers the cache, the forwarder and the walk.
 
 An answer shared by the single flight carries its codes to every waiter. That is correct, because
 each waiter gets the same resolution. A waiter's own codes, such as a block by the second test, are
@@ -781,13 +787,13 @@ SERVFAIL.
 - [x] Code 18 on the REFUSED of `decide` for a client outside `allow_recursion`, over a connection
       only. Code 20 on the
       REFUSED of `ask_elsewhere` for RD clear, and on its NXDOMAIN where no upstream exists.
-- [ ] Codes 3 and 19 in `from_cache` for `Source::Stale`. Tick the task for them in
+- [x] Codes 3 and 19 in `from_cache` for `Source::Stale`. Tick the task for them in
       `06-advanced-cache/01-serve-stale.md` in the same commit.
-- [ ] The validation code in `from_cache` and on the answer of a resolution, forwarded and walked
+- [x] The validation code in `from_cache` and on the answer of a resolution, forwarded and walked
       (needs `01-chain-of-trust.md`). A query with CD set gets no code for
       `Indeterminate(Undecided::Clock)`, because the gate gives it none (`05-clock-sanity-gate.md`).
       `Validation::extended_error` does not know the CD bit, so its caller skips that state, and a
-      test holds it.
+      test holds it. Built in `written`, which covers all three, as the Design section says.
 - [ ] Code 33 in `handle`, from `Answer::passed` and from `NegativeAnchors::covering` over the names
       of `chain_of`, never for a name a zone of this server answers. The text is the suffix, the
       end time and the note, and the suffix is the kept part (needs `04-trust-anchors.md`).
