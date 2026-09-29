@@ -133,7 +133,7 @@ impl<'e> Chain<'e> {
         }
         budget
             .hash(u32::from(self.iterations) + 1)
-            .map_err(|_| Unproven::Budget)?;
+            .map_err(Unproven::Budget)?;
         let hash = nsec3_hash(name, self.salt, self.iterations).ok_or(Unproven::Missing)?;
         self.memo.insert(key, hash);
         Ok(hash)

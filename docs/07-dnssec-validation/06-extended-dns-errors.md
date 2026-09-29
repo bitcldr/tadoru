@@ -463,6 +463,15 @@ response code says which of the two the gate gave, by the rule of that file. For
 gets code 5. An answer that goes out as SERVFAIL is the gate's refusal of a name outside the grace
 names, and it gets code 14. The method reads no other state for the choice.
 
+`Clock::grace_text` and `Clock::refusal_text` hold the four texts of `05-clock-sanity-gate.md`,
+beside the verdicts they name. Under `Synchronized` or `Assumed`, both texts are empty. The gate
+makes no clock state then, so the code of such a state goes out with no text.
+
+`Fault::Budget` carries its bound as `CryptoLimit`, so the text of code 6 can name it. The type was
+`Limit` in `resolver`, and it moved to `core` because `Fault` is there. `Unproven::Budget` carries
+the bound too. A budget latches the first bound it reaches, so a denial can end on `calls` as well
+as on `hashes`. Each bound has its own literal text, and no answer allocates for it.
+
 The mapping, variant by variant:
 
 | State                                                                                                | Code                                                            | Text                                                                 |
@@ -481,7 +490,7 @@ The mapping, variant by variant:
 | `Bogus(Fault::RrsigsMissing)`                                                                        | 10                                                              |                                                                      |
 | `Bogus(Fault::NoZoneKey)`                                                                            | 11                                                              |                                                                      |
 | `Bogus(Fault::NsecMissing)`                                                                          | 12                                                              |                                                                      |
-| `Bogus(Fault::Budget)`                                                                               | 6                                                               | `validation stopped at the work limit of this server:` and the limit |
+| `Bogus(Fault::Budget(limit))`                                                                        | 6                                                               | `validation stopped at the work limit of this server:` and the limit |
 | `Bogus(Fault::Signature)`, `Bogus(Fault::SignerOutside)`, and a denial that fails for another reason | 6                                                               |                                                                      |
 | `Indeterminate(Undecided::Anchor)`                                                                   | 5                                                               |                                                                      |
 | `Indeterminate(Undecided::Clock)`, answered with data                                                | 5                                                               | The grace text of `05-clock-sanity-gate.md` for the `Clock`          |
@@ -731,13 +740,15 @@ SERVFAIL.
       with three errors and a client subnet option gives it a start.
 - [x] A fuzz target `extended_error_parse` in `crates/dns-proto/fuzz`, with seeds, in the matrix of
       `.github/workflows/ci.yml` and `fuzz-scheduled.yml`, and in the target list of `AGENTS.md`.
-- [ ] `core`: `Validation::extended_error`, a `match` with no wildcard arm, and one test per row of
+- [x] `core`: `Validation::extended_error`, a `match` with no wildcard arm, and one test per row of
       the mapping (needs the states from `01-chain-of-trust.md` and `Clock` from
-      `05-clock-sanity-gate.md`).
+      `05-clock-sanity-gate.md`). `Fault::Budget` carries its `CryptoLimit` for the text of code 6.
 - [ ] `pipeline`: `Answer::extended` and `Answer::passed`, empty in `Answer::code` and in every
       constructor. `handle` writes the codes into the OPT record after the client subnet option. A
       test holds that a query with no OPT record gets none, and that a code changes no response
-      code and no flag.
+      code and no flag. A query with CD set gets no code for `Indeterminate(Undecided::Clock)`,
+      because the gate gives it none (`05-clock-sanity-gate.md`). `Validation::extended_error`
+      does not know the CD bit, so `handle` skips that state, and a test holds it.
 - [ ] Code 4 or 15 in `Answer::blocked`, `built_in_answer` and `cloaked`, chosen by whether the
       answer holds records, with the report as text where `block_report` is on. The text is built
       only where the query carries an OPT record. The blocked path measured before and after, with

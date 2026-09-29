@@ -11,7 +11,7 @@
 
 use core::cmp::Ordering;
 
-use ariadne_core::{Evidence, Fault, RecordSet, Unsigned, Validation};
+use ariadne_core::{CryptoLimit, Evidence, Fault, RecordSet, Unsigned, Validation};
 use dns_proto::{Name, Nsec, RData, RecordType, Ttl};
 
 use crate::keys::ZoneKeys;
@@ -89,8 +89,8 @@ pub enum Unproven {
     MixedParameters,
     /// NSEC3 with more iterations than the bound, whose signature passed.
     Iterations(u16),
-    /// The resolution spent its hash budget before the proof ended.
-    Budget,
+    /// The resolution's crypto budget stopped the proof, at this bound.
+    Budget(CryptoLimit),
 }
 
 /// The sets of the evidence that prove a claim, if their signatures pass, and what they then
@@ -411,7 +411,7 @@ pub fn validation(outcome: &Result<Proof, Unproven>) -> Validation {
         Ok(Proof::Proven { .. }) => Validation::Secure,
         Ok(Proof::OptOut { .. }) => Validation::Insecure(Unsigned::OptOut),
         Err(Unproven::Iterations(_)) => Validation::Insecure(Unsigned::Iterations),
-        Err(Unproven::Budget) => Validation::Bogus(Fault::Budget),
+        Err(Unproven::Budget(limit)) => Validation::Bogus(Fault::Budget(*limit)),
         Err(_) => Validation::Bogus(Fault::NsecMissing),
     }
 }
@@ -1356,8 +1356,8 @@ pub(crate) mod tests {
             Validation::Insecure(Unsigned::Iterations)
         );
         assert_eq!(
-            validation(&Err(Unproven::Budget)),
-            Validation::Bogus(Fault::Budget)
+            validation(&Err(Unproven::Budget(CryptoLimit::Calls))),
+            Validation::Bogus(Fault::Budget(CryptoLimit::Calls))
         );
         assert_eq!(
             validation(&Err(Unproven::Contradicted)),
@@ -1722,7 +1722,7 @@ pub(crate) mod tests {
         let found = plan(Claim::NoName { name: &asked }, &zone, &mut budget);
         assert_eq!(
             found.unwrap_err(),
-            Unproven::Budget,
+            Unproven::Budget(CryptoLimit::Hashes),
             "the proof needs more than three hashes"
         );
     }

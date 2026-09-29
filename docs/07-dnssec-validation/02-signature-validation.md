@@ -468,7 +468,7 @@ impl CandidateKeys {
         anchor: &Dnskey<'_>,
         now: SerialTime,
         budget: &mut CryptoBudget,
-    ) -> Result<bool, Limit>;
+    ) -> Result<bool, CryptoLimit>;
 }
 ```
 
@@ -722,7 +722,7 @@ pub enum Unverified {
     /// A signature reached ring and failed.
     Invalid,
     /// A bound was reached before any signature verified. See "The bounds".
-    Spent(Limit),
+    Spent(CryptoLimit),
 }
 ```
 
@@ -787,7 +787,7 @@ equality reads it.
 Review of `authenticate` and `revocation` found five more. `CandidateKeys` keeps the DNSKEY set
 it was read from, so neither call takes a set. A caller cannot check one set and take the keys of
 another. The matches consume the candidates and return `EntryKeys` with them inside, so the
-positions of one set cannot mark the keys of another. `revocation` answers `Err(Limit)` where a
+positions of one set cannot mark the keys of another. `revocation` answers `Err(CryptoLimit)` where a
 bound ended the check. Signatures planted before the real one can spend the set's calls, and a
 "no" keeps a revoked anchor in use. `check` tests the signer before it looks for keys. And
 `revocation` tries every revoked key with the anchor's public key, because two can differ in their
@@ -872,16 +872,19 @@ pub struct CryptoBudget { limits: CryptoLimits, calls: u32, failures: u32, hashe
 impl CryptoBudget {
     /// Reserve `count` SHA-1 calls for NSEC3 hashing. One hash of a name costs its iterations plus
     /// one. `Err` where the reservation passes `hashes`, and then nothing is charged.
-    pub fn hash(&mut self, count: u32) -> Result<(), Limit>;
+    pub fn hash(&mut self, count: u32) -> Result<(), CryptoLimit>;
 }
 
+/// In `ariadne_core`, beside `Fault`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Limit { PerSet, Calls, Failures, Hashes }
+pub enum CryptoLimit { PerSet, Calls, Failures, Hashes }
 ```
 
 The first three bounds are this file's. `hashes` is here because one budget covers all the crypto a
-resolution spends, and one `Limit` names every bound. `03-denial-of-existence.md` owns the number
-and the calls that charge it. A signature check never charges `hashes`, and an NSEC3 hash never
+resolution spends, and one `CryptoLimit` names every bound. `CryptoLimit` is in `core`, because
+`Fault::Budget` carries it and the text of Extended DNS Error 6 names it. It was `Limit` in
+`resolver` until `06-extended-dns-errors.md` needed the bound in the state.
+`03-denial-of-existence.md` owns the number and the calls that charge it. A signature check never charges `hashes`, and an NSEC3 hash never
 charges `calls`.
 
 The rules:
@@ -1022,7 +1025,7 @@ part named here. RFC 9905 is the exception, and it is `done`.
 - A key store that keeps a `ZoneKeys` per zone, built by `authenticate`, and rebuilt from a secure
   cached set with `ZoneKeys::from_secure`.
 - One `CryptoBudget` per resolution, carried in `Walk`, and one per forwarded question. `Bound` of
-  `walk.rs` gains a variant for `Limit`, or `Walk` reports it next to `Bound`. That file decides.
+  `walk.rs` gains a variant for `CryptoLimit`, or `Walk` reports it next to `Bound`. That file decides.
 - The mapping from `DsMatch` and `Unverified` to the states of `01-chain-of-trust.md`. This file
   proposes the table below. `DsMatch::Matched(EntryKeys)` goes to `authenticate`, and
   `ZoneKeys::verify` answering `Verified` makes the set Secure.
@@ -1042,7 +1045,7 @@ part named here. RFC 9905 is the exception, and it is `done`.
 | `Unverified::Invalid`, `Unverified::Malformed`                                         | `Bogus(Fault::Signature)`       |
 | `Unverified::Expired`                                                                  | `Bogus(Fault::Expired)`         |
 | `Unverified::NotYetValid`                                                              | `Bogus(Fault::NotYetValid)`     |
-| `Unverified::Spent`                                                                    | `Bogus(Fault::Budget)`          |
+| `Unverified::Spent(limit)`                                                             | `Bogus(Fault::Budget(limit))`   |
 
 **From `03-denial-of-existence.md`:**
 
@@ -1136,10 +1139,10 @@ part named here. RFC 9905 is the exception, and it is `done`.
       `dead_code` allowance on `mod crypto` in `crates/resolver/src/lib.rs`.
 - [x] `CandidateKeys::authenticate` building `ZoneKeys`, the revoked key refused there, and
       `CandidateKeys::revocation` for `04-trust-anchors.md`.
-- [x] `CryptoLimits`, `CryptoBudget` and `Limit`, reserved before each call, and the resolution that
-      stops validating after a bound (needs `Walk` to carry them, from `01-chain-of-trust.md`).
-      `CryptoBudget::hash` and `Limit::Hashes` land in the same commit, with the default of 2400
-      from `03-denial-of-existence.md`. A test holds that a hash never charges `calls`.
+- [x] `CryptoLimits`, `CryptoBudget` and `CryptoLimit`, reserved before each call, and the
+      resolution that stops validating after a bound (needs `Walk` to carry them, from
+      `01-chain-of-trust.md`). `CryptoBudget::hash` and `CryptoLimit::Hashes` land in the same
+      commit, with the default of 2400 from `03-denial-of-existence.md`. A test holds that a hash never charges `calls`.
       The types, the reservation, the stop after a bound and the hash landed with
       `ZoneKeys::verify`, with their tests. The resolution that carries one budget landed with the
       walk's driver of `01-chain-of-trust.md`. `Iteration::resolve` holds one `CryptoBudget`. Each
