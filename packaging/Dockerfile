@@ -8,6 +8,11 @@
 FROM rust:1-bookworm AS build
 WORKDIR /src
 COPY . .
+# The time of the commit this image builds, which the build script reads for the clock floor. The
+# context holds no `.git`, so the workflow passes it: `--build-arg SOURCE_DATE_EPOCH=$(git log -1
+# --format=%ct)`. Without it the floor comes from the clock of this build alone. Both are safe. The
+# commit time gives every build of one commit the same floor.
+ARG SOURCE_DATE_EPOCH
 # `--locked` so the image builds the dependency versions this repository tested, rather than
 # whatever is newest on the day somebody builds it.
 RUN cargo build --release --locked --bin ariadne

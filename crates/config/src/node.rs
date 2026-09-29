@@ -461,7 +461,7 @@ impl Default for Node {
             // directory the kernel clears at every boot. chrony writes none, and the manual shows a
             // unit that creates one. One default on every platform, because the file is a fact
             // about the machine rather than about the build: where it never appears, the window
-            // ends and the verdict is `Assumed`, which an empty string gives at once.
+            // ends and the verdict is `Assumed`, which `clock_grace_minutes = 0` gives at once.
             clock_synchronized_file: Some(std::path::PathBuf::from(
                 "/run/systemd/timesync/synchronized",
             )),

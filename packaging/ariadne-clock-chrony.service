@@ -1,0 +1,55 @@
+# The witness file for chrony. Install it at /etc/systemd/system/ariadne-clock-chrony.service on a
+# machine whose time client is chrony, and enable it. systemd-timesyncd needs none of this, because
+# it writes its own file.
+#
+# chrony writes no file when it sets the clock. This unit waits until it did, and then creates
+# /run/ariadne-clock/synchronized. Name that file in node.toml:
+#
+#     clock_synchronized_file = "/run/ariadne-clock/synchronized"
+#
+# /run is empty at every boot, so the file never says that a clock of an earlier boot was right.
+
+[Unit]
+Description=Tell Ariadne that chrony set the clock
+Documentation=https://github.com/bitcldr/ariadne
+After=chronyd.service chrony.service
+Wants=chronyd.service chrony.service
+# No Before=ariadne.service, and nothing in ariadne.service waits for this unit. The server can be
+# the resolver chrony asks for the names of its time servers. So a server that waits for the time
+# waits for itself.
+
+[Service]
+# Simple rather than oneshot. A boot target waits for a oneshot unit to end, and this one ends only
+# when chrony set the clock, which is later than a boot needs to wait for.
+Type=simple
+# No limit on the tries, and a correction under one second. Unlimited tries are 0, and chronyc
+# asks again every 10 seconds. One shell line, because an ExecStartPost of a simple unit runs when
+# the process starts, not when it ends. So a touch there comes before the clock is set.
+# `-h` names the local UDP port of chronyd. Its Unix socket needs a directory this unit cannot
+# write. A chrony.conf with `cmdport 0` closes that port, and then the file never appears.
+ExecStart=/bin/sh -c 'chronyc -h 127.0.0.1,::1 waitsync 0 1 && exec touch /run/ariadne-clock/synchronized'
+# The unit stays active after chronyc exits, so systemd keeps its runtime directory, and the file
+# with it.
+RemainAfterExit=yes
+RuntimeDirectory=ariadne-clock
+RuntimeDirectoryMode=0755
+# Kept across a restart of this unit, until the next boot empties /run. A container mounts this
+# directory, and a mount holds the directory it found at the start. A directory made again after a
+# restart is one that container never sees.
+RuntimeDirectoryPreserve=yes
+# A chronyd that is not running yet makes chronyc exit with an error. The unit then tries again.
+Restart=on-failure
+RestartSec=10s
+
+# Root with no capability, rather than a dynamic user, because systemd moves a preserved runtime
+# directory of a dynamic user somewhere else. chronyd answers this question on its local UDP port
+# to any local process, so the unit needs no capability.
+CapabilityBoundingSet=
+NoNewPrivileges=true
+ProtectSystem=strict
+ProtectHome=true
+PrivateTmp=true
+PrivateDevices=true
+
+[Install]
+WantedBy=multi-user.target
