@@ -606,6 +606,10 @@ pub enum Fault {
     NoZoneKey,
     /// A DNSKEY record has the key tag and the algorithm of a DS record, and not its digest.
     DsMismatch,
+    /// The only DNSKEY record that matches a DS record is an RSA key outside 1024 to 4096 bits,
+    /// and this is its size in bits. Bogus rather than Insecure, so an on-path attacker cannot make
+    /// the zone accept any answer (`07-dnssec-validation/02-signature-validation.md`).
+    KeySize(u32),
     /// The Signer's Name is not a zone that holds the set.
     SignerOutside,
     /// A denial whose NSEC or NSEC3 records do not prove it (`03-denial-of-existence.md`).
@@ -613,6 +617,11 @@ pub enum Fault {
     /// A bound on the crypto work was reached before the check ended, and this is the bound
     /// (ADR-048).
     Budget(CryptoLimit),
+}
+
+/// The extra text of code 9 for [`Fault::KeySize`], which names the size of the key.
+fn key_size_text(bits: u32) -> String {
+    format!("the key that matches the DS record is an RSA key of {bits} bits, outside 1024 to 4096")
 }
 
 /// A bound on the crypto work of one resolution (`07-dnssec-validation/02-signature-validation.md`).
@@ -661,6 +670,7 @@ impl Fault {
             Self::DnskeyMissing => "dnskey_missing",
             Self::NoZoneKey => "no_zone_key",
             Self::DsMismatch => "ds_mismatch",
+            Self::KeySize(_) => "key_size",
             Self::SignerOutside => "signer_outside",
             Self::NsecMissing => "nsec_missing",
             Self::Budget(_) => "budget",
@@ -727,8 +737,9 @@ impl Validation {
     /// A `match` with no wildcard arm, on the state and on each reason. A new reason then fails to
     /// compile until it names its code, or says it has none. `clock` picks the text of codes 5 and
     /// 14. `rcode` says which of the two the clock gate gave: SERVFAIL is its refusal, and an answer
-    /// with its data is a grace answer. Each text is a `&'static str`, so the answer allocates
-    /// nothing for it.
+    /// with its data is a grace answer. Each text but that of `KeySize` is a `&'static str`, so the
+    /// answer allocates nothing for it. The text of `KeySize` names the size of the key, so the
+    /// answer builds it.
     pub fn extended_error(self, clock: Clock, rcode: Rcode) -> Option<ExtendedError<'static>> {
         let (code, text) = match self {
             Self::Unchecked | Self::Secure => return None,
@@ -746,6 +757,11 @@ impl Validation {
                 // The key tag and the algorithm match and the digest does not, so no key matches
                 // the DS set (RFC 8914 section 4.10).
                 Fault::DnskeyMissing | Fault::DsMismatch => (InfoCode::DNSKEY_MISSING, ""),
+                // No key this server can use matches the DS set, and the text says why.
+                Fault::KeySize(bits) => {
+                    let text = key_size_text(bits);
+                    return Some(ExtendedError::new(InfoCode::DNSKEY_MISSING).with_text(text));
+                }
                 Fault::RrsigsMissing => (InfoCode::RRSIGS_MISSING, ""),
                 Fault::NoZoneKey => (InfoCode::NO_ZONE_KEY_BIT_SET, ""),
                 Fault::NsecMissing => (InfoCode::NSEC_MISSING, ""),
@@ -1062,6 +1078,7 @@ mod tests {
             Fault::DnskeyMissing,
             Fault::NoZoneKey,
             Fault::DsMismatch,
+            Fault::KeySize(768),
             Fault::SignerOutside,
             Fault::NsecMissing,
             Fault::Budget(CryptoLimit::PerSet),
@@ -1130,6 +1147,15 @@ mod tests {
             (
                 Validation::Bogus(Fault::DsMismatch),
                 Some((9, String::new())),
+            ),
+            (
+                Validation::Bogus(Fault::KeySize(768)),
+                Some((
+                    9,
+                    "the key that matches the DS record is an RSA key of 768 bits, outside 1024 to \
+                     4096"
+                        .to_owned(),
+                )),
             ),
             (
                 Validation::Bogus(Fault::RrsigsMissing),

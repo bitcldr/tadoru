@@ -1090,7 +1090,12 @@ impl Chase {
             }
             DsMatch::Unsupported(UnsupportedWhy::Digest(_)) => Zone::Insecure(Unsigned::Digest),
             DsMatch::Unmatched(Unmatched::NotZoneKey) => Zone::Bogus(Fault::NoZoneKey),
-            DsMatch::Unmatched(_) => Zone::Bogus(Fault::DsMismatch),
+            DsMatch::Unmatched(Unmatched::KeySize(bits)) => Zone::Bogus(Fault::KeySize(bits)),
+            DsMatch::Unmatched(Unmatched::DigestMismatch) => Zone::Bogus(Fault::DsMismatch),
+            // No key this server can use has the digest of a DS record.
+            DsMatch::Unmatched(
+                Unmatched::NoKey | Unmatched::Revoked | Unmatched::Malformed | Unmatched::Algorithm,
+            ) => Zone::Bogus(Fault::DnskeyMissing),
         };
         Ok((state, Some(ds_lives), Some(parent)))
     }
@@ -2081,7 +2086,27 @@ mod tests {
         let ds = world.root.sign(vec![wrong]);
         world.answer("example", RecordType::DS, ds);
         let (verdict, _) = world.judge(&www(&world), Speaker::Resolver);
-        assert_eq!(verdict.validation, Validation::Bogus(Fault::DsMismatch));
+        assert_eq!(
+            verdict.validation,
+            Validation::Bogus(Fault::DnskeyMissing),
+            "no key has the tag of the DS"
+        );
+
+        let mut world = World::new();
+        let RData::Ds(good) = world.example.ds().rdata else {
+            unreachable!()
+        };
+        let mut digest = good.digest().to_vec();
+        digest[0] ^= 0xFF;
+        let changed = Ds::new(good.key_tag(), good.algorithm(), good.digest_type(), digest);
+        let ds = world.root.sign(vec![record("example", RData::Ds(changed))]);
+        world.answer("example", RecordType::DS, ds);
+        let (verdict, _) = world.judge(&www(&world), Speaker::Resolver);
+        assert_eq!(
+            verdict.validation,
+            Validation::Bogus(Fault::DsMismatch),
+            "a key has the tag, and not the digest"
+        );
 
         let mut world = World::new();
         let RData::Ds(good) = world.example.ds().rdata else {
@@ -2097,6 +2122,39 @@ mod tests {
         world.answer("example", RecordType::DS, ds);
         let (verdict, _) = world.judge(&www(&world), Speaker::Resolver);
         assert_eq!(verdict.validation, Validation::Insecure(Unsigned::Digest));
+    }
+
+    /// A DS that names an RSA key of 768 bits makes the zone Bogus with its own fault, so the
+    /// Extended DNS Error can name the size. The first version gave `DsMismatch`, which says
+    /// nothing of the size. Found by the troubleshooting task.
+    #[test]
+    fn a_ds_that_names_a_short_rsa_key_is_key_size() {
+        use crate::crypto::digest;
+        use dns_proto::{Algorithm, Dnskey, DnskeyFlags};
+
+        let mut world = World::new();
+        let short = Dnskey::new(
+            DnskeyFlags::new(257),
+            3,
+            Algorithm::RSASHA256,
+            [&[3, 1, 0, 1][..], &[0xFF; 96]].concat(),
+        );
+        let key = record("example", RData::Dnskey(short.clone()));
+        let mut data = Vec::new();
+        name("example").write_canonical(&mut data);
+        key.rdata.write(&mut data);
+        let computed = digest(DigestType::SHA256, &data).unwrap();
+        let ds = Ds::new(
+            short.key_tag(),
+            Algorithm::RSASHA256,
+            DigestType::SHA256,
+            computed.as_ref().to_vec(),
+        );
+        let signed = world.root.sign(vec![record("example", RData::Ds(ds))]);
+        world.answer("example", RecordType::DS, signed);
+        world.answer("example", RecordType::DNSKEY, vec![key]);
+        let (verdict, _) = world.judge(&www(&world), Speaker::Resolver);
+        assert_eq!(verdict.validation, Validation::Bogus(Fault::KeySize(768)));
     }
 
     /// NXDOMAIN proved by one NSEC that covers the name and the wildcard, with the SOA checked. The
