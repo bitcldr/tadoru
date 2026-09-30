@@ -1466,9 +1466,12 @@ The order is the build order. Each line is one commit.
       store. Tests of `written` cover a fresh, a stale and an opt-out answer, with NSEC records.
       The walk, the stale read and an NSEC3 proof take the same code, with no test of their own.
 - [x] The snapshot leaves out a set that carries a proof, with a test. The memory keeps the proof.
-- [ ] `manual/dnssec.md`, a new page on what AD, CD and a Bogus SERVFAIL mean to a client, in the
+- [x] `manual/dnssec.md`, a new page on what AD, CD and a Bogus SERVFAIL mean to a client, in the
       tables of `manual/README.md` and of the repository `README.md`. The other files of the phase
-      add their sections to it.
+      add their sections to it. The trust anchors, the clock gate and the negative trust anchors
+      already have sections in the configuration and troubleshooting pages. The page links to
+      them. Three passages there said that DO or CD skips the cache. That is true only on a route
+      that does not validate, and the same commit corrects them.
 - [x] `02-forwarder-and-cache/01-upstream-client.md`: the flag table says what goes out with
       validation on, in the same commit as `Request::to_query`.
 - [ ] The descriptions of `resolver`, `cache` and `dns-proto` in their `Cargo.toml` name what each

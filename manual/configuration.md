@@ -95,8 +95,8 @@ client costs this server a read of the list and nothing more.
 
 A client on the list that clears the RD bit asks for this server's own data alone. It gets an
 answer from a zone or from the cache, and REFUSED for any other name. This server does not
-forward or walk for it. A query that also sets the CD or the DO bit skips the cache, so it gets
-REFUSED for any name outside a zone.
+forward or walk for it. On a route that does not check signatures, a query that also sets the CD
+or the DO bit skips the cache. So it gets REFUSED for any name outside a zone.
 
 If your provider gives you IPv6, add your own prefix. A house with a routed prefix has
 global addresses on the inside, and no default can guess which prefix yours is:
@@ -281,10 +281,11 @@ A `missing` key is one that the last validated set did not hold.
 ### Answering through an outage
 
 When every upstream stops answering, the server keeps answering the names it already knows.
-This covers an ordinary query. A query with DNSSEC OK, Checking Disabled or RD clear, and an
-answer tailored to one client network, gets no old answer. An
-answer past its time to live stays in the cache for `stale_ttl`, three days by default. A query
-for such a name waits `stale_max_wait_ms` for a fresh answer. If none comes, the query gets the
+This covers a query with DNSSEC OK or Checking Disabled too. A query with RD clear gets no old
+answer, and neither does an answer tailored to one client network. On a route that does not check
+signatures, a query with DNSSEC OK or Checking Disabled gets no old answer either. An answer
+past its time to live stays in the cache for `stale_ttl`, three days by default. A query for such
+a name waits `stale_max_wait_ms` for a fresh answer. If none comes, the query gets the
 old answer, with a time to live of `stale_answer_ttl`. Where the wait ran out first, the fresh
 attempt goes on behind it, and a success updates the cache.
 
