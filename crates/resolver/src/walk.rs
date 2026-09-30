@@ -8,6 +8,7 @@
 //! See `docs/05-recursive-resolver/01-iterative-resolution.md`.
 
 use std::net::SocketAddr;
+use std::time::Instant;
 
 use dns_proto::{Name, Question, Record, RecordType};
 
@@ -107,6 +108,10 @@ pub struct Walk {
     /// replies is held to the most specific network any of them named
     /// (`05-recursive-resolver/08-ecs.md`).
     subnet_scope: Option<u8>,
+    /// When the earliest reply arrived whose records the answer holds, or `None` where none did.
+    /// A time to live counts from the time a reply arrived (RFC 1035 section 3.2.1). The answer
+    /// joins records from several replies, so the earliest one holds for all of them.
+    arrived: Option<Instant>,
     /// The count of flushes this resolution started under, where the walk is given the count
     /// (`06-advanced-cache/04-cache-api.md`). A write the walk makes after the count moved is
     /// dropped.
@@ -122,6 +127,7 @@ impl Walk {
             fell_back: false,
             sent: Vec::new(),
             subnet_scope: None,
+            arrived: None,
             seen: None,
         }
     }
@@ -147,6 +153,24 @@ impl Walk {
     /// The widest SCOPE a reply to this resolution returned, or `None` where none came back.
     pub const fn subnet_scope(&self) -> Option<u8> {
         self.subnet_scope
+    }
+
+    /// Record the time a reply arrived whose records go into the answer, or the time the walk read
+    /// them from the cache.
+    pub fn note_arrived(&mut self, at: Instant) {
+        self.arrived = Some(self.arrived.map_or(at, |held| held.min(at)));
+    }
+
+    /// When the earliest reply arrived whose records the answer holds, or `None` where none did.
+    pub const fn arrived(&self) -> Option<Instant> {
+        self.arrived
+    }
+
+    /// Put back the time `arrived` gave before a nested walk. A nested walk asks for the address of
+    /// a server or for a set the chase needs, and its records do not go into the answer. Found by
+    /// review: the first version kept the time of a nested reply, which is earlier than the answer.
+    pub fn restore_arrived(&mut self, held: Option<Instant>) {
+        self.arrived = held;
     }
 
     pub const fn spent(&self) -> Spent {
@@ -359,6 +383,19 @@ mod tests {
             4,
             "the charge is what the exchange sent"
         );
+    }
+
+    /// The answer's time is the earliest reply it holds, in whatever order the replies are noted.
+    #[test]
+    fn the_earliest_reply_is_the_time_of_the_answer() {
+        let mut walk = Walk::new(Limits::default());
+        assert_eq!(walk.arrived(), None);
+        let first = Instant::now();
+        let later = first + std::time::Duration::from_secs(2);
+        walk.note_arrived(later);
+        walk.note_arrived(first);
+        walk.note_arrived(later);
+        assert_eq!(walk.arrived(), Some(first));
     }
 
     #[test]
