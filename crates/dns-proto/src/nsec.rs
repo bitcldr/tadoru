@@ -291,6 +291,52 @@ impl<'a> Nsec3<'a> {
     }
 }
 
+/// The NSEC3 hash of a name: SHA-1, the only NSEC3 hash algorithm assigned (RFC 5155 section 5).
+pub type HashedName = [u8; Nsec3::<'static>::SHA1_LEN];
+
+impl Nsec3<'_> {
+    /// The length of a SHA-1 hash, the only NSEC3 hash algorithm assigned.
+    pub const SHA1_LEN: usize = 20;
+
+    /// The SHA-1 hash that `owner` spells, where it is one label of base32hex in front of `zone`,
+    /// or `None`. That is the owner an NSEC3 record of `zone` must have (RFC 5155 section 3).
+    ///
+    /// Exactly 32 characters for 20 octets. A 33rd character of zero bits decodes to the same hash,
+    /// and it is not a canonical owner.
+    pub fn hashed_owner(owner: &Name<'_>, zone: &Name<'_>) -> Option<HashedName> {
+        if owner.parent().is_none_or(|parent| parent != *zone) {
+            return None;
+        }
+        let label = owner.labels().next()?;
+        if label.len() != 32 {
+            return None;
+        }
+        Self::hash_from_base32hex(label)?.try_into().ok()
+    }
+
+    /// Base32hex (RFC 4648 section 7) back to bytes, with the letters in either case and no
+    /// padding. `None` for a character outside the alphabet or bits left over that are not zero.
+    pub fn hash_from_base32hex(text: &[u8]) -> Option<Vec<u8>> {
+        let mut out = Vec::with_capacity(text.len() * 5 / 8);
+        let (mut buffer, mut bits) = (0u32, 0u32);
+        for character in text {
+            let value = match character.to_ascii_uppercase() {
+                digit @ b'0'..=b'9' => digit - b'0',
+                letter @ b'A'..=b'V' => letter - b'A' + 10,
+                _ => return None,
+            };
+            buffer = (buffer << 5) | u32::from(value);
+            bits += 5;
+            if bits >= 8 {
+                bits -= 8;
+                out.push((buffer >> bits) as u8);
+            }
+        }
+        let leftover = buffer & ((1 << bits) - 1);
+        (leftover == 0).then_some(out)
+    }
+}
+
 /// The master file form of RFC 5155 section 3.3: the algorithm, the flags and the iterations as
 /// numbers, the salt in hex or `-` where it is empty, the next hash in base32hex, then the types.
 impl fmt::Display for Nsec3<'_> {
@@ -539,6 +585,42 @@ mod tests {
         for (text, expected) in cases {
             assert_eq!(Hex(text.as_bytes()).to_string(), expected, "{text}");
         }
+    }
+
+    /// Base32hex reads in either case, and the RFC 4648 section 10 vectors read back.
+    #[test]
+    fn base32hex_reads_either_case_and_refuses_the_rest() {
+        let upper = Nsec3::hash_from_base32hex(b"0P9MHAVEQVM6T7VBL5LOP2U3T2RP3TOM").unwrap();
+        let lower = Nsec3::hash_from_base32hex(b"0p9mhaveqvm6t7vbl5lop2u3t2rp3tom").unwrap();
+        assert_eq!(upper, lower);
+        assert_eq!(upper.len(), Nsec3::SHA1_LEN);
+        assert_eq!(
+            Nsec3::hash_from_base32hex(b"CPNMUOJ1E8").unwrap(),
+            b"foobar"
+        );
+        assert_eq!(
+            Nsec3::hash_from_base32hex(b"CPNMUOJ1E8W"),
+            None,
+            "W is past V"
+        );
+        assert_eq!(
+            Nsec3::hash_from_base32hex(b"CP"),
+            None,
+            "bits left over that are not zero"
+        );
+    }
+
+    /// A SHA-1 owner is 32 characters. A 33rd of zero bits decodes to the same hash, and it is not
+    /// taken. Nor is an owner of another zone, or one two labels in front of it.
+    #[test]
+    fn an_owner_label_is_32_characters() {
+        let name = |text: &str| Name::from_text(text).unwrap();
+        let zone = name("example");
+        let owner = |text: &str| Nsec3::hashed_owner(&name(text), &zone);
+        assert!(owner("0p9mhaveqvm6t7vbl5lop2u3t2rp3tom.example").is_some());
+        assert!(owner("0p9mhaveqvm6t7vbl5lop2u3t2rp3tom0.example").is_none());
+        assert!(owner("0p9mhaveqvm6t7vbl5lop2u3t2rp3tom.other").is_none());
+        assert!(owner("0p9mhaveqvm6t7vbl5lop2u3t2rp3tom.a.example").is_none());
     }
 
     fn parse(rtype: RecordType, payload: &[u8]) -> crate::RData<'_> {

@@ -1612,7 +1612,7 @@ mod tests {
     /// An NSEC3 record of the RFC 5155 appendix A zone, with a TTL of 60 seconds. `owner` and
     /// `next` are hashes in base32hex.
     fn nsec3(flags: u8, owner: &str, next: &str, types: &[RecordType]) -> Record<'static> {
-        let next = crate::nsec3::decode_base32hex(next.as_bytes()).unwrap();
+        let next = Nsec3::hash_from_base32hex(next.as_bytes()).unwrap();
         let data = Nsec3::new(
             Nsec3Hash::SHA1,
             flags,

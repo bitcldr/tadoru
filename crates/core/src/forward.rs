@@ -234,6 +234,20 @@ impl Forwards {
     }
 }
 
+/// Which route a proof of a denial came by, so the spans it leaves answer only names that go the
+/// same way (`07-dnssec-validation/03-denial-of-existence.md`).
+///
+/// A span answers names nobody asked about. Take a `[[forward]]` for `corp.example.com` to a
+/// server inside the network. The public `example.com` can deny that name, and its span must not
+/// answer it. So `cache` keeps the spans of each route apart, and `pipeline` names the route.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub enum Via {
+    /// The ordinary upstream list, or the recursive walk.
+    Upstream,
+    /// A `[[forward]]` entry, named by its suffix.
+    Forward(Name<'static>),
+}
+
 #[cfg(test)]
 #[allow(clippy::unwrap_used, clippy::expect_used)]
 mod tests {
