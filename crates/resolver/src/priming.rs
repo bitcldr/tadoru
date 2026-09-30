@@ -26,7 +26,7 @@ use crate::inflight::{InFlight, Joined};
 use crate::iterate::Iteration;
 use crate::request::{Recursion, Request};
 use crate::signature::CryptoBudget;
-use crate::step::{expiry, glue, is_alias};
+use crate::step::{glue, is_alias};
 use crate::telemetry::{PRIMING_FAILURES, PRIMINGS};
 use crate::upstream::{UpstreamAddress, UpstreamProtocol};
 use crate::walk::{Bound, Walk};
@@ -182,9 +182,9 @@ pub fn primed(response: &Message<'_>, now: Instant) -> Result<Delegation, Refuse
         .collect();
     let addresses = glue(response, &root, &targets)
         .into_iter()
-        .map(|set| Known::new(set.clone(), expiry(now, &set), Source::Additional))
+        .map(|set| Known::arrived(set, now, Source::Additional))
         .collect();
-    let servers = Known::new(set.clone(), expiry(now, &set), Source::Answer);
+    let servers = Known::arrived(set, now, Source::Answer);
     let delegation = Delegation::new(root, servers, addresses).ok_or(Refused::NoServers)?;
     match Delegations::admits(&delegation) {
         true => Ok(delegation),
@@ -809,7 +809,7 @@ impl Iteration {
                 };
                 let arrived = std::time::Instant::now();
                 if let Some(set) = direct(&reply, &request.question) {
-                    let known = Known::new(set.clone(), expiry(arrived, &set), Source::Answer);
+                    let known = Known::arrived(set, arrived, Source::Answer);
                     delegation.take_address(known, arrived);
                 }
             }
@@ -831,8 +831,7 @@ fn capped(delegation: Delegation, arrived: Instant, most: Ttl) -> Delegation {
         return delegation;
     }
     let set = servers.value().clone().with_ttl(most);
-    let until = expiry(arrived, &set);
-    let servers = Known::new(set, until, servers.source());
+    let servers = Known::arrived(set, arrived, servers.source());
     let apex = delegation.apex().clone();
     let addresses = delegation.addresses().to_vec();
     Delegation::new(apex, servers, addresses).unwrap_or(delegation)
