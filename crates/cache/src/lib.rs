@@ -15,6 +15,7 @@
 mod shard;
 mod sketch;
 pub mod snapshot;
+mod spans;
 pub mod telemetry;
 
 use std::collections::HashMap;
@@ -36,6 +37,8 @@ use shard::{Denied, Failure, Incoming, Moment, Shard};
 /// name the type cannot build one. Re-exported rather than asking every caller
 /// to depend on `dns-proto` for one type it does not otherwise use.
 pub use dns_proto::Ttl;
+
+pub use spans::{Fill, MAX_SPAN_TTL, Span, ZoneSpans};
 
 /// The longest an Indeterminate answer lives, and the longest a Secure one lives while the clock is
 /// unconfirmed: 30 seconds. The cause is this server's own and ends soon. A longer life keeps data
@@ -912,7 +915,7 @@ fn restored_expiry(
 
 /// A shard's write lock. A poisoned lock means another thread panicked while holding it. The cache
 /// is a copy of somebody else's data, so the answer is to carry on with what is there.
-fn writing(shard: &RwLock<Shard>) -> std::sync::RwLockWriteGuard<'_, Shard> {
+fn writing<T>(shard: &RwLock<T>) -> std::sync::RwLockWriteGuard<'_, T> {
     match shard.write() {
         Ok(shard) => shard,
         Err(poisoned) => poisoned.into_inner(),
@@ -920,7 +923,7 @@ fn writing(shard: &RwLock<Shard>) -> std::sync::RwLockWriteGuard<'_, Shard> {
 }
 
 /// A shard's read lock, on the same terms as [`writing`].
-fn reading(shard: &RwLock<Shard>) -> std::sync::RwLockReadGuard<'_, Shard> {
+fn reading<T>(shard: &RwLock<T>) -> std::sync::RwLockReadGuard<'_, T> {
     match shard.read() {
         Ok(shard) => shard,
         Err(poisoned) => poisoned.into_inner(),
@@ -954,6 +957,10 @@ pub struct Cache {
     /// lock. The maps inside the shards randomize their own hashing; this is
     /// the choice of shard, which they do not cover.
     hasher: RandomState,
+    /// The NSEC and NSEC3 spans of proven denials, by zone
+    /// (`07-dnssec-validation/03-denial-of-existence.md`). A sixteenth of the bytes, beside the
+    /// shards of answers rather than inside them, because a span answers names that no entry holds.
+    spans: spans::Spans,
 }
 
 impl Cache {
@@ -1014,6 +1021,7 @@ impl Cache {
         // mask, so a count of three would leave one shard unreachable and the
         // cache would still look like it worked.
         let shards = shards.max(1).next_power_of_two();
+        let (bytes, span_bytes) = Self::split(bytes);
         // Split evenly. A shard cannot spend another shard's share without a
         // number they both write to, which is the global lock this design does
         // not have. Names spread over the shards, so the shares fill together.
@@ -1026,7 +1034,15 @@ impl Cache {
             stale_limits: AtomicU64::new(stale.to_bits()),
             origin: Instant::now(),
             hasher: RandomState::new(),
+            spans: spans::Spans::new(span_bytes),
         }
+    }
+
+    /// The bytes of the answers and the bytes of the spans, out of what the operator allows. The
+    /// spans take a sixteenth, at least `Spans::MIN_BYTES`.
+    fn split(bytes: usize) -> (usize, usize) {
+        let spans = bytes / 16;
+        (bytes - spans, spans.max(spans::Spans::MIN_BYTES))
     }
 
     /// The TTL bounds in force right now.
@@ -1296,6 +1312,8 @@ impl Cache {
         self.limits.store(limits.to_bits(), Ordering::Relaxed);
         self.stale_limits.store(stale.to_bits(), Ordering::Relaxed);
 
+        let (bytes, span_bytes) = Self::split(bytes);
+        self.spans.set_budget(span_bytes);
         let budget = (bytes / self.shards.len()).max(Self::MIN_SHARD_BYTES);
         let tick = self.tick(Instant::now());
         for shard in &self.shards {
@@ -1743,8 +1761,12 @@ impl Cache {
     /// above the one flushed also loses its denial of the whole name and its DNAME, because either
     /// answers the flushed name from above. A flush is not an eviction, so the eviction counter
     /// does not move.
+    ///
+    /// The spans go too: the zones at the name and above it, and for `Below` the zones below it.
+    /// The count of zones is not in the answer yet.
     pub fn flush(&self, flush: &ariadne_core::cached::Flush) -> usize {
         use ariadne_core::cached::Flush;
+        self.spans.flush(flush);
         let name = match flush {
             Flush::All => {
                 return self
@@ -1818,6 +1840,56 @@ impl Cache {
             answers.totals.bytes += shard.accounted_bytes();
         }
         answers
+    }
+
+    /// Keep the spans of one proof that held (`07-dnssec-validation/03-denial-of-existence.md`).
+    ///
+    /// `now` is when the proof arrived, and `wall` is the time its signatures were judged against,
+    /// in seconds since 1970. The operator's `maximum` bounds each span, as it bounds an answer.
+    /// The operator's `minimum` does not, because it cannot lift a span past its signatures.
+    pub fn fill_spans(&self, generation: Generation, fill: &Fill<'_>, now: Instant, wall: u32) {
+        let maximum = self.limits().maximum;
+        let clocks = spans::Clocks {
+            now,
+            wall,
+            tick: self.tick(now),
+        };
+        self.spans.fill(generation, fill, maximum, clocks);
+    }
+
+    /// Run `read` over the live spans of the zone at `apex`, proven on `via` under `generation`.
+    /// `None` where the store holds no such zone.
+    pub fn read_spans<R>(
+        &self,
+        apex: &Name<'static>,
+        via: &ariadne_core::Via,
+        generation: Generation,
+        now: Instant,
+        wall: u32,
+        read: impl FnOnce(ZoneSpans<'_>) -> R,
+    ) -> Option<R> {
+        let clocks = spans::Clocks {
+            now,
+            wall,
+            tick: self.tick(now),
+        };
+        self.spans.read(apex, via, generation, clocks, read)
+    }
+
+    /// Drop the spans of every generation other than `current`, and answer how many zones went.
+    /// A reload that moves the generation calls it, because nothing reads those zones again.
+    pub fn retire_spans(&self, current: Generation) -> usize {
+        self.spans.retire(current)
+    }
+
+    /// How many zones the span store holds.
+    pub fn span_zones(&self) -> usize {
+        self.spans.zones()
+    }
+
+    /// Bytes the span store accounts for, apart from [`Cache::accounted_bytes`].
+    pub fn span_bytes(&self) -> usize {
+        self.spans.accounted_bytes()
     }
 
     /// How many names are held. For tests and for the metric.
@@ -1994,6 +2066,69 @@ mod tests {
             RData::Rrsig(rrsig),
         );
         set.with_signatures(vec![record]).unwrap()
+    }
+
+    /// The spans live inside the cache: a fill is read back, a flush of everything reaches them, a
+    /// reload keeps them, and a retire drops the old generation.
+    #[test]
+    fn the_cache_holds_the_spans_beside_the_answers() {
+        let cache = cache();
+        let apex = name(b"\x07example\x00");
+        let rdata = RData::Nsec(dns_proto::Nsec {
+            next_domain_name: name(b"\x01d\x07example\x00"),
+            type_bit_maps: dns_proto::TypeBitmap::from_types(&[RecordType::A]),
+        });
+        let record = Record::new(
+            name(b"\x01b\x07example\x00"),
+            Class::IN,
+            Ttl::new(3600).unwrap(),
+            rdata,
+        );
+        let set = signed(RecordSet::new(vec![record]).unwrap());
+        let fill = Fill {
+            apex: &apex,
+            via: &ariadne_core::Via::Upstream,
+            sets: std::slice::from_ref(&set),
+            soa: None,
+            ttl: Ttl::new(3600).unwrap(),
+        };
+        let now = Instant::now();
+        let found = |cache: &Cache, generation: Generation| {
+            cache
+                .read_spans(
+                    &apex,
+                    &ariadne_core::Via::Upstream,
+                    generation,
+                    now,
+                    WALL,
+                    |zone| {
+                        zone.nsec_at_or_before(&name(b"\x01c\x07example\x00"))
+                            .is_some()
+                    },
+                )
+                .unwrap_or(false)
+        };
+        cache.fill_spans(Generation::INITIAL, &fill, now, WALL);
+        assert!(found(&cache, Generation::INITIAL));
+        assert!(cache.span_bytes() > 0);
+        cache.reload(
+            TtlLimits::default(),
+            StaleLimits::OFF,
+            Cache::DEFAULT_BYTES / 2,
+        );
+        assert!(
+            found(&cache, Generation::INITIAL),
+            "a reload keeps the spans"
+        );
+        cache.flush(&ariadne_core::cached::Flush::All);
+        assert_eq!(cache.span_zones(), 0);
+
+        cache.fill_spans(Generation::INITIAL, &fill, now, WALL);
+        assert_eq!(
+            cache.retire_spans(Generation::new(Generation::INITIAL.value() + 1)),
+            1
+        );
+        assert_eq!((cache.span_zones(), cache.span_bytes()), (0, 0));
     }
 
     /// The stale window of a Secure set ends at its earliest signature. Inside the window, the

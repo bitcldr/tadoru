@@ -1908,6 +1908,13 @@ impl DnsService {
             // ones that arrive next, which lasts as long as those questions do.
             asking: Arc::new(InFlight::new(InFlight::<()>::DEFAULT_LIMIT)),
         }));
+        // Spans answer names they are not stored under, so no lookup under the new generation
+        // reaches the old zones, and the store drops them now rather than at eviction. A proof in
+        // flight under the old generation can still write one zone after this. It is never read,
+        // and the bound of the store removes it.
+        if cache_generation != running.cache_generation {
+            self.cache.retire_spans(cache_generation);
+        }
     }
 
     /// Forward to these upstreams, with the defaults for everything else.
