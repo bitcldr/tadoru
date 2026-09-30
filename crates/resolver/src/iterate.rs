@@ -204,6 +204,9 @@ pub struct Walked {
     /// The state of each set of the answer, judged where each reply was read. `None` where the
     /// walk does not validate.
     pub verdict: Option<Verdict>,
+    /// When the earliest reply arrived whose records the answer holds, taken before its chase. A
+    /// time to live counts from then (RFC 1035 section 3.2.1). `None` where no reply gave records.
+    pub arrived: Option<std::time::Instant>,
 }
 
 /// How a chain question got its reply.
@@ -534,6 +537,7 @@ impl Iteration {
         Ok(Walked {
             reply,
             verdict: judging.map(|judging| Verdict::of(judging.sets)),
+            arrived: walk.arrived(),
         })
     }
 
@@ -814,7 +818,11 @@ impl Iteration {
                         },
                         ..*request
                     };
-                    let Heard { mut step, from } = self
+                    let Heard {
+                        mut step,
+                        from,
+                        arrived,
+                    } = self
                         .ask(walk, &zone, &asking, Query::Whole, None, deadline)
                         .await?;
                     // The reply is judged where it is read, with its own evidence, and the zone
@@ -850,6 +858,12 @@ impl Iteration {
                         if let Some(verdict) = verdict {
                             judging.sets.extend(verdict.sets);
                         }
+                    }
+                    // Where `ask_again` replaced the step, its reply arrived later. The time of the
+                    // first reply still holds, so the records lose a little more than they spent,
+                    // and never less.
+                    if !matches!(step, Step::Referred(_)) {
+                        walk.note_arrived(arrived);
                     }
                     match step {
                         Step::Answered { records, evidence } => {
@@ -935,6 +949,10 @@ impl Iteration {
             && self.validator.is_none()
             && let Some(known) = self.cached_child(child, request.question.qtype)
         {
+            // The cache gave its records the time left at this moment.
+            if matches!(known, Short::Gone(_)) {
+                walk.note_arrived(std::time::Instant::now());
+            }
             return Ok(known);
         }
         let fall_back = |walk: &mut Walk| {
@@ -968,11 +986,15 @@ impl Iteration {
             qclass: Class::IN,
         };
         let asking = Request::new(shortened.clone());
-        let (step, from) = match self
+        let (step, from, arrived) = match self
             .ask(walk, zone, &asking, Query::Shortened, None, deadline)
             .await
         {
-            Ok(Heard { step, from }) => (step, from),
+            Ok(Heard {
+                step,
+                from,
+                arrived,
+            }) => (step, from, arrived),
             // A zone whose servers all failed the short name, and nothing else. A bound spent on
             // the way ends the resolution, as it does everywhere. Found by review.
             Err(error @ IterationError::Unresolvable { .. }) => {
@@ -1009,11 +1031,21 @@ impl Iteration {
                     .iter()
                     .find(|record| record.record_type() == RecordType::DNAME)
                 {
-                    Some(dname) => rewritten(dname, &records, effective),
+                    // A DNAME with no target, or one the name is not below, adds nothing.
+                    Some(dname) => match rewritten(dname, &records, effective) {
+                        Short::Stop => Short::Stop,
+                        short => {
+                            walk.note_arrived(arrived);
+                            short
+                        }
+                    },
                     None => Short::Stop,
                 }
             }
-            Step::TooLong { records } => Short::TooLong(records),
+            Step::TooLong { records } => {
+                walk.note_arrived(arrived);
+                Short::TooLong(records)
+            }
             Step::Denied { mut denial, .. } => {
                 // The client's answer where it is believed, so it is judged as the walk judges
                 // every answer. A denial that lacks its proof asks one more server, as the whole
@@ -1069,6 +1101,7 @@ impl Iteration {
                 if let (Some(judging), Some(verdict)) = (judging, verdict) {
                     judging.sets.extend(verdict.sets);
                 }
+                walk.note_arrived(arrived);
                 Short::Gone(denial)
             }
             // A shortened query gets none of these, and asking the real question is the safe
@@ -1504,6 +1537,7 @@ impl Iteration {
                         continue;
                     }
                 };
+                let arrived = std::time::Instant::now();
                 silence.heard();
                 if let Some(step) =
                     self.judge(walk, &reply, asked, zone, asking, query, address, socket)?
@@ -1513,6 +1547,7 @@ impl Iteration {
                     return Ok(Heard {
                         step,
                         from: address,
+                        arrived,
                     });
                 }
                 // A reply that says nothing useful is worth what silence is worth. A server that
@@ -1577,6 +1612,7 @@ impl Iteration {
                 };
                 walk.spend(exchange.queries);
                 if let Ok(reply) = exchange.reply {
+                    let arrived = std::time::Instant::now();
                     silence.heard();
                     if let Some(step) =
                         self.judge(walk, &reply, asked, zone, asking, query, address, socket)?
@@ -1584,6 +1620,7 @@ impl Iteration {
                         return Ok(Heard {
                             step,
                             from: address,
+                            arrived,
                         });
                     }
                     walk.refuse().map_err(IterationError::Spent)?;
@@ -2259,8 +2296,11 @@ impl Iteration {
             checking_disabled: true,
             ..Request::new(question.clone())
         };
-        let resolved = self.walk(walk, &request, deadline, None).await?;
-        Ok(reply_of(&request, resolved))
+        // The chase judges the sets of this reply, and the answer does not hold them.
+        let held = walk.arrived();
+        let resolved = self.walk(walk, &request, deadline, None).await;
+        walk.restore_arrived(held);
+        Ok(reply_of(&request, resolved?))
     }
 
     async fn look_up(
@@ -2287,14 +2327,17 @@ impl Iteration {
                 qtype: rtype,
                 qclass: Class::IN,
             });
-            let (records, answered_by, gone) =
-                match self.walk(walk, &request, deadline, None).await? {
-                    Resolved::Answer { records, zone, .. } => (records, Some(zone), false),
-                    Resolved::Denial { denial, records } => {
-                        (records, None, denial.kind == DenialKind::NoName)
-                    }
-                    Resolved::TooLong(records) => (records, None, true),
-                };
+            // The address of a server is not part of the answer, so its reply leaves the time alone.
+            let held = walk.arrived();
+            let resolved = self.walk(walk, &request, deadline, None).await;
+            walk.restore_arrived(held);
+            let (records, answered_by, gone) = match resolved? {
+                Resolved::Answer { records, zone, .. } => (records, Some(zone), false),
+                Resolved::Denial { denial, records } => {
+                    (records, None, denial.kind == DenialKind::NoName)
+                }
+                Resolved::TooLong(records) => (records, None, true),
+            };
             // A name that does not exist has no address of either family, so the second question
             // is not asked. Found by review.
             if gone
@@ -2374,10 +2417,12 @@ struct Hedge {
     after: Duration,
 }
 
-/// The step one server's reply gave, and the address that server answered at.
+/// The step one server's reply gave, the address that server answered at, and when the reply
+/// arrived.
 struct Heard {
     step: Step,
     from: IpAddr,
+    arrived: std::time::Instant,
 }
 
 /// The reply of a hedge that the walk reads, and what became of the other half.
@@ -3850,6 +3895,103 @@ mod tests {
                 cname("www.example.com", "cdn.example.net"),
                 a("cdn.example.net", Ipv4Addr::new(203, 0, 113, 9)),
             ]
+        );
+    }
+
+    /// An answer joined from two replies takes the time of the earlier one. Each zone waits before
+    /// it answers. A walk that took the time of the referral, of the later reply, or of its end
+    /// fails.
+    #[tokio::test]
+    async fn a_joined_answer_takes_the_time_of_its_earliest_reply() {
+        const WAIT: Duration = Duration::from_millis(50);
+        let root = FakeServer::serve(Box::new(|query| {
+            let (qname, _) = asked(query);
+            Some(match qname.ends_with("example.net") {
+                true => referral(query, "example.net", &[("ns.example.net", Some(ip(4)))]),
+                false => referral(query, "example.com", &[("ns.example.com", Some(ip(3)))]),
+            })
+        }))
+        .await;
+        let com = FakeServer::serve(Box::new(|query| {
+            std::thread::sleep(WAIT);
+            Some(answer(
+                query,
+                vec![cname("www.example.com", "cdn.example.net")],
+            ))
+        }))
+        .await;
+        let net = FakeServer::serve(Box::new(|query| {
+            std::thread::sleep(WAIT);
+            Some(answer(
+                query,
+                vec![a("cdn.example.net", Ipv4Addr::new(203, 0, 113, 9))],
+            ))
+        }))
+        .await;
+        let namespace = Namespace::new(
+            &[(ip(1), &root), (ip(3), &com), (ip(4), &net)],
+            Limits::default(),
+        );
+
+        let before = std::time::Instant::now();
+        let walked = walked(&namespace, "www.example.com").await;
+        let ended = std::time::Instant::now();
+
+        assert_eq!(walked.reply.answers.len(), 2);
+        let arrived = walked.arrived.expect("two replies gave records");
+        assert!(
+            arrived.duration_since(before) >= WAIT,
+            "the referral arrived before the alias"
+        );
+        assert!(
+            ended.duration_since(arrived) >= WAIT,
+            "the alias arrived before the second zone waited"
+        );
+    }
+
+    /// The reply that gives the address of a server with no glue arrives first, and the answer
+    /// does not hold it, so it does not set the time. Found by review.
+    #[tokio::test]
+    async fn the_address_of_a_server_does_not_set_the_time() {
+        const WAIT: Duration = Duration::from_millis(50);
+        let root = FakeServer::serve(Box::new(|query| {
+            let (qname, _) = asked(query);
+            Some(match qname.ends_with("provider.net") {
+                true => referral(query, "provider.net", &[("ns.provider.net", Some(ip(5)))]),
+                false => referral(query, "example.com", &[("ns.provider.net", None)]),
+            })
+        }))
+        .await;
+        let provider = FakeServer::serve(Box::new(|query| {
+            Some(match asked(query) {
+                (qname, RecordType::A) if qname == "ns.provider.net" => {
+                    answer(query, vec![a("ns.provider.net", ip(3))])
+                }
+                _ => nxdomain(query, "provider.net"),
+            })
+        }))
+        .await;
+        let example = FakeServer::serve(Box::new(|query| {
+            std::thread::sleep(WAIT);
+            Some(answer(
+                query,
+                vec![a("www.example.com", Ipv4Addr::new(203, 0, 113, 1))],
+            ))
+        }))
+        .await;
+        let namespace = Namespace::new(
+            &[(ip(1), &root), (ip(5), &provider), (ip(3), &example)],
+            Limits::default(),
+        );
+
+        let before = std::time::Instant::now();
+        let walked = walked(&namespace, "www.example.com").await;
+
+        assert_eq!(provider.queries(), 1, "the walk looked the server up");
+        let arrived = walked.arrived.expect("the zone gave the record");
+        assert!(
+            arrived.duration_since(before) >= WAIT,
+            "the address of the server arrived before the answer"
         );
     }
 

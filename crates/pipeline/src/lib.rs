@@ -4498,6 +4498,11 @@ impl Forwarder {
                 let verdict = walked.verdict;
                 let failed = bogus(verdict.as_ref());
                 let reply = walked.reply;
+                // The client counts a time to live from when it gets the answer, so the seconds the
+                // walk spent after its earliest reply come off, as they come off in the cache.
+                let spent = walked.arrived.map_or(0, |arrived| {
+                    u32::try_from(arrived.elapsed().as_secs()).unwrap_or(u32::MAX)
+                });
                 let kept = cacheable(&reply, &request.question);
                 // The SCOPE the servers returned to the client subnet option, which the walk
                 // carries back on its reply. None came back is SCOPE 0.
@@ -4508,7 +4513,7 @@ impl Forwarder {
                     .and_then(Result::ok)
                     .map_or(0, |option| option.scope());
                 Answer {
-                    arrived: None,
+                    arrived: walked.arrived,
                     extended: Vec::new(),
                     scope,
                     verdict,
@@ -4519,8 +4524,8 @@ impl Forwarder {
                     cacheable: kept.sets,
                     denial: kept.denial,
                     failed,
-                    records: reply.answers,
-                    authorities: reply.authorities,
+                    records: aged(reply.answers, spent),
+                    authorities: aged(reply.authorities, spent),
                     // Never. This server walked to the answer and does not hold the zone.
                     authoritative: false,
                     blocked: None,
@@ -5639,7 +5644,8 @@ struct Answer<'a> {
     held: Option<Box<ariadne_core::BadAnswer>>,
     /// When the reply arrived from an upstream, taken before its chase. A time to live counts
     /// from then (RFC 1035 section 3.2.1), so the time a chase takes comes off every record.
-    /// `None` where the store takes the time it runs, which the walk does. Found by review.
+    /// The walk gives the time its earliest reply arrived, because its answer joins several.
+    /// `None` where the store takes the time it runs. Found by review.
     arrived: Option<Instant>,
     /// The Extended DNS Errors this answer carries (`07-dnssec-validation/06-extended-dns-errors.md`).
     /// Empty for nearly every answer, so it costs no allocation there. Each code is pushed where
@@ -18317,6 +18323,39 @@ mod tests {
                 !reply.flags.authoritative(),
                 "this server does not hold the zone"
             );
+        }
+
+        /// A walked answer carries the time its reply arrived, and its records keep the time to
+        /// live the root gave, because no whole second passed. Found by review.
+        #[tokio::test]
+        async fn a_walked_answer_carries_the_time_it_arrived() {
+            let (root, _) = fake_root().await;
+            let service = recursing(root);
+            let policy = service.policy.load_full();
+            let forwarder = policy
+                .forwarder
+                .clone()
+                .expect("the recursive mode forwards");
+            let request = Request::new(Question {
+                name: name("www.example.test"),
+                qtype: RecordType::A,
+                qclass: Class::IN,
+            });
+
+            let before = Instant::now();
+            let answer = forwarder.forward(&request, &policy, None).await;
+            let ended = Instant::now();
+
+            assert!(
+                answer
+                    .arrived
+                    .is_some_and(|arrived| arrived >= before && arrived <= ended),
+                "the walk gave the time of its reply"
+            );
+            assert_eq!(answer.records.len(), 1);
+            if ended.duration_since(before) < Duration::from_secs(1) {
+                assert_eq!(answer.records[0].ttl, Ttl::new(300).unwrap());
+            }
         }
 
         /// A root that answers nothing and counts every datagram it receives, the priming query
