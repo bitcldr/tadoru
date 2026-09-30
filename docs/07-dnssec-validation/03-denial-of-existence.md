@@ -224,8 +224,8 @@ Six crates change.
 | ----------- | ---------------------------------------------------------------------------------------------- |
 | `dns-proto` | `RData::Nsec`, `RData::Nsec3`, `RData::Nsec3Param`, and `TypeBitmap`                           |
 | `core`      | `Evidence`, the records of a reply that prove a denial, and `Via`, which route a proof came by |
-| `resolver`  | `denial`, the proof checks, and `nsec3`, the hash and the closest encloser search              |
-| `cache`     | `Spans`, the store of proven NSEC and NSEC3 records that aggressive use reads                  |
+| `resolver`  | `denial`, the proof checks, `nsec3`, the hash and the closest encloser search, and synthesis   |
+| `cache`     | `Spans`, the store of proven NSEC and NSEC3 records, which finds them in order                 |
 | `pipeline`  | A synthesized answer in the read order, a counter, and `Source::Synthesized`                   |
 | `config`    | `aggressive_nsec` in `server.toml`                                                             |
 
@@ -763,18 +763,18 @@ It is apart from the answer cache, because the answer cache is a hash map by nam
 names it is not stored under, which a hash map cannot find. So each zone keeps an ordered map:
 
 ```rust
-/// The spans of one signed zone.
-/// Keyed by the zone's apex and the route whose answers proved its spans. Two
-/// routes that reach one zone keep two sets of spans, and neither reads the other's.
+/// The spans of one signed zone, proven on one route. Two routes that reach
+/// one zone keep two zones, and neither reads the other's.
 struct Zone {
+    via: Via,
     /// The generation the spans were proven under (ADR-004). A lookup under
     /// another one misses, and a fill under a newer one replaces the zone.
     generation: Generation,
     /// The zone's SOA set with its signatures and its lifetime. A negative
     /// answer needs it (RFC 2308 section 6), so a zone without one answers nothing.
-    soa: Option<Kept>,
+    soa: Option<Entry>,
     /// NSEC spans, in the canonical order of RFC 4034 section 6.1.
-    nsec: BTreeMap<Canonical, Kept>,
+    nsec: BTreeMap<Canonical, Entry>,
     /// The one NSEC3 chain, with the parameters every span in it shares.
     nsec3: Option<Chain>,
     bytes: usize,
@@ -785,21 +785,24 @@ struct Chain {
     iterations: u16,
     salt: Box<[u8]>,
     /// By the hash of the owner, which is the order of the chain.
-    spans: BTreeMap<[u8; 20], Kept>,
+    spans: BTreeMap<HashedName, Entry>,
 }
 
 /// One record, as a set of one with its signatures inside it, and the moment
 /// it stops being usable.
-struct Kept {
+struct Entry {
     set: RecordSet,
-    /// The least of the four lifetimes below, on the monotonic clock.
+    /// The least of the lifetimes below, on the monotonic clock.
     expires_at: Instant,
-    /// The Signature Expiration that passed, read against the wall clock at
-    /// each synthesis as well. A clock that moved forward since the fill ends
-    /// the span there, and `expires_at` alone cannot see that.
-    expiration: SerialTime,
+    /// The earliest Signature Expiration, read against the wall clock at each
+    /// read as well. A clock that moved forward since the fill ends the span
+    /// there, and `expires_at` alone cannot see that.
+    expiration: u32,
 }
 ```
+
+The plan named the record `Kept`. `ariadne_core::Kept` is the DNSSEC state of an answer, so the
+record is `Entry`, the name the shards of answers use.
 
 `Canonical` is a newtype over `Name<'static>` whose `Ord` is `Name::canonical_cmp`. A key of bytes
 was tried on paper. A label can hold any octet, the zero octet included. So no separator makes the
@@ -809,23 +812,40 @@ A `BTreeMap` ([Rust documentation](https://doc.rust-lang.org/std/collections/str
 finds the span that covers a name in one step. The candidate is the greatest key at or before the
 name. Where there is none, the candidate is the last key, which is the span that wraps.
 
-The store is sharded by the zone's apex, sixteen shards, each a `RwLock<HashMap<Name, Zone>>`. A
-read takes a read lock, as a hit of the answer cache does. It lives inside `Cache`, beside the
-shards of answers. So `Cache::flush`, `Cache::reload` and the memory bound reach it with no new
-plumbing.
+The store is sharded by the zone's apex, sixteen shards, each a `RwLock<HashMap<Name, Vec<Zone>>>`.
+The list holds one zone per route. So a flush by apex finds every route, and a lookup compares the
+route in a list of one or two. A read takes a read lock, as a hit of the answer cache does. It
+lives inside `Cache`, beside the shards of answers. So `Cache::flush`, `Cache::reload` and the
+memory bound reach it with no new plumbing.
+
+The store holds spans and finds them. It does not decide what they prove. `cache` has no SHA-1
+and no rules of denial, and it must not depend on `resolver`. So `resolver` reads the spans of a
+zone through `Cache::read_spans`. It runs `denial::plan` on them, the same code it runs on a
+reply. The plan put `Spans::synthesize` in `cache`, and that needed a second copy of the rules and
+of the hash. The store needs one piece of that code, the decoder of an owner label. It moved to
+`dns_proto::Nsec3::hashed_owner`, so both crates read one copy. It decodes the base32hex of
+[RFC 4648](https://datatracker.ietf.org/doc/html/rfc4648) section 7, the one part of that RFC the
+server uses. `dns_proto::HashedName` names the twenty octets in every crate.
 
 **What fills it.** A `Proven` or `OptOut` result writes each NSEC or NSEC3 set it used, with the
 signatures, and the SOA of a denial. It writes nothing for any `Unproven`. Iterations past
-`MAX_ITERATIONS` never get in. A new chain of other NSEC3 parameters replaces the old one whole,
-because a zone that changed its salt changed every hash. An opt-out span is kept with its flag.
+`MAX_ITERATIONS` never get in. A fill of no lifetime, such as one whose SOA MINIMUM is zero, keeps
+nothing and changes nothing. The first usable NSEC3 record gives a fill its parameters. The first
+span of other parameters replaces the old chain whole, because a zone that changed its salt changed
+every hash. A record of other parameters in the same fill is not kept. So neither a caller that
+mixes two chains nor a fill that keeps no span can empty the chain a zone has. An opt-out span is kept with its flag.
 It answers a NODATA by match, and never a cover.
 
 **What a span lives.** The least of these, fixed at the write:
 
-- The TTL of the record, after `TtlLimits`.
+- The TTL of the record, and the operator's `maximum` of `TtlLimits`.
 - The time left on its signature.
+- The lifetime of the proof, which the chase computes from every record and key it used.
 - The SOA TTL and the SOA MINIMUM of the reply, which RFC 9077 section 3.4 allows.
 - `MAX_SPAN_TTL`, 10800 seconds, the cap RFC 8198 section 5.4 recommends.
+
+The operator's `minimum` does not apply. The proof's lifetime already holds the record TTL, so a
+floor above it cannot lift a span. A floor that lifts a span also lifts it past its signature.
 
 A span past its time is never read, and the next write at its zone removes it.
 
@@ -852,12 +872,25 @@ list of its own rather than a route, so `Via` does not keep such a name apart. T
 that list, through `negative_anchors` on the policy, before it asks the store. An NTA also stops
 the fill. A proof of a name under an active NTA is not checked at all, so it writes no span.
 
-**Bounds.** The store gets a sixteenth of `cache_bytes`, and the answer cache the rest, so the
-operator's number is still the whole bound. One zone holds a quarter of the store at most. A zone
-that passes its quarter loses its spans whole, and starts again from the next proof. A random-name
-flood then costs one zone its spans, and never costs the other zones theirs. The store past its
-bound drops the zone used least recently, whole. Dropping one span needs its expiry order,
-and a second ordered map per zone is more memory than the spans it saves.
+**Bounds.** The store gets a sixteenth of `cache_bytes`, and the answer cache the rest. The store
+holds 64 KiB at the least. So below 1 MiB the two parts together pass the operator's number, as
+the floor of the answer shards does. One zone holds a quarter of the store at most. A span that
+takes its zone past its quarter is not kept, and the spans the zone proved stay. A random-name
+flood fills one zone to its quarter, and never takes the room of the other zones. The zone keeps
+what it proved until those spans end, within three hours. Each fill removes the ended spans first,
+so a flood that goes on holds the room they free.
+
+The plan dropped a zone whole at its quarter. Review found the cost. The zones that reach the
+quarter are the large ones, such as the root and a large top-level domain. One ordinary proof at
+the edge then emptied the zone that held the most. So the bound refuses the new span instead.
+
+The store past its bound drops the zone used least recently, whole. Dropping one span needs its
+expiry order, and a second ordered map per zone is more memory than the spans it saves.
+
+One count of bytes covers every shard, beside the bound. A bound per shard, as the answer cache
+has, gives a zone a quarter of a sixteenth. One real proof with RSA signatures can pass that.
+A fill lets go of its shard before it drops a zone of another shard. So no thread holds one lock
+while it waits for a second.
 
 **What it is not part of.**
 
@@ -874,11 +907,21 @@ above the name, because any span of that zone can deny it. A flush of a name and
 drops those zones and every zone below the name. A flush of everything empties the store. An
 operator who flushes a name they just added then gets the new name at once.
 
+This reaches further than a flush of answers. For answers, a flush of a name removes the entry at
+the name. At each ancestor it removes only the denial of the whole name and the DNAME. For spans, it
+removes each zone above the name whole. The store cannot find the one NSEC3 span that denies a
+name without the hash, and `cache` has no SHA-1. So one flush of a leaf name empties the spans of
+the root, of the top-level domain and of the zone. The spans come back one proof at a time.
+
 The synthesis also reads the wall clock once, and a span past its `expiration` is not used. While
 the clock gate of `05-clock-sanity-gate.md` holds the clock as implausible, nothing synthesizes.
 
 A reload that moves the generation leaves every span unreachable, as it leaves every answer. The
-store is small, so the reload empties it.
+store is small, so the reload drops the zones of every other generation, through
+`Cache::retire_spans` in `Service::reload`. `Service::built_with` moves the generation too, and it
+does not retire. The service it came from still runs on the same cache under the old generation. `Cache::reload` does not know the generation. It
+sets the new bound, and it drops each zone past its new quarter, then the zones used least
+recently.
 
 ### Synthesis at a miss
 
@@ -889,10 +932,10 @@ in the same read:
 
 1. The answer cache, with the alias chain, as today.
 2. In the recursive mode, `denial_above`, as today.
-3. Where `aggressive_nsec` is on and validation is on: `Spans::synthesize` for the end of the chain.
+3. Where `aggressive_nsec` is on and validation is on: synthesis from the spans for the end of the chain.
 4. Otherwise a miss, and the query resolves.
 
-`Spans::synthesize` finds the zone first. It tries the ancestors of the name, longest first, and
+The synthesis in `resolver` finds the zone first. It tries the ancestors of the name, longest first, and
 stops at the first zone the store holds. It stops at a cut the delegation store knows, as
 `denial_above` does, and at a DNAME the cache holds. The ancestor delegation rule stops a
 parent's span below a cut that the delegation store evicted.
@@ -980,7 +1023,7 @@ spans, and spans answer the names below it, on the same route.
 
 On by default (ADR-049), as in Unbound, because RFC 8198 section 7 is written as a recommendation for every
 validator. It is off where validation is off, whatever it says. Off, the store is empty and
-`Spans::synthesize` is not called. It moves no cache generation: nothing in the answer cache
+nothing synthesizes. It moves no cache generation: nothing in the answer cache
 depends on it, and a reload that turns it off empties the store.
 
 There is one reason to turn it off. A name a zone just added stays absent here for up to three
@@ -1105,13 +1148,20 @@ this one ever differ, the test names the zone. The first run checks the limit.
       with the chase of `01-chain-of-trust.md`. A Secure one is believed and stored, and the
       fallback is not spent. The `relaxed` mode stores only a Secure one. An `OptOut` or unproven
       one runs the fallback as before.
-- [ ] `ariadne_core::Via`, computed in `pipeline` from `Policy::route`.
-- [ ] `cache::Spans`: the zones, the two ordered maps, `Canonical`, the fill, the lifetimes with
+- [x] `ariadne_core::Via`, the type, in `crates/core/src/forward.rs`.
+- [ ] `Via` computed in `pipeline` from `Policy::route`. It waits for the synthesis in the read of
+      `assemble`, its first caller.
+- [x] `cache::Spans`: the zones, the two ordered maps, `Canonical`, the fill, the lifetimes with
       `MAX_SPAN_TTL`, the route, the generation, and the bound of a sixteenth with a quarter per zone.
-- [ ] `Cache::flush` removing spans by the three rules above, and `Cache::reload` emptying the store
-      where the generation moves.
-- [ ] `Spans::synthesize` for NSEC: NXDOMAIN, NODATA, and wildcard NODATA.
-- [ ] `Spans::synthesize` for NSEC3, with a budget of 64 calls per lookup and no answer from an
+      What was built: the store, and the caps of RFC 8198 section 5.4 and RFC 9077 section 3.4. So
+      both RFCs are `partial` in the index. The synthesis of RFC 8198 section 5, the setting and the
+      metrics are the tasks below. A span past its zone's quarter is refused, and the zone keeps
+      what it holds.
+- [x] `Cache::flush` removing spans by the three rules above, and the store emptied where the
+      generation moves. What was built: `Cache::retire_spans`, called from `Service::reload`, and
+      `Cache::reload` setting the new bound.
+- [ ] Synthesis for NSEC in `resolver`: NXDOMAIN, NODATA, and wildcard NODATA.
+- [ ] Synthesis for NSEC3 in `resolver`, with a budget of 64 calls per lookup and no answer from an
       opt-out cover.
 - [ ] A Secure wildcard answer also stored under its source of synthesis, and the wildcard answer
       synthesized from it. A wildcard CNAME does not synthesize.
@@ -1137,7 +1187,7 @@ this one ever differ, the test names the zone. The first run checks the limit.
       (needs that file's option).
 - [ ] A benchmark of the worst NSEC3 proof on the Raspberry Pi: 150 iterations, a salt of 255 octets,
       and the whole budget spent. Recorded in `docs/99-reference/benchmarks.md` with the commit.
-- [ ] The `description` of `cache` in its `Cargo.toml` names the span store, and the one of
+- [x] The `description` of `cache` in its `Cargo.toml` names the span store, and the one of
       `resolver` names the denial proofs.
 - [ ] `docs/00-project/03-rfc-index.md`: RFC 5155, 7129, 8198 and 9077 move to `done` where every
       task above lands. RFC 9276 gains phase 07, and its row names the deviation from section 4.
@@ -1200,7 +1250,8 @@ also gives `finish` a failed check for one set of `uses`, and the proof ends the
 - **A NSEC3 lookup stops at 64 calls** and answers "not proven". A zone of 150 iterations never
   synthesizes.
 - **A flush of a new name** removes the zone's spans, and the name misses.
-- **A zone past its quarter** loses its spans whole, and another zone keeps its own.
+- **A zone at its quarter** refuses a new span and keeps the spans it proved.
+- **A smaller bound** drops each zone past its new quarter, then the zones used least recently.
 - **The store past its bound** drops the zone used least recently.
 
 **Synthesis, in `resolver` and `pipeline`.** Each test has a fixture upstream it controls.

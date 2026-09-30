@@ -7,7 +7,7 @@
 use std::collections::HashMap;
 
 use ariadne_core::RecordSet;
-use dns_proto::{DigestType, Name, Nsec3, Nsec3Hash, RData, RecordType};
+use dns_proto::{DigestType, HashedName, Name, Nsec3, Nsec3Hash, RData, RecordType};
 
 use crate::crypto::digest;
 use crate::denial::Unproven;
@@ -16,9 +16,6 @@ use crate::signature::CryptoBudget;
 /// Past this many iterations a proof is `Iterations`: Insecure, with Extended DNS Error 27, and the
 /// hash is never computed (ADR-050). Unbound's default, which breaks no zone that works elsewhere.
 pub const MAX_ITERATIONS: u16 = 150;
-
-/// The length of a SHA-1 hash, the only NSEC3 hash assigned.
-const HASH_LEN: usize = 20;
 
 /// How many names one resolution remembers the hash of. A proof of a real name hashes about a dozen,
 /// so this holds several proofs of one zone. A memo of this many names remembers no more, and it
@@ -32,7 +29,7 @@ const MEMO_NAMES: usize = 64;
 /// RFC 5155 section 5 makes the hash a function of the name, the salt and the iteration count, so
 /// those three are the key. The algorithm is a parameter of the hash too, and it is out of the key
 /// because [`Chain::new`] drops every record whose algorithm is not SHA-1, the one assigned. A second
-/// algorithm belongs in the key, and it changes `HASH_LEN` as well.
+/// algorithm belongs in the key, and it changes `HashedName` as well.
 /// A zone has one salt and one count, and a resolution reads few zones, so
 /// the memo holds one pair and empties itself for another. Two zones that chose the same pair share,
 /// because the hash of a name is then the same value. A resolution that goes from zone to zone and
@@ -41,12 +38,12 @@ const MEMO_NAMES: usize = 64;
 pub(crate) struct Memo {
     salt: Vec<u8>,
     iterations: u16,
-    names: HashMap<Name<'static>, [u8; HASH_LEN]>,
+    names: HashMap<Name<'static>, HashedName>,
 }
 
 impl Memo {
     /// The hash of `name` under `salt` and `iterations`, where this memo holds it.
-    fn get(&self, name: &Name<'_>, salt: &[u8], iterations: u16) -> Option<[u8; HASH_LEN]> {
+    fn get(&self, name: &Name<'_>, salt: &[u8], iterations: u16) -> Option<HashedName> {
         if self.salt != salt || self.iterations != iterations {
             return None;
         }
@@ -55,7 +52,7 @@ impl Memo {
 
     /// Remember the hash of `name`. Parameters other than the ones held replace them, and the names
     /// of the old parameters go. A memo of [`MEMO_NAMES`] names remembers nothing more.
-    fn insert(&mut self, name: &Name<'_>, salt: &[u8], iterations: u16, hash: [u8; HASH_LEN]) {
+    fn insert(&mut self, name: &Name<'_>, salt: &[u8], iterations: u16, hash: HashedName) {
         if self.salt != salt || self.iterations != iterations {
             self.salt = salt.to_vec();
             self.iterations = iterations;
@@ -72,7 +69,7 @@ impl Memo {
 pub(crate) struct Link<'e> {
     pub(crate) set: &'e RecordSet,
     pub(crate) record: &'e Nsec3<'static>,
-    owner: [u8; HASH_LEN],
+    owner: HashedName,
 }
 
 impl Link<'_> {
@@ -86,7 +83,7 @@ impl Link<'_> {
 
     /// Whether the hash sorts strictly after the owner and strictly before the next hash. The last
     /// record of the chain wraps to the first.
-    fn covers(&self, hash: &[u8; HASH_LEN]) -> bool {
+    fn covers(&self, hash: &HashedName) -> bool {
         let next = self.record.next_hashed_owner_name();
         let (owner, next) = (&self.owner[..], next);
         match owner < next {
@@ -136,9 +133,9 @@ impl<'e> Chain<'e> {
         }
         let links: Vec<Link<'e>> = known
             .into_iter()
-            .filter(|(_, record)| record.next_hashed_owner_name().len() == HASH_LEN)
+            .filter(|(_, record)| record.next_hashed_owner_name().len() == Nsec3::SHA1_LEN)
             .filter_map(|(set, record)| {
-                let owner = hashed_owner(set.name(), zone)?;
+                let owner = Nsec3::hashed_owner(set.name(), zone)?;
                 Some(Link { set, record, owner })
             })
             .collect();
@@ -165,7 +162,7 @@ impl<'e> Chain<'e> {
 
     /// The hash of `name`, from the resolution's memo or charged to the budget: one SHA-1 call per
     /// iteration and one more. `Budget` where the budget is spent.
-    fn hash(&self, name: &Name<'_>, budget: &mut CryptoBudget) -> Result<[u8; HASH_LEN], Unproven> {
+    fn hash(&self, name: &Name<'_>, budget: &mut CryptoBudget) -> Result<HashedName, Unproven> {
         if let Some(hash) = budget.memo().get(name, self.salt, self.iterations) {
             return Ok(hash);
         }
@@ -198,12 +195,12 @@ impl<'e> Chain<'e> {
     }
 
     /// The link whose owner is `hash`.
-    fn matched_by(&self, hash: &[u8; HASH_LEN]) -> Option<Link<'e>> {
+    fn matched_by(&self, hash: &HashedName) -> Option<Link<'e>> {
         self.links.iter().copied().find(|link| link.owner == *hash)
     }
 
     /// The link that covers `hash`.
-    fn covered_by(&self, hash: &[u8; HASH_LEN]) -> Option<Link<'e>> {
+    fn covered_by(&self, hash: &HashedName) -> Option<Link<'e>> {
         self.links.iter().copied().find(|link| link.covers(hash))
     }
 
@@ -271,28 +268,14 @@ impl<'e> Chain<'e> {
     }
 }
 
-/// The hash of an owner that is one label of base32hex in front of `zone`, or `None`.
-fn hashed_owner(owner: &Name<'_>, zone: &Name<'_>) -> Option<[u8; HASH_LEN]> {
-    if owner.parent().is_none_or(|parent| parent != *zone) {
-        return None;
-    }
-    // Exactly 32 characters for 20 octets. A 33rd character of zero bits decodes to the same hash
-    // and is not a canonical owner.
-    let label = owner.labels().next()?;
-    if label.len() != 32 {
-        return None;
-    }
-    decode_base32hex(label)?.try_into().ok()
-}
-
 /// The hash of RFC 5155 section 5: `IH(salt, x, 0) = H(x || salt)`, then
 /// `IH(salt, x, k) = H(IH(salt, x, k - 1) || salt)`. `x` is the name in canonical wire form.
 /// SHA-1, by the one crypto file of the crate.
-pub(crate) fn nsec3_hash(name: &Name<'_>, salt: &[u8], iterations: u16) -> Option<[u8; HASH_LEN]> {
+pub(crate) fn nsec3_hash(name: &Name<'_>, salt: &[u8], iterations: u16) -> Option<HashedName> {
     let mut input = Vec::with_capacity(Name::MAX_WIRE + salt.len());
     name.write_canonical(&mut input);
     input.extend_from_slice(salt);
-    let mut hash: [u8; HASH_LEN] = digest(DigestType::SHA1, &input)?.as_ref().try_into().ok()?;
+    let mut hash: HashedName = digest(DigestType::SHA1, &input)?.as_ref().try_into().ok()?;
     for _ in 0..iterations {
         input.clear();
         input.extend_from_slice(&hash);
@@ -300,28 +283,6 @@ pub(crate) fn nsec3_hash(name: &Name<'_>, salt: &[u8], iterations: u16) -> Optio
         hash = digest(DigestType::SHA1, &input)?.as_ref().try_into().ok()?;
     }
     Some(hash)
-}
-
-/// Base32hex (RFC 4648 section 7) back to bytes, with the letters in either case and no padding.
-/// `None` for a character outside the alphabet or bits left over that are not zero.
-pub(crate) fn decode_base32hex(text: &[u8]) -> Option<Vec<u8>> {
-    let mut out = Vec::with_capacity(text.len() * 5 / 8);
-    let (mut buffer, mut bits) = (0u32, 0u32);
-    for character in text {
-        let value = match character.to_ascii_uppercase() {
-            digit @ b'0'..=b'9' => digit - b'0',
-            letter @ b'A'..=b'V' => letter - b'A' + 10,
-            _ => return None,
-        };
-        buffer = (buffer << 5) | u32::from(value);
-        bits += 5;
-        if bits >= 8 {
-            bits -= 8;
-            out.push((buffer >> bits) as u8);
-        }
-    }
-    let leftover = buffer & ((1 << bits) - 1);
-    (leftover == 0).then_some(out)
 }
 
 #[cfg(test)]
@@ -438,7 +399,9 @@ mod tests {
         let salt = [0xAA, 0xBB, 0xCC, 0xDD];
         for index in 0..MEMO_NAMES {
             let filler = name(&format!("n{index}.example"));
-            budget.memo().insert(&filler, &salt, 12, [0; HASH_LEN]);
+            budget
+                .memo()
+                .insert(&filler, &salt, 12, [0; Nsec3::SHA1_LEN]);
         }
         let asked = name("a.c.x.w.example");
         let found = chain.closest_encloser(&asked, &mut budget).unwrap();
@@ -453,49 +416,29 @@ mod tests {
     fn the_memo_holds_one_set_of_parameters_up_to_its_cap() {
         let mut memo = Memo::default();
         let asked = name("a.example");
-        memo.insert(&asked, b"salt", 12, [1; HASH_LEN]);
-        assert_eq!(memo.get(&asked, b"salt", 12), Some([1; HASH_LEN]));
+        memo.insert(&asked, b"salt", 12, [1; Nsec3::SHA1_LEN]);
+        assert_eq!(memo.get(&asked, b"salt", 12), Some([1; Nsec3::SHA1_LEN]));
         assert_eq!(memo.get(&asked, b"salt", 13), None, "other iterations");
         assert_eq!(memo.get(&asked, b"pepper", 12), None, "other salt");
-        memo.insert(&asked, b"pepper", 12, [2; HASH_LEN]);
+        memo.insert(&asked, b"pepper", 12, [2; Nsec3::SHA1_LEN]);
         assert_eq!(memo.get(&asked, b"salt", 12), None, "the old names went");
         for index in 0..MEMO_NAMES + 10 {
             let filler = name(&format!("n{index}.example"));
-            memo.insert(&filler, b"pepper", 12, [3; HASH_LEN]);
+            memo.insert(&filler, b"pepper", 12, [3; Nsec3::SHA1_LEN]);
         }
         assert_eq!(memo.names.len(), MEMO_NAMES, "the cap holds");
         assert_eq!(
             memo.get(&asked, b"pepper", 12),
-            Some([2; HASH_LEN]),
+            Some([2; Nsec3::SHA1_LEN]),
             "the first name stays"
         );
     }
 
-    /// A SHA-1 owner is 32 characters. A 33rd of zero bits decodes to the same hash, and it is not
-    /// taken.
+    /// The hash of an owner reads back to the same label. `Nsec3::hash_from_base32hex` has its own
+    /// tests in `dns-proto`.
     #[test]
-    fn an_owner_label_is_32_characters() {
-        let zone = name("example");
-        assert!(hashed_owner(&name("0p9mhaveqvm6t7vbl5lop2u3t2rp3tom.example"), &zone).is_some());
-        assert!(hashed_owner(&name("0p9mhaveqvm6t7vbl5lop2u3t2rp3tom0.example"), &zone).is_none());
-        assert!(hashed_owner(&name("0p9mhaveqvm6t7vbl5lop2u3t2rp3tom.other"), &zone).is_none());
-    }
-
-    #[test]
-    fn base32hex_reads_either_case_and_refuses_the_rest() {
-        let upper = decode_base32hex(b"0P9MHAVEQVM6T7VBL5LOP2U3T2RP3TOM").unwrap();
-        let lower = decode_base32hex(b"0p9mhaveqvm6t7vbl5lop2u3t2rp3tom").unwrap();
-        assert_eq!(upper, lower);
-        assert_eq!(upper.len(), 20);
+    fn a_hash_reads_back_to_its_label() {
+        let upper = Nsec3::hash_from_base32hex(b"0P9MHAVEQVM6T7VBL5LOP2U3T2RP3TOM").unwrap();
         assert_eq!(hex(&upper), "0p9mhaveqvm6t7vbl5lop2u3t2rp3tom");
-        assert!(
-            decode_base32hex(b"0p9w").is_none(),
-            "w is past the alphabet"
-        );
-        assert!(decode_base32hex(b"0p9m-").is_none());
-        assert!(
-            decode_base32hex(b"01").is_none(),
-            "bits left over that are not zero"
-        );
     }
 }

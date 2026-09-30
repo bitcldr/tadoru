@@ -1438,7 +1438,7 @@ pub(crate) mod tests {
         let sets = chain
             .iter()
             .map(|(owner, next, types)| {
-                let next = crate::nsec3::decode_base32hex(next.as_bytes()).unwrap();
+                let next = Nsec3::hash_from_base32hex(next.as_bytes()).unwrap();
                 let record = Nsec3::new(
                     Nsec3Hash::SHA1,
                     flags,
