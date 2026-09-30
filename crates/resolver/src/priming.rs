@@ -562,7 +562,7 @@ impl Iteration {
                     continue;
                 }
                 // A Secure NS set lives no longer than its signatures allow (RFC 4035 section
-                // 5.3.3).
+                // 5.3.3). An opt-out set has a TTL too, and it caps the same way.
                 Some(verdict) => {
                     if let Some(most) = verdict.sets.iter().filter_map(|judged| judged.ttl).min() {
                         let until = arrived + Duration::from_secs(u64::from(most.seconds()));
