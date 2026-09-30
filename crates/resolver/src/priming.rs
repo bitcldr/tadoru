@@ -11,7 +11,7 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use ariadne_core::{RecordSet, Validation};
-use dns_proto::{Class, Message, Name, Question, RData, Rcode, Record, RecordType};
+use dns_proto::{Class, Message, Name, Question, RData, Rcode, Record, RecordType, Ttl};
 use metrics::counter;
 use rand::seq::SliceRandom;
 use tokio::time::Instant as Deadline;
@@ -565,8 +565,7 @@ impl Iteration {
                 // 5.3.3). An opt-out set has a TTL too, and it caps the same way.
                 Some(verdict) => {
                     if let Some(most) = verdict.sets.iter().filter_map(|judged| judged.ttl).min() {
-                        let until = arrived + Duration::from_secs(u64::from(most.seconds()));
-                        delegation = capped(delegation, until);
+                        delegation = capped(delegation, arrived, most);
                     }
                 }
                 None => {}
@@ -819,13 +818,21 @@ impl Iteration {
     }
 }
 
-/// The delegation with its NS set ending by `until`, the end its signatures allow.
-fn capped(delegation: Delegation, until: Instant) -> Delegation {
+/// The delegation with its NS set living `most` at the longest from `arrived`, the life its
+/// signatures allow.
+///
+/// The TTL of the set falls to `most` as well as its end, so the set says how long it lives.
+/// [`ageing`] reads the last tenth of that life. The first version moved the end alone. A set
+/// primed under an unconfirmed clock then lived 30 seconds against a TTL of 518400, and each root
+/// lookup in those 30 seconds started a refresh. A live run found it.
+fn capped(delegation: Delegation, arrived: Instant, most: Ttl) -> Delegation {
     let servers = delegation.servers();
-    if servers.expires_at() <= until {
+    if servers.value().ttl() <= most {
         return delegation;
     }
-    let servers = Known::new(servers.value().clone(), until, servers.source());
+    let set = servers.value().clone().with_ttl(most);
+    let until = expiry(arrived, &set);
+    let servers = Known::new(set, until, servers.source());
     let apex = delegation.apex().clone();
     let addresses = delegation.addresses().to_vec();
     Delegation::new(apex, servers, addresses).unwrap_or(delegation)
@@ -838,7 +845,13 @@ fn capped(delegation: Delegation, until: Instant) -> Delegation {
 const REFRESH_TIME: Duration = Duration::from_secs(30);
 
 /// Whether the root's NS set is in the last tenth of its life, which is when a query that touches
-/// it fetches it again.
+/// it fetches it again. The life is the TTL of the set, which [`capped`] lowers with its end.
+///
+/// A set of 30 seconds, primed under an unconfirmed clock, has a tenth of 3 seconds. A refresh
+/// that meets a dead address first takes longer. Then the set dies, and the next query waits for
+/// that refresh or primes cold. That costs one priming each 30 seconds, and the waiters share it. A window as long as
+/// [`REFRESH_TIME`] covers the whole life, and a priming then follows each lookup. Review
+/// proposed that window, and it was rejected for that reason.
 fn ageing(root: &Delegation, now: Instant) -> bool {
     let servers = root.servers();
     let lifetime = Duration::from_secs(u64::from(servers.value().ttl().seconds()));
@@ -1205,6 +1218,65 @@ mod tests {
         let delegation = primed(&message, Instant::now()).unwrap();
         assert_eq!(delegation.server_names().count(), 1);
         assert_eq!(delegation.addresses_of(&name("a.root-servers.net")), 1);
+    }
+
+    /// A root set capped by its signatures ages in the last tenth of the capped life. The first
+    /// version read the tenth against the TTL it arrived with, 518400 seconds, so a set capped to
+    /// 30 seconds was ageing from its first second. A live run found it.
+    #[test]
+    fn a_capped_root_ages_in_the_last_tenth_of_its_capped_life() {
+        let arrived = Instant::now();
+        let delegation = primed(&response(&["a.root-servers.net"]), arrived).unwrap();
+        let delegation = capped(delegation, arrived, Ttl::new(30).unwrap());
+        assert_eq!(delegation.servers().value().ttl().seconds(), 30);
+        assert_eq!(
+            delegation.servers().expires_at(),
+            arrived + Duration::from_secs(30)
+        );
+        assert!(
+            !ageing(&delegation, arrived + Duration::from_secs(1)),
+            "most of its life left"
+        );
+        assert!(
+            ageing(&delegation, arrived + Duration::from_secs(28)),
+            "two seconds left"
+        );
+    }
+
+    /// A cap at or past the TTL of the set changes nothing.
+    #[test]
+    fn a_cap_at_or_past_the_ttl_leaves_the_root_alone() {
+        let arrived = Instant::now();
+        let delegation = primed(&response(&["a.root-servers.net"]), arrived).unwrap();
+        for most in [ttl(), Ttl::new(1_000_000).unwrap()] {
+            let kept = capped(delegation.clone(), arrived, most);
+            assert_eq!(kept.servers().value().ttl(), ttl());
+            assert_eq!(
+                kept.servers().expires_at(),
+                delegation.servers().expires_at()
+            );
+        }
+    }
+
+    /// The capped TTL survives the store, which is where the live run read it. Found by review:
+    /// the first test of the cap read the delegation before it was stored.
+    #[test]
+    fn a_capped_root_ages_the_same_out_of_the_store() {
+        let arrived = Instant::now();
+        let delegation = primed(&response(&["a.root-servers.net"]), arrived).unwrap();
+        let store = Delegations::new(1 << 20);
+        assert!(store.insert(
+            capped(delegation, arrived, Ttl::new(30).unwrap()),
+            &Name::root(),
+            arrived
+        ));
+        let read = |after: u64| {
+            let now = arrived + Duration::from_secs(after);
+            let held = store.closest(&Name::root(), RecordType::NS, now).unwrap();
+            ageing(&held, now)
+        };
+        assert!(!read(1), "most of its life left");
+        assert!(read(28), "two seconds left");
     }
 
     /// The last tenth of a lifetime, at its edges.
