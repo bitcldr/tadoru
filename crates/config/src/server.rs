@@ -40,6 +40,7 @@ pub struct Server {
     case_randomization: bool,
     dnssec_validation: bool,
     dnssec_sha1: Sha1,
+    aggressive_nsec: bool,
     lame_interval: Duration,
     hedge: bool,
     rate_queries_per_minute: u32,
@@ -178,6 +179,13 @@ impl Server {
     /// reason `dnssec_validation` gives.
     pub fn dnssec_sha1(&self) -> Sha1 {
         self.dnssec_sha1
+    }
+
+    /// Whether proven denials answer the other names they cover (RFC 8198,
+    /// `07-dnssec-validation/03-denial-of-existence.md`). It moves no cache generation, because
+    /// no answer in the cache depends on it.
+    pub fn aggressive_nsec(&self) -> bool {
+        self.aggressive_nsec
     }
 
     /// How long the recursive mode leaves a lame name server alone for the zone it failed
@@ -1204,6 +1212,7 @@ impl Server {
                 .unwrap_or(defaults.case_randomization),
             dnssec_validation: raw.dnssec_validation.unwrap_or(defaults.dnssec_validation),
             dnssec_sha1,
+            aggressive_nsec: raw.aggressive_nsec.unwrap_or(defaults.aggressive_nsec),
             lame_interval,
             ecs_send,
             ecs_accept,
@@ -1826,6 +1835,8 @@ impl Default for Server {
             dnssec_validation: true,
             // RFC 9905: an operator treats SHA-1 signatures as unsupported.
             dnssec_sha1: Sha1::Insecure,
+            // On, as RFC 8198 section 7 asks of every validator (ADR-049).
+            aggressive_nsec: true,
             lame_interval: Duration::from_secs(30 * 60),
             hedge: true,
             rate_queries_per_minute: ariadne_core::RateLimits::DEFAULT_QUERIES_PER_MINUTE,
@@ -1973,6 +1984,7 @@ impl From<&Server> for raw::Server {
             case_randomization: Some(server.case_randomization),
             dnssec_validation: Some(server.dnssec_validation),
             dnssec_sha1: Some(String::from(server.dnssec_sha1.as_str())),
+            aggressive_nsec: Some(server.aggressive_nsec),
             lame_interval_minutes: Some(
                 u32::try_from(server.lame_interval.as_secs() / 60).unwrap_or(u32::MAX),
             ),
@@ -2174,6 +2186,12 @@ mod tests {
             let error = parse(text).unwrap_err();
             assert_eq!(error.setting.as_deref(), Some(setting), "{text}: {error}");
         }
+    }
+
+    #[test]
+    fn aggressive_nsec_is_on_unless_turned_off() {
+        assert!(parse("").unwrap().aggressive_nsec());
+        assert!(!parse("aggressive_nsec = false").unwrap().aggressive_nsec());
     }
 
     #[test]
@@ -3227,6 +3245,7 @@ mod tests {
             store_names = false
             store_clients = false
             dnssec_sha1 = \"validate\"
+            aggressive_nsec = false
 
             [[forward]]
             suffix = \"home.lan\"

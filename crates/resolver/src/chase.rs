@@ -101,6 +101,10 @@ pub struct Validator {
     pub support: Support,
     /// How long a Bogus link lives, 1 to 300 seconds.
     pub failure_ttl: Duration,
+    /// Whether the sets of a proven denial fill the span store and answer the other names they
+    /// cover, `aggressive_nsec` (`03-denial-of-existence.md`). No answer in the cache depends on
+    /// it, so it moves no cache generation.
+    pub aggressive: bool,
 }
 
 impl Validator {
