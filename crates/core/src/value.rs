@@ -581,8 +581,9 @@ pub enum Unsigned {
     OptOut,
     /// An NSEC3 record uses more iterations than this build computes (RFC 9276).
     Iterations,
-    /// An operator turned validation off for a suffix: a `[[forward]]` with
-    /// `dnssec = "insecure"`, or a negative trust anchor.
+    /// An operator turned validation off for a suffix with a negative trust anchor. A
+    /// `[[forward]]` with `dnssec = "insecure"` gives no state here: it has no validator, so its
+    /// answers are `Unchecked`.
     Operator,
 }
 
