@@ -46,8 +46,8 @@ pub struct CachedAnswer {
     /// question (`06-advanced-cache/02-prefetch.md`). Only a read given a rule claims.
     pub claimed: bool,
     /// The weakest DNSSEC state of the links the answer is read from, folded the way `freshness`
-    /// is (`07-dnssec-validation/01-chain-of-trust.md`). A denial above the chain counts as
-    /// `Unchecked` until it carries its own state.
+    /// is (`07-dnssec-validation/01-chain-of-trust.md`). A denial above the chain gives the state
+    /// that its entry kept.
     pub validation: Validation,
 }
 
@@ -423,9 +423,9 @@ fn lookup(
             // Nothing at the end of the chain. The spans of proven denials can answer, in either
             // mode. Then, in the recursive mode, a denial above it can still answer, and the chain
             // that led here goes with it. Found by review: the first version climbed from the name
-            // asked rather than from the end of the chain. The spans go first, because they answer
-            // with a proof, and the denial above answers with its SOA alone. Found by review as
-            // well. A stale read does neither.
+            // asked rather than from the end of the chain. The spans go first, because they are
+            // checked against this name, and the denial above against an ancestor. Found by review
+            // as well. A stale read does neither.
             let Read::Fresh {
                 reach, aggressive, ..
             } = read
@@ -475,15 +475,15 @@ fn lookup(
                 }
                 None => {}
             }
-            let soa = denial_above(cache, &wanted, question, generation, reach?, now)?;
+            let (proof, state) = denial_above(cache, &wanted, question, generation, reach?, now)?;
             return Some(CachedAnswer {
                 rcode: Rcode::NXDOMAIN,
                 records,
-                authorities: [vec![soa], proofs].concat(),
+                authorities: [proof, proofs].concat(),
                 freshness,
                 held: None,
                 claimed: false,
-                validation: folded(validation, Validation::Unchecked),
+                validation: folded(validation, state),
             });
         };
         if alias.freshness == Freshness::Stale {
@@ -552,8 +552,13 @@ fn expanded(
 ///
 /// A cut the store evicted no longer stops the reach. That matters only below a parent that denied
 /// a name it delegated, and keeping every cut the store ever saw is a second table with no bound.
-/// This answer carries no proof. With validation on, a query with the DO bit reads the cache too,
-/// so the spans of proven denials answer first, and this reads only where they do not.
+///
+/// The answer is the ancestor's SOA, the ancestor's proof and its state. A proof that the ancestor
+/// does not exist proves every name below it absent. With NSEC, the name sorts in the same gap, and
+/// the next name is not below the ancestor, or the ancestor would exist. With NSEC3, the closest
+/// encloser and the next closer name are the same for both names. So a downstream validator
+/// accepts the proof for the longer name, and the state carries over. A denial with no proof
+/// answers with its SOA alone, in the state it was kept with.
 fn denial_above(
     cache: &Cache,
     name: &Name<'_>,
@@ -561,7 +566,7 @@ fn denial_above(
     generation: Generation,
     delegations: &Delegations,
     now: Instant,
-) -> Option<Record<'static>> {
+) -> Option<(Vec<Record<'static>>, Validation)> {
     if delegations.is_cut(name) {
         return None;
     }
@@ -580,7 +585,7 @@ fn denial_above(
         if let Some(hit) = cache.denial(&key, now)
             && let Value::NameDoesNotExist(denial) = hit.value
         {
-            return Some(with_ttl(denial.soa, hit.ttl));
+            return Some((proof_of(&denial, hit.ttl), hit.validation));
         }
         let up = at.parent()?.into_owned();
         at = up;
@@ -2126,6 +2131,97 @@ mod tests {
             assert_eq!(answer.rcode, Rcode::NXDOMAIN);
             assert_eq!(answer.validation, Validation::Unchecked);
             assert_eq!(types(&answer.authorities), [RecordType::SOA]);
+        }
+
+        /// A proven denial of an ancestor answers a longer name with the ancestor's proof and its
+        /// state, so a client that set DO can check the denial itself (RFC 8020 with RFC 4035).
+        #[test]
+        fn a_proven_denial_above_answers_with_its_proof() {
+            let now = Instant::now();
+            let cache = cache();
+            let zone = soa("example.com");
+            let signatures = zone.signature_records(ttl(3600));
+            let record = zone.to_records(ttl(3600)).remove(0);
+            let gap = nsec(
+                "example.com",
+                "example.com",
+                "z.example.com",
+                &[RecordType::SOA, RecordType::NS],
+            );
+            let evidence = ariadne_core::Evidence::new(vec![gap], signatures).unwrap();
+            let denial = ariadne_core::Denial::new(record)
+                .with_evidence(evidence)
+                .unwrap();
+            let kept = Validation::Secure.kept().unwrap();
+            assert!(cache.deny(
+                Generation::INITIAL,
+                &ariadne_core::NegativeAnswer {
+                    name: text("foo.example.com"),
+                    class: Class::IN,
+                    rtype: None,
+                    denial,
+                    ttl: ttl(300),
+                },
+                kept,
+                now,
+            ));
+            let answer = assemble_reaching(
+                &cache,
+                &asking("a.b.foo.example.com", RecordType::A),
+                Generation::INITIAL,
+                &Delegations::default(),
+                None,
+                None,
+                now,
+            )
+            .expect("the denial above");
+            assert_eq!(answer.rcode, Rcode::NXDOMAIN);
+            assert_eq!(answer.validation, Validation::Secure);
+            assert_eq!(
+                types(&answer.authorities),
+                [
+                    RecordType::SOA,
+                    RecordType::NSEC,
+                    RecordType::RRSIG,
+                    RecordType::RRSIG
+                ]
+            );
+            assert!(
+                answer
+                    .authorities
+                    .iter()
+                    .all(|record| record.ttl == ttl(300))
+            );
+            // The records the client gets prove the longer name, not only the ancestor.
+            let covers = |record: &Record<'static>| matches!(&record.rdata, RData::Rrsig(rrsig) if rrsig.type_covered() == RecordType::NSEC);
+            let span = RecordSet::new(
+                answer
+                    .authorities
+                    .iter()
+                    .filter(|record| record.record_type() == RecordType::NSEC)
+                    .cloned()
+                    .collect(),
+            )
+            .unwrap()
+            .with_signatures(
+                answer
+                    .authorities
+                    .iter()
+                    .filter(|r| covers(r))
+                    .cloned()
+                    .collect(),
+            )
+            .unwrap();
+            let sent = ariadne_core::Evidence::new(vec![span], vec![]).unwrap();
+            let longer = text("a.b.foo.example.com");
+            assert!(
+                crate::denial::plan(
+                    crate::denial::Claim::NoName { name: &longer },
+                    &sent,
+                    &mut crate::signature::CryptoBudget::default(),
+                )
+                .is_ok()
+            );
         }
 
         /// No name at or below a negative trust anchor that stands synthesizes. An anchor that
