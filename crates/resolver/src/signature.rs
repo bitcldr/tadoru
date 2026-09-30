@@ -10,6 +10,7 @@ use dns_proto::{Algorithm, Dnskey, Name, ProtoError, Rrsig, Ttl};
 use metrics::counter;
 
 use crate::keys::{CandidateKeys, EntryKeys, ZoneKeys};
+use crate::nsec3::Memo;
 use crate::serial_time::{SerialTime, Window};
 use crate::telemetry;
 
@@ -51,6 +52,9 @@ fn reached(limit: CryptoLimit) -> CryptoLimit {
 /// A call is reserved before it is made, so a bound is never passed by one. Once `calls`,
 /// `failures` or `hashes` is reached, the resolution stops its checks, and every later set is spent
 /// at no cost. `per_set` ends one set alone.
+///
+/// It carries the NSEC3 hashes of the resolution too, because those are charged work the resolution
+/// shares. A name that two proofs of one resolution hash is charged once.
 #[derive(Debug)]
 pub struct CryptoBudget {
     limits: CryptoLimits,
@@ -58,6 +62,7 @@ pub struct CryptoBudget {
     failures: u32,
     hashes: u32,
     stopped: Option<CryptoLimit>,
+    memo: Memo,
 }
 
 impl CryptoBudget {
@@ -68,6 +73,7 @@ impl CryptoBudget {
             failures: 0,
             hashes: 0,
             stopped: None,
+            memo: Memo::default(),
         }
     }
 
@@ -98,6 +104,12 @@ impl CryptoBudget {
             }
             _ => Err(self.latch(CryptoLimit::Hashes)),
         }
+    }
+
+    /// The NSEC3 hashes this resolution computed. `nsec3::Chain` reads it before it charges `hash`,
+    /// and writes the result it computed.
+    pub(crate) fn memo(&mut self) -> &mut Memo {
+        &mut self.memo
     }
 
     /// Stop the resolution's checks at `limit`, where nothing stopped them yet, and count it once.

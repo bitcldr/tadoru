@@ -268,7 +268,7 @@ pub fn plan<'e>(
     if nsec3.is_empty() {
         return Err(Unproven::Missing);
     }
-    let mut chain = Chain::new(&nsec3, zone)?;
+    let chain = Chain::new(&nsec3, zone)?;
     // Past the bound no hash runs. The plan still names one set, whose signature must pass before
     // the answer is Insecure, which RFC 9276 section 3.2 requires.
     if chain.iterations > MAX_ITERATIONS {
@@ -279,7 +279,7 @@ pub fn plan<'e>(
             zone: zone.clone(),
         });
     }
-    nsec3_plan(claim, &mut chain, budget).map(|plan| plan.in_zone(zone))
+    nsec3_plan(claim, &chain, budget).map(|plan| plan.in_zone(zone))
 }
 
 /// The NSEC3 rules of the table in `03-denial-of-existence.md`. Wherever the cover of the next
@@ -287,7 +287,7 @@ pub fn plan<'e>(
 /// types at its owner whatever its flag says (section 6).
 fn nsec3_plan<'e>(
     claim: Claim<'_>,
-    chain: &mut Chain<'e>,
+    chain: &Chain<'e>,
     budget: &mut CryptoBudget,
 ) -> Result<Plan<'e>, Unproven> {
     let reach = |cover: &Link<'_>| match cover.opt_out() {
@@ -1711,6 +1711,42 @@ pub(crate) mod tests {
             original_ttl: Ttl::ZERO,
         };
         assert_eq!(plan.finish(&[verified]), Err(Unproven::Iterations(151)));
+    }
+
+    /// The NXDOMAIN proof of `a.c.x.w.example` hashes five names once each: the apex, the two
+    /// ancestors that a record matches, the ancestor that a record covers, and the source of
+    /// synthesis of the encloser, which the rule looks for a match and a cover of.
+    #[test]
+    fn a_proof_hashes_each_name_once() {
+        let asked = name("a.c.x.w.example");
+        let zone = rfc_5155_zone(1, 12);
+        let mut budget = CryptoBudget::default();
+        plan(Claim::NoName { name: &asked }, &zone, &mut budget).unwrap();
+        assert_eq!(budget.hashes(), 5 * 13);
+    }
+
+    /// The memo belongs to the resolution, so a second proof of the same names charges no hash. The
+    /// two `check` calls of `Chase::by_denial` on one reply are that case.
+    #[test]
+    fn a_second_proof_of_one_resolution_hashes_nothing_again() {
+        let asked = name("a.c.x.w.example");
+        let zone = rfc_5155_zone(1, 12);
+        let mut budget = CryptoBudget::default();
+        plan(Claim::NoName { name: &asked }, &zone, &mut budget).unwrap();
+        let first = budget.hashes();
+        plan(Claim::NoName { name: &asked }, &zone, &mut budget).unwrap();
+        assert_eq!(budget.hashes(), first, "the second proof reads the memo");
+        // A zone of other parameters empties the memo, so the names cost again. The proof of that
+        // zone charges hashes of its own, so the count it leaves is the one to measure from.
+        let other = rfc_5155_zone(1, 13);
+        let _ = plan(Claim::NoName { name: &asked }, &other, &mut budget);
+        let after_other = budget.hashes();
+        plan(Claim::NoName { name: &asked }, &zone, &mut budget).unwrap();
+        assert_eq!(
+            budget.hashes(),
+            after_other + first,
+            "other parameters empty it"
+        );
     }
 
     /// Each hash charges its iterations and one more, and a spent budget ends the proof.
