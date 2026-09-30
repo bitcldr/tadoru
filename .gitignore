@@ -17,3 +17,4 @@ __pycache__/
 /perf.data.old
 /flamegraph.svg
 *.tar.gz
+ariadne/data
