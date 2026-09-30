@@ -110,9 +110,9 @@ not the addresses, and this phase has no validator at all.
 
 The priming query goes with the DO (DNSSEC OK) bit clear where the walk does not
 validate. Phase 07 sets it where the walk validates, and judges the NS set, and
-`07-dnssec-validation` owns that change. The code for it is built, and it runs once
-validation is on. Until then it is the part of RFC 9609 this file leaves, and the reason the index
-marks it `partial`. Everything else in the document is built.
+`07-dnssec-validation` owns that change. The code for it is built, and it runs where
+validation is on, which is the default. Phase 07 made that the default, and the index then marked
+RFC 9609 `done`. Everything else in the document is built.
 
 ## Design
 
@@ -396,7 +396,8 @@ log line naming the addresses tried.
       where it does not. It takes the caller's `Walk` and deadline, so its queries are
       charged and bounded like any others.
 - [x] The query itself: RD clear, DO clear, EDNS announcing at least 1024 octets, and a
-      random target from the list.
+      random target from the list. Phase 07 sets DO where the walk validates, which is the
+      default.
 - [x] `InFlight` around the priming query, so a cold start with a hundred waiting clients
       sends one.
 - [x] A different address after no response, which RFC 9609 section 3.1 requires, and after

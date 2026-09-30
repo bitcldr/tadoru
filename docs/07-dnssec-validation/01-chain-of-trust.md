@@ -1249,6 +1249,36 @@ A Bogus answer writes one log line at `debug`. The line holds the name and the f
 `store_names` is on, and the fault alone where it is off. One line per client query is an outage of
 the disk during an attack, which is the reason `07-rate-limiting.md` gives. The counters carry the rate.
 
+### What landed
+
+Each RFC below has a row in `docs/00-project/03-rfc-index.md`. The status there is for the part
+named here.
+
+- RFC 3225 is `done`. A reply copies the DO bit of the query, in `dns-proto`. A client with DO
+  clear gets no DNSSEC record that it did not ask for. With validation on, each upstream query sets
+  DO.
+- RFC 4033 sections 5 and 6 landed. Section 5 gives the four states. Section 6 is the allowance
+  for a wrong clock, and `05-clock-sanity-gate.md` owns it. The row is `partial`. Sections 8 and 9
+  are about a signed zone and the server that serves it, and phase 11 owns them.
+- RFC 4034 sections 2, 3 and 5 landed: DNSKEY, RRSIG and DS on the wire and in the text form.
+  Section 4 is `03-denial-of-existence.md`'s, and section 6 and appendix B are
+  `02-signature-validation.md`'s. The row is `partial`, because the zone reader of `zone` does not
+  accept these records yet. Phase 11 signs a zone, and it needs them there.
+- RFC 4035 sections 3.2, 4 and 5 landed. Section 3.2 is the DO, CD and AD bits of a recursive
+  server. Section 4 is what the resolver sends and caches. Section 5 is the chain and a failed
+  validation. The row is `partial`. Sections 2 and 3.1 sign a zone and serve it, and phase 11 owns
+  them. The grace names of `05-clock-sanity-gate.md` deviate from section 5, and that file owns
+  the deviation.
+- RFC 6840 is `partial`. This file follows sections 4.2, 4.4, 5.2, 5.4 and 5.6 to 5.11. The other
+  files of the phase name the sections that they follow. `per_set` can stop before it tries each
+  signature. "The bounds" of `02-signature-validation.md` names that deviation from section 5.4.
+- RFC 9520 section 3.4 landed: the server keeps a Bogus answer and a failed zone for `failure_ttl`.
+  The row stays `partial` for the backoff that `05-recursive-resolver/05-ns-selection.md` names.
+- RFC 9609 is `done`. Its section 3.3 sets no DNSSEC requirement, but
+  `05-recursive-resolver/02-root-priming.md` left one part to this phase. Where the walk validates,
+  the priming query sets DO, and the priming judges the NS set of the root with the validator.
+  `dnssec_validation` is on by default, so that is the ordinary case.
+
 ### What this file needs from the other five
 
 Each row is an interface. The shape is this file's proposal, and the owner decides the details.
@@ -1476,7 +1506,7 @@ The order is the build order. Each line is one commit.
       validation on, in the same commit as `Request::to_query`.
 - [x] The descriptions of `resolver`, `cache` and `dns-proto` in their `Cargo.toml` name what each
       now holds of DNSSEC.
-- [ ] `docs/00-project/03-rfc-index.md`: RFC 4033, 4034, 4035, 6840 and 3225 move to `partial` or
+- [x] `docs/00-project/03-rfc-index.md`: RFC 4033, 4034, 4035, 6840 and 3225 move to `partial` or
       `done` as their parts land, with the missing part named here. RFC 9520 gains phase 07 for
       section 3.4. RFC 9609 moves to `done` with the `dnssec_validation` setting. The priming check
       landed, and the server runs it once that setting gives the walk a validator.
