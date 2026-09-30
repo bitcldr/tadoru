@@ -175,6 +175,10 @@ pub struct Judged {
     /// The negative trust anchor that took the set out of validation, as it stood then. The answer
     /// names it even where the entry ended before the answer went out.
     pub negative: Option<NegativeAnchor>,
+    /// The NSEC or NSEC3 sets that proved how a wildcard made the set, with their signatures. Empty
+    /// for every other set. A client with DO gets them in the authority section, because a
+    /// validator behind this server cannot judge the set without them (RFC 4035 section 3.1.3.3).
+    pub proof: Evidence,
 }
 
 /// One answer under judgement.
@@ -233,7 +237,10 @@ enum Zone {
 type Established = (Zone, Option<Duration>, Option<Name<'static>>);
 
 /// A proof that passed, with the keys that checked it and the end of their link.
-type Checked = (Proof, Arc<ZoneKeys>, Instant);
+/// The state of one set, the TTL a Secure set is allowed, and the proof of a set a wildcard made.
+type Judgement = (Validation, Option<Ttl>, Evidence);
+
+type Checked<'e> = (Proof, Arc<ZoneKeys>, Instant, Vec<&'e RecordSet>);
 
 /// Why a step cannot finish yet.
 enum Need {
@@ -423,16 +430,20 @@ impl Chase {
         };
         // The operator took the name out of validation, or nothing can be judged: no question.
         let negative = trust.negative.covering(&owner, trust.system_time).cloned();
-        let (validation, ttl) = if negative.is_some() {
-            (Validation::Insecure(Unsigned::Operator), None)
+        let none = Evidence::default;
+        let (validation, ttl, proof) = if negative.is_some() {
+            (Validation::Insecure(Unsigned::Operator), None, none())
         } else if trust.wall == Wall::Implausible {
-            (Validation::Indeterminate(Undecided::Clock), None)
+            (Validation::Indeterminate(Undecided::Clock), None, none())
         } else if trust.anchors.is_deleted() {
-            (Validation::Indeterminate(Undecided::Anchor), None)
+            (Validation::Indeterminate(Undecided::Anchor), None, none())
         } else {
             match &item {
                 Item::Set(set) => self.judge_set(set, trust, now)?,
-                Item::Denial { .. } => self.judge_denial(&item, trust, now)?,
+                Item::Denial { .. } => {
+                    let (validation, ttl) = self.judge_denial(&item, trust, now)?;
+                    (validation, ttl, none())
+                }
             }
         };
         let judged = Judged {
@@ -442,6 +453,7 @@ impl Chase {
             validation,
             ttl,
             negative,
+            proof,
         };
         self.judged[index] = Some((judged.clone(), now));
         Ok(judged)
@@ -454,7 +466,7 @@ impl Chase {
         set: &RecordSet,
         trust: &Trust<'_>,
         now: Instant,
-    ) -> Result<(Validation, Option<Ttl>), Need> {
+    ) -> Result<Judgement, Need> {
         // A hash set, because a set can carry some hundreds of signatures. Found by review.
         let mut seen = HashSet::new();
         let signers: Vec<Name<'static>> = set
@@ -465,7 +477,8 @@ impl Chase {
             .cloned()
             .collect();
         if signers.is_empty() {
-            return self.judge_unsigned(set, trust, now);
+            let (validation, ttl) = self.judge_unsigned(set, trust, now)?;
+            return Ok((validation, ttl, Evidence::default()));
         }
         let mut first = None;
         for signer in &signers {
@@ -475,30 +488,37 @@ impl Chase {
             }
             first.get_or_insert(state);
         }
-        Ok(first.unwrap_or((Validation::Bogus(Fault::RrsigsMissing), None)))
+        Ok(first.unwrap_or((
+            Validation::Bogus(Fault::RrsigsMissing),
+            None,
+            Evidence::default(),
+        )))
     }
 
-    /// A set with the signatures of one signer.
+    /// A set with the signatures of one signer. A set that a wildcard made comes with the sets
+    /// that proved it, for a Secure set and for an opt-out one.
     fn judge_signed(
         &mut self,
         set: &RecordSet,
         signer: &Name<'static>,
         trust: &Trust<'_>,
         now: Instant,
-    ) -> Result<(Validation, Option<Ttl>), Need> {
+    ) -> Result<Judgement, Need> {
+        let alone = |validation| (validation, None, Evidence::default());
         if !self.holds(signer, set, trust, now) {
-            return Ok((Validation::Bogus(Fault::SignerOutside), None));
+            return Ok(alone(Validation::Bogus(Fault::SignerOutside)));
         }
         let (keys, expires_at) = match self.establish(signer, trust, now)? {
             Zone::Secure { keys, expires_at } => (keys, expires_at),
-            Zone::Inside(_) => return Ok((Validation::Bogus(Fault::SignerOutside), None)),
-            other => return Ok((unsigned_state(&other), None)),
+            Zone::Inside(_) => return Ok(alone(Validation::Bogus(Fault::SignerOutside))),
+            other => return Ok(alone(unsigned_state(&other))),
         };
         let verified = match keys.verify(set, serial_of(trust.wall), &mut self.budget) {
             Ok(verified) => verified,
-            Err(unverified) => return Ok((fault_state(unverified, trust.wall), None)),
+            Err(unverified) => return Ok(alone(fault_state(unverified, trust.wall))),
         };
         let mut ttl = verified.ttl;
+        let mut proof = Evidence::default();
         if let Expansion::Wildcard { closest_encloser } = &verified.expansion {
             // A wildcard made the set, so the reply must prove that no closer name exists
             // (`03-denial-of-existence.md`).
@@ -507,17 +527,26 @@ impl Chase {
                 closest_encloser,
             };
             let evidence = self.evidence.clone();
-            match self.prove(claim, &evidence, true, trust, now)? {
-                Ok((Proof::Proven { ttl: proof }, ..)) => ttl = ttl.min(proof),
-                Ok((Proof::OptOut { .. }, ..)) => {
-                    return Ok((Validation::Insecure(Unsigned::OptOut), None));
+            let (checked, used) = match self.prove(claim, &evidence, true, trust, now)? {
+                Ok((checked, _, _, used)) => (checked, used),
+                Err(state) => return Ok(alone(state)),
+            };
+            // The sets are NSEC and NSEC3 sets of the evidence, so `Evidence::new` takes them. An
+            // empty proof here would send the answer with AD set and no proof, as before this rule.
+            proof =
+                Evidence::new(used.into_iter().cloned().collect(), Vec::new()).unwrap_or_default();
+            debug_assert!(!proof.is_empty(), "a checked wildcard claim used no set");
+            match checked {
+                Proof::Proven { ttl: proved } => ttl = ttl.min(proved),
+                Proof::OptOut { .. } => {
+                    return Ok((Validation::Insecure(Unsigned::OptOut), None, proof));
                 }
-                Err(state) => return Ok((state, None)),
             }
         }
         Ok((
             Validation::Secure,
             Some(cap(ttl, expires_at, now, trust.wall)),
+            proof,
         ))
     }
 
@@ -646,7 +675,7 @@ impl Chase {
                 other => (unsigned_state(&other), None),
             });
         }
-        let (proof, keys, expires_at) = match self.prove(claim, evidence, true, trust, now)? {
+        let (proof, keys, expires_at, _) = match self.prove(claim, evidence, true, trust, now)? {
             Ok(proved) => proved,
             Err(state) => return Ok((state, None)),
         };
@@ -673,14 +702,14 @@ impl Chase {
     /// Establish the zone of a proof, then plan and check it with that zone's keys. The outer
     /// `Err` is what the chase needs first, and the inner one the state where the proof fails. An
     /// answer's proof comes from the zone asked or below it, where the walk asked; `bound` says so.
-    fn prove(
+    fn prove<'e>(
         &mut self,
         claim: Claim<'_>,
-        evidence: &Evidence,
+        evidence: &'e Evidence,
         bound: bool,
         trust: &Trust<'_>,
         now: Instant,
-    ) -> Result<Result<Checked, Validation>, Need> {
+    ) -> Result<Result<Checked<'e>, Validation>, Need> {
         let Some(zone) = denial::proof_zone(&claim, evidence).cloned() else {
             return Ok(Err(denial::validation(&Err(Unproven::Missing))));
         };
@@ -695,21 +724,24 @@ impl Chase {
             other => return Ok(Err(unsigned_state(&other))),
         };
         Ok(match self.check(claim, evidence, &keys, trust) {
-            Ok(proof) => Ok((proof, keys, expires_at)),
+            Ok((proof, used)) => Ok((proof, keys, expires_at, used)),
             Err(failure) => Err(failed(failure, trust.wall)),
         })
     }
 
-    /// Plan a proof and check its signatures with `keys`.
-    fn check(
+    /// Plan a proof and check its signatures with `keys`, and give the sets it used. `verify`
+    /// consumes the plan, so the sets are read before it runs.
+    fn check<'e>(
         &mut self,
         claim: Claim<'_>,
-        evidence: &Evidence,
+        evidence: &'e Evidence,
         keys: &ZoneKeys,
         trust: &Trust<'_>,
-    ) -> Result<Proof, Failure> {
+    ) -> Result<(Proof, Vec<&'e RecordSet>), Failure> {
         let plan = denial::plan(claim, evidence, &mut self.budget).map_err(Failure::Unproven)?;
-        plan.verify(keys, serial_of(trust.wall), &mut self.budget)
+        let used = plan.uses().to_vec();
+        let proof = plan.verify(keys, serial_of(trust.wall), &mut self.budget)?;
+        Ok((proof, used))
     }
 
     /// Whether `signer` can hold `set` (RFC 4035 section 5.3.1). The owner is at or below the
@@ -1105,7 +1137,7 @@ impl Chase {
             (state, Some(seconds(ttl)), Some(parent))
         };
         Ok(match self.check(claim, evidence, &keys, trust) {
-            Ok(proof) => proved(proof, parent),
+            Ok((proof, _)) => proved(proof, parent),
             // The records say this is no cut, and the proof that the name holds no DS says the
             // parent holds it.
             Err(Failure::Unproven(_)) => {
@@ -1113,7 +1145,10 @@ impl Chase {
                     name: zone,
                     qtype: RecordType::DS,
                 };
-                match self.check(claim, evidence, &keys, trust) {
+                match self
+                    .check(claim, evidence, &keys, trust)
+                    .map(|(proof, _)| proof)
+                {
                     Ok(Proof::Proven { ttl }) => (
                         Zone::Inside(parent.clone()),
                         Some(seconds(ttl)),
@@ -2136,6 +2171,11 @@ mod tests {
         );
         let (verdict, _) = world.judge(&proved, Speaker::Zone(name("example")));
         assert_eq!(verdict.validation, Validation::Secure);
+        // The set carries the NSEC set that proved it, for a client with DO.
+        let proof = &verdict.sets[0].proof;
+        assert_eq!(proof.sets().len(), 1);
+        assert_eq!(proof.sets()[0].name(), &name("www.example"));
+        assert_eq!(proof.sets()[0].signatures().len(), 1);
     }
 
     /// A CNAME that a signed DNAME made carries no signature, and takes the DNAME's state.

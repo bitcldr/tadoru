@@ -3696,6 +3696,7 @@ impl DnsService {
         let answer = Answer {
             arrived: None,
             records: found.records,
+            authorities: found.authorities,
             source: Source::Cache,
             scope: found.scope,
             // The state it was stored with. No set of it is judged again
@@ -3898,7 +3899,7 @@ impl DnsService {
                         true => None,
                         false => {
                             let ttl = cache::kept_ttl(limits.clamp(set.ttl()), kept);
-                            Some(set.clone().with_ttl(ttl))
+                            Some(answer.proved(set).with_ttl(ttl))
                         }
                     }
                 })
@@ -3929,7 +3930,7 @@ impl DnsService {
                     answer.kept(set.name(), set.class(), Some(set.rtype()), unsigned)
                 {
                     self.cache
-                        .insert(policy.cache_generation, set.clone(), kept, arrived);
+                        .insert(policy.cache_generation, answer.proved(set), kept, arrived);
                 }
             }
         }
@@ -4863,13 +4864,15 @@ fn written<'a>(
         && answer.records.iter().any(|record| {
             qtype.is_some_and(|qtype| record.record_type() == qtype || qtype == RecordType::ANY)
         });
-    // A positive answer that was judged goes out with no authority records, whose state nobody
-    // judged, so AD covers what is sent. An answer with validation off keeps them, as it did.
-    if positive && answer.verdict.is_some() {
-        answer.authorities = Vec::new();
+    // A positive answer that was judged goes out with no authority records but the proof of a
+    // set that a wildcard made. Nobody judged the state of the rest, so AD covers what is sent. An
+    // answer with validation off keeps them, as it did.
+    if positive && let Some(verdict) = &answer.verdict {
+        let proofs = proofs_of(verdict, answer.source);
+        answer.authorities.retain(|record| proofs.keeps(record));
     }
     let judged = match positive {
-        true => answer.authorities.is_empty(),
+        true => answer.verdict.is_some() || answer.authorities.is_empty(),
         false => answer.authorities.iter().all(|record| {
             matches!(
                 record.record_type(),
@@ -4881,6 +4884,50 @@ fn written<'a>(
         && judged
         && (asked.dnssec_ok || asked.authentic_data);
     (answer, authentic)
+}
+
+/// The authority records a judged positive answer keeps: the proof of each set that a wildcard
+/// made (RFC 4035 section 3.1.3.3).
+enum Proofs<'v> {
+    /// A fresh answer keeps the NSEC and NSEC3 sets the chase used, and the signatures over them.
+    /// The reply can carry more, and nobody judged those. A record at the owner, class and type of
+    /// a used set is a record of that set, which the chase checked whole.
+    Judged(Vec<(&'v Name<'static>, Class, RecordType)>),
+    /// An answer from the cache holds the stored proofs and no other authority record.
+    Stored,
+}
+
+impl Proofs<'_> {
+    fn keeps(&self, record: &Record<'_>) -> bool {
+        let rtype = match &record.rdata {
+            RData::Rrsig(rrsig) => rrsig.type_covered(),
+            _ => record.record_type(),
+        };
+        if !matches!(rtype, RecordType::NSEC | RecordType::NSEC3) {
+            return false;
+        }
+        match self {
+            Self::Judged(used) => used.iter().any(|(owner, class, used)| {
+                **owner == record.name && *class == record.class && *used == rtype
+            }),
+            Self::Stored => true,
+        }
+    }
+}
+
+/// The proofs of the sets of `verdict`, read by where the answer came from.
+fn proofs_of(verdict: &resolver::Verdict, source: Source) -> Proofs<'_> {
+    match source {
+        Source::Cache | Source::Stale => Proofs::Stored,
+        _ => Proofs::Judged(
+            verdict
+                .sets
+                .iter()
+                .flat_map(|judged| judged.proof.sets())
+                .map(|set| (set.name(), set.class(), set.rtype()))
+                .collect(),
+        ),
+    }
 }
 
 /// Whether the clock alone left this verdict undecided, with no set of another `Indeterminate`
@@ -6666,6 +6713,24 @@ impl<'a> Answer<'a> {
             && rtype == Some(RecordType::CNAME)
             && kept.validation() == ariadne_core::Validation::Secure;
         Some(kept.with_synthesized(synthesized))
+    }
+
+    /// The set as the cache stores it: with the proof the chase judged, where a wildcard made it,
+    /// so a later hit gives a client with DO the proof as well
+    /// (`07-dnssec-validation/01-chain-of-trust.md`).
+    fn proved(&self, set: &RecordSet) -> RecordSet {
+        let judged = self.verdict.as_ref().and_then(|verdict| {
+            verdict.sets.iter().find(|judged| {
+                judged.owner == *set.name()
+                    && judged.class == set.class()
+                    && judged.rtype == Some(set.rtype())
+                    && !judged.proof.is_empty()
+            })
+        });
+        match judged {
+            Some(judged) => set.clone().with_proof(judged.proof.clone()),
+            None => set.clone(),
+        }
     }
 
     fn code(rcode: Rcode) -> Self {
@@ -11905,7 +11970,19 @@ mod tests {
                 log.lock().unwrap().push(key.clone());
                 let mut reply = Message::response_to(&query, 1232).into_owned();
                 match table.get(&key) {
-                    Some(records) => reply.answers = records.clone(),
+                    // An NSEC or NSEC3 record, and a signature over one, go in the authority
+                    // section, where a proof travels.
+                    Some(records) => {
+                        let (authorities, answers) = records.iter().cloned().partition(|record| {
+                            let rtype = match &record.rdata {
+                                RData::Rrsig(rrsig) => rrsig.type_covered(),
+                                _ => record.record_type(),
+                            };
+                            matches!(rtype, RecordType::NSEC | RecordType::NSEC3)
+                        });
+                        reply.answers = answers;
+                        reply.authorities = authorities;
+                    }
                     None => reply.set_rcode(Rcode::NXDOMAIN),
                 }
                 let mut out = Vec::new();
@@ -12316,6 +12393,78 @@ mod tests {
             after,
             "every combination read the cache"
         );
+    }
+
+    /// The NSEC record that proves no `www.example` exists, so a wildcard made its answer.
+    fn wildcard_proof() -> Record<'static> {
+        Record {
+            name: Name::from_text("w.example").unwrap(),
+            class: Class::IN,
+            ttl: Ttl::new(300).unwrap(),
+            rdata: RData::Nsec(dns_proto::Nsec {
+                next_domain_name: Name::from_text("x.example").unwrap(),
+                type_bit_maps: dns_proto::TypeBitmap::from_types(&[
+                    RecordType::A,
+                    RecordType::NSEC,
+                    RecordType::RRSIG,
+                ]),
+            }),
+        }
+    }
+
+    /// A wildcard answer keeps its proof for a client with DO, fresh and from the cache: the NSEC
+    /// set in the authority section with its signature, and AD set. A client with DO clear gets
+    /// no authority record, and AD for the AD it asked with (RFC 4035 section 3.1.3.3).
+    #[tokio::test]
+    async fn a_wildcard_answer_keeps_its_proof() {
+        let wire = b"\x03www\x07example\x00";
+        let (service, asked) = signed_forwarding(|example| {
+            let mut records: Vec<Record<'static>> = example
+                .sign(vec![a_record("*.example")])
+                .into_iter()
+                .map(|record| Record {
+                    name: Name::from_text("www.example").unwrap(),
+                    ..record
+                })
+                .collect();
+            records.extend(example.sign(vec![wildcard_proof()]));
+            records
+        })
+        .await;
+        let proof = |message: &Message<'_>| -> Vec<(String, RecordType)> {
+            message
+                .authorities
+                .iter()
+                .map(|record| (record.name.to_string(), record.record_type()))
+                .collect()
+        };
+        let expected = [
+            ("w.example.".to_owned(), RecordType::NSEC),
+            ("w.example.".to_owned(), RecordType::RRSIG),
+        ];
+        let fresh = answer_from(&service, &query_with_dnssec_ok(wire, RecordType::A)).await;
+        assert_eq!(fresh.rcode(), Rcode::NOERROR);
+        assert!(
+            fresh.flags.authentic_data(),
+            "a fresh Secure wildcard answer"
+        );
+        assert_eq!(proof(&fresh), expected, "fresh");
+        let after = asked.lock().unwrap().len();
+
+        let cached = answer_from(&service, &query_with_dnssec_ok(wire, RecordType::A)).await;
+        assert_eq!(
+            asked.lock().unwrap().len(),
+            after,
+            "the second read is the cache"
+        );
+        assert!(cached.flags.authentic_data(), "from the cache");
+        assert_eq!(proof(&cached), expected, "from the cache");
+
+        let mut plain = query_for(wire, RecordType::A);
+        plain[3] |= 0x20;
+        let plain = answer_from(&service, &plain).await;
+        assert!(plain.flags.authentic_data(), "AD asked, DO clear");
+        assert!(plain.authorities.is_empty(), "no proof without DO");
     }
 
     /// The query log's `dnssec` column holds the state in one word, and an answer this server
@@ -21155,6 +21304,96 @@ mod tests {
             assert_eq!(codes, [3]);
         }
 
+        /// A judged set whose proof holds the NSEC set at `w.example`.
+        fn proved_set(state: ariadne_core::Validation) -> resolver::Judged {
+            let nsec = RecordSet::new(vec![wildcard_proof()]).expect("a set");
+            resolver::Judged {
+                owner: Name::from_text("www.example").expect("a name"),
+                class: Class::IN,
+                rtype: Some(RecordType::A),
+                validation: state,
+                ttl: None,
+                proof: ariadne_core::Evidence::new(vec![nsec], Vec::new()).expect("a proof"),
+                negative: None,
+            }
+        }
+
+        /// A fresh wildcard answer keeps the proof the chase used, with its signature, and no
+        /// other authority record: not an NS record, and not an NSEC record the chase did not
+        /// use. An answer from the cache holds its stored proof alone, so it keeps each NSEC
+        /// record, and nothing else.
+        #[test]
+        fn a_judged_answer_keeps_the_proof_the_chase_used() {
+            let service = service();
+            let policy = service.policy.load_full();
+            let secure = ariadne_core::Validation::Secure;
+            let unused = Record {
+                name: Name::from_text("a.example").unwrap(),
+                ..wildcard_proof()
+            };
+            let authorities = vec![
+                Record {
+                    name: Name::from_text("example").unwrap(),
+                    class: Class::IN,
+                    ttl: Ttl::new(300).unwrap(),
+                    rdata: RData::Ns(Name::from_text("ns.example").unwrap()),
+                },
+                wildcard_proof(),
+                signature_over("w.example", RecordType::NSEC),
+                unused,
+                signature_over("a.example", RecordType::NSEC),
+            ];
+            let dnssec = Asked {
+                dnssec_ok: true,
+                ..PLAIN
+            };
+            let mut fresh = judged_answer(
+                vec![a_record("www.example")],
+                secure,
+                vec![proved_set(secure)],
+            );
+            fresh.authorities = authorities.clone();
+            let question = question_of(&fresh);
+            let names = |answer: &Answer<'_>| -> Vec<(String, RecordType)> {
+                answer
+                    .authorities
+                    .iter()
+                    .map(|record| (record.name.to_string(), record.record_type()))
+                    .collect()
+            };
+            let (answer, authentic) = written(fresh.clone(), Some(&question), dnssec, &policy);
+            assert!(authentic, "the proof is judged");
+            assert_eq!(
+                names(&answer),
+                [
+                    ("w.example.".to_owned(), RecordType::NSEC),
+                    ("w.example.".to_owned(), RecordType::RRSIG),
+                ]
+            );
+
+            let mut stale = stale_read(secure);
+            stale.authorities = authorities;
+            let (answer, authentic) = written(stale, Some(&question), dnssec, &policy);
+            assert!(authentic, "a stale Secure wildcard answer");
+            assert_eq!(
+                names(&answer).len(),
+                4,
+                "the stored proofs, and no NS record"
+            );
+
+            // An opt-out answer keeps its proof too, and AD stays clear.
+            let opt_out = ariadne_core::Validation::Insecure(ariadne_core::Unsigned::OptOut);
+            let mut insecure = judged_answer(
+                vec![a_record("www.example")],
+                opt_out,
+                vec![proved_set(opt_out)],
+            );
+            insecure.authorities = fresh.authorities;
+            let (answer, authentic) = written(insecure, Some(&question), dnssec, &policy);
+            assert!(!authentic);
+            assert_eq!(names(&answer).len(), 2, "the proof of the opt-out");
+        }
+
         /// A verdict with a set of another `Indeterminate` reason beside the clock is not the
         /// gate's. It keeps the data and code 5, with no text about the clock, for every client.
         /// Found by review.
@@ -21172,6 +21411,7 @@ mod tests {
                 rtype: Some(RecordType::A),
                 validation: state,
                 ttl: None,
+                proof: ariadne_core::Evidence::default(),
                 negative: None,
             };
             answer.verdict = Some(resolver::Verdict {
@@ -21317,6 +21557,7 @@ mod tests {
                     rtype: Some(RecordType::A),
                     validation,
                     ttl: None,
+                    proof: ariadne_core::Evidence::default(),
                     negative,
                 };
             let operator = Validation::Insecure(Unsigned::Operator);

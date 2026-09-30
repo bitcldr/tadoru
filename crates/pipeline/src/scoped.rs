@@ -86,6 +86,9 @@ pub struct Found {
     /// Whether this read claimed the one prefetch of the answer's life, so the caller refreshes the
     /// question (`06-advanced-cache/02-prefetch.md`). Only a read given a rule claims.
     pub claimed: bool,
+    /// The proof of each set that a wildcard made, for the authority section of an answer to a
+    /// client with DO.
+    pub authorities: Vec<dns_proto::Record<'static>>,
 }
 
 #[derive(Debug, Default)]
@@ -226,6 +229,7 @@ impl Scoped {
             scope: found.stored.prefix(),
             validation: found.validation,
             claimed,
+            authorities: found.proofs(now),
         })
     }
 
@@ -315,8 +319,7 @@ impl Scoped {
 impl Tailored {
     /// The shortest time to live that is left, and the records each with what is left of its own.
     fn left(&self, now: Instant) -> (Ttl, Vec<dns_proto::Record<'static>>) {
-        let spent = u32::try_from(now.saturating_duration_since(self.arrived).as_secs())
-            .unwrap_or(u32::MAX);
+        let spent = self.spent(now);
         // Each set with the signatures over it, which the writer takes out for a client with DO
         // clear (`07-dnssec-validation/01-chain-of-trust.md`).
         let records = self
@@ -331,6 +334,24 @@ impl Tailored {
             .collect();
         let shortest = self.stored_ttl.seconds().saturating_sub(spent);
         (Ttl::new(shortest).unwrap_or(Ttl::ZERO), records)
+    }
+
+    /// The proof of each set that carries one, each record with what is left of the set's time to
+    /// live.
+    fn proofs(&self, now: Instant) -> Vec<dns_proto::Record<'static>> {
+        let spent = self.spent(now);
+        self.sets
+            .iter()
+            .flat_map(|set| {
+                let left = Ttl::new(set.ttl().seconds().saturating_sub(spent)).unwrap_or(Ttl::ZERO);
+                set.proof_records(left)
+            })
+            .collect()
+    }
+
+    /// The seconds since the answer arrived.
+    fn spent(&self, now: Instant) -> u32 {
+        u32::try_from(now.saturating_duration_since(self.arrived).as_secs()).unwrap_or(u32::MAX)
     }
 }
 
@@ -488,6 +509,54 @@ mod tests {
         assert!(!read(due, None), "no rule, no claim");
         assert!(read(due, rule));
         assert!(!read(due, rule), "one claim per life");
+    }
+
+    /// A tailored read gives the proof of a wildcard set as authority records, each with what is
+    /// left of the set's time to live. The answer records hold no part of it.
+    #[test]
+    fn a_tailored_read_gives_the_proof_of_its_wildcard() {
+        let store = Scoped::default();
+        let now = Instant::now();
+        let nsec = RecordSet::new(vec![Record::new(
+            name("w.example.com"),
+            Class::IN,
+            Ttl::new(300).unwrap(),
+            RData::Nsec(dns_proto::Nsec {
+                next_domain_name: name("x.example.com"),
+                type_bit_maps: dns_proto::TypeBitmap::from_types(&[RecordType::A]),
+            }),
+        )])
+        .unwrap();
+        let proof = ariadne_core::Evidence::new(vec![nsec], vec![]).unwrap();
+        store.insert(
+            &name("www.example.com"),
+            RecordType::A,
+            Class::IN,
+            Generation::INITIAL,
+            net("93.184.216.0/24"),
+            Match::Inside,
+            vec![set([1, 1, 1, 1], 300).with_proof(proof)],
+            ariadne_core::Validation::Secure,
+            now,
+        );
+        let later = now + std::time::Duration::from_secs(100);
+        let found = get(&store, ask("93.184.216.34", None), later).unwrap();
+        assert!(
+            found
+                .records
+                .iter()
+                .all(|record| record.record_type() == RecordType::A)
+        );
+        let kinds: Vec<(RecordType, u32)> = found
+            .authorities
+            .iter()
+            .map(|record| (record.record_type(), record.ttl.seconds()))
+            .collect();
+        assert_eq!(kinds, [(RecordType::NSEC, 200)]);
+
+        put(&store, "10.0.0.0/8", Match::Inside, [2, 2, 2, 2], now);
+        let plain = get(&store, ask("10.1.2.3", None), now).unwrap();
+        assert!(plain.authorities.is_empty(), "a set with no proof");
     }
 
     #[test]
