@@ -1515,6 +1515,18 @@ The order is the build order. Each line is one commit.
       landed, and the server runs it once that setting gives the walk a validator.
 - [x] `docs/99-reference/glossary.md` gains the terms in the report of this file. It gained the four
       validation states, Unchecked, Evidence, Failure entry, Proof, Chase and Cut.
+- [x] A cold `www.msn.com` answers with validation on, on a network where IPv6 answers nothing. It
+      answered SERVFAIL, with the bound of 64 queries spent. The hedge charged a dropped loser four
+      queries, whatever it sent. So each server with an unmeasured IPv6 address that stayed silent
+      cost five queries rather than two. The keys that validation asks for then took the walk past
+      64. `client::Sends` now counts each query before it leaves, and `Iteration::lose` charges
+      that count. A live cold run spent 37 queries. The test
+      `a_silent_family_is_charged_what_it_sent` fails on the old charge. No zone of the chain was
+      Bogus. Each cut is unsigned, and `com` and `net` prove it with NSEC3 opt-out.
+- [ ] A primed root under an unconfirmed clock lives 30 seconds, and `ageing` reads that life
+      against the TTL of 518400 seconds. So each root lookup in those 30 seconds starts a refresh
+      behind the query. The refresh has a walk of its own and spends no client's budget, but it
+      sends a priming each time. `ageing` must compare the time left with the life the set got.
 - [ ] The transport matrix: the exit tests below run over UDP and TCP now, and phase 08 adds each of
       its protocols to the same list (needs `08-encrypted-transports`).
 - [ ] The differential run against Unbound (see Testing), and the numbers in

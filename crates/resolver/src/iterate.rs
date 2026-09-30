@@ -22,7 +22,7 @@ use metrics::counter;
 use tokio::time::Instant;
 
 use crate::chase::{Chase, Chased, Judged, Speaker, Trust, Validator, Verdict};
-use crate::client::{Exchange, OnMismatch, UpstreamClient};
+use crate::client::{Exchange, OnMismatch, Sends, UpstreamClient};
 use crate::delegation::{Delegation, Known, Source, address_of, sendable};
 use crate::delegations::Delegations;
 use crate::error::UpstreamError;
@@ -1810,7 +1810,7 @@ impl Iteration {
     /// The first useful reply wins, in the sense of RFC 9520 section 2, so a SERVFAIL from one
     /// does not beat an answer from the other. Where neither is useful, the lead's reply is the
     /// one read. The other is the loser. A reply it sent is read for its sample alone, and never
-    /// for its data. A loser still waiting is dropped, and one query is charged for it. A lead
+    /// for its data. A loser still waiting is dropped, and it is charged the queries it sent. A lead
     /// dropped that way gets the time it waited as its sample, because its reply is at least that
     /// late. A second address dropped that way gets none, because it was only just asked.
     async fn race(
@@ -1823,13 +1823,15 @@ impl Iteration {
     ) -> Result<Raced, IterationError> {
         let started = Instant::now();
         let lead_address = UpstreamAddress::plain(lead_socket);
-        let first = self.client.exchange(
+        let lead_sends = Sends::default();
+        let first = self.client.exchange_counted(
             sent.asking,
             UpstreamProtocol::Udp,
             &lead_address,
             until,
             Recursion::Clear,
             sent.on_mismatch,
+            &lead_sends,
         );
         tokio::pin!(first);
         let wait = tokio::time::sleep_until(started + plan.after);
@@ -1858,13 +1860,15 @@ impl Iteration {
         let second_started = Instant::now();
         let second_until = sent.deadline.min(second_started + self.client.timeout());
         let second_address = UpstreamAddress::plain(second_socket);
-        let second = self.client.exchange(
+        let second_sends = Sends::default();
+        let second = self.client.exchange_counted(
             sent.asking,
             UpstreamProtocol::Udp,
             &second_address,
             second_until,
             Recursion::Clear,
             sent.on_mismatch,
+            &second_sends,
         );
         tokio::pin!(second);
         let mut lead_done: Option<(Exchange, Duration)> = None;
@@ -1899,7 +1903,12 @@ impl Iteration {
                         Err(_) => waited = Some(second_started.elapsed()),
                     }
                 }
-                let lost = self.lose(walk, sent, plan.second, second_socket, second_done, waited);
+                let loser = Loser {
+                    address: plan.second,
+                    socket: second_socket,
+                    sends: &second_sends,
+                };
+                let lost = self.lose(walk, sent, loser, second_done, waited);
                 // A loser that could not get a socket is this server's own limit, and the lead
                 // said nothing useful either. Reading it as the zone's failure caches a failure
                 // the network did not cause. Found by review.
@@ -1916,7 +1925,12 @@ impl Iteration {
             }
             if second_useful && let Some((exchange, took)) = second_done {
                 let waited = started.elapsed();
-                let lost = self.lose(walk, sent, lead, lead_socket, lead_done, Some(waited));
+                let loser = Loser {
+                    address: lead,
+                    socket: lead_socket,
+                    sends: &lead_sends,
+                };
+                let lost = self.lose(walk, sent, loser, lead_done, Some(waited));
                 return Ok(Raced {
                     address: plan.second,
                     socket: second_socket,
@@ -1933,21 +1947,25 @@ impl Iteration {
     /// waited, where it earns one. A loser that finished is measured as it is outside a hedge. It
     /// is never read for its data.
     ///
-    /// A loser dropped while it waited is charged [`Exchange::MOST_QUERIES`], because it can have
-    /// sent a datagram and then a stream before it was dropped, and nobody counted them. Charging
-    /// one let later permits pass the bound. Found by review.
+    /// A loser dropped while it waited is charged what its [`Sends`] counted. It can have sent a
+    /// datagram and then a stream before it was dropped. A charge of one let later permits pass the
+    /// bound, which review found. A charge of [`Exchange::MOST_QUERIES`] made each silent address
+    /// cost four where it sent one, which a live run on a network without IPv6 found.
     fn lose(
         &self,
         walk: &mut Walk,
         sent: &Outgoing<'_, '_>,
-        address: IpAddr,
-        socket: SocketAddr,
+        Loser {
+            address,
+            socket,
+            sends,
+        }: Loser<'_>,
         done: Option<(Exchange, Duration)>,
         waited: Option<Duration>,
     ) -> Lost {
         let queries = done
             .as_ref()
-            .map_or(Exchange::MOST_QUERIES, |(exchange, _)| exchange.queries);
+            .map_or_else(|| sends.count(), |(exchange, _)| exchange.queries);
         match sent.query {
             Query::Whole => walk.charge(socket, &sent.asking.question, queries),
             Query::Shortened => walk.spend(queries),
@@ -2445,6 +2463,14 @@ struct Lost {
     mismatched: bool,
     /// The socket budget, where it was full for this half.
     no_sockets: Option<usize>,
+}
+
+/// The half of a hedge that lost, as [`Iteration::lose`] charges it: where it went, and what it
+/// sent before the walk stopped waiting for it.
+struct Loser<'s> {
+    address: IpAddr,
+    socket: SocketAddr,
+    sends: &'s Sends,
 }
 
 /// What one exchange of `ask` sends, which both halves of a hedge share.
@@ -6403,6 +6429,70 @@ mod tests {
                 .hedge_for(&servers, &walk, &asking, Query::Whole)
                 .expect("a measured lead is hedged");
             assert!(plan.after > Duration::ZERO, "{plan:?} is still a race");
+        }
+
+        /// A race whose IPv6 half never answers is charged the one query that half sent. The first
+        /// version charged four for it, and a cold `www.msn.com` on a network without IPv6 reached
+        /// the bound of 64 that way. Here the bound is nine. The race takes its permit for two
+        /// exchanges at one query spent, and the alias after it needs one exchange more. With four
+        /// charged for the silent half, that permit fails at six spent.
+        #[tokio::test]
+        async fn a_silent_family_is_charged_what_it_sent() {
+            let root = FakeServer::serve(Box::new(|query| {
+                let (qname, _) = asked(query);
+                if qname.ends_with("example.org") {
+                    return Some(referral(
+                        query,
+                        "example.org",
+                        &[("ns1.example.org", Some(ip(4)))],
+                    ));
+                }
+                let mut message =
+                    referral(query, "example.com", &[("ns1.example.com", Some(ip(3)))]);
+                message.additionals.push(Record::new(
+                    name("ns1.example.com"),
+                    Class::IN,
+                    ttl(3600),
+                    RData::Aaaa(V6.parse().unwrap()),
+                ));
+                Some(message)
+            }))
+            .await;
+            let com = FakeServer::serve(Box::new(|query| {
+                Some(answer(
+                    query,
+                    vec![cname("www.example.com", "www.example.org")],
+                ))
+            }))
+            .await;
+            let silent = FakeServer::serve(Box::new(|_| None)).await;
+            let org = FakeServer::serve(Box::new(|query| {
+                Some(answer(
+                    query,
+                    vec![a("www.example.org", Ipv4Addr::new(192, 0, 2, 80))],
+                ))
+            }))
+            .await;
+            let mut namespace = Namespace::new(
+                &[(ip(1), &root), (ip(3), &com), (ip(4), &org)],
+                Limits {
+                    queries: 9,
+                    ..Limits::default()
+                },
+            );
+            namespace
+                .iteration
+                .routes
+                .push((V6.parse().unwrap(), silent.socket));
+
+            let reply = namespace
+                .resolve("www.example.com", RecordType::A)
+                .await
+                .unwrap();
+
+            assert_eq!(reply.rcode(), Rcode::NOERROR);
+            assert_eq!(reply.answers.len(), 2, "the alias and the address");
+            assert_eq!(silent.queries(), 1, "the silent half was asked once");
         }
 
         /// `disabled` never sends to an IPv6 address, although the server has one.
