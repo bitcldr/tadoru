@@ -3785,6 +3785,27 @@ impl DnsService {
         // says nothing about what the router there holds. Review found the first version reading
         // the reach for every route. A forwarded NXDOMAIN carries no proof of the zone that said
         // it, so the forwarding mode reads the name alone.
+        //
+        // Where this route validates and the clock gate trusts the wall clock, the spans of proven
+        // denials answer a miss in either mode (`07-dnssec-validation/03-denial-of-existence.md`).
+        // A span lives up to three hours. A clock set back past the floor in that time is `Wrong`,
+        // and `Wall::checked_seconds` gives it no seconds, so it reads none of the spans.
+        let now = Instant::now();
+        let system_time = std::time::SystemTime::now();
+        let via = forwarder.via();
+        let negative = forwarder
+            .validator
+            .as_ref()
+            .map(|validator| (validator, validator.negative.load()));
+        let aggressive = negative.as_ref().and_then(|(validator, negative)| {
+            let wall = validator.wall(&request.question.name, system_time, now);
+            Some(resolver::Aggressive {
+                via: &via,
+                wall: wall.checked_seconds(system_time)?,
+                negative,
+                system_time,
+            })
+        });
         match &forwarder.walk {
             Some(walk) => resolver::assemble_reaching(
                 &self.cache,
@@ -3792,14 +3813,16 @@ impl DnsService {
                 policy.cache_generation,
                 walk.delegations(),
                 prefetch,
-                Instant::now(),
+                aggressive,
+                now,
             ),
             None => assemble(
                 &self.cache,
                 &request.question,
                 policy.cache_generation,
                 prefetch,
-                Instant::now(),
+                aggressive,
+                now,
             ),
         }
     }
@@ -12144,11 +12167,15 @@ mod tests {
         );
     }
 
-    /// A Secure NXDOMAIN keeps the spans of its proof, on the route that brought it. The ordinary
-    /// route fills `Via::Upstream`, and a `[[forward]]` fills its own suffix. A span proven on one
-    /// route answers nothing on another.
-    #[tokio::test]
-    async fn a_forwarded_denial_keeps_its_spans_on_its_route() {
+    /// A signed root and a signed `example`, behind an upstream that denies every other name with
+    /// a signed SOA and one NSEC from the apex to `www.example`. That NSEC covers every name
+    /// between the two, and the wildcard of the apex. Gives the upstream, the questions it was
+    /// asked, and the root's trust anchor.
+    async fn signed_denying() -> (
+        std::net::SocketAddr,
+        Arc<Mutex<Vec<(String, RecordType)>>>,
+        resolver::TrustAnchors,
+    ) {
         let root = resolver::testing::Signed::around_now(".");
         let example = resolver::testing::Signed::around_now("example");
         let mut table = std::collections::HashMap::new();
@@ -12190,7 +12217,16 @@ mod tests {
         );
         let mut denial = example.sign(vec![soa]);
         denial.extend(example.sign(vec![nsec]));
-        let (local, _) = scripted_denying(table, denial).await;
+        let (local, asked) = scripted_denying(table, denial).await;
+        (local, asked, root.anchor())
+    }
+
+    /// A Secure NXDOMAIN keeps the spans of its proof, on the route that brought it. The ordinary
+    /// route fills `Via::Upstream`, and a `[[forward]]` fills its own suffix. A span proven on one
+    /// route answers nothing on another.
+    #[tokio::test]
+    async fn a_forwarded_denial_keeps_its_spans_on_its_route() {
+        let (local, _, anchor) = signed_denying().await;
         let spanned = |service: &DnsService, via: &ariadne_core::Via| {
             let wall = std::time::SystemTime::now()
                 .duration_since(std::time::UNIX_EPOCH)
@@ -12209,7 +12245,7 @@ mod tests {
 
         let ordinary = DnsService::new().built_with(Settings {
             forwarding: Forwarding::to(vec![Upstream::udp([local])]),
-            dnssec: Some(validating(root.anchor())),
+            dnssec: Some(validating(anchor.clone())),
             ..settings()
         });
         let message = answer_from(&ordinary, &asked).await;
@@ -12223,7 +12259,7 @@ mod tests {
         let forwarded = DnsService::new().built_with(Settings {
             forwarding: Forwarding::to(vec![Upstream::udp([local])]),
             forwards: ariadne_core::Forwards::of(vec![forward_to("example", local)]),
-            dnssec: Some(validating(root.anchor())),
+            dnssec: Some(validating(anchor.clone())),
             ..settings()
         });
         let message = answer_from(&forwarded, &asked).await;
@@ -12233,6 +12269,47 @@ mod tests {
             spanned(&forwarded, &ariadne_core::Via::Upstream),
             None,
             "the ordinary route"
+        );
+    }
+    /// A second name in the gap of a Secure NXDOMAIN is answered from its span, with no question
+    /// upstream. A client that set DO gets the NSEC and the signatures with AD set, and a client
+    /// without DO gets the SOA alone (RFC 8198 section 5.1).
+    #[tokio::test]
+    async fn a_second_name_in_a_proven_gap_is_answered_from_the_span() {
+        let (local, asked, anchor) = signed_denying().await;
+        let service = DnsService::new().built_with(Settings {
+            forwarding: Forwarding::to(vec![Upstream::udp([local])]),
+            dnssec: Some(validating(anchor)),
+            ..settings()
+        });
+        let first = answer_from(
+            &service,
+            &query_for(b"\x02nx\x07example\x00", RecordType::A),
+        )
+        .await;
+        assert_eq!(first.rcode(), Rcode::NXDOMAIN);
+        let before = asked.lock().unwrap().len();
+
+        let other = b"\x05other\x07example\x00";
+        let plain = answer_from(&service, &query_for(other, RecordType::A)).await;
+        assert_eq!(plain.rcode(), Rcode::NXDOMAIN);
+        let types: Vec<RecordType> = plain.authorities.iter().map(Record::record_type).collect();
+        assert_eq!(types, [RecordType::SOA]);
+        let signed = answer_from(&service, &query_with_dnssec(other, RecordType::MX)).await;
+        assert_eq!(signed.rcode(), Rcode::NXDOMAIN);
+        assert!(signed.flags.authentic_data());
+        let types: Vec<RecordType> = signed.authorities.iter().map(Record::record_type).collect();
+        assert!(types.contains(&RecordType::NSEC), "{types:?}");
+        assert!(types.contains(&RecordType::RRSIG), "{types:?}");
+        // A query with CD set reads the span too, because the span is the data the zone published.
+        let mut unchecked = query_with_dnssec(other, RecordType::TXT);
+        unchecked[3] |= 0x10;
+        let unchecked = answer_from(&service, &unchecked).await;
+        assert_eq!(unchecked.rcode(), Rcode::NXDOMAIN);
+        assert_eq!(
+            asked.lock().unwrap().len(),
+            before,
+            "no question went upstream"
         );
     }
 

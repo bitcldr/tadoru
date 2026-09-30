@@ -7,7 +7,7 @@
 
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
-use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+use std::time::{Duration, Instant, SystemTime};
 
 use arc_swap::ArcSwap;
 use ariadne_core::cached::Seen;
@@ -721,12 +721,15 @@ impl Chase {
             },
             None => ttl,
         };
-        let spans = trusted_seconds(trust).map(|wall| DenialSets {
-            apex: keys.zone().clone(),
-            sets: used.into_iter().cloned().collect(),
-            soa: soa.cloned(),
-            wall,
-        });
+        let spans = trust
+            .wall
+            .checked_seconds(trust.system_time)
+            .map(|wall| DenialSets {
+                apex: keys.zone().clone(),
+                sets: used.into_iter().cloned().collect(),
+                soa: soa.cloned(),
+                wall,
+            });
         Ok((state, Some(cap(ttl, expires_at, now, trust.wall)), spans))
     }
 
@@ -1348,18 +1351,6 @@ fn fault_state(unverified: Unverified, wall: Wall) -> Validation {
         Unverified::NotYetValid => Fault::NotYetValid,
         Unverified::Spent(limit) => Fault::Budget(limit),
     })
-}
-
-/// The wall clock in seconds since 1970, where the gate trusts it, for the span store.
-/// `SerialTime` gives no number back, so the seconds come from `system_time`. They count only
-/// where they are the time the signatures were checked against, the one `Wall::Checked` holds.
-fn trusted_seconds(trust: &Trust<'_>) -> Option<u32> {
-    let Wall::Checked(checked) = trust.wall else {
-        return None;
-    };
-    let since = trust.system_time.duration_since(UNIX_EPOCH).ok()?;
-    let seconds = since.as_secs() as u32;
-    (SerialTime::from_unix(since.as_secs()) == checked).then_some(seconds)
 }
 
 /// The time of the wall. `Wall::Implausible` judges nothing, and `Chase::judge` stops before any
