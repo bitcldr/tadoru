@@ -500,7 +500,7 @@ fn verified(set: &RecordSet, rrsig: &Rrsig<'_>, expiration: SerialTime, left: u3
 }
 
 /// The label count of a name, with a leading `*` label not counted (RFC 4034 section 3.1.3).
-fn labels_without_wildcard(name: &Name<'_>) -> usize {
+pub(crate) fn labels_without_wildcard(name: &Name<'_>) -> usize {
     let count = name.label_count();
     match name.labels().next() {
         Some(b"*") => count - 1,
