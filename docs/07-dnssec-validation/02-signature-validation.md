@@ -1037,9 +1037,10 @@ part named here. RFC 9905 is the exception, and it is `done`.
 | -------------------------------------------------------------------------------------- | ------------------------------- |
 | `DsMatch::Unsupported(UnsupportedWhy::Algorithm)`                                      | `Insecure(Unsigned::Algorithm)` |
 | `DsMatch::Unsupported(UnsupportedWhy::Digest)`                                         | `Insecure(Unsigned::Digest)`    |
-| `Unmatched::NoKey`, `Unmatched::Revoked`, `Unmatched::KeySize`, `Unmatched::Malformed` | `Bogus(Fault::DnskeyMissing)`   |
+| `Unmatched::NoKey`, `Unmatched::Revoked`, `Unmatched::Malformed`                       | `Bogus(Fault::DnskeyMissing)`   |
 | `Unmatched::DigestMismatch`                                                            | `Bogus(Fault::DsMismatch)`      |
 | `Unmatched::NotZoneKey`                                                                | `Bogus(Fault::NoZoneKey)`       |
+| `Unmatched::KeySize(bits)`                                                             | `Bogus(Fault::KeySize(bits))`   |
 | `Unverified::NoSignature`                                                              | `Bogus(Fault::RrsigsMissing)`   |
 | `Unverified::NoKey`                                                                    | `Bogus(Fault::DnskeyMissing)`   |
 | `Unverified::Invalid`, `Unverified::Malformed`                                         | `Bogus(Fault::Signature)`       |
@@ -1087,7 +1088,8 @@ part named here. RFC 9905 is the exception, and it is `done`.
 | `NoKey`, `Unmatched::NoKey`, `Unmatched::DigestMismatch` | 9    | DNSKEY Missing                     |
 | `NoSignature`                                            | 10   | RRSIGs Missing                     |
 | `Unmatched::NotZoneKey`                                  | 11   | No Zone Key Bit Set                |
-| `Invalid`, `Malformed`, `Unmatched::KeySize`             | 6    | DNSSEC Bogus                       |
+| `Unmatched::KeySize`                                     | 9    | DNSKEY Missing, with the size named |
+| `Invalid`, `Malformed`                                   | 6    | DNSSEC Bogus                       |
 | `Spent`                                                  | 6    | DNSSEC Bogus, with the limit named |
 
 ## Tasks
@@ -1190,13 +1192,20 @@ part named here. RFC 9905 is the exception, and it is `done`.
       review.
 - [x] `manual/configuration.md` gains the `dnssec_sha1` row in the same commit as the setting. It
       says what "insecure" means for a SHA-1 zone: it answers, without the AD bit.
-- [ ] `manual/troubleshooting.md` gains four cases. A zone signed with SHA-1 answers without the AD
+- [x] `manual/troubleshooting.md` gains four cases. A zone signed with SHA-1 answers without the AD
       bit, which is `dnssec_sha1`. A zone signed only with Ed448 does the same, and this server does
       not support Ed448 yet. Those two landed with `dnssec_sha1`, in one section. A name that is
       SERVFAIL with a note about a signature limit is a zone that publishes too many keys or
       signatures. A zone with an RSA key under 1024 bits is SERVFAIL with a note that names the
-      size, and a negative trust anchor reaches it. The last two wait on the texts of
-      `06-extended-dns-errors.md`, which are the notes they name.
+      size, and a negative trust anchor reaches it. What was built for the last case: the fault
+      `Fault::KeySize(bits)`, which gives code 9 with a text that names the size. `Unusable` and
+      `Unmatched` carry the size from the key to it. Before it, the DS match gave `DsMismatch`, and
+      code 9 said nothing of the size. The test `a_ds_that_names_a_short_rsa_key_is_key_size` holds
+      it. The same review found that the DS match gave `DsMismatch` for `NoKey`, `Revoked` and
+      `Malformed`, against the table above. It now gives `DnskeyMissing`, and only
+      `DigestMismatch` gives `DsMismatch`. Both are code 9, so a client sees no change. An anchor
+      that matches a key of a wrong size still gives `DnskeyMissing`. That is a fault of the root
+      keys, and the trust anchors own it.
 - [x] The two counters in `resolver::telemetry`, with a test that holds their names to the
       `dns_dnssec_` prefix.
 - [ ] A criterion benchmark `signature` in `crates/resolver/benches`, one case per algorithm and RSA
