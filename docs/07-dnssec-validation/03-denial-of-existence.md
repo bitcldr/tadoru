@@ -944,6 +944,12 @@ Then, in the zone:
 
 - **NSEC.** The rules of the NSEC table above, run on the spans instead of on a reply: a cover, a
   match, the encloser a cover gives, and the source of synthesis.
+  `resolver::synthesis::synthesize` reads two spans. They are the span at or before the name, and
+  the span at or before the source of synthesis that the first span gives. It gives them to
+  `denial::plan` as the evidence of a reply. The plan judges them as NXDOMAIN and as NODATA.
+  Evidence that proves both claims contradicts itself, so it proves nothing. A plan of another
+  zone's signer proves nothing. The SOA must be one record, and a zone of NSEC3 spans alone
+  proves nothing until the NSEC3 synthesis.
 - **NSEC3.** The same top-down search, over the chain rather than over a reply. It gets a budget of
   64 SHA-1 calls per lookup, not the resolution's. A zone of zero iterations gets 64 hashes, which
   is more than any real name needs. A zone of 150 iterations cannot hash once inside 64, so its
@@ -960,6 +966,14 @@ What it can answer:
 | NODATA          | A span that matches the name, with neither the type nor CNAME, and the zone's SOA                        |
 | Wildcard NODATA | A span that covers the name, a span that matches its source of synthesis, and the zone's SOA             |
 | Wildcard answer | A span that covers the next closer name, and a Secure set at the source of synthesis in the answer cache |
+
+The fill takes only spans whose signatures passed, so the synthesis does not check them again.
+`Plan::recalled` gives the result of a plan without a check. Each set carries the time it has
+left as its TTL. The proof lives as long as the shortest of them and of the SOA. The fill caps
+the SOA span at the SOA MINIMUM, so the time left of the SOA keeps the rule of RFC 9077 section 3.
+`Plan::recalled` refuses a set with a signature whose label count is below its owner's, as
+`Plan::verify` refuses an expanded set. An error of the synthesis is a diagnosis only. The
+caller asks upstream, and the error never becomes a Bogus validation.
 
 The wildcard answer needs one write that nothing does today. A Secure answer that came from a
 wildcard is stored under the name asked, as today. It is also stored under the source of synthesis,
@@ -1151,6 +1165,9 @@ this one ever differ, the test names the zone. The first run checks the limit.
 - [x] `ariadne_core::Via`, the type, in `crates/core/src/forward.rs`.
 - [ ] `Via` computed in `pipeline` from `Policy::route`. It waits for the synthesis in the read of
       `assemble`, its first caller.
+- [ ] The fill. The chase gives the sets, the zone and the lifetime of each `Proven` or `OptOut`
+      proof. The writer calls `Cache::fill_spans` with them and the `Via`. Until this task, nothing
+      writes to the store.
 - [x] `cache::Spans`: the zones, the two ordered maps, `Canonical`, the fill, the lifetimes with
       `MAX_SPAN_TTL`, the route, the generation, and the bound of a sixteenth with a quarter per zone.
       What was built: the store, and the caps of RFC 8198 section 5.4 and RFC 9077 section 3.4. So
@@ -1160,7 +1177,9 @@ this one ever differ, the test names the zone. The first run checks the limit.
 - [x] `Cache::flush` removing spans by the three rules above, and the store emptied where the
       generation moves. What was built: `Cache::retire_spans`, called from `Service::reload`, and
       `Cache::reload` setting the new bound.
-- [ ] Synthesis for NSEC in `resolver`: NXDOMAIN, NODATA, and wildcard NODATA.
+- [x] Synthesis for NSEC in `resolver`: NXDOMAIN, NODATA, and wildcard NODATA. What was built:
+      `resolver::synthesis::synthesize` over the spans of one zone, and `Plan::recalled`. It gives
+      an `ariadne_core::Denial` with its lifetime, which the read of `assemble` turns into a reply.
 - [ ] Synthesis for NSEC3 in `resolver`, with a budget of 64 calls per lookup and no answer from an
       opt-out cover.
 - [ ] A Secure wildcard answer also stored under its source of synthesis, and the wildcard answer
