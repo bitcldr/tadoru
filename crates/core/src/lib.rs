@@ -37,7 +37,7 @@ pub use client::{
 };
 pub use clock::{Clock, ClockGate, ClockReport};
 pub use command::{ChangeOrigin, CommandId, CommandState};
-pub use forward::{Dnssec, Forward, Forwards};
+pub use forward::{Dnssec, Forward, Forwards, Via};
 pub use identity::{Delegated, Derived, Identity, Observed};
 pub use ip_net::IpNet;
 pub use key::{CacheKey, Generation};

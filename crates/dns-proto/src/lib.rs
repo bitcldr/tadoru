@@ -39,7 +39,7 @@ pub use flags::{Flags, MessageKind};
 pub use header::Header;
 pub use message::{Kept, MAX_MESSAGE_LEN, Message, Written};
 pub use name::{Labels, Name, Rewrite};
-pub use nsec::{Nsec, Nsec3, Nsec3Hash, Nsec3Param, TypeBitmap};
+pub use nsec::{HashedName, Nsec, Nsec3, Nsec3Hash, Nsec3Param, TypeBitmap};
 pub use opcode::Opcode;
 pub use question::Question;
 pub use rcode::Rcode;

@@ -78,7 +78,7 @@ Status values: `planned`, `in-progress`, `done`, `partial`.
 | [8080](https://datatracker.ietf.org/doc/html/rfc8080)                                              | EdDSA for DNSSEC                                       | 07, 11     | partial |
 | [8085](https://datatracker.ietf.org/doc/html/rfc8085)                                              | UDP Usage Guidelines                                   | 02         | planned |
 | [8109](https://datatracker.ietf.org/doc/html/rfc8109)                                              | Priming Queries (obsoleted by 9609)                    | 05         | partial |
-| [8198](https://datatracker.ietf.org/doc/html/rfc8198)                                              | Aggressive Use of DNSSEC-Validated Cache               | 07         | planned |
+| [8198](https://datatracker.ietf.org/doc/html/rfc8198)                                              | Aggressive Use of DNSSEC-Validated Cache               | 07         | partial |
 | [8215](https://datatracker.ietf.org/doc/html/rfc8215)                                              | Local-Use IPv4/IPv6 Translation Prefix                 | 04         | partial |
 | [8375](https://datatracker.ietf.org/doc/html/rfc8375)                                              | Special-Use Domain 'home.arpa.'                        | 04         | partial |
 | [8484](https://datatracker.ietf.org/doc/html/rfc8484)                                              | DNS over HTTPS (DoH)                                   | 08         | planned |
@@ -88,7 +88,7 @@ Status values: `planned`, `in-progress`, `done`, `partial`.
 | [8914](https://datatracker.ietf.org/doc/html/rfc8914)                                              | Extended DNS Errors                                    | 07         | partial |
 | [8945](https://datatracker.ietf.org/doc/html/rfc8945)                                              | TSIG                                                   | 10         | planned |
 | [8976](https://datatracker.ietf.org/doc/html/rfc8976)                                              | ZONEMD Message Digest for Zones                        | 10         | planned |
-| [9077](https://datatracker.ietf.org/doc/html/rfc9077)                                              | NSEC and NSEC3: TTLs and Aggressive Use                | 07         | planned |
+| [9077](https://datatracker.ietf.org/doc/html/rfc9077)                                              | NSEC and NSEC3: TTLs and Aggressive Use                | 07         | partial |
 | [9103](https://datatracker.ietf.org/doc/html/rfc9103)                                              | Zone Transfer over TLS (XoT)                           | 10         | planned |
 | [9156](https://datatracker.ietf.org/doc/html/rfc9156)                                              | QNAME Minimisation                                     | 05         | partial |
 | [9250](https://datatracker.ietf.org/doc/html/rfc9250)                                              | DNS over Dedicated QUIC (DoQ)                          | 08, 10     | planned |
@@ -123,6 +123,7 @@ Status values: `planned`, `in-progress`, `done`, `partial`.
 
 | Spec                                                                          | Title                                               | Phase  | Status  |
 | ----------------------------------------------------------------------------- | --------------------------------------------------- | ------ | ------- |
+| [RFC 4648](https://datatracker.ietf.org/doc/html/rfc4648)                     | The Base16, Base32, and Base64 Data Encodings       | 07     | partial |
 | [RFC 6724](https://datatracker.ietf.org/doc/html/rfc6724)                     | Default Address Selection for IPv6                  | 05     | partial |
 | [RFC 6890](https://datatracker.ietf.org/doc/html/rfc6890)                     | Special-Purpose IP Address Registries               | 05     | partial |
 | [PROXY protocol](https://www.haproxy.org/download/1.8/doc/proxy-protocol.txt) | HAProxy PROXY protocol v1 and v2                    | 08     | planned |

@@ -3,7 +3,7 @@ name = "cache"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
-description = "The answer cache. It holds what this server already knows, inside a memory bound and a time to live, and keeps an expired answer for a stale window. It keeps the DNSSEC state of each answer beside its signatures, and a Secure answer lives no longer than its earliest signature. It turns its contents into bytes and back for a snapshot, and opens no file."
+description = "The answer cache. It holds what this server already knows, inside a memory bound and a time to live, and keeps an expired answer for a stale window. It keeps the DNSSEC state of each answer beside its signatures, and a Secure answer lives no longer than its earliest signature. Beside the answers, it keeps the NSEC and NSEC3 records of proven denials by zone and finds them in order, but it does not judge what they prove. It turns its answers into bytes and back for a snapshot, which does not carry those records, and opens no file."
 
 [dependencies]
 ariadne-core.workspace = true
