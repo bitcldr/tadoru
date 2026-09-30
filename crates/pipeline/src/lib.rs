@@ -3931,6 +3931,10 @@ impl DnsService {
             answer.scope = 0;
             // Each set with its own state. A Bogus one is not stored here: its failure entry is
             // `Cache::fail_bogus` (`07-dnssec-validation/01-chain-of-trust.md`).
+            // A Secure set that a wildcard made is also stored at its source of synthesis, with
+            // the same signatures. The spans then prove the next name under that wildcard, and
+            // the set there answers it (`07-dnssec-validation/03-denial-of-existence.md`). A
+            // tailored answer is not stored there, because its network is not every network.
             for set in answer.cacheable.iter().filter(|_| unflushed()) {
                 let unsigned = set.signatures().is_empty();
                 if let Some(kept) =
@@ -3938,6 +3942,12 @@ impl DnsService {
                 {
                     self.cache
                         .insert(policy.cache_generation, answer.proved(set), kept, arrived);
+                    if kept.validation() == ariadne_core::Validation::Secure
+                        && let Some(source) = set.clone().into_source()
+                    {
+                        self.cache
+                            .insert(policy.cache_generation, source, kept, arrived);
+                    }
                 }
             }
         }
@@ -12446,6 +12456,57 @@ mod tests {
             ..settings()
         };
         DnsService::new().built_with(settings)
+    }
+
+    /// A Secure answer that the wildcard `*.example` made is also stored at `*.example`, with its
+    /// signature. The spans then prove the next name under the wildcard, and that set answers it.
+    /// An answer that no wildcard made is stored under its own name alone.
+    #[tokio::test]
+    async fn a_secure_wildcard_answer_is_also_stored_at_its_source() {
+        let at = |service: &DnsService, owner: &str| {
+            let key =
+                ariadne_core::CacheKey::new(name_of(owner), Class::IN, service.cache_generation());
+            service.cache.get(&key, RecordType::A, Instant::now())
+        };
+        let query = query_for(b"\x03www\x07example\x00", RecordType::A);
+
+        let (service, _) = signed_forwarding(|example| {
+            // The zone signs `*.example`, and the expansion keeps that signature under the name
+            // asked. The NSEC at the wildcard covers `www.example`, so no closer name exists.
+            let mut expanded = example.sign(vec![a_record("*.example")]);
+            for record in &mut expanded {
+                record.name = name_of("www.example");
+            }
+            let nsec = Record::new(
+                name_of("*.example"),
+                Class::IN,
+                Ttl::new(300).unwrap(),
+                RData::Nsec(dns_proto::Nsec {
+                    next_domain_name: name_of("zzz.example"),
+                    type_bit_maps: dns_proto::TypeBitmap::from_types(&[RecordType::A]),
+                }),
+            );
+            expanded.extend(example.sign(vec![nsec]));
+            expanded
+        })
+        .await;
+        answer_from(&service, &query).await;
+        let asked = at(&service, "www.example").expect("the answer is stored");
+        assert_eq!(asked.validation, ariadne_core::Validation::Secure);
+        let source = at(&service, "*.example").expect("the answer is stored at its source");
+        assert_eq!(source.validation, ariadne_core::Validation::Secure);
+        let ariadne_core::Value::Positive(set) = source.value else {
+            panic!("a set")
+        };
+        assert_eq!(set.name(), &name_of("*.example"));
+        assert_eq!(set.signatures().len(), 1, "with its signature");
+        assert_eq!(set.proof(), None, "the spans are its proof");
+
+        let (service, _) =
+            signed_forwarding(|example| example.sign(vec![a_record("www.example")])).await;
+        answer_from(&service, &query).await;
+        assert!(at(&service, "www.example").is_some());
+        assert!(at(&service, "*.example").is_none(), "no wildcard made it");
     }
 
     /// A forwarded answer goes to the cache with its state and its signatures, and a Bogus one

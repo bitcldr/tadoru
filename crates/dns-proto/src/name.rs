@@ -411,6 +411,39 @@ impl<'a> Name<'a> {
         self.labels().count()
     }
 
+    /// The label count that the Labels field of an RRSIG record gives for this owner: every label,
+    /// less a first `*` label (RFC 4034 section 3.1.3). A count below it shows that a wildcard made
+    /// the owner.
+    pub fn rrsig_label_count(&self) -> usize {
+        let count = self.label_count();
+        match self.labels().next() {
+            Some(b"*") => count - 1,
+            _ => count,
+        }
+    }
+
+    /// The name of the rightmost `count` labels of this one. That is the closest encloser where a
+    /// wildcard made this name and `count` is the Labels field of its RRSIG record (RFC 4035
+    /// section 5.3.2). The name itself where it has `count` labels or fewer.
+    pub fn rightmost(&self, count: usize) -> Name<'static> {
+        let mut at = self.clone().into_owned();
+        while at.label_count() > count {
+            match at.parent() {
+                Some(parent) => at = parent.into_owned(),
+                None => break,
+            }
+        }
+        at
+    }
+
+    /// The name `*` in front of this one, which is the source of synthesis where this name is a
+    /// closest encloser (RFC 4592 section 3.3.1). `None` where the result passes the 255 octets of
+    /// a name.
+    pub fn wildcard_child(&self) -> Option<Name<'static>> {
+        let wire = [b"\x01*".as_slice(), self.wire()].concat();
+        Some(Name::parse(&wire, 0).ok()?.0.into_owned())
+    }
+
     /// The name one label up, or `None` for the root.
     ///
     /// A name's suffixes are names in their own right, so this is the bytes after the
@@ -607,6 +640,31 @@ mod tests {
         assert_eq!(mixed, lower);
         assert!(!mixed.eq_exact(&lower));
         assert!(mixed.eq_exact(&mixed.clone()));
+    }
+
+    /// The Labels count of an RRSIG leaves out a first `*`, and a `*` further down counts. The
+    /// wildcard child puts `*` in front, and a name of 255 octets has no room for it.
+    #[test]
+    fn a_wildcard_is_counted_and_made_as_rrsig_labels_say() {
+        let name = |text| Name::from_text(text).unwrap();
+        assert_eq!(name("*.example.com").rrsig_label_count(), 2);
+        assert_eq!(name("a.*.example.com").rrsig_label_count(), 4);
+        assert_eq!(name("a.example.com").rrsig_label_count(), 3);
+        assert_eq!(Name::root().rrsig_label_count(), 0);
+
+        assert_eq!(
+            name("example.com").wildcard_child(),
+            Some(name("*.example.com"))
+        );
+        assert_eq!(Name::root().wildcard_child(), Some(name("*")));
+        let long = [format!("{}.", "a".repeat(62)).repeat(4), "a".into()].concat();
+        let long = name(&long);
+        assert_eq!(long.wire_len(), 255);
+        assert_eq!(long.wildcard_child(), None);
+
+        assert_eq!(name("a.b.example.com").rightmost(2), name("example.com"));
+        assert_eq!(name("example.com").rightmost(2), name("example.com"));
+        assert_eq!(name("example.com").rightmost(0), Name::root());
     }
 
     #[test]
