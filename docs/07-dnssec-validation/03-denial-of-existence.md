@@ -965,10 +965,11 @@ the same read:
 3. In the recursive mode, `denial_above`, as today.
 4. Otherwise a miss, and the query resolves.
 
-Synthesis goes before `denial_above` because it answers with a proof and a Secure state. Until the
-task that gives it the ancestor's proof lands, the denial above answers with its SOA alone. So a
-client that set DO gets no proof from it. The plan put synthesis second. Review found that the
-denial above then answered first for every name below a denied one, which is the usual case.
+The plan put synthesis second. Review found that `denial_above` then answered first for every name
+below a denied one, which is the usual case. At that time it answered with its SOA alone, so a
+client that set DO got no proof. Now both steps answer with a proof. Synthesis still goes first,
+because the read checks the spans against the name itself, and the denial above against an
+ancestor.
 
 A wildcard that the answer cache cannot complete gives nothing, as a miss of the spans does, and
 the denial above still answers. The cost is a second climb of the ancestors where the spans give
@@ -1128,8 +1129,8 @@ proof that the ancestor does not exist also proves every name below it absent. W
 name below the ancestor sorts inside the same gap, as the NSEC section showed. With NSEC3, the
 closest encloser and the next closer name are the same for both names. So `denial_above` returns
 the ancestor's evidence and state beside its SOA. A client that set DO gets that proof, and it
-passes a downstream validator. This is an open task. Until it lands, `denial_above` returns the SOA
-alone.
+passes a downstream validator. A denial kept with no proof, which is every denial with validation
+off, answers with its SOA alone, in the state it was kept with.
 
 The forwarding mode gets the reach from spans instead. A Secure denial from a forwarder fills
 spans, and spans answer the names below it, on the same route.
@@ -1307,9 +1308,13 @@ this one ever differ, the test names the zone. The first run checks the limit.
       question reads the parent's zone. `pipeline` builds `Aggressive` in `read` from the route,
       the validator's list of negative trust anchors, and a checked wall clock. Tests hold a flood
       of names, a wildcard, a chain, each stop, and a second name answered with no question
-      upstream. The synthesis runs before `denial_above`, not after, because it answers with a
-      proof. The setting that turns it off is a later task.
-- [ ] `denial_above` returning the ancestor's evidence and state with its SOA.
+      upstream. The synthesis runs before `denial_above`, not after, because the read checks the
+      spans against the name itself. The setting that turns it off is a later task.
+- [x] `denial_above` returning the ancestor's evidence and state with its SOA. What was built:
+      `denial_above` in `resolver::assemble` gives the records of `proof_of` and the state of the
+      hit, and `lookup` folds that state into the answer. A test holds a Secure NXDOMAIN of
+      `foo.example.com` that answers `a.b.foo.example.com` with the SOA, the NSEC and their
+      signatures, with the state Secure.
 - [x] No span written while the clock gate says the clock is wrong (needs `05-clock-sanity-gate.md`).
       What was built: the chase gives `DenialSets` only under `Wall::Checked`. A test holds that an
       unconfirmed clock keeps the proof Secure and writes no span. So does a checked time that is
@@ -1417,7 +1422,8 @@ also gives `finish` a failed check for one set of `uses`, and the proof ends the
 - **The shortened name.** In `relaxed` mode, a proven NXDOMAIN of a shortened name ends the walk with
   no fallback, and the packet capture of the fixture shows no whole name.
 - **The reach carries its proof.** In the recursive mode, a DO query for a name below a proven
-  NXDOMAIN gets the ancestor's NSEC records.
+  NXDOMAIN gets the ancestor's NSEC records. A `resolver` test holds this. The `pipeline` test
+  needs a signed fixture in the recursive mode, and no fixture of that kind exists yet.
 
 **Live, against the public tree.** These run by hand and in the nightly job, as the blocklist fetch
 does, because the public tree changes.
