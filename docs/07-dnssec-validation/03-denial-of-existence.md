@@ -836,6 +836,31 @@ every hash. A record of other parameters in the same fill is not kept. So neithe
 mixes two chains nor a fill that keeps no span can empty the chain a zone has. An opt-out span is kept with its flag.
 It answers a NODATA by match, and never a cover.
 
+**How the fill runs.** The chase gives each `Judged` of a proven denial a `DenialSets`. It holds
+the apex of the zone, the NSEC or NSEC3 sets the proof used, and the SOA of the zone. It also holds
+the wall clock in seconds. `Judged::spans` carries it, apart from `Judged::proof`. A denial leaves
+`Judged::proof` empty, and that field has no zone, no SOA and no clock. A span also takes only the
+sets the plan used, and not all the evidence of the reply.
+
+`resolver::learn` writes the sets of each such `Judged` through `Cache::fill_spans`. Its lifetime
+is the `ttl` of the `Judged`, counted from the moment the reply came. A Bogus verdict fills
+nothing, even where one of its denials held, because `Cache::deny` writes no part of it.
+
+Two places call `resolver::learn`. The writer of the pipeline calls it after `Cache::deny`, and not
+where a flush came while the reply was on its way. `Forwarder::via` gives the route.
+`Policy::route` picks the forwarder, so its suffix is the route. A `[[forward]]` gives
+`Via::Forward` with its suffix, and the ordinary route and the walk give `Via::Upstream`. The walk
+also calls it where it stores the denial of a name it shortened, with `Via::Upstream`, because the
+walk serves no `[[forward]]`. The verdict of a shortened NXDOMAIN joins the answer's verdict, so the
+writer fills those spans again. A span filled again replaces the old one, so the second fill is
+safe.
+
+A `DenialSets` exists only where the clock gate says `Wall::Checked`. The end of each span comes
+from the wall clock, so a clock that the gate holds as unconfirmed writes no span. The seconds come
+from `Trust::system_time`, and they count only where they equal the time that `Wall::Checked`
+holds. Such a proof stays Secure, and its answer is served and cached as before. The proof of a
+Secure wildcard answer writes no span yet. The wildcard task below adds it.
+
 **What a span lives.** The least of these, fixed at the write:
 
 - The TTL of the record, and the operator's `maximum` of `TtlLimits`.
@@ -1163,11 +1188,14 @@ this one ever differ, the test names the zone. The first run checks the limit.
       fallback is not spent. The `relaxed` mode stores only a Secure one. An `OptOut` or unproven
       one runs the fallback as before.
 - [x] `ariadne_core::Via`, the type, in `crates/core/src/forward.rs`.
-- [ ] `Via` computed in `pipeline` from `Policy::route`. It waits for the synthesis in the read of
-      `assemble`, its first caller.
-- [ ] The fill. The chase gives the sets, the zone and the lifetime of each `Proven` or `OptOut`
-      proof. The writer calls `Cache::fill_spans` with them and the `Via`. Until this task, nothing
-      writes to the store.
+- [x] `Via` computed in `pipeline` from `Policy::route`. What was built: `Forwarder::via`, from
+      the suffix of the forwarder that `Policy::route` picked. The fill is its first caller.
+- [x] The fill. The chase gives the sets, the zone and the lifetime of each `Proven` or `OptOut`
+      proof. The writer calls `Cache::fill_spans` with them and the `Via`. What was built:
+      `DenialSets` on `Judged::spans`, and `resolver::learn`, called by the writer of the pipeline
+      and by the walk for a shortened name. A pipeline test fills each route and reads neither from
+      the other. A chase test holds that an opt-out proof gives its spans with the flag, and a
+      synthesis test that a Bogus verdict fills nothing.
 - [x] `cache::Spans`: the zones, the two ordered maps, `Canonical`, the fill, the lifetimes with
       `MAX_SPAN_TTL`, the route, the generation, and the bound of a sixteenth with a quarter per zone.
       What was built: the store, and the caps of RFC 8198 section 5.4 and RFC 9077 section 3.4. So
@@ -1188,7 +1216,10 @@ this one ever differ, the test names the zone. The first run checks the limit.
       a DNAME, and no synthesis at or below an active negative trust anchor (needs
       `negative_anchors` from `04-trust-anchors.md`).
 - [ ] `denial_above` returning the ancestor's evidence and state with its SOA.
-- [ ] No span written while the clock gate says the clock is wrong (needs `05-clock-sanity-gate.md`).
+- [x] No span written while the clock gate says the clock is wrong (needs `05-clock-sanity-gate.md`).
+      What was built: the chase gives `DenialSets` only under `Wall::Checked`. A test holds that an
+      unconfirmed clock keeps the proof Secure and writes no span. So does a checked time that is
+      not the time `Trust::system_time` gives.
 - [ ] `aggressive_nsec` in `server.toml`, read in `crates/config/src/raw.rs`, default true. A test
       that it moves no cache generation.
 - [ ] `manual/configuration.md` gains the row for `aggressive_nsec`, in the same commit as the

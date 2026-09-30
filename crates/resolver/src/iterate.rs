@@ -1022,7 +1022,8 @@ impl Iteration {
                     None => None,
                 };
                 if let Some(kept) = self.writable(verdict.as_ref()) {
-                    self.remember(walk, &denial, Some(self.minimiser.qtype()), kept);
+                    let qtype = Some(self.minimiser.qtype());
+                    self.remember(walk, &denial, qtype, kept, verdict.as_ref(), arrived);
                 }
                 Short::Stop
             }
@@ -1096,7 +1097,7 @@ impl Iteration {
                 // next as far as the cache.
                 let stored = proven || self.minimiser.mode() == Mode::Strict;
                 if stored && let Some(kept) = self.writable(verdict.as_ref()) {
-                    self.remember(walk, &denial, None, kept);
+                    self.remember(walk, &denial, None, kept, verdict.as_ref(), arrived);
                 }
                 if let (Some(judging), Some(verdict)) = (judging, verdict) {
                     judging.sets.extend(verdict.sets);
@@ -1142,8 +1143,19 @@ impl Iteration {
     ///
     /// A walk that validates judges the denial first, and [`Iteration::writable`] gives the state
     /// it is written with. The lifetime its proof allows caps the RFC 2308 one in the cache, so the
-    /// cache does not hold a denial past its signatures.
-    fn remember(&self, walk: &Walk, denial: &Denial, rtype: Option<RecordType>, kept: Kept) {
+    /// cache does not hold a denial past its signatures. The sets of a proof that held go to the
+    /// span store, on the ordinary route, because a walk serves no `[[forward]]`. A NXDOMAIN verdict
+    /// also joins the answer's, so the writer of the answer fills the same spans again. Both count
+    /// down from `arrived`, the moment the reply came, as the lifetime of the proof does.
+    fn remember(
+        &self,
+        walk: &Walk,
+        denial: &Denial,
+        rtype: Option<RecordType>,
+        kept: Kept,
+        verdict: Option<&Verdict>,
+        arrived: std::time::Instant,
+    ) {
         let (Some((cache, generation)), Some(ttl), Some(record)) =
             (&self.cache, negative_ttl(denial), soa_of(denial))
         else {
@@ -1168,7 +1180,16 @@ impl Iteration {
             ttl,
             denial: proved.unwrap_or(bare),
         };
-        cache.deny(*generation, &answer, kept, std::time::Instant::now());
+        cache.deny(*generation, &answer, kept, arrived);
+        if let Some(verdict) = verdict {
+            crate::synthesis::learn(
+                cache,
+                *generation,
+                verdict,
+                &ariadne_core::Via::Upstream,
+                arrived,
+            );
+        }
     }
 
     /// The state a denial with this verdict is written to the cache with, or `None` where it is

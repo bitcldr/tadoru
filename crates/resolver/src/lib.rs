@@ -42,7 +42,9 @@ pub use case::CaseMarks;
 pub use chain::{Above, Chain, Heard, Link, Proved};
 #[cfg(any(test, feature = "test-signing"))]
 pub use chase::testing;
-pub use chase::{Chase, Chased, Judged, MOST_QUESTIONS, Speaker, Trust, Validator, Verdict};
+pub use chase::{
+    Chase, Chased, DenialSets, Judged, MOST_QUESTIONS, Speaker, Trust, Validator, Verdict,
+};
 pub use client::{Exchange, UpstreamClient};
 pub use delegation::{Delegation, Known, Signer, Source};
 pub use delegations::Delegations;
@@ -63,7 +65,7 @@ pub use selection::{Family, ServerHealth};
 pub use serial_time::{SerialTime, Window};
 pub use signature::{CryptoBudget, CryptoLimits, Expansion, Unverified, Verified};
 pub use step::{Asked, Denial, DenialKind, Intermediate, Query, Reading, Step, Useless};
-pub use synthesis::{Synthesized, synthesize};
+pub use synthesis::{Synthesized, learn, synthesize};
 pub use upstream::{Upstream, UpstreamAddress, UpstreamProtocol};
 pub use walk::{Bound, Limits, Spent, Walk};
 pub use wall::{Wall, grace_name};
