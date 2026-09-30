@@ -750,9 +750,9 @@ fn referral(reply: &Message<'_>, asked: Asked<'_>, now: Instant) -> Step {
 
     let addresses = glue(reply, asked.zone, &targets)
         .into_iter()
-        .map(|set| Known::new(set.clone(), expiry(now, &set), Source::Additional))
+        .map(|set| Known::arrived(set, now, Source::Additional))
         .collect();
-    let servers = Known::new(set.clone(), expiry(now, &set), Source::Parent);
+    let servers = Known::arrived(set, now, Source::Parent);
     let signer = signer_of(reply, apex, asked.zone, now);
     // The rules above are the constructor's own, so a refusal here is a rule the two disagree on.
     // Saying nothing is the safe reading of that.
@@ -865,9 +865,9 @@ pub(crate) fn own_servers(
         .collect();
     let addresses = glue(reply, zone, &targets)
         .into_iter()
-        .map(|set| Known::new(set.clone(), expiry(now, &set), Source::Additional))
+        .map(|set| Known::arrived(set, now, Source::Additional))
         .collect();
-    let servers = Known::new(set.clone(), expiry(now, &set), source);
+    let servers = Known::arrived(set, now, source);
     Delegation::new(zone.clone().into_owned(), servers, addresses)
 }
 
@@ -935,15 +935,6 @@ pub(crate) fn glue(
         }
     }
     groups.into_iter().filter_map(RecordSet::new).collect()
-}
-
-/// When a set that arrived at `now` dies.
-///
-/// A lifetime past what the clock can hold dies at once rather than never. That is the safe
-/// reading, and no TTL a zone can publish reaches it on a clock that counts from boot.
-pub(crate) fn expiry(now: Instant, set: &RecordSet) -> Instant {
-    now.checked_add(Duration::from_secs(u64::from(set.ttl().seconds())))
-        .unwrap_or(now)
 }
 
 #[cfg(test)]
