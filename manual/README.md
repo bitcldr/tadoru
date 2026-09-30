@@ -21,6 +21,7 @@ other.
 | [blocking.md](blocking.md)               | Name a list, allow a name, and read what the counts mean                      |
 | [clients.md](clients.md)                 | Name a client, which entry wins, and what the query log says                  |
 | [zones.md](zones.md)                     | Write a zone this server answers itself, and what a refusal means             |
+| [dnssec.md](dnssec.md)                   | What AD, CD and a SERVFAIL from a failed signature mean to a client           |
 | [query-log.md](query-log.md)             | What a row holds, how to read it back, privacy, and retention                 |
 | [backup.md](backup.md)                   | What the archive holds, and what a restore replaces                           |
 | [benchmarks.md](benchmarks.md)           | Measure how fast your own hardware answers, and write it down                 |

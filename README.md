@@ -88,6 +88,7 @@ repeat it.
 | [blocking.md](manual/blocking.md)                      | Name a blocklist, allow a name, read the counts           |
 | [clients.md](manual/clients.md)                        | Name a client, and which entry wins                       |
 | [zones.md](manual/zones.md)                            | Write a zone this server answers itself                   |
+| [dnssec.md](manual/dnssec.md)                          | What AD, CD and a failed signature mean to a client       |
 | [query-log.md](manual/query-log.md)                    | Reading the query log, privacy, retention                 |
 | [backup.md](manual/backup.md)                          | Backup, restore, and what a restore replaces              |
 | [benchmarks.md](manual/benchmarks.md)                  | Measure how fast your hardware answers                    |
