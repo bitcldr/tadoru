@@ -39,6 +39,12 @@ pub struct RecordSet {
     /// it is built, and the box is 8 bytes smaller on every set. The type is `Rrsig` rather than
     /// `RData`, so nothing but a signature can be here.
     signatures: Box<[Rrsig<'static>]>,
+    /// The NSEC or NSEC3 sets that prove no closer name exists, where a wildcard made this set
+    /// (RFC 4035 section 3.1.3.3). A validator behind this server needs them to judge the set
+    /// (`07-dnssec-validation/01-chain-of-trust.md`). `None` for every other set. A box, so a set
+    /// with no proof pays 8 bytes and nothing more. Equality counts the proof: the same records with
+    /// and without one are two different sets.
+    proof: Option<Box<Evidence>>,
 }
 
 /// `items` with each repeat dropped, and the first copy in its place.
@@ -101,6 +107,7 @@ impl RecordSet {
             ttl,
             rdata,
             signatures: Box::default(),
+            proof: None,
         })
     }
 
@@ -141,6 +148,31 @@ impl RecordSet {
     #[must_use]
     pub fn with_ttl(self, ttl: Ttl) -> Self {
         Self { ttl, ..self }
+    }
+
+    /// The same set with the records that prove how a wildcard made it. An empty proof leaves the
+    /// set with none.
+    #[must_use]
+    pub fn with_proof(self, proof: Evidence) -> Self {
+        Self {
+            proof: (!proof.is_empty()).then(|| Box::new(proof)),
+            ..self
+        }
+    }
+
+    /// The records that prove how a wildcard made this set, or `None` where nothing did.
+    pub fn proof(&self) -> Option<&Evidence> {
+        self.proof.as_deref()
+    }
+
+    /// The records of the proof, with the TTL a client must be told, as an authority section
+    /// carries them. Empty where the set has no proof.
+    pub fn proof_records(&self, ttl: Ttl) -> Vec<Record<'static>> {
+        self.proof
+            .iter()
+            .flat_map(|proof| proof.to_records())
+            .map(|record| Record { ttl, ..record })
+            .collect()
     }
 
     /// The RRSIG records over this set, in the order they arrived. Empty for an unsigned set.
@@ -230,6 +262,10 @@ impl RecordSet {
                 .sum::<usize>()
             + self.signatures.len() * size_of::<Rrsig<'static>>()
             + self.signatures.iter().map(Rrsig::heap_size).sum::<usize>()
+            + self
+                .proof
+                .as_ref()
+                .map_or(0, |proof| size_of::<Evidence>() + proof.heap_size())
     }
 }
 
@@ -932,6 +968,25 @@ mod tests {
             Ttl::new(300).unwrap(),
             RData::Soa(soa),
         )
+    }
+
+    /// A set keeps the proof of its wildcard through a new TTL, and gives it as records with the
+    /// TTL asked for. An empty proof leaves it with none.
+    #[test]
+    fn a_set_keeps_the_proof_of_its_wildcard() {
+        let proof = Evidence::new(vec![nsec_set("a.example.com")], vec![]).unwrap();
+        let proved = addresses().with_proof(proof.clone());
+        assert_eq!(proved.proof(), Some(&proof));
+        assert!(proved.heap_size() > addresses().heap_size());
+        let later = proved.with_ttl(Ttl::new(60).unwrap());
+        assert_eq!(later.proof(), Some(&proof));
+        let records = later.proof_records(Ttl::new(42).unwrap());
+        assert_eq!(records.len(), 1);
+        assert_eq!(records[0].record_type(), RecordType::NSEC);
+        assert_eq!(records[0].ttl, Ttl::new(42).unwrap());
+
+        let bare = addresses().with_proof(Evidence::default());
+        assert!(bare.proof().is_none() && bare.proof_records(Ttl::ZERO).is_empty());
     }
 
     /// Evidence holds NSEC and NSEC3 sets alone, and signatures over the SOA alone.
