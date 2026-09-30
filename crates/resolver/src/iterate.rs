@@ -1181,7 +1181,13 @@ impl Iteration {
             denial: proved.unwrap_or(bare),
         };
         cache.deny(*generation, &answer, kept, arrived);
-        if let Some(verdict) = verdict {
+        // With `aggressive_nsec` off, the span store stays empty.
+        if let Some(verdict) = verdict
+            && self
+                .validator
+                .as_ref()
+                .is_some_and(|validator| validator.aggressive)
+        {
             crate::synthesis::learn(
                 cache,
                 *generation,
@@ -3107,6 +3113,7 @@ mod tests {
             negative: Arc::default(),
             support: crate::keys::Support::default(),
             failure_ttl: Duration::from_secs(60),
+            aggressive: true,
         })
     }
 
@@ -3726,6 +3733,28 @@ mod tests {
         );
         assert!(log.lock().unwrap().contains(&"a.b.example".to_string()));
         assert!(cache.denial(&key, std::time::Instant::now()).is_none());
+    }
+
+    /// A proven denial of a shortened name fills the span store, and with `aggressive_nsec` off
+    /// it fills nothing. The denial itself is stored either way (`03-denial-of-existence.md`).
+    #[tokio::test]
+    async fn a_proven_denial_fills_spans_only_where_aggressive_nsec_is_on() {
+        let key = CacheKey::new(name("b.example"), Class::IN, Generation::INITIAL);
+        let (_root, _zone, namespace, cache, _) = signed_denials(true).await;
+        walked(&namespace, "a.b.example").await;
+        assert_eq!(cache.span_zones(), 1);
+
+        let (_root, _zone, mut namespace, cache, _) = signed_denials(true).await;
+        namespace.iteration.validator = namespace.iteration.validator.take().map(|validator| {
+            Arc::new(Validator {
+                aggressive: false,
+                ..Validator::clone(&validator)
+            })
+        });
+        let off = walked(&namespace, "a.b.example").await;
+        assert_eq!(off.reply.rcode(), Rcode::NXDOMAIN);
+        assert!(cache.denial(&key, std::time::Instant::now()).is_some());
+        assert_eq!(cache.span_zones(), 0);
     }
 
     /// An unsigned answer in a zone the chain proves signed is Bogus, and a walk with no validator

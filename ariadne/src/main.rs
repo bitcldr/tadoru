@@ -1268,6 +1268,7 @@ fn build_settings(snapshot: &config::Snapshot, walking: &Walking) -> pipeline::S
                 negative: Arc::clone(&walking.negative),
                 support: anchors::support(settings),
                 failure_ttl: Duration::from_secs(u64::from(settings.failure_ttl())),
+                aggressive: settings.aggressive_nsec(),
             })
         });
     pipeline::Settings {
@@ -2157,8 +2158,8 @@ mod tests {
     }
 
     /// `dnssec_validation` gives the query path a validator, with the gate this process built,
-    /// the grace names of `node.toml` and the `dnssec_sha1` of `server.toml`. Off leaves it
-    /// without one, and the server works as phase 06 did
+    /// the grace names of `node.toml`, and the `dnssec_sha1` and `aggressive_nsec` of
+    /// `server.toml`. Off leaves it without one, and the server works as phase 06 did
     /// (`07-dnssec-validation/01-chain-of-trust.md`).
     #[test]
     fn the_dnssec_switch_gives_the_query_path_a_validator() {
@@ -2203,6 +2204,9 @@ mod tests {
         let sha1 = build_settings(&snapshot("dnssec_sha1 = \"validate\"\n"), &walking);
         let sha1 = sha1.dnssec.expect("validation is on by default");
         assert_eq!(sha1.support.sha1(), resolver::Sha1::Validate);
+        assert!(validator.aggressive, "RFC 8198 section 7");
+        let plain = build_settings(&snapshot("aggressive_nsec = false\n"), &walking);
+        assert!(!plain.dnssec.expect("validation is still on").aggressive);
 
         let off = build_settings(&snapshot("dnssec_validation = false\n"), &walking);
         assert!(off.dnssec.is_none());

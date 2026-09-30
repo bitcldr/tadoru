@@ -1882,6 +1882,12 @@ impl Cache {
         self.spans.retire(current)
     }
 
+    /// Drop every zone of the span store. A reload that turns `aggressive_nsec` off calls it,
+    /// because that setting moves no generation.
+    pub fn clear_spans(&self) {
+        self.spans.flush(&ariadne_core::cached::Flush::All);
+    }
+
     /// How many zones the span store holds.
     pub fn span_zones(&self) -> usize {
         self.spans.zones()

@@ -1354,6 +1354,7 @@ mod tests {
                     negative: Arc::default(),
                     support: Support::default(),
                     failure_ttl: Duration::from_secs(60),
+                    aggressive: true,
                 })),
                 ..pipeline::Settings::default()
             },
