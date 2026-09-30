@@ -17,7 +17,7 @@ use dns_proto::{Name, Nsec, RData, RecordType, Ttl};
 use crate::keys::ZoneKeys;
 use crate::nsec3::{Chain, Link, MAX_ITERATIONS};
 use crate::serial_time::SerialTime;
-use crate::signature::{CryptoBudget, Expansion, Unverified, Verified};
+use crate::signature::{CryptoBudget, Expansion, Unverified, Verified, labels_without_wildcard};
 
 /// What a reply says, which its evidence has to prove.
 #[derive(Debug, Clone, Copy)]
@@ -166,6 +166,34 @@ impl<'e> Plan<'e> {
             .map(|verified| verified.ttl)
             .min()
             .ok_or(Unproven::Missing)?;
+        self.reached(ttl)
+    }
+
+    /// The result for sets whose signatures an earlier proof checked, such as the spans of
+    /// `cache::Spans`. Each set carries the time it has left as its TTL, and the lifetime is the
+    /// least of those. No signature is checked here, so a caller passes only sets that passed one.
+    /// A set with a signature made at a wildcard is refused, as [`Plan::verify`] refuses it: the
+    /// label count of an RRSIG below the owner's means the set was expanded.
+    pub(crate) fn recalled(self) -> Result<Proof, Unproven> {
+        let expanded = self.uses.iter().any(|set| {
+            let owner = labels_without_wildcard(set.name());
+            let mut signatures = set.signatures().iter();
+            signatures.any(|rrsig| usize::from(rrsig.labels()) < owner)
+        });
+        if expanded {
+            return Err(Unproven::Missing);
+        }
+        let ttl = self
+            .uses
+            .iter()
+            .map(|set| set.ttl())
+            .min()
+            .ok_or(Unproven::Missing)?;
+        self.reached(ttl)
+    }
+
+    /// What the plan proves, with `ttl` as the least lifetime of its sets.
+    fn reached(self, ttl: Ttl) -> Result<Proof, Unproven> {
         match self.reach {
             Reach::Whole => Ok(Proof::Proven { ttl }),
             Reach::OptOut => Ok(Proof::OptOut { ttl }),
@@ -627,7 +655,7 @@ fn between(owner: &Name<'_>, next: &Name<'_>, name: &Name<'_>) -> bool {
 /// The closest encloser an NSEC that covers `name` gives: the longest ancestor of the name that is
 /// also an ancestor of the owner or of the next name. Every name below one name sorts in one block
 /// right after it, so the cover also covers each name between the name and that encloser.
-fn encloser_of(name: &Name<'_>, owner: &Name<'_>, next: &Name<'_>) -> Name<'static> {
+pub(crate) fn encloser_of(name: &Name<'_>, owner: &Name<'_>, next: &Name<'_>) -> Name<'static> {
     let one = common_ancestor(name, owner);
     let other = common_ancestor(name, next);
     match one.label_count() >= other.label_count() {
@@ -654,7 +682,7 @@ fn common_ancestor(one: &Name<'_>, other: &Name<'_>) -> Name<'static> {
 
 /// The source of synthesis of an encloser: `*` in front of it. `None` where the name would pass the
 /// length of a name.
-fn wildcard_of(encloser: &Name<'_>) -> Option<Name<'static>> {
+pub(crate) fn wildcard_of(encloser: &Name<'_>) -> Option<Name<'static>> {
     let wire = [b"\x01*".as_slice(), encloser.wire()].concat();
     Some(Name::parse(&wire, 0).ok()?.0.into_owned())
 }
