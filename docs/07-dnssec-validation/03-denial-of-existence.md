@@ -1020,29 +1020,66 @@ the SOA span at the SOA MINIMUM, so the time left of the SOA keeps the rule of R
 `Plan::verify` refuses an expanded set. An error of the synthesis is a diagnosis only. The
 caller asks upstream, and the error never becomes a Bogus validation.
 
-The wildcard answer needs one write that nothing does today. A Secure answer that came from a
-wildcard is stored under the name asked, as today. It is also stored under the source of synthesis,
+The wildcard answer needs one more write. The pipeline stores a Secure answer under the name
+asked. Where the answer came from a wildcard, it also stores the set under the source of synthesis,
 such as `*.example.com`, with the same signatures. The signature covers the wildcard owner, not the
-expanded one (RFC 4035 section 5.3.2), so the set verifies under that owner.
+expanded one (RFC 4035 section 5.3.2), so the set verifies under that owner. A tailored answer
+(one kept for one client subnet) is not stored there, because the spans are the same for every
+client.
 
 Both moves of the owner keep the signatures, so they are methods on `RecordSet` beside the
 `signed` of `01-chain-of-trust.md`:
 
 ```rust
 impl RecordSet {
-    /// The same set at its source of synthesis, with its signatures. `None`
-    /// where the Labels field of a signature does not give `source`.
-    pub fn to_source(self, source: Name<'static>) -> Option<Self>;
+    /// The same set at its source of synthesis, with its signatures. The
+    /// Labels field of the signatures gives the source. `None` where the set
+    /// has no signature, where two signatures give two sources, or where the
+    /// set is not an expansion.
+    pub fn into_source(self) -> Option<Self>;
     /// A set at a source of synthesis, expanded to `name` with its
     /// signatures. `None` where `name` is not below the closest encloser.
     pub fn expanded(&self, name: Name<'static>) -> Option<Self>;
 }
 ```
 
-Rebuilding a set from records drops the signatures, so both refuse any other path. A query for the literal
-name `*.example.com` then gets that set, which is its correct answer. A wildcard that holds a
-CNAME does not synthesize. The chain it starts is a second question, and a query costs less than
-the code for it.
+The count of labels that the Labels field compares is `Name::rrsig_label_count`, which does not
+count a leading `*`. `Name::rightmost` gives the closest encloser from that count, and
+`Name::wildcard_child` puts `*` in front of a name. The three are in `dns-proto`, so the proof of a
+reply and the cache share one copy.
+
+Rebuilding a set from records drops the signatures, so both methods refuse any other path. A query
+for the literal name `*.example.com` then gets that set, which is its correct answer.
+
+`synthesize` gives a `Synthesis`. That is a `Denied` with the denial, or a `Wildcard`. The
+`Wildcard` holds the name, the type, the source of synthesis, the zone and the spans that prove that
+no closer name exists. The spans cannot give the wildcard's records. So the caller leaves the read
+of the spans first. It then reads the set of the type asked at `Wildcard::source` from the answer
+cache, and calls `Wildcard::answer`. The two reads do not nest, so the span lock is never held
+while the answer cache is locked.
+
+`Wildcard::answer` takes the set with the state and the time left of its entry. It refuses a set
+that the proof is not about:
+
+- a set that is not Secure, because a set of another state must not borrow a Secure proof
+- a set at another owner, or of another type
+- a set with no signature, or with a signature of another signer than the zone
+- a set whose signatures do not give the source of synthesis as their Labels field
+
+The answer then carries the spans as its proof. It lives as long as the shortest of the spans and
+of the time the set has left. A wildcard that holds a CNAME does not synthesize. The chain it starts
+is a second question, and a query costs less than the code for it. RFC 4592 section 4 gives no
+defined meaning to a DNAME, an SOA, an NS or a DS set at a wildcard. They do not synthesize either.
+
+The synthesis tries the wildcard only where both denials fail. The NXDOMAIN plan must fail on the
+wildcard itself, or on a span the store does not hold. Where it fails on a cut or a DNAME above the
+name, no wildcard below that cut is the zone's, so nothing answers. An opt-out cover of the next
+closer name proves nothing, as for NXDOMAIN. The NSEC3 read gives a closest encloser only where the
+match is the parent of the covered name. That match must have no DNAME, and no NS without SOA.
+
+For NSEC3 the wildcard answer needs the cover of the next closer name, and the read hashes the
+source of synthesis as well. A name one label under the wildcard at 12 iterations hashes four names.
+A deeper name needs a fifth hash, which passes the bound, and its query resolves.
 
 **What the client gets.** An NXDOMAIN or NODATA with the SOA in the authority section. A client that
 set DO also gets the spans and every signature the answer used, which is what the zone's own server
@@ -1234,8 +1271,11 @@ this one ever differ, the test names the zone. The first run checks the limit.
       Tests over the zone of RFC 5155 appendix A hold NXDOMAIN, NODATA and wildcard NODATA. Others
       hold both opt-out cases, the bound of 64 and a zone of 150 iterations. At 12 iterations a
       hash costs 13 calls, so a lookup hashes four names at most.
-- [ ] A Secure wildcard answer also stored under its source of synthesis, and the wildcard answer
-      synthesized from it. A wildcard CNAME does not synthesize.
+- [x] A Secure wildcard answer also stored under its source of synthesis, and the wildcard answer
+      synthesized from it. A wildcard CNAME does not synthesize. What was built:
+      `RecordSet::into_source` and `RecordSet::expanded` in `ariadne_core`, the write in the plain
+      cache loop of `pipeline`, and `Synthesis::Wildcard` with `Wildcard::answer` in `resolver`.
+      The read of `assemble` that calls it is the next task.
 - [ ] Synthesis in the read of `assemble` after `denial_above`, with the stop at a known cut and at
       a DNAME, and no synthesis at or below an active negative trust anchor (needs
       `negative_anchors` from `04-trust-anchors.md`).

@@ -165,6 +165,54 @@ impl RecordSet {
         self.proof.as_deref()
     }
 
+    /// The same set at its source of synthesis, with its signatures, where a wildcard made it.
+    ///
+    /// The Labels field of a signature counts the labels of the owner the zone signed, without the
+    /// `*` (RFC 4034 section 3.1.3). A count below the owner's gives the source: `*` in front of
+    /// that many labels of the owner. `None` for a set with no signature, for a set no wildcard
+    /// made, and for signatures that give two counts. The proof is dropped, because it proves the
+    /// name that was asked, and not the source.
+    ///
+    /// A signature covers the wildcard owner, not the expanded one (RFC 4035 section 5.3.2), so
+    /// the set verifies at the source as it did at the name. See
+    /// `07-dnssec-validation/03-denial-of-existence.md`.
+    pub fn into_source(self) -> Option<Self> {
+        let labels = self.signatures.first()?.labels();
+        if self.signatures.iter().any(|rrsig| rrsig.labels() != labels) {
+            return None;
+        }
+        let labels = usize::from(labels);
+        if labels >= self.name.rrsig_label_count() {
+            return None;
+        }
+        Some(Self {
+            name: self.name.rightmost(labels).wildcard_child()?,
+            proof: None,
+            ..self
+        })
+    }
+
+    /// A set at a source of synthesis, expanded to `name`, with its signatures.
+    ///
+    /// `None` where this set is not at a wildcard owner, and where `name` is not below the closest
+    /// encloser, the owner without its `*`. The source itself is not an expansion either: a query
+    /// for the literal wildcard name gets the set as it is. The proof is dropped. The caller gives
+    /// the expanded set the proof that no closer name exists.
+    pub fn expanded(&self, name: Name<'static>) -> Option<Self> {
+        if self.name.labels().next() != Some(b"*".as_slice()) {
+            return None;
+        }
+        let encloser = self.name.parent()?;
+        if name == self.name || name == encloser || !name.is_subdomain_of(&encloser) {
+            return None;
+        }
+        Some(Self {
+            name,
+            proof: None,
+            ..self.clone()
+        })
+    }
+
     /// The records of the proof, with the TTL a client must be told, as an authority section
     /// carries them. Empty where the set has no proof.
     pub fn proof_records(&self, ttl: Ttl) -> Vec<Record<'static>> {
@@ -985,6 +1033,92 @@ mod tests {
             Ttl::new(300).unwrap(),
             RData::Soa(soa),
         )
+    }
+
+    /// `www.example.com` with one signature for each Labels field in `labels`.
+    fn signed_with_labels(labels: &[u8]) -> RecordSet {
+        let signatures = labels
+            .iter()
+            .map(|&count| {
+                let rrsig = Rrsig::new(
+                    RecordType::A,
+                    dns_proto::Algorithm::ED25519,
+                    count,
+                    300,
+                    9,
+                    1,
+                    7,
+                    Name::from_text("example.com").unwrap(),
+                    vec![count; 64],
+                );
+                Record::new(
+                    Name::from_text("www.example.com").unwrap(),
+                    Class::IN,
+                    Ttl::new(300).unwrap(),
+                    RData::Rrsig(rrsig),
+                )
+            })
+            .collect();
+        addresses().with_signatures(signatures).unwrap()
+    }
+
+    /// A set that a wildcard made moves to its source with its signatures and without its proof.
+    /// The Labels field gives the source, so a set no wildcard made has none, and neither has a
+    /// set whose signatures disagree.
+    #[test]
+    fn a_wildcard_set_moves_to_its_source() {
+        let proof = Evidence::new(vec![nsec_set("a.example.com")], vec![]).unwrap();
+        let expanded = signed_with_labels(&[2]).with_proof(proof);
+        let source = expanded.clone().into_source().unwrap();
+        assert_eq!(source.name(), &Name::from_text("*.example.com").unwrap());
+        assert_eq!(source.signatures(), expanded.signatures());
+        assert_eq!(source.rdata(), expanded.rdata());
+        assert_eq!(source.ttl(), expanded.ttl());
+        assert!(source.proof().is_none(), "the proof is about www");
+
+        let deeper = signed_with_labels(&[1]).into_source().unwrap();
+        assert_eq!(deeper.name(), &Name::from_text("*.com").unwrap());
+
+        assert!(addresses().into_source().is_none(), "no signature");
+        assert!(
+            signed_with_labels(&[3]).into_source().is_none(),
+            "no wildcard"
+        );
+        assert!(
+            signed_with_labels(&[2, 3]).into_source().is_none(),
+            "two counts"
+        );
+        assert!(
+            source.clone().into_source().is_none(),
+            "the source is no expansion"
+        );
+    }
+
+    /// A set at a wildcard expands to a name below its encloser, keeps its signatures, and drops
+    /// its proof. The source itself, the encloser, and a name elsewhere are no expansion.
+    #[test]
+    fn a_source_set_expands_below_its_encloser() {
+        let proof = Evidence::new(vec![nsec_set("a.example.com")], vec![]).unwrap();
+        let source = signed_with_labels(&[2])
+            .into_source()
+            .unwrap()
+            .with_proof(proof);
+        let name = |text| Name::from_text(text).unwrap();
+        for asked in ["mail.example.com", "a.b.example.com"] {
+            let expanded = source.expanded(name(asked)).unwrap();
+            assert_eq!(expanded.name(), &name(asked));
+            assert_eq!(expanded.signatures(), source.signatures());
+            assert!(expanded.proof().is_none());
+        }
+        for asked in ["*.example.com", "example.com", "www.example.org"] {
+            assert!(source.expanded(name(asked)).is_none(), "{asked}");
+        }
+        assert!(
+            signed_with_labels(&[2])
+                .expanded(name("a.www.example.com"))
+                .is_none(),
+            "a set at no wildcard"
+        );
     }
 
     /// A set keeps the proof of its wildcard through a new TTL, and gives it as records with the
