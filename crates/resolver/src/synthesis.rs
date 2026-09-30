@@ -13,7 +13,13 @@ use dns_proto::{Name, RData, Rcode, RecordType, Ttl};
 
 use crate::chase::Verdict;
 use crate::denial::{self, Claim, Proof, Unproven};
-use crate::signature::CryptoBudget;
+use crate::nsec3::{self, Link};
+use crate::signature::{CryptoBudget, CryptoLimits};
+
+/// The SHA-1 calls one lookup of the NSEC3 spans can charge, apart from the budget of any
+/// resolution. A zone of zero iterations hashes 64 names in it, which is more than a real name
+/// needs. A zone of 64 iterations or more cannot hash one name.
+const LOOKUP_HASHES: u32 = 64;
 
 /// Keep the spans of each denial of `verdict` that a proof checked, for names that go by `via`.
 /// `arrived` is when the reply came, so each span counts down from there. A denial with no sets,
@@ -61,13 +67,17 @@ pub struct Synthesized {
 
 /// The denial of `qtype` at `name` that the spans of the zone at `apex` prove, or why they do not.
 ///
-/// The spans a proof can need are read first: the one at or before the name, and the one at or
-/// before the source of synthesis that it gives. Then [`denial::plan`] judges them as it judges a
-/// reply, as NXDOMAIN and as NODATA. Evidence that proves both claims contradicts itself, so it
-/// proves nothing.
+/// The spans a proof can need are read first. For NSEC they are the one at or before the name, and
+/// the one at or before the source of synthesis that it gives. A zone with no NSEC span is read for
+/// NSEC3, by [`nsec3_evidence`]. Then [`denial::plan`] judges the spans as it judges a reply, as
+/// NXDOMAIN and as NODATA. Evidence that proves both claims contradicts itself, so it proves
+/// nothing. An opt-out cover proves nothing absent (RFC 8198 section 5.2).
 ///
 /// A zone with no SOA answers nothing, because a negative answer carries one (RFC 2308 section 6).
-/// The SOA must be one record. A zone that holds only NSEC3 spans proves nothing here.
+/// The SOA must be one record.
+///
+/// The NSEC3 hashes of one lookup charge a budget of [`LOOKUP_HASHES`], not the budget of a
+/// resolution. A lookup past it answers `Budget`, and the query resolves.
 ///
 /// The error says why no denial was made, and it is only a diagnosis. A caller asks upstream after
 /// any error, and it never gives the error to `denial::validation`, which maps it to Bogus.
@@ -77,6 +87,21 @@ pub fn synthesize(
     name: &Name<'_>,
     qtype: RecordType,
 ) -> Result<Synthesized, Unproven> {
+    let mut budget = CryptoBudget::uncounted(CryptoLimits {
+        hashes: LOOKUP_HASHES,
+        ..CryptoLimits::default()
+    });
+    synthesize_within(spans, apex, name, qtype, &mut budget)
+}
+
+/// [`synthesize`], with the hashes of the lookup charged to `budget`.
+fn synthesize_within(
+    spans: &ZoneSpans<'_>,
+    apex: &Name<'static>,
+    name: &Name<'_>,
+    qtype: RecordType,
+    budget: &mut CryptoBudget,
+) -> Result<Synthesized, Unproven> {
     if !name.is_subdomain_of(apex) {
         return Err(Unproven::Missing);
     }
@@ -84,11 +109,14 @@ pub fn synthesize(
     if soa.set.count() != 1 {
         return Err(Unproven::Missing);
     }
-    let evidence = nsec_evidence(spans, name).ok_or(Unproven::Missing)?;
-    // NSEC hashes nothing, so the budget is never spent.
-    let mut budget = CryptoBudget::default();
-    let no_name = denial::plan(Claim::NoName { name }, &evidence, &mut budget);
-    let no_data = denial::plan(Claim::NoData { name, qtype }, &evidence, &mut budget);
+    // The plans hash through the memo of the same budget, so a name the read hashed costs nothing
+    // again.
+    let evidence = match nsec_evidence(spans, name) {
+        Some(evidence) => evidence,
+        None => nsec3_evidence(spans, apex, name, budget)?,
+    };
+    let no_name = denial::plan(Claim::NoName { name }, &evidence, budget);
+    let no_data = denial::plan(Claim::NoData { name, qtype }, &evidence, budget);
     let (rcode, plan) = match (no_name, no_data) {
         (Ok(_), Ok(_)) => return Err(Unproven::Contradicted),
         (Ok(plan), Err(_)) => (Rcode::NXDOMAIN, plan),
@@ -140,6 +168,95 @@ fn nsec_evidence(spans: &ZoneSpans<'_>, name: &Name<'_>) -> Option<Evidence> {
     Evidence::new(sets, Vec::new())
 }
 
+/// The NSEC3 spans a proof about `name` can use, found by the top-down search of
+/// `nsec3::Chain::closest_encloser`, over the store rather than over a reply.
+///
+/// Each ancestor from the apex down is hashed, and the span at or before its hash is read. A match
+/// is a candidate, and the search goes on. A cover stops it, and the source of synthesis of the
+/// last candidate is hashed as well. Every span that matches or covers a hash goes into the
+/// evidence once, and the plans choose.
+///
+/// The name is the last ancestor, so a search with no cover hashed it. A search that stopped above
+/// the name does not hash it. A cover of an ancestor proves the name absent, so no span matches the
+/// name. The NODATA plan still asks for that hash, and where the bound stops it, NXDOMAIN answers.
+///
+/// Every hash is charged to `budget` and kept in its memo. `Missing` where the zone holds no NSEC3
+/// span, and `Budget` where the lookup reaches its bound.
+fn nsec3_evidence(
+    spans: &ZoneSpans<'_>,
+    apex: &Name<'static>,
+    name: &Name<'_>,
+    budget: &mut CryptoBudget,
+) -> Result<Evidence, Unproven> {
+    let (iterations, salt) = spans.nsec3_parameters().ok_or(Unproven::Missing)?;
+    let mut read = Nsec3Read {
+        spans,
+        apex,
+        salt,
+        iterations,
+        kept: Vec::new(),
+    };
+    let mut candidate = None;
+    for ancestor in nsec3::top_down(name, apex)? {
+        match read.hashed(&ancestor, budget)? {
+            Found::Match => candidate = Some(ancestor),
+            Found::Cover => {
+                if let Some(source) = candidate.as_ref().and_then(denial::wildcard_of) {
+                    read.hashed(&source, budget)?;
+                }
+                break;
+            }
+            Found::Neither => {}
+        }
+    }
+    let sets = read.kept.into_iter().map(with_time_left).collect();
+    Evidence::new(sets, Vec::new()).ok_or(Unproven::Missing)
+}
+
+/// What the span at or before a hash is to that hash.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Found {
+    Match,
+    Cover,
+    /// The span neither matches nor covers the hash. The store holds only the spans that proofs
+    /// used, so a hash can fall in a gap. A span that is no link of the zone's chain is `Neither`
+    /// too. `cache::Spans` refuses such a span when it fills, and the read does not count on that.
+    Neither,
+}
+
+/// One lookup of the NSEC3 spans of a zone: the parameters it hashes with, and the spans it kept.
+struct Nsec3Read<'r, 'z> {
+    spans: &'r ZoneSpans<'z>,
+    apex: &'r Name<'static>,
+    salt: &'z [u8],
+    iterations: u16,
+    kept: Vec<Span<'z>>,
+}
+
+impl Nsec3Read<'_, '_> {
+    /// Hash `asked`, read the span at or before the hash, and keep that span where it matches or
+    /// covers.
+    fn hashed(&mut self, asked: &Name<'_>, budget: &mut CryptoBudget) -> Result<Found, Unproven> {
+        let hash = nsec3::charged_hash(asked, self.salt, self.iterations, budget)?;
+        let Some(span) = self.spans.nsec3_at_or_before(&hash) else {
+            return Ok(Found::Neither);
+        };
+        let found = match Link::of(span.set, self.apex) {
+            Some(link) if link.matches(&hash) => Found::Match,
+            Some(link) if link.covers(&hash) => Found::Cover,
+            _ => return Ok(Found::Neither),
+        };
+        if !self
+            .kept
+            .iter()
+            .any(|kept| std::ptr::eq(kept.set, span.set))
+        {
+            self.kept.push(span);
+        }
+        Ok(found)
+    }
+}
+
 /// The set of a span, with the time it has left as its TTL, which [`denial::Plan::recalled`] reads.
 fn with_time_left(span: Span<'_>) -> RecordSet {
     span.set.clone().with_ttl(span.left)
@@ -150,8 +267,9 @@ fn with_time_left(span: Span<'_>) -> RecordSet {
 mod tests {
     use std::time::Duration;
 
+    use ariadne_core::CryptoLimit;
     use cache::{StaleLimits, TtlLimits};
-    use dns_proto::{Algorithm, Class, Nsec, Nsec3, Nsec3Hash, Record, Rrsig, Soa, TypeBitmap};
+    use dns_proto::{Algorithm, Class, Nsec, Record, Rrsig, Soa, TypeBitmap};
 
     use super::*;
 
@@ -207,21 +325,21 @@ mod tests {
     }
 
     fn soa(seconds: u32) -> RecordSet {
+        soa_of("example.com", seconds)
+    }
+
+    fn soa_of(apex: &str, seconds: u32) -> RecordSet {
         let rdata = RData::Soa(Soa {
-            mname: name("ns.example.com"),
-            rname: name("admin.example.com"),
+            mname: name(&format!("ns.{apex}")),
+            rname: name(&format!("admin.{apex}")),
             serial: 1,
             refresh: 3600,
             retry: 600,
             expire: 86_400,
             minimum: seconds,
         });
-        signed(Record::new(
-            name("example.com"),
-            Class::IN,
-            ttl(seconds),
-            rdata,
-        ))
+        let record = Record::new(name(apex), Class::IN, ttl(seconds), rdata);
+        signed_by(record, apex)
     }
 
     /// The zone of the tests of `denial`: an apex, an address, an empty non-terminal `c` above
@@ -245,7 +363,17 @@ mod tests {
     }
 
     fn fill(cache: &Cache, sets: &[RecordSet], soa: Option<&RecordSet>, now: Instant) {
-        let apex = name("example.com");
+        fill_in(cache, "example.com", sets, soa, now);
+    }
+
+    fn fill_in(
+        cache: &Cache,
+        apex: &str,
+        sets: &[RecordSet],
+        soa: Option<&RecordSet>,
+        now: Instant,
+    ) {
+        let apex = name(apex);
         let fill = Fill {
             apex: &apex,
             via: &Via::Upstream,
@@ -262,7 +390,17 @@ mod tests {
         qtype: RecordType,
         now: Instant,
     ) -> Result<Synthesized, Unproven> {
-        let apex = name("example.com");
+        synthesized_in(cache, "example.com", asked, qtype, now)
+    }
+
+    fn synthesized_in(
+        cache: &Cache,
+        apex: &str,
+        asked: &str,
+        qtype: RecordType,
+        now: Instant,
+    ) -> Result<Synthesized, Unproven> {
+        let apex = name(apex);
         let asked = name(asked);
         cache
             .read_spans(
@@ -475,22 +613,187 @@ mod tests {
         assert_eq!(owners(&found), ["z.example.com.", "example.com."]);
     }
 
-    /// NSEC3 spans need a hash, which this reader does not compute. A zone that holds only those
-    /// proves nothing here.
-    #[test]
-    fn nsec3_spans_alone_prove_nothing() {
-        let now = Instant::now();
+    /// The chain of RFC 5155 appendix A with `flags` and `iterations`, signed for [`WALL`], in the
+    /// store with the SOA of `example`. Its salt is AABBCCDD, and its hashes are the ones of 12
+    /// iterations.
+    fn rfc_5155(flags: u8, iterations: u16, now: Instant) -> Cache {
+        rfc_5155_signed_by(flags, iterations, "example", now)
+    }
+
+    fn rfc_5155_signed_by(flags: u8, iterations: u16, signer: &str, now: Instant) -> Cache {
+        let sets: Vec<RecordSet> = crate::denial::tests_zone(flags, iterations)
+            .sets()
+            .iter()
+            .map(|set| signed_by(set.to_records(ttl(300)).remove(0), signer))
+            .collect();
         let cache = cache();
-        let types = TypeBitmap::from_types(&[RecordType::A, RecordType::RRSIG]);
-        let record = Nsec3::new(Nsec3Hash::SHA1, 0, 0, Vec::new(), vec![0xff; 20], types).unwrap();
-        let owner = format!("{}.example.com", "0".repeat(32));
-        let rdata = RData::Nsec3(record);
-        let set = signed(Record::new(name(&owner), Class::IN, ttl(300), rdata));
-        fill(&cache, &[set], Some(&soa(3600)), now);
+        let soa = soa_of("example", 3600);
+        fill_in(&cache, "example", &sets, Some(&soa), now);
+        cache
+    }
+
+    fn nsec3_synthesized(
+        cache: &Cache,
+        asked: &str,
+        qtype: RecordType,
+        now: Instant,
+    ) -> Result<Synthesized, Unproven> {
+        synthesized_in(cache, "example", asked, qtype, now)
+    }
+
+    /// NXDOMAIN from NSEC3 takes the three spans of RFC 5155 section 7.2.2: the closest encloser,
+    /// the cover of the next closer name, and the cover of the source of synthesis. `q.example`
+    /// costs three hashes of 13 SHA-1 calls, inside the 64 of a lookup.
+    #[test]
+    fn a_covered_name_is_nxdomain_from_nsec3() {
+        let now = Instant::now();
+        let cache = rfc_5155(0, 12, now);
+        let found = nsec3_synthesized(&cache, "q.example", RecordType::A, now).unwrap();
+        assert_eq!(found.rcode, Rcode::NXDOMAIN);
+        let sets = found.denial.evidence().sets();
+        assert_eq!(sets.len(), 3, "{:?}", owners(&found));
+        assert!(sets.iter().all(|set| set.rtype() == RecordType::NSEC3));
         assert_eq!(
-            synthesized(&cache, "nope.example.com", RecordType::A, now),
+            owners(&found)[0],
+            "0p9mhaveqvm6t7vbl5lop2u3t2rp3tom.example."
+        );
+        assert_eq!(found.ttl, ttl(300));
+    }
+
+    /// NODATA from NSEC3 takes the one span that matches the name. A type the span holds is no
+    /// denial.
+    #[test]
+    fn a_matched_name_is_nodata_from_nsec3() {
+        let now = Instant::now();
+        let cache = rfc_5155(0, 12, now);
+        let found = nsec3_synthesized(&cache, "ns1.example", RecordType::MX, now).unwrap();
+        assert_eq!(found.rcode, Rcode::NOERROR);
+        assert_eq!(
+            owners(&found),
+            ["2t7b4g4vsa5smi47k61mv5bv1a22bojr.example."]
+        );
+        assert_eq!(
+            nsec3_synthesized(&cache, "ns1.example", RecordType::A, now),
+            Err(Unproven::Contradicted)
+        );
+    }
+
+    /// A name under `*.w.example` is wildcard NODATA for a type the wildcard lacks: the encloser
+    /// `w.example`, the cover of `z.w.example`, and the match of the wildcard. Four hashes of 13
+    /// calls, so a name one label deeper passes the 64 of a lookup.
+    #[test]
+    fn a_wildcard_gives_nodata_from_nsec3() {
+        let now = Instant::now();
+        let cache = rfc_5155(0, 12, now);
+        let found = nsec3_synthesized(&cache, "z.w.example", RecordType::AAAA, now).unwrap();
+        assert_eq!(found.rcode, Rcode::NOERROR);
+        let owners = owners(&found);
+        assert_eq!(owners.len(), 3, "{owners:?}");
+        assert!(owners.contains(&"k8udemvp1j2f7eg6jebps17vp3n8i58h.example.".to_string()));
+        assert!(owners.contains(&"r53bq7cc2uvmubfu5ocmm6pers9tk9en.example.".to_string()));
+        assert_eq!(
+            nsec3_synthesized(&cache, "z.w.example", RecordType::MX, now),
+            Err(Unproven::Contradicted)
+        );
+    }
+
+    /// An opt-out cover proves nothing absent (RFC 8198 section 5.2), so a covered name answers
+    /// nothing. An opt-out match still proves the types of the name it matches.
+    #[test]
+    fn an_opt_out_cover_answers_nothing_and_a_match_answers_nodata() {
+        let now = Instant::now();
+        let cache = rfc_5155(1, 12, now);
+        assert_eq!(
+            nsec3_synthesized(&cache, "q.example", RecordType::A, now),
             Err(Unproven::Missing)
         );
+        let found = nsec3_synthesized(&cache, "ns1.example", RecordType::MX, now).unwrap();
+        assert_eq!(found.rcode, Rcode::NOERROR);
+    }
+
+    /// The plans read the hashes the read of the spans charged, so each name costs one charge.
+    /// `q.example` hashes the apex, the name and `*.example`: 3 hashes of 13 calls.
+    #[test]
+    fn a_name_the_read_hashed_costs_the_plans_nothing() {
+        let now = Instant::now();
+        let cache = rfc_5155(0, 12, now);
+        let (apex, asked) = (name("example"), name("q.example"));
+        let mut budget = CryptoBudget::default();
+        let found = cache.read_spans(
+            &apex,
+            &Via::Upstream,
+            Generation::INITIAL,
+            now,
+            WALL,
+            |spans| synthesize_within(&spans, &apex, &asked, RecordType::A, &mut budget),
+        );
+        assert_eq!(found.unwrap().unwrap().rcode, Rcode::NXDOMAIN);
+        assert_eq!(budget.hashes(), 3 * 13);
+    }
+
+    /// A cover above the name stops the search, and the read does not hash the name.
+    /// `b.c.ai.example` costs four hashes of 13 calls: `example`, `ai.example`, the cover of
+    /// `c.ai.example`, and `*.ai.example`. The bound stops the hash the NODATA plan asks for, so
+    /// NXDOMAIN answers. A search that went on past the cover passes the bound.
+    #[test]
+    fn a_cover_above_the_name_stops_the_search() {
+        let now = Instant::now();
+        let cache = rfc_5155(0, 12, now);
+        let found = nsec3_synthesized(&cache, "b.c.ai.example", RecordType::A, now).unwrap();
+        assert_eq!(found.rcode, Rcode::NXDOMAIN);
+        assert_eq!(found.denial.evidence().sets().len(), 3);
+    }
+
+    /// Below a cut the child zone answers. The parent's match of `a.example` has NS and no SOA,
+    /// so it proves nothing below it (RFC 6840 section 4.1).
+    #[test]
+    fn nothing_below_a_cut_from_nsec3() {
+        let now = Instant::now();
+        let cache = rfc_5155(0, 12, now);
+        assert_eq!(
+            nsec3_synthesized(&cache, "x.a.example", RecordType::A, now),
+            Err(Unproven::AncestorDelegation)
+        );
+    }
+
+    /// NSEC3 spans that another zone signed prove nothing for the zone whose store holds them.
+    #[test]
+    fn nsec3_spans_another_zone_signed_prove_nothing() {
+        let now = Instant::now();
+        let cache = rfc_5155_signed_by(0, 12, "a.example", now);
+        for asked in ["q.example", "ns1.example"] {
+            assert_eq!(
+                nsec3_synthesized(&cache, asked, RecordType::MX, now),
+                Err(Unproven::Missing),
+                "{asked}"
+            );
+        }
+    }
+
+    /// A lookup charges at most 64 SHA-1 calls. `a.c.x.w.example` needs six hashes of 13, and the
+    /// fifth passes the bound, so the lookup answers `Budget` and the query resolves.
+    #[test]
+    fn a_lookup_stops_at_64_calls() {
+        let now = Instant::now();
+        let cache = rfc_5155(0, 12, now);
+        assert_eq!(
+            nsec3_synthesized(&cache, "a.c.x.w.example", RecordType::A, now),
+            Err(Unproven::Budget(CryptoLimit::Hashes))
+        );
+    }
+
+    /// A zone of 150 iterations costs 151 calls for one hash, so its spans never synthesize.
+    #[test]
+    fn a_zone_of_150_iterations_never_synthesizes() {
+        let now = Instant::now();
+        let cache = rfc_5155(0, 150, now);
+        for asked in ["q.example", "ns1.example", "example"] {
+            assert_eq!(
+                nsec3_synthesized(&cache, asked, RecordType::MX, now),
+                Err(Unproven::Budget(CryptoLimit::Hashes)),
+                "{asked}"
+            );
+        }
     }
 
     /// A span whose signature names fewer labels than its owner came from a wildcard. A denial

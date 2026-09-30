@@ -1797,6 +1797,7 @@ dependencies = [
  "criterion",
  "dns-proto",
  "metrics",
+ "metrics-exporter-prometheus",
  "rand",
  "ring",
  "thiserror",
