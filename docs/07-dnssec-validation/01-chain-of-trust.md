@@ -657,9 +657,10 @@ Each set is judged on its own:
 Where several signers sign one set and none succeeds, the first signer's state stands. The walk's
 speaker rule binds a proof too: its zone is the zone asked or below it.
 
-A question in a zone under a negative trust anchor, or under a `[[forward]]` with
-`dnssec = "insecure"`, starts no chase. Every set is `Insecure(Unsigned::Operator)`. A validating
-`[[forward]]` inside an insecure one ends Insecure too, because its chain runs through a name
+A question in a zone under a negative trust anchor starts no chase. Every set is
+`Insecure(Unsigned::Operator)`. A question under a `[[forward]]` with `dnssec = "insecure"` starts
+no chase either, because that route has no validator, and its sets stay `Unchecked`. A validating
+`[[forward]]` inside an insecure one has no validator too, because its chain runs through a name
 the operator took out of validation.
 
 Two causes stop the chase before any question, and every set is then `Indeterminate`, with the
@@ -835,8 +836,7 @@ gets a clone with a store of its own, of `Chain::FORWARD_BYTES`. `Forwarder::for
 another. `Answer::validation` carries the state. A chain that cannot be built answers SERVFAIL,
 costly for the question and not cached. A reply with a failure code is not judged. A
 `[[forward]]` with `dnssec = "insecure"` gets no validator, and it sends no DO of its own. Its
-answers stay `Unchecked` until the NTA test of `04-trust-anchors.md` marks them
-`Insecure(Unsigned::Operator)`.
+answers stay `Unchecked`.
 
 Review by Codex added four rules. A chain question the forwarder sends to the walk goes through
 `Iteration::resolve_unjudged`, so no second chase starts with budgets of its own. The resolution
@@ -1511,7 +1511,7 @@ The order is the build order. Each line is one commit.
       section 3.4. RFC 9609 moves to `done` with the `dnssec_validation` setting. The priming check
       landed, and the server runs it once that setting gives the walk a validator.
 - [x] `docs/99-reference/glossary.md` gains the terms in the report of this file. It gained the four
-      validation states, Evidence, Failure entry and Proof. The other terms of this file were in it.
+      validation states, Unchecked, Evidence, Failure entry, Proof, Chase and Cut.
 - [ ] The transport matrix: the exit tests below run over UDP and TCP now, and phase 08 adds each of
       its protocols to the same list (needs `08-encrypted-transports`).
 - [ ] The differential run against Unbound (see Testing), and the numbers in
