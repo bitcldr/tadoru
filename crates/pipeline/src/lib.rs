@@ -25,7 +25,7 @@ use arc_swap::ArcSwap;
 use std::time::{Duration, Instant};
 
 use ariadne_core::cached;
-use ariadne_core::{ClientName, Generation, NegativeAnswer, Observed, RecordSet};
+use ariadne_core::{ClientName, Generation, NegativeAnswer, Observed, RecordSet, Via};
 use cache::{Cache, TtlLimits};
 use metrics::{counter, histogram};
 use resolver::{Admitted, InFlight, Request, Resolution, UpstreamHealth, assemble, cacheable};
@@ -3948,6 +3948,14 @@ impl DnsService {
             self.cache
                 .deny(policy.cache_generation, denial, kept, arrived);
         }
+        // The NSEC and NSEC3 sets that proved a denial answer later names of their zone. The chase
+        // gives them only for a proof that held against a trusted clock.
+        if let Some(verdict) = &answer.verdict
+            && unflushed()
+        {
+            let via = forwarder.via();
+            resolver::learn(&self.cache, policy.cache_generation, verdict, &via, arrived);
+        }
         // Only when the **whole** resolution failed, which is what the
         // forwarder reports: every upstream tried, or the deadline spent. A
         // fast SERVFAIL from one upstream must never beat a slower real answer
@@ -4172,6 +4180,16 @@ impl DnsService {
 }
 
 impl Forwarder {
+    /// The route of the names this destination answers, which keeps the spans of one route from
+    /// answering a name of another (`07-dnssec-validation/03-denial-of-existence.md`).
+    /// `Policy::route` picks the destination, so its suffix is the route.
+    fn via(&self) -> Via {
+        match &self.suffix {
+            Some(suffix) => Via::Forward(suffix.clone()),
+            None => Via::Upstream,
+        }
+    }
+
     /// Ask upstream, and turn what comes back into an answer for the client.
     ///
     /// The upstream's answer is not passed through whole. Its identifier,
@@ -11970,6 +11988,16 @@ mod tests {
     async fn scripted_upstream(
         table: std::collections::HashMap<(String, RecordType), Vec<Record<'static>>>,
     ) -> (Upstream, Arc<Mutex<Vec<(String, RecordType)>>>) {
+        let (local, asked) = scripted_denying(table, Vec::new()).await;
+        (Upstream::udp([local]), asked)
+    }
+
+    /// [`scripted_upstream`], whose NXDOMAIN carries `denial` in the authority section, at the
+    /// address it gives back.
+    async fn scripted_denying(
+        table: std::collections::HashMap<(String, RecordType), Vec<Record<'static>>>,
+        denial: Vec<Record<'static>>,
+    ) -> (std::net::SocketAddr, Arc<Mutex<Vec<(String, RecordType)>>>) {
         let socket = tokio::net::UdpSocket::bind(("127.0.0.1", 0)).await.unwrap();
         let local = socket.local_addr().unwrap();
         let asked: Arc<Mutex<Vec<(String, RecordType)>>> = Arc::default();
@@ -11996,14 +12024,17 @@ mod tests {
                         reply.answers = answers;
                         reply.authorities = authorities;
                     }
-                    None => reply.set_rcode(Rcode::NXDOMAIN),
+                    None => {
+                        reply.set_rcode(Rcode::NXDOMAIN);
+                        reply.authorities = denial.clone();
+                    }
                 }
                 let mut out = Vec::new();
                 reply.write(&mut out).unwrap();
                 let _ = socket.send_to(&out, from).await;
             }
         });
-        (Upstream::udp([local]), asked)
+        (local, asked)
     }
 
     /// What a route validates with: `anchor` as the root's trust point, a clock a time client
@@ -12100,6 +12131,98 @@ mod tests {
         assert_eq!(
             answer.validation(),
             ariadne_core::Validation::Bogus(ariadne_core::Fault::Signature)
+        );
+    }
+
+    /// A Secure NXDOMAIN keeps the spans of its proof, on the route that brought it. The ordinary
+    /// route fills `Via::Upstream`, and a `[[forward]]` fills its own suffix. A span proven on one
+    /// route answers nothing on another.
+    #[tokio::test]
+    async fn a_forwarded_denial_keeps_its_spans_on_its_route() {
+        let root = resolver::testing::Signed::around_now(".");
+        let example = resolver::testing::Signed::around_now("example");
+        let mut table = std::collections::HashMap::new();
+        table.insert((".".to_string(), RecordType::DNSKEY), root.key_set());
+        table.insert(
+            ("example.".to_string(), RecordType::DS),
+            root.sign(vec![example.ds()]),
+        );
+        table.insert(
+            ("example.".to_string(), RecordType::DNSKEY),
+            example.key_set(),
+        );
+        let soa = Record::new(
+            name_of("example"),
+            Class::IN,
+            Ttl::new(300).unwrap(),
+            RData::Soa(dns_proto::Soa {
+                mname: name_of("ns.example"),
+                rname: name_of("admin.example"),
+                serial: 1,
+                refresh: 1,
+                retry: 1,
+                expire: 1,
+                minimum: 300,
+            }),
+        );
+        let nsec = Record::new(
+            name_of("example"),
+            Class::IN,
+            Ttl::new(300).unwrap(),
+            RData::Nsec(dns_proto::Nsec {
+                next_domain_name: name_of("www.example"),
+                type_bit_maps: dns_proto::TypeBitmap::from_types(&[
+                    RecordType::SOA,
+                    RecordType::NS,
+                    RecordType::DNSKEY,
+                ]),
+            }),
+        );
+        let mut denial = example.sign(vec![soa]);
+        denial.extend(example.sign(vec![nsec]));
+        let (local, _) = scripted_denying(table, denial).await;
+        let spanned = |service: &DnsService, via: &ariadne_core::Via| {
+            let wall = std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap();
+            let wall = u32::try_from(wall.as_secs()).unwrap();
+            service.cache.read_spans(
+                &name_of("example"),
+                via,
+                service.cache_generation(),
+                Instant::now(),
+                wall,
+                |spans| spans.nsec_at_or_before(&name_of("nx.example")).is_some(),
+            )
+        };
+        let asked = query_for(b"\x02nx\x07example\x00", RecordType::A);
+
+        let ordinary = DnsService::new().built_with(Settings {
+            forwarding: Forwarding::to(vec![Upstream::udp([local])]),
+            dnssec: Some(validating(root.anchor())),
+            ..settings()
+        });
+        let message = answer_from(&ordinary, &asked).await;
+        assert_eq!(message.rcode(), Rcode::NXDOMAIN);
+        assert_eq!(spanned(&ordinary, &ariadne_core::Via::Upstream), Some(true));
+        let forward = ariadne_core::Via::Forward(name_of("example"));
+        assert_eq!(spanned(&ordinary, &forward), None, "another route");
+
+        // The keys of the root and the DS set of `example` sit above the suffix, so the chain
+        // questions go by the ordinary route.
+        let forwarded = DnsService::new().built_with(Settings {
+            forwarding: Forwarding::to(vec![Upstream::udp([local])]),
+            forwards: ariadne_core::Forwards::of(vec![forward_to("example", local)]),
+            dnssec: Some(validating(root.anchor())),
+            ..settings()
+        });
+        let message = answer_from(&forwarded, &asked).await;
+        assert_eq!(message.rcode(), Rcode::NXDOMAIN);
+        assert_eq!(spanned(&forwarded, &forward), Some(true));
+        assert_eq!(
+            spanned(&forwarded, &ariadne_core::Via::Upstream),
+            None,
+            "the ordinary route"
         );
     }
 
@@ -21360,6 +21483,7 @@ mod tests {
                 validation: state,
                 ttl: None,
                 proof: ariadne_core::Evidence::new(vec![nsec], Vec::new()).expect("a proof"),
+                spans: None,
                 negative: None,
             }
         }
@@ -21458,6 +21582,7 @@ mod tests {
                 validation: state,
                 ttl: None,
                 proof: ariadne_core::Evidence::default(),
+                spans: None,
                 negative: None,
             };
             answer.verdict = Some(resolver::Verdict {
@@ -21604,6 +21729,7 @@ mod tests {
                     validation,
                     ttl: None,
                     proof: ariadne_core::Evidence::default(),
+                    spans: None,
                     negative,
                 };
             let operator = Validation::Insecure(Unsigned::Operator);

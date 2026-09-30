@@ -5,12 +5,45 @@
 //! zone and runs the rules of [`crate::denial`] on them, the same rules a reply meets. See
 //! `docs/07-dnssec-validation/03-denial-of-existence.md`.
 
-use ariadne_core::{Denial, Evidence, RecordSet};
-use cache::{Span, ZoneSpans};
+use std::time::Instant;
+
+use ariadne_core::{Denial, Evidence, Generation, RecordSet, Via};
+use cache::{Cache, Fill, Span, ZoneSpans};
 use dns_proto::{Name, RData, Rcode, RecordType, Ttl};
 
+use crate::chase::Verdict;
 use crate::denial::{self, Claim, Proof, Unproven};
 use crate::signature::CryptoBudget;
+
+/// Keep the spans of each denial of `verdict` that a proof checked, for names that go by `via`.
+/// `arrived` is when the reply came, so each span counts down from there. A denial with no sets,
+/// or with no lifetime, keeps nothing. A Bogus verdict keeps nothing, as `Cache::deny` keeps
+/// nothing of it. Its failure entry holds the answer whole, and a proof that held inside it still
+/// came in a reply this server refused.
+pub fn learn(
+    cache: &Cache,
+    generation: Generation,
+    verdict: &Verdict,
+    via: &Via,
+    arrived: Instant,
+) {
+    if verdict.validation.kept().is_none() {
+        return;
+    }
+    for judged in &verdict.sets {
+        let (Some(spans), Some(ttl)) = (&judged.spans, judged.ttl) else {
+            continue;
+        };
+        let fill = Fill {
+            apex: &spans.apex,
+            via,
+            sets: &spans.sets,
+            soa: spans.soa.as_ref(),
+            ttl,
+        };
+        cache.fill_spans(generation, &fill, arrived, spans.wall);
+    }
+}
 
 /// A denial made from spans. Its validation is Secure, because each span passed a signature check
 /// under a chain of trust before the store took it.
@@ -115,10 +148,9 @@ fn with_time_left(span: Span<'_>) -> RecordSet {
 #[cfg(test)]
 #[allow(clippy::unwrap_used, clippy::expect_used)]
 mod tests {
-    use std::time::{Duration, Instant};
+    use std::time::Duration;
 
-    use ariadne_core::{Generation, Via};
-    use cache::{Cache, Fill, StaleLimits, TtlLimits};
+    use cache::{StaleLimits, TtlLimits};
     use dns_proto::{Algorithm, Class, Nsec, Nsec3, Nsec3Hash, Record, Rrsig, Soa, TypeBitmap};
 
     use super::*;
@@ -517,5 +549,57 @@ mod tests {
             synthesized(&cache, "a.example.com", RecordType::MX, now),
             Err(Unproven::Missing)
         );
+    }
+
+    /// `learn` keeps the sets of a denial that a proof checked. One Bogus set in the same verdict
+    /// keeps them out, because the reply they came in is held whole by its failure entry.
+    #[test]
+    fn a_bogus_verdict_keeps_no_span() {
+        use std::sync::Arc;
+
+        use ariadne_core::{Fault, Validation};
+
+        use crate::chase::{DenialSets, Judged};
+
+        let judged = |validation: Validation, spans: Option<Arc<DenialSets>>| Judged {
+            owner: name("nope.example.com"),
+            class: Class::IN,
+            rtype: None,
+            validation,
+            ttl: Some(ttl(3600)),
+            negative: None,
+            proof: Evidence::default(),
+            spans,
+        };
+        let spans = Arc::new(DenialSets {
+            apex: name("example.com"),
+            sets: zone(),
+            soa: Some(soa(3600)),
+            wall: WALL,
+        });
+        let held = |cache: &Cache, now: Instant| {
+            cache.read_spans(
+                &name("example.com"),
+                &Via::Upstream,
+                Generation::INITIAL,
+                now,
+                WALL,
+                |_| (),
+            )
+        };
+        let now = Instant::now();
+
+        let proven = Verdict::of(vec![judged(Validation::Secure, Some(Arc::clone(&spans)))]);
+        let store = cache();
+        learn(&store, Generation::INITIAL, &proven, &Via::Upstream, now);
+        assert_eq!(held(&store, now), Some(()), "a proven denial");
+
+        let bogus = Verdict::of(vec![
+            judged(Validation::Secure, Some(spans)),
+            judged(Validation::Bogus(Fault::Signature), None),
+        ]);
+        let store = cache();
+        learn(&store, Generation::INITIAL, &bogus, &Via::Upstream, now);
+        assert_eq!(held(&store, now), None, "a Bogus verdict");
     }
 }
