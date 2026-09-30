@@ -365,6 +365,7 @@ ones it finds:
 | `DnskeyMissing` | this file                    | No DNSKEY record matches a DS record the parent holds                                                            |
 | `NoZoneKey`     | this file                    | The only matching DNSKEY record has the Zone Key flag clear                                                      |
 | `DsMismatch`    | this file                    | A DNSKEY record has the key tag and algorithm of a DS, and not its digest                                        |
+| `KeySize`       | `02-signature-validation.md` | The only DNSKEY record that matches a DS is an RSA key outside 1024 to 4096 bits. It holds the size, and the extra text of EDE 9 names it |
 | `SignerOutside` | this file                    | The Signer's Name is not a zone that holds the set                                                               |
 | `NsecMissing`   | `03-denial-of-existence.md`  | A denial in a Secure zone carries no proof, or a proof that fails                                                |
 

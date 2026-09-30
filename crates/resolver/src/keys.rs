@@ -74,8 +74,8 @@ pub enum Unusable {
     NotZoneKey,
     /// The protocol byte is not 3 (RFC 4034 section 2.1.2).
     Protocol,
-    /// An RSA modulus outside 1024 to 4096 bits.
-    KeySize,
+    /// An RSA modulus outside 1024 to 4096 bits. It holds the size in bits.
+    KeySize(u32),
     /// The key does not read by the format of its algorithm.
     Malformed,
 }
@@ -109,7 +109,7 @@ impl Key {
     fn barred(&self) -> Option<Unmatched> {
         match &self.public {
             Err(Unusable::NotZoneKey) => Some(Unmatched::NotZoneKey),
-            Err(Unusable::KeySize) => Some(Unmatched::KeySize),
+            Err(Unusable::KeySize(bits)) => Some(Unmatched::KeySize(*bits)),
             Err(Unusable::Algorithm(_) | Unusable::Sha1) => Some(Unmatched::Algorithm),
             Err(Unusable::Protocol | Unusable::Malformed) => Some(Unmatched::Malformed),
             Ok(_) if self.revoked => Some(Unmatched::Revoked),
@@ -407,8 +407,8 @@ pub enum Unmatched {
     NotZoneKey,
     /// The digest matched a key with the Revoke flag set (RFC 5011 section 2.1).
     Revoked,
-    /// The digest matched an RSA key outside 1024 to 4096 bits.
-    KeySize,
+    /// The digest matched an RSA key outside 1024 to 4096 bits. It holds the size in bits.
+    KeySize(u32),
     /// The digest matched a key that does not read by the format of its algorithm.
     Malformed,
     /// An anchor matched a key of an algorithm this server does not support. A DS cannot meet this,
@@ -425,7 +425,7 @@ impl Unmatched {
             Self::DigestMismatch => 1,
             Self::NotZoneKey
             | Self::Revoked
-            | Self::KeySize
+            | Self::KeySize(_)
             | Self::Malformed
             | Self::Algorithm => 2,
         };
@@ -629,7 +629,7 @@ mod candidate_tests {
                     Algorithm::RSASHA256,
                     [&[1, 3][..], &[0xFF; 64]].concat(),
                 ),
-                Unusable::KeySize,
+                Unusable::KeySize(512),
             ),
             (
                 dnskey(256, 3, Algorithm::ED25519, vec![1; 31]),
@@ -835,7 +835,7 @@ mod candidate_tests {
                     Algorithm::RSASHA256,
                     [&[3, 1, 0, 1][..], &[0xFF; 96]].concat(),
                 ),
-                Unmatched::KeySize,
+                Unmatched::KeySize(768),
             ),
         ];
         for (key, reason) in cases {
@@ -988,7 +988,7 @@ mod candidate_tests {
             Unmatched::NotZoneKey
         );
         assert_eq!(
-            Unmatched::Revoked.nearer(Unmatched::KeySize),
+            Unmatched::Revoked.nearer(Unmatched::KeySize(768)),
             Unmatched::Revoked,
             "the first found"
         );
