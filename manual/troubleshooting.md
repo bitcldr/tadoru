@@ -565,9 +565,9 @@ for another name, tells you that the list is the cause. Blocking does not run fo
 client, because filtering is for the clients you resolve for.
 
 A client on the list can clear the RD bit. It then gets REFUSED for a name that no zone holds
-and the cache does not hold. That client asked this server not to resolve for it. A
-query that also sets the CD or the DO bit skips the cache, so it gets REFUSED for every name
-outside a zone. The counter above does not count these, because the list allowed the client.
+and the cache does not hold. That client asked this server not to resolve for it. On a route
+that does not check signatures, a query that also sets the CD or the DO bit skips the cache. So
+it gets REFUSED for every name outside a zone. The counter above does not count these, because the list allowed the client.
 This refusal carries Extended DNS Error 20 (Not Authoritative) in place of 18. So the code tells
 you which of the two refusals a client got.
 
