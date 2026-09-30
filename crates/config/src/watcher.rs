@@ -148,6 +148,7 @@ impl Reconciler {
             ..Reconciled::default()
         };
         let deleted = pass.deleted;
+        let touched = pass.paths;
         let mut refused_deletions = Vec::new();
 
         // Files this server wrote and did not finish writing. Noticing them was
@@ -175,6 +176,7 @@ impl Reconciler {
                     tracing::info!(
                         command = %applied.id,
                         revision = applied.revision,
+                        files = %files_of(&touched, &applied.id),
                         "an edit became a revision"
                     );
                     reconciled.applied.push((applied.id, applied.revision));
@@ -184,6 +186,7 @@ impl Reconciler {
                     tracing::warn!(
                         command = %id,
                         %reason,
+                        files = %files_of(&touched, &id),
                         "an edit was refused; the configuration that was running \
                          keeps running"
                     );
@@ -220,6 +223,28 @@ impl Reconciler {
     }
 }
 
+/// The file names a command touched, joined for a log line.
+///
+/// `decide()` puts every command it makes into `touched`, so `id` always has
+/// an entry. The "unknown" fallback only guards a broken future edit to that
+/// invariant, and a debug build panics on it instead of logging it quietly.
+fn files_of(
+    touched: &std::collections::HashMap<CommandId, Vec<PathBuf>>,
+    id: &CommandId,
+) -> String {
+    match touched.get(id) {
+        Some(paths) if !paths.is_empty() => paths
+            .iter()
+            .map(|path| path.display().to_string())
+            .collect::<Vec<_>>()
+            .join(", "),
+        entry => {
+            debug_assert!(entry.is_some(), "decide() did not record files for {id}");
+            "unknown".to_string()
+        }
+    }
+}
+
 /// What one pass worked out, beside the commands it made.
 ///
 /// It travels out of the closure `apply_all` runs, because the caller needs it
@@ -232,6 +257,10 @@ struct Pass {
     /// refused edit without guessing. A list per command, because one command
     /// can delete a zone's two files together.
     deleted: std::collections::HashMap<CommandId, Vec<PathBuf>>,
+    /// Every file each command touches, so the log can name it instead of only
+    /// the command's id. A list per command, because [`grouped`] puts every
+    /// zone file of the pass into one command, not only one zone's two files.
+    paths: std::collections::HashMap<CommandId, Vec<PathBuf>>,
     /// Why nothing was judged, when nothing was.
     unjudged: Option<Unjudged>,
 }
@@ -264,7 +293,12 @@ fn decide(
     let changes = changes(&running, &on_disk, &record);
     let mut commands = Vec::new();
     let mut deleted = std::collections::HashMap::new();
+    let mut paths = std::collections::HashMap::new();
     for group in grouped(changes.changes) {
+        let touched: Vec<PathBuf> = group
+            .iter()
+            .map(|change| change.path().to_path_buf())
+            .collect();
         let removed: Vec<PathBuf> = group
             .iter()
             .filter(|change| matches!(change, Change::Removed(_)))
@@ -274,6 +308,7 @@ fn decide(
         if !removed.is_empty() {
             deleted.insert(command.id.clone(), removed);
         }
+        paths.insert(command.id.clone(), touched);
         commands.push(command);
     }
 
@@ -282,6 +317,7 @@ fn decide(
         Pass {
             stale: changes.stale,
             deleted,
+            paths,
             unjudged: None,
         },
     ))
