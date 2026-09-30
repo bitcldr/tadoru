@@ -191,6 +191,7 @@ it is about one machine.
 | `case_randomization`          | `true`             | On or off                                | Whether each outgoing query writes its name in a random mixture of case                                                         |
 | `dnssec_validation`           | `true`             | On or off                                | Whether an answer is checked against the DNSSEC signatures of its zone                                                          |
 | `dnssec_sha1`                 | `"insecure"`       | `insecure` or `validate`                 | What a zone signed only with SHA-1 proves. Under `insecure` it answers without the AD bit, as an unsigned zone does             |
+| `aggressive_nsec`             | `true`             | On or off                                | Whether a checked NSEC or NSEC3 record answers the other names it proves absent, with no query upstream                         |
 | `lame_interval_minutes`       | `30`               | 30 to 1440 min                           | How long a name server that answered for a zone it does not hold is left alone                                                  |
 | `hedge`                       | `true`             | On or off                                | Whether a slow name server earns a second query to another server of its zone                                                   |
 | `rate_queries_per_minute`     | `1000`             | 0 to 1000000                             | Queries one client address can send in a minute. Zero turns the limit off                                                       |
@@ -256,6 +257,24 @@ dnssec_validation = false
 Turn it off to rule validation out while you look at a name that does not answer. Turn it
 off as well where an upstream strips the signatures and you cannot replace it. The server
 then answers what the upstream sends, as a server without validation does.
+
+The server also answers a name from a denial it already checked. A signed zone proves a range
+of names absent with one NSEC or NSEC3 record. While that record lives, a name inside the range
+gets NXDOMAIN from the cache, and no query goes upstream. A name that the zone just added stays
+absent here until the record expires. That is three hours at most, and less where the zone's SOA
+says so. To ask upstream about the names inside a range, set `aggressive_nsec` to false:
+
+```toml
+aggressive_nsec = false
+```
+
+In the recursive mode, a name below a cached NXDOMAIN gets that NXDOMAIN with the setting on or
+off. A flush of one name ends the wait for that name, and the setting stays on. The flush also
+drops the ranges of the zone that holds the name and of every zone above it.
+
+A change to `aggressive_nsec` keeps the answer cache. Turning it off drops the ranges the server
+holds. With `dnssec_validation = false` it does nothing, because the server has no checked record
+to read.
 
 Three settings in `node.toml` cover a machine whose clock is not set at a start. A
 Raspberry Pi with no clock battery is one. A signature is judged against the clock, and a

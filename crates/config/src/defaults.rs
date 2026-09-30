@@ -293,6 +293,15 @@ const SERVER: &str = r#"#: server.toml - how this server resolves.
 
 # dnssec_sha1 = "insecure"
 
+#: Whether a cached, validated NSEC or NSEC3 record answers the other names it
+#: proves absent, with no question upstream. It does nothing while validation
+#: is off. A name a zone just added can stay absent here for up to three hours.
+#: Turn it off to stop a checked denial answering names it was not stored
+#: under. In the recursive mode, a name below a cached NXDOMAIN still gets that
+#: NXDOMAIN. A change keeps the answer cache. Turning it off drops the ranges.
+
+# aggressive_nsec = true
+
 #: How long a name server is left alone after it answered for a zone as though
 #: it did not hold it, which is called a lame server. It is left alone for that
 #: zone only, and where every server of a zone is lame, the zone is asked
@@ -1293,13 +1302,13 @@ mod tests {
         // so it matches a file that never documents it. Counting the settings
         // makes adding one a deliberate act. Update the numbers when you do.
         assert_eq!(keys(&uncomment(ConfigFile::Node.default_text())).len(), 13);
-        // `root_hints` is not among the 40. Its default is the list built into the server, which
+        // `root_hints` is not among the 41. Its default is the list built into the server, which
         // has no spelling in the file, so the file documents it in prose and `From` leaves it out.
         // That is the blind spot above, taken on purpose, and the manual's row for it is held by
         // `raw::the_manual_names_every_setting`.
         assert_eq!(
             keys(&uncomment(ConfigFile::Server.default_text())).len(),
-            40
+            41
         );
         assert!(
             ConfigFile::Server.default_text().contains("root_hints = ["),

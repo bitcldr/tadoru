@@ -133,6 +133,14 @@ pub struct Server {
     /// checked, for a zone that has not moved to a stronger algorithm yet. A change empties the
     /// cache, because an answer stored under one of the two is not an answer under the other.
     pub dnssec_sha1: Option<String>,
+    /// Whether a cached, validated NSEC or NSEC3 record answers the other names it proves absent,
+    /// with no question upstream, as RFC 8198 says. On by default. It does nothing while
+    /// `dnssec_validation` is off. A name that a zone just added can stay absent here while the
+    /// proof lives. That is three hours at most, and less where the zone's SOA says so. Turn it off
+    /// to stop a checked denial answering the names it was not stored under. In the recursive mode,
+    /// a name below a cached NXDOMAIN gets that NXDOMAIN with the setting on or off. A change keeps
+    /// the answer cache. Turning it off drops the ranges that the server holds.
+    pub aggressive_nsec: Option<bool>,
     /// Whether each outgoing query writes its name in a random mixture of upper and lower case,
     /// and refuses a reply whose question comes back in another one. Every server treats the
     /// two as one name, so this costs nothing, and each letter is a bit a forged answer has to

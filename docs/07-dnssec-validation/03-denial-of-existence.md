@@ -961,7 +961,7 @@ the same read:
 
 1. The answer cache, with the alias chain, as today.
 2. Where `aggressive_nsec` is on and validation is on: synthesis from the spans for the end of the
-   chain. The setting is a later task, so until then validation alone turns this step on.
+   chain.
 3. In the recursive mode, `denial_above`, as today.
 4. Otherwise a miss, and the query resolves.
 
@@ -1309,7 +1309,7 @@ this one ever differ, the test names the zone. The first run checks the limit.
       the validator's list of negative trust anchors, and a checked wall clock. Tests hold a flood
       of names, a wildcard, a chain, each stop, and a second name answered with no question
       upstream. The synthesis runs before `denial_above`, not after, because the read checks the
-      spans against the name itself. The setting that turns it off is a later task.
+      spans against the name itself. The setting that turns it off came later, in the next task.
 - [x] `denial_above` returning the ancestor's evidence and state with its SOA. What was built:
       `denial_above` in `resolver::assemble` gives the records of `proof_of` and the state of the
       hit, and `lookup` folds that state into the answer. A test holds a Secure NXDOMAIN of
@@ -1319,9 +1319,15 @@ this one ever differ, the test names the zone. The first run checks the limit.
       What was built: the chase gives `DenialSets` only under `Wall::Checked`. A test holds that an
       unconfirmed clock keeps the proof Secure and writes no span. So does a checked time that is
       not the time `Trust::system_time` gives.
-- [ ] `aggressive_nsec` in `server.toml`, read in `crates/config/src/raw.rs`, default true. A test
-      that it moves no cache generation.
-- [ ] `manual/configuration.md` gains the row for `aggressive_nsec`, in the same commit as the
+- [x] `aggressive_nsec` in `server.toml`, read in `crates/config/src/raw.rs`, default true. A test
+      that it moves no cache generation. What was built: `Validator::aggressive` in `resolver`,
+      which the binary sets from `Server::aggressive_nsec`. It gates three places. The read of
+      `pipeline` builds no `Aggressive` without it. Neither the writer of `pipeline` nor
+      `Iteration::remember` gives a verdict to `learn`. A reload with it off calls
+      `Cache::clear_spans`, because the setting moves no generation. The identity of the cache
+      does not read it. Tests in `pipeline` hold the kept generation, the empty store, and a second
+      name that goes upstream. A test in `resolver` holds that the walk fills no span.
+- [x] `manual/configuration.md` gains the row for `aggressive_nsec`, in the same commit as the
       setting. It says what off does, and the delay a new name meets while it is on.
 - [ ] `Source::Synthesized` with the label `synthesized`, and `manual/query-log.md` naming it.
 - [ ] The four metrics, with the prefix test in `cache::telemetry` holding the two cache names.
