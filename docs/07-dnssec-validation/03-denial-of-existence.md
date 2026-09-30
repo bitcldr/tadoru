@@ -894,7 +894,8 @@ pub enum Via {
 name at or below a negative trust anchor (NTA,
 [RFC 7646](https://datatracker.ietf.org/doc/html/rfc7646)) is never synthesized. `04-trust-anchors.md` makes an NTA a
 list of its own rather than a route, so `Via` does not keep such a name apart. The pipeline asks
-that list, through `negative_anchors` on the policy, before it asks the store. An NTA also stops
+that list before it asks the store. The pipeline puts the list in `resolver::Aggressive`. The read
+asks it about the end of the chain, because that is the name the spans answer. An NTA also stops
 the fill. A proof of a name under an active NTA is not checked at all, so it writes no span.
 
 **Bounds.** The store gets a sixteenth of `cache_bytes`, and the answer cache the rest. The store
@@ -938,8 +939,11 @@ removes each zone above the name whole. The store cannot find the one NSEC3 span
 name without the hash, and `cache` has no SHA-1. So one flush of a leaf name empties the spans of
 the root, of the top-level domain and of the zone. The spans come back one proof at a time.
 
-The synthesis also reads the wall clock once, and a span past its `expiration` is not used. While
-the clock gate of `05-clock-sanity-gate.md` holds the clock as implausible, nothing synthesizes.
+The synthesis also reads the wall clock once, and a span past its `expiration` is not used. Only a
+clock that the gate of `05-clock-sanity-gate.md` holds as checked synthesizes. An unconfirmed clock
+writes no span. A span lives up to three hours, and the gate never goes back to unconfirmed. But a
+clock set back past the floor in that time is wrong, and `Wall::checked_seconds` gives a wrong
+clock no seconds. So it reads none of the spans that a checked clock wrote.
 
 A reload that moves the generation leaves every span unreachable, as it leaves every answer. The
 store is small, so the reload drops the zones of every other generation, through
@@ -952,18 +956,36 @@ recently.
 
 `resolver::assemble` reads the chain of a question from the cache, and misses where the end of
 the chain is not there (`02-forwarder-and-cache/02-l1-cache.md`). The recursive mode then reads a
-denial above the name, which is the reach of RFC 8020 in `denial_above`. Synthesis is the next step
-in the same read:
+denial above the name, which is the reach of RFC 8020 in `denial_above`. Synthesis is a step in
+the same read:
 
 1. The answer cache, with the alias chain, as today.
-2. In the recursive mode, `denial_above`, as today.
-3. Where `aggressive_nsec` is on and validation is on: synthesis from the spans for the end of the chain.
+2. Where `aggressive_nsec` is on and validation is on: synthesis from the spans for the end of the
+   chain. The setting is a later task, so until then validation alone turns this step on.
+3. In the recursive mode, `denial_above`, as today.
 4. Otherwise a miss, and the query resolves.
 
-The synthesis in `resolver` finds the zone first. It tries the ancestors of the name, longest first, and
-stops at the first zone the store holds. It stops at a cut the delegation store knows, as
-`denial_above` does, and at a DNAME the cache holds. The ancestor delegation rule stops a
-parent's span below a cut that the delegation store evicted.
+Synthesis goes before `denial_above` because it answers with a proof and a Secure state. Until the
+task that gives it the ancestor's proof lands, the denial above answers with its SOA alone. So a
+client that set DO gets no proof from it. The plan put synthesis second. Review found that the
+denial above then answered first for every name below a denied one, which is the usual case.
+
+A wildcard that the answer cache cannot complete gives nothing, as a miss of the spans does, and
+the denial above still answers. The cost is a second climb of the ancestors where the spans give
+nothing. It is one read per label, and only where validation is on.
+
+`resolver::Aggressive` carries what the read needs: the route, the wall clock in seconds, and the
+list of negative trust anchors. The pipeline builds it only where validation is on for the route,
+and where the clock gate gives `Wall::Checked`. `assemble` and `assemble_reaching` take it, and
+`from_spans` in `resolver::assemble` reads the spans. A class other than IN reads no span.
+
+The read finds the zone first. It tries the ancestors of the end of the chain, longest first, and
+it stops at the first zone the store holds on the route. The name itself is the first ancestor.
+A DS question starts at the parent, because the parent's zone holds the DS set. The read stops at a
+DNAME the cache holds above the name. In the recursive mode, it also stops at a cut the delegation
+store knows, where the store does not hold the zone below the cut. These are the stops of
+`denial_above`. The read does not know a cut that the delegation store evicted, or any cut in the
+forwarding mode. There the ancestor delegation rule stops a parent's span below the cut.
 
 Then, in the zone:
 
@@ -1091,8 +1113,9 @@ A query with CD (Checking Disabled) set gets synthesis like any other. `01-chain
 CD query read Secure entries, because they are the data the zone published. A span is that data,
 and with DO set the client gets the records to check it for itself.
 
-A synthesized answer is not written to the answer cache. The spans answer the next query for the
-same name as well. A second copy only adds bytes, and a second lifetime to keep equal.
+A synthesized answer claims no prefetch, and it is not written to the answer cache. The spans answer
+the next query for the same name as well. A second copy only adds bytes, and a second lifetime to
+keep equal.
 
 ### The reach of RFC 8020, with a proof
 
@@ -1105,7 +1128,8 @@ proof that the ancestor does not exist also proves every name below it absent. W
 name below the ancestor sorts inside the same gap, as the NSEC section showed. With NSEC3, the
 closest encloser and the next closer name are the same for both names. So `denial_above` returns
 the ancestor's evidence and state beside its SOA. A client that set DO gets that proof, and it
-passes a downstream validator.
+passes a downstream validator. This is an open task. Until it lands, `denial_above` returns the SOA
+alone.
 
 The forwarding mode gets the reach from spans instead. A Secure denial from a forwarder fills
 spans, and spans answer the names below it, on the same route.
@@ -1276,9 +1300,15 @@ this one ever differ, the test names the zone. The first run checks the limit.
       `RecordSet::into_source` and `RecordSet::expanded` in `ariadne_core`, the write in the plain
       cache loop of `pipeline`, and `Synthesis::Wildcard` with `Wildcard::answer` in `resolver`.
       The read of `assemble` that calls it is the next task.
-- [ ] Synthesis in the read of `assemble` after `denial_above`, with the stop at a known cut and at
+- [x] Synthesis in the read of `assemble` before `denial_above`, with the stop at a known cut and at
       a DNAME, and no synthesis at or below an active negative trust anchor (needs
-      `negative_anchors` from `04-trust-anchors.md`).
+      `negative_anchors` from `04-trust-anchors.md`). What was built: `resolver::Aggressive`, taken
+      by `assemble` and `assemble_reaching`, and `from_spans` in `resolver::assemble`. A DS
+      question reads the parent's zone. `pipeline` builds `Aggressive` in `read` from the route,
+      the validator's list of negative trust anchors, and a checked wall clock. Tests hold a flood
+      of names, a wildcard, a chain, each stop, and a second name answered with no question
+      upstream. The synthesis runs before `denial_above`, not after, because it answers with a
+      proof. The setting that turns it off is a later task.
 - [ ] `denial_above` returning the ancestor's evidence and state with its SOA.
 - [x] No span written while the clock gate says the clock is wrong (needs `05-clock-sanity-gate.md`).
       What was built: the chase gives `DenialSets` only under `Wall::Checked`. A test holds that an
