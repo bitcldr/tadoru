@@ -3,7 +3,7 @@ name = "dns-proto"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
-description = "The DNS wire format: names, records, messages and EDNS. Parses and builds bytes, with no IO."
+description = "The DNS wire format: names, records, messages and EDNS. It reads and writes the DNSSEC records and the canonical form that a signature covers, but it checks no signature. It does no IO."
 
 # Rule: no IO, no async. This crate parses and builds bytes, nothing else.
 # See docs/01-wire-format-and-transports/.

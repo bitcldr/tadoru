@@ -2,9 +2,9 @@
 //! ([RFC 4034](https://datatracker.ietf.org/doc/html/rfc4034) sections 2, 3 and 5), and the numbers
 //! inside them (`07-dnssec-validation/01-chain-of-trust.md`).
 //!
-//! Parsing and writing only. What a key proves, the canonical form and the checks are in the
-//! resolver (`07-dnssec-validation/02-signature-validation.md`). Each field is private, and each
-//! record has one accessor per field.
+//! Parsing and writing only. What a key proves and the checks are in the resolver
+//! (`07-dnssec-validation/02-signature-validation.md`). The canonical form is wire format, so it is
+//! in `canonical.rs` of this crate. Each field is private, and each record has one accessor per field.
 //!
 //! The parser reads the layout and nothing more. A key or a digest of no bytes, or a signature over
 //! a type that is never a record set, still reads: such a record is one a validator cannot use,

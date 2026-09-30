@@ -1474,7 +1474,7 @@ The order is the build order. Each line is one commit.
       that does not validate, and the same commit corrects them.
 - [x] `02-forwarder-and-cache/01-upstream-client.md`: the flag table says what goes out with
       validation on, in the same commit as `Request::to_query`.
-- [ ] The descriptions of `resolver`, `cache` and `dns-proto` in their `Cargo.toml` name what each
+- [x] The descriptions of `resolver`, `cache` and `dns-proto` in their `Cargo.toml` name what each
       now holds of DNSSEC.
 - [ ] `docs/00-project/03-rfc-index.md`: RFC 4033, 4034, 4035, 6840 and 3225 move to `partial` or
       `done` as their parts land, with the missing part named here. RFC 9520 gains phase 07 for
