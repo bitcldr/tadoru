@@ -8,13 +8,16 @@
 //!
 //! See `docs/02-forwarder-and-cache/02-l1-cache.md`.
 
-use std::time::Instant;
+use std::time::{Instant, SystemTime};
 
-use ariadne_core::{CacheKey, Generation, Prefetch, Validation, Value};
+use ariadne_core::{
+    CacheKey, Generation, NegativeAnchors, Prefetch, RecordSet, Validation, Value, Via,
+};
 use cache::{Cache, Freshness};
-use dns_proto::{Name, Question, RData, Rcode, Record, RecordType, Ttl};
+use dns_proto::{Class, Name, Question, RData, Rcode, Record, RecordType, Ttl};
 
 use crate::delegations::Delegations;
+use crate::synthesis::{self, Synthesis, Wildcard};
 
 /// The longest alias chain the cache will follow.
 ///
@@ -79,11 +82,15 @@ impl CachedAnswer {
 /// Where `prefetch` is given, the walk remembers the first link that is due and claims it where the
 /// whole answer turns out positive (`06-advanced-cache/02-prefetch.md`). A read on behalf of no
 /// client's question passes `None`.
+///
+/// Where `aggressive` is given, a name the chain ends at can be answered from the spans of proven
+/// denials. See [`from_spans`].
 pub fn assemble(
     cache: &Cache,
     question: &Question<'_>,
     generation: Generation,
     prefetch: Option<Prefetch>,
+    aggressive: Option<Aggressive<'_>>,
     now: Instant,
 ) -> Option<CachedAnswer> {
     lookup(
@@ -93,6 +100,7 @@ pub fn assemble(
         Read::Fresh {
             reach: None,
             prefetch,
+            aggressive,
         },
         now,
     )
@@ -110,6 +118,7 @@ pub fn assemble_reaching(
     generation: Generation,
     delegations: &Delegations,
     prefetch: Option<Prefetch>,
+    aggressive: Option<Aggressive<'_>>,
     now: Instant,
 ) -> Option<CachedAnswer> {
     lookup(
@@ -119,6 +128,7 @@ pub fn assemble_reaching(
         Read::Fresh {
             reach: Some(delegations),
             prefetch,
+            aggressive,
         },
         now,
     )
@@ -142,6 +152,24 @@ pub fn assemble_stale(
     now: Instant,
 ) -> Option<CachedAnswer> {
     lookup(cache, question, generation, Read::Stale { wall }, now)
+}
+
+/// What a read needs to answer a miss from the spans of proven denials, which is the aggressive use
+/// of RFC 8198 (`07-dnssec-validation/03-denial-of-existence.md`).
+///
+/// Only a route that validates builds one, and only while the clock gate trusts the wall clock.
+#[derive(Debug, Clone, Copy)]
+pub struct Aggressive<'a> {
+    /// The route the name goes by. A span proven on one route answers nothing on another.
+    pub via: &'a Via,
+    /// The wall clock in seconds since 1970, as the clock gate trusts it. A span past the
+    /// expiration of a signature over it answers nothing.
+    pub wall: u32,
+    /// The negative trust anchors that stand. No name at or below one synthesizes, because the
+    /// operator turned validation off there (`07-dnssec-validation/04-trust-anchors.md`).
+    pub negative: &'a NegativeAnchors,
+    /// The time an anchor's end is judged against.
+    pub system_time: SystemTime,
 }
 
 /// What the prefetch rule sees in the chain a question reaches (`06-advanced-cache/02-prefetch.md`).
@@ -225,10 +253,12 @@ fn folded(held: Option<Validation>, next: Validation) -> Validation {
 enum Read<'a> {
     /// Live data alone, counting each name for admission. Where `reach` is set, a denial of a name
     /// above answers a name the chain ends at, which is the recursive mode. Where `prefetch` is
-    /// set, the first due link is claimed for a positive answer.
+    /// set, the first due link is claimed for a positive answer. Where `aggressive` is set, the
+    /// spans of proven denials can answer the name the chain ends at.
     Fresh {
         reach: Option<&'a Delegations>,
         prefetch: Option<Prefetch>,
+        aggressive: Option<Aggressive<'a>>,
     },
     /// Live or stale data, counting nothing. `wall` is the time a signature is judged against, so
     /// the window of a Secure set ends at its earliest Signature Expiration
@@ -390,18 +420,62 @@ fn lookup(
         // alias was answered above, so anything found here is a link rather
         // than the answer.
         let Some(alias) = get(&key, RecordType::CNAME) else {
-            // Nothing at the end of the chain. In the recursive mode, a denial above it can still
-            // answer, and the chain that led here goes with it. Found by review: the first version
-            // climbed from the name asked rather than from the end of the chain. A stale read does
-            // not climb.
+            // Nothing at the end of the chain. The spans of proven denials can answer, in either
+            // mode. Then, in the recursive mode, a denial above it can still answer, and the chain
+            // that led here goes with it. Found by review: the first version climbed from the name
+            // asked rather than from the end of the chain. The spans go first, because they answer
+            // with a proof, and the denial above answers with its SOA alone. Found by review as
+            // well. A stale read does neither.
             let Read::Fresh {
-                reach: Some(delegations),
-                ..
+                reach, aggressive, ..
             } = read
             else {
                 return None;
             };
-            let soa = denial_above(cache, &wanted, question, generation, delegations, now)?;
+            let found = aggressive.and_then(|aggressive| {
+                from_spans(
+                    cache,
+                    question,
+                    &wanted,
+                    generation,
+                    reach,
+                    &aggressive,
+                    now,
+                )
+            });
+            match found {
+                Some(Synthesis::Denied(denied)) => {
+                    return Some(CachedAnswer {
+                        rcode: denied.rcode,
+                        records,
+                        authorities: [proof_of(&denied.denial, denied.ttl), proofs].concat(),
+                        freshness,
+                        held: None,
+                        claimed: false,
+                        validation: folded(validation, Validation::Secure),
+                    });
+                }
+                // A wildcard the answer cache cannot complete gives nothing, as a miss of the
+                // spans does, so the denial above still answers. Found by review.
+                Some(Synthesis::Wildcard(wildcard)) => {
+                    if let Some(set) = expanded(cache, &wildcard, question, generation, now) {
+                        records.extend(set.to_records(set.ttl()));
+                        records.extend(set.signature_records(set.ttl()));
+                        proofs.extend(set.proof_records(set.ttl()));
+                        return Some(CachedAnswer {
+                            rcode: Rcode::NOERROR,
+                            records,
+                            authorities: proofs,
+                            freshness,
+                            held: None,
+                            claimed: false,
+                            validation: folded(validation, Validation::Secure),
+                        });
+                    }
+                }
+                None => {}
+            }
+            let soa = denial_above(cache, &wanted, question, generation, reach?, now)?;
             return Some(CachedAnswer {
                 rcode: Rcode::NXDOMAIN,
                 records,
@@ -443,6 +517,21 @@ fn lookup(
     None
 }
 
+/// The set at the source of `wildcard`, expanded to the name asked, where the answer cache holds
+/// it as Secure. It is read after the read of the spans ended, so the span lock is never held
+/// while the answer cache is locked.
+fn expanded(
+    cache: &Cache,
+    wildcard: &Wildcard,
+    question: &Question<'_>,
+    generation: Generation,
+    now: Instant,
+) -> Option<RecordSet> {
+    let key = CacheKey::new(wildcard.source().clone(), question.qclass, generation);
+    let hit = cache.get(&key, question.qtype, now)?;
+    wildcard.answer(hit.set()?, hit.validation, hit.ttl)
+}
+
 /// The SOA of a denial of a name above `name`, where the denial reaches that far.
 ///
 /// RFC 8020 says an NXDOMAIN for a name means no name below it exists either. So a walk that was
@@ -463,8 +552,8 @@ fn lookup(
 ///
 /// A cut the store evicted no longer stops the reach. That matters only below a parent that denied
 /// a name it delegated, and keeping every cut the store ever saw is a second table with no bound.
-/// A query with the DO bit never reads the cache, so no answer from here lacks a proof a validating
-/// client asked for.
+/// This answer carries no proof. With validation on, a query with the DO bit reads the cache too,
+/// so the spans of proven denials answer first, and this reads only where they do not.
 fn denial_above(
     cache: &Cache,
     name: &Name<'_>,
@@ -492,6 +581,73 @@ fn denial_above(
             && let Value::NameDoesNotExist(denial) = hit.value
         {
             return Some(with_ttl(denial.soa, hit.ttl));
+        }
+        let up = at.parent()?.into_owned();
+        at = up;
+    }
+}
+
+/// What the spans of proven denials prove about `name`, the name the chain ends at
+/// (RFC 8198 section 5). `None` where they prove nothing, and the query resolves.
+///
+/// The zone is the longest ancestor of the name whose spans the store holds on this route. The name
+/// itself counts as an ancestor, except for a DS question. The parent's zone holds a DS set, so
+/// that search starts at the parent.
+///
+/// The search stops at a DNAME the cache holds above the name, because below a DNAME the name is
+/// rewritten rather than denied. In the recursive mode, it also stops at a cut the delegation store
+/// knows, where the store does not hold the zone below it. The parent does not speak for the
+/// names of its child. The forwarding mode knows no cuts, so there the ancestor delegation rule of
+/// the plan refuses a parent's span below a cut. These are the stops of [`denial_above`].
+///
+/// No name at or below a negative trust anchor that stands synthesizes. A class other than IN
+/// synthesizes nothing, because the walk and the forwards validate IN alone.
+fn from_spans(
+    cache: &Cache,
+    question: &Question<'_>,
+    name: &Name<'static>,
+    generation: Generation,
+    reach: Option<&Delegations>,
+    aggressive: &Aggressive<'_>,
+    now: Instant,
+) -> Option<Synthesis> {
+    if question.qclass != Class::IN
+        || aggressive
+            .negative
+            .covering(name, aggressive.system_time)
+            .is_some()
+    {
+        return None;
+    }
+    let mut at: Name<'static> = if question.qtype == RecordType::DS {
+        name.parent()?.into_owned()
+    } else {
+        name.clone()
+    };
+    loop {
+        if &at != name {
+            let key = CacheKey::new(at.clone(), question.qclass, generation);
+            if cache
+                .get(&key, RecordType::DNAME, now)
+                .is_some_and(|hit| hit.set().is_some())
+            {
+                return None;
+            }
+        }
+        let found = cache.read_spans(
+            &at,
+            aggressive.via,
+            generation,
+            now,
+            aggressive.wall,
+            |spans| synthesis::synthesize(&spans, &at, name, question.qtype),
+        );
+        if let Some(found) = found {
+            // An error is a diagnosis only, and the query resolves. It never becomes Bogus.
+            return found.ok();
+        }
+        if reach.is_some_and(|delegations| delegations.is_cut(&at)) {
+            return None;
         }
         let up = at.parent()?.into_owned();
         at = up;
@@ -661,6 +817,7 @@ mod tests {
             &question(WWW, RecordType::A),
             Generation::INITIAL,
             None,
+            None,
             now,
         )
         .expect("the chain");
@@ -669,6 +826,7 @@ mod tests {
             &cache,
             &question(CDN, RecordType::A),
             Generation::INITIAL,
+            None,
             None,
             now,
         )
@@ -687,7 +845,7 @@ mod tests {
         store(&cache, alias(WWW, CDN, 300), now);
         store(&cache, address(CDN, 7, 20), now);
         let asked = question(WWW, RecordType::A);
-        assert!(assemble(&cache, &asked, Generation::INITIAL, None, now).is_some());
+        assert!(assemble(&cache, &asked, Generation::INITIAL, None, None, now).is_some());
         let first = CacheKey::new(name(WWW), Class::IN, Generation::INITIAL);
         cache.mark_asked(&first, &[RecordType::A, RecordType::CNAME], now);
 
@@ -726,7 +884,7 @@ mod tests {
         let later = now + Duration::from_secs(20);
         let asked = question(WWW, RecordType::A);
 
-        assert!(assemble(&cache, &asked, Generation::INITIAL, None, later).is_none());
+        assert!(assemble(&cache, &asked, Generation::INITIAL, None, None, later).is_none());
         let answer = assemble_stale(&cache, &asked, Generation::INITIAL, WALL, later)
             .expect("a stale answer");
         assert_eq!(answer.freshness, Freshness::Stale);
@@ -745,7 +903,8 @@ mod tests {
         store(&cache, alias(WWW, CDN, 300), now);
         store(&cache, address(CDN, 7, 300), now);
         let asked = question(WWW, RecordType::A);
-        let fresh = assemble(&cache, &asked, Generation::INITIAL, None, now).expect("an answer");
+        let fresh =
+            assemble(&cache, &asked, Generation::INITIAL, None, None, now).expect("an answer");
         let either =
             assemble_stale(&cache, &asked, Generation::INITIAL, WALL, now).expect("an answer");
         assert_eq!(fresh, either);
@@ -770,7 +929,7 @@ mod tests {
         ));
         let asked = question(CDN, RecordType::A);
         let fresh =
-            assemble(&cache, &asked, Generation::INITIAL, None, later).expect("the failure");
+            assemble(&cache, &asked, Generation::INITIAL, None, None, later).expect("the failure");
         assert_eq!(fresh.rcode, Rcode::SERVFAIL);
         let stale =
             assemble_stale(&cache, &asked, Generation::INITIAL, WALL, later).expect("the data");
@@ -793,6 +952,7 @@ mod tests {
             &cache,
             &question(WWW, RecordType::A),
             Generation::INITIAL,
+            None,
             None,
             now,
         )
@@ -822,6 +982,7 @@ mod tests {
             &question(WWW, RecordType::A),
             Generation::INITIAL,
             None,
+            None,
             now,
         )
         .expect("a denial is an answer");
@@ -846,6 +1007,7 @@ mod tests {
             &question(WWW, RecordType::A),
             Generation::INITIAL,
             None,
+            None,
             later,
         )
         .expect("still denied");
@@ -867,6 +1029,7 @@ mod tests {
             &cache,
             &question(WWW, RecordType::A),
             Generation::INITIAL,
+            None,
             None,
             now,
         )
@@ -891,6 +1054,7 @@ mod tests {
             &question(WWW, RecordType::A),
             Generation::INITIAL,
             None,
+            None,
             now,
         )
         .expect("a hit");
@@ -914,6 +1078,7 @@ mod tests {
             &question(WWW, RecordType::A),
             Generation::INITIAL,
             None,
+            None,
             now,
         )
         .expect("a hit");
@@ -935,6 +1100,7 @@ mod tests {
                 &cache,
                 &question(WWW, RecordType::A),
                 Generation::INITIAL,
+                None,
                 None,
                 now
             )
@@ -961,6 +1127,7 @@ mod tests {
             &question(WWW, RecordType::A),
             Generation::INITIAL,
             None,
+            None,
             later,
         )
         .expect("a hit");
@@ -986,6 +1153,7 @@ mod tests {
                 &question(WWW, RecordType::A),
                 Generation::INITIAL,
                 None,
+                None,
                 later
             )
             .is_none()
@@ -1004,6 +1172,7 @@ mod tests {
             &cache,
             &question(WWW, RecordType::CNAME),
             Generation::INITIAL,
+            None,
             None,
             now,
         )
@@ -1027,6 +1196,7 @@ mod tests {
                 &cache,
                 &question(WWW, RecordType::A),
                 Generation::INITIAL,
+                None,
                 None,
                 now
             )
@@ -1053,6 +1223,7 @@ mod tests {
                 &question(WWW, RecordType::A),
                 Generation::INITIAL,
                 None,
+                None,
                 now
             )
             .is_none()
@@ -1066,6 +1237,7 @@ mod tests {
                 &cache,
                 &question(WWW, RecordType::A),
                 Generation::INITIAL,
+                None,
                 None,
                 now
             )
@@ -1089,6 +1261,7 @@ mod tests {
                 &cache,
                 &question(WWW, RecordType::A),
                 Generation::INITIAL,
+                None,
                 None,
                 now
             )
@@ -1119,6 +1292,7 @@ mod tests {
             &question(&hop(0), RecordType::A),
             Generation::INITIAL,
             None,
+            None,
             now,
         )
         .expect("every link was cached");
@@ -1143,6 +1317,7 @@ mod tests {
                 &question(WWW, RecordType::A),
                 Generation::INITIAL,
                 None,
+                None,
                 now
             )
             .is_none(),
@@ -1162,7 +1337,7 @@ mod tests {
         store(&cache, address(&hop(MAX_HOPS + 4), 1, 300), now);
 
         let asked = question(&hop(0), RecordType::A);
-        assert!(assemble(&cache, &asked, Generation::INITIAL, None, now).is_none());
+        assert!(assemble(&cache, &asked, Generation::INITIAL, None, None, now).is_none());
     }
 
     /// A generation the cache does not hold is a miss, whatever the names say.
@@ -1178,6 +1353,7 @@ mod tests {
                 &cache,
                 &question(WWW, RecordType::A),
                 Generation::new(1),
+                None,
                 None,
                 now
             )
@@ -1211,7 +1387,7 @@ mod tests {
         }
 
         /// A store that knows a cut at `apex`.
-        fn cut_at(apex: &str, now: Instant) -> Delegations {
+        pub(super) fn cut_at(apex: &str, now: Instant) -> Delegations {
             let store = Delegations::default();
             let server = format!("ns.{apex}");
             let ns = Record::new(
@@ -1254,6 +1430,7 @@ mod tests {
                 Generation::INITIAL,
                 &Delegations::default(),
                 None,
+                None,
                 now,
             )
             .expect("the denial reaches below");
@@ -1273,13 +1450,21 @@ mod tests {
             let below = cut_at("b.foo.example.com", now);
             let question = asking("a.b.foo.example.com");
             assert_eq!(
-                assemble_reaching(&cache, &question, Generation::INITIAL, &below, None, now),
+                assemble_reaching(
+                    &cache,
+                    &question,
+                    Generation::INITIAL,
+                    &below,
+                    None,
+                    None,
+                    now
+                ),
                 None
             );
 
             let at = cut_at("a.b.foo.example.com", now);
             assert_eq!(
-                assemble_reaching(&cache, &question, Generation::INITIAL, &at, None, now),
+                assemble_reaching(&cache, &question, Generation::INITIAL, &at, None, None, now),
                 None
             );
         }
@@ -1307,7 +1492,15 @@ mod tests {
             let question = asking("a.b.foo.example.com");
             let store = Delegations::default();
             assert_eq!(
-                assemble_reaching(&cache, &question, Generation::INITIAL, &store, None, now),
+                assemble_reaching(
+                    &cache,
+                    &question,
+                    Generation::INITIAL,
+                    &store,
+                    None,
+                    None,
+                    now
+                ),
                 None
             );
         }
@@ -1331,6 +1524,7 @@ mod tests {
                 &asking("www.example.com"),
                 Generation::INITIAL,
                 &Delegations::default(),
+                None,
                 None,
                 now,
             )
@@ -1361,6 +1555,7 @@ mod tests {
                 Generation::INITIAL,
                 &Delegations::default(),
                 None,
+                None,
                 now,
             );
 
@@ -1377,7 +1572,15 @@ mod tests {
 
             let question = asking("a.foo.example.com");
             assert_eq!(
-                assemble_reaching(&cache, &question, Generation::INITIAL, &store, None, now),
+                assemble_reaching(
+                    &cache,
+                    &question,
+                    Generation::INITIAL,
+                    &store,
+                    None,
+                    None,
+                    now
+                ),
                 None
             );
         }
@@ -1393,9 +1596,570 @@ mod tests {
             let question = asking("a.foo.example.com");
             let store = Delegations::default();
             assert_eq!(
-                assemble_reaching(&cache, &question, Generation::INITIAL, &store, None, now),
+                assemble_reaching(
+                    &cache,
+                    &question,
+                    Generation::INITIAL,
+                    &store,
+                    None,
+                    None,
+                    now
+                ),
                 None
             );
+        }
+    }
+
+    /// A miss answered from the spans of proven denials (RFC 8198 section 5,
+    /// `07-dnssec-validation/03-denial-of-existence.md`).
+    mod aggressive {
+        use super::*;
+        use ariadne_core::{NegativeAnchor, NegativeAnchors, Via};
+        use cache::Fill;
+        use dns_proto::{Algorithm, Nsec, Rrsig, Soa, TypeBitmap};
+        use std::time::SystemTime;
+
+        const DAY: u32 = 86_400;
+
+        fn text(name: &str) -> Name<'static> {
+            Name::from_text(name).unwrap()
+        }
+
+        fn ttl(seconds: u32) -> Ttl {
+            Ttl::new(seconds).unwrap()
+        }
+
+        /// `record` as a set with one signature by `signer`, whose Labels field is `labels`.
+        fn signed(record: Record<'static>, signer: &str, labels: usize) -> RecordSet {
+            let rrsig = Rrsig::new(
+                record.record_type(),
+                Algorithm::ED25519,
+                u8::try_from(labels).unwrap(),
+                record.ttl.seconds(),
+                WALL + DAY,
+                WALL - DAY,
+                7,
+                text(signer),
+                vec![1; 64],
+            );
+            let signature = Record::new(
+                record.name.clone(),
+                Class::IN,
+                record.ttl,
+                RData::Rrsig(rrsig),
+            );
+            RecordSet::new(vec![record])
+                .unwrap()
+                .with_signatures(vec![signature])
+                .unwrap()
+        }
+
+        fn nsec(zone: &str, owner: &str, next: &str, types: &[RecordType]) -> RecordSet {
+            let mut all = types.to_vec();
+            all.extend([RecordType::NSEC, RecordType::RRSIG]);
+            let rdata = RData::Nsec(Nsec {
+                next_domain_name: text(next),
+                type_bit_maps: TypeBitmap::from_types(&all),
+            });
+            let record = Record::new(text(owner), Class::IN, ttl(300), rdata);
+            let labels = record.name.label_count();
+            signed(record, zone, labels)
+        }
+
+        fn soa(zone: &str) -> RecordSet {
+            let rdata = RData::Soa(Soa {
+                mname: text(&format!("ns.{zone}")),
+                rname: text(&format!("admin.{zone}")),
+                serial: 1,
+                refresh: 3600,
+                retry: 600,
+                expire: 86_400,
+                minimum: 3600,
+            });
+            let record = Record::new(text(zone), Class::IN, ttl(3600), rdata);
+            let labels = record.name.label_count();
+            signed(record, zone, labels)
+        }
+
+        /// The spans of `zone` on the ordinary route, with its SOA.
+        fn fill(cache: &Cache, zone: &str, sets: &[RecordSet], now: Instant) {
+            let apex = text(zone);
+            let soa = soa(zone);
+            let fill = Fill {
+                apex: &apex,
+                via: &Via::Upstream,
+                sets,
+                soa: Some(&soa),
+                ttl: ttl(3600),
+            };
+            cache.fill_spans(Generation::INITIAL, &fill, now, WALL);
+        }
+
+        /// `example.com` with one gap from the apex to `z`, which covers every other name and the
+        /// wildcard of the apex, and one span from `z` back to the apex.
+        fn gapped(now: Instant) -> Cache {
+            let cache = cache();
+            let sets = [
+                nsec(
+                    "example.com",
+                    "example.com",
+                    "z.example.com",
+                    &[RecordType::SOA, RecordType::NS],
+                ),
+                nsec(
+                    "example.com",
+                    "z.example.com",
+                    "example.com",
+                    &[RecordType::A],
+                ),
+            ];
+            fill(&cache, "example.com", &sets, now);
+            cache
+        }
+
+        fn asking(name: &str, qtype: RecordType) -> Question<'static> {
+            Question {
+                name: text(name),
+                qtype,
+                qclass: Class::IN,
+            }
+        }
+
+        fn reading<'a>(negative: &'a NegativeAnchors) -> Aggressive<'a> {
+            Aggressive {
+                via: &Via::Upstream,
+                wall: WALL,
+                negative,
+                system_time: SystemTime::now(),
+            }
+        }
+
+        fn read(cache: &Cache, question: &Question<'_>, now: Instant) -> Option<CachedAnswer> {
+            let none = NegativeAnchors::default();
+            assemble(
+                cache,
+                question,
+                Generation::INITIAL,
+                None,
+                Some(reading(&none)),
+                now,
+            )
+        }
+
+        fn types(records: &[Record<'_>]) -> Vec<RecordType> {
+            records.iter().map(Record::record_type).collect()
+        }
+
+        /// A flood of names nobody holds is answered from one span, with its SOA, its NSEC and
+        /// their signatures, so a client that set DO can judge the denial itself. Without the
+        /// spans each one is a miss.
+        #[test]
+        fn a_flood_of_random_names_is_answered_from_one_span() {
+            let now = Instant::now();
+            let cache = gapped(now);
+            for n in 0..50 {
+                let question = asking(&format!("r{n}x.example.com"), RecordType::A);
+                let answer = read(&cache, &question, now).expect("the span covers the name");
+                assert_eq!(answer.rcode, Rcode::NXDOMAIN);
+                assert_eq!(answer.validation, Validation::Secure);
+                assert!(answer.records.is_empty());
+                assert_eq!(
+                    types(&answer.authorities),
+                    [
+                        RecordType::SOA,
+                        RecordType::NSEC,
+                        RecordType::RRSIG,
+                        RecordType::RRSIG
+                    ]
+                );
+                assert_eq!(answer.negative(), Some("nxdomain"));
+                assert!(!answer.claimed, "a synthesized answer claims no prefetch");
+                let plain = assemble(&cache, &question, Generation::INITIAL, None, None, now);
+                assert_eq!(plain, None, "no read of the spans without `aggressive`");
+            }
+            // A read that can claim a prefetch claims none for a synthesized answer.
+            let rule = Prefetch::new(10, ttl(10)).unwrap();
+            let none = NegativeAnchors::default();
+            let question = asking("nx.example.com", RecordType::A);
+            let aggressive = Some(reading(&none));
+            let answer = assemble(
+                &cache,
+                &question,
+                Generation::INITIAL,
+                Some(rule),
+                aggressive,
+                now,
+            );
+            assert!(!answer.expect("the span covers the name").claimed);
+            // A name the span matches, with neither the type nor CNAME, is NODATA.
+            let answer = read(&cache, &asking("z.example.com", RecordType::MX), now).unwrap();
+            assert_eq!(answer.rcode, Rcode::NOERROR);
+            assert_eq!(answer.negative(), Some("nodata"));
+        }
+
+        /// The spans of one route answer nothing on another, and a class other than IN reads no
+        /// span.
+        #[test]
+        fn another_route_or_class_reads_no_span() {
+            let now = Instant::now();
+            let cache = gapped(now);
+            let none = NegativeAnchors::default();
+            let forward = Via::Forward(text("example.com"));
+            let elsewhere = Aggressive {
+                via: &forward,
+                ..reading(&none)
+            };
+            let question = asking("nx.example.com", RecordType::A);
+            let answer = assemble(
+                &cache,
+                &question,
+                Generation::INITIAL,
+                None,
+                Some(elsewhere),
+                now,
+            );
+            assert_eq!(answer, None);
+            let chaos = Question {
+                qclass: Class::CH,
+                ..question
+            };
+            assert_eq!(read(&cache, &chaos, now), None);
+        }
+
+        /// A wildcard answers each name under it from its set in the answer cache, expanded to the
+        /// name asked, with the span that proves no closer name exists.
+        #[test]
+        fn a_wildcard_answers_a_second_name() {
+            let now = Instant::now();
+            let cache = cache();
+            let sets = [
+                nsec(
+                    "example.com",
+                    "example.com",
+                    "*.w.example.com",
+                    &[RecordType::SOA, RecordType::NS],
+                ),
+                nsec(
+                    "example.com",
+                    "*.w.example.com",
+                    "z.example.com",
+                    &[RecordType::A],
+                ),
+                nsec(
+                    "example.com",
+                    "z.example.com",
+                    "example.com",
+                    &[RecordType::A],
+                ),
+            ];
+            fill(&cache, "example.com", &sets, now);
+            let source = Record::new(
+                text("*.w.example.com"),
+                Class::IN,
+                ttl(600),
+                RData::A(Ipv4Addr::new(192, 0, 2, 9)),
+            );
+            let kept = Validation::Secure.kept().unwrap();
+            let set = signed(source, "example.com", 3);
+            assert!(cache.insert(Generation::INITIAL, set, kept, now));
+
+            for asked in ["q.w.example.com", "r.w.example.com"] {
+                let answer = read(&cache, &asking(asked, RecordType::A), now).expect("a wildcard");
+                assert_eq!(answer.rcode, Rcode::NOERROR);
+                assert_eq!(answer.validation, Validation::Secure);
+                assert_eq!(answer.negative(), None);
+                assert_eq!(types(&answer.records), [RecordType::A, RecordType::RRSIG]);
+                assert!(
+                    answer
+                        .records
+                        .iter()
+                        .all(|record| record.name == text(asked))
+                );
+                assert!(answer.records.iter().all(|record| record.ttl == ttl(300)));
+                let owners: Vec<_> = answer.authorities.iter().map(|r| r.name.clone()).collect();
+                assert_eq!(owners, [text("*.w.example.com"), text("*.w.example.com")]);
+            }
+            // The type the wildcard lacks is a wildcard NODATA, and the literal source is its own
+            // set from the answer cache.
+            let nodata = read(&cache, &asking("q.w.example.com", RecordType::TXT), now).unwrap();
+            assert_eq!(nodata.negative(), Some("nodata"));
+            let literal = read(&cache, &asking("*.w.example.com", RecordType::A), now).unwrap();
+            assert_eq!(literal.records[0].name, text("*.w.example.com"));
+        }
+
+        /// A wildcard whose set the answer cache does not hold, or holds as Unchecked, answers
+        /// nothing, and the query resolves.
+        #[test]
+        fn a_wildcard_without_a_secure_set_is_a_miss() {
+            let now = Instant::now();
+            let cache = cache();
+            let sets = [
+                nsec(
+                    "example.com",
+                    "example.com",
+                    "*.w.example.com",
+                    &[RecordType::SOA, RecordType::NS],
+                ),
+                nsec(
+                    "example.com",
+                    "*.w.example.com",
+                    "z.example.com",
+                    &[RecordType::A],
+                ),
+            ];
+            fill(&cache, "example.com", &sets, now);
+            let question = asking("q.w.example.com", RecordType::A);
+            assert_eq!(read(&cache, &question, now), None);
+            let source = Record::new(
+                text("*.w.example.com"),
+                Class::IN,
+                ttl(600),
+                RData::A(Ipv4Addr::new(192, 0, 2, 9)),
+            );
+            let set = signed(source, "example.com", 3);
+            assert!(cache.insert(Generation::INITIAL, set, Kept::UNCHECKED, now));
+            assert_eq!(read(&cache, &question, now), None);
+        }
+
+        /// The chain that led to the name goes with the denial, and the state is the weakest of
+        /// its links.
+        #[test]
+        fn a_chain_ends_in_a_synthesized_denial() {
+            let now = Instant::now();
+            let cache = gapped(now);
+            let link = Record::new(
+                text("www.other.net"),
+                Class::IN,
+                ttl(300),
+                RData::Cname(text("nx.example.com")),
+            );
+            store(&cache, link, now);
+            let answer = read(&cache, &asking("www.other.net", RecordType::A), now).unwrap();
+            assert_eq!(answer.rcode, Rcode::NXDOMAIN);
+            assert_eq!(types(&answer.records), [RecordType::CNAME]);
+            assert_eq!(answer.validation, Validation::Unchecked);
+        }
+
+        /// A DS set lives in the parent, so the parent's spans answer a DS question at a cut, and
+        /// the child's spans are not read for it.
+        #[test]
+        fn a_ds_question_reads_the_parent() {
+            let now = Instant::now();
+            let cache = cache();
+            let parent = [
+                nsec(
+                    "example.com",
+                    "example.com",
+                    "sub.example.com",
+                    &[RecordType::SOA, RecordType::NS],
+                ),
+                nsec(
+                    "example.com",
+                    "sub.example.com",
+                    "example.com",
+                    &[RecordType::NS],
+                ),
+            ];
+            fill(&cache, "example.com", &parent, now);
+            let child = [nsec(
+                "sub.example.com",
+                "sub.example.com",
+                "sub.example.com",
+                &[RecordType::SOA, RecordType::NS],
+            )];
+            fill(&cache, "sub.example.com", &child, now);
+
+            let answer = read(&cache, &asking("sub.example.com", RecordType::DS), now).unwrap();
+            assert_eq!(answer.rcode, Rcode::NOERROR);
+            assert_eq!(
+                answer.authorities[0].name,
+                text("example.com"),
+                "the parent's SOA"
+            );
+            // Any other type at the cut is the child's.
+            let answer = read(&cache, &asking("sub.example.com", RecordType::MX), now).unwrap();
+            assert_eq!(answer.authorities[0].name, text("sub.example.com"));
+        }
+
+        /// A cut the delegation store knows stops the search where the store does not hold the
+        /// zone below it, because the parent does not speak for its child. A DNAME above the name
+        /// stops it too, because the name is rewritten there.
+        #[test]
+        fn a_known_cut_or_a_dname_stops_the_search() {
+            let now = Instant::now();
+            let cache = gapped(now);
+            let none = NegativeAnchors::default();
+            let below = asking("a.sub.example.com", RecordType::A);
+            let reached = |delegations: &Delegations| {
+                assemble_reaching(
+                    &cache,
+                    &below,
+                    Generation::INITIAL,
+                    delegations,
+                    None,
+                    Some(reading(&none)),
+                    now,
+                )
+            };
+            assert!(reached(&Delegations::default()).is_some(), "no cut known");
+            assert_eq!(reached(&super::reach::cut_at("sub.example.com", now)), None);
+            let at_cut = asking("sub.example.com", RecordType::A);
+            let cut = super::reach::cut_at("sub.example.com", now);
+            let answer = assemble_reaching(
+                &cache,
+                &at_cut,
+                Generation::INITIAL,
+                &cut,
+                None,
+                Some(reading(&none)),
+                now,
+            );
+            assert_eq!(answer, None, "a cut at the name");
+
+            let mut wire = Vec::new();
+            text("elsewhere.net").write(&mut wire);
+            let rdata = dns_proto::UnknownRdata::new(RecordType::DNAME, &wire).unwrap();
+            let dname = Record::new(
+                text("d.example.com"),
+                Class::IN,
+                ttl(300),
+                RData::Unknown(rdata.into_owned()),
+            );
+            let rewritten = asking("x.d.example.com", RecordType::A);
+            assert!(read(&cache, &rewritten, now).is_some());
+            store(&cache, dname, now);
+            assert_eq!(read(&cache, &rewritten, now), None);
+        }
+
+        /// A cut the delegation store knows does not stop the search where the store holds the
+        /// zone below it, because the child speaks for its own names and its own apex.
+        #[test]
+        fn a_cut_whose_zone_is_held_answers_from_the_child() {
+            let now = Instant::now();
+            let cache = gapped(now);
+            let child = [nsec(
+                "sub.example.com",
+                "sub.example.com",
+                "sub.example.com",
+                &[RecordType::SOA, RecordType::NS],
+            )];
+            fill(&cache, "sub.example.com", &child, now);
+            let none = NegativeAnchors::default();
+            let cut = super::reach::cut_at("sub.example.com", now);
+            for asked in ["a.sub.example.com", "sub.example.com"] {
+                let answer = assemble_reaching(
+                    &cache,
+                    &asking(asked, RecordType::A),
+                    Generation::INITIAL,
+                    &cut,
+                    None,
+                    Some(reading(&none)),
+                    now,
+                )
+                .expect("the child's span");
+                assert_eq!(answer.validation, Validation::Secure);
+                assert_eq!(answer.authorities[0].name, text("sub.example.com"));
+            }
+        }
+
+        /// In the recursive mode, the spans answer before the denial above the name, because they
+        /// answer with a proof. Without them, the denial above answers with its SOA alone.
+        #[test]
+        fn the_spans_answer_before_the_denial_above() {
+            let now = Instant::now();
+            let cache = gapped(now);
+            let mut wire = Vec::new();
+            text("foo.example.com").write(&mut wire);
+            deny(&cache, &wire, None, 300, now);
+            let none = NegativeAnchors::default();
+            let below = asking("a.b.foo.example.com", RecordType::A);
+            let delegations = Delegations::default();
+            let reached = |aggressive| {
+                assemble_reaching(
+                    &cache,
+                    &below,
+                    Generation::INITIAL,
+                    &delegations,
+                    None,
+                    aggressive,
+                    now,
+                )
+                .expect("a denial")
+            };
+            let spans = reached(Some(reading(&none)));
+            assert_eq!(spans.rcode, Rcode::NXDOMAIN);
+            assert_eq!(spans.validation, Validation::Secure);
+            assert!(types(&spans.authorities).contains(&RecordType::NSEC));
+            let above = reached(None);
+            assert_eq!(above.rcode, Rcode::NXDOMAIN);
+            assert_eq!(above.validation, Validation::Unchecked);
+            assert_eq!(types(&above.authorities), [RecordType::SOA]);
+        }
+
+        /// Spans that prove no closer name exists but lack the wildcard's span give a wildcard to
+        /// complete. Where the answer cache holds no set there, the denial above still answers.
+        #[test]
+        fn a_wildcard_the_cache_cannot_complete_leaves_the_denial_above() {
+            let now = Instant::now();
+            let cache = cache();
+            let sets = [nsec(
+                "example.com",
+                "z.example.com",
+                "example.com",
+                &[RecordType::A],
+            )];
+            fill(&cache, "example.com", &sets, now);
+            let mut wire = Vec::new();
+            text("zf.example.com").write(&mut wire);
+            deny(&cache, &wire, None, 300, now);
+            let none = NegativeAnchors::default();
+            let answer = assemble_reaching(
+                &cache,
+                &asking("a.zf.example.com", RecordType::A),
+                Generation::INITIAL,
+                &Delegations::default(),
+                None,
+                Some(reading(&none)),
+                now,
+            )
+            .expect("the denial above");
+            assert_eq!(answer.rcode, Rcode::NXDOMAIN);
+            assert_eq!(answer.validation, Validation::Unchecked);
+            assert_eq!(types(&answer.authorities), [RecordType::SOA]);
+        }
+
+        /// No name at or below a negative trust anchor that stands synthesizes. An anchor that
+        /// ended, or one below the name, stops nothing.
+        #[test]
+        fn a_negative_anchor_stops_the_synthesis() {
+            let now = Instant::now();
+            let cache = gapped(now);
+            let question = asking("nx.example.com", RecordType::A);
+            let later = SystemTime::now() + Duration::from_secs(3600);
+            let earlier = SystemTime::now() - Duration::from_secs(3600);
+            let with = |suffix: &str, until: SystemTime| {
+                let anchors = NegativeAnchors::new(vec![NegativeAnchor::new(
+                    text(suffix),
+                    until,
+                    None,
+                    false,
+                )]);
+                assemble(
+                    &cache,
+                    &question,
+                    Generation::INITIAL,
+                    None,
+                    Some(reading(&anchors)),
+                    now,
+                )
+            };
+            assert_eq!(with("example.com", later), None);
+            assert_eq!(with("nx.example.com", later), None, "at the name");
+            assert!(
+                with("example.com", earlier).is_some(),
+                "an anchor that ended"
+            );
+            assert!(with("a.nx.example.com", later).is_some(), "an anchor below");
         }
     }
 }
