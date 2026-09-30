@@ -866,9 +866,9 @@ calls, so three numbers bound them:
 pub struct CryptoLimits { pub per_set: u32, pub calls: u32, pub failures: u32, pub hashes: u32 }
 
 /// What one resolution spent on crypto calls. Shared by every set the resolution validates, the way
-/// `Walk` is shared by every nested lookup.
+/// `Walk` is shared by every nested lookup. It carries the NSEC3 hashes of the resolution too.
 #[derive(Debug)]
-pub struct CryptoBudget { limits: CryptoLimits, calls: u32, failures: u32, hashes: u32 }
+pub struct CryptoBudget { limits: CryptoLimits, calls: u32, failures: u32, hashes: u32, memo: Memo }
 
 impl CryptoBudget {
     /// Reserve `count` SHA-1 calls for NSEC3 hashing. One hash of a name costs its iterations plus
@@ -886,7 +886,9 @@ resolution spends, and one `CryptoLimit` names every bound. `CryptoLimit` is in 
 `Fault::Budget` carries it and the text of Extended DNS Error 6 names it. It was `Limit` in
 `resolver` until `06-extended-dns-errors.md` needed the bound in the state.
 `03-denial-of-existence.md` owns the number and the calls that charge it. A signature check never charges `hashes`, and an NSEC3 hash never
-charges `calls`.
+charges `calls`. The budget holds the memo of NSEC3 hashes for the same reason: the work is the
+resolution's, so a name that two proofs hash costs one charge. `nsec3::Memo` is the type, and
+`03-denial-of-existence.md` gives its rules.
 
 The rules:
 

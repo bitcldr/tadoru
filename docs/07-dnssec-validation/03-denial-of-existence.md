@@ -619,7 +619,7 @@ What was built, in `crates/resolver/src/denial.rs` and `crates/resolver/src/nsec
 hold every NSEC3 rule on the zone of RFC 5155 appendix A and the answers of its appendix B. The hashes
 of appendix A are the hash's own test. A reference search from the name up, which applies the
 same check of the encloser's record, agrees with the top-down search on each name tried. The memo
-of hashes is per proof for now.
+of hashes belongs to the resolution, in its `CryptoBudget`.
 
 Review of what was built changed the plan in seven points. `Plan::verify` checks the sets of `uses`
 itself, with the keys of the plan's zone, and `finish` is private. Before this, a caller that passed the
@@ -672,6 +672,28 @@ is in a different registry, and that registry has no other value.
 A salt makes each call longer. A salt of 255 octets makes one call five blocks of SHA-1 rather than
 one. The budget does not count blocks, and the cost stays bounded by five. A benchmark task below
 measures the worst case on the Raspberry Pi of the deployment.
+
+The memo of hashes sits in the same `CryptoBudget`, so every proof of one resolution reads it. A
+name that two proofs hash is charged once. Two proofs of one reply is the common case. `by_denial`
+of the chase asks for the unsigned cut. Where that fails, it asks whether the name holds no DS, over
+the same records. The top-down search of each proof hashes the apex first, so the second proof finds
+the hashes of the first in the memo.
+
+The key is the name, the salt and the iteration count, which RFC 5155 section 5 makes the hash of.
+The algorithm is out of the key, because the chain filter drops every record that is not SHA-1, the
+one algorithm assigned. The memo holds one salt and one count, and other parameters empty it. A zone
+has one pair, and a resolution reads few zones, so the memo lives across the proofs of a zone. A
+resolution that goes from zone to zone and back pays what no memo costs. One memo per pair of
+parameters holds more names for the same bound. That was not built, because the names of one
+resolution are few.
+
+The memo stops at 64 names, and it keeps the ones it took first. Without a bound, one resolution
+holds up to 2400 names, one per charge it can make, and a name is 255 octets. RFC 9276 section 3.1
+asks a zone for an empty salt and no iterations, so zones that follow it share one key. A resolution
+that reads eleven such zones fills the memo, and the zones after that read nothing from it. Eviction
+of the oldest name serves them. That was not built, because a full memo costs a proof one more hash
+at the most. `closest_encloser` hashes each ancestor once into a local. It reads the match and the
+cover from that one hash, so the search costs one hash per ancestor whatever the memo holds.
 
 `Budget` is `Bogus(Fault::Budget)`, answered SERVFAIL, as `01-chain-of-trust.md` and
 `02-signature-validation.md` define that fault. `06-extended-dns-errors.md` gives it Extended DNS
@@ -1048,11 +1070,11 @@ this one ever differ, the test names the zone. The first run checks the limit.
       closest encloser search. Test vectors from RFC 5155 appendix A (needs SHA-1 from
       `02-signature-validation.md`).
 - [x] The NSEC3 rules of the table, the opt-out result, and `MAX_ITERATIONS` at 150.
-- [ ] 2400 calls in `CryptoLimits::hashes`, with `Limit::Hashes`, and the memo of recent hashes
+- [x] 2400 calls in `CryptoLimits::hashes`, with `Limit::Hashes`, and the memo of recent hashes
       (needs both from `02-signature-validation.md`). The bound and the charge landed with the
       budget of that file and the NSEC3 proof: each hash charges its iterations and one more. The
-      memo is per proof today, inside `nsec3::Chain`. The memo per resolution waits on the
-      resolution that carries one budget, the walk driver of `01-chain-of-trust.md`.
+      memo moved from `nsec3::Chain` to `CryptoBudget`, which the walk and the chase already carry
+      one of per resolution. It holds one salt and one iteration count, and it stops at 64 names.
 - [x] A fuzz target `plan_denial` in `crates/resolver/fuzz/`. It builds claims and evidence from
       bytes, and asserts that `plan` never panics, never spends past its budget, and never names more
       than three sets in `uses`. Seeds from the RFC examples. The target list in `AGENTS.md` names it.

@@ -20,6 +20,53 @@ pub const MAX_ITERATIONS: u16 = 150;
 /// The length of a SHA-1 hash, the only NSEC3 hash assigned.
 const HASH_LEN: usize = 20;
 
+/// How many names one resolution remembers the hash of. A proof of a real name hashes about a dozen,
+/// so this holds several proofs of one zone. A memo of this many names remembers no more, and it
+/// keeps what it has. The top-down search hashes the apex first and the name last, so the names it
+/// keeps are the ones a later proof of the zone asks for again.
+const MEMO_NAMES: usize = 64;
+
+/// The NSEC3 hashes one resolution computed, for one set of parameters. [`CryptoBudget`] holds it, so
+/// every proof of the resolution reads it, and a name that two proofs hash costs one charge.
+///
+/// RFC 5155 section 5 makes the hash a function of the name, the salt and the iteration count, so
+/// those three are the key. The algorithm is a parameter of the hash too, and it is out of the key
+/// because [`Chain::new`] drops every record whose algorithm is not SHA-1, the one assigned. A second
+/// algorithm belongs in the key, and it changes `HASH_LEN` as well.
+/// A zone has one salt and one count, and a resolution reads few zones, so
+/// the memo holds one pair and empties itself for another. Two zones that chose the same pair share,
+/// because the hash of a name is then the same value. A resolution that goes from zone to zone and
+/// back empties the memo each time, which costs what no memo costs.
+#[derive(Debug, Default)]
+pub(crate) struct Memo {
+    salt: Vec<u8>,
+    iterations: u16,
+    names: HashMap<Name<'static>, [u8; HASH_LEN]>,
+}
+
+impl Memo {
+    /// The hash of `name` under `salt` and `iterations`, where this memo holds it.
+    fn get(&self, name: &Name<'_>, salt: &[u8], iterations: u16) -> Option<[u8; HASH_LEN]> {
+        if self.salt != salt || self.iterations != iterations {
+            return None;
+        }
+        self.names.get(name).copied()
+    }
+
+    /// Remember the hash of `name`. Parameters other than the ones held replace them, and the names
+    /// of the old parameters go. A memo of [`MEMO_NAMES`] names remembers nothing more.
+    fn insert(&mut self, name: &Name<'_>, salt: &[u8], iterations: u16, hash: [u8; HASH_LEN]) {
+        if self.salt != salt || self.iterations != iterations {
+            self.salt = salt.to_vec();
+            self.iterations = iterations;
+            self.names.clear();
+        }
+        if self.names.len() < MEMO_NAMES {
+            self.names.insert(name.clone().into_owned(), hash);
+        }
+    }
+}
+
 /// An NSEC3 record of the chain, with the hash its owner label decodes to.
 #[derive(Debug, Clone, Copy)]
 pub(crate) struct Link<'e> {
@@ -56,9 +103,6 @@ pub(crate) struct Chain<'e> {
     zone: Name<'static>,
     salt: &'e [u8],
     pub(crate) iterations: u16,
-    /// The hashes of this proof, one per name, so the name and the wildcard of its encloser share
-    /// the encloser's hash.
-    memo: HashMap<Name<'static>, [u8; HASH_LEN]>,
 }
 
 /// The closest encloser proof of RFC 5155 section 8.3.
@@ -111,7 +155,6 @@ impl<'e> Chain<'e> {
             zone: zone.clone().into_owned(),
             salt,
             iterations,
-            memo: HashMap::new(),
         })
     }
 
@@ -120,58 +163,64 @@ impl<'e> Chain<'e> {
         self.links.first().map(|link| link.set)
     }
 
-    /// The hash of `name`, from the memo or charged to the budget: one SHA-1 call per iteration and
-    /// one more. `Budget` where the budget is spent.
-    fn hash(
-        &mut self,
-        name: &Name<'_>,
-        budget: &mut CryptoBudget,
-    ) -> Result<[u8; HASH_LEN], Unproven> {
-        let key = name.clone().into_owned();
-        if let Some(hash) = self.memo.get(&key) {
-            return Ok(*hash);
+    /// The hash of `name`, from the resolution's memo or charged to the budget: one SHA-1 call per
+    /// iteration and one more. `Budget` where the budget is spent.
+    fn hash(&self, name: &Name<'_>, budget: &mut CryptoBudget) -> Result<[u8; HASH_LEN], Unproven> {
+        if let Some(hash) = budget.memo().get(name, self.salt, self.iterations) {
+            return Ok(hash);
         }
         budget
             .hash(u32::from(self.iterations) + 1)
             .map_err(Unproven::Budget)?;
         let hash = nsec3_hash(name, self.salt, self.iterations).ok_or(Unproven::Missing)?;
-        self.memo.insert(key, hash);
+        budget.memo().insert(name, self.salt, self.iterations, hash);
         Ok(hash)
     }
 
     /// The link whose owner is the hash of `name`.
     pub(crate) fn matching(
-        &mut self,
+        &self,
         name: &Name<'_>,
         budget: &mut CryptoBudget,
     ) -> Result<Option<Link<'e>>, Unproven> {
         let hash = self.hash(name, budget)?;
-        Ok(self.links.iter().copied().find(|link| link.owner == hash))
+        Ok(self.matched_by(&hash))
     }
 
     /// The link that covers the hash of `name`.
     pub(crate) fn covering(
-        &mut self,
+        &self,
         name: &Name<'_>,
         budget: &mut CryptoBudget,
     ) -> Result<Option<Link<'e>>, Unproven> {
         let hash = self.hash(name, budget)?;
-        Ok(self.links.iter().copied().find(|link| link.covers(&hash)))
+        Ok(self.covered_by(&hash))
+    }
+
+    /// The link whose owner is `hash`.
+    fn matched_by(&self, hash: &[u8; HASH_LEN]) -> Option<Link<'e>> {
+        self.links.iter().copied().find(|link| link.owner == *hash)
+    }
+
+    /// The link that covers `hash`.
+    fn covered_by(&self, hash: &[u8; HASH_LEN]) -> Option<Link<'e>> {
+        self.links.iter().copied().find(|link| link.covers(hash))
     }
 
     /// The closest encloser of `name`, searched from the zone apex down (RFC 5155 section 8.3
     /// allows any method that proves the same thing).
     ///
-    /// Each ancestor from the apex to the name is hashed in turn. A match is a candidate and the
-    /// search goes on. A cover stops it, and the name before the covered one is the closest
-    /// encloser, which must be the last candidate. The name itself matched means no such proof
-    /// exists, because the name exists: `Contradicted`. The encloser's NSEC3 has DNAME clear, and NS
-    /// set only beside SOA (RFC 6840 section 4.1), or the answer is `AncestorDelegation`.
+    /// Each ancestor from the apex to the name is hashed once, and that one hash answers both
+    /// searches. A match is a candidate and the search goes on. A cover stops it, and the name before
+    /// the covered one is the closest encloser, which must be the last candidate. The name itself
+    /// matched means no such proof exists, because the name exists: `Contradicted`. The encloser's
+    /// NSEC3 has DNAME clear, and NS set only beside SOA (RFC 6840 section 4.1), or the answer is
+    /// `AncestorDelegation`.
     ///
     /// Top-down costs less. A random name of forty labels costs a hash of the apex and the next
     /// label, and a stop, rather than forty-one hashes.
     pub(crate) fn closest_encloser(
-        &mut self,
+        &self,
         name: &Name<'_>,
         budget: &mut CryptoBudget,
     ) -> Result<Encloser<'e>, Unproven> {
@@ -191,11 +240,14 @@ impl<'e> Chain<'e> {
         ancestors.reverse();
         let mut candidate: Option<(Name<'static>, Link<'e>)> = None;
         for ancestor in ancestors {
-            if let Some(link) = self.matching(&ancestor, budget)? {
+            // One hash answers the match and the cover, so the loop costs one hash per ancestor
+            // whatever the memo holds.
+            let hash = self.hash(&ancestor, budget)?;
+            if let Some(link) = self.matched_by(&hash) {
                 candidate = Some((ancestor, link));
                 continue;
             }
-            let Some(cover) = self.covering(&ancestor, budget)? else {
+            let Some(cover) = self.covered_by(&hash) else {
                 continue;
             };
             let (encloser, matched) = candidate.ok_or(Unproven::Missing)?;
@@ -327,7 +379,7 @@ mod tests {
     /// The search of RFC 5155 section 8.3 read literally, from the name up: the longest ancestor
     /// that a record matches, whose next closer name a record covers, and whose record has DNAME
     /// clear and NS set only beside SOA.
-    fn bottom_up<'e>(chain: &mut Chain<'e>, name: &Name<'_>) -> Option<(Name<'static>, bool)> {
+    fn bottom_up<'e>(chain: &Chain<'e>, name: &Name<'_>) -> Option<(Name<'static>, bool)> {
         let mut budget = CryptoBudget::default();
         let mut next_closer = name.clone().into_owned();
         let mut at = name.parent()?.into_owned();
@@ -363,15 +415,60 @@ mod tests {
             "deep.a.b.c.example",
         ] {
             let asked = name(asked);
-            let mut chain = Chain::new(&sets, &zone).unwrap();
+            let chain = Chain::new(&sets, &zone).unwrap();
             let top = chain
                 .closest_encloser(&asked, &mut CryptoBudget::default())
                 .ok();
-            let mut again = Chain::new(&sets, &zone).unwrap();
-            let bottom = bottom_up(&mut again, &asked);
+            let bottom = bottom_up(&chain, &asked);
             let top = top.map(|found| (found.name, found.cover.opt_out()));
             assert_eq!(top, bottom, "{asked}");
         }
+    }
+
+    /// The search hashes each ancestor once whatever the memo holds. A full memo makes every hash of
+    /// this search a miss, and the count stays one hash per ancestor, because one local hash answers
+    /// the match and the cover. Without that local, the ancestor that no record matches costs two.
+    #[test]
+    fn a_full_memo_leaves_the_search_at_one_hash_per_ancestor() {
+        let evidence = crate::denial::tests_zone(1, 12);
+        let sets: Vec<&RecordSet> = evidence.sets().iter().collect();
+        let zone = name("example");
+        let chain = Chain::new(&sets, &zone).unwrap();
+        let mut budget = CryptoBudget::default();
+        let salt = [0xAA, 0xBB, 0xCC, 0xDD];
+        for index in 0..MEMO_NAMES {
+            let filler = name(&format!("n{index}.example"));
+            budget.memo().insert(&filler, &salt, 12, [0; HASH_LEN]);
+        }
+        let asked = name("a.c.x.w.example");
+        let found = chain.closest_encloser(&asked, &mut budget).unwrap();
+        assert_eq!(found.name, name("x.w.example"));
+        // `example`, `w.example` and `x.w.example` match, and `c.x.w.example` is covered.
+        assert_eq!(budget.hashes(), 4 * 13, "one hash per ancestor");
+    }
+
+    /// The memo answers for one salt and one iteration count. Other parameters empty it, and it
+    /// stops at `MEMO_NAMES` names with the first ones it took.
+    #[test]
+    fn the_memo_holds_one_set_of_parameters_up_to_its_cap() {
+        let mut memo = Memo::default();
+        let asked = name("a.example");
+        memo.insert(&asked, b"salt", 12, [1; HASH_LEN]);
+        assert_eq!(memo.get(&asked, b"salt", 12), Some([1; HASH_LEN]));
+        assert_eq!(memo.get(&asked, b"salt", 13), None, "other iterations");
+        assert_eq!(memo.get(&asked, b"pepper", 12), None, "other salt");
+        memo.insert(&asked, b"pepper", 12, [2; HASH_LEN]);
+        assert_eq!(memo.get(&asked, b"salt", 12), None, "the old names went");
+        for index in 0..MEMO_NAMES + 10 {
+            let filler = name(&format!("n{index}.example"));
+            memo.insert(&filler, b"pepper", 12, [3; HASH_LEN]);
+        }
+        assert_eq!(memo.names.len(), MEMO_NAMES, "the cap holds");
+        assert_eq!(
+            memo.get(&asked, b"pepper", 12),
+            Some([2; HASH_LEN]),
+            "the first name stays"
+        );
     }
 
     /// A SHA-1 owner is 32 characters. A 33rd of zero bits decodes to the same hash, and it is not
