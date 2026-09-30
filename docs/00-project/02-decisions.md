@@ -1438,6 +1438,8 @@ Decided 2026-09-27, with the designs of `07-dnssec-validation/02-signature-valid
     benchmark task measures it.
 - **Superseded in part by ADR-057:** the condition of the blocking pool and the worst case. The
   benchmark found P-384 the costly call, and not RSA at 4096 bits. The bounds stay.
+- **Superseded in part by ADR-058:** the counter. A lookup in the span store spends from a budget
+  that counts nothing, because the lookup is not a resolution.
 
 ## ADR-049: Aggressive use of validated NSEC and NSEC3 is on by default, in a store keyed by zone and route (RFC 8198)
 
@@ -1687,3 +1689,24 @@ of ADR-048. Its bounds stay.
     on a Pi. The Pi number is still open, and a task of that file measures it.
   - Every step pays the handoff, about 6.7 µs on the development machine. That is a third to a half
     of a step that checks one RSA set at 2048 bits.
+
+## ADR-058: A lookup in the span store counts no bound it reaches (supersedes part of ADR-048)
+
+Decided 2026-09-30, with the NSEC3 synthesis of `07-dnssec-validation/03-denial-of-existence.md`.
+This supersedes the counter clause of ADR-048. Its bounds stay.
+
+- **Context:** ADR-048 counts each bound reached in `dns_dnssec_crypto_limits_total{limit}`. ADR-050
+  gives a lookup in the span store 64 hash calls. A zone of 150 iterations spends 151 calls on one
+  hash, so each lookup in that zone reaches the bound. The lookup then declines, and the query
+  resolves with the budget of a resolution. A count per lookup tells the operator of an attack that
+  is not there.
+- **Decision:**
+  - `CryptoBudget::uncounted` makes a budget that stops at its bounds and counts nothing. The lookup
+    in the span store uses it.
+  - Every other budget counts as ADR-048 says. `CryptoBudget::new` counts. Only a budget that its
+    code makes with `uncounted` counts nothing.
+- **Consequences:**
+  - `dns_dnssec_crypto_limits_total` counts resolutions and forwarded questions only. Where a
+    resolution that follows a declined lookup reaches a bound, the counter counts it.
+  - No metric shows a lookup that reaches its bound. The query then resolves, and the metrics of a
+    resolution show it.

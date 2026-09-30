@@ -72,7 +72,22 @@ pub(crate) struct Link<'e> {
     owner: HashedName,
 }
 
-impl Link<'_> {
+impl<'e> Link<'e> {
+    /// The link of `set` in the chain of `zone`, by the first two steps of the filter of
+    /// [`Chain::new`]. `None` where the set fails one. `usable_nsec3` in `cache::Spans` holds the
+    /// spans to the same four rules, and a change here belongs there too.
+    pub(crate) fn of(set: &'e RecordSet, zone: &Name<'_>) -> Option<Self> {
+        let Some(RData::Nsec3(record)) = set.rdata().first() else {
+            return None;
+        };
+        let known = record.hash_algorithm() == Nsec3Hash::SHA1 && record.flags() <= 1;
+        if !known || record.next_hashed_owner_name().len() != Nsec3::SHA1_LEN {
+            return None;
+        }
+        let owner = Nsec3::hashed_owner(set.name(), zone)?;
+        Some(Self { set, record, owner })
+    }
+
     pub(crate) fn has(&self, rtype: RecordType) -> bool {
         self.record.type_bit_maps().contains(rtype)
     }
@@ -81,9 +96,14 @@ impl Link<'_> {
         self.record.opt_out()
     }
 
+    /// Whether the owner is `hash`.
+    pub(crate) fn matches(&self, hash: &HashedName) -> bool {
+        self.owner == *hash
+    }
+
     /// Whether the hash sorts strictly after the owner and strictly before the next hash. The last
     /// record of the chain wraps to the first.
-    fn covers(&self, hash: &HashedName) -> bool {
+    pub(crate) fn covers(&self, hash: &HashedName) -> bool {
         let next = self.record.next_hashed_owner_name();
         let (owner, next) = (&self.owner[..], next);
         match owner < next {
@@ -133,11 +153,7 @@ impl<'e> Chain<'e> {
         }
         let links: Vec<Link<'e>> = known
             .into_iter()
-            .filter(|(_, record)| record.next_hashed_owner_name().len() == Nsec3::SHA1_LEN)
-            .filter_map(|(set, record)| {
-                let owner = Nsec3::hashed_owner(set.name(), zone)?;
-                Some(Link { set, record, owner })
-            })
+            .filter_map(|(set, _)| Link::of(set, zone))
             .collect();
         let first = links.first().ok_or(Unproven::Missing)?;
         let (salt, iterations) = (first.record.salt(), first.record.iterations());
@@ -163,15 +179,7 @@ impl<'e> Chain<'e> {
     /// The hash of `name`, from the resolution's memo or charged to the budget: one SHA-1 call per
     /// iteration and one more. `Budget` where the budget is spent.
     fn hash(&self, name: &Name<'_>, budget: &mut CryptoBudget) -> Result<HashedName, Unproven> {
-        if let Some(hash) = budget.memo().get(name, self.salt, self.iterations) {
-            return Ok(hash);
-        }
-        budget
-            .hash(u32::from(self.iterations) + 1)
-            .map_err(Unproven::Budget)?;
-        let hash = nsec3_hash(name, self.salt, self.iterations).ok_or(Unproven::Missing)?;
-        budget.memo().insert(name, self.salt, self.iterations, hash);
-        Ok(hash)
+        charged_hash(name, self.salt, self.iterations, budget)
     }
 
     /// The link whose owner is the hash of `name`.
@@ -196,7 +204,7 @@ impl<'e> Chain<'e> {
 
     /// The link whose owner is `hash`.
     fn matched_by(&self, hash: &HashedName) -> Option<Link<'e>> {
-        self.links.iter().copied().find(|link| link.owner == *hash)
+        self.links.iter().copied().find(|link| link.matches(hash))
     }
 
     /// The link that covers `hash`.
@@ -221,20 +229,7 @@ impl<'e> Chain<'e> {
         name: &Name<'_>,
         budget: &mut CryptoBudget,
     ) -> Result<Encloser<'e>, Unproven> {
-        if !name.is_subdomain_of(&self.zone) {
-            return Err(Unproven::Missing);
-        }
-        let mut ancestors: Vec<Name<'static>> = Vec::new();
-        let mut at = name.clone().into_owned();
-        loop {
-            let done = at == self.zone;
-            ancestors.push(at.clone());
-            if done {
-                break;
-            }
-            at = at.parent().ok_or(Unproven::Missing)?.into_owned();
-        }
-        ancestors.reverse();
+        let ancestors = top_down(name, &self.zone)?;
         let mut candidate: Option<(Name<'static>, Link<'e>)> = None;
         for ancestor in ancestors {
             // One hash answers the match and the cover, so the loop costs one hash per ancestor
@@ -266,6 +261,46 @@ impl<'e> Chain<'e> {
             _ => Err(Unproven::Missing),
         }
     }
+}
+
+/// The names from `zone` down to `name`, both included, in the order the top-down search hashes
+/// them. `Missing` where `name` is not in `zone`.
+pub(crate) fn top_down(name: &Name<'_>, zone: &Name<'_>) -> Result<Vec<Name<'static>>, Unproven> {
+    if !name.is_subdomain_of(zone) {
+        return Err(Unproven::Missing);
+    }
+    let mut ancestors: Vec<Name<'static>> = Vec::new();
+    let mut at = name.clone().into_owned();
+    loop {
+        let done = at == *zone;
+        ancestors.push(at.clone());
+        if done {
+            break;
+        }
+        at = at.parent().ok_or(Unproven::Missing)?.into_owned();
+    }
+    ancestors.reverse();
+    Ok(ancestors)
+}
+
+/// The hash of `name`, from the memo of `budget` or charged to it: one SHA-1 call per iteration and
+/// one more. `Budget` where the budget is spent. [`Chain`] and the synthesis from the span store both
+/// hash through here, so a name costs one charge whoever asks for it first.
+pub(crate) fn charged_hash(
+    name: &Name<'_>,
+    salt: &[u8],
+    iterations: u16,
+    budget: &mut CryptoBudget,
+) -> Result<HashedName, Unproven> {
+    if let Some(hash) = budget.memo().get(name, salt, iterations) {
+        return Ok(hash);
+    }
+    budget
+        .hash(u32::from(iterations) + 1)
+        .map_err(Unproven::Budget)?;
+    let hash = nsec3_hash(name, salt, iterations).ok_or(Unproven::Missing)?;
+    budget.memo().insert(name, salt, iterations, hash);
+    Ok(hash)
 }
 
 /// The hash of RFC 5155 section 5: `IH(salt, x, 0) = H(x || salt)`, then
