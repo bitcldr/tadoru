@@ -7,12 +7,12 @@
 
 use std::time::Instant;
 
-use ariadne_core::{Denial, Evidence, Generation, RecordSet, Via};
+use ariadne_core::{Denial, Evidence, Generation, RecordSet, Validation, Via};
 use cache::{Cache, Fill, Span, ZoneSpans};
 use dns_proto::{Name, RData, Rcode, RecordType, Ttl};
 
 use crate::chase::Verdict;
-use crate::denial::{self, Claim, Proof, Unproven};
+use crate::denial::{self, Claim, Plan, Proof, Unproven};
 use crate::nsec3::{self, Link};
 use crate::signature::{CryptoBudget, CryptoLimits};
 
@@ -65,7 +65,88 @@ pub struct Synthesized {
     pub ttl: Ttl,
 }
 
-/// The denial of `qtype` at `name` that the spans of the zone at `apex` prove, or why they do not.
+/// What the spans of a zone prove about a name: a denial, or a wildcard that answers the name.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Synthesis {
+    /// NXDOMAIN or NODATA, whole.
+    Denied(Synthesized),
+    /// No closer name exists, so the wildcard answers. Its records are in the answer cache, and
+    /// not in the spans.
+    Wildcard(Wildcard),
+}
+
+/// A name that a wildcard answers, where the spans prove that no closer name exists
+/// (RFC 4035 section 5.3.4). The spans cannot give the records of the wildcard. The caller reads
+/// the set of the type asked at [`Wildcard::source`] from the answer cache, and
+/// [`Wildcard::answer`] expands it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Wildcard {
+    /// The name asked.
+    name: Name<'static>,
+    /// The type asked.
+    qtype: RecordType,
+    /// The source of synthesis: `*` in front of the closest encloser.
+    source: Name<'static>,
+    /// The zone whose spans proved the claim, which must also have signed the wildcard's set.
+    zone: Name<'static>,
+    /// The spans that prove no closer name exists, each with the least time left as its TTL.
+    proof: Evidence,
+    /// The least time left among the spans of the proof.
+    ttl: Ttl,
+}
+
+impl Wildcard {
+    /// The name whose set answers: `*` in front of the closest encloser.
+    pub fn source(&self) -> &Name<'static> {
+        &self.source
+    }
+
+    /// `set` expanded to the name asked, with the proof, and a TTL no longer than `left` or the
+    /// proof's time left.
+    ///
+    /// The caller gives the set of the type asked at the source, from the answer cache, with the
+    /// state and the time left of its entry. `None` where the set is not Secure, where it is at
+    /// another name or of another type, and where the zone of the proof did not sign it as a
+    /// wildcard of this source. The proof is Secure, and a set of any other state must not borrow
+    /// it.
+    ///
+    /// A CNAME does not synthesize, because the chain it starts is a second question. A DNAME, an
+    /// SOA, an NS and a DS set have no defined meaning at a wildcard (RFC 4592 section 4), so they
+    /// do not synthesize either.
+    pub fn answer(&self, set: &RecordSet, validation: Validation, left: Ttl) -> Option<RecordSet> {
+        let refused = matches!(
+            set.rtype(),
+            RecordType::CNAME
+                | RecordType::DNAME
+                | RecordType::SOA
+                | RecordType::NS
+                | RecordType::DS
+        );
+        if validation != Validation::Secure
+            || set.name() != &self.source
+            || set.rtype() != self.qtype
+            || refused
+        {
+            return None;
+        }
+        let labels = self.source.rrsig_label_count();
+        let signed = !set.signatures().is_empty()
+            && set.signatures().iter().all(|rrsig| {
+                rrsig.signer_name() == &self.zone && usize::from(rrsig.labels()) == labels
+            });
+        if !signed {
+            return None;
+        }
+        let expanded = set.expanded(self.name.clone())?;
+        Some(
+            expanded
+                .with_proof(self.proof.clone())
+                .with_ttl(left.min(self.ttl)),
+        )
+    }
+}
+
+/// What the spans of the zone at `apex` prove about `qtype` at `name`, or why they prove nothing.
 ///
 /// The spans a proof can need are read first. For NSEC they are the one at or before the name, and
 /// the one at or before the source of synthesis that it gives. A zone with no NSEC span is read for
@@ -73,20 +154,24 @@ pub struct Synthesized {
 /// NXDOMAIN and as NODATA. Evidence that proves both claims contradicts itself, so it proves
 /// nothing. An opt-out cover proves nothing absent (RFC 8198 section 5.2).
 ///
-/// A zone with no SOA answers nothing, because a negative answer carries one (RFC 2308 section 6).
-/// The SOA must be one record.
+/// Where neither claim holds, the read can still give a closest encloser. The spans then prove
+/// that no name closer than it exists, as a reply proves a wildcard answer, and the answer is
+/// [`Synthesis::Wildcard`]. The caller reads the wildcard's records from the answer cache.
+///
+/// A denial needs the zone's SOA, because a negative answer carries one (RFC 2308 section 6). The
+/// SOA must be one record.
 ///
 /// The NSEC3 hashes of one lookup charge a budget of [`LOOKUP_HASHES`], not the budget of a
 /// resolution. A lookup past it answers `Budget`, and the query resolves.
 ///
-/// The error says why no denial was made, and it is only a diagnosis. A caller asks upstream after
+/// The error says why nothing was proven, and it is only a diagnosis. A caller asks upstream after
 /// any error, and it never gives the error to `denial::validation`, which maps it to Bogus.
 pub fn synthesize(
     spans: &ZoneSpans<'_>,
     apex: &Name<'static>,
     name: &Name<'_>,
     qtype: RecordType,
-) -> Result<Synthesized, Unproven> {
+) -> Result<Synthesis, Unproven> {
     let mut budget = CryptoBudget::uncounted(CryptoLimits {
         hashes: LOOKUP_HASHES,
         ..CryptoLimits::default()
@@ -101,27 +186,51 @@ fn synthesize_within(
     name: &Name<'_>,
     qtype: RecordType,
     budget: &mut CryptoBudget,
-) -> Result<Synthesized, Unproven> {
+) -> Result<Synthesis, Unproven> {
     if !name.is_subdomain_of(apex) {
-        return Err(Unproven::Missing);
-    }
-    let soa = spans.soa().ok_or(Unproven::Missing)?;
-    if soa.set.count() != 1 {
         return Err(Unproven::Missing);
     }
     // The plans hash through the memo of the same budget, so a name the read hashed costs nothing
     // again.
-    let evidence = match nsec_evidence(spans, name) {
-        Some(evidence) => evidence,
+    let read = match nsec_evidence(spans, name) {
+        Some(read) => read,
         None => nsec3_evidence(spans, apex, name, budget)?,
     };
-    let no_name = denial::plan(Claim::NoName { name }, &evidence, budget);
-    let no_data = denial::plan(Claim::NoData { name, qtype }, &evidence, budget);
+    let evidence = &read.evidence;
+    let no_name = denial::plan(Claim::NoName { name }, evidence, budget);
+    let no_data = denial::plan(Claim::NoData { name, qtype }, evidence, budget);
     let (rcode, plan) = match (no_name, no_data) {
         (Ok(_), Ok(_)) => return Err(Unproven::Contradicted),
         (Ok(plan), Err(_)) => (Rcode::NXDOMAIN, plan),
-        (Err(_), no_data) => (Rcode::NOERROR, no_data?),
+        (Err(_), Ok(plan)) => (Rcode::NOERROR, plan),
+        (Err(no_name), Err(unproven)) => {
+            // A wildcard can answer where the name's denial failed on the wildcard itself or on a
+            // span the store lacks. A cut or a DNAME above the name, or a hash the zone cannot
+            // use, stops it.
+            let wildcard_can_answer = matches!(no_name, Unproven::Contradicted | Unproven::Missing);
+            let Some(encloser) = read.encloser.filter(|_| wildcard_can_answer) else {
+                return Err(unproven);
+            };
+            // The NODATA error stays the diagnosis where no wildcard answers either.
+            return wildcard(apex, name, qtype, &encloser, evidence, budget)
+                .map(Synthesis::Wildcard)
+                .map_err(|_| unproven);
+        }
     };
+    denied(spans, apex, rcode, plan).map(Synthesis::Denied)
+}
+
+/// The denial that `plan` proves, with the zone's SOA.
+fn denied(
+    spans: &ZoneSpans<'_>,
+    apex: &Name<'static>,
+    rcode: Rcode,
+    plan: Plan<'_>,
+) -> Result<Synthesized, Unproven> {
+    let soa = spans.soa().ok_or(Unproven::Missing)?;
+    if soa.set.count() != 1 {
+        return Err(Unproven::Missing);
+    }
     if plan.zone() != apex {
         return Err(Unproven::Missing);
     }
@@ -147,25 +256,73 @@ fn synthesize_within(
     Ok(Synthesized { rcode, denial, ttl })
 }
 
+/// The proof that no name closer than `encloser` exists above `name`, which a wildcard answer
+/// needs. The claim is the one a reply's wildcard answer meets, with the encloser the spans gave
+/// rather than the Labels field of a signature. [`Wildcard::answer`] then holds the set to that
+/// encloser. An opt-out cover gives an answer that is not Secure, so it gives nothing here.
+fn wildcard(
+    apex: &Name<'static>,
+    name: &Name<'_>,
+    qtype: RecordType,
+    encloser: &Name<'static>,
+    evidence: &Evidence,
+    budget: &mut CryptoBudget,
+) -> Result<Wildcard, Unproven> {
+    let claim = Claim::Wildcard {
+        name,
+        closest_encloser: encloser,
+    };
+    let plan = denial::plan(claim, evidence, budget)?;
+    if plan.zone() != apex {
+        return Err(Unproven::Missing);
+    }
+    let used: Vec<RecordSet> = plan.uses().iter().map(|set| (*set).clone()).collect();
+    let ttl = match plan.recalled()? {
+        Proof::Proven { ttl } => ttl,
+        Proof::OptOut { .. } => return Err(Unproven::Missing),
+    };
+    let used = used.into_iter().map(|set| set.with_ttl(ttl)).collect();
+    let proof = Evidence::new(used, Vec::new()).ok_or(Unproven::Missing)?;
+    Ok(Wildcard {
+        name: name.clone().into_owned(),
+        qtype,
+        source: encloser.wildcard_child().ok_or(Unproven::Missing)?,
+        zone: apex.clone(),
+        proof,
+        ttl,
+    })
+}
+
+/// The spans a lookup read, and the closest encloser they give where one covers a name below it.
+struct Read {
+    evidence: Evidence,
+    /// `None` where no span covers the name or an ancestor, such as a match of the name itself.
+    encloser: Option<Name<'static>>,
+}
+
 /// The NSEC spans a proof about `name` can use: the span at or before the name, and the span at
 /// or before the source of synthesis of the encloser the first one gives. `None` where the zone
 /// holds no NSEC span that lives.
-fn nsec_evidence(spans: &ZoneSpans<'_>, name: &Name<'_>) -> Option<Evidence> {
+fn nsec_evidence(spans: &ZoneSpans<'_>, name: &Name<'_>) -> Option<Read> {
     let at = spans.nsec_at_or_before(name)?;
     let mut sets = vec![with_time_left(at)];
+    let mut encloser = None;
     if let Some(RData::Nsec(nsec)) = at.set.rdata().first()
         && at.set.name() != name
-        && let Some(source) = denial::wildcard_of(&denial::encloser_of(
-            name,
-            at.set.name(),
-            &nsec.next_domain_name,
-        ))
-        && let Some(wildcard) = spans.nsec_at_or_before(&source)
-        && !std::ptr::eq(wildcard.set, at.set)
     {
-        sets.push(with_time_left(wildcard));
+        let closest = denial::encloser_of(name, at.set.name(), &nsec.next_domain_name);
+        if let Some(source) = closest.wildcard_child()
+            && let Some(wildcard) = spans.nsec_at_or_before(&source)
+            && !std::ptr::eq(wildcard.set, at.set)
+        {
+            sets.push(with_time_left(wildcard));
+        }
+        encloser = Some(closest);
     }
-    Evidence::new(sets, Vec::new())
+    Some(Read {
+        evidence: Evidence::new(sets, Vec::new())?,
+        encloser,
+    })
 }
 
 /// The NSEC3 spans a proof about `name` can use, found by the top-down search of
@@ -187,7 +344,7 @@ fn nsec3_evidence(
     apex: &Name<'static>,
     name: &Name<'_>,
     budget: &mut CryptoBudget,
-) -> Result<Evidence, Unproven> {
+) -> Result<Read, Unproven> {
     let (iterations, salt) = spans.nsec3_parameters().ok_or(Unproven::Missing)?;
     let mut read = Nsec3Read {
         spans,
@@ -197,11 +354,19 @@ fn nsec3_evidence(
         kept: Vec::new(),
     };
     let mut candidate = None;
+    let mut encloser = None;
     for ancestor in nsec3::top_down(name, apex)? {
         match read.hashed(&ancestor, budget)? {
-            Found::Match => candidate = Some(ancestor),
+            Found::Match { cut } => candidate = Some((ancestor, cut)),
             Found::Cover => {
-                if let Some(source) = candidate.as_ref().and_then(denial::wildcard_of) {
+                // The closest encloser is the parent of the covered name. Below a cut or a DNAME,
+                // no wildcard is the zone's (RFC 6840 section 4.1), so nothing encloses there.
+                encloser = candidate
+                    .filter(|(matched, cut)| {
+                        !cut && ancestor.parent().is_some_and(|parent| parent == *matched)
+                    })
+                    .map(|(matched, _)| matched);
+                if let Some(source) = encloser.as_ref().and_then(Name::wildcard_child) {
                     read.hashed(&source, budget)?;
                 }
                 break;
@@ -210,13 +375,19 @@ fn nsec3_evidence(
         }
     }
     let sets = read.kept.into_iter().map(with_time_left).collect();
-    Evidence::new(sets, Vec::new()).ok_or(Unproven::Missing)
+    Ok(Read {
+        evidence: Evidence::new(sets, Vec::new()).ok_or(Unproven::Missing)?,
+        encloser,
+    })
 }
 
 /// What the span at or before a hash is to that hash.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Found {
-    Match,
+    /// `cut` where the span has DNAME set, or NS set without SOA.
+    Match {
+        cut: bool,
+    },
     Cover,
     /// The span neither matches nor covers the hash. The store holds only the spans that proofs
     /// used, so a hash can fall in a gap. A span that is no link of the zone's chain is `Neither`
@@ -242,7 +413,10 @@ impl Nsec3Read<'_, '_> {
             return Ok(Found::Neither);
         };
         let found = match Link::of(span.set, self.apex) {
-            Some(link) if link.matches(&hash) => Found::Match,
+            Some(link) if link.matches(&hash) => Found::Match {
+                cut: link.has(RecordType::DNAME)
+                    || (link.has(RecordType::NS) && !link.has(RecordType::SOA)),
+            },
             Some(link) if link.covers(&hash) => Found::Cover,
             _ => return Ok(Found::Neither),
         };
@@ -393,6 +567,7 @@ mod tests {
         synthesized_in(cache, "example.com", asked, qtype, now)
     }
 
+    /// The denial the spans prove. A wildcard answer fails the test that asked for a denial.
     fn synthesized_in(
         cache: &Cache,
         apex: &str,
@@ -400,6 +575,19 @@ mod tests {
         qtype: RecordType,
         now: Instant,
     ) -> Result<Synthesized, Unproven> {
+        match synthesis_in(cache, apex, asked, qtype, now)? {
+            Synthesis::Denied(denied) => Ok(denied),
+            Synthesis::Wildcard(wildcard) => panic!("a wildcard answers: {wildcard:?}"),
+        }
+    }
+
+    fn synthesis_in(
+        cache: &Cache,
+        apex: &str,
+        asked: &str,
+        qtype: RecordType,
+        now: Instant,
+    ) -> Result<Synthesis, Unproven> {
         let apex = name(apex);
         let asked = name(asked);
         cache
@@ -412,6 +600,52 @@ mod tests {
                 |spans| synthesize(&spans, &apex, &asked, qtype),
             )
             .expect("the zone is held")
+    }
+
+    /// The wildcard that answers, where the spans prove one.
+    fn wildcard_in(
+        cache: &Cache,
+        apex: &str,
+        asked: &str,
+        qtype: RecordType,
+        now: Instant,
+    ) -> Wildcard {
+        match synthesis_in(cache, apex, asked, qtype, now) {
+            Ok(Synthesis::Wildcard(wildcard)) => wildcard,
+            other => panic!("no wildcard answers: {other:?}"),
+        }
+    }
+
+    /// A set of `rdata` at `owner`, signed by `signer` with the Labels field `labels`, as the answer
+    /// cache holds the set of a wildcard.
+    fn at_source(owner: &str, rdata: RData<'static>, signer: &str, labels: u8) -> RecordSet {
+        let record = Record::new(name(owner), Class::IN, ttl(600), rdata);
+        let rrsig = Rrsig::new(
+            record.record_type(),
+            Algorithm::ED25519,
+            labels,
+            600,
+            WALL + DAY,
+            WALL - DAY,
+            7,
+            name(signer),
+            vec![1; 64],
+        );
+        let signature = Record::new(name(owner), Class::IN, ttl(600), RData::Rrsig(rrsig));
+        RecordSet::new(vec![record])
+            .unwrap()
+            .with_signatures(vec![signature])
+            .unwrap()
+    }
+
+    fn text(value: &str) -> RData<'static> {
+        let mut encoded = vec![u8::try_from(value.len()).expect("a short string")];
+        encoded.extend_from_slice(value.as_bytes());
+        RData::Txt(
+            dns_proto::TxtData::new(&encoded)
+                .expect("valid encoding")
+                .into_owned(),
+        )
     }
 
     /// The owners of the spans a denial carries, in its order.
@@ -474,18 +708,131 @@ mod tests {
     }
 
     /// A name a wildcard answers is NODATA where the wildcard lacks the type. Where it holds the
-    /// type, the answer is the wildcard's records, which spans cannot give.
+    /// type, the spans prove that no closer name exists, and the wildcard's records answer.
     #[test]
-    fn a_wildcard_gives_nodata_or_nothing() {
+    fn a_wildcard_gives_nodata_or_its_source() {
         let now = Instant::now();
         let cache = filled(now);
         let found = synthesized(&cache, "q.w.example.com", RecordType::A, now).unwrap();
         assert_eq!(found.rcode, Rcode::NOERROR);
         assert_eq!(owners(&found), ["*.w.example.com."]);
-        assert_eq!(
-            synthesized(&cache, "q.w.example.com", RecordType::TXT, now),
-            Err(Unproven::Contradicted)
+        let wildcard = wildcard_in(
+            &cache,
+            "example.com",
+            "q.w.example.com",
+            RecordType::TXT,
+            now,
         );
+        assert_eq!(wildcard.source(), &name("*.w.example.com"));
+    }
+
+    /// The set at the source expands to the name asked, with its signature and with the span that
+    /// covers the next closer name as its proof. It lives no longer than the proof or its time left
+    /// in the answer cache.
+    #[test]
+    fn a_wildcard_answer_expands_its_source() {
+        let now = Instant::now();
+        let cache = filled(now);
+        let wildcard = wildcard_in(
+            &cache,
+            "example.com",
+            "q.w.example.com",
+            RecordType::TXT,
+            now,
+        );
+        let source = at_source("*.w.example.com", text("hi"), "example.com", 3);
+        let answer = wildcard
+            .answer(&source, Validation::Secure, ttl(900))
+            .unwrap();
+        assert_eq!(answer.name(), &name("q.w.example.com"));
+        assert_eq!(answer.rdata(), source.rdata());
+        assert_eq!(answer.signatures(), source.signatures());
+        assert_eq!(answer.ttl(), ttl(300), "the span lives 300 seconds");
+        let proof = answer.proof().unwrap().sets();
+        let owners: Vec<String> = proof.iter().map(|set| set.name().to_string()).collect();
+        assert_eq!(owners, ["*.w.example.com."]);
+        assert_eq!(
+            wildcard
+                .answer(&source, Validation::Secure, ttl(60))
+                .unwrap()
+                .ttl(),
+            ttl(60)
+        );
+        // A name two labels under the wildcard has the same next closer name.
+        let deeper = wildcard_in(
+            &cache,
+            "example.com",
+            "a.q.w.example.com",
+            RecordType::TXT,
+            now,
+        );
+        let answer = deeper
+            .answer(&source, Validation::Secure, ttl(900))
+            .unwrap();
+        assert_eq!(answer.name(), &name("a.q.w.example.com"));
+    }
+
+    /// The set must be the one the proof is about: at the source, of the type asked, and signed by
+    /// the zone as a wildcard of that source. A CNAME does not synthesize.
+    #[test]
+    fn a_wildcard_answers_with_its_own_set_alone() {
+        let now = Instant::now();
+        let cache = filled(now);
+        let wildcard = wildcard_in(
+            &cache,
+            "example.com",
+            "q.w.example.com",
+            RecordType::TXT,
+            now,
+        );
+        let refused = [
+            (
+                "another name",
+                at_source("*.x.example.com", text("hi"), "example.com", 3),
+            ),
+            ("another type", {
+                let address = RData::A(std::net::Ipv4Addr::new(192, 0, 2, 1));
+                at_source("*.w.example.com", address, "example.com", 3)
+            }),
+            (
+                "another signer",
+                at_source("*.w.example.com", text("hi"), "w.example.com", 3),
+            ),
+            (
+                "another label count",
+                at_source("*.w.example.com", text("hi"), "example.com", 2),
+            ),
+            ("no signature", {
+                let record = Record::new(name("*.w.example.com"), Class::IN, ttl(600), text("hi"));
+                RecordSet::new(vec![record]).unwrap()
+            }),
+        ];
+        for (why, set) in refused {
+            assert_eq!(
+                wildcard.answer(&set, Validation::Secure, ttl(900)),
+                None,
+                "{why}"
+            );
+        }
+        // The proof is Secure, and a set of another state does not borrow it.
+        let source = at_source("*.w.example.com", text("hi"), "example.com", 3);
+        for state in [
+            Validation::Insecure(ariadne_core::Unsigned::Proved),
+            Validation::Unchecked,
+        ] {
+            assert_eq!(wildcard.answer(&source, state, ttl(900)), None, "{state:?}");
+        }
+        // The zone holds no wildcard CNAME or NS, so the test asks the wildcard for each.
+        let target = || name("elsewhere.example.net");
+        for rdata in [RData::Cname(target()), RData::Ns(target())] {
+            let set = at_source("*.w.example.com", rdata, "example.com", 3);
+            let asked = Wildcard {
+                qtype: set.rtype(),
+                ..wildcard.clone()
+            };
+            let refused = asked.answer(&set, Validation::Secure, ttl(900));
+            assert_eq!(refused, None, "a wildcard {}", set.rtype());
+        }
     }
 
     /// Below a DNAME the name is rewritten, and below a cut another zone answers. The spans of the
@@ -504,16 +851,22 @@ mod tests {
     }
 
     /// A proof needs every span it names. Without the span that covers `*.example.com`, a covered
-    /// name proves nothing. Without an SOA, nothing answers at all.
+    /// name is not NXDOMAIN. Without an SOA, no denial answers.
     #[test]
     fn a_missing_span_or_soa_proves_nothing() {
         let now = Instant::now();
         let cache = cache();
         fill(&cache, &zone()[1..], Some(&soa(3600)), now);
-        assert_eq!(
-            synthesized(&cache, "nope.example.com", RecordType::A, now),
-            Err(Unproven::Missing)
+        // Without the span at the apex, nothing proves that `*.example.com` does not exist. The
+        // spans still prove that no closer name exists, so the answer cache decides.
+        let wildcard = wildcard_in(
+            &cache,
+            "example.com",
+            "nope.example.com",
+            RecordType::A,
+            now,
         );
+        assert_eq!(wildcard.source(), &name("*.example.com"));
         let bare = self::cache();
         fill(&bare, &zone(), None, now);
         assert_eq!(
@@ -691,10 +1044,41 @@ mod tests {
         assert_eq!(owners.len(), 3, "{owners:?}");
         assert!(owners.contains(&"k8udemvp1j2f7eg6jebps17vp3n8i58h.example.".to_string()));
         assert!(owners.contains(&"r53bq7cc2uvmubfu5ocmm6pers9tk9en.example.".to_string()));
+    }
+
+    /// A name under `*.w.example` of a type the wildcard holds: the spans prove that no closer
+    /// name exists with the cover of the next closer name `z.w.example`, which is RFC 5155 section
+    /// 7.2.6. The four hashes of the read cost 52 calls. An opt-out cover gives an answer that is
+    /// not Secure, so the opt-out zone gives nothing.
+    #[test]
+    fn a_wildcard_answer_from_nsec3() {
+        let now = Instant::now();
+        let cache = rfc_5155(0, 12, now);
+        let wildcard = wildcard_in(&cache, "example", "z.w.example", RecordType::MX, now);
+        assert_eq!(wildcard.source(), &name("*.w.example"));
+        let exchange = RData::Mx {
+            preference: 1,
+            exchange: name("ai.example"),
+        };
+        let source = at_source("*.w.example", exchange, "example", 2);
+        let answer = wildcard
+            .answer(&source, Validation::Secure, ttl(900))
+            .unwrap();
+        assert_eq!(answer.name(), &name("z.w.example"));
+        let proof = answer.proof().unwrap().sets();
+        assert_eq!(proof.len(), 1, "the cover of the next closer name");
         assert_eq!(
-            nsec3_synthesized(&cache, "z.w.example", RecordType::MX, now),
-            Err(Unproven::Contradicted)
+            proof[0].name(),
+            &name("q04jkcevqvmu85r014c7dkba38o0ji5r.example")
         );
+        // A name two labels under the wildcard needs a fifth hash, which passes the bound of 64
+        // calls, so its query resolves.
+        assert!(matches!(
+            synthesis_in(&cache, "example", "a.z.w.example", RecordType::MX, now),
+            Err(Unproven::Budget(_))
+        ));
+        let opt_out = rfc_5155(1, 12, now);
+        assert!(synthesis_in(&opt_out, "example", "z.w.example", RecordType::MX, now).is_err());
     }
 
     /// An opt-out cover proves nothing absent (RFC 8198 section 5.2), so a covered name answers
@@ -727,7 +1111,10 @@ mod tests {
             WALL,
             |spans| synthesize_within(&spans, &apex, &asked, RecordType::A, &mut budget),
         );
-        assert_eq!(found.unwrap().unwrap().rcode, Rcode::NXDOMAIN);
+        let Ok(Synthesis::Denied(found)) = found.unwrap() else {
+            panic!("a denial");
+        };
+        assert_eq!(found.rcode, Rcode::NXDOMAIN);
         assert_eq!(budget.hashes(), 3 * 13);
     }
 
