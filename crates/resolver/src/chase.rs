@@ -170,7 +170,9 @@ pub struct Judged {
     /// `None` for the denial of a whole name.
     pub rtype: Option<RecordType>,
     pub validation: Validation,
-    /// The TTL RFC 4035 section 5.3.3 allows, for a Secure set. `None` otherwise.
+    /// The TTL that the records and the signatures of the set allow (RFC 4035 section 5.3.3 for
+    /// a Secure set). An opt-out denial or answer has one too, so that its entry does not outlive
+    /// the proof stored with it. `None` otherwise.
     pub ttl: Option<Ttl>,
     /// The negative trust anchor that took the set out of validation, as it stood then. The answer
     /// names it even where the entry ended before the answer went out.
@@ -538,8 +540,9 @@ impl Chase {
             debug_assert!(!proof.is_empty(), "a checked wildcard claim used no set");
             match checked {
                 Proof::Proven { ttl: proved } => ttl = ttl.min(proved),
-                Proof::OptOut { .. } => {
-                    return Ok((Validation::Insecure(Unsigned::OptOut), None, proof));
+                Proof::OptOut { ttl: proved } => {
+                    let ttl = cap(ttl.min(proved), expires_at, now, trust.wall);
+                    return Ok((Validation::Insecure(Unsigned::OptOut), Some(ttl), proof));
                 }
             }
         }
@@ -679,9 +682,11 @@ impl Chase {
             Ok(proved) => proved,
             Err(state) => return Ok((state, None)),
         };
-        let ttl = match proof {
-            Proof::OptOut { .. } => return Ok((Validation::Insecure(Unsigned::OptOut), None)),
-            Proof::Proven { ttl } => ttl,
+        // An opt-out proof is Insecure, and it still lives no longer than its records do. The SOA
+        // check below replaces that state where the SOA signature fails, as for a proven proof.
+        let (state, ttl) = match proof {
+            Proof::Proven { ttl } => (Validation::Secure, ttl),
+            Proof::OptOut { ttl } => (Validation::Insecure(Unsigned::OptOut), ttl),
         };
         // The SOA of the proof's zone gives the RFC 2308 lifetime, and its signature is checked
         // with the same keys. An SOA of another zone proves nothing, and the proof's lifetime
@@ -693,10 +698,7 @@ impl Chase {
             },
             None => ttl,
         };
-        Ok((
-            Validation::Secure,
-            Some(cap(ttl, expires_at, now, trust.wall)),
-        ))
+        Ok((state, Some(cap(ttl, expires_at, now, trust.wall))))
     }
 
     /// Establish the zone of a proof, then plan and check it with that zone's keys. The outer
@@ -1559,7 +1561,9 @@ mod tests {
     use super::*;
     use crate::delegation::{Delegation, Known, Source};
     use ariadne_core::NegativeAnchor;
-    use dns_proto::{DigestType, Ds, Nsec, Opcode, Soa, TypeBitmap, UnknownRdata};
+    use dns_proto::{
+        DigestType, Ds, Nsec, Nsec3, Nsec3Hash, Opcode, Soa, TypeBitmap, UnknownRdata,
+    };
     use std::time::UNIX_EPOCH;
 
     use super::testing::{NOW, Signed};
@@ -1603,6 +1607,23 @@ mod tests {
                 type_bit_maps: TypeBitmap::from_types(&all),
             }),
         )
+    }
+
+    /// An NSEC3 record of the RFC 5155 appendix A zone, with a TTL of 60 seconds. `owner` and
+    /// `next` are hashes in base32hex.
+    fn nsec3(flags: u8, owner: &str, next: &str, types: &[RecordType]) -> Record<'static> {
+        let next = crate::nsec3::decode_base32hex(next.as_bytes()).unwrap();
+        let data = Nsec3::new(
+            Nsec3Hash::SHA1,
+            flags,
+            12,
+            vec![0xAA, 0xBB, 0xCC, 0xDD],
+            next,
+            TypeBitmap::from_types(types),
+        )
+        .unwrap();
+        let owner = name(&format!("{owner}.example"));
+        Record::new(owner, Class::IN, Ttl::new(60).unwrap(), RData::Nsec3(data))
     }
 
     fn dname(owner: &str, target: &str) -> Record<'static> {
@@ -2194,6 +2215,61 @@ mod tests {
         assert_eq!(verdict.validation, Validation::Bogus(Fault::NsecMissing));
     }
 
+    /// The NXDOMAIN of RFC 5155 appendix B.1, with NSEC3 records that live 60 seconds, less than
+    /// the 300 of the SOA. The denial lives 60 seconds with opt-out and without it.
+    #[test]
+    fn an_opt_out_denial_lives_as_long_as_its_proof() {
+        let world = World::new();
+        for (flags, state) in [
+            (1, Validation::Insecure(Unsigned::OptOut)),
+            (0, Validation::Secure),
+        ] {
+            let mut authority = world.example.sign(vec![soa("example")]);
+            for (owner, next, types) in [
+                (
+                    "0p9mhaveqvm6t7vbl5lop2u3t2rp3tom",
+                    "2t7b4g4vsa5smi47k61mv5bv1a22bojr",
+                    &[RecordType::SOA, RecordType::NS, RecordType::DNSKEY][..],
+                ),
+                (
+                    "35mthgpgcu1qg68fab165klnsnk3dpvl",
+                    "b4um86eghhds6nea196smvmlo4ors995",
+                    &[RecordType::NS, RecordType::DS][..],
+                ),
+                (
+                    "b4um86eghhds6nea196smvmlo4ors995",
+                    "gjeqe526plbf1g8mklp59enfd789njgi",
+                    &[RecordType::MX][..],
+                ),
+            ] {
+                authority.extend(world.example.sign(vec![nsec3(flags, owner, next, types)]));
+            }
+            let denial = message(
+                "a.c.x.w.example",
+                RecordType::A,
+                Rcode::NXDOMAIN,
+                vec![],
+                authority,
+            );
+            let (verdict, _) = world.judge(&denial, Speaker::Zone(name("example")));
+            assert_eq!(verdict.validation, state, "flags {flags}");
+            assert_eq!(verdict.sets[0].rtype, None, "the whole name");
+            assert_eq!(verdict.sets[0].ttl, Ttl::new(60), "flags {flags}");
+
+            // An SOA that its signature does not cover makes the denial Bogus, opt-out or not.
+            let mut changed = denial;
+            if let RData::Soa(data) = &mut changed.authorities[0].rdata {
+                data.serial = 2;
+            }
+            let (verdict, _) = world.judge(&changed, Speaker::Zone(name("example")));
+            assert_eq!(
+                verdict.validation,
+                Validation::Bogus(Fault::Signature),
+                "flags {flags}"
+            );
+        }
+    }
+
     /// A wildcard answer is Secure only with the proof that no closer name exists.
     #[test]
     fn a_wildcard_answer_needs_its_proof() {
@@ -2234,6 +2310,41 @@ mod tests {
         assert_eq!(proof.sets().len(), 1);
         assert_eq!(proof.sets()[0].name(), &name("www.example"));
         assert_eq!(proof.sets()[0].signatures().len(), 1);
+    }
+
+    /// The wildcard answer of RFC 5155 appendix B.4: a.z.w.example from *.w.example. An opt-out
+    /// record covers the next closer name, so the answer is Insecure. It lives 60 seconds, as its
+    /// proof does, and not the 3600 of its A record.
+    #[test]
+    fn an_opt_out_wildcard_answer_lives_as_long_as_its_proof() {
+        let world = World::new();
+        let expanded: Vec<Record<'static>> = world
+            .example
+            .sign(vec![a("*.w.example")])
+            .into_iter()
+            .map(|mut record| {
+                record.name = name("a.z.w.example");
+                record
+            })
+            .collect();
+        let proof = world.example.sign(vec![nsec3(
+            1,
+            "q04jkcevqvmu85r014c7dkba38o0ji5r",
+            "r53bq7cc2uvmubfu5ocmm6pers9tk9en",
+            &[RecordType::A],
+        )]);
+        let reply = message(
+            "a.z.w.example",
+            RecordType::A,
+            Rcode::NOERROR,
+            expanded,
+            proof,
+        );
+        let (verdict, _) = world.judge(&reply, Speaker::Zone(name("example")));
+        assert_eq!(verdict.validation, Validation::Insecure(Unsigned::OptOut));
+        assert_eq!(verdict.sets.len(), 1);
+        assert_eq!(verdict.sets[0].ttl, Ttl::new(60));
+        assert_eq!(verdict.sets[0].proof.sets().len(), 1);
     }
 
     /// A CNAME that a signed DNAME made carries no signature, and takes the DNAME's state.
