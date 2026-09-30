@@ -1893,6 +1893,10 @@ impl DnsService {
         // The same rule per suffix, matched by suffix rather than by place in the file
         // (`04-blocking-and-first-deploy/12-reverse-forwarding.md`).
         let by_suffix = build_suffix_forwarders(&settings, Some(&running));
+        let aggressive = settings
+            .dnssec
+            .as_ref()
+            .is_some_and(|validator| validator.aggressive);
 
         self.policy.store(Arc::new(Policy {
             revision,
@@ -1914,6 +1918,12 @@ impl DnsService {
         // and the bound of the store removes it.
         if cache_generation != running.cache_generation {
             self.cache.retire_spans(cache_generation);
+        }
+        // `aggressive_nsec` moves no generation, so turning it off empties the store here. A proof
+        // in flight can still write one zone after this, and nothing reads it while the setting is
+        // off. A later reload that turns it on reads such a zone as it reads any other.
+        if !aggressive {
+            self.cache.clear_spans();
         }
     }
 
@@ -3786,8 +3796,9 @@ impl DnsService {
         // the reach for every route. A forwarded NXDOMAIN carries no proof of the zone that said
         // it, so the forwarding mode reads the name alone.
         //
-        // Where this route validates and the clock gate trusts the wall clock, the spans of proven
-        // denials answer a miss in either mode (`07-dnssec-validation/03-denial-of-existence.md`).
+        // Where this route validates, `aggressive_nsec` is on and the clock gate trusts the wall
+        // clock, the spans of proven denials answer a miss in either mode
+        // (`07-dnssec-validation/03-denial-of-existence.md`).
         // A span lives up to three hours. A clock set back past the floor in that time is `Wrong`,
         // and `Wall::checked_seconds` gives it no seconds, so it reads none of the spans.
         let now = Instant::now();
@@ -3796,6 +3807,7 @@ impl DnsService {
         let negative = forwarder
             .validator
             .as_ref()
+            .filter(|validator| validator.aggressive)
             .map(|validator| (validator, validator.negative.load()));
         let aggressive = negative.as_ref().and_then(|(validator, negative)| {
             let wall = validator.wall(&request.question.name, system_time, now);
@@ -3982,8 +3994,13 @@ impl DnsService {
                 .deny(policy.cache_generation, denial, kept, arrived);
         }
         // The NSEC and NSEC3 sets that proved a denial answer later names of their zone. The chase
-        // gives them only for a proof that held against a trusted clock.
+        // gives them only for a proof that held against a trusted clock. With `aggressive_nsec`
+        // off, the store stays empty.
         if let Some(verdict) = &answer.verdict
+            && forwarder
+                .validator
+                .as_ref()
+                .is_some_and(|validator| validator.aggressive)
             && unflushed()
         {
             let via = forwarder.via();
@@ -12084,6 +12101,7 @@ mod tests {
             negative: Arc::default(),
             support: resolver::Support::default(),
             failure_ttl: Duration::from_secs(60),
+            aggressive: true,
         })
     }
 
@@ -12311,6 +12329,93 @@ mod tests {
             before,
             "no question went upstream"
         );
+    }
+
+    /// A reload that turns `aggressive_nsec` off empties the span store and keeps the cache
+    /// generation, because no answer in the cache depends on it. The denial it holds still
+    /// answers its own name. A second name in the gap then goes upstream, and its proof fills no
+    /// span (`07-dnssec-validation/03-denial-of-existence.md`).
+    #[tokio::test]
+    async fn aggressive_nsec_off_asks_upstream_and_keeps_the_cache() {
+        let (local, asked, anchor) = signed_denying().await;
+        let with = |aggressive: bool| Settings {
+            forwarding: Forwarding::to(vec![Upstream::udp([local])]),
+            dnssec: Some(Arc::new(resolver::Validator {
+                aggressive,
+                ..resolver::Validator::clone(&validating(anchor.clone()))
+            })),
+            ..settings()
+        };
+        let service = DnsService::new().built_with(with(true));
+        let nx = query_for(b"\x02nx\x07example\x00", RecordType::A);
+        assert_eq!(answer_from(&service, &nx).await.rcode(), Rcode::NXDOMAIN);
+        assert_eq!(service.cache.span_zones(), 1);
+        let generation = service.cache_generation();
+
+        let off = with(false);
+        assert!(!service.moves_cache_generation(&off));
+        service.reload(2, off);
+        assert_eq!(service.cache_generation(), generation);
+        assert_eq!(service.cache.span_zones(), 0, "the store is empty");
+        let before = asked.lock().unwrap().len();
+        assert_eq!(answer_from(&service, &nx).await.rcode(), Rcode::NXDOMAIN);
+        assert_eq!(
+            asked.lock().unwrap().len(),
+            before,
+            "the cache kept the denial"
+        );
+
+        let other = query_for(b"\x05other\x07example\x00", RecordType::A);
+        assert_eq!(answer_from(&service, &other).await.rcode(), Rcode::NXDOMAIN);
+        assert!(
+            asked.lock().unwrap().len() > before,
+            "the name went upstream"
+        );
+        assert_eq!(service.cache.span_zones(), 0, "no span was written");
+    }
+
+    /// With `aggressive_nsec` off, a span in the store answers nothing. A proof in flight across
+    /// the reload that turned it off writes such a span. Here a second service fills it in the
+    /// cache the two share, and it answers again once the setting is on.
+    #[tokio::test]
+    async fn aggressive_nsec_off_reads_no_span() {
+        let (local, asked, anchor) = signed_denying().await;
+        let cache = Arc::new(Cache::new(
+            TtlLimits::default(),
+            cache::StaleLimits::OFF,
+            Cache::DEFAULT_BYTES,
+        ));
+        let with = |aggressive: bool| {
+            DnsService::new()
+                .with_cache(Arc::clone(&cache))
+                .built_with(Settings {
+                    forwarding: Forwarding::to(vec![Upstream::udp([local])]),
+                    dnssec: Some(Arc::new(resolver::Validator {
+                        aggressive,
+                        ..resolver::Validator::clone(&validating(anchor.clone()))
+                    })),
+                    ..settings()
+                })
+        };
+        let (on, off) = (with(true), with(false));
+        assert_eq!(on.cache_generation(), off.cache_generation());
+        let nx = query_for(b"\x02nx\x07example\x00", RecordType::A);
+        assert_eq!(answer_from(&on, &nx).await.rcode(), Rcode::NXDOMAIN);
+        assert_eq!(cache.span_zones(), 1);
+
+        let before = asked.lock().unwrap().len();
+        let other = query_for(b"\x05other\x07example\x00", RecordType::A);
+        assert_eq!(answer_from(&off, &other).await.rcode(), Rcode::NXDOMAIN);
+        assert!(
+            asked.lock().unwrap().len() > before,
+            "the name went upstream"
+        );
+
+        // With the setting on again, the same span answers a third name from the cache.
+        let before = asked.lock().unwrap().len();
+        let third = query_for(b"\x05third\x07example\x00", RecordType::A);
+        assert_eq!(answer_from(&on, &third).await.rcode(), Rcode::NXDOMAIN);
+        assert_eq!(asked.lock().unwrap().len(), before, "the span answered");
     }
 
     /// The probe names the route whose `. DNSKEY` answer carries no signature, and reports nothing

@@ -2135,6 +2135,7 @@ mod tests {
 
         /// A proven denial of an ancestor answers a longer name with the ancestor's proof and its
         /// state, so a client that set DO can check the denial itself (RFC 8020 with RFC 4035).
+        /// It reads no span, as with `aggressive_nsec` off, because the reach is not RFC 8198.
         #[test]
         fn a_proven_denial_above_answers_with_its_proof() {
             let now = Instant::now();
