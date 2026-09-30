@@ -8,7 +8,7 @@
 //! See `docs/02-forwarder-and-cache/01-upstream-client.md`.
 
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicU32, AtomicUsize, Ordering};
 use std::time::Duration;
 
 use dns_proto::{Edns, Message, Name, Question, Rcode, RecordType};
@@ -117,6 +117,29 @@ impl Exchange {
             queries: 0,
             reply: Err(error),
         }
+    }
+}
+
+/// The queries an exchange sent so far, counted before each one leaves.
+///
+/// A hedge drops the exchange that lost while it still waits, and a dropped exchange returns no
+/// [`Exchange`] to read its cost from. The count here is what it sent up to the drop. The first
+/// version charged such a loser [`Exchange::MOST_QUERIES`] whatever it sent. On a network where
+/// IPv6 answers nothing, each unmeasured server then cost five queries rather than two, and a
+/// cold `www.msn.com` reached the bound of 64.
+///
+/// Atomic, because the future that holds it must be `Send`. Nothing reads it while it is written.
+#[derive(Debug, Default)]
+pub struct Sends(AtomicU32);
+
+impl Sends {
+    fn add(&self, queries: u32) {
+        self.0.fetch_add(queries, Ordering::Relaxed);
+    }
+
+    /// The queries counted so far. Where the exchange finished, this is its [`Exchange::queries`].
+    pub fn count(&self) -> u32 {
+        self.0.load(Ordering::Relaxed)
     }
 }
 
@@ -405,6 +428,32 @@ impl UpstreamClient {
         recursion: Recursion,
         on_mismatch: OnMismatch,
     ) -> Exchange {
+        let sends = Sends::default();
+        self.exchange_counted(
+            request,
+            protocol,
+            address,
+            deadline,
+            recursion,
+            on_mismatch,
+            &sends,
+        )
+        .await
+    }
+
+    /// The same, counting each query into `sends` before it leaves. For a caller that can drop the
+    /// exchange before it finishes, which is the loser of a hedge.
+    #[allow(clippy::too_many_arguments)]
+    pub async fn exchange_counted(
+        &self,
+        request: &Request<'_>,
+        protocol: UpstreamProtocol,
+        address: &UpstreamAddress,
+        deadline: Instant,
+        recursion: Recursion,
+        on_mismatch: OnMismatch,
+        sends: &Sends,
+    ) -> Exchange {
         let sending = Sending {
             payload_size: self.payload_size,
             edns: self.edns,
@@ -417,7 +466,9 @@ impl UpstreamClient {
             .as_ref()
             .is_some_and(|marks| marks.randomises(target, std::time::Instant::now()));
         let spent = self
-            .attempt(request, protocol, address, deadline, sending, randomise)
+            .attempt(
+                request, protocol, address, deadline, sending, randomise, sends,
+            )
             .await;
 
         // A reply in another case. A mismatch over a stream marks the server, because only the
@@ -436,7 +487,7 @@ impl UpstreamClient {
             // The case sequence spent up to three, and the retry without an OPT record below would
             // pass the four one exchange may charge.
             let rest = self
-                .settle(request, address, deadline, sending, marks, stream)
+                .settle(request, address, deadline, sending, marks, stream, sends)
                 .await;
             return Exchange {
                 queries: spent.queries + rest.queries,
@@ -471,7 +522,9 @@ impl UpstreamClient {
                 ..sending
             };
             let mut retry = self
-                .attempt(request, protocol, address, deadline, plain, randomise)
+                .attempt(
+                    request, protocol, address, deadline, plain, randomise, sends,
+                )
                 .await;
             // A server that refuses the OPT record and rewrites the case. Its sequence runs without
             // the OPT record, which is two queries more, so the exchange still charges four at
@@ -484,7 +537,7 @@ impl UpstreamClient {
                 self.noticed(marks, request, target, stream);
                 if on_mismatch == OnMismatch::Escalate {
                     let rest = self
-                        .settle(request, address, deadline, plain, marks, stream)
+                        .settle(request, address, deadline, plain, marks, stream, sends)
                         .await;
                     retry = Exchange {
                         queries: retry.queries + rest.queries,
@@ -520,9 +573,10 @@ impl UpstreamClient {
             dnssec: self.dnssec,
             recursion,
         };
+        let sends = Sends::default();
         match &self.case {
             Some(marks) => {
-                self.settle(request, address, deadline, sending, marks, false)
+                self.settle(request, address, deadline, sending, marks, false, &sends)
                     .await
             }
             // Nothing is randomised, so nothing mismatched. One plain query is what is left.
@@ -534,6 +588,7 @@ impl UpstreamClient {
                     deadline,
                     sending,
                     false,
+                    &sends,
                 )
                 .await
             }
@@ -562,6 +617,7 @@ impl UpstreamClient {
     /// A mismatch over UDP earns a strike only where the TCP query fails. A clean reply over TCP
     /// says the datagram was somebody else's, so it earns nothing. A server that answers no TCP
     /// at all cannot be checked, and that is what a strike is for.
+    #[allow(clippy::too_many_arguments)]
     async fn settle(
         &self,
         request: &Request<'_>,
@@ -570,6 +626,7 @@ impl UpstreamClient {
         sending: Sending,
         marks: &CaseMarks,
         proven: bool,
+        sends: &Sends,
     ) -> Exchange {
         let target = address.socket;
         // A server marked already is asked in the caller's case at once.
@@ -590,6 +647,7 @@ impl UpstreamClient {
                     deadline,
                     sending,
                     true,
+                    sends,
                 )
                 .await;
             spent.queries += stream_try.queries;
@@ -613,6 +671,7 @@ impl UpstreamClient {
                     deadline,
                     sending,
                     false,
+                    sends,
                 )
                 .await;
             spent.queries += plain.queries;
@@ -621,6 +680,9 @@ impl UpstreamClient {
         spent
     }
 
+    /// One query, and the stream after it where the datagram came back truncated. Each counts into
+    /// `sends` before it leaves, so the count matches [`Exchange::queries`] of what this returns.
+    #[allow(clippy::too_many_arguments)]
     async fn attempt(
         &self,
         request: &Request<'_>,
@@ -629,9 +691,11 @@ impl UpstreamClient {
         deadline: Instant,
         sending: Sending,
         randomise: bool,
+        sends: &Sends,
     ) -> Exchange {
         match protocol {
             UpstreamProtocol::Udp => {
+                sends.add(1);
                 match self
                     .query_udp(request, address, deadline, sending, randomise)
                     .await
@@ -645,6 +709,7 @@ impl UpstreamClient {
                     // it is an instruction to ask again, not a partial answer.
                     Ok(_truncated) => {
                         counter!(TCP_FALLBACKS).increment(1);
+                        sends.add(1);
                         Exchange {
                             queries: 2,
                             reply: self
@@ -654,10 +719,13 @@ impl UpstreamClient {
                     }
                 }
             }
-            UpstreamProtocol::Tcp => Exchange::of(
-                self.query_tcp(request, address, deadline, sending, randomise)
-                    .await,
-            ),
+            UpstreamProtocol::Tcp => {
+                sends.add(1);
+                Exchange::of(
+                    self.query_tcp(request, address, deadline, sending, randomise)
+                        .await,
+                )
+            }
             other => Exchange::refused(UpstreamError::unsupported(other)),
         }
     }
@@ -1635,19 +1703,54 @@ mod tests {
     }
 
     /// Ask one address the way the walk will, through `exchange` rather than through `resolve`.
+    /// Every exchange asked here also holds its [`Sends`] to the cost it returns, which is what a
+    /// hedge reads for a loser it drops.
     async fn exchanged(upstream: &Upstream, recursion: Recursion) -> Exchange {
         let client = UpstreamClient::new();
         let address = upstream.addresses.first().expect("the fake bound one");
-        client
-            .exchange(
+        let sends = Sends::default();
+        let exchange = client
+            .exchange_counted(
                 &Request::new(question()),
                 upstream.protocol,
                 address,
                 Instant::now() + Duration::from_secs(2),
                 recursion,
                 OnMismatch::Escalate,
+                &sends,
             )
-            .await
+            .await;
+        assert_eq!(
+            sends.count(),
+            exchange.queries,
+            "the count and the cost differ"
+        );
+        exchange
+    }
+
+    /// An exchange dropped while it waits for a reply counted the one datagram it sent. A hedge
+    /// charges that count for its loser, rather than the most an exchange can cost.
+    #[tokio::test]
+    async fn a_dropped_exchange_counted_what_it_sent() {
+        let upstream = FakeUpstream::bind().await;
+        let address = UpstreamAddress::plain(upstream.address);
+        let client = UpstreamClient::new();
+        let sends = Sends::default();
+        let waited = tokio::time::timeout(
+            Duration::from_millis(100),
+            client.exchange_counted(
+                &Request::new(question()),
+                UpstreamProtocol::Udp,
+                &address,
+                Instant::now() + Duration::from_secs(2),
+                Recursion::Clear,
+                OnMismatch::Escalate,
+                &sends,
+            ),
+        )
+        .await;
+        assert!(waited.is_err(), "the fake never answers");
+        assert_eq!(sends.count(), 1);
     }
 
     /// A name server is asked what it holds, so the query carries RD clear.
