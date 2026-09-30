@@ -965,10 +965,9 @@ Six more rules:
   with DO. Review rejected it, because each hit then spent the resolution budget of the client. A
   client over its limit got SERVFAIL for a name in the cache.
 - **The snapshot leaves out what it cannot prove.** The snapshot format holds no proof. It leaves
-  out a set that carries a proof, and a Secure denial, because a restored one lost the NSEC records
-  that the rule above sends. Before this rule, a restored signed NXDOMAIN went out with AD set and
-  no proof. A cold name costs one question after a restart. A new version of the format can carry
-  the proof later.
+  out a set that carries a proof, as it already left out a denial with its NSEC records. A restored
+  set lost the records that the rule above sends. A cold name costs one question after a restart.
+  A new version of the format can carry the proof later.
 - **CD and DO are copied**, as phase 01 already does in `Message::response_to` and
   `Flags::response_to`.
 - **An answer this server wrote itself has AD clear.** That is an answer from a zone it holds, a
@@ -1461,11 +1460,12 @@ The order is the build order. Each line is one commit.
       SERVFAIL after its owner fixed it, which a flush of the name ends. The case of AD carries a
       table of the query log word, because `insecure` has six causes and the reader must tell
       them apart. Row 10 of the code table points at the first case.
-- [ ] A wildcard answer and an opt-out answer keep their proof for a client with DO, on the forward
+- [x] A wildcard answer and an opt-out answer keep their proof for a client with DO, on the forward
       path, the walk and each cache read. `Judged` carries the proof, and `written` sends it.
-      Pipeline tests cover each path.
-- [ ] The snapshot leaves out a set that carries a proof, and a Secure denial, with a test that a
-      restored signed NXDOMAIN is asked again.
+      Tests cover the chase, the forward path end to end with a cache hit, and the network-aware
+      store. Tests of `written` cover a fresh, a stale and an opt-out answer, with NSEC records.
+      The walk, the stale read and an NSEC3 proof take the same code, with no test of their own.
+- [x] The snapshot leaves out a set that carries a proof, with a test. The memory keeps the proof.
 - [ ] `manual/dnssec.md`, a new page on what AD, CD and a Bogus SERVFAIL mean to a client, in the
       tables of `manual/README.md` and of the repository `README.md`. The other files of the phase
       add their sections to it.

@@ -72,10 +72,16 @@ fn signed_left(value: &Value, validation: Validation, wall: u32) -> Option<Ttl> 
         dns_proto::RData::Rrsig(rrsig) => Some(of(rrsig)),
         _ => None,
     };
-    // Every signature the entry holds: those of the set, and for a denial those of its SOA and of
-    // every set of its proof.
+    // Every signature the entry holds: those of the set and of its proof, and for a denial those of
+    // its SOA and of every set of its proof. A wildcard set goes out with its proof, so the proof
+    // ends the stale window as the set does.
     let left = match value {
-        Value::Positive(set) => set.signatures().iter().map(of).min(),
+        Value::Positive(set) => set
+            .signatures()
+            .iter()
+            .map(of)
+            .chain(set.proof_records(Ttl::ZERO).iter().filter_map(signed))
+            .min(),
         Value::NameDoesNotExist(denial) | Value::NoRecordsOfThisType(denial) => denial
             .evidence()
             .to_records()
@@ -1104,12 +1110,17 @@ impl Cache {
                     ) {
                         return None;
                     }
-                    // The format has no place for the records that prove a denial. A denial that
-                    // carries them stays out, rather than coming back without them.
-                    if let Value::NoRecordsOfThisType(denial) | Value::NameDoesNotExist(denial) =
-                        &entry.value
-                        && !denial.evidence().is_empty()
-                    {
+                    // The format has no place for the records that prove a denial, or for those
+                    // that prove how a wildcard made a set. An entry that carries them stays out,
+                    // rather than coming back without them.
+                    let proved = match &entry.value {
+                        Value::NoRecordsOfThisType(denial) | Value::NameDoesNotExist(denial) => {
+                            !denial.evidence().is_empty()
+                        }
+                        Value::Positive(set) => set.proof().is_some(),
+                        Value::Failed | Value::Bogus(_) => false,
+                    };
+                    if proved {
                         return None;
                     }
                     let arrived = entry
@@ -4399,6 +4410,46 @@ mod tests {
             cache.write_snapshot(Generation::INITIAL, b"identity".to_vec(), Vec::new(), None);
         let (_, restored) = restore_into(&bytes);
         assert_eq!(restored.filed, 1, "the bare denial alone: {restored:?}");
+    }
+
+    /// Version 1 of the snapshot has no place for the proof of a wildcard either. A set that
+    /// carries one stays out of the file, and the memory still gives it with its proof.
+    #[test]
+    fn a_set_with_a_proof_stays_out_of_the_snapshot() {
+        let cache = snapshot_cache();
+        let now = Instant::now();
+        let nsec = RecordSet::new(vec![Record::new(
+            name(&host(8)),
+            Class::IN,
+            Ttl::new(300).unwrap(),
+            RData::Nsec(dns_proto::Nsec {
+                next_domain_name: name(&host(9)),
+                type_bit_maps: dns_proto::TypeBitmap::from_types(&[RecordType::A]),
+            }),
+        )])
+        .unwrap();
+        let proof = ariadne_core::Evidence::new(vec![nsec], vec![]).unwrap();
+        let proved = addresses(EXAMPLE, 300, 1).with_proof(proof.clone());
+        assert!(miss_then_insert(&cache, proved, now));
+        cache.record(&key(EXAMPLE));
+        let other = host(40);
+        assert!(miss_then_insert(&cache, addresses(&other, 300, 1), now));
+        cache.record(&key(&other));
+        let hit = cache
+            .get(&key(EXAMPLE), RecordType::A, now)
+            .expect("the set is held");
+        let Value::Positive(set) = hit.value else {
+            panic!("a set")
+        };
+        assert_eq!(set.proof(), Some(&proof), "the memory keeps the proof");
+
+        let bytes =
+            cache.write_snapshot(Generation::INITIAL, b"identity".to_vec(), Vec::new(), None);
+        let (_, restored) = restore_into(&bytes);
+        assert_eq!(
+            restored.filed, 1,
+            "the set with no proof alone: {restored:?}"
+        );
     }
 
     /// Every kind of value survives a write and a restore, with the time it had left, and the name

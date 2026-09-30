@@ -52,16 +52,17 @@ impl CachedAnswer {
     /// Which kind of negative answer this is, for the metric that counts them
     /// apart. `None` when the cache answered with records.
     pub fn negative(&self) -> Option<&'static str> {
-        match (
-            self.rcode,
-            self.records.is_empty(),
-            self.authorities.is_empty(),
-        ) {
-            (Rcode::NXDOMAIN, _, _) => Some("nxdomain"),
-            (Rcode::SERVFAIL, _, _) => Some("failed"),
-            // NOERROR with an SOA and nothing of the type asked for. The SOA is
-            // what makes it a denial rather than an answer.
-            (Rcode::NOERROR, _, false) => Some("nodata"),
+        // NOERROR with an SOA and nothing of the type asked for. The SOA is what makes it a
+        // denial rather than an answer. A positive answer can carry the proof of a wildcard set in
+        // its authority section, and a proof holds no SOA.
+        let soa = self
+            .authorities
+            .iter()
+            .any(|record| record.record_type() == RecordType::SOA);
+        match self.rcode {
+            Rcode::NXDOMAIN => Some("nxdomain"),
+            Rcode::SERVFAIL => Some("failed"),
+            Rcode::NOERROR if soa => Some("nodata"),
             _ => None,
         }
     }
@@ -243,6 +244,9 @@ fn lookup(
     now: Instant,
 ) -> Option<CachedAnswer> {
     let mut records: Vec<Record<'static>> = Vec::new();
+    // The proof of each link that a wildcard made, for the authority section. A validator behind
+    // this server cannot judge such a link without it (`07-dnssec-validation/01-chain-of-trust.md`).
+    let mut proofs: Vec<Record<'static>> = Vec::new();
     let mut wanted = question.name.clone().into_owned();
     let mut freshness = Freshness::Fresh;
     // The weakest state of the links read so far, or `None` before the first.
@@ -301,13 +305,14 @@ fn lookup(
                     // out for a client with DO clear
                     // (`07-dnssec-validation/01-chain-of-trust.md`).
                     records.extend(set.signature_records(hit.ttl));
+                    proofs.extend(set.proof_records(hit.ttl));
                     let claimed = due.is_some_and(|(key, rtype, expires_at)| {
                         cache.claim(&key, rtype, expires_at, now)
                     });
                     CachedAnswer {
                         rcode: Rcode::NOERROR,
                         records,
-                        authorities: Vec::new(),
+                        authorities: proofs,
                         freshness,
                         held: None,
                         claimed,
@@ -322,7 +327,7 @@ fn lookup(
                 Value::NameDoesNotExist(denial) => CachedAnswer {
                     rcode: Rcode::NXDOMAIN,
                     records,
-                    authorities: proof_of(&denial, hit.ttl),
+                    authorities: [proof_of(&denial, hit.ttl), proofs].concat(),
                     freshness,
                     held: None,
                     claimed: false,
@@ -331,7 +336,7 @@ fn lookup(
                 Value::NoRecordsOfThisType(denial) => CachedAnswer {
                     rcode: Rcode::NOERROR,
                     records,
-                    authorities: proof_of(&denial, hit.ttl),
+                    authorities: [proof_of(&denial, hit.ttl), proofs].concat(),
                     freshness,
                     held: None,
                     claimed: false,
@@ -400,7 +405,7 @@ fn lookup(
             return Some(CachedAnswer {
                 rcode: Rcode::NXDOMAIN,
                 records,
-                authorities: vec![soa],
+                authorities: [vec![soa], proofs].concat(),
                 freshness,
                 held: None,
                 claimed: false,
@@ -431,6 +436,7 @@ fn lookup(
         }
 
         records.extend(links);
+        proofs.extend(signed.proof_records(alias.ttl));
         wanted = target;
     }
 
