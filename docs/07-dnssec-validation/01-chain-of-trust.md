@@ -1510,7 +1510,8 @@ The order is the build order. Each line is one commit.
       `done` as their parts land, with the missing part named here. RFC 9520 gains phase 07 for
       section 3.4. RFC 9609 moves to `done` with the `dnssec_validation` setting. The priming check
       landed, and the server runs it once that setting gives the walk a validator.
-- [ ] `docs/99-reference/glossary.md` gains the terms in the report of this file.
+- [x] `docs/99-reference/glossary.md` gains the terms in the report of this file. It gained the four
+      validation states, Evidence, Failure entry and Proof. The other terms of this file were in it.
 - [ ] The transport matrix: the exit tests below run over UDP and TCP now, and phase 08 adds each of
       its protocols to the same list (needs `08-encrypted-transports`).
 - [ ] The differential run against Unbound (see Testing), and the numbers in
