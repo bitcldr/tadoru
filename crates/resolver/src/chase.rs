@@ -7,7 +7,7 @@
 
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
-use std::time::{Duration, Instant, SystemTime};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use arc_swap::ArcSwap;
 use ariadne_core::cached::Seen;
@@ -181,6 +181,25 @@ pub struct Judged {
     /// for every other set. A client with DO gets them in the authority section, because a
     /// validator behind this server cannot judge the set without them (RFC 4035 section 3.1.3.3).
     pub proof: Evidence,
+    /// The sets that proved a denial, which the span store keeps, with the zone, its SOA and the
+    /// clock the proof was checked against. `proof` holds none of these, and a denial leaves it
+    /// empty. `None` for every other set.
+    pub spans: Option<Arc<DenialSets>>,
+}
+
+/// The sets a `Proven` or `OptOut` denial used, with their signatures, for `cache::Spans`. Only a
+/// proof checked against a clock that the gate trusts has them, because each span's end comes
+/// from that clock (`05-clock-sanity-gate.md`). The lifetime is the `ttl` of its [`Judged`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DenialSets {
+    /// The zone whose keys checked the proof.
+    pub apex: Name<'static>,
+    /// The NSEC or NSEC3 sets the plan used, and no other set of the reply.
+    pub sets: Vec<RecordSet>,
+    /// The SOA of the denial, where its signature passed under the same keys.
+    pub soa: Option<RecordSet>,
+    /// The wall clock the signatures were judged against, in seconds since 1970.
+    pub wall: u32,
 }
 
 /// One answer under judgement.
@@ -433,6 +452,7 @@ impl Chase {
         // The operator took the name out of validation, or nothing can be judged: no question.
         let negative = trust.negative.covering(&owner, trust.system_time).cloned();
         let none = Evidence::default;
+        let mut spans = None;
         let (validation, ttl, proof) = if negative.is_some() {
             (Validation::Insecure(Unsigned::Operator), None, none())
         } else if trust.wall == Wall::Implausible {
@@ -443,7 +463,8 @@ impl Chase {
             match &item {
                 Item::Set(set) => self.judge_set(set, trust, now)?,
                 Item::Denial { .. } => {
-                    let (validation, ttl) = self.judge_denial(&item, trust, now)?;
+                    let (validation, ttl, sets) = self.judge_denial(&item, trust, now)?;
+                    spans = sets.map(Arc::new);
                     (validation, ttl, none())
                 }
             }
@@ -456,6 +477,7 @@ impl Chase {
             ttl,
             negative,
             proof,
+            spans,
         };
         self.judged[index] = Some((judged.clone(), now));
         Ok(judged)
@@ -648,13 +670,13 @@ impl Chase {
     }
 
     /// A denial: NXDOMAIN or NODATA, proved by the evidence of its zone, with its SOA checked by the
-    /// same keys.
+    /// same keys. A proof that held gives the sets it used as well, where the clock is trusted.
     fn judge_denial(
         &mut self,
         item: &Item,
         trust: &Trust<'_>,
         now: Instant,
-    ) -> Result<(Validation, Option<Ttl>), Need> {
+    ) -> Result<(Validation, Option<Ttl>, Option<DenialSets>), Need> {
         let Item::Denial {
             name,
             qtype,
@@ -662,7 +684,7 @@ impl Chase {
             evidence,
         } = item
         else {
-            return Ok((Validation::Unchecked, None));
+            return Ok((Validation::Unchecked, None, None));
         };
         let claim = match qtype {
             None => Claim::NoName { name },
@@ -674,13 +696,13 @@ impl Chase {
         if denial::proof_zone(&claim, evidence).is_none() {
             // Nothing signed proves it, so the zone of the name decides.
             return Ok(match self.unsigned_zone(name, soa.as_ref(), trust, now)? {
-                Zone::Secure { .. } => (denial::validation(&Err(Unproven::Missing)), None),
-                other => (unsigned_state(&other), None),
+                Zone::Secure { .. } => (denial::validation(&Err(Unproven::Missing)), None, None),
+                other => (unsigned_state(&other), None, None),
             });
         }
-        let (proof, keys, expires_at, _) = match self.prove(claim, evidence, true, trust, now)? {
+        let (proof, keys, expires_at, used) = match self.prove(claim, evidence, true, trust, now)? {
             Ok(proved) => proved,
-            Err(state) => return Ok((state, None)),
+            Err(state) => return Ok((state, None, None)),
         };
         // An opt-out proof is Insecure, and it still lives no longer than its records do. The SOA
         // check below replaces that state where the SOA signature fails, as for a proven proof.
@@ -691,14 +713,21 @@ impl Chase {
         // The SOA of the proof's zone gives the RFC 2308 lifetime, and its signature is checked
         // with the same keys. An SOA of another zone proves nothing, and the proof's lifetime
         // stands.
-        let ttl = match soa.as_ref().filter(|soa| soa.name() == keys.zone()) {
+        let soa = soa.as_ref().filter(|soa| soa.name() == keys.zone());
+        let ttl = match soa {
             Some(soa) => match keys.verify(soa, serial_of(trust.wall), &mut self.budget) {
                 Ok(verified) => denial::denial_ttl(&proof, rfc_2308(soa), &verified),
-                Err(unverified) => return Ok((fault_state(unverified, trust.wall), None)),
+                Err(unverified) => return Ok((fault_state(unverified, trust.wall), None, None)),
             },
             None => ttl,
         };
-        Ok((state, Some(cap(ttl, expires_at, now, trust.wall))))
+        let spans = trusted_seconds(trust).map(|wall| DenialSets {
+            apex: keys.zone().clone(),
+            sets: used.into_iter().cloned().collect(),
+            soa: soa.cloned(),
+            wall,
+        });
+        Ok((state, Some(cap(ttl, expires_at, now, trust.wall)), spans))
     }
 
     /// Establish the zone of a proof, then plan and check it with that zone's keys. The outer
@@ -1319,6 +1348,18 @@ fn fault_state(unverified: Unverified, wall: Wall) -> Validation {
         Unverified::NotYetValid => Fault::NotYetValid,
         Unverified::Spent(limit) => Fault::Budget(limit),
     })
+}
+
+/// The wall clock in seconds since 1970, where the gate trusts it, for the span store.
+/// `SerialTime` gives no number back, so the seconds come from `system_time`. They count only
+/// where they are the time the signatures were checked against, the one `Wall::Checked` holds.
+fn trusted_seconds(trust: &Trust<'_>) -> Option<u32> {
+    let Wall::Checked(checked) = trust.wall else {
+        return None;
+    };
+    let since = trust.system_time.duration_since(UNIX_EPOCH).ok()?;
+    let seconds = since.as_secs() as u32;
+    (SerialTime::from_unix(since.as_secs()) == checked).then_some(seconds)
 }
 
 /// The time of the wall. `Wall::Implausible` judges nothing, and `Chase::judge` stops before any
@@ -2215,6 +2256,65 @@ mod tests {
         assert_eq!(verdict.validation, Validation::Bogus(Fault::NsecMissing));
     }
 
+    /// A proven denial gives the span store the sets its proof used, its zone and its SOA. An
+    /// NSEC the proof did not use stays out. Under a clock the gate does not trust, and for a
+    /// denial that proves nothing, the store gets nothing.
+    #[test]
+    fn a_proven_denial_gives_its_spans_under_a_trusted_clock() {
+        let mut world = World::new();
+        let mut authority = world.example.sign(vec![soa("example")]);
+        authority.extend(world.example.sign(vec![nsec(
+            "example",
+            "www.example",
+            &[RecordType::SOA, RecordType::NS, RecordType::DNSKEY],
+        )]));
+        authority.extend(
+            world
+                .example
+                .sign(vec![nsec("zz.example", "example", &[RecordType::A])]),
+        );
+        let denial = message(
+            "nx.example",
+            RecordType::A,
+            Rcode::NXDOMAIN,
+            vec![],
+            authority,
+        );
+        let (verdict, _) = world.judge(&denial, Speaker::Zone(name("example")));
+        assert_eq!(verdict.validation, Validation::Secure);
+        let spans = verdict.sets[0]
+            .spans
+            .as_deref()
+            .expect("the sets of the proof");
+        assert_eq!(spans.apex, name("example"));
+        let owners: Vec<&Name<'_>> = spans.sets.iter().map(|set| set.name()).collect();
+        assert_eq!(owners, [&name("example")], "only the set the proof used");
+        assert!(spans.sets.iter().all(|set| !set.signatures().is_empty()));
+        let soa_owner = spans.soa.as_ref().map(|soa| soa.name());
+        assert_eq!(soa_owner, Some(&name("example")));
+        assert_eq!(spans.wall, NOW);
+
+        world.wall = Wall::Unconfirmed(SerialTime::from_unix(u64::from(NOW)));
+        let (verdict, _) = world.judge(&denial, Speaker::Zone(name("example")));
+        assert_eq!(verdict.validation, Validation::Secure);
+        assert_eq!(verdict.sets[0].spans, None, "an unconfirmed clock");
+
+        // A checked time that is not the one `system_time` reads gives no seconds to trust.
+        world.wall = Wall::Checked(SerialTime::from_unix(u64::from(NOW) + 1));
+        let (verdict, _) = world.judge(&denial, Speaker::Zone(name("example")));
+        assert_eq!(verdict.validation, Validation::Secure);
+        assert_eq!(verdict.sets[0].spans, None, "two clocks that disagree");
+
+        world.wall = Wall::Checked(SerialTime::from_unix(u64::from(NOW)));
+        let mut unproven = denial;
+        unproven.authorities.retain(|record| record.name != name("example")
+            || record.record_type() == RecordType::SOA
+            || matches!(&record.rdata, RData::Rrsig(rrsig) if rrsig.type_covered() == RecordType::SOA));
+        let (verdict, _) = world.judge(&unproven, Speaker::Zone(name("example")));
+        assert_eq!(verdict.validation, Validation::Bogus(Fault::NsecMissing));
+        assert_eq!(verdict.sets[0].spans, None, "a proof that failed");
+    }
+
     /// The NXDOMAIN of RFC 5155 appendix B.1, with NSEC3 records that live 60 seconds, less than
     /// the 300 of the SOA. The denial lives 60 seconds with opt-out and without it.
     #[test]
@@ -2255,6 +2355,14 @@ mod tests {
             assert_eq!(verdict.validation, state, "flags {flags}");
             assert_eq!(verdict.sets[0].rtype, None, "the whole name");
             assert_eq!(verdict.sets[0].ttl, Ttl::new(60), "flags {flags}");
+            // The three records of the proof go to the span store with the flag they carry, so an
+            // opt-out cover there answers no name.
+            let spans = verdict.sets[0].spans.as_deref().expect("flags {flags}");
+            assert_eq!(spans.sets.len(), 3, "flags {flags}");
+            let flagged = spans.sets.iter().all(|set| {
+                matches!(set.rdata().first(), Some(RData::Nsec3(record)) if record.opt_out() == (flags == 1))
+            });
+            assert!(flagged, "flags {flags}");
 
             // An SOA that its signature does not cover makes the denial Bogus, opt-out or not.
             let mut changed = denial;
