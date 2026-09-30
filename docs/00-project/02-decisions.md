@@ -1436,6 +1436,8 @@ Decided 2026-09-27, with the designs of `07-dnssec-validation/02-signature-valid
     section 5.4, and the RFC index records it.
   - The worst case is about 64 ms of CPU on a Pi per hostile resolution. That is an estimate, and a
     benchmark task measures it.
+- **Superseded in part by ADR-057:** the condition of the blocking pool and the worst case. The
+  benchmark found P-384 the costly call, and not RSA at 4096 bits. The bounds stay.
 
 ## ADR-049: Aggressive use of validated NSEC and NSEC3 is on by default, in a store keyed by zone and route (RFC 8198)
 
@@ -1655,3 +1657,33 @@ reverses the wildcard refusal that file recorded at the start of phase 04.
     the fuzzed file holds any wildcard owner, because a wildcard can make that assertion false on
     input the fuzzer is free to generate. The zone crate's own unit tests hold the wildcard rule
     itself to RFC 4592, which a generic fuzz assertion cannot.
+
+## ADR-057: The signature checks stay on the blocking pool, because P-384 is the costly call (supersedes part of ADR-048)
+
+Decided 2026-09-30, with the `signature` benchmark of
+`07-dnssec-validation/02-signature-validation.md`. This supersedes the condition and the worst case
+of ADR-048. Its bounds stay.
+
+- **Context:** ADR-048 put the checks on the blocking pool of tokio until a benchmark on the Pi
+  showed one set under 100 µs at the 99th percentile. It estimated the worst case at 64 ms of CPU on
+  a Pi, from RSA at 4096 bits. The benchmark ran on the development machine, an Apple M5 Pro, with
+  ring 0.17.14. One P-384 check costs 352 µs there, and a failed one costs the same. RSA at 4096 bits
+  costs 41 µs with the exponent 65537, and 121 µs with 2^33 - 1, the largest exponent the check
+  accepts. Eight failed P-384 calls, the most one set can spend, cost 2.8 ms. The benchmark makes
+  them with nine signatures over one key. That costs a little more than many keys of one tag, which
+  make their eight calls on one signed data.
+- **Decision:**
+  - The checks stay on the blocking pool. A check runs deep inside `Chase::next`, which is
+    synchronous, so a step cannot send one costly set to the pool and keep the cheap ones. A step
+    on the worker carries every set it meets. P-384, and RSA at 4096 bits with a large exponent, are
+    over the threshold on a fast machine.
+  - The worst case comes from the benchmark, and not from an estimate: `spent/ecdsap384sha384` for
+    one set, and 128 times one P-384 call for a resolution.
+  - The question opens again where every algorithm and key the check accepts costs under 100 µs at
+    the 99th percentile on the Pi. A 99th percentile needs a measurement other than the mean
+    criterion gives.
+- **Consequences:**
+  - The worst case is about 45 ms of CPU per hostile resolution on the development machine, and more
+    on a Pi. The Pi number is still open, and a task of that file measures it.
+  - Every step pays the handoff, about 6.7 µs on the development machine. That is a third to a half
+    of a step that checks one RSA set at 2048 bits.

@@ -1794,6 +1794,7 @@ dependencies = [
  "arc-swap",
  "ariadne-core",
  "cache",
+ "criterion",
  "dns-proto",
  "metrics",
  "rand",

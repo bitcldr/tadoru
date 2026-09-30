@@ -904,11 +904,13 @@ The rules:
   there gets one `CryptoBudget` with the same limits.
 
 What KeyTrap does against these numbers: a set with 64 keys of one tag and 64 signatures costs 8
-crypto calls and ends `Spent(PerSet)`. The worst any resolution spends is 128 calls. A 4096-bit RSA
-call takes about half a millisecond on a Raspberry Pi 4, by the estimate of this file. That is about
-64 milliseconds of CPU for a hostile resolution, at the most. The rate limits of phase 05 and
-`max_concurrent_resolutions` bound how many of those run at once. A task below replaces the estimate
-with a measurement.
+crypto calls and ends `Spent(PerSet)`. The worst any resolution spends is 128 calls. The most
+expensive call is P-384, and not RSA at 4096 bits. ring checks one P-384 signature in 352 µs on the
+development machine, an Apple M5 Pro, and a failed call costs the same. So 128 calls take about 45
+milliseconds of CPU there. The first estimate of this file was 64 milliseconds on a Raspberry Pi 4,
+from RSA at 4096 bits. The Pi number is still open. The rate limits of phase 05 and
+`max_concurrent_resolutions` bound how many of those run at once. ADR-057 records the measurement,
+and `docs/99-reference/benchmarks.md` holds the numbers.
 
 RFC 6840 section 5.4 says to try every signature before a set is bogus. `per_set` can stop earlier,
 and that is a deviation. It needs a set with more than eight signatures by keys of the zone that
@@ -931,9 +933,9 @@ deep inside `Chase::next`, which is synchronous too, so a caller cannot reach a 
 the job, and it comes back with what the step needs next. The first plan moved each call, and the
 depth of the calls made that plan impossible.
 
-The reason is the worst case. Eight 4096-bit calls on a Raspberry Pi hold a thread for about 4
-milliseconds, by the estimate of this file. A Pi has four cores, and a few hostile resolutions on
-the workers stop the listeners for that long. The blocking pool keeps that cost off the threads that
+The reason is the worst case. Eight failed P-384 calls hold a thread for 2.8 milliseconds on the
+development machine. A Raspberry Pi has four cores, and a few hostile resolutions on the workers
+stop the listeners for that long. The blocking pool keeps that cost off the threads that
 read sockets. A resolution runs one step at a time, so `max_concurrent_resolutions` bounds the
 threads this takes. The pool of tokio holds 512 threads and the setting allows 1024, so a busy
 server can queue steps. The deadline bounds that wait.
@@ -942,15 +944,18 @@ The chase carries the `CryptoBudget`, so the budget moves with it. The step owns
 Each driver clones an `Arc` of the validator, of the anchors, of the chain store and of the flush
 count. So the move copies no key and no record.
 
-The cost of the move is a thread handoff, some microseconds. A set costs one crypto call in almost
-every case, and one RSA call at 2048 bits takes tens of microseconds on an x86 machine. So the
-handoff can be a large share of a cheap step. A step that checks nothing and names a question costs
-the handoff too, which is small beside the round trip of the question. The benchmark task measures
-both. The threshold is 100 microseconds for the 99th percentile of one set on the Pi.
+The cost of the move is a thread handoff, about 6.7 microseconds on the development machine. A set
+costs one crypto call in almost every case, and one RSA call at 2048 bits takes 10.7 microseconds
+there. So the handoff is a third to a half of a cheap step. A step that checks nothing and names a
+question costs the handoff too, which is small beside the round trip of the question. The threshold
+is 100 microseconds for the 99th percentile of one set on the Pi.
 
-Under the threshold, the chase can run its steps on the worker. The benchmark record says which
-form stands. The architecture asks for measured choices. The blocking pool is the safe choice until
-there is a measurement.
+Under the threshold, the chase can run its steps on the worker. One P-384 set costs 352
+microseconds on the development machine, three and a half times the threshold. An RSA key of 4096
+bits with the largest exponent costs 121 microseconds. A check runs deep inside `Chase::next`, so a
+step cannot send one costly set to the pool and keep the cheap ones. A step on the worker carries
+every set it meets, P-384 included. So the steps stay on the blocking pool (ADR-057). The numbers
+of the Pi and of x86 are still open.
 
 The walk, the forwarder and the priming run every step this way. A panic in a step goes on in the
 task that waits for it, as it did on the worker. The budget bounds a single step. A resolution
@@ -1220,10 +1225,18 @@ part named here, and the entry says what keeps it there. RFC 9905 is the excepti
       keys, and the trust anchors own it.
 - [x] The two counters in `resolver::telemetry`, with a test that holds their names to the
       `dns_dnssec_` prefix.
-- [ ] A criterion benchmark `signature` in `crates/resolver/benches`, one case per algorithm and RSA
-      at 1024, 2048 and 4096 bits. Its numbers on the Raspberry Pi and on x86 go in
-      `docs/99-reference/benchmarks.md` with the commit hash. They decide the `spawn_blocking`
-      question above (needs the Pi of the homelab deployment).
+- [x] A criterion benchmark `signature` in `crates/resolver/benches`, one case per algorithm and RSA
+      at 1024, 2048 and 4096 bits. What was built also has RSA at 4096 bits with the largest
+      exponent, and three cases of the handoff. A `spent/` case per algorithm fails eight calls.
+      ring signs with an RSA key of 2048 bits at the least and with the exponent 65537
+      alone. So `signature.py` makes the keys and the signatures with openssl, and `signature.txt` holds them. The benchmark checks
+      each case once before it times anything. The numbers of the development machine are in
+      `docs/99-reference/benchmarks.md`. P-384 costs 352 µs there, over the threshold, so the steps
+      stay on the blocking pool (ADR-057). criterion gives a mean, and not the 99th percentile that
+      the threshold names.
+- [ ] The numbers of the `signature` benchmark on the Raspberry Pi and on x86, in
+      `docs/99-reference/benchmarks.md` with the commit hash. They replace the estimate of the Pi
+      above (needs the Pi of the homelab deployment and an x86 host).
 - [x] The `description` of the `resolver` crate names the signature check and says ring is its only
       crypto (shared with `01-chain-of-trust.md`, which changes the same sentence).
 - [x] `docs/00-project/03-rfc-index.md`: RFC 3110, RFC 9904 and RFC 9905 gain rows. RFC 5702 and RFC
