@@ -2633,7 +2633,8 @@ fn lacks_records(verdict: &Verdict) -> bool {
     )
 }
 
-/// The least TTL a verdict allows, where any of its sets has one: the Secure ones.
+/// The least TTL a verdict allows, where any of its sets has one: the Secure ones, and those that
+/// an opt-out proof made Insecure.
 fn least_ttl(verdict: &Verdict) -> Option<Ttl> {
     verdict.sets.iter().filter_map(|judged| judged.ttl).min()
 }

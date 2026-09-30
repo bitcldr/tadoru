@@ -525,7 +525,9 @@ pub struct Judged {
     /// `None` for the denial of a whole name.
     pub rtype: Option<RecordType>,
     pub validation: Validation,
-    /// The TTL RFC 4035 section 5.3.3 allows, for a Secure set. `None` otherwise.
+    /// The TTL that the records and the signatures of the set allow (RFC 4035 section 5.3.3 for
+    /// a Secure set). An opt-out denial or answer has one too, so that its entry does not outlive
+    /// the proof stored with it. `None` otherwise.
     pub ttl: Option<Ttl>,
 }
 ```

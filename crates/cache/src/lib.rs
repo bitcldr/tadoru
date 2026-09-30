@@ -3688,6 +3688,29 @@ mod tests {
         assert!(cache.get(&key(EXAMPLE), RecordType::A, now).is_none());
     }
 
+    /// A denial lives no longer than its proof allows, for a Secure proof and an opt-out one. The
+    /// SOA gives 300 seconds, and the proof 60.
+    #[test]
+    fn a_denial_lives_no_longer_than_its_proof() {
+        let now = Instant::now();
+        for validation in [
+            Validation::Secure,
+            Validation::Insecure(ariadne_core::Unsigned::OptOut),
+        ] {
+            let cache = cache();
+            let kept = validation.kept().unwrap().with_ttl(Ttl::new(60).unwrap());
+            assert!(cache.deny(
+                Generation::INITIAL,
+                &negative(EXAMPLE, None, 300),
+                kept,
+                now
+            ));
+            let hit = cache.get(&key(EXAMPLE), RecordType::A, now).unwrap();
+            assert_eq!(hit.validation, validation);
+            assert_eq!(hit.stored, Ttl::new(60).unwrap(), "{validation:?}");
+        }
+    }
+
     /// The name has ceased to exist, so what was remembered about its types is
     /// a statement about a name that is not there. One mutation, one lock.
     #[test]

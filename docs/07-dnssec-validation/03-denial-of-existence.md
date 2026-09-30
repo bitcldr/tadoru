@@ -679,18 +679,26 @@ Error 6, with the limit that ended the proof in the extra text.
 
 ### How long a proof lasts
 
-`Proof::Proven { ttl }` is the least `Verified::ttl` of the sets the proof used. That number is
-already the least of the set's TTL and the time left on its signature (RFC 4035 section 5.3.3).
+`Proof::Proven { ttl }` and `Proof::OptOut { ttl }` each hold the least `Verified::ttl` of the
+sets the proof used. That number is already the least of the set's TTL and the time left on its
+signature (RFC 4035 section 5.3.3).
 
-A denial lives the least of three numbers:
+A denial lives the least of three numbers, with opt-out and without it:
 
 - The `ttl` of its proof.
 - The rule of RFC 2308 section 5: the SOA TTL, and its MINIMUM field.
-- The `Verified::ttl` of the SOA itself. `01-chain-of-trust.md` judges the SOA of a denial as a set
-  of its own, so its signature is checked and it has a lifetime.
+- The `Verified::ttl` of the SOA itself. `Chase::judge_denial` checks the signature of the SOA with
+  the keys of the proof, so the SOA has a lifetime. A failure there is the state of the denial,
+  opt-out or not.
 
 The first two together are what RFC 9077 section 3 asks a zone to publish. A zone that publishes
 a longer NSEC TTL gets the shorter one here.
+
+An opt-out result is Insecure, and RFC 4035 section 5.3.3 bounds only Secure data. The cap holds
+all the same. The cache stores the proof with the entry, and it reads no signature times from an
+entry that is not Secure. So the proof's lifetime is the one bound that keeps the entry inside its
+signatures. An opt-out wildcard answer lives the least of its own lifetime and its proof's, the
+same as a Secure one.
 
 ### Where the proof is called
 
@@ -1048,10 +1056,24 @@ this one ever differ, the test names the zone. The first run checks the limit.
 - [x] A fuzz target `plan_denial` in `crates/resolver/fuzz/`. It builds claims and evidence from
       bytes, and asserts that `plan` never panics, never spends past its budget, and never names more
       than three sets in `uses`. Seeds from the RFC examples. The target list in `AGENTS.md` names it.
-- [ ] The lifetime of a proof, and a denial stored with the least of it, the RFC 2308 rule and the
+- [x] The lifetime of a proof, and a denial stored with the least of it, the RFC 2308 rule and the
       `Verified::ttl` of its SOA. `denial::denial_ttl` gives the number, with a test, and an
       opt-out proof takes it too. Storing a denial with it waits on the cache write of
       `01-chain-of-trust.md`, which takes the TTL `Judged` allows.
+      What was built: `Chase::judge_denial` gives the lifetime to an opt-out proof as well as to a
+      proven one. Before, an opt-out denial had no `Judged::ttl`, so the cache kept it for the SOA
+      lifetime alone. An opt-out wildcard answer in `Chase::judge_signed` takes the least of its own
+      lifetime and that of its proof, the same as a Secure one. The pipeline and the walk already
+      gave `Judged::ttl` to `Cache::deny` through `Kept::with_ttl`.
+      Two effects come with it. An opt-out denial now takes the SOA check as a proven one does, so
+      a failed SOA signature makes it Bogus. Before, it returned Insecure before that check. A part
+      of an answer that the chase did not judge alone takes the least `Judged::ttl` of the walk.
+      That can now be the lifetime of an opt-out set.
+      Tests: the chase judges the RFC 5155 appendix B.1 NXDOMAIN with and without opt-out, and the
+      appendix B.4 wildcard answer. Each lives the 60 seconds of its NSEC3 records, and the B.1
+      reply with a changed SOA is `Bogus(Fault::Signature)`. A cache test holds the contract that
+      the chase feeds: `Cache::deny` stores a Secure and an opt-out denial for 60 seconds where the
+      SOA allows 300.
 - [x] `plan` and `Plan::verify` called at the four places of `01-chain-of-trust.md`
       (needs that file's validation step). `Chase` calls them for a denial, for DS at a cut, and for
       a wildcard answer. `denial::proof_zone` names the zone of a proof before its plan. One more
