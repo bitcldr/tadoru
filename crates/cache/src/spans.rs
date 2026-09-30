@@ -296,7 +296,8 @@ impl<'z> ZoneSpans<'z> {
 
 /// The record of an NSEC3 set that a zone at `apex` can use, and the hash its owner spells. The
 /// algorithm is SHA-1, the flags are 0 or 1, the next hash is 20 octets, and the owner is one hash
-/// label in front of the apex (RFC 5155 sections 3 and 8.2).
+/// label in front of the apex (RFC 5155 sections 3 and 8.2). `Link::of` in the NSEC3 proof of
+/// `resolver` reads a set by the same rules, and a change here belongs there too.
 fn usable_nsec3<'s>(
     set: &'s RecordSet,
     apex: &Name<'_>,

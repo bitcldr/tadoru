@@ -40,12 +40,6 @@ impl Default for CryptoLimits {
     }
 }
 
-/// Count one bound reached.
-fn reached(limit: CryptoLimit) -> CryptoLimit {
-    counter!(telemetry::DNSSEC_CRYPTO_LIMITS, "limit" => limit.label()).increment(1);
-    limit
-}
-
 /// What one resolution spent on crypto calls. Shared by every set the resolution validates, the way
 /// `Walk` is shared by every nested lookup.
 ///
@@ -63,6 +57,8 @@ pub struct CryptoBudget {
     hashes: u32,
     stopped: Option<CryptoLimit>,
     memo: Memo,
+    /// Whether a bound reached goes to `dns_dnssec_crypto_limits_total`.
+    counted: bool,
 }
 
 impl CryptoBudget {
@@ -74,6 +70,17 @@ impl CryptoBudget {
             hashes: 0,
             stopped: None,
             memo: Memo::default(),
+            counted: true,
+        }
+    }
+
+    /// A budget whose bounds reached are not counted, for work that is not a resolution. The
+    /// synthesis from the span store has its own bound, and a lookup that reaches it only asks
+    /// upstream. Counted, it looks like a hostile zone to whoever reads the metric.
+    pub fn uncounted(limits: CryptoLimits) -> Self {
+        Self {
+            counted: false,
+            ..Self::new(limits)
         }
     }
 
@@ -117,8 +124,19 @@ impl CryptoBudget {
     fn latch(&mut self, limit: CryptoLimit) -> CryptoLimit {
         match self.stopped {
             Some(first) => first,
-            None => *self.stopped.insert(reached(limit)),
+            None => {
+                let limit = self.reached(limit);
+                *self.stopped.insert(limit)
+            }
         }
+    }
+
+    /// Count one bound reached, where this budget is counted.
+    fn reached(&self, limit: CryptoLimit) -> CryptoLimit {
+        if self.counted {
+            counter!(telemetry::DNSSEC_CRYPTO_LIMITS, "limit" => limit.label()).increment(1);
+        }
+        limit
     }
 
     /// Reserve one crypto call for a set that has made `made` already.
@@ -127,7 +145,7 @@ impl CryptoBudget {
             return Err(limit);
         }
         if made >= self.limits.per_set {
-            return Err(reached(CryptoLimit::PerSet));
+            return Err(self.reached(CryptoLimit::PerSet));
         }
         // A bound of zero allows no call. The charge alone let one through. Found by review.
         if self.calls >= self.limits.calls {
@@ -1204,6 +1222,30 @@ mod tests {
         )
         .unwrap();
         assert_eq!(verified.ttl.seconds(), 0);
+    }
+
+    /// A bound reached goes to the counter, except in an uncounted budget. Both stop the same.
+    #[test]
+    fn an_uncounted_budget_stops_without_a_count() {
+        let recorder = metrics_exporter_prometheus::PrometheusBuilder::new().build_recorder();
+        let handle = recorder.handle();
+        let limits = CryptoLimits {
+            hashes: 10,
+            ..CryptoLimits::default()
+        };
+        metrics::with_local_recorder(&recorder, || {
+            let mut quiet = CryptoBudget::uncounted(limits);
+            assert_eq!(quiet.hash(11), Err(CryptoLimit::Hashes));
+            assert_eq!(quiet.stopped(), Some(CryptoLimit::Hashes));
+            assert!(!handle.render().contains(telemetry::DNSSEC_CRYPTO_LIMITS));
+            let mut counted = CryptoBudget::new(limits);
+            assert_eq!(counted.hash(11), Err(CryptoLimit::Hashes));
+            let text = handle.render();
+            assert!(
+                text.contains(r#"dns_dnssec_crypto_limits_total{limit="hashes"} 1"#),
+                "{text}"
+            );
+        });
     }
 
     /// The failure that reaches the bound latches it, so a later set that would spend no call is
