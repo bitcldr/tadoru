@@ -36,7 +36,9 @@ pub use anchors::{
     AnchorKey, Anchors, BuiltIn, Change, Effect, KeyState, Observed, ROOT_ANCHORS, Tracker,
     TrustAnchors,
 };
-pub use assemble::{CachedAnswer, Due, assemble, assemble_reaching, assemble_stale, due_at};
+pub use assemble::{
+    Aggressive, CachedAnswer, Due, assemble, assemble_reaching, assemble_stale, due_at,
+};
 pub use cacheable::{Cacheable, cacheable};
 pub use case::CaseMarks;
 pub use chain::{Above, Chain, Heard, Link, Proved};

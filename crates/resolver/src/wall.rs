@@ -46,6 +46,17 @@ impl Wall {
             (Clock::Synchronized | Clock::Assumed, _) => Self::Checked(now),
         }
     }
+
+    /// The wall clock in seconds since 1970, where the gate trusts it, for the span store.
+    /// `SerialTime` gives no number back, so the seconds come from `wall`. They count only where
+    /// they are the time `Checked` holds, so `wall` is the time this `Wall` was made of.
+    pub fn checked_seconds(self, wall: SystemTime) -> Option<u32> {
+        let Self::Checked(checked) = self else {
+            return None;
+        };
+        let since = wall.duration_since(UNIX_EPOCH).ok()?;
+        (SerialTime::from_unix(since.as_secs()) == checked).then_some(since.as_secs() as u32)
+    }
 }
 
 /// Whether `name` is at or below an entry of `names`, matched on labels, not on text. So
@@ -68,6 +79,19 @@ mod tests {
             Wall::of(Clock::Synchronized, before, false),
             Wall::Implausible
         );
+    }
+
+    /// Only a checked clock gives seconds, and only for the time it was made of.
+    #[test]
+    fn only_a_checked_clock_gives_seconds() {
+        let wall = UNIX_EPOCH + Duration::from_secs(1_790_000_000);
+        let checked = Wall::of(Clock::Synchronized, wall, false);
+        assert_eq!(checked.checked_seconds(wall), Some(1_790_000_000));
+        let later = wall + Duration::from_secs(1);
+        assert_eq!(checked.checked_seconds(later), None);
+        let unconfirmed = Wall::of(Clock::Unconfirmed, wall, false);
+        assert_eq!(unconfirmed.checked_seconds(wall), None);
+        assert_eq!(Wall::Implausible.checked_seconds(wall), None);
     }
 
     /// Each cell of the table.
