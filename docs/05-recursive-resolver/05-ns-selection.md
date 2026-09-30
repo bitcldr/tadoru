@@ -447,9 +447,11 @@ Where neither is useful, the lead's reply is the one read. The winner goes throu
 
 The loser is not waited for, which differs from the design. The walk returns with the winner,
 and a future that outlived the call has nothing to report to. So a loser that already replied is
-measured by its reply, and one still waiting is dropped. A dropped loser is charged four queries,
-the most one exchange sends, because it can have sent a datagram and a stream that nobody
-counted. A lead dropped
+measured by its reply, and one still waiting is dropped. A dropped loser is charged the queries
+it sent, which `client::Sends` counts before each one leaves. It can have sent a datagram and a
+stream that no `Exchange` reports. The first version charged four, the most one exchange sends.
+On a network where IPv6 answers nothing, each unmeasured server then cost five queries rather
+than two. A cold `www.msn.com` with validation on reached the bound of 64 that way. A lead dropped
 that way gets the time it waited as a sample, because its reply is at least that late. A second
 address dropped that way gets no sample, because it was only just asked, and a short wait makes
 it look fast.

@@ -237,7 +237,8 @@ from the plan:
   the addresses in the order `05-ns-selection.md` gives.
 - The loser of a race is given three times the winner's time, and 10 milliseconds at least,
   before it is dropped. Its sample is then the time it waited, which is a lower bound. Without
-  the wait the loser was dropped before it sent, and it never got a sample.
+  the wait the loser was dropped before it sent, and it never got a sample. A dropped loser is
+  charged the queries it sent, which is one for a silent address (`05-ns-selection.md`).
 - The lookup of a name server's own address does not race. In `enabled` it asks for A records
   first and then AAAA records where there are none, which is the interim rule of
   `01-iterative-resolution.md`. In `disabled` it asks A alone. In `preferred` it asks AAAA and
