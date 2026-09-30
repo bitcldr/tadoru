@@ -1160,9 +1160,18 @@ part named here. RFC 9905 is the exception, and it is `done`.
       chase takes comes off each record (RFC 1035 section 3.2.1). `Answer::arrived` carries it
       to the store, and the records the client gets lose the same seconds. A failure hold is this
       server's own lifetime, so it starts at the store. Found by review.
-- [ ] The walk does the same, with the time its answer arrived. The walk joins records from
-      several replies, so that time is the earliest of them. Until then, a walk stores its answer
-      at the time it ends. Found by review.
+- [x] The walk does the same, with the time its answer arrived. The walk joins records from
+      several replies, so that time is the earliest of them. What was built: `Walk::note_arrived`
+      keeps the earliest time of a reply that adds records to the answer. A referral adds none,
+      so it does not count. A nested walk asks for the address of a server or for a set the chase
+      needs, and its records are not in the answer. So when a nested walk ends, it puts the time
+      back. Found by review. `Walked::arrived` carries the time to the pipeline, which ages the
+      records and gives the time to the store, the same as for a forward. A denial from the cache
+      counts from the time the walk reads it. The tests
+      `the_earliest_reply_is_the_time_of_the_answer` and
+      `a_joined_answer_takes_the_time_of_its_earliest_reply` hold the rule.
+      `the_address_of_a_server_does_not_set_the_time` holds the nested walk, and
+      `a_walked_answer_carries_the_time_it_arrived` holds the pipeline.
 - [x] The KeyTrap test: a zone built by the test with 64 keys of one tag and 64 signatures. The set
       ends `Spent(PerSet)` after 8 calls to ring, and a resolution of eight such sets makes at most
       16 failed calls.
