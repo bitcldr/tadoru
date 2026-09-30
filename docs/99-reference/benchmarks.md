@@ -832,3 +832,62 @@ at the most. One browse runs at a time.
 The first run of the flush held each shard's write lock for up to 6.5 ms. The lock was held while
 each entry was freed. `Shard::clear` now moves the names out under the lock and drops them
 after it lets go. The whole flush takes the same time, and a lookup no longer waits for it.
+
+## The signature check: one set per algorithm, and the handoff to the blocking pool
+
+Measured 2026-09-30 on commit `312a4c8` with the benchmark added, in release mode, on an Apple M5
+Pro with 18 cores, with ring 0.17.14. The check is the one of
+`07-dnssec-validation/02-signature-validation.md`. The benchmark is
+`crates/resolver/benches/signature.rs`: `cargo bench -p resolver --bench signature`. Each run gives
+the mean of criterion, and not a 99th percentile. The table gives the three runs and their median,
+in microseconds.
+
+| Case                         | Run 1  | Run 2  | Run 3  | Median |
+| ---------------------------- | ------ | ------ | ------ | ------ |
+| `verify/rsasha1-2048`        | 10.7   | 11.8   | 11.1   | 11.1   |
+| `verify/rsasha256-1024`      | 3.25   | 3.32   | 3.23   | 3.25   |
+| `verify/rsasha256-2048`      | 10.7   | 10.7   | 11.0   | 10.7   |
+| `verify/rsasha256-4096`      | 40.9   | 40.9   | 40.6   | 40.9   |
+| `verify/rsasha256-4096-e33`  | 121    | 123    | 120    | 121    |
+| `verify/rsasha512-2048`      | 10.7   | 11.2   | 10.7   | 10.7   |
+| `verify/ecdsap256sha256`     | 28.0   | 28.2   | 28.1   | 28.1   |
+| `verify/ecdsap384sha384`     | 352    | 357    | 352    | 352    |
+| `verify/ed25519`             | 19.3   | 19.5   | 19.3   | 19.3   |
+| `spent/rsasha1-2048`         | 85.5   | 85.4   | 85.6   | 85.5   |
+| `spent/rsasha256-1024`       | 25.4   | 25.3   | 25.2   | 25.3   |
+| `spent/rsasha256-2048`       | 84.8   | 84.8   | 85.7   | 84.8   |
+| `spent/rsasha256-4096`       | 327    | 322    | 324    | 324    |
+| `spent/rsasha256-4096-e33`   | 971    | 961    | 968    | 968    |
+| `spent/rsasha512-2048`       | 85.2   | 85.2   | 88.1   | 85.2   |
+| `spent/ecdsap256sha256`      | 224    | 223    | 224    | 224    |
+| `spent/ecdsap384sha384`      | 3257   | 2792   | 2794   | 2794   |
+| `spent/ed25519`              | 170    | 155    | 156    | 156    |
+| `handoff/block_on`           | 0.017  | 0.016  | 0.016  | 0.016  |
+| `handoff/empty`              | 7.08   | 6.24   | 6.74   | 6.74   |
+| `handoff/rsasha256-2048`     | 19.2   | 17.3   | 16.9   | 17.3   |
+
+A `verify` case is one set of one address record with one good signature. That is one crypto call,
+with the checks of the key tag, the time and the length around it. A `spent` case is the same set
+with nine wrong signatures. The check makes eight calls, each on its own signed data, and stops at
+the bound of one set. It stands in for many keys of one tag, which make their eight calls on one
+signed data. So it costs a little more than that shape. The keys are read before the timing. Every RSA key has the exponent 65537,
+except the `e33` key. Its exponent is 2^33 - 1, the largest the check accepts.
+
+The expensive call is P-384. ring checks it in 352 µs, three and a half times the threshold of
+100 µs, on a fast machine. RSA at 4096 bits costs 41 µs with the exponent 65537. The zone chooses
+its exponent, and the largest one costs 121 µs. So RSA at 4096 bits is over the threshold too.
+
+A failed call costs what a good one costs. So the worst set is `spent/ecdsap384sha384`, 2.8 ms on
+this machine. The worst resolution is 128 calls, and at 352 µs each that is 45 ms. The first
+estimate of the design was 64 ms on a Raspberry Pi, from RSA at 4096 bits. The Pi number is open.
+
+The handoff is about 6.7 µs, and it is an upper bound. The bench waits in `block_on`, outside the
+runtime, and the thread that waits parks until the pool wakes it. A step waits inside a worker, as a
+task, so its wake is not the same. The bench does not measure the share of the park and the wake.
+`handoff/block_on` costs 16 ns, but its future is ready at once, so it never parks. A check of RSA
+at 2048 bits costs 10.7 µs on the worker and 17.3 µs with the handoff. The two handoff rows vary by
+about 12 percent between runs. So the handoff is a third to a half of a cheap step, and a small
+share of a P-384 step.
+
+The numbers of the Raspberry Pi and of x86 are still open. The metrics of the check have no
+recorder in the bench, so a counter costs less here than in the server.
