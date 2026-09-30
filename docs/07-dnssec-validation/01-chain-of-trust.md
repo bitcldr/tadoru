@@ -805,7 +805,9 @@ set. Review by Codex added four rules. The priming chase keeps its links in a st
 own. So one hint's forged keys make no Bogus root for the next hint, or for the answers after it.
 The walk proves the root's keys again, with one question. Every hint of one priming spends one
 crypto budget. A Secure NS set lives no longer than its signatures allow. And the chase looks at
-the deadline before each step.
+the deadline before each step. The cap lowers the TTL of the NS set as well as its end. The
+refresh in the last tenth of the life reads that TTL. The first version moved the end alone. Under
+an unconfirmed clock it refreshed the root on each lookup, and a live run found it.
 
 ### In the forwarding mode
 
@@ -1523,10 +1525,17 @@ The order is the build order. Each line is one commit.
       that count. A live cold run spent 37 queries. The test
       `a_silent_family_is_charged_what_it_sent` fails on the old charge. No zone of the chain was
       Bogus. Each cut is unsigned, and `com` and `net` prove it with NSEC3 opt-out.
-- [ ] A primed root under an unconfirmed clock lives 30 seconds, and `ageing` reads that life
-      against the TTL of 518400 seconds. So each root lookup in those 30 seconds starts a refresh
-      behind the query. The refresh has a walk of its own and spends no client's budget, but it
-      sends a priming each time. `ageing` must compare the time left with the life the set got.
+- [x] A primed root under an unconfirmed clock lives 30 seconds, and `ageing` read that life
+      against the TTL of 518400 seconds. So each root lookup in those 30 seconds started a refresh
+      behind the query. Now `capped` in `priming.rs` lowers the TTL of the set with its end. So the
+      TTL is the life the set got, and `ageing` reads the last tenth of it. Tested by
+      `a_capped_root_ages_in_the_last_tenth_of_its_capped_life`, and out of the store by
+      `a_capped_root_ages_the_same_out_of_the_store`.
+- [ ] `Known::new` in `delegation.rs` takes the end of a set apart from its TTL, and `ageing`
+      reads the TTL. So a new call site that moves one and not the other brings the refresh loop
+      back, with no compile error. A constructor that takes the set, the arrival and the source can
+      compute the end with `step::expiry`, so the two cannot disagree. There are 52 calls to
+      change, and the refresh tests in `iterate.rs` build a short end with a long TTL on purpose.
 - [ ] The transport matrix: the exit tests below run over UDP and TCP now, and phase 08 adds each of
       its protocols to the same list (needs `08-encrypted-transports`).
 - [ ] The differential run against Unbound (see Testing), and the numbers in
