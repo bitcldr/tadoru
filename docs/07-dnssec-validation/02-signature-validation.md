@@ -977,7 +977,9 @@ reply. A late leader still hands its reply to the waiters, which check it with t
   `dns_dnssec_crypto_calls_total{algorithm, result}` counts the calls to ring. `result` is `valid`
   or `invalid`, and `algorithm` is the mnemonic of the table.
   `dns_dnssec_crypto_limits_total{limit}` counts each bound reached, with `limit` as `per_set`,
-  `calls`, `failures` or `hashes`.
+  `calls`, `failures` or `hashes`. A budget made by `CryptoBudget::uncounted` counts nothing. The
+  synthesis from the span store in `03-denial-of-existence.md` uses one, because it is not a
+  resolution.
 - The reason of each failure, as an Extended DNS Error (EDE) code that `06-extended-dns-errors.md`
   attaches.
 - A trace line at debug level per failed set, with the owner, the type, the key tag and the reason.

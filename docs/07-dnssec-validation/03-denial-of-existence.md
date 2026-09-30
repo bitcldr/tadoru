@@ -973,13 +973,29 @@ Then, in the zone:
   the span at or before the source of synthesis that the first span gives. It gives them to
   `denial::plan` as the evidence of a reply. The plan judges them as NXDOMAIN and as NODATA.
   Evidence that proves both claims contradicts itself, so it proves nothing. A plan of another
-  zone's signer proves nothing. The SOA must be one record, and a zone of NSEC3 spans alone
-  proves nothing until the NSEC3 synthesis.
+  zone's signer proves nothing. The SOA must be one record.
 - **NSEC3.** The same top-down search, over the chain rather than over a reply. It gets a budget of
   64 SHA-1 calls per lookup, not the resolution's. A zone of zero iterations gets 64 hashes, which
   is more than any real name needs. A zone of 150 iterations cannot hash once inside 64, so its
   spans never synthesize. A lookup past its budget answers "not proven", and the query resolves
-  with the budget of a resolution. No lookup fails because of the budget.
+  with the budget of a resolution. No query fails because of the budget.
+  The 64 calls are for the whole lookup, so a zone of `i` iterations hashes `64 / (i + 1)` names,
+  rounded down. That is 64 names at zero iterations, 5 at 10, 4 at 12 and 3 at 20. An NXDOMAIN
+  hashes the ancestors down to the cover and the source of synthesis. At 12 iterations it answers
+  for a name two labels under the apex at most, and the query of a deeper name resolves. The store
+  holds only the spans that proofs used, so a gap can move the cover one label deeper.
+  A zone with no NSEC span is read for NSEC3. The read hashes each ancestor from the apex down,
+  and it reads the span at or before each hash. A match goes on, and the first cover stops the
+  search. The read then hashes the source of synthesis of the last match. It keeps each span that
+  matches or covers a hash, and `denial::plan` judges them as it judges a reply. The read and the
+  plans share one memo, so a name costs one charge.
+  The read hashes the name only where no cover stopped it above the name. A cover above the name
+  proves the name absent, so no span can match it. The NODATA plan still asks for that hash, and
+  where the bound stops that hash, NXDOMAIN answers.
+  The lookup budget is `CryptoBudget::uncounted`, so a bound it reaches is not counted in
+  `dns_dnssec_crypto_limits_total`. That counter is for resolutions, and a rise in it means a
+  hostile zone or a limit set too low. A zone of 150 iterations reaches the lookup bound at each
+  miss, and it is neither.
 - **An opt-out cover** proves nothing absent (RFC 8198 section 5.2). The lookup answers "not
   proven".
 
@@ -991,6 +1007,10 @@ What it can answer:
 | NODATA          | A span that matches the name, with neither the type nor CNAME, and the zone's SOA                        |
 | Wildcard NODATA | A span that covers the name, a span that matches its source of synthesis, and the zone's SOA             |
 | Wildcard answer | A span that covers the next closer name, and a Secure set at the source of synthesis in the answer cache |
+
+The table gives the NSEC spans. NSEC3 needs one more span for NXDOMAIN, and one more for wildcard
+NODATA. That span matches the closest encloser. A cover of the next closer name then takes the
+place of the cover of the name, as RFC 5155 sections 7.2.2 and 7.2.6 give.
 
 The fill takes only spans whose signatures passed, so the synthesis does not check them again.
 `Plan::recalled` gives the result of a plan without a check. Each set carries the time it has
@@ -1208,8 +1228,12 @@ this one ever differ, the test names the zone. The first run checks the limit.
 - [x] Synthesis for NSEC in `resolver`: NXDOMAIN, NODATA, and wildcard NODATA. What was built:
       `resolver::synthesis::synthesize` over the spans of one zone, and `Plan::recalled`. It gives
       an `ariadne_core::Denial` with its lifetime, which the read of `assemble` turns into a reply.
-- [ ] Synthesis for NSEC3 in `resolver`, with a budget of 64 calls per lookup and no answer from an
-      opt-out cover.
+- [x] Synthesis for NSEC3 in `resolver`, with a budget of 64 calls per lookup and no answer from an
+      opt-out cover. What was built: `nsec3_evidence` in `resolver::synthesis`, with
+      `nsec3::charged_hash`, `nsec3::top_down` and `Link::of` shared with the proof of a reply.
+      Tests over the zone of RFC 5155 appendix A hold NXDOMAIN, NODATA and wildcard NODATA. Others
+      hold both opt-out cases, the bound of 64 and a zone of 150 iterations. At 12 iterations a
+      hash costs 13 calls, so a lookup hashes four names at most.
 - [ ] A Secure wildcard answer also stored under its source of synthesis, and the wildcard answer
       synthesized from it. A wildcard CNAME does not synthesize.
 - [ ] Synthesis in the read of `assemble` after `denial_above`, with the stop at a known cut and at
