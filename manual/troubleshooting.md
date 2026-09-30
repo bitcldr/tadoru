@@ -950,7 +950,7 @@ yet. The server sends these codes and no others:
 | 6    | A signature that fails, or a check that stopped at the work limit of this server           | Read the text. The two cases follow the table                                                  |
 | 7    | The only signatures of the answer expired                                                   | Make sure that the clock of this machine is correct. If it is, the zone owner must sign again  |
 | 8    | The only signatures of the answer are not valid yet                                         | Make sure that the clock of this machine is correct. If it is, the zone owner must fix it      |
-| 9    | No key of the zone matches its DS record at the parent                                      | Nothing. The zone owner must fix the key or the DS record. If every name fails, read "Every name fails validation, because of the root keys" below |
+| 9    | No key of the zone matches its DS record at the parent, or the key that matches has a size this server refuses | Nothing. The zone owner must fix the key or the DS record. A text names the size, and the case follows the table. If every name fails, read "Every name fails validation, because of the root keys" below |
 | 10   | A set of records in a signed zone has no signature                                          | Nothing. The zone owner must sign the zone again. If every signed name fails, read "Every signed name answers SERVFAIL, and the health endpoint names a route" above |
 | 11   | The key that matches has the Zone Key flag clear                                            | Nothing. The zone owner must fix the key                                                       |
 | 12   | A denial of a name has no proof                                                             | Nothing. The zone owner must sign the zone again                                               |
@@ -971,6 +971,12 @@ because of the root keys" below.
 
 Code 6 with a text that starts `validation stopped at the work limit of this server` is a zone that
 asked for more signature checks than the server does for one answer. The last word names the limit.
+`per_set` and `calls` mean that the zone publishes too many keys or signatures. `failures` means
+that too many signatures failed, because the zone is broken or somebody changed the answer. `hashes`
+means that its denials need too many NSEC3 hashes. No setting raises a limit. The zone owner must
+fix the zone. Until then, a `[[negative_trust_anchor]]` for the zone makes it answer, without the
+AD bit.
+
 Code 6 with no text is a signature that does not match its records. Either the zone is broken, or
 somebody changed the answer on its way. To see the records that failed, ask with the CD bit set:
 
@@ -978,8 +984,17 @@ somebody changed the answer on its way. To see the records that failed, ask with
 dig +cd +dnssec @127.0.0.1 dnssec-failed.org A
 ```
 
-That answer carries the data and the same code, with the AD bit clear. A code from an upstream
-never reaches the client. The server reads its own checks and sends its own codes.
+That answer carries the data and the same code, with the AD bit clear.
+
+Code 9 with a text such as
+`the key that matches the DS record is an RSA key of 768 bits, outside 1024 to 4096` is a zone
+signed with an RSA key of a size that this server refuses. The number is the size of the key. The
+server treats such a zone as broken, not as unsigned, so every name in it answers SERVFAIL. The
+zone owner must sign with a key of 1024 to 4096 bits. Until then, a `[[negative_trust_anchor]]` for
+the zone makes it answer, without the AD bit.
+
+A code from an upstream never reaches the client. The server reads its own checks and sends its own
+codes.
 
 ## Signed names fail, and the server does not trust the clock
 

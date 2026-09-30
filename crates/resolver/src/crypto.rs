@@ -136,7 +136,7 @@ impl PublicKey {
 /// longer one. The three-byte form with a length under 256 is not a form RFC 3110 allows. A leading
 /// zero byte in the exponent or the modulus is forbidden. Each is `Malformed`. So is an exponent
 /// ring refuses, which is one under 3, one that is even, or one past [`RSA_EXPONENT_MAX`]: refused
-/// here, such a key spends no crypto call. A modulus outside [`RSA_BITS`] is `KeySize`.
+/// here, such a key spends no crypto call. A modulus outside [`RSA_BITS`] is `KeySize`, with its size.
 fn rsa(hash: RsaHash, key: &[u8]) -> Result<PublicKey, Unusable> {
     let (length, rest) = match key {
         [0, high, low, rest @ ..] => match usize::from(u16::from_be_bytes([*high, *low])) {
@@ -162,7 +162,7 @@ fn rsa(hash: RsaHash, key: &[u8]) -> Result<PublicKey, Unusable> {
     }
     let bits = modulus.len() * 8 - modulus[0].leading_zeros() as usize;
     if !RSA_BITS.contains(&bits) {
-        return Err(Unusable::KeySize);
+        return Err(Unusable::KeySize(u32::try_from(bits).unwrap_or(u32::MAX)));
     }
     Ok(PublicKey::Rsa {
         hash,
@@ -390,13 +390,13 @@ mod tests {
         assert!(read(1024).is_ok());
         assert!(read(4096).is_ok());
         assert!(read(1500).is_ok());
-        assert_eq!(read(1023), Err(Unusable::KeySize));
+        assert_eq!(read(1023), Err(Unusable::KeySize(1023)));
         assert_eq!(
             read(512),
-            Err(Unusable::KeySize),
+            Err(Unusable::KeySize(512)),
             "the example of RFC 5702 section 6.1"
         );
-        assert_eq!(read(4097), Err(Unusable::KeySize));
+        assert_eq!(read(4097), Err(Unusable::KeySize(4097)));
     }
 
     /// The layouts RFC 3110 forbids, and the exponents ring refuses.
@@ -710,7 +710,7 @@ mod vectors {
             "AwEAAcFcGsaxxdgiuuGmCkVImy4h99CqT7jwY3pexPGcnUFtR2Fh36BponcwtkZ4cAgtvd4Qs8PkxUdp6p/DlUmObdk=",
         );
         let read = PublicKey::read(Algorithm::RSASHA256, &key, Support::default());
-        assert_eq!(read, Err(Unusable::KeySize));
+        assert_eq!(read, Err(Unusable::KeySize(512)));
     }
 
     #[test]
