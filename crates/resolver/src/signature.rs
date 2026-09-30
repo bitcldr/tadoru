@@ -396,7 +396,7 @@ fn check(
     if set.class() != keys.class() {
         return Err(Unverified::NoKey);
     }
-    let owner_labels = labels_without_wildcard(set.name());
+    let owner_labels = set.name().rrsig_label_count();
     let mut payloads: Option<Payloads> = None;
     let mut data = Vec::new();
     let mut made = 0;
@@ -501,9 +501,9 @@ fn verified(set: &RecordSet, rrsig: &Rrsig<'_>, expiration: SerialTime, left: u3
         .min(original.seconds())
         .min(left)
         .min(Ttl::MAX);
-    let expansion = match usize::from(rrsig.labels()) < labels_without_wildcard(set.name()) {
+    let expansion = match usize::from(rrsig.labels()) < set.name().rrsig_label_count() {
         true => Expansion::Wildcard {
-            closest_encloser: rightmost(set.name(), rrsig.labels()),
+            closest_encloser: set.name().rightmost(usize::from(rrsig.labels())),
         },
         false => Expansion::None,
     };
@@ -515,27 +515,6 @@ fn verified(set: &RecordSet, rrsig: &Rrsig<'_>, expiration: SerialTime, left: u3
         algorithm: rrsig.algorithm(),
         original_ttl: original,
     }
-}
-
-/// The label count of a name, with a leading `*` label not counted (RFC 4034 section 3.1.3).
-pub(crate) fn labels_without_wildcard(name: &Name<'_>) -> usize {
-    let count = name.label_count();
-    match name.labels().next() {
-        Some(b"*") => count - 1,
-        _ => count,
-    }
-}
-
-/// The name of the rightmost `count` labels of `name`.
-fn rightmost(name: &Name<'_>, count: u8) -> Name<'static> {
-    let mut at = name.clone().into_owned();
-    while at.label_count() > usize::from(count) {
-        match at.parent() {
-            Some(parent) => at = parent.into_owned(),
-            None => break,
-        }
-    }
-    at
 }
 
 /// The payloads of one set in canonical form, sorted as byte strings, with exact duplicates dropped
@@ -575,9 +554,11 @@ impl Payloads {
 fn signed_data(rrsig: &Rrsig<'_>, set: &RecordSet, payloads: &Payloads, out: &mut Vec<u8>) {
     rrsig.write_signed_fields(out);
     let mut owner = Vec::new();
-    if usize::from(rrsig.labels()) < labels_without_wildcard(set.name()) {
+    if usize::from(rrsig.labels()) < set.name().rrsig_label_count() {
         owner.extend_from_slice(b"\x01*");
-        rightmost(set.name(), rrsig.labels()).write_canonical(&mut owner);
+        set.name()
+            .rightmost(usize::from(rrsig.labels()))
+            .write_canonical(&mut owner);
     } else {
         set.name().write_canonical(&mut owner);
     }
@@ -625,7 +606,7 @@ pub(crate) fn signature_for_test(
     window: (u32, u32),
     original_ttl: u32,
 ) -> dns_proto::Record<'static> {
-    let labels = u8::try_from(labels_without_wildcard(set.name())).unwrap();
+    let labels = u8::try_from(set.name().rrsig_label_count()).unwrap();
     let rrsig = |signature| {
         Rrsig::new(
             set.rtype(),
@@ -732,9 +713,8 @@ mod tests {
     /// A literal `*` owner is not a wildcard expansion: the label count leaves the `*` out.
     #[test]
     fn a_literal_star_owner_is_not_an_expansion() {
-        assert_eq!(labels_without_wildcard(&name("*.example.com")), 2);
-        assert_eq!(labels_without_wildcard(&name("a.example.com")), 3);
-        assert_eq!(rightmost(&name("a.b.example.com"), 2), name("example.com"));
+        assert_eq!(name("*.example.com").rrsig_label_count(), 2);
+        assert_eq!(name("a.example.com").rrsig_label_count(), 3);
     }
 
     const NOW: u32 = 1_000_000;

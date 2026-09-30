@@ -17,7 +17,7 @@ use dns_proto::{Name, Nsec, RData, RecordType, Ttl};
 use crate::keys::ZoneKeys;
 use crate::nsec3::{Chain, Link, MAX_ITERATIONS};
 use crate::serial_time::SerialTime;
-use crate::signature::{CryptoBudget, Expansion, Unverified, Verified, labels_without_wildcard};
+use crate::signature::{CryptoBudget, Expansion, Unverified, Verified};
 
 /// What a reply says, which its evidence has to prove.
 #[derive(Debug, Clone, Copy)]
@@ -176,7 +176,7 @@ impl<'e> Plan<'e> {
     /// label count of an RRSIG below the owner's means the set was expanded.
     pub(crate) fn recalled(self) -> Result<Proof, Unproven> {
         let expanded = self.uses.iter().any(|set| {
-            let owner = labels_without_wildcard(set.name());
+            let owner = set.name().rrsig_label_count();
             let mut signatures = set.signatures().iter();
             signatures.any(|rrsig| usize::from(rrsig.labels()) < owner)
         });
@@ -330,7 +330,7 @@ fn nsec3_plan<'e>(
     match claim {
         Claim::NoName { name } => {
             let proof = chain.closest_encloser(name, budget)?;
-            let source = wildcard_of(&proof.name).ok_or(Unproven::Missing)?;
+            let source = proof.name.wildcard_child().ok_or(Unproven::Missing)?;
             if chain.matching(&source, budget)?.is_some() {
                 return Err(Unproven::Contradicted);
             }
@@ -354,7 +354,7 @@ fn nsec3_plan<'e>(
                 };
             }
             let proof = chain.closest_encloser(name, budget)?;
-            let source = wildcard_of(&proof.name).ok_or(Unproven::Missing)?;
+            let source = proof.name.wildcard_child().ok_or(Unproven::Missing)?;
             if let Some(wildcard) = chain.matching(&source, budget)? {
                 return match nsec3_holds_nothing_of(&wildcard, qtype) {
                     true => Ok(planned(
@@ -508,7 +508,7 @@ impl<'e> Nsecs<'e, '_> {
         }
         let (cover, nsec) = find_cover(&records, name).ok_or(Unproven::Missing)?;
         let encloser = encloser_of(name, cover.name(), &nsec.next_domain_name);
-        let source = wildcard_of(&encloser).ok_or(Unproven::Missing)?;
+        let source = encloser.wildcard_child().ok_or(Unproven::Missing)?;
         if records.iter().any(|(set, _)| *set.name() == source) {
             return Err(Unproven::Contradicted);
         }
@@ -561,7 +561,7 @@ impl<'e> Nsecs<'e, '_> {
         // the type.
         let (cover, nsec) = find_cover(&records, name).ok_or(Unproven::Missing)?;
         let encloser = encloser_of(name, cover.name(), &nsec.next_domain_name);
-        let source = wildcard_of(&encloser).ok_or(Unproven::Missing)?;
+        let source = encloser.wildcard_child().ok_or(Unproven::Missing)?;
         let (matched, wildcard) = records
             .iter()
             .find(|(set, _)| *set.name() == source)
@@ -678,13 +678,6 @@ fn common_ancestor(one: &Name<'_>, other: &Name<'_>) -> Name<'static> {
         b = b.parent().map_or_else(Name::root, Name::into_owned);
     }
     a
-}
-
-/// The source of synthesis of an encloser: `*` in front of it. `None` where the name would pass the
-/// length of a name.
-pub(crate) fn wildcard_of(encloser: &Name<'_>) -> Option<Name<'static>> {
-    let wire = [b"\x01*".as_slice(), encloser.wire()].concat();
-    Some(Name::parse(&wire, 0).ok()?.0.into_owned())
 }
 
 /// The next closer name: the encloser with one more label of `name`. `None` where the name is not
