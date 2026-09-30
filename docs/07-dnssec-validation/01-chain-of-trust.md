@@ -1531,11 +1531,22 @@ The order is the build order. Each line is one commit.
       TTL is the life the set got, and `ageing` reads the last tenth of it. Tested by
       `a_capped_root_ages_in_the_last_tenth_of_its_capped_life`, and out of the store by
       `a_capped_root_ages_the_same_out_of_the_store`.
-- [ ] `Known::new` in `delegation.rs` takes the end of a set apart from its TTL, and `ageing`
+- [x] `Known::new` in `delegation.rs` takes the end of a set apart from its TTL, and `ageing`
       reads the TTL. So a new call site that moves one and not the other brings the refresh loop
-      back, with no compile error. A constructor that takes the set, the arrival and the source can
-      compute the end with `step::expiry`, so the two cannot disagree. There are 52 calls to
-      change, and the refresh tests in `iterate.rs` build a short end with a long TTL on purpose.
+      back, with no compile error. Now `Known::arrived` takes the set, the arrival and the source,
+      and computes the end from the TTL. The body of `step::expiry` moved into it. The nine calls
+      outside the tests that took the end from the TTL use it, `capped` in `priming.rs` included.
+      `Known::new` stays for an end that comes from somewhere else, and it is now `pub(crate)`,
+      because no crate outside `resolver` calls it. A DS set ends at the original TTL of its
+      signatures where that is shorter. Evidence ends with the first of its sets. So each end in
+      the walk is no later than the arrival plus the TTL, and `ageing` can only come early. The 41
+      calls in tests keep `Known::new`. Those in `priming.rs`, `iterate.rs` and `delegations.rs`
+      build an end apart from the TTL on purpose. The nine in `chase.rs` give the same end as
+      `arrived`. Those in `selection.rs` give an hour to sets of 300 seconds that no assertion
+      ages. Changing them moves no result. Storing the arrival in `Known`, so that `ageing` reads
+      the end and not the TTL, was not built. It adds an argument to every call, and only `capped`
+      and `ageing` read the TTL of a stored set. Tested by
+      `a_set_that_arrived_dies_when_its_ttl_runs_out`.
 - [ ] The transport matrix: the exit tests below run over UDP and TCP now, and phase 08 adds each of
       its protocols to the same list (needs `08-encrypted-transports`).
 - [ ] The differential run against Unbound (see Testing), and the numbers in

@@ -2380,10 +2380,7 @@ impl Iteration {
                 && self.unflushed(walk)
             {
                 let now = std::time::Instant::now();
-                let expires_at = now
-                    .checked_add(Duration::from_secs(u64::from(set.ttl().seconds())))
-                    .unwrap_or(now);
-                let known = Known::new(set, expires_at, Source::Answer);
+                let known = Known::arrived(set, now, Source::Answer);
                 self.delegations
                     .keep_address(apex, known, &answered_by, now);
             }

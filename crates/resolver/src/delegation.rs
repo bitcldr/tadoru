@@ -5,7 +5,7 @@
 //! a client. See `docs/05-recursive-resolver/01-iterative-resolution.md`.
 
 use std::net::IpAddr;
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use ariadne_core::{Evidence, RecordSet};
 use dns_proto::{Class, Name, RData, RecordType};
@@ -288,7 +288,15 @@ pub struct Known<T> {
 }
 
 impl<T> Known<T> {
-    pub const fn new(value: T, expires_at: Instant, source: Source) -> Self {
+    /// A value that dies at `expires_at`, an end the caller works out. A DS set ends at the
+    /// original TTL of its signatures where that is shorter. Evidence ends with the first of its
+    /// sets. Each end in the walk is no later than the arrival plus the TTL, so the age of the
+    /// root's NS set can only come early. A record set whose end is its TTL takes
+    /// [`Known::arrived`] instead.
+    ///
+    /// Private to the crate, because an end past the TTL starts a refresh with each root lookup, and
+    /// a caller outside the walk cannot see that rule.
+    pub(crate) const fn new(value: T, expires_at: Instant, source: Source) -> Self {
         Self {
             value,
             expires_at,
@@ -306,6 +314,22 @@ impl<T> Known<T> {
 
     pub const fn source(&self) -> Source {
         self.source
+    }
+}
+
+impl Known<RecordSet> {
+    /// A set that arrived at `at` and dies when its TTL runs out.
+    ///
+    /// The end comes from the TTL here, so a caller cannot move one and not the other. The age of
+    /// the root's NS set reads the TTL as its life, and an end apart from it once started a refresh
+    /// with each root lookup. A lifetime past what the clock can hold dies at once rather than
+    /// never. That is the safe reading, and no TTL a zone can publish reaches it on a clock that
+    /// counts from boot.
+    pub fn arrived(set: RecordSet, at: Instant, source: Source) -> Self {
+        let expires_at = at
+            .checked_add(Duration::from_secs(u64::from(set.ttl().seconds())))
+            .unwrap_or(at);
+        Self::new(set, expires_at, source)
     }
 }
 
@@ -571,5 +595,27 @@ mod tests {
         assert!(Source::Additional < Source::Parent);
         assert!(Source::Parent < Source::Zone);
         assert!(Source::Zone < Source::Answer);
+    }
+
+    #[test]
+    fn a_set_that_arrived_dies_when_its_ttl_runs_out() {
+        let now = Instant::now();
+        let set = servers("example.com", "ns.example.com").value().clone();
+        let known = Known::arrived(set.clone(), now, Source::Zone);
+        assert_eq!(known.expires_at(), now + Duration::from_secs(300));
+        assert_eq!(known.value(), &set);
+        assert_eq!(known.source(), Source::Zone);
+
+        let lowered = set.clone().with_ttl(Ttl::new(30).unwrap());
+        let known = Known::arrived(lowered, now, Source::Zone);
+        assert_eq!(
+            known.expires_at(),
+            now + Duration::from_secs(30),
+            "the end follows the TTL"
+        );
+
+        let dead = set.with_ttl(Ttl::new(0).unwrap());
+        let known = Known::arrived(dead, now, Source::Zone);
+        assert_eq!(known.expires_at(), now, "a TTL of zero dies as it arrives");
     }
 }
