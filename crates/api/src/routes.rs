@@ -3100,7 +3100,7 @@ pub struct Query {
     pub answers: u32,
     /// How long this server took, in microseconds, from arrival to answer.
     pub elapsed_us: u64,
-    /// `cache`, `forwarded`, `recursed`, `local` or `blocked`.
+    /// `cache`, `stale`, `synthesized`, `forwarded`, `recursed`, `local` or `blocked`.
     pub source: String,
     /// Whether the blocking policy ran for this query. `applied` covers a query it ran for,
     /// whether or not a rule matched. `bypassed` is a client in `bypass`, which the policy

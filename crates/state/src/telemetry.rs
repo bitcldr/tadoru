@@ -223,6 +223,9 @@ pub enum Source {
     /// (RFC 8767, `06-advanced-cache/01-serve-stale.md`). A row with it says which names an outage
     /// touched.
     Stale,
+    /// Made from the spans of denials the server proved before, with no entry stored under the
+    /// name and no query upstream (RFC 8198, `07-dnssec-validation/03-denial-of-existence.md`).
+    Synthesized,
     /// Asked upstream.
     Forwarded,
     /// Walked from the root, in the recursive mode.
@@ -238,6 +241,7 @@ impl Source {
         match self {
             Self::Cache => "cache",
             Self::Stale => "stale",
+            Self::Synthesized => "synthesized",
             Self::Forwarded => "forwarded",
             Self::Recursed => "recursed",
             Self::Local => "local",
@@ -249,6 +253,7 @@ impl Source {
         match label {
             "cache" => Some(Self::Cache),
             "stale" => Some(Self::Stale),
+            "synthesized" => Some(Self::Synthesized),
             "forwarded" => Some(Self::Forwarded),
             "recursed" => Some(Self::Recursed),
             "local" => Some(Self::Local),
@@ -2640,6 +2645,56 @@ mod tests {
             Some("ours"),
             "the list it did hold is there"
         );
+    }
+
+    /// Every value of `Source`. A new value stops the match in `named` from building, and that
+    /// match stands beside this list so the list gains the value too.
+    const SOURCES: [Source; 7] = [
+        Source::Cache,
+        Source::Stale,
+        Source::Synthesized,
+        Source::Forwarded,
+        Source::Recursed,
+        Source::Local,
+        Source::Blocked,
+    ];
+
+    const fn named(source: Source) -> bool {
+        match source {
+            Source::Cache
+            | Source::Stale
+            | Source::Synthesized
+            | Source::Forwarded
+            | Source::Recursed
+            | Source::Local
+            | Source::Blocked => true,
+        }
+    }
+
+    /// Every `Source` value reads back from its label, `synthesized` among them.
+    #[test]
+    fn every_source_reads_back_from_its_label() {
+        assert_eq!(Source::Synthesized.label(), "synthesized");
+        for source in SOURCES {
+            assert!(named(source));
+            assert_eq!(Source::from_label(source.label()), Some(source));
+        }
+        assert_eq!(Source::from_label(""), None);
+    }
+
+    /// `manual/query-log.md` names every source a row can hold, so a new one cannot go unnamed.
+    #[test]
+    fn the_manual_names_every_source() {
+        let page = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .parent()
+            .and_then(std::path::Path::parent)
+            .expect("the workspace root is two directories up")
+            .join("manual/query-log.md");
+        let text = std::fs::read_to_string(&page).expect("the manual page is there");
+        for source in SOURCES {
+            let word = format!("`{}`", source.label());
+            assert!(text.contains(&word), "the manual does not name {word}");
+        }
     }
 
     /// Every `Origin` value reads back as itself, and a word this build does not know is
