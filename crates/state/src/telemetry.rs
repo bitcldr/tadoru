@@ -783,6 +783,10 @@ impl Column {
 /// the only thing that writes this database (`08-state-stores.md`). A second
 /// connection writing rows would be a second writer, whatever SQLite allows.
 #[derive(Debug)]
+#[expect(
+    clippy::large_enum_variant,
+    reason = "a row is nearly every message, so a box would add an allocation per query and save nothing"
+)]
 enum Work {
     Row(QueryRow),
     /// Fold the rows into buckets, and say what the pass did.
