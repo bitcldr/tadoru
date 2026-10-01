@@ -8,10 +8,12 @@ use std::collections::HashMap;
 
 use ariadne_core::RecordSet;
 use dns_proto::{DigestType, HashedName, Name, Nsec3, Nsec3Hash, RData, RecordType};
+use metrics::counter;
 
 use crate::crypto::digest;
 use crate::denial::Unproven;
 use crate::signature::CryptoBudget;
+use crate::telemetry;
 
 /// Past this many iterations a proof is `Iterations`: Insecure, with Extended DNS Error 27, and the
 /// hash is never computed (ADR-050). Unbound's default, which breaks no zone that works elsewhere.
@@ -299,6 +301,7 @@ pub(crate) fn charged_hash(
         .hash(u32::from(iterations) + 1)
         .map_err(Unproven::Budget)?;
     let hash = nsec3_hash(name, salt, iterations).ok_or(Unproven::Missing)?;
+    counter!(telemetry::DNSSEC_NSEC3_CALLS).increment(u64::from(iterations) + 1);
     budget.memo().insert(name, salt, iterations, hash);
     Ok(hash)
 }
@@ -443,6 +446,24 @@ mod tests {
         assert_eq!(found.name, name("x.w.example"));
         // `example`, `w.example` and `x.w.example` match, and `c.x.w.example` is covered.
         assert_eq!(budget.hashes(), 4 * 13, "one hash per ancestor");
+    }
+
+    /// The counter of SHA-1 calls moves by the iterations and one per name hashed, the same as
+    /// the budget. A name the memo holds costs nothing and counts nothing.
+    #[test]
+    fn the_counter_counts_the_calls_the_budget_charges() {
+        let recorder = metrics_exporter_prometheus::PrometheusBuilder::new().build_recorder();
+        let handle = recorder.handle();
+        metrics::with_local_recorder(&recorder, || {
+            let mut budget = CryptoBudget::default();
+            let asked = name("a.example");
+            let first = charged_hash(&asked, b"salt", 12, &mut budget).unwrap();
+            assert_eq!(charged_hash(&asked, b"salt", 12, &mut budget), Ok(first));
+            charged_hash(&name("b.example"), b"salt", 12, &mut budget).unwrap();
+            assert_eq!(budget.hashes(), 2 * 13);
+            let text = handle.render();
+            assert!(text.contains("dns_dnssec_nsec3_calls_total 26"), "{text}");
+        });
     }
 
     /// The memo answers for one salt and one iteration count. Other parameters empty it, and it

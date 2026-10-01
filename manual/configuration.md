@@ -276,6 +276,10 @@ A change to `aggressive_nsec` keeps the answer cache. Turning it off drops the r
 holds. With `dnssec_validation = false` it does nothing, because the server has no checked record
 to read.
 
+Two metrics follow the ranges. The counter `dns_cache_synthesized_total` counts the answers that a
+range made, by `kind`: `nxdomain`, `nodata` or `wildcard`. Such an answer is not a cache hit. The
+gauge `dns_cache_span_bytes` is the memory that the ranges hold.
+
 Three settings in `node.toml` cover a machine whose clock is not set at a start. A
 Raspberry Pi with no clock battery is one. A signature is judged against the clock, and a
 clock that reads 1970 can judge nothing. `clock_grace_names` names the servers a time client

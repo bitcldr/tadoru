@@ -93,6 +93,48 @@ pub enum Unproven {
     Budget(CryptoLimit),
 }
 
+impl Unproven {
+    /// The `outcome` label of `dns_dnssec_proofs_total`. The bound of `Iterations` and `Budget`
+    /// stays out, because `dns_dnssec_crypto_limits_total` names the bound.
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Missing => "missing",
+            Self::Contradicted => "contradicted",
+            Self::AncestorDelegation => "ancestor_delegation",
+            Self::UnknownHash => "unknown_hash",
+            Self::MixedParameters => "mixed_parameters",
+            Self::Iterations(_) => "iterations",
+            Self::Budget(_) => "budget",
+        }
+    }
+}
+
+/// The `outcome` label of `dns_dnssec_proofs_total` for a checked proof.
+pub fn outcome(result: &Result<Proof, Failure>) -> &'static str {
+    match result {
+        Ok(Proof::Proven { .. }) => "proven",
+        Ok(Proof::OptOut { .. }) => "opt_out",
+        Err(Failure::Unproven(unproven)) => unproven.label(),
+        Err(Failure::Unverified(_)) => "unverified",
+    }
+}
+
+/// The `record` label of `dns_dnssec_proofs_total`: the records that the zone of the proof gave.
+/// [`plan`] reads NSEC where the zone gave it, and NSEC3 only where it did not. `none` where the
+/// zone gave neither, or no zone signed a set.
+pub fn record(claim: &Claim<'_>, evidence: &Evidence) -> &'static str {
+    let Some(zone) = proof_zone(claim, evidence) else {
+        return "none";
+    };
+    let group = zone_group(zone, evidence);
+    let has = |rtype| group.iter().any(|set| set.rtype() == rtype);
+    match (has(RecordType::NSEC), has(RecordType::NSEC3)) {
+        (true, _) => "nsec",
+        (false, true) => "nsec3",
+        (false, false) => "none",
+    }
+}
+
 /// The sets of the evidence that prove a claim, if their signatures pass, and what they then
 /// prove.
 #[derive(Debug)]
@@ -256,7 +298,6 @@ pub fn plan<'e>(
     evidence: &'e Evidence,
     budget: &mut CryptoBudget,
 ) -> Result<Plan<'e>, Unproven> {
-    let signer_of = |set: &&'e RecordSet| set.signatures().first().map(|rrsig| rrsig.signer_name());
     if let Claim::Wildcard {
         name,
         closest_encloser,
@@ -266,14 +307,7 @@ pub fn plan<'e>(
         return Err(Unproven::Missing);
     }
     let zone = proof_zone(&claim, evidence).ok_or(Unproven::Missing)?;
-    // A denial set holds one record. Two at one owner are ambiguous: the signature covers the set
-    // in canonical order, and which record a reader takes first is the order of the reply.
-    let group: Vec<&'e RecordSet> = evidence
-        .sets()
-        .iter()
-        .filter(|set| signer_of(set).is_some_and(|signer| signer == zone))
-        .filter(|set| set.count() == 1)
-        .collect();
+    let group = zone_group(zone, evidence);
     let nsec: Vec<(&'e RecordSet, &'e Nsec<'static>)> = group
         .iter()
         .filter_map(|set| match set.rdata().first() {
@@ -308,6 +342,22 @@ pub fn plan<'e>(
         });
     }
     nsec3_plan(claim, &chain, budget).map(|plan| plan.in_zone(zone))
+}
+
+/// The sets of the evidence that `zone` signed, which are the ones a proof in that zone reads. A
+/// denial set holds one record. Two at one owner are ambiguous: the signature covers the set in
+/// canonical order, and which record a reader takes first is the order of the reply.
+fn zone_group<'e>(zone: &Name<'_>, evidence: &'e Evidence) -> Vec<&'e RecordSet> {
+    evidence
+        .sets()
+        .iter()
+        .filter(|set| {
+            set.signatures()
+                .first()
+                .is_some_and(|rrsig| rrsig.signer_name() == zone)
+        })
+        .filter(|set| set.count() == 1)
+        .collect()
 }
 
 /// The NSEC3 rules of the table in `03-denial-of-existence.md`. Wherever the cover of the next

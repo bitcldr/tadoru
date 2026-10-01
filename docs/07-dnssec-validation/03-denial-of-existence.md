@@ -1157,9 +1157,11 @@ without turning the feature off.
 - `dns_cache_synthesized_total`, labelled by `kind`: `nxdomain`, `nodata` and `wildcard`. It keeps
   the `dns_cache_` prefix the test in `cache::telemetry` holds names to.
 - `dns_cache_span_bytes`, a gauge of the store's accounted bytes.
-- `dns_dnssec_proofs_total`, labelled by `record` (`nsec` or `nsec3`) and by `outcome` (`proven`,
-  `opt_out`, and one value per `Unproven` variant). `01-chain-of-trust.md` sets the
-  `dns_dnssec_` prefix for this phase. Where it picks another, this name follows it.
+- `dns_dnssec_proofs_total`, labelled by `record` (`nsec`, `nsec3`, or `none` where the zone
+  signed neither) and by `outcome` (`proven`, `opt_out`, `unverified` where a signature failed, and
+  one value per `Unproven` variant). It counts one proof per denial that a Secure zone owes: the
+  proof that decides an answer, and each proof of a zone cut. `01-chain-of-trust.md` sets the
+  `dns_dnssec_` prefix for this phase.
 - `dns_dnssec_nsec3_calls_total`, the SHA-1 calls spent. A rise in it with no rise in queries is a
   zone asking for work.
 - The query log gains `Source::Synthesized`, with the label `synthesized`. A synthesized answer is
@@ -1334,9 +1336,30 @@ this one ever differ, the test names the zone. The first run checks the limit.
       `pipeline` reads it in `read_answer`, which sets the source and counts no hit for a span
       answer. A denial above the name stays `cache`, because it is an entry stored in the cache. A
       `pipeline` test holds the rows of a forwarded denial, a span answer and a hit, in that order,
-      and the one hit among them. Until the next task lands `dns_cache_synthesized_total`, no
-      counter counts a span answer. A `state` test holds `manual/query-log.md` to every label.
-- [ ] The four metrics, with the prefix test in `cache::telemetry` holding the two cache names.
+      and the one hit among them. `dns_cache_synthesized_total` counts a span answer in its place.
+      A `state` test holds `manual/query-log.md` to every label.
+- [x] The four metrics, with the prefix test in `cache::telemetry` holding the two cache names.
+      What was built: `read_answer` counts `dns_cache_synthesized_total`. The rcode and the SOA
+      give the kind, because a denial at the end of an alias chain carries records too. A span
+      answer with neither is `wildcard`. The task that publishes the cache size sets
+      `dns_cache_span_bytes` every ten seconds.
+
+      `charged_hash` counts the SHA-1 calls where the hash runs, so a name that the memo of one
+      budget holds counts nothing. `dns_dnssec_crypto_limits_total` leaves the bounds of a span
+      lookup out. This counter takes its calls, because they cost the same.
+
+      `judge` counts the proof of an answer as it stores the item. So a chase that goes on after a
+      question counts it once. A set with two signers counts the proof of the signer that decides.
+      The review found the first version counting four proofs for one such set. The proof of a cut
+      counts where `by_denial` decides the zone. A cut that the records do not prove counts only the
+      second claim, NODATA for DS. A cut proof that fails its check counts, and so does the DS
+      reply that the chase asks for after it.
+
+      A Secure zone that signed no denial record counts `none` and `missing`. A proof whose zone is
+      outside the zone asked counts nothing, because it is no proof of that zone. Two labels came
+      out of the work: `unverified` for a signature that failed, and `none` for the record. The
+      convention test in `resolver::telemetry` takes a digit, for `nsec3`. Tests in `resolver` and
+      `pipeline` hold each count, and a deliberate break of each rule failed them.
 - [ ] `totals.spans` in `GET /api/cache` and the count of zones in a flush, with `manual/api.md`
       generated again.
 - [ ] `manual/troubleshooting.md` gains four cases. A reply with a malformed NSEC, NSEC3 or
