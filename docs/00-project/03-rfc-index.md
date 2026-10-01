@@ -58,7 +58,7 @@ Status values: `planned`, `in-progress`, `done`, `partial`.
 | [6844](https://datatracker.ietf.org/doc/html/rfc6844)                                              | CAA record                                             | 09         | planned |
 | [6891](https://datatracker.ietf.org/doc/html/rfc6891)                                              | EDNS(0)                                                | 01         | done    |
 | [6895](https://datatracker.ietf.org/doc/html/rfc6895)                                              | DNS IANA Considerations (the type list 9156 picks from) | 05         | planned |
-| [7129](https://datatracker.ietf.org/doc/html/rfc7129)                                              | Authenticated Denial of Existence                      | 07         | partial |
+| [7129](https://datatracker.ietf.org/doc/html/rfc7129)                                              | Authenticated Denial of Existence                      | 07         | done    |
 | [7218](https://datatracker.ietf.org/doc/html/rfc7218)                                              | DANE Acronyms                                          | 09         | planned |
 | [7314](https://datatracker.ietf.org/doc/html/rfc7314)                                              | EDNS EXPIRE Option                                     | 10         | planned |
 | [7479](https://datatracker.ietf.org/doc/html/rfc7479)                                              | Ed25519 in SSHFP                                       | 09         | planned |
@@ -78,7 +78,7 @@ Status values: `planned`, `in-progress`, `done`, `partial`.
 | [8080](https://datatracker.ietf.org/doc/html/rfc8080)                                              | EdDSA for DNSSEC                                       | 07, 11     | partial |
 | [8085](https://datatracker.ietf.org/doc/html/rfc8085)                                              | UDP Usage Guidelines                                   | 02         | planned |
 | [8109](https://datatracker.ietf.org/doc/html/rfc8109)                                              | Priming Queries (obsoleted by 9609)                    | 05         | partial |
-| [8198](https://datatracker.ietf.org/doc/html/rfc8198)                                              | Aggressive Use of DNSSEC-Validated Cache               | 07         | partial |
+| [8198](https://datatracker.ietf.org/doc/html/rfc8198)                                              | Aggressive Use of DNSSEC-Validated Cache               | 07         | done    |
 | [8215](https://datatracker.ietf.org/doc/html/rfc8215)                                              | Local-Use IPv4/IPv6 Translation Prefix                 | 04         | partial |
 | [8375](https://datatracker.ietf.org/doc/html/rfc8375)                                              | Special-Use Domain 'home.arpa.'                        | 04         | partial |
 | [8484](https://datatracker.ietf.org/doc/html/rfc8484)                                              | DNS over HTTPS (DoH)                                   | 08         | planned |
@@ -88,7 +88,7 @@ Status values: `planned`, `in-progress`, `done`, `partial`.
 | [8914](https://datatracker.ietf.org/doc/html/rfc8914)                                              | Extended DNS Errors                                    | 07         | partial |
 | [8945](https://datatracker.ietf.org/doc/html/rfc8945)                                              | TSIG                                                   | 10         | planned |
 | [8976](https://datatracker.ietf.org/doc/html/rfc8976)                                              | ZONEMD Message Digest for Zones                        | 10         | planned |
-| [9077](https://datatracker.ietf.org/doc/html/rfc9077)                                              | NSEC and NSEC3: TTLs and Aggressive Use                | 07         | partial |
+| [9077](https://datatracker.ietf.org/doc/html/rfc9077)                                              | NSEC and NSEC3: TTLs and Aggressive Use                | 07, 11     | partial |
 | [9103](https://datatracker.ietf.org/doc/html/rfc9103)                                              | Zone Transfer over TLS (XoT)                           | 10         | planned |
 | [9156](https://datatracker.ietf.org/doc/html/rfc9156)                                              | QNAME Minimisation                                     | 05         | partial |
 | [9250](https://datatracker.ietf.org/doc/html/rfc9250)                                              | DNS over Dedicated QUIC (DoQ)                          | 08, 10     | planned |
