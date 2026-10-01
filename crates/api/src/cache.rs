@@ -237,12 +237,28 @@ pub struct CutTotals {
     pub bytes: usize,
 }
 
+/// How much the store of checked denials holds: the ranges of names that a signed NSEC or NSEC3
+/// record proves absent.
+#[derive(Debug, Serialize, utoipa::ToSchema)]
+pub struct SpanTotals {
+    /// Zones of the configuration running now that hold ranges. A zone counts once for each route
+    /// that proved its ranges: the ordinary upstreams or the walk, and each `[[forward]]` entry.
+    /// With `aggressive_nsec` off, a lookup that was in flight at the change can still leave one
+    /// zone here. No answer reads it.
+    pub zones: usize,
+    /// Zones of an older configuration, which no lookup reaches. They stay until the bound of the
+    /// store removes them.
+    pub older: usize,
+    pub bytes: usize,
+}
+
 /// How much each store holds, whole.
 #[derive(Debug, Serialize, utoipa::ToSchema)]
 pub struct CacheTotals {
     pub answers: AnswerTotals,
     pub tailored: TailoredTotals,
     pub delegations: CutTotals,
+    pub spans: SpanTotals,
 }
 
 /// What the cache holds at one name, and which labels below it hold something.
@@ -297,6 +313,8 @@ pub struct FlushCounts {
     pub delegations: usize,
     /// Links of the chains of trust, which is what the signature check proved about a zone.
     pub links: usize,
+    /// Zones that lost the ranges of names that their checked denials prove absent.
+    pub spans: usize,
 }
 
 /// What a flush removed.
@@ -403,7 +421,7 @@ pub(crate) async fn browse(
     tag = "cache",
     request_body(content = FlushCache, description = "What to flush", example = json!({"name": "example.com", "below": true})),
     responses(
-        (status = 200, body = CacheFlushed, description = "The flush ran, and the answer counts what it removed", example = json!({"flushed": {"answers": 3, "tailored": 1, "delegations": 1, "links": 2}})),
+        (status = 200, body = CacheFlushed, description = "The flush ran, and the answer counts what it removed", example = json!({"flushed": {"answers": 3, "tailored": 1, "delegations": 1, "links": 2, "spans": 1}})),
         (status = 400, body = Problem, content_type = "application/problem+json", description = "No body, or a body that is not JSON"),
         (status = 401, body = Problem, content_type = "application/problem+json", description = "No credentials, or credentials this server does not accept"),
         (status = 403, body = Problem, content_type = "application/problem+json", description = "A caller whose role does not include this"),
@@ -472,14 +490,15 @@ pub(crate) async fn flush(
         tailored,
         delegations,
         links,
+        spans,
     } = outcome.flushed;
     match name.filter(|_| named) {
         Some(name) => tracing::warn!(
-            caller = %caller.id, reach, %name, answers, tailored, delegations, links,
+            caller = %caller.id, reach, %name, answers, tailored, delegations, links, spans,
             "the cache was flushed"
         ),
         None => tracing::warn!(
-            caller = %caller.id, reach, answers, tailored, delegations, links,
+            caller = %caller.id, reach, answers, tailored, delegations, links, spans,
             "the cache was flushed"
         ),
     }
@@ -490,6 +509,7 @@ pub(crate) async fn flush(
                 tailored,
                 delegations,
                 links,
+                spans,
             },
         })
         .into_response(),
@@ -701,6 +721,11 @@ fn view_of(survey: Survey, names: bool, clients: bool) -> CacheView {
                 cuts: totals.delegations.cuts,
                 bytes: totals.delegations.bytes,
             },
+            spans: SpanTotals {
+                zones: totals.spans.zones,
+                older: totals.spans.older,
+                bytes: totals.spans.bytes,
+            },
         },
     }
 }
@@ -786,6 +811,7 @@ mod tests {
                             tailored: 1,
                             delegations: 1,
                             links: 1,
+                            spans: 1,
                         };
                         let _ = flush.reply.send(FlushOutcome { flushed, on_disk });
                     }
@@ -910,7 +936,7 @@ mod tests {
             assert_eq!(status, StatusCode::OK, "{body}: {answered}");
             assert_eq!(
                 answered,
-                r#"{"flushed":{"answers":1,"tailored":1,"delegations":1,"links":1}}"#
+                r#"{"flushed":{"answers":1,"tailored":1,"delegations":1,"links":1,"spans":1}}"#
             );
         }
         for body in [

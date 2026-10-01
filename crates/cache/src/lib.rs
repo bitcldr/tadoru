@@ -865,6 +865,16 @@ pub struct Restored {
     pub flushed: usize,
 }
 
+/// What a flush removed from the cache (`06-advanced-cache/04-cache-api.md`). The other stores
+/// count what they removed themselves.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct Removed {
+    /// Names that lost something.
+    pub answers: usize,
+    /// Zones that lost their spans, each the spans of one zone on one route.
+    pub spans: usize,
+}
+
 /// Why a whole snapshot was refused at the restore.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
 pub enum RestoreRefusal {
@@ -1755,7 +1765,7 @@ impl Cache {
     }
 
     /// Remove what `flush` asks for, in every generation and every class, and say how many names
-    /// lost something (`06-advanced-cache/04-cache-api.md`).
+    /// lost something and how many zones lost their spans (`06-advanced-cache/04-cache-api.md`).
     ///
     /// A name alone is one shard. `Below` and `All` take each shard's write lock in turn. Each name
     /// above the one flushed also loses its denial of the whole name and its DNAME, because either
@@ -1763,10 +1773,19 @@ impl Cache {
     /// does not move.
     ///
     /// The spans go too: the zones at the name and above it, and for `Below` the zones below it.
-    /// The count of zones is not in the answer yet.
-    pub fn flush(&self, flush: &ariadne_core::cached::Flush) -> usize {
+    pub fn flush(&self, flush: &ariadne_core::cached::Flush) -> Removed {
+        // The spans go first. A query between the two steps then finds the old answer or asks
+        // upstream. It never builds an answer from a span that this flush is about to drop.
+        let spans = self.spans.flush(flush);
+        Removed {
+            answers: self.flush_names(flush),
+            spans,
+        }
+    }
+
+    /// The names part of [`Cache::flush`]: how many names lost something.
+    fn flush_names(&self, flush: &ariadne_core::cached::Flush) -> usize {
         use ariadne_core::cached::Flush;
-        self.spans.flush(flush);
         let name = match flush {
             Flush::All => {
                 return self
@@ -1888,9 +1907,15 @@ impl Cache {
         self.spans.flush(&ariadne_core::cached::Flush::All);
     }
 
-    /// How many zones the span store holds.
+    /// How many zones the span store holds, of every generation.
     pub fn span_zones(&self) -> usize {
         self.spans.zones()
+    }
+
+    /// How much the span store holds: the zones of `current`, the zones of the older generations,
+    /// and the bytes of both.
+    pub fn span_totals(&self, current: Generation) -> ariadne_core::cached::SpanTotals {
+        self.spans.totals(current)
     }
 
     /// Bytes the span store accounts for, apart from [`Cache::accounted_bytes`].
@@ -2117,6 +2142,20 @@ mod tests {
         cache.fill_spans(Generation::INITIAL, &fill, now, WALL);
         assert!(found(&cache, Generation::INITIAL));
         assert!(cache.span_bytes() > 0);
+        let totals = cache.span_totals(Generation::INITIAL);
+        assert_eq!((totals.zones, totals.older), (1, 0));
+        assert_eq!(
+            totals.bytes,
+            cache.span_bytes(),
+            "the sum and the account agree"
+        );
+        let later = Generation::new(Generation::INITIAL.value() + 1);
+        let totals = cache.span_totals(later);
+        assert_eq!(
+            (totals.zones, totals.older),
+            (0, 1),
+            "a zone of an older generation"
+        );
         cache.reload(
             TtlLimits::default(),
             StaleLimits::OFF,
@@ -2126,7 +2165,12 @@ mod tests {
             found(&cache, Generation::INITIAL),
             "a reload keeps the spans"
         );
-        cache.flush(&ariadne_core::cached::Flush::All);
+        let flushed = cache.flush(&ariadne_core::cached::Flush::All);
+        assert_eq!(
+            (flushed.answers, flushed.spans),
+            (0, 1),
+            "a flush counts the zone"
+        );
         assert_eq!(cache.span_zones(), 0);
 
         cache.fill_spans(Generation::INITIAL, &fill, now, WALL);
@@ -5011,7 +5055,7 @@ mod tests {
         // And the whole flush through `Cache::flush` itself, on the cache filled again.
         fill(&cache);
         let started = Instant::now();
-        let flushed = cache.flush(&ariadne_core::cached::Flush::All);
+        let flushed = cache.flush(&ariadne_core::cached::Flush::All).answers;
         let whole_flush = started.elapsed();
         assert_eq!(flushed, names, "the refill held what the first fill did");
         println!(
@@ -5524,7 +5568,7 @@ mod tests {
             ] {
                 store(&cache, text, now);
             }
-            assert_eq!(cache.flush(&Flush::Name(at("www.example.com"))), 1);
+            assert_eq!(cache.flush(&Flush::Name(at("www.example.com"))).answers, 1);
             assert!(!holds(&cache, "www.example.com", now));
             for text in ["example.com", "mail.example.com", "a.www.example.com"] {
                 assert!(holds(&cache, text, now), "{text}");
@@ -5544,7 +5588,7 @@ mod tests {
             ] {
                 store(&cache, text, now);
             }
-            assert_eq!(cache.flush(&Flush::Below(at("example.com"))), 3);
+            assert_eq!(cache.flush(&Flush::Below(at("example.com"))).answers, 3);
             assert!(holds(&cache, "example.net", now));
             assert_eq!(cache.len(), 1);
         }
@@ -5556,7 +5600,7 @@ mod tests {
             let cache = spread();
             let now = Instant::now();
             assert!(deny_name(&cache, EXAMPLE, 300, now));
-            assert_eq!(cache.flush(&Flush::Name(at("www.example.com"))), 1);
+            assert_eq!(cache.flush(&Flush::Name(at("www.example.com"))).answers, 1);
             assert!(cache.denial(&key(EXAMPLE), now).is_none());
             assert!(cache.is_empty(), "a name left with nothing goes whole");
 
@@ -5578,7 +5622,7 @@ mod tests {
                 Kept::UNCHECKED,
                 now
             ));
-            assert_eq!(cache.flush(&Flush::Below(at("www.example.org"))), 1);
+            assert_eq!(cache.flush(&Flush::Below(at("www.example.org"))).answers, 1);
             let org = key(&wire("example.org"));
             assert!(cache.get(&org, RecordType::DNAME, now).is_none());
             assert!(cache.get(&org, RecordType::MX, now).is_some());
@@ -5592,7 +5636,7 @@ mod tests {
             store(&cache, "example.com", now);
             let set = addresses(&wire("example.com"), 300, 1);
             assert!(cache.insert(Generation::new(1), set, Kept::UNCHECKED, now));
-            assert_eq!(cache.flush(&Flush::Name(at("EXAMPLE.com"))), 2);
+            assert_eq!(cache.flush(&Flush::Name(at("EXAMPLE.com"))).answers, 2);
             assert!(cache.is_empty());
         }
 
@@ -5625,11 +5669,11 @@ mod tests {
                 now
             ));
             assert!(in_step(&cache));
-            assert_eq!(cache.flush(&Flush::Name(at("n7.a.example"))), 1);
+            assert_eq!(cache.flush(&Flush::Name(at("n7.a.example"))).answers, 1);
             assert!(in_step(&cache));
-            assert_eq!(cache.flush(&Flush::Below(at("b.example"))), 200);
+            assert_eq!(cache.flush(&Flush::Below(at("b.example"))).answers, 200);
             assert!(in_step(&cache));
-            assert_eq!(cache.flush(&Flush::Name(at("x.c.example"))), 1);
+            assert_eq!(cache.flush(&Flush::Name(at("x.c.example"))).answers, 1);
             assert!(in_step(&cache));
             assert_eq!(
                 cache.len(),
@@ -5666,7 +5710,7 @@ mod tests {
             fill(&cache);
             let full = cache.len();
             assert!(full > 0);
-            assert_eq!(cache.flush(&Flush::All), full);
+            assert_eq!(cache.flush(&Flush::All).answers, full);
             assert_eq!(cache.len(), 0);
             assert_eq!(cache.accounted_bytes(), baseline);
             fill(&cache);
