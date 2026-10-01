@@ -158,6 +158,18 @@ pub const DNSSEC_CRYPTO_CALLS: &str = "dns_dnssec_crypto_calls_total";
 /// zone or a limit set too low.
 pub const DNSSEC_CRYPTO_LIMITS: &str = "dns_dnssec_crypto_limits_total";
 
+/// Denial proofs that a Secure zone owes, one per denial judged, whether a reply or a cut gave it.
+/// Labelled by `record`: `nsec` or `nsec3`, the signed records of the zone, or `none` where the zone
+/// signed neither. And by `outcome`: `proven`, `opt_out`, `unverified` where a signature failed, or
+/// the reason the records prove nothing (`07-dnssec-validation/03-denial-of-existence.md`).
+pub const DNSSEC_PROOFS: &str = "dns_dnssec_proofs_total";
+
+/// SHA-1 calls spent on NSEC3 hashes: the iterations and one more, per name hashed. A hash that
+/// the same budget already computed costs nothing and counts nothing. A lookup of the spans
+/// counts too, though [`DNSSEC_CRYPTO_LIMITS`] leaves its bounds out. A rise with no rise in
+/// queries is a zone asking for work.
+pub const DNSSEC_NSEC3_CALLS: &str = "dns_dnssec_nsec3_calls_total";
+
 #[cfg(test)]
 #[allow(clippy::unwrap_used, clippy::expect_used)]
 mod tests {
@@ -179,6 +191,8 @@ mod tests {
         UPSTREAM_CHOSEN,
         DNSSEC_CRYPTO_CALLS,
         DNSSEC_CRYPTO_LIMITS,
+        DNSSEC_PROOFS,
+        DNSSEC_NSEC3_CALLS,
     ];
     const ALL: &[&str] = &[
         UPSTREAM_QUERIES,
@@ -198,6 +212,8 @@ mod tests {
         UPSTREAM_DURATION,
         DNSSEC_CRYPTO_CALLS,
         DNSSEC_CRYPTO_LIMITS,
+        DNSSEC_PROOFS,
+        DNSSEC_NSEC3_CALLS,
     ];
 
     #[test]
@@ -205,7 +221,9 @@ mod tests {
         for name in ALL {
             assert!(name.starts_with("dns_"), "{name} lacks the prefix");
             assert!(
-                name.chars().all(|c| c.is_ascii_lowercase() || c == '_'),
+                // A digit is legal, because `nsec3` is the name of a record type.
+                name.chars()
+                    .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '_'),
                 "{name} is not lowercase with underscores"
             );
         }
@@ -263,12 +281,19 @@ mod tests {
         assert_eq!(PRIMING_FAILURES, "dns_priming_failures_total");
         assert_eq!(DNSSEC_CRYPTO_CALLS, "dns_dnssec_crypto_calls_total");
         assert_eq!(DNSSEC_CRYPTO_LIMITS, "dns_dnssec_crypto_limits_total");
+        assert_eq!(DNSSEC_PROOFS, "dns_dnssec_proofs_total");
+        assert_eq!(DNSSEC_NSEC3_CALLS, "dns_dnssec_nsec3_calls_total");
     }
 
     /// The DNSSEC counters share one prefix, so a dashboard selects them together.
     #[test]
     fn the_dnssec_counters_share_a_prefix() {
-        for name in [DNSSEC_CRYPTO_CALLS, DNSSEC_CRYPTO_LIMITS] {
+        for name in [
+            DNSSEC_CRYPTO_CALLS,
+            DNSSEC_CRYPTO_LIMITS,
+            DNSSEC_PROOFS,
+            DNSSEC_NSEC3_CALLS,
+        ] {
             assert!(name.starts_with("dns_dnssec_"), "{name}");
         }
     }

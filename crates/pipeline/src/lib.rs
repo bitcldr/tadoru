@@ -4745,10 +4745,20 @@ impl Trigger {
 }
 
 /// A read of the cache as an answer. One that the spans made is not a hit of the answer cache, so
-/// it moves no hit counter and the query log names it apart
-/// (`07-dnssec-validation/03-denial-of-existence.md`).
+/// it moves no hit counter. It counts in `dns_cache_synthesized_total` instead, and the query log
+/// names it apart (`07-dnssec-validation/03-denial-of-existence.md`).
 fn read_answer(found: resolver::CachedAnswer) -> Answer<'static> {
     if found.synthesized {
+        // The spans make a denial or a wildcard answer. A denial at the end of an alias chain
+        // carries the chain as records, so the rcode and the SOA give the kind, not the records.
+        let kind = match found.negative() {
+            None => "wildcard",
+            Some(kind) => {
+                debug_assert!(matches!(kind, "nxdomain" | "nodata"), "spans made {kind}");
+                kind
+            }
+        };
+        counter!(cache::telemetry::SYNTHESIZED, "kind" => kind).increment(1);
         from_cache(found, Source::Synthesized)
     } else {
         from_cache(counted_hit(found), Source::Cache)
@@ -12390,6 +12400,60 @@ mod tests {
             1,
             "only the stored denial was a hit"
         );
+        let kind = |kind| tally.of(cache::telemetry::SYNTHESIZED, Some(("kind", kind)));
+        assert_eq!(kind("nxdomain"), 1, "the span answer counts by its kind");
+        assert_eq!(kind("nodata") + kind("wildcard"), 0);
+    }
+
+    /// A read the spans made counts by its kind, and no hit. An answer with records is a wildcard,
+    /// a NOERROR with an SOA a NODATA, and an NXDOMAIN its own kind. A read of a stored entry counts
+    /// as a hit and not here.
+    #[test]
+    fn a_span_read_counts_by_its_kind() {
+        let soa = || {
+            vec![Record::new(
+                name_of("example"),
+                Class::IN,
+                Ttl::new(300).unwrap(),
+                RData::Soa(dns_proto::Soa {
+                    mname: name_of("ns.example"),
+                    rname: name_of("admin.example"),
+                    serial: 1,
+                    refresh: 1,
+                    retry: 1,
+                    expire: 1,
+                    minimum: 300,
+                }),
+            )]
+        };
+        let read = |rcode, records, authorities, synthesized| resolver::CachedAnswer {
+            rcode,
+            records,
+            authorities,
+            freshness: cache::Freshness::Fresh,
+            held: None,
+            claimed: false,
+            synthesized,
+            validation: ariadne_core::Validation::Secure,
+        };
+        let tally = browsing::Tally::default();
+        metrics::with_local_recorder(&tally, || {
+            read_answer(read(
+                Rcode::NOERROR,
+                vec![a_record("www.example")],
+                vec![],
+                true,
+            ));
+            read_answer(read(Rcode::NOERROR, vec![], soa(), true));
+            read_answer(read(Rcode::NXDOMAIN, vec![], soa(), true));
+            read_answer(read(Rcode::NXDOMAIN, vec![], soa(), false));
+        });
+        let kind = |kind| tally.of(cache::telemetry::SYNTHESIZED, Some(("kind", kind)));
+        assert_eq!(
+            [kind("wildcard"), kind("nodata"), kind("nxdomain")],
+            [1, 1, 1]
+        );
+        assert_eq!(tally.of(cache::telemetry::HITS, None), 1);
     }
 
     /// A reload that turns `aggressive_nsec` off empties the span store and keeps the cache

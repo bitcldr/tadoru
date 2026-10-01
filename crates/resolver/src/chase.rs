@@ -17,6 +17,7 @@ use ariadne_core::{
 };
 use cache::INDETERMINATE_TTL;
 use dns_proto::{Class, Message, Name, Question, RData, Rcode, Record, RecordType, Rewrite, Ttl};
+use metrics::counter;
 
 use crate::anchors::{Anchors, TrustAnchors};
 use crate::chain::{Above, Chain, Link};
@@ -28,6 +29,7 @@ use crate::keys::{CandidateKeys, DsMatch, Support, Unmatched, UnsupportedWhy, Zo
 use crate::serial_time::SerialTime;
 use crate::signature::{CryptoBudget, Expansion, Unverified};
 use crate::step::dname_target;
+use crate::telemetry;
 use crate::wall::{Wall, grace_name};
 
 /// The most chain questions one chase asks. A chain from the root to a zone twelve cuts deep fits
@@ -226,6 +228,9 @@ pub struct Chase {
     /// The question asked last and not heard yet, so asking it again costs nothing.
     pending: Option<Question<'static>>,
     budget: CryptoBudget,
+    /// The proof that decides the item under judgement. It counts when `judge` stores the item.
+    /// A Need before that drops it, so a chase that goes on counts each item once.
+    tally: Option<Tally>,
 }
 
 /// What a reply claims, which the chase judges.
@@ -264,6 +269,9 @@ type Established = (Zone, Option<Duration>, Option<Name<'static>>);
 /// A proof that passed, with the keys that checked it and the end of their link.
 /// The state of one set, the TTL a Secure set is allowed, and the proof of a set a wildcard made.
 type Judgement = (Validation, Option<Ttl>, Evidence);
+
+/// A denial proof as `dns_dnssec_proofs_total` labels it: the records and the outcome.
+type Tally = (&'static str, &'static str);
 
 type Checked<'e> = (Proof, Arc<ZoneKeys>, Instant, Vec<&'e RecordSet>);
 
@@ -339,6 +347,7 @@ impl Chase {
             asked: 0,
             pending: None,
             budget: CryptoBudget::default(),
+            tally: None,
         }
     }
 
@@ -448,6 +457,23 @@ impl Chase {
                 ..judged.clone()
             });
         }
+        // A DNAME is judged inside the item that follows it, so the outer proof waits.
+        let outer = self.tally.take();
+        let judged = self.judge_anew(index, trust, now);
+        if let (Ok(_), Some(tally)) = (&judged, self.tally.take()) {
+            count(tally);
+        }
+        self.tally = outer;
+        judged
+    }
+
+    /// The state of one item that no judgement holds yet, which `judge` then stores.
+    fn judge_anew(
+        &mut self,
+        index: usize,
+        trust: &Trust<'_>,
+        now: Instant,
+    ) -> Result<Judged, Need> {
         let item = self.items[index].clone();
         let (owner, class, rtype) = match &item {
             Item::Set(set) => (set.name().clone(), set.class(), Some(set.rtype())),
@@ -488,7 +514,8 @@ impl Chase {
     }
 
     /// A set of the answer section. Several signers are each tried, and one success is enough
-    /// (RFC 6840 section 5.4). Where none succeeds, the first signer's state stands.
+    /// (RFC 6840 section 5.4). Where none succeeds, the first signer's state stands, and so does
+    /// the proof that signer judged.
     fn judge_set(
         &mut self,
         set: &RecordSet,
@@ -511,16 +538,22 @@ impl Chase {
         let mut first = None;
         for signer in &signers {
             let state = self.judge_signed(set, signer, trust, now)?;
+            let tally = self.tally.take();
             if state.0 == Validation::Secure {
+                self.tally = tally;
                 return Ok(state);
             }
-            first.get_or_insert(state);
+            first.get_or_insert((state, tally));
         }
-        Ok(first.unwrap_or((
-            Validation::Bogus(Fault::RrsigsMissing),
-            None,
-            Evidence::default(),
-        )))
+        let Some((state, tally)) = first else {
+            return Ok((
+                Validation::Bogus(Fault::RrsigsMissing),
+                None,
+                Evidence::default(),
+            ));
+        };
+        self.tally = tally;
+        Ok(state)
     }
 
     /// A set with the signatures of one signer. A set that a wildcard made comes with the sets
@@ -700,7 +733,10 @@ impl Chase {
         if denial::proof_zone(&claim, evidence).is_none() {
             // Nothing signed proves it, so the zone of the name decides.
             return Ok(match self.unsigned_zone(name, soa.as_ref(), trust, now)? {
-                Zone::Secure { .. } => (denial::validation(&Err(Unproven::Missing)), None, None),
+                Zone::Secure { .. } => {
+                    self.tally = Some(tally_missing(&claim, evidence));
+                    (denial::validation(&Err(Unproven::Missing)), None, None)
+                }
                 other => (unsigned_state(&other), None, None),
             });
         }
@@ -749,6 +785,8 @@ impl Chase {
         now: Instant,
     ) -> Result<Result<Checked<'e>, Validation>, Need> {
         let Some(zone) = denial::proof_zone(&claim, evidence).cloned() else {
+            // The answer that needs this proof is Secure, so a proof is missing.
+            self.tally = Some(tally_missing(&claim, evidence));
             return Ok(Err(denial::validation(&Err(Unproven::Missing))));
         };
         if let (true, Speaker::Zone(asked)) = (bound, &self.speaker)
@@ -761,7 +799,9 @@ impl Chase {
             Zone::Inside(_) => return Ok(Err(Validation::Bogus(Fault::SignerOutside))),
             other => return Ok(Err(unsigned_state(&other))),
         };
-        Ok(match self.check(claim, evidence, &keys, trust) {
+        let checked = self.check(claim, evidence, &keys, trust);
+        self.tally = Some(tally_of(&claim, evidence, &checked));
+        Ok(match checked {
             Ok((proof, used)) => Ok((proof, keys, expires_at, used)),
             Err(failure) => Err(failed(failure, trust.wall)),
         })
@@ -1157,6 +1197,9 @@ impl Chase {
                     .iter()
                     .any(|rrsig| rrsig.signer_name() == zone)
             });
+            if matches!(state, Zone::Secure { .. }) {
+                count(tally_missing(&claim, evidence));
+            }
             let state = match state {
                 Zone::Secure { .. } if own_side => Zone::Bogus(Fault::NsecMissing),
                 Zone::Secure { .. } => Zone::Bogus(Fault::RrsigsMissing),
@@ -1179,7 +1222,13 @@ impl Chase {
             };
             (state, Some(seconds(ttl)), Some(parent))
         };
-        Ok(match self.check(claim, evidence, &keys, trust) {
+        // The proof that decides is counted. A cut the records do not prove leads to the second
+        // claim, so the first counts only where it decides.
+        let checked = self.check(claim, evidence, &keys, trust);
+        if !matches!(checked, Err(Failure::Unproven(_))) {
+            count(tally_of(&claim, evidence, &checked));
+        }
+        Ok(match checked {
             Ok((proof, _)) => proved(proof, parent),
             // The records say this is no cut, and the proof that the name holds no DS says the
             // parent holds it.
@@ -1188,10 +1237,9 @@ impl Chase {
                     name: zone,
                     qtype: RecordType::DS,
                 };
-                match self
-                    .check(claim, evidence, &keys, trust)
-                    .map(|(proof, _)| proof)
-                {
+                let checked = self.check(claim, evidence, &keys, trust);
+                count(tally_of(&claim, evidence, &checked));
+                match checked.map(|(proof, _)| proof) {
                     Ok(Proof::Proven { ttl }) => (
                         Zone::Inside(parent.clone()),
                         Some(seconds(ttl)),
@@ -1325,6 +1373,30 @@ fn state_zone(state: Validation) -> Zone {
         Validation::Bogus(fault) => Zone::Bogus(fault),
         Validation::Secure | Validation::Unchecked => Zone::Bogus(Fault::NsecMissing),
     }
+}
+
+/// The tally of a proof that a Secure zone owes and that no signed set offers.
+fn tally_missing(claim: &Claim<'_>, evidence: &Evidence) -> Tally {
+    let missing: Result<(Proof, ()), _> = Err(Failure::Unproven(Unproven::Missing));
+    tally_of(claim, evidence, &missing)
+}
+
+/// The tally of a checked proof: the records the zone gave, and what the check found.
+fn tally_of<T>(
+    claim: &Claim<'_>,
+    evidence: &Evidence,
+    checked: &Result<(Proof, T), Failure>,
+) -> Tally {
+    let result = checked
+        .as_ref()
+        .map(|(proof, _)| *proof)
+        .map_err(|failure| *failure);
+    (denial::record(claim, evidence), denial::outcome(&result))
+}
+
+/// Count a proof in `dns_dnssec_proofs_total`.
+fn count((record, outcome): Tally) {
+    counter!(telemetry::DNSSEC_PROOFS, "record" => record, "outcome" => outcome).increment(1);
 }
 
 /// A proof that failed, as a state.
@@ -2251,6 +2323,124 @@ mod tests {
         assert_eq!(verdict.validation, Validation::Bogus(Fault::NsecMissing));
     }
 
+    /// Each proof checked against a zone's keys counts once, by its records and its outcome. A cut
+    /// that the records do not prove counts only the second claim, the one that decides.
+    #[test]
+    fn a_checked_proof_counts_by_its_records_and_outcome() {
+        let recorder = metrics_exporter_prometheus::PrometheusBuilder::new().build_recorder();
+        let handle = recorder.handle();
+        let count = |record: &str, outcome: &str| {
+            let labels = format!("{{record=\"{record}\",outcome=\"{outcome}\"}}");
+            handle
+                .render()
+                .lines()
+                .find_map(|line| {
+                    line.strip_prefix(&format!("{}{labels} ", telemetry::DNSSEC_PROOFS))
+                })
+                .map_or(0, |value| value.parse::<u64>().unwrap())
+        };
+        metrics::with_local_recorder(&recorder, || {
+            let mut world = World::new();
+            let mut authority = world.example.sign(vec![soa("example")]);
+            authority.extend(world.example.sign(vec![nsec(
+                "example",
+                "www.example",
+                &[RecordType::SOA, RecordType::NS, RecordType::DNSKEY],
+            )]));
+            let denial = message(
+                "nx.example",
+                RecordType::A,
+                Rcode::NXDOMAIN,
+                vec![],
+                authority,
+            );
+            world.judge(&denial, Speaker::Zone(name("example")));
+            assert_eq!(count("nsec", "proven"), 1);
+
+            let bare = message(
+                "nx.example",
+                RecordType::A,
+                Rcode::NXDOMAIN,
+                vec![],
+                world.example.sign(vec![soa("example")]),
+            );
+            world.judge(&bare, Speaker::Zone(name("example")));
+            assert_eq!(count("none", "missing"), 1);
+
+            // The NXDOMAIN of RFC 5155 appendix B.1, with the opt-out flag on its records.
+            let mut authority = world.example.sign(vec![soa("example")]);
+            for (owner, next, types) in [
+                (
+                    "0p9mhaveqvm6t7vbl5lop2u3t2rp3tom",
+                    "2t7b4g4vsa5smi47k61mv5bv1a22bojr",
+                    &[RecordType::SOA, RecordType::NS, RecordType::DNSKEY][..],
+                ),
+                (
+                    "35mthgpgcu1qg68fab165klnsnk3dpvl",
+                    "b4um86eghhds6nea196smvmlo4ors995",
+                    &[RecordType::NS, RecordType::DS][..],
+                ),
+                (
+                    "b4um86eghhds6nea196smvmlo4ors995",
+                    "gjeqe526plbf1g8mklp59enfd789njgi",
+                    &[RecordType::MX][..],
+                ),
+            ] {
+                authority.extend(world.example.sign(vec![nsec3(1, owner, next, types)]));
+            }
+            let opt_out = message(
+                "a.c.x.w.example",
+                RecordType::A,
+                Rcode::NXDOMAIN,
+                vec![],
+                authority,
+            );
+            world.judge(&opt_out, Speaker::Zone(name("example")));
+            assert_eq!(count("nsec3", "opt_out"), 1);
+
+            // `sub.example` is no cut. The NSEC there proves no unsigned cut, and it proves that
+            // the name holds no DS.
+            let proof =
+                world
+                    .example
+                    .sign(vec![nsec("sub.example", "www.example", &[RecordType::A])]);
+            world.reply(
+                "sub.example",
+                RecordType::DS,
+                message("sub.example", RecordType::DS, Rcode::NOERROR, vec![], proof),
+            );
+            world.reply(
+                "x.sub.example",
+                RecordType::SOA,
+                message(
+                    "x.sub.example",
+                    RecordType::SOA,
+                    Rcode::NOERROR,
+                    vec![],
+                    vec![soa("sub.example")],
+                ),
+            );
+            let unsigned = message(
+                "x.sub.example",
+                RecordType::A,
+                Rcode::NOERROR,
+                vec![a("x.sub.example")],
+                vec![],
+            );
+            world.judge(&unsigned, Speaker::Resolver);
+            assert_eq!(count("nsec", "proven"), 2, "the second claim decides");
+            let text = handle.render();
+            let series = text
+                .lines()
+                .filter(|line| line.starts_with(telemetry::DNSSEC_PROOFS))
+                .count();
+            assert_eq!(
+                series, 3,
+                "the first claim of the cut is not counted: {text}"
+            );
+        });
+    }
+
     /// A proven denial gives the span store the sets its proof used, its zone and its SOA. An
     /// NSEC the proof did not use stays out. Under a clock the gate does not trust, and for a
     /// denial that proves nothing, the store gets nothing.
@@ -2371,6 +2561,54 @@ mod tests {
                 "flags {flags}"
             );
         }
+    }
+
+    /// A wildcard set that two zones signed, with no proof, counts one missing proof. The root signs
+    /// first, so the second signer needs a question after the first judged its proof, and the
+    /// chase goes on. The proof counts when the set is stored, and only the proof that decides.
+    #[test]
+    fn a_wildcard_proof_counts_once_for_its_set() {
+        let recorder = metrics_exporter_prometheus::PrometheusBuilder::new().build_recorder();
+        let handle = recorder.handle();
+        metrics::with_local_recorder(&recorder, || {
+            let world = World::new();
+            let mut signed = world.root.sign(vec![a("*.example")]);
+            signed.extend(
+                world
+                    .example
+                    .sign(vec![a("*.example")])
+                    .into_iter()
+                    .filter(|record| record.record_type() == RecordType::RRSIG),
+            );
+            let expanded = signed
+                .into_iter()
+                .map(|mut record| {
+                    record.name = name("www2.example");
+                    record
+                })
+                .collect();
+            let bare = message(
+                "www2.example",
+                RecordType::A,
+                Rcode::NOERROR,
+                expanded,
+                vec![],
+            );
+            let (verdict, _) = world.judge(&bare, Speaker::Resolver);
+            assert_eq!(verdict.validation, Validation::Bogus(Fault::NsecMissing));
+            let rendered = handle.render();
+            let proofs: Vec<&str> = rendered
+                .lines()
+                .filter(|line| line.starts_with(telemetry::DNSSEC_PROOFS))
+                .collect();
+            assert_eq!(
+                proofs,
+                [format!(
+                    "{}{{record=\"none\",outcome=\"missing\"}} 1",
+                    telemetry::DNSSEC_PROOFS
+                )]
+            );
+        });
     }
 
     /// A wildcard answer is Secure only with the proof that no closer name exists.
