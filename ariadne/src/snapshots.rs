@@ -109,7 +109,9 @@ impl Snapshots {
         if self.jobs.send(Job::Stop { deadline, done }).is_err() {
             return;
         }
-        let _ = runtime.block_on(tokio::time::timeout(SNAPSHOT_STOPPING, finished));
+        // The timer is made inside the block: one made before `block_on` enters the runtime has no
+        // time driver to register with, and it panics.
+        let _ = runtime.block_on(async { tokio::time::timeout(SNAPSHOT_STOPPING, finished).await });
     }
 }
 
