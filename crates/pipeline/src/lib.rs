@@ -3269,7 +3269,7 @@ impl DnsService {
                             Instant::now(),
                         );
                     }
-                    return from_cache(counted_hit(found), Source::Cache);
+                    return read_answer(found);
                 }
                 // A failure holds the question. Stale data behind it answers at once, with no
                 // refresh: that is the failure recheck timer of RFC 8767 section 5.
@@ -3278,7 +3278,7 @@ impl DnsService {
                         counter!(cache::telemetry::STALE_SERVED, "reason" => "held").increment(1);
                         return from_cache(old, Source::Stale);
                     }
-                    return from_cache(counted_hit(failure), Source::Cache);
+                    return read_answer(failure);
                 }
                 None => {
                     self.note_late(request, policy);
@@ -3383,13 +3383,13 @@ impl DnsService {
                 // answer.
                 if !bypass && let Some(found) = self.look(&request, policy, forwarder, None) {
                     if found.negative() != Some("failed") {
-                        return from_cache(counted_hit(found), Source::Cache);
+                        return read_answer(found);
                     }
                     if let Some(old) = self.stale(&request, policy) {
                         counter!(cache::telemetry::STALE_SERVED, "reason" => "held").increment(1);
                         return from_cache(old, Source::Stale);
                     }
-                    return from_cache(counted_hit(found), Source::Cache);
+                    return read_answer(found);
                 }
                 received(answer.recv().await)
             }
@@ -3514,9 +3514,7 @@ impl DnsService {
                     return answer;
                 }
                 match self.look(&request, policy, forwarder, None) {
-                    Some(found) if found.negative() != Some("failed") => {
-                        from_cache(counted_hit(found), Source::Cache)
-                    }
+                    Some(found) if found.negative() != Some("failed") => read_answer(found),
                     _ => served("waited"),
                 }
             }
@@ -3731,7 +3729,7 @@ impl DnsService {
         Some((answer, found.claimed))
     }
 
-    /// The answer the cache already holds, if it holds one.
+    /// The answer the cache already holds, or the one the spans of proven denials make.
     fn cached(
         &self,
         request: &Request<'_>,
@@ -3741,9 +3739,12 @@ impl DnsService {
         // One hit or one miss for one query, however many lookups the answer
         // took. An answer behind an alias is a chain of them, and an operator
         // reading a hit ratio means "how many queries did this save", not "how
-        // many map lookups succeeded".
+        // many map lookups succeeded". An answer the spans made is neither. The
+        // hit ratio stays the ratio of answers the answer cache held, and a
+        // counter of its own counts the spans
+        // (`07-dnssec-validation/03-denial-of-existence.md`).
         match self.look(request, policy, forwarder, None) {
-            Some(found) => Some(from_cache(counted_hit(found), Source::Cache)),
+            Some(found) => Some(read_answer(found)),
             None => {
                 counter!(cache::telemetry::MISSES).increment(1);
                 None
@@ -4743,6 +4744,17 @@ impl Trigger {
     }
 }
 
+/// A read of the cache as an answer. One that the spans made is not a hit of the answer cache, so
+/// it moves no hit counter and the query log names it apart
+/// (`07-dnssec-validation/03-denial-of-existence.md`).
+fn read_answer(found: resolver::CachedAnswer) -> Answer<'static> {
+    if found.synthesized {
+        from_cache(found, Source::Synthesized)
+    } else {
+        from_cache(counted_hit(found), Source::Cache)
+    }
+}
+
 /// A cache hit, counted: a hit, and a negative hit of its kind where it is one.
 fn counted_hit(found: resolver::CachedAnswer) -> resolver::CachedAnswer {
     counter!(cache::telemetry::HITS).increment(1);
@@ -4998,7 +5010,7 @@ impl Proofs<'_> {
 /// The proofs of the sets of `verdict`, read by where the answer came from.
 fn proofs_of(verdict: &resolver::Verdict, source: Source) -> Proofs<'_> {
     match source {
-        Source::Cache | Source::Stale => Proofs::Stored,
+        Source::Cache | Source::Stale | Source::Synthesized => Proofs::Stored,
         _ => Proofs::Judged(
             verdict
                 .sets
@@ -5248,6 +5260,9 @@ fn unvalidated() -> Answer<'static> {
 /// A stale answer carries code 3, and a stale NXDOMAIN code 19 alone, because section 4.20 of RFC
 /// 8914 defines 19 for that answer and 3 beside it says nothing more
 /// (`07-dnssec-validation/06-extended-dns-errors.md`).
+///
+/// It does not read `CachedAnswer::synthesized`. `read_answer` is its one reader. A stale read
+/// passes no spans to the cache, so a stale answer is never synthesized.
 fn from_cache(found: resolver::CachedAnswer, source: Source) -> Answer<'static> {
     let extended = match (source, found.rcode) {
         (Source::Stale, Rcode::NXDOMAIN) => {
@@ -12328,6 +12343,52 @@ mod tests {
             asked.lock().unwrap().len(),
             before,
             "no question went upstream"
+        );
+    }
+
+    /// An answer the spans made is not a hit of the answer cache. Its row in the query log reads
+    /// `synthesized`, and a later hit of the stored denial still reads `cache`.
+    #[test]
+    fn a_span_answer_is_logged_as_synthesized_and_is_no_hit() {
+        let tally = browsing::Tally::default();
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .expect("a runtime");
+        let dir = tempfile::tempdir().unwrap();
+        let telemetry = query_log(dir.path());
+        let rows = metrics::with_local_recorder(&tally, || {
+            runtime.block_on(async {
+                let (local, _, anchor) = signed_denying().await;
+                let service = DnsService::new()
+                    .built_with(Settings {
+                        forwarding: Forwarding::to(vec![Upstream::udp([local])]),
+                        dnssec: Some(validating(anchor)),
+                        ..settings()
+                    })
+                    .with_query_log(telemetry.log.clone());
+                let nx = query_for(b"\x02nx\x07example\x00", RecordType::A);
+                let other = query_for(b"\x05other\x07example\x00", RecordType::A);
+                for query in [&nx, &other, &nx] {
+                    assert_eq!(answer_from(&service, query).await.rcode(), Rcode::NXDOMAIN);
+                }
+                wait_for_rows(&telemetry.store, 3)
+            })
+        });
+        // Newest first.
+        let sources: Vec<_> = rows.iter().map(|row| row.source).collect();
+        assert_eq!(
+            sources,
+            [
+                state::telemetry::Source::Cache,
+                state::telemetry::Source::Synthesized,
+                state::telemetry::Source::Forwarded,
+            ]
+        );
+        assert_eq!(
+            tally.of(cache::telemetry::HITS, None),
+            1,
+            "only the stored denial was a hit"
         );
     }
 
@@ -21662,6 +21723,7 @@ mod tests {
                     freshness: cache::Freshness::Stale,
                     held: None,
                     claimed: false,
+                    synthesized: false,
                     validation: state,
                 },
                 Source::Stale,
