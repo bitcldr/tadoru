@@ -235,12 +235,13 @@ client that sends half a message holds one for the same time. A handshake that f
 connection, and nothing plain is ever read from it. That is the RFC 7858 section 3.1 rule, and it
 costs no code: the TLS stream returns no bytes until the handshake is done.
 
-After the handshake, the stream goes to the connection loop of `tcp.rs`. Today `serve_connection`
-is private, and the public `serve_stream` takes a client permit of its own. A TLS connection
-already holds its permits from before the handshake, so a second admission charges it twice. So
-`tcp.rs` gains a `pub(crate)` entry point that takes a stream and the permit it already holds.
-The permit lives until the connection ends. The loop runs with three differences, which are
-parameters:
+After the handshake, the stream goes to the connection loop of `tcp.rs`. The public `serve_stream`
+takes a client permit of its own. A TLS connection already holds its permits from before the
+handshake, so a second admission charges it twice. So `tcp.rs` has a `pub(crate)` entry point,
+`serve_admitted`. It takes the stream and an `Admission`, which holds the client permit and the
+listener slot together. The admission lives until the close is over. The TCP accept loop builds
+the same `Admission` and calls the same entry point. The loop runs with three differences, which
+are the fields of a `Profile`:
 
 1. The transport is `Transport::Tls`, so the query log and every metric label say `tls`.
 2. The idle timeout is 30 seconds rather than the 10 of plain TCP. A phone keeps one connection
@@ -258,13 +259,20 @@ parameters:
    reset where unread data waits, and the server keeps the TIME-WAIT state. That is the cost of
    a slot that a silent client cannot hold.
 
+The close is a function in the profile, and it receives the whole stream. The writer task hands
+its half back when it ends in order, and the loop joins the two halves again. A writer that failed
+hands nothing back, so the connection is dropped without a close. Its peer stopped reading, and a
+close that writes waits on it as well. The plain close is a small future of its own, `ShutDown`,
+rather than an `async fn`. A profile has to name the type of its close, and the future of an
+`async fn` has no name.
+
 Rejected: a timeout that falls as the listener fills. Section 3.4 allows one. The listener cap
 already refuses a connection past 1000, and a homelab never reaches it. One fixed number is a
 number an operator can read and a test can hold.
 
 ### One write per message
 
-The writer of `tcp.rs` sends the length field and the message as two writes. Over TLS that can
+The writer of `tcp.rs` sent the length field and the message as two writes. Over TLS that can
 make the length field a TLS record of its own, which shows an observer where each answer starts.
 RFC 7858 section 3.3 asks for one write. The writer now builds one buffer of length and message
 and writes it once. Plain TCP gets the change as well, because RFC 7766 section 8 asks the same
@@ -303,12 +311,13 @@ packaging test, which holds `LimitNOFILE` to four listening addresses, now count
 
 ## Tasks
 
-- [ ] `tcp.rs` writes the length field and the message in one write. A test with a recording
+- [x] `tcp.rs` writes the length field and the message in one write. A test with a recording
       `AsyncWrite` holds that one call carries the length field and the whole message.
-- [ ] `serve_connection` takes the transport, the idle timeout and the close as parameters. A
+- [x] `serve_connection` takes the transport, the idle timeout and the close as parameters. A
       `pub(crate)` entry point takes a stream and the permit it already holds. The TCP path
-      passes what it uses today, so its tests stay as they are. A test holds that one TLS
-      connection takes one client permit and one listener slot.
+      passes what it uses today, so its tests stay as they are. A test holds that a connection
+      through the entry point takes one client permit and one listener slot. The same test over
+      TLS belongs to the `tls.rs` task, because no TLS listener exists before it.
 - [ ] `node.toml` reads `tls_listen`, `tls_certificate_file`, `tls_private_key_file` and
       `encrypted_allow_recursion`, with the refusals of the Configuration section.
       `manual/configuration.md` gains all four in the same commit. `raw::Node` feeds the API
@@ -321,7 +330,8 @@ packaging test, which holds `LimitNOFILE` to four listening addresses, now count
       resumption choices, and the close-notify close. A test runs a query over a tokio-rustls
       client against the fixture certificate. A second test holds a client that sends nothing
       after TCP to the handshake deadline. A third test sends a plain DNS message to the TLS port
-      and receives no DNS answer.
+      and receives no DNS answer. A fourth holds that one TLS connection takes one client permit
+      and one listener slot.
 - [ ] The listener set of `ariadne/src/listeners.rs` binds `tls_listen` in the preflight and
       serves it after the revision publishes.
 - [ ] The pipeline reads `encrypted_allow_recursion` for `Transport::Tls`, and the feature 02 and
