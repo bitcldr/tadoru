@@ -39,6 +39,12 @@ Round out operational features and take on the deferred learning projects.
     election replaces manual promote.
 13. `13-dhcp-lease-replication.md` - design doc for DHCP high availability (deferred
     hard problem; likely split scopes first, then failover protocol).
+14. `14-upstream-latency-view.md` - show the latency of each upstream to the operator.
+    The measurement exists. `dns_upstream_duration_seconds` is a histogram per upstream
+    address and protocol. The query, answer, failure and rejection counters sit next to
+    it in `crates/resolver/src/telemetry.rs`. What is missing is the view. Give the stats
+    API a latency figure per upstream. Write a `manual/` page that names every metric the
+    server exports, so an operator reads the numbers without the source.
 
 ## Key design notes
 
