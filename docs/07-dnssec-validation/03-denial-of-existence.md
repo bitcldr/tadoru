@@ -1329,7 +1329,13 @@ this one ever differ, the test names the zone. The first run checks the limit.
       name that goes upstream. A test in `resolver` holds that the walk fills no span.
 - [x] `manual/configuration.md` gains the row for `aggressive_nsec`, in the same commit as the
       setting. It says what off does, and the delay a new name meets while it is on.
-- [ ] `Source::Synthesized` with the label `synthesized`, and `manual/query-log.md` naming it.
+- [x] `Source::Synthesized` with the label `synthesized`, and `manual/query-log.md` naming it.
+      What was built: `CachedAnswer::synthesized`, set where the spans give the answer. The
+      `pipeline` reads it in `read_answer`, which sets the source and counts no hit for a span
+      answer. A denial above the name stays `cache`, because it is an entry stored in the cache. A
+      `pipeline` test holds the rows of a forwarded denial, a span answer and a hit, in that order,
+      and the one hit among them. Until the next task lands `dns_cache_synthesized_total`, no
+      counter counts a span answer. A `state` test holds `manual/query-log.md` to every label.
 - [ ] The four metrics, with the prefix test in `cache::telemetry` holding the two cache names.
 - [ ] `totals.spans` in `GET /api/cache` and the count of zones in a flush, with `manual/api.md`
       generated again.
