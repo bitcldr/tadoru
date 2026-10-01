@@ -15,7 +15,7 @@ use std::sync::RwLock;
 use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering as Atomic};
 use std::time::{Duration, Instant};
 
-use ariadne_core::cached::Flush;
+use ariadne_core::cached::{Flush, SpanTotals};
 use ariadne_core::{Generation, RecordSet, Via};
 use dns_proto::{HashedName, Name, Nsec3, Nsec3Hash, RData, RecordType, Ttl};
 
@@ -647,6 +647,24 @@ impl Spans {
             .iter()
             .map(|shard| reading(shard).values().map(Vec::len).sum::<usize>())
             .sum()
+    }
+
+    /// The zones of `current`, the zones of the other generations, and the bytes of both, in one
+    /// pass. The bytes are the sum of each zone's, and each shard is read once, so its zones and its
+    /// bytes agree. A fill in a shard that the pass already read is not in the count.
+    pub(crate) fn totals(&self, current: Generation) -> SpanTotals {
+        let mut totals = SpanTotals::default();
+        for shard in &self.shards {
+            for zone in reading(shard).values().flatten() {
+                if zone.generation == current {
+                    totals.zones += 1;
+                } else {
+                    totals.older += 1;
+                }
+                totals.bytes += zone.bytes;
+            }
+        }
+        totals
     }
 
     /// Bytes the zones account for. An estimate that undercounts, as the answer cache's is.

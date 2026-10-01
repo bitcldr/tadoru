@@ -39,6 +39,9 @@ pub struct Flushed {
     /// Links of the chains of trust, in every store
     /// (`07-dnssec-validation/01-chain-of-trust.md`).
     pub links: usize,
+    /// Zones of the span store, each the spans of one zone on one route
+    /// (`07-dnssec-validation/03-denial-of-existence.md`).
+    pub spans: usize,
 }
 
 /// How many flushes this server ran, so a resolution that started before one stores nothing
@@ -311,12 +314,25 @@ pub struct Below {
     pub names: usize,
 }
 
+/// How much the span store holds, whole (`07-dnssec-validation/03-denial-of-existence.md`).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct SpanTotals {
+    /// Zones of the current generation, each the spans of one zone on one route.
+    pub zones: usize,
+    /// Zones of an older generation. No lookup reaches them, and they stay until the bound of the
+    /// store removes them.
+    pub older: usize,
+    /// The bytes that the zones of both kinds account for.
+    pub bytes: usize,
+}
+
 /// How much each store holds, whole.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct Totals {
     pub answers: AnswerTotals,
     pub tailored: TailoredTotals,
     pub delegations: CutTotals,
+    pub spans: SpanTotals,
 }
 
 /// What the three stores hold at one name, and which labels below it hold something
