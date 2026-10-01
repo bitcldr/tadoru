@@ -1710,3 +1710,61 @@ This supersedes the counter clause of ADR-048. Its bounds stay.
     resolution that follows a declined lookup reaches a bound, the counter counts it.
   - No metric shows a lookup that reaches its bound. The query then resolves, and the metrics of a
     resolution show it.
+
+## ADR-059: A TLS certificate and its key are files that the operator names in `node.toml` (supersedes part of ADR-012)
+
+Decided 2026-09-30, with `08-encrypted-transports/01-dot.md`. For one kind of secret, this
+supersedes two clauses of ADR-012 rule 5: the location under the state root and the mode 0600.
+The rest of rule 5 stands, so no secret is ever in a TOML file.
+
+- **Context:** ADR-012 rule 5 keeps secrets out of TOML, and puts each secret in `auth.sqlite` or
+  in a mode-0600 file under the state root. A homelab already has a certificate before DoT starts,
+  most often from certbot under `/etc/letsencrypt/live/`. certbot renews those files in place. A
+  copy under the state root goes stale at the first renewal. Only a renewal hook keeps it fresh.
+- **Decision:**
+  - `node.toml` names two paths: `tls_certificate_file` and `tls_private_key_file`. A path is not a
+    secret, so it is configuration.
+  - The server reads both files in place, every hour and at each revision. It never copies the key
+    into its own roots.
+  - The server checks each file through the descriptor that it opened, so a swap after the check
+    changes nothing. The target of a symbolic link must be a regular file. Its owner must be root
+    or the service account.
+  - The key file must have no bit for other users and no group write bit. The certificate file
+    must have no group or other write bit. Group read of the key is allowed, because certbot
+    setups often grant a group. A write bit is refused, because whoever can write the key can
+    replace the certificate at the next reload.
+  - A certificate that ACME issues (feature 06) is state, and it lives under `pki/acme/` as the
+    storage layout says. This ADR covers only the files that the operator supplies.
+- **Consequences:**
+  - `05-storage-layout.md` lists both files, with their owner, mode and backup rule.
+  - A backup of the server does not carry the key. A restore on a new machine needs the
+    operator's files at the same paths, or the TLS listeners refuse the revision.
+  - The key file is outside the roots that the server owns, so the server cannot fix its mode. It
+    can only refuse it.
+  - Two nodes of a cluster each name their own files, because `node.toml` is per node.
+
+## ADR-060: An encrypted listener reads its own recursion list, `encrypted_allow_recursion`
+
+Decided 2026-09-30, with `08-encrypted-transports/01-dot.md`.
+
+- **Context:** The phase 08 exit criterion is a phone that uses the server from outside the LAN.
+  Its address is not known in advance, so `allow_recursion` has to name everybody for the phone to
+  work. On a plain listener that turns the server into an open UDP resolver, which attackers use
+  to reflect traffic at a forged source. A query over TLS, HTTPS or QUIC comes after a handshake,
+  and the handshake proves that the client owns its source address.
+- **Decision:**
+  - `encrypted_allow_recursion` in `node.toml` replaces `allow_recursion` for a query that arrives
+    over an encrypted transport. Its default is the same as the default of `allow_recursion`:
+    loopback and the private ranges.
+  - Every other rule of the recursion access list stays the same. The local zones answer every
+    client, as before.
+  - The TLS server name (SNI) is not a client key. Any client can send any name, and ADR-033
+    trusts a claim only from a trusted sender. So the list knows a client by its address alone.
+- **Consequences:**
+  - An operator can open the encrypted listeners to everybody and keep the plain listeners closed.
+    A port 53 forward on the router by mistake then does not make an open resolver.
+  - An open encrypted listener gives a stranger the resolver, the blocking decisions and the
+    local zones. The rate limits bound the cost. The manual says this next to the setting.
+  - An encrypted transport that a later feature adds reads this list. DoH behind a
+    reverse proxy (feature 02) and PROXY protocol (feature 07) decide in their own files which
+    list a forwarded client gets.

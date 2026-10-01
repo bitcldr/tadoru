@@ -209,6 +209,20 @@ asked, and no member of the service's group needs to read them.
 The service account needs write access to the config directory (API and CLI writes
 land there) but not to `bootstrap.toml`.
 
+### Files outside both roots
+
+The TLS certificate and its key (`08-encrypted-transports/01-dot.md`) can live outside both
+roots, at the paths that `tls_certificate_file` and `tls_private_key_file` name. The operator
+owns them, often through certbot, and the server only reads them (ADR-059).
+
+| Path                    | Owner             | Mode the server accepts            | Same on every node | In a backup | Secret |
+| ----------------------- | ----------------- | ---------------------------------- | ------------------ | ----------- | ------ |
+| `tls_certificate_file`  | root or service   | no group or other write bit        | No                 | No          | No     |
+| `tls_private_key_file`  | root or service   | no other bit, no group write bit   | No                 | No          | Yes    |
+
+A restore on a new machine does not bring these files back. The operator puts them at the same
+paths, or the revision that names them is refused.
+
 ## Write ownership
 
 One writer per file, with one exception at the end of this section:
