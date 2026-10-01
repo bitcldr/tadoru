@@ -1,0 +1,539 @@
+# DNS over QUIC and DNS over HTTP/3
+
+## What
+
+The server answers DNS over QUIC (DoQ, [RFC 9250](https://datatracker.ietf.org/doc/html/rfc9250))
+on the addresses in `quic_listen`, UDP port 853 by default. It also answers DNS over HTTPS on
+HTTP/3 (DoH3, [RFC 9114](https://datatracker.ietf.org/doc/html/rfc9114)) on the addresses in
+`http3_listen`, UDP port 443 by default.
+[QUIC](https://datatracker.ietf.org/doc/html/rfc9000) is a transport that runs over UDP. It
+carries TLS 1.3 inside its own handshake and many independent streams on one connection.
+
+DoQ sends each query on its own stream, with the two-octet length field of TCP in front of it.
+DoH3 sends each DNS request as one HTTP request, as feature 02 does over HTTP/1.1 and HTTP/2.
+Both ride [quinn](https://docs.rs/quinn), and both read one certificate, one QUIC transport
+configuration and one budget. This file adds the QUIC listener, the DoQ stream rules, the HTTP/3
+adapter, and three tuning entries: the idle timeout, the streams per connection, and the backlog.
+
+## Why
+
+A DoT connection (feature 01) carries every query on one TCP stream. One lost packet stops every
+answer behind it until TCP sends it again. QUIC has no such stop between streams, so a lost packet
+delays only its own query. A QUIC connection also survives a change of the client's address,
+for example a phone that moves from Wi-Fi to mobile data. A TCP connection breaks at that move.
+
+Some clients speak only DoQ or DoH3. AdGuard apps speak DoQ, and some browsers try HTTP/3 first.
+The phase plan puts both after DoT and DoH because quinn and h3 are younger than rustls and hyper.
+
+## Spec
+
+[RFC 9250](https://datatracker.ietf.org/doc/html/rfc9250) defines DoQ. The rules below bind a
+server. The rules for a client belong to feature 04. Where this list says that the RFC asks for a
+thing, the RFC words it as a recommendation rather than as a must.
+
+### The port and the handshake
+
+- A server that supports DoQ must listen on UDP port 853 by default. A server and its clients can
+  agree on another port (section 4.1.1).
+- DoQ must not use UDP port 53 (section 4.1.1). A plain DNS client must never meet a QUIC packet.
+- The ALPN token is `doq` (section 4.1). ALPN is Application-Layer Protocol Negotiation
+  ([RFC 7301](https://datatracker.ietf.org/doc/html/rfc7301)), the TLS extension that names the
+  protocol inside the session.
+- QUIC uses TLS 1.3 alone ([RFC 9001](https://datatracker.ietf.org/doc/html/rfc9001) section 4.2).
+- When ALPN is in use and no protocol is agreed, the endpoint must close the connection with the
+  `no_application_protocol` alert (RFC 9001 section 8.1).
+
+### One stream per query
+
+- Each query uses its own client-initiated bidirectional stream (section 4.2).
+- The client must send the query and then the FIN mark of the stream, which says that no more data
+  follows. The server must send the answer on the same stream and then a FIN (section 4.2).
+- Each message carries the two-octet length field of
+  [RFC 1035](https://datatracker.ietf.org/doc/html/rfc1035) section 4.2.2 (section 4.2). So a
+  message holds 65535 octets at most (section 4.6).
+- A sender must set the message ID to 0 (section 4.2.1). The stream already pairs the query with
+  its answer.
+- A message that goes from DoQ to another transport gets an ID by the rules of that transport. A
+  message that goes from another transport to DoQ gets ID 0 (section 4.2.1).
+- The RFC asks a server to prepare answers in parallel, and to send each answer as soon as it is
+  ready (section 5.6). [RFC 7766](https://datatracker.ietf.org/doc/html/rfc7766) section 7 asks
+  the same of TCP.
+
+### Error codes
+
+Section 4.3 defines the codes that close a stream or a connection.
+
+| Code         | Name                    | Meaning                                         |
+| ------------ | ----------------------- | ----------------------------------------------- |
+| `0x0`        | `DOQ_NO_ERROR`          | No error. Used to close a connection normally   |
+| `0x1`        | `DOQ_INTERNAL_ERROR`    | The implementation met an internal error        |
+| `0x2`        | `DOQ_PROTOCOL_ERROR`    | The peer broke a rule of this protocol          |
+| `0x3`        | `DOQ_REQUEST_CANCELLED` | A client cancelled an outstanding query         |
+| `0x4`        | `DOQ_EXCESSIVE_LOAD`    | The connection closes because of load           |
+| `0x5`        | `DOQ_UNSPECIFIED_ERROR` | No reason is given                              |
+| `0xd098ea5e` | `DOQ_ERROR_RESERVED`    | Reserved, for tests of a peer's error handling   |
+
+- A client cancels a query with STOP_SENDING and code `DOQ_REQUEST_CANCELLED` (section 4.3.1).
+  The RFC asks a server to stop work on a query whose stream the client reset.
+- A server normally answers a failure with a DNS answer such as SERVFAIL. The RFC asks a server
+  that cannot write any answer to reset the stream with `DOQ_INTERNAL_ERROR` (section 4.3.2).
+- Section 4.3.3 lists the protocol errors that bind this server:
+  - a message ID that is not 0,
+  - a FIN before all the octets that the length field promises,
+  - more than one query on one stream,
+  - no FIN after the query,
+  - the edns-tcp-keepalive option of [RFC 7828](https://datatracker.ietf.org/doc/html/rfc7828)
+    in a message,
+  - a unidirectional stream that the client opens,
+  - a query in 0-RTT data that is not safe to replay.
+- The RFC asks an endpoint that sees a protocol error to close the connection with
+  CONNECTION_CLOSE and `DOQ_PROTOCOL_ERROR` (section 4.3.3).
+
+### Connections
+
+- QUIC closes a connection that stays quiet for its idle timeout. Each side announces a value,
+  and the smaller one applies ([RFC 9000](https://datatracker.ietf.org/doc/html/rfc9000)
+  section 10.1).
+- Client and server must not send the edns-tcp-keepalive option on DoQ (section 4.4). That option
+  is for TCP and TLS alone.
+- Before a server proves the client's address, it must not send more than three times the bytes
+  it received (RFC 9000 section 8.1). A Retry packet proves the address at the cost of one round
+  trip (RFC 9000 section 8.1.2).
+
+### 0-RTT
+
+A resumed TLS 1.3 session can carry data in its first flight, before the handshake ends. That is
+0-RTT (zero round-trip time) data. Anybody who saw it can send it again
+([RFC 8446](https://datatracker.ietf.org/doc/html/rfc8446) section 8).
+
+- Section 4.5 lets 0-RTT carry only a query whose opcode is QUERY or NOTIFY.
+- A server can refuse 0-RTT. It does not accept the early data, and the client sends it again
+  after the handshake (RFC 8446 section 4.2.10).
+
+### DNS over HTTP/3
+
+[RFC 8484](https://datatracker.ietf.org/doc/html/rfc8484) defines DoH for any version of HTTP.
+Feature 02 owns its rules: the GET and POST forms, the media type and the cache lifetime. HTTP/3
+adds these:
+
+- The ALPN token is `h3` (RFC 9114 section 3.1).
+- Each request uses one client-initiated bidirectional stream (RFC 9114 section 4.1).
+- Each side opens a control stream, which is a unidirectional stream (RFC 9114 section 6.2.1).
+  The header compression of [RFC 9204](https://datatracker.ietf.org/doc/html/rfc9204) section 4.2
+  opens two more.
+- A server can tell a client on HTTP/1.1 or HTTP/2 that HTTP/3 waits at another port, with the
+  Alt-Svc header of [RFC 7838](https://datatracker.ietf.org/doc/html/rfc7838) (RFC 9114
+  section 3.1.1).
+- `H3_NO_ERROR` (`0x0100`) closes a connection normally, and `H3_EXCESSIVE_LOAD` (`0x0107`) closes
+  it because of load (RFC 9114 section 8.1).
+
+### What the RFC leaves to other files
+
+- Section 5.4 asks for padding against traffic analysis. Feature 05 owns the padding policy.
+- Section 5.7 carries zone transfers over DoQ. Zone transfers wait for phase 10, so the RFC index
+  lists RFC 9250 for phases 08 and 10.
+
+## Design
+
+### Where the code lives
+
+Three new modules in `crates/server/src`, beside `tcp.rs` and the `tls.rs` of feature 01:
+
+- `quic.rs`: the endpoint. It binds the UDP socket, builds the quinn server configuration from
+  the tuning, runs the accept loop with its budget, and runs the handshake.
+- `doq.rs`: one DoQ connection. It accepts streams, reads one query from each, and calls the
+  pipeline.
+- `http3.rs`: one HTTP/3 connection. It runs [h3](https://docs.rs/h3) over
+  [h3-quinn](https://docs.rs/h3-quinn). It hands each request to the DoH request reader of
+  feature 02.
+
+The accept loop serves both protocols. It takes a `Protocol` enum with two variants, `Doq` and
+`Http3`, and a `match` picks the connection function. No trait stands between them, because
+two variants of one enum are not two implementations of a contract (ADR-006).
+
+`server` gains `quinn`, `h3` and `h3-quinn`. ADR-001 names quinn and h3. quinn takes
+`default-features = false` with `runtime-tokio` and `rustls-ring`, so `ring` stays the one crypto
+provider. The h3 crate is still at version 0.0, so the workspace pins it to one minor version, and
+the HTTP/3 tests hold its behavior.
+
+The query context reads `Transport::Quic` for DoQ and `Transport::Https` for DoH3. `core` already
+has both variants. `Transport::Quic` is already not a datagram transport, so the pipeline never
+truncates a DoQ answer.
+
+Rejected: a new `Transport::Http3` variant. The pipeline treats DoH the same on every version of
+HTTP. A query log column that splits HTTPS in two makes every report count two rows for one
+transport. The HTTP version goes into a metric label instead.
+
+### Configuration
+
+Five new entries in `node.toml`. All five belong to this machine, as `tls_listen` does.
+
+| Setting                     | Default | What it does                                                    |
+| --------------------------- | ------- | --------------------------------------------------------------- |
+| `quic_listen`               | `[]`    | Addresses that answer DoQ. The port defaults to 853             |
+| `http3_listen`              | `[]`    | Addresses that answer DoH3. The port defaults to 443            |
+| `quic_idle_timeout_seconds` | `30`    | The idle timeout this server announces. 5 to 300                |
+| `quic_max_streams`          | `100`   | Queries or requests one connection can have open. 1 to 1000     |
+| `quic_backlog`              | `256`   | Connection attempts that wait for the accept loop. 16 to 4096   |
+
+Both lists take the same entries as `listen`. A name, a wildcard address and port zero are
+refused, for the reasons of ADR-035. Port 53 is refused in `quic_listen`, by RFC 9250
+section 4.1.1. These clashes are refused as well:
+
+1. An address and port in `quic_listen` or `http3_listen` that `listen` also holds. Both bind
+   UDP on that port.
+2. An address and port in both `quic_listen` and `http3_listen`. The next section says why.
+
+An address and port in both `quic_listen` and `tls_listen` is allowed. One is UDP and the other
+is TCP. Port 853 on both is the usual case. The same holds for `http3_listen` and `https_listen`
+of feature 02 on port 443.
+
+A non-empty `quic_listen` or `http3_listen` needs `tls_certificate_file` and
+`tls_private_key_file`, with the refusals of feature 01. Feature 06 relaxes this rule for
+`tls_listen`, and for both lists at the same time.
+
+The three tuning entries apply to every QUIC listener, DoQ and DoH3 alike. That is the shared
+endpoint configuration that the phase plan asks for.
+
+- The idle timeout is 30 seconds, which is the DoT value of feature 01, for the same reason. A
+  phone asks again a few seconds later, and a short timeout makes it pay a new handshake.
+- The streams per connection are 100, which is `MAX_IN_FLIGHT` of `tcp.rs`. QUIC flow control
+  holds the client to this number, so a client that wants more waits, and no queue grows.
+- The backlog is the `max_incoming` limit of quinn. Past it, quinn refuses a new attempt before
+  the accept loop sees it.
+
+Rejected: no tuning entries, with fixed numbers as feature 01 chose. The idle timeout of QUIC is
+announced to the client, and clients differ more than TCP clients do. An operator who sees a phone
+reconnect too often needs a number to change. Rejected also: one `listen_backlog` for TCP and
+QUIC. The TCP backlog lives in the kernel, which caps it, and nothing in this phase measures it.
+
+### One endpoint per address, and one configuration for both protocols
+
+Each address in either list is one quinn `Endpoint` on one UDP socket. An endpoint offers one
+ALPN token: `doq` for `quic_listen`, `h3` for `http3_listen`.
+
+The two protocols share everything else. The binary builds one `quic::Tuning` from the three
+entries. `quic.rs` builds the quinn `ServerConfig` from the tuning, the TLS configuration and the
+`Protocol`. It differs between the protocols in two values only: the ALPN token, and the limit on
+unidirectional streams. DoQ allows none. HTTP/3 allows 8, which are the three it needs and room
+for the reserved stream types that RFC 9114 section 6.2.3 lets a client open.
+
+Rejected: one endpoint that offers both tokens and picks the connection function by the agreed
+ALPN. The stream limits are part of the endpoint configuration, and quinn fixes them before ALPN
+is agreed. So DoQ then accepts unidirectional streams, and the rule of section 4.3.3 becomes code
+in `doq.rs` rather than a limit that QUIC enforces. The operator gains little, because the two
+protocols use different ports by default.
+
+With no unidirectional streams allowed, a DoQ client that opens one gets the QUIC error
+`STREAM_LIMIT_ERROR` (RFC 9000 section 4.6), not `DOQ_PROTOCOL_ERROR`. The connection closes in
+both cases. The RFC index records it as a deviation.
+
+### TLS for QUIC
+
+The binary builds the TLS configuration, as it does for DoT (`ariadne/src/certificates.rs`). For
+QUIC it builds a `rustls::ServerConfig` with three differences from the DoT one:
+
+1. TLS 1.3 alone, by RFC 9001 section 4.2.
+2. The ALPN token of the protocol, and no other.
+3. Early data off. This is the default of rustls for a server, and quinn accepts 0-RTT only when
+   the rustls configuration allows early data.
+
+A certificate change of feature 01 rebuilds every TLS configuration from the one key: DoT, DoH,
+DoQ and DoH3. Each gets new ticket keys and an empty session cache. quinn holds its configuration
+inside the endpoint and reads no `ArcSwap`. So the rebuild holds a clone of each QUIC `Endpoint`
+beside the DoT and DoH slots. It turns each configuration into the QUIC form of quinn
+(`QuicServerConfig`), which also checks that a TLS 1.3 suite is present. It then calls
+`Endpoint::set_server_config` itself, in the same function that stores the DoT and DoH slots.
+That call takes `&self` and does not wait, by the quinn API documentation. The quinn source is not
+in the local registry, so this is an inference. A connection that is open keeps what it has.
+A handshake that starts after the rebuild returns gets the new certificate. `server` reads no file.
+
+Rejected: a `tokio::sync::watch` channel to a task in `quic.rs`. A send wakes the receiver and
+does not wait for it (`tokio` 1.53.1, `sync/watch.rs`). A slow receiver then keeps the old
+certificate on QUIC after DoT and DoH changed. The rebuild also gets no signal of the install.
+
+A client that offers no ALPN, or only other tokens, fails the handshake, by RFC 9001 section 8.1.
+This differs from DoT, where a client without ALPN is served. A test holds the refusal. If rustls
+does not refuse a missing ALPN under QUIC, `quic.rs` reads the agreed protocol after the
+handshake and closes the connection.
+
+### Why 0-RTT stays off
+
+ADR-060 lets `encrypted_allow_recursion` name everybody, because the handshake proves the client
+owns its source address. 0-RTT data arrives before the handshake ends, so it comes from an address
+that nothing proves. A forged 0-RTT query, from a captured flight, then gets an answer
+toward its source. That is the reflection that ADR-060 keeps off the encrypted lists.
+
+0-RTT also lets an observer replay a query and see that the same name was asked again. The gain is
+one round trip on a resumed connection, and a phone holds its connection for 30 seconds.
+
+Rejected: 0-RTT for QUERY alone, which section 4.5 allows. It saves the round trip, and it breaks
+the premise of ADR-060. Session resumption stays on: a resumed handshake without early data still
+skips the certificate, and it proves the address.
+
+### The accept loop
+
+The accept loop of `quic.rs` follows the one of `tcp.rs`, with a budget of 1000 connections per
+endpoint (`tcp::MAX_CONNECTIONS`). The order of checks differs, because a QUIC attempt arrives
+before anything proves its address. A TCP accept comes after the TCP handshake, so the address is
+proven there.
+
+For each `Incoming` that quinn yields:
+
+1. If the endpoint budget is full, refuse it (`Incoming::refuse`), which sends
+   CONNECTION_REFUSED.
+2. If the address is not proven, and either 64 handshakes are in progress or the client is at its
+   connection cap, send a Retry (`Incoming::retry`). The Retry costs this server no state.
+3. If the address is proven and the client is at its connection cap, refuse it. A client over its
+   cap costs no handshake.
+4. Otherwise take a budget slot and run the handshake in the task of the connection, under a
+   deadline of 10 seconds.
+5. After the handshake, take the client's connection permit with `DnsService::admit_connection`.
+   If it refuses, close with `DOQ_EXCESSIVE_LOAD` or `H3_EXCESSIVE_LOAD`.
+
+Step 2 needs a check that reads the cap without taking a permit. `pipeline` gains
+`DnsService::admits_connection(ip) -> bool` beside `admit_connection`.
+
+The permit comes after the handshake, unlike on TCP. A forged source address then cannot spend a
+victim's connection cap. The cap of 64 handshakes bounds what forged attempts hold. Each attempt
+holds a slot for the handshake deadline at most, and a forged attempt past 64 meets a Retry.
+
+Rejected: the TCP order, with the client cap before the handshake. Over QUIC that counts an
+address that nobody proved, so an attacker spends the cap of any address it names. Rejected also:
+a Retry on every attempt. It proves every address, and it costs every phone one round trip on each
+new connection. A homelab sees few attempts, and the Retry then waits for load.
+
+The connection takes `client` from `Connection::remote_address`, read again for each stream. A
+QUIC connection can move to a new client address, and QUIC proves the new path before it uses it
+(RFC 9000 section 8.2). So each query meets the access list and the query rate limit with the
+address it came from. The connection permit stays with the first address.
+
+The connections live in a `JoinSet`, as on TCP, so a listener that a reload retires takes its
+connections with it. Before it drops them, it closes the endpoint with `DOQ_NO_ERROR` or
+`H3_NO_ERROR`. A client then learns at once that the connection ended. Without the close it waits
+for its idle timeout.
+
+### One DoQ connection
+
+`doq.rs` accepts bidirectional streams in a loop. QUIC flow control holds the client to
+`quic_max_streams` open streams. Each stream is one task inside the `JoinSet` of the connection,
+as each query is on TCP. Each task does this:
+
+1. Read the whole stream to its FIN, at most 65537 octets, under a deadline of 10 seconds. This is
+   the `READ_TIMEOUT` of `tcp.rs`.
+2. Check the frame. The length field must equal the octets after it, and the first two octets of
+   the message, the ID, must be zero.
+3. Call the pipeline with `Transport::Quic`.
+4. Write the length field and the answer in one write, then the FIN, under the 10-second
+   `WRITE_TIMEOUT`.
+
+A frame that fails step 2 closes the connection with `DOQ_PROTOCOL_ERROR`, and the
+`dns_quic_protocol_errors_total` metric counts it. Each case of section 4.3.3 that this server
+detects maps to step 1 or step 2:
+
+| Case                               | Where it shows                                          |
+| ---------------------------------- | ------------------------------------------------------- |
+| A message ID that is not 0         | Step 2, the first two octets                            |
+| A FIN before the promised octets    | Step 2, fewer octets than the length field              |
+| Two queries on one stream          | Step 2, more octets than the length field               |
+| No FIN after the query             | Step 1, the deadline                                    |
+| A unidirectional stream            | QUIC, by the stream limit of zero                       |
+| A query in 0-RTT data              | Cannot happen, because 0-RTT is off                     |
+
+A stream that misses its FIN is reset with `DOQ_PROTOCOL_ERROR`, and the connection stays. The
+client can be slow rather than wrong, and the deadline already freed the slot. A message shorter
+than two octets goes to the pipeline unchecked, and the pipeline drops it.
+
+The stream is read to its FIN before the query starts. Rejected: start the query at the last
+octet of the message and check the FIN later. A client sends the FIN in the same packet as the
+query, so the gain is nothing. The check then also runs after the answer that it refuses.
+
+The ID check reads two octets of framing that RFC 9250 defines. It is a rule of the transport,
+so it sits in the adapter. The answer carries ID 0 with no code for it, because the pipeline
+copies the ID of the query.
+
+Rejected: answer a query with an ID that is not 0. A client that agreed on the token `doq`
+follows RFC 9250. A client that follows a draft agrees on a draft token, such as `doq-i11`, which
+this server does not offer. So a non-zero ID is a broken client, and closing the connection is
+what section 4.3.3 asks.
+
+The edns-tcp-keepalive option in a query is not refused. Finding it means a parse of the
+additional section, which is DNS logic, and the architecture keeps DNS logic out of the adapter.
+The pipeline ignores the option, and it never writes one in an answer. Closing a connection
+with other queries in flight, for an option that changes nothing here, punishes the client and
+protects nothing. The RFC index records it as a deviation from section 4.3.3.
+
+What each pipeline result does on a DoQ stream:
+
+- `Response::Answered`: send the answer and the FIN.
+- `Response::AnsweredThenClose`: send the answer and the FIN, and accept no more streams. Wait up
+  to one second for quinn to report that the client acknowledged the stream. Then close the
+  connection with `DOQ_EXCESSIVE_LOAD`. A close sent at once discards an answer still in flight.
+- `Response::Drop`: reset the stream with `DOQ_UNSPECIFIED_ERROR`. On a stream, silence holds the
+  slot until the deadline, and the client waits for its own timeout. A reset frees both at once.
+
+The task of each stream also waits on the stream's stop signal beside the pipeline. If the client
+sends STOP_SENDING or resets the stream, the task drops the query, as section 4.3.1 asks. A
+background resolution that the query started carries on, because the cache wants its answer.
+
+### One HTTP/3 connection
+
+`http3.rs` hands the quinn connection to `h3::server`, which runs the control and header
+compression streams. For each request it reads the head and the body under the same deadlines.
+It passes them to the request reader of feature 02 (`crates/server/src/https/request.rs`), calls
+the pipeline, and sends the response.
+The query context reads `Transport::Https`, so the access list, the rate limits and the query log
+treat DoH3 the same as DoH on HTTP/2.
+
+That reader is a pure function of the method, the URI, the headers and the body. It takes no
+type of hyper. So one reader serves HTTP/1.1, HTTP/2 and HTTP/3, and the refusals and their
+status codes are the same on every version. The code that turns an answer into a response is
+shared the same way.
+
+For `Response::AnsweredThenClose`, the adapter sends the HTTP response first. Then it closes the
+connection with `H3_EXCESSIVE_LOAD`, after the same one-second wait as DoQ.
+
+A client learns of DoH3 in two ways. This file adds an Alt-Svc header to the responses of
+`https_listen`, such as `h3=":443"; ma=86400`. It does so only where `http3_listen` holds an
+entry on the IP address that the request reached. Feature 08 also advertises the `doq` and `h3`
+endpoints. It uses DDR (Discovery of Designated Resolvers,
+[RFC 9462](https://datatracker.ietf.org/doc/html/rfc9462)) for that.
+
+### Health and metrics
+
+The certificate entry of feature 01 covers the QUIC listeners, because they read the same
+certificate. Four metrics:
+
+- `dns_quic_connections_open`, a gauge, with a `protocol` label: `doq` or `h3`.
+- `dns_quic_connections_refused_total`, a counter, with a `reason` label: `budget`, `client` or
+  `backlog`. A Retry is not a refusal, and `dns_quic_retries_total` counts it.
+- `dns_quic_handshake_failures_total`, a counter, with a `reason` label: `timeout` or `protocol`.
+- `dns_quic_protocol_errors_total`, a counter, with a `reason` label: `message_id`, `length` and
+  `fin`.
+
+`dns_https_responses_total` of feature 02 gains a `version` label, with the value `3` for DoH3.
+
+### The descriptor budget
+
+A QUIC endpoint serves every connection on one UDP socket. So a QUIC address costs one
+descriptor, not the 1000 of a TCP or TLS address. The packaging test, which holds `LimitNOFILE`
+to four listening addresses, counts a QUIC address as one descriptor. `packaging/` needs no new
+number.
+
+The memory cost is per connection rather than per descriptor. At 1000 connections and 100 streams
+each, the budget allows 100000 queries in flight. The rate limits of
+`05-recursive-resolver/07-rate-limiting.md` bound the queries of each client long before that.
+
+## Tasks
+
+- [ ] `node.toml` reads `quic_listen`, `http3_listen`, `quic_idle_timeout_seconds`,
+      `quic_max_streams` and `quic_backlog`, with the refusals of the Configuration section. A
+      test for each refusal by name. `manual/configuration.md` gains all five in the same commit.
+- [ ] `ariadne/src/certificates.rs` builds the QUIC TLS configuration: TLS 1.3 alone, one ALPN
+      token, early data off. `quic.rs` installs a rebuilt configuration on each endpoint after a
+      certificate change. A test holds each of the three values and the install (needs the
+      certificate rebuild from file 01).
+- [ ] `DnsService::admits_connection` reads the client cap without taking a permit. A test holds
+      that a client at its cap reads `false` and that the call changes no count.
+- [ ] `crates/server/src/quic.rs`: `Tuning`, `Protocol`, the bind, the quinn configuration and the
+      accept loop with its five steps. Tests: a full budget refuses, a busy endpoint sends a Retry
+      to an unproven address, and a handshake that stalls closes at 10 seconds.
+- [ ] A client that offers no ALPN, and a client that offers `h3` to a DoQ endpoint, fail the
+      handshake. A test holds both.
+- [ ] `crates/server/src/doq.rs`: one stream per query, the frame check and the four pipeline
+      results. A test runs a query over a quinn client against the fixture certificate, and the
+      answer carries ID 0.
+- [ ] One test per detected protocol error: a non-zero ID, a short message, two messages on one
+      stream, and a unidirectional stream each close the connection. A missing FIN resets its
+      stream alone.
+- [ ] A client that resets its stream cancels the query. A test holds that the pipeline call is
+      dropped and that the connection serves the next stream.
+- [ ] A 0-RTT attempt is refused. A test resumes a session, tries 0-RTT, and sees the early data
+      refused and the query answered after the handshake.
+- [ ] `crates/server/src/http3.rs`: h3 over h3-quinn, onto the request reader. A test sends a GET
+      and a POST over HTTP/3 and gets the answers of HTTP/2 (needs `https/request.rs` from file
+      02).
+- [ ] The listener set of `ariadne/src/listeners.rs` binds both lists in the preflight and
+      serves them after the revision publishes. A retired listener closes with the no-error code
+      of its protocol. A test holds that a client sees the close at once.
+- [ ] The pipeline reads `encrypted_allow_recursion` for `Transport::Quic`. A test sends one query
+      from an address outside `allow_recursion` and inside the encrypted list, over TCP and over
+      DoQ. TCP answers REFUSED and DoQ answers (needs the encrypted list from file 01).
+- [ ] The Alt-Svc header on the HTTP/1.1 and HTTP/2 responses, where `http3_listen` holds the
+      same IP address (needs the HTTPS listener from file 02).
+- [ ] The four metrics, and the `version` label on `dns_https_responses_total` (needs that metric
+      from file 02).
+- [ ] The packaging test counts a QUIC address as one descriptor.
+- [ ] `manual/encrypted-dns.md` gains a DoQ part and a DoH3 part: the five entries, the router
+      forward of UDP 853 and UDP 443, and what the three tuning entries change (needs the page
+      from file 01). `manual/troubleshooting.md` gains each new refusal with its message.
+- [ ] `docs/00-project/03-rfc-index.md`: RFC 9250 moves to `partial` with the first DoQ answer. It
+      stays `partial` until phase 10 carries zone transfers. This file names the two deviations:
+      the keepalive option and the stream limit error. RFC 9000, RFC 9001 and RFC 9114 gain rows
+      where the index does not list them yet.
+- [ ] The live check: `kdig +quic` and an HTTP/3 client get answers from outside the LAN. The
+      query log shows `quic` and `https` (needs a public host name and its certificate).
+
+## Testing
+
+**Unit and integration, in `cargo test`.** The tests run a quinn client in the same process.
+They use the PEM fixtures of feature 01 in `ariadne/tests/fixtures/tls/`.
+
+- A DoQ query gets the same answer as over TCP, with ID 0 and `transport = "quic"` in the query
+  log.
+- Ten queries on ten streams, the first slow, get ten answers, and the slow one comes last.
+- A query with ID 1 closes the connection with code `0x2`.
+- A length field that promises more octets than the stream holds closes the connection with code
+  `0x2`. So does a stream with two messages.
+- A stream with no FIN is reset at 10 seconds, and a second stream on the same connection is
+  answered.
+- A unidirectional stream from the client closes the connection.
+- With `quic_max_streams = 2`, a third stream waits until one of the first two finishes.
+- An idle connection closes at `quic_idle_timeout_seconds`.
+- A resumed session that tries 0-RTT gets its early data refused, and the query is answered after
+  the handshake.
+- A client over its rate limit gets REFUSED, and then the connection closes with code `0x4`.
+- A DoH3 GET and POST get the same answers as on HTTP/2, with `transport = "https"` in the query
+  log.
+- A certificate reload serves the next QUIC handshake, as it serves the next DoT handshake.
+
+**No fuzz target.** The frame check is two comparisons on octets that quinn has already read. The
+pipeline target of `crates/pipeline/fuzz/` covers the message itself.
+
+**Live, against a running server.** The dig of BIND does not speak DoQ. `kdig` from Knot 3.3 and
+later does. curl speaks HTTP/3 where it was built with it.
+
+```bash
+kdig +quic @192.168.1.2 example.com A
+kdig +quic +tls-ca=/path/to/ca.pem +tls-host=dns.example.net @192.168.1.2 example.com A
+# DoH3 GET: the dns parameter is the query in base64url, with no padding.
+curl --http3-only -H 'accept: application/dns-message' \
+  'https://dns.example.net/dns-query?dns=AAABAAABAAAAAAAAB2V4YW1wbGUDY29tAAABAAE' | xxd
+```
+
+**The exit criterion.** A client on mobile data, with DoQ set to the host name, opens a page. The
+query log of the server shows its queries with `quic`.
+
+## References
+
+- [RFC 9250](https://datatracker.ietf.org/doc/html/rfc9250) - DNS over Dedicated QUIC
+  Connections. Section 4.2 is the stream mapping, section 4.3 the error codes, section 4.5 0-RTT.
+- [RFC 9000](https://datatracker.ietf.org/doc/html/rfc9000) - QUIC, a UDP-based multiplexed and
+  secure transport. Section 8 is address validation, section 10.1 the idle timeout.
+- [RFC 9001](https://datatracker.ietf.org/doc/html/rfc9001) - Using TLS to secure QUIC.
+  Section 8.1 is ALPN.
+- [RFC 9114](https://datatracker.ietf.org/doc/html/rfc9114) - HTTP/3.
+- [RFC 9204](https://datatracker.ietf.org/doc/html/rfc9204) - QPACK, the header compression of
+  HTTP/3.
+- [RFC 8484](https://datatracker.ietf.org/doc/html/rfc8484) - DNS queries over HTTPS, which
+  feature 02 owns.
+- [RFC 8446](https://datatracker.ietf.org/doc/html/rfc8446) - TLS 1.3. Section 8 is the replay of
+  0-RTT data.
+- [RFC 7838](https://datatracker.ietf.org/doc/html/rfc7838) - HTTP Alternative Services.
+- [RFC 7828](https://datatracker.ietf.org/doc/html/rfc7828) - the edns-tcp-keepalive option.
+- [quinn](https://docs.rs/quinn), [h3](https://docs.rs/h3) and
+  [h3-quinn](https://docs.rs/h3-quinn) - the QUIC and HTTP/3 crates.
+- `01-dot.md` - the certificate, the encrypted access list and the connection budget this file
+  reuses.
+- `02-doh.md` - the DoH request mapping that DoH3 calls.
+- `05-recursive-resolver/07-rate-limiting.md` - the connection cap and the query limits.

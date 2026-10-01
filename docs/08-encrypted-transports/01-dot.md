@@ -1,0 +1,393 @@
+# DNS over TLS
+
+## What
+
+The server answers DNS over TLS (DoT, DNS inside a TLS session over TCP) on the addresses in
+`tls_listen`, port 853 by default. A DoT connection is a TCP connection of phase 01 with a TLS
+session under it. The connection loop of `crates/server/src/tcp.rs` serves it unchanged: one
+connection, many queries, answers in the order they finish. What this file adds is the handshake,
+the certificate, the timeouts that differ, and the list of clients that an encrypted listener
+serves.
+
+The certificate comes from two files that the operator names in `node.toml`. Feature 06 adds a
+certificate that ACME orders. Nothing in this file waits for it.
+
+## Why
+
+A plain query crosses the network as text. Every machine on the path reads the name, and any of
+them can answer first. TLS stops both. Neither DNSSEC (phase 07) nor the cache does this, because
+DNSSEC signs answers and hides nothing, and only a few zones are signed.
+
+The phase exit criterion is a phone that uses this server as its private DNS from outside the LAN.
+Android calls this setting Private DNS, and it speaks DoT alone. So DoT is the transport that the
+criterion needs first. DoH (feature 02) follows, for clients that speak only HTTPS.
+
+## Spec
+
+[RFC 7858](https://datatracker.ietf.org/doc/html/rfc7858) defines DoT. The rules below bind a
+server. The rules for a client belong to feature 04. Where this list says that the RFC asks for a
+thing, the RFC words it as a recommendation rather than as a must.
+
+### The port and the handshake
+
+- A server that supports DoT must listen on TCP port 853. A server and its clients can agree on
+  another port, and that port must not be 53 (section 3.1).
+- The first exchange on the connection must be the TLS handshake (section 3.1).
+- Port 853 must never carry a plain DNS message. A server must not answer a plain message on any
+  port it uses for DoT, after a failed handshake as well (section 3.1).
+- Each message in the session must carry the two-octet length field of
+  [RFC 1035](https://datatracker.ietf.org/doc/html/rfc1035) section 4.2.2 (section 3.3).
+- The RFC asks for the length field and its message to go to TCP together, in one write
+  (section 3.3).
+- With TCP Fast Open, the TLS handshake must start at once, and no plain DNS goes first
+  (section 3.4).
+
+### Connections
+
+- The RFC asks client and server to keep a connection open after an answer (section 3.4). It
+  asks them to reuse it while they have the resources.
+- It asks an implementation to follow the best practice for DNS over TCP in
+  [RFC 7766](https://datatracker.ietf.org/doc/html/rfc7766) (section 3.4). Phase 01 does:
+  queries in parallel, answers out of order (RFC 7766 section 7), and an idle timeout (RFC 7766
+  section 6.2.3).
+- A side that keeps idle connections open must survive the other side closing them (section 3.4).
+- A server can close a connection at any time, for example to free resources (section 3.4).
+  Section 5 also lets a server refuse new clients past its limits.
+- The RFC sets no idle timeout value. It says a timeout can be longer while the server is quiet,
+  and shorter while it is busy (section 3.4).
+
+### TLS itself
+
+- The RFC asks a server to turn on TLS session resumption
+  ([RFC 5077](https://datatracker.ietf.org/doc/html/rfc5077)) (section 3.4). A client then
+  reconnects at a lower cost.
+- It asks a server to send the TLS close-notify alert before it closes. The TCP TIME-WAIT state
+  then moves to the client (section 3.4).
+- Client and server must follow BCP 195 (section 8). Today that is
+  [RFC 9325](https://datatracker.ietf.org/doc/html/rfc9325). Section 3.1.1 refuses TLS 1.0 and
+  1.1, requires TLS 1.2, and asks for TLS 1.3 where the implementation has it. Section 3.3 asks
+  for TLS compression to be off.
+- RFC 9325 section 4.5: a server that signs with RSA must use a certificate with a modulus of at
+  least 2048 bits. Its rule against SHA-1 and MD5 cites RFC 9155, so it covers the signatures of
+  the handshake. The rustls `ring` provider offers neither.
+- A resumed TLS 1.3 session can carry data in its first flight (0-RTT, early data). Anybody who
+  saw that data can replay it ([RFC 8446](https://datatracker.ietf.org/doc/html/rfc8446)
+  section 8). RFC 7858 says nothing about it, because it came before TLS 1.3.
+
+### What the RFC leaves to feature 05
+
+Section 8 asks client and server to consider padding, because a reader can measure message sizes.
+The padding is that of [RFC 7830](https://datatracker.ietf.org/doc/html/rfc7830). Feature 05 owns
+the padding policy for every encrypted transport. This file sends what the pipeline writes.
+
+## Design
+
+### Where the code lives
+
+The TLS listener is `crates/server/src/tls.rs`, beside `tcp.rs` and `udp.rs`. It accepts a TCP
+connection, runs the handshake, and hands the TLS stream to the connection loop of `tcp.rs`. That
+loop is already generic over the stream, because phase 01 wrote it for this file. No DNS logic
+moves into the adapter. The pipeline reads `Transport::Tls` in the query context, and `core`
+already has that variant.
+
+`server` gains `tokio-rustls` as a dependency, with `ring` as its crypto provider (ADR-001). The
+workspace already holds both for the blocklist fetch, so the build gains no new crate.
+
+The binary reads the certificate files and builds the TLS configuration
+(`ariadne/src/certificates.rs`). `server` receives an `Arc<ArcSwap<rustls::ServerConfig>>` and
+reads no file. So the adapter stays about bytes and sockets, and feature 06 can hand it a
+certificate from ACME through the same type.
+
+### Configuration
+
+Four new entries in `node.toml`. All four belong to this machine, because a certificate names
+a host.
+
+| Setting                     | Default                    | What it does                                              |
+| --------------------------- | -------------------------- | --------------------------------------------------------- |
+| `tls_listen`                | `[]`                       | Addresses that answer DoT. The port defaults to 853        |
+| `tls_certificate_file`      | none                       | The certificate chain, PEM, leaf first                    |
+| `tls_private_key_file`      | none                       | The private key of that leaf, PEM                         |
+| `encrypted_allow_recursion` | loopback and private ranges | Which clients an encrypted listener resolves for          |
+
+`tls_listen` takes the same entries as `listen`. A name, a wildcard address and port zero are
+refused, for the reasons of `04-blocking-and-first-deploy/11-first-deploy-safety.md`. Port 53 is
+refused as well, by RFC 7858 section 3.1. One TCP port cannot be plain and encrypted at once. So an
+address and port in both `listen` and `tls_listen` is refused.
+
+A non-empty `tls_listen` needs both files. A revision that names one file without the other, or
+`tls_listen` without the files, is refused. Feature 06 relaxes the second rule, because ACME then
+supplies the certificate.
+
+A path is not a secret, so the paths live in the configuration. The key itself never enters a
+TOML file, so ADR-012 rule 5 holds. But rule 5 also puts every secret under the state root, and
+this key lives outside it. The usual source is certbot, whose files under `/etc/letsencrypt/live/`
+the server reads in place. ADR-059 records this exception. The server never copies the key into
+its own roots, so a backup of the server does not carry it.
+
+### Loading the certificate
+
+`certificates.rs` reads both files, parses the PEM, and builds one `rustls::sign::CertifiedKey`. It
+refuses a revision for any of these five reasons:
+
+1. A file that does not open or does not parse.
+2. A chain with no certificate, or a key file with no key or with two keys.
+3. A key that does not match the leaf. `CertifiedKey::keys_match` tests this, and a mismatch
+   otherwise shows only as a failed handshake on the first client.
+4. A file with the wrong owner or mode, as ADR-059 says. The key must have no bit for other
+   users and no group write bit (mode bits `0o027`). The certificate must have no group or other
+   write bit (`0o022`). The owner must be root or the service account. The check reads the
+   metadata of the opened descriptor, so a swap of the file after the check changes nothing. The
+   error names the file and the mode. Group read of the key is allowed, because certbot setups
+   often grant a group.
+5. A key that ring refuses, or an RSA modulus under 2048 bits. ring accepts ECDSA P-256, ECDSA
+   P-384, Ed25519, and RSA from 2047 to 4096 bits. Its floor compares octets, so a 2047-bit key
+   passes it. RFC 9325 section 4.5 asks for 2048 bits. So `certificates.rs` loads an RSA key
+   through `ring::rsa::KeyPair` as well. It counts the bits of the modulus from
+   `PublicKeyComponents` and refuses fewer than 2048. The server parses no DER itself. The error
+   names the kinds that it accepts, because the refusal of ring carries no reason. The chain
+   above the leaf is the client's to judge.
+
+The check runs in the preflight of a revision, beside the bind of the listener
+(`03-config-store-and-api/07-hot-reload.md`). So a bad file is a refused revision with a reason,
+and the old listener keeps serving. At a start with no revision to fall back to, the start fails
+with the same message, as a bind failure does today.
+
+An expired certificate is not refused. rustls serves it, and the client refuses it. The health
+report names it, and the next part says how.
+
+### Reloading the certificate
+
+certbot renews a certificate without telling anybody. So the server reads both files again every
+hour and at each revision. If the content differs and passes the five checks, the new certificate
+serves the next handshake. A connection that is open keeps the session it has.
+
+A change builds a new `rustls::ServerConfig` with `with_single_cert`, and one `ArcSwap` holds the
+current one. `with_single_cert` installs a ticketer that issues no tickets. So the builder then
+sets `ticketer` to a new `rustls::crypto::ring::Ticketer::new()`, before it publishes the
+configuration. The new configuration has new ticket keys and an empty session cache. So no
+client resumes a session that the old certificate authenticated. A reload that finds the same
+content builds nothing, so the hourly read costs no client a full handshake.
+Feature 06 adds a second source of certificates. The reload then carries a source generation, and a
+stale reload publishes nothing.
+
+The accept loop reads the `ArcSwap` after the ClientHello arrives, through
+`tokio_rustls::LazyConfigAcceptor`. A `TlsAcceptor` holds one configuration from the TCP accept
+on. A client that connects before a change and sends its ClientHello after it then resumes on
+the old configuration. With the lazy acceptor, every handshake that starts after the change meets
+the new certificate. The handshake deadline covers the wait for the ClientHello too.
+
+Rejected: a swap of the `CertifiedKey` alone, behind `rustls::server::ResolvesServerCert`. rustls
+resumes a session without a call to the resolver. So a resumed client keeps the old identity
+until its ticket expires, and a broken new certificate stays hidden from it.
+
+One certificate serves every name, so the server ignores the server name the client sends (SNI).
+A client that sends no server name gets the same certificate.
+
+If a reload fails, the old certificate keeps serving, and a warning names the file and the
+reason. The health report then shows the failure until a reload works.
+
+### Health and metrics
+
+The health report gains one entry per certificate. It reads `ok`, `expires soon` inside 14 days,
+`expired`, or `reload failed`. Fourteen days is half of the renewal margin certbot leaves by
+default, so a renewal that failed once still shows in time.
+
+Three metrics:
+
+- `dns_tls_certificate_expiry_seconds`, a gauge, the Unix time at which the leaf expires.
+- `dns_tls_handshake_failures_total`, a counter, with a `reason` label: `timeout`, `protocol`
+  and `eof`.
+- `dns_tcp_connections_open` gains a `transport` label, `tcp` or `tls`. The name stays, because a
+  dashboard reads it.
+
+### Who an encrypted listener serves
+
+The phone of the exit criterion arrives from an address that nobody knows in advance. So no list
+of addresses names it, and the useful value of the list is everybody. A separate list keeps that
+choice off the plain listeners. `encrypted_allow_recursion` replaces `allow_recursion` for a query
+that arrives over TLS, and every other rule of `05-recursive-resolver/06-recursion-acl.md` stays.
+
+The separate list is a guard. A router that forwards port 53 by mistake turns
+`allow_recursion = ["0.0.0.0/0"]` into an open UDP resolver, which is a reflection weapon. The
+same value on the encrypted list costs nothing like it. The TLS handshake needs the TCP handshake
+first, and that proves the client owns its address, so nobody forges a source through it.
+
+An open encrypted listener gives a stranger the resolver, the blocking decisions and the local
+zones. Every client reaches the local zones (`06-recursion-acl.md`). The rate limits of
+`05-recursive-resolver/07-rate-limiting.md` bound the cost. The manual says this plainly next to
+the setting.
+
+The server name of the handshake (SNI) is not a client key. The client sends it in clear text,
+and any client can send any name. ADR-033 trusts a claim only from a trusted sender, so a name
+from SNI identifies nobody. An encrypted listener therefore knows a client by its address alone.
+That is why the default of the list stays private, and why the manual warns about an open list.
+
+### The connection
+
+The accept loop of `tls.rs` is the one of `tcp.rs`, with the same budget and the same order of
+checks. The client cap of the rate limiter comes first, then the listener cap. Only then does the
+handshake start, so a refused client costs no handshake.
+
+The handshake runs inside the task of its connection, under a deadline of 10 seconds. A client
+that opens the TCP connection and then sends nothing holds a slot for 10 seconds at most. A plain
+client that sends half a message holds one for the same time. A handshake that fails closes the
+connection, and nothing plain is ever read from it. That is the RFC 7858 section 3.1 rule, and it
+costs no code: the TLS stream returns no bytes until the handshake is done.
+
+After the handshake, the stream goes to the connection loop of `tcp.rs`. Today `serve_connection`
+is private, and the public `serve_stream` takes a client permit of its own. A TLS connection
+already holds its permits from before the handshake, so a second admission charges it twice. So
+`tcp.rs` gains a `pub(crate)` entry point that takes a stream and the permit it already holds.
+The permit lives until the connection ends. The loop runs with three differences, which are
+parameters:
+
+1. The transport is `Transport::Tls`, so the query log and every metric label say `tls`.
+2. The idle timeout is 30 seconds rather than the 10 of plain TCP. A phone keeps one connection
+   and asks again a few seconds later. With 10 seconds, nearly every query pays a new handshake.
+   Thirty is the value Unbound uses for the same reason.
+3. The close sends close-notify, waits up to one second for the client to close its side, and then
+   drops the socket. A client that closes first takes the TIME-WAIT state, as section 3.4 asks.
+   `tokio_rustls::server::TlsStream::poll_shutdown` cannot do this. It sends close-notify and then
+   shuts down the TCP write side at once, so the server sends the first FIN. `tls.rs` therefore
+   closes by hand. It calls `send_close_notify` on the rustls connection and flushes the stream.
+   A TLS end of stream proves only that the client sent close-notify, not that it sent its FIN.
+   So `tls.rs` then reads the inner `TcpStream` until it returns zero octets. Both waits share
+   the one second. Only then does it drop the socket.
+   A client that sends neither inside the second gets an abort. The drop then sends a FIN, or a
+   reset where unread data waits, and the server keeps the TIME-WAIT state. That is the cost of
+   a slot that a silent client cannot hold.
+
+Rejected: a timeout that falls as the listener fills. Section 3.4 allows one. The listener cap
+already refuses a connection past 1000, and a homelab never reaches it. One fixed number is a
+number an operator can read and a test can hold.
+
+### One write per message
+
+The writer of `tcp.rs` sends the length field and the message as two writes. Over TLS that can
+make the length field a TLS record of its own, which shows an observer where each answer starts.
+RFC 7858 section 3.3 asks for one write. The writer now builds one buffer of length and message
+and writes it once. Plain TCP gets the change as well, because RFC 7766 section 8 asks the same
+of it. The buffer costs one copy of each answer, at most 64 KiB.
+
+One write does not mean one TLS record. rustls splits a write at 16 KiB of plain text, so a large
+answer still spans several records. It also does not mean one read on the far side, because TCP
+keeps no write boundaries. So the test holds the writer, not the wire: a recording `AsyncWrite`
+receives one call that holds the length field and the whole message.
+
+### TLS settings
+
+- Versions: TLS 1.2 and 1.3, the two that rustls has. TLS 1.3 is preferred, which is the rustls
+  default and RFC 9325 section 3.1.1. Android 9 was the first with Private DNS, and it speaks
+  TLS 1.2 alone. Android 10 added TLS 1.3.
+- Cipher suites: the defaults of the `ring` provider. rustls offers only AEAD suites with forward
+  secrecy, and no compression.
+- ALPN: the server offers `dot`. A client that offers no ALPN is served. A client that offers only
+  other protocols fails the handshake, as
+  [RFC 7301](https://datatracker.ietf.org/doc/html/rfc7301) section 3.2 requires.
+- Resumption: tickets from the ring ticketer, which changes its key every six hours. rustls uses
+  one `ServerConfig::ticketer` for both versions, so a TLS 1.2 client gets a ticket as well, in
+  the form of RFC 5077. The stateful cache of 256 sessions stays as the rustls default. It serves
+  a TLS 1.2 client that sends no ticket extension. Ticket keys live in memory alone, so a restart
+  costs every client one full handshake.
+- Early data: off, which is the rustls default for a server. A replayed query
+  costs this server a lookup and tells an observer that the same name was asked again. A
+  connection that a phone holds for 30 seconds saves little from it.
+- No client certificate. A client is who its address says.
+
+### The descriptor budget
+
+A TLS listener costs what a TCP listener costs: 1000 connections and its own socket. So the
+packaging test, which holds `LimitNOFILE` to four listening addresses, now counts an address of
+`tls_listen` as one of the four. The test says so, and `packaging/` needs no new number.
+
+## Tasks
+
+- [ ] `tcp.rs` writes the length field and the message in one write. A test with a recording
+      `AsyncWrite` holds that one call carries the length field and the whole message.
+- [ ] `serve_connection` takes the transport, the idle timeout and the close as parameters. A
+      `pub(crate)` entry point takes a stream and the permit it already holds. The TCP path
+      passes what it uses today, so its tests stay as they are. A test holds that one TLS
+      connection takes one client permit and one listener slot.
+- [ ] `node.toml` reads `tls_listen`, `tls_certificate_file`, `tls_private_key_file` and
+      `encrypted_allow_recursion`, with the refusals of the Configuration section.
+      `manual/configuration.md` gains all four in the same commit. `raw::Node` feeds the API
+      schema, so `manual/api.md` is regenerated in that commit too.
+- [ ] `ariadne/src/certificates.rs` loads and checks the files, with a test for each of the five
+      refusals. Fixtures with a 2047-bit and a 2048-bit RSA key hold the boundary of the fifth.
+      The test certificates are PEM fixtures in `ariadne/tests/fixtures/tls/`, made once
+      with `openssl` and valid for 100 years. The fixture README holds the command.
+- [ ] `crates/server/src/tls.rs`: the accept loop, the handshake deadline, the ALPN and
+      resumption choices, and the close-notify close. A test runs a query over a tokio-rustls
+      client against the fixture certificate. A second test holds a client that sends nothing
+      after TCP to the handshake deadline. A third test sends a plain DNS message to the TLS port
+      and receives no DNS answer.
+- [ ] The listener set of `ariadne/src/listeners.rs` binds `tls_listen` in the preflight and
+      serves it after the revision publishes.
+- [ ] The pipeline reads `encrypted_allow_recursion` for `Transport::Tls`, and the feature 02 and
+      03 transports later. A test sends one query from an address outside `allow_recursion` and
+      inside the encrypted list, over TCP and over TLS. TCP answers REFUSED and TLS answers.
+- [ ] The hourly reload. A test holds that a changed file serves the next handshake, and that a
+      broken file leaves the old certificate.
+- [ ] The health entry and the three metrics.
+- [ ] The packaging test counts a TLS address among its four.
+- [ ] A new manual page, `manual/encrypted-dns.md`. It holds the four entries, a certbot example and
+      the router forward of port 853. It also says what an open encrypted listener answers to a
+      stranger. The page goes in both tables that list manual pages.
+- [ ] `docs/00-project/03-rfc-index.md`: RFC 7858 moves to `partial` with the first answer. It
+      moves to `done` with the last task above. Where RFC 9325 has no row, it gains one.
+- [ ] The live check: an Android phone with Private DNS set to the host name gets answers from
+      outside the LAN. The query log shows `tls` (needs a public host name and its certificate).
+
+## Testing
+
+**Unit and integration, in `cargo test`.**
+
+- A query over TLS gets the same answer as over TCP, with `transport = "tls"` in the query log.
+- Ten queries on one connection, the first slow, get ten answers, and the slow one comes last.
+- A client that sends nothing after the TCP handshake is closed at 10 seconds.
+- A client idle for 30 seconds after an answer is closed, with a close-notify before the FIN.
+- A plain DNS query sent to the TLS port gets no DNS answer.
+- A client that offers ALPN `h2` alone fails the handshake. A client with no ALPN is served.
+- A second connection with the ticket of the first resumes, which the client reports.
+- Each of the five certificate refusals, by name.
+- A close sends close-notify and no FIN before the client closes. A client that sends
+  close-notify and keeps TCP open gets no FIN from the server until the one second ends. For a
+  client that never closes, a test holds that the server drops the socket after one second.
+- A certificate change ends resumption. A client with a ticket from before the change gets a
+  full handshake and the new certificate. A client that connects before the change and sends its
+  ClientHello after it also gets the new certificate.
+- A second connection with the ticket of the first resumes. This holds that the builder installs
+  a ticketer.
+- A reload with a changed file serves the next handshake, and a reload of a broken file keeps
+  the old one.
+
+**Live, against a running server.** dig 9.18 and later speaks DoT. The dig that macOS ships does
+not, and `kdig` from Knot does.
+
+```bash
+dig +tls @192.168.1.2 example.com A
+kdig +tls-ca=/path/to/ca.pem +tls-host=dns.example.net @192.168.1.2 example.com A
+```
+
+**The exit criterion.** An Android phone on mobile data, with Private DNS set to the host name,
+opens a page. The query log of the server shows the phone's queries with `tls`.
+
+## References
+
+- [RFC 7858](https://datatracker.ietf.org/doc/html/rfc7858) - Specification for DNS over
+  Transport Layer Security (TLS).
+- [RFC 7766](https://datatracker.ietf.org/doc/html/rfc7766) - DNS Transport over TCP,
+  Implementation Requirements. Section 6.2.3 is the idle timeout, section 7 the order of answers,
+  section 8 the one write.
+- [RFC 9325](https://datatracker.ietf.org/doc/html/rfc9325) - Recommendations for Secure Use of
+  TLS and DTLS (BCP 195).
+- [RFC 8446](https://datatracker.ietf.org/doc/html/rfc8446) - TLS 1.3. Section 8 is the replay of
+  early data.
+- [RFC 5077](https://datatracker.ietf.org/doc/html/rfc5077) - TLS session resumption without
+  state on the server.
+- [RFC 7301](https://datatracker.ietf.org/doc/html/rfc7301) - the ALPN extension of TLS.
+- [RFC 7830](https://datatracker.ietf.org/doc/html/rfc7830) - the EDNS padding option, which
+  feature 05 owns.
+- `01-wire-format-and-transports/06-tcp-transport.md` - the connection loop this file reuses.
+- `05-recursive-resolver/06-recursion-acl.md` - the access list that the encrypted list mirrors.
