@@ -41,7 +41,7 @@ pub use defaults::ConfigFile;
 pub use error::ConfigError;
 pub use generation::{ConfigGeneration, FileEntry, Generations, Ownership, Scope, Staged};
 pub use live::{Live, Snapshot};
-pub use node::{Node, Workers};
+pub use node::{Node, TlsFiles, Workers};
 pub use roots::{Bootstrap, Decided, RootArgs, Roots, Source};
 // The state root's owner, re-exported so a caller that claims it does not need
 // `state` for one type (`06-config-cli.md`).

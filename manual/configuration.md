@@ -43,8 +43,42 @@ configures. A wildcard address answers from an address the query did not arrive 
 client discards that reply. An IPv4 address written as an IPv6 address is refused as well.
 `::ffff:192.168.1.5` is one, and a socket bound to it reports every client in that form, so
 `allow_recursion` holds none of them. Port zero gives every worker a different port, and a client
-none of them. The same address twice can be bound once, and the second failure names the
+knows none of them. The same address twice can be bound once, and the second failure names the
 wrong listener. An empty list is a server that answers nothing.
+
+### DNS over TLS
+
+Three settings turn on DNS over TLS, which a phone set to use this server as its Private DNS
+speaks. All three are empty until you set them. This build refuses an address in `tls_listen`,
+because it does not serve DNS over TLS yet.
+
+| Setting                | Default | Range           | What it does                                          |
+| ---------------------- | ------- | --------------- | ----------------------------------------------------- |
+| `tls_listen`           | `[]`    | Addresses       | Where to answer DNS over TLS, on TCP for every entry  |
+| `tls_certificate_file` | none    | An absolute path | The certificate chain as a PEM file, the leaf first  |
+| `tls_private_key_file` | none    | An absolute path | The private key of that leaf as a PEM file           |
+
+An entry of `tls_listen` follows the rules of `listen`, and a port left out defaults to 853.
+Port 53 is refused, because it carries plain DNS. An address and port that `listen` also names is
+refused, because one TCP port is plain or encrypted, not both. `metrics_listen` and `api_listen`
+cannot take an address of `tls_listen` either.
+
+An address in `tls_listen` needs both files. A revision that names one file without the other is
+refused, and so is one that names an address and no files. The server reads both files where they
+are. It never copies the key, so a backup of the server does not hold it.
+
+| Setting                     | Default                                                                                                              | Range            | What it does                                                 |
+| --------------------------- | -------------------------------------------------------------------------------------------------------------------- | ---------------- | ------------------------------------------------------------ |
+| `encrypted_allow_recursion` | `["127.0.0.0/8", "::1", "10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16", "169.254.0.0/16", "fe80::/10", "fc00::/7"]` | Up to 64 entries | Which clients this server resolves for over an encrypted transport |
+
+This list replaces `allow_recursion` for a query that arrives over TLS. It reads the same entries,
+and every other rule of [Who gets recursion](#who-gets-recursion) stays. A phone outside the house
+arrives from an address that nobody knows in advance, so it needs `["0.0.0.0/0", "::/0"]` here.
+
+That value gives any stranger who connects the resolver, the blocking and your local zones. The
+rate limits still apply. Nobody can forge a source address through it, because TLS needs the TCP
+handshake first. So the same value is much less dangerous here than in `allow_recursion`, where it
+makes an open resolver on UDP.
 
 ### Which address a query goes out from
 

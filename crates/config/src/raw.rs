@@ -38,10 +38,29 @@ pub struct Node {
     /// after it, or without one to default to 5300. A name, a wildcard address and
     /// port zero are all refused. The default is `["127.0.0.1:5300"]`.
     pub listen: Option<Vec<String>>,
+    /// Where to answer DNS over TLS, on TCP for every entry. Refused today, whatever it says,
+    /// because the TLS listener is not built yet. An address with a port after it, or
+    /// without one to default to 853. The rules of `listen` apply, and port 53 is refused as well.
+    /// An address and port in `listen` cannot also be here. Empty by default. A non-empty list
+    /// needs `tls_certificate_file` and `tls_private_key_file`.
+    pub tls_listen: Option<Vec<String>>,
+    /// The certificate that DNS over TLS presents: a PEM file with the chain, the leaf first. An
+    /// absolute path. None by default. It goes with `tls_private_key_file`, and one without the
+    /// other is refused.
+    pub tls_certificate_file: Option<String>,
+    /// The private key of the leaf in `tls_certificate_file`, as a PEM file. An absolute path. None
+    /// by default. The server reads the key in place and never copies it, so a backup of the
+    /// server does not carry it.
+    pub tls_private_key_file: Option<String>,
     /// Which clients this server resolves for. An address or a subnet per entry, and a query
     /// from anywhere else is answered REFUSED. The default is loopback and the private ranges.
     /// An empty list resolves for nobody, which is a server that answers its own zones alone.
     pub allow_recursion: Option<Vec<String>>,
+    /// Which clients this server resolves for when a query arrives encrypted, over TLS. It
+    /// replaces `allow_recursion` for those queries alone. The same entries and the same default:
+    /// loopback and the private ranges. A phone outside the house needs `["0.0.0.0/0", "::/0"]`,
+    /// which gives any stranger who connects the resolver, the blocking and the local zones.
+    pub encrypted_allow_recursion: Option<Vec<String>>,
     /// Clients no rate limit applies to, such as a monitoring box that asks every name every
     /// minute. An address or a subnet per entry, up to 64, and empty by default.
     pub rate_bypass: Option<Vec<String>>,
