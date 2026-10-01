@@ -1008,6 +1008,11 @@ $ dig @127.0.0.1 dnssec-failed.org A +dnssec
 ; EDE: 9 (DNSKEY Missing)
 ```
 
+An older `dig`, such as the 9.10 that macOS ships, does not decode the option. It prints
+`; OPT=15: 00 09 ("..")` instead. Option 15 is the Extended DNS Error. Read its first two bytes as
+one number in hexadecimal. `00 09` is code 9, and `00 21` is code 33. The bytes after them are the
+text. The parentheses show all the bytes again as characters, with a dot for each byte of the code.
+
 The query log keeps the codes of each answer in `extended_errors`, and [query-log.md](query-log.md)
 has that column. The counter `dns_extended_errors_total` counts each code sent, with the number as
 its `code` label. A count of code 6 or 9 that climbs is a signature problem that no user reported
