@@ -676,12 +676,28 @@ impl Chase {
     }
 
     /// The apex the reply to `owner SOA` names: its deepest SOA at or above the owner.
+    ///
+    /// A server follows a CNAME at the name asked, so the reply can hold only the SOA of the zone at
+    /// the end of the chain. No CNAME owner is a zone apex (RFC 1034 section 3.6.2). So where the
+    /// reply names no zone above the owner and the name asked is an alias, the question goes one
+    /// label up. An SOA above the owner is taken first, so a deep wildcard alias asks once.
     fn soa_apex(&self, owner: &Name<'static>) -> Result<Option<Name<'static>>, Need> {
-        let reply = self.reply(owner, RecordType::SOA)?;
-        Ok(deepest_soa(
-            reply.answers.iter().chain(&reply.authorities),
-            owner,
-        ))
+        let mut at = owner.clone();
+        loop {
+            let reply = self.reply(&at, RecordType::SOA)?;
+            let found = deepest_soa(reply.answers.iter().chain(&reply.authorities), owner);
+            let aliased = reply
+                .answers
+                .iter()
+                .any(|record| record.name == at && record.record_type() == RecordType::CNAME);
+            if found.is_some() || !aliased {
+                return Ok(found);
+            }
+            let Some(parent) = at.parent() else {
+                return Ok(None);
+            };
+            at = parent.into_owned();
+        }
     }
 
     /// The item of the signed DNAME set that rewrites the owner of `cname` into its target. Its
@@ -1717,9 +1733,15 @@ mod tests {
         )
     }
 
-    /// An NSEC3 record of the RFC 5155 appendix A zone, with a TTL of 60 seconds. `owner` and
-    /// `next` are hashes in base32hex.
-    fn nsec3(flags: u8, owner: &str, next: &str, types: &[RecordType]) -> Record<'static> {
+    /// An NSEC3 record of `zone`, with a TTL of 60 seconds. `owner` and `next` are hashes in
+    /// base32hex.
+    fn nsec3_at(
+        zone: &str,
+        flags: u8,
+        owner: &str,
+        next: &str,
+        types: &[RecordType],
+    ) -> Record<'static> {
         let next = Nsec3::hash_from_base32hex(next.as_bytes()).unwrap();
         let data = Nsec3::new(
             Nsec3Hash::SHA1,
@@ -1730,8 +1752,18 @@ mod tests {
             TypeBitmap::from_types(types),
         )
         .unwrap();
-        let owner = name(&format!("{owner}.example"));
+        let owner = if zone == "." {
+            name(owner)
+        } else {
+            name(&format!("{owner}.{zone}"))
+        };
         Record::new(owner, Class::IN, Ttl::new(60).unwrap(), RData::Nsec3(data))
+    }
+
+    /// An NSEC3 record of the RFC 5155 appendix A zone, with a TTL of 60 seconds. `owner` and
+    /// `next` are hashes in base32hex.
+    fn nsec3(flags: u8, owner: &str, next: &str, types: &[RecordType]) -> Record<'static> {
+        nsec3_at("example", flags, owner, next, types)
     }
 
     fn dname(owner: &str, target: &str) -> Record<'static> {
@@ -2120,6 +2152,284 @@ mod tests {
         let (verdict, asked) = world.judge(&unsigned, Speaker::Resolver);
         assert_eq!(verdict.validation, Validation::Insecure(Unsigned::Proved));
         assert_eq!(asked[0], question("www.example", RecordType::SOA));
+    }
+
+    /// The same delegation as above, but the root denies the DS with an opt-out NSEC3 closest
+    /// encloser proof (RFC 5155 appendix B.3) rather than a plain NSEC. A real unsigned delegation
+    /// this shape, such as a large TLD's opt-out span, must read the same as the NSEC case: Insecure.
+    #[test]
+    fn a_proven_unsigned_delegation_by_nsec3_opt_out_is_insecure() {
+        let mut world = World::new();
+        let mut authority = world.root.sign(vec![soa(".")]);
+        // The closest encloser of `example` at the root is the root itself, matched exactly.
+        authority.extend(world.root.sign(vec![nsec3_at(
+            ".",
+            0,
+            "4R3GVORKL1BFIJHFMC84GRAMDFULIRPB",
+            "4R3GVORKL1BFIJHFMC84GRAMDFULIRPC",
+            &[RecordType::SOA, RecordType::NS, RecordType::DNSKEY],
+        )]));
+        // The next closer name, `example`, is covered by an opt-out span rather than matched: the
+        // root never signed a denial for this one delegation, the way a large TLD does not.
+        authority.extend(world.root.sign(vec![nsec3_at(
+            ".",
+            1,
+            "0P9MHAVEQVM6T7VBL5LOP2U3T2RP3TOL",
+            "0P9MHAVEQVM6T7VBL5LOP2U3T2RP3TON",
+            &[],
+        )]));
+        world.reply(
+            "example",
+            RecordType::DS,
+            message("example", RecordType::DS, Rcode::NOERROR, vec![], authority),
+        );
+        world.reply(
+            "www.example",
+            RecordType::SOA,
+            message(
+                "www.example",
+                RecordType::SOA,
+                Rcode::NOERROR,
+                vec![],
+                vec![soa("example")],
+            ),
+        );
+        let unsigned = message(
+            "www.example",
+            RecordType::A,
+            Rcode::NOERROR,
+            vec![a("www.example")],
+            vec![],
+        );
+        let (verdict, asked) = world.judge(&unsigned, Speaker::Resolver);
+        assert_eq!(verdict.validation, Validation::Insecure(Unsigned::OptOut));
+        assert_eq!(asked[0], question("www.example", RecordType::SOA));
+    }
+
+    /// An unsigned CNAME in forwarding mode. The forwarder follows the alias for `owner SOA`, so
+    /// that reply holds the chain and the SOA of the zone at its end, which is not above the owner.
+    /// No CNAME owner is a zone apex, so the chase asks one label up, and finds `example`.
+    #[test]
+    fn an_unsigned_alias_finds_its_zone_one_label_up() {
+        let mut world = World::new();
+        let mut authority = world.root.sign(vec![soa(".")]);
+        authority.extend(
+            world
+                .root
+                .sign(vec![nsec("example", ".", &[RecordType::NS])]),
+        );
+        world.reply(
+            "example",
+            RecordType::DS,
+            message("example", RecordType::DS, Rcode::NOERROR, vec![], authority),
+        );
+        let alias = record("www.example", RData::Cname(name("www.elsewhere")));
+        world.reply(
+            "www.example",
+            RecordType::SOA,
+            message(
+                "www.example",
+                RecordType::SOA,
+                Rcode::NOERROR,
+                vec![alias.clone()],
+                vec![soa("elsewhere")],
+            ),
+        );
+        world.reply(
+            "example",
+            RecordType::SOA,
+            message(
+                "example",
+                RecordType::SOA,
+                Rcode::NOERROR,
+                vec![soa("example")],
+                vec![],
+            ),
+        );
+        let mut chase = Chase::sets(&[alias], Evidence::default(), Speaker::Resolver);
+        let (Chased::Done(verdict), asked) = world.run(&mut chase, None) else {
+            panic!("the chase ends")
+        };
+        assert_eq!(verdict.validation, Validation::Insecure(Unsigned::Proved));
+        assert_eq!(asked[0], question("www.example", RecordType::SOA));
+        assert_eq!(asked[1], question("example", RecordType::SOA));
+    }
+
+    /// The shape of `www.msn.com`, as a whole forwarded answer: an unsigned alias in `example` that
+    /// leads to an unsigned name in `elsewhere`. The root proves both zones unsigned. Each set finds
+    /// its own zone, so the answer is Insecure rather than unresolvable.
+    #[test]
+    fn a_forwarded_alias_into_another_unsigned_zone_is_insecure() {
+        let mut world = World::new();
+        for (zone, next) in [("example", "."), ("elsewhere", "example")] {
+            let mut authority = world.root.sign(vec![soa(".")]);
+            authority.extend(world.root.sign(vec![nsec(zone, next, &[RecordType::NS])]));
+            world.reply(
+                zone,
+                RecordType::DS,
+                message(zone, RecordType::DS, Rcode::NOERROR, vec![], authority),
+            );
+        }
+        let alias = record("www.example", RData::Cname(name("www.elsewhere")));
+        let replies = [
+            ("www.example", vec![alias.clone()], vec![soa("elsewhere")]),
+            ("example", vec![soa("example")], vec![]),
+            ("www.elsewhere", vec![], vec![soa("elsewhere")]),
+        ];
+        for (owner, answers, authorities) in replies {
+            world.reply(
+                owner,
+                RecordType::SOA,
+                message(owner, RecordType::SOA, Rcode::NOERROR, answers, authorities),
+            );
+        }
+        let unsigned = message(
+            "www.example",
+            RecordType::A,
+            Rcode::NOERROR,
+            vec![alias, a("www.elsewhere")],
+            vec![],
+        );
+        let (verdict, asked) = world.judge(&unsigned, Speaker::Resolver);
+        assert_eq!(verdict.validation, Validation::Insecure(Unsigned::Proved));
+        assert!(asked.contains(&question("example", RecordType::SOA)));
+    }
+
+    /// A forwarder that puts a CNAME into the reply to `owner SOA` gains nothing. The walk goes up
+    /// to `example`, which is Secure, so its unsigned data stays Bogus.
+    #[test]
+    fn a_forged_alias_in_the_soa_reply_does_not_make_signed_data_insecure() {
+        let mut world = World::new();
+        world.reply(
+            "www.example",
+            RecordType::SOA,
+            message(
+                "www.example",
+                RecordType::SOA,
+                Rcode::NOERROR,
+                vec![record("www.example", RData::Cname(name("www.elsewhere")))],
+                vec![soa("elsewhere")],
+            ),
+        );
+        world.reply(
+            "example",
+            RecordType::SOA,
+            message(
+                "example",
+                RecordType::SOA,
+                Rcode::NOERROR,
+                vec![soa("example")],
+                vec![],
+            ),
+        );
+        let unsigned = message(
+            "www.example",
+            RecordType::A,
+            Rcode::NOERROR,
+            vec![a("www.example")],
+            vec![],
+        );
+        let (verdict, _) = world.judge(&unsigned, Speaker::Resolver);
+        assert_eq!(verdict.validation, Validation::Bogus(Fault::RrsigsMissing));
+    }
+
+    /// A wildcard alias deep below its zone. The reply to `owner SOA` holds the alias and the SOA
+    /// of `example`, which is above the owner, so the chase takes it and asks no more. Walking up
+    /// label by label would spend the question budget on the wildcard's names.
+    #[test]
+    fn an_alias_whose_soa_reply_names_its_zone_asks_once() {
+        let mut world = World::new();
+        let mut authority = world.root.sign(vec![soa(".")]);
+        authority.extend(
+            world
+                .root
+                .sign(vec![nsec("example", ".", &[RecordType::NS])]),
+        );
+        world.reply(
+            "example",
+            RecordType::DS,
+            message("example", RecordType::DS, Rcode::NOERROR, vec![], authority),
+        );
+        let deep: Vec<String> = (0..30).map(|n| format!("l{n}")).collect();
+        let owner = format!("{}.example", deep.join("."));
+        let alias = record(&owner, RData::Cname(name("target.example")));
+        world.reply(
+            &owner,
+            RecordType::SOA,
+            message(
+                &owner,
+                RecordType::SOA,
+                Rcode::NOERROR,
+                vec![alias.clone()],
+                vec![soa("example")],
+            ),
+        );
+        let mut chase = Chase::sets(&[alias], Evidence::default(), Speaker::Resolver);
+        let (Chased::Done(verdict), asked) = world.run(&mut chase, None) else {
+            panic!("the chase ends")
+        };
+        assert_eq!(verdict.validation, Validation::Insecure(Unsigned::Proved));
+        let soa_questions = asked
+            .iter()
+            .filter(|asked| asked.qtype == RecordType::SOA)
+            .count();
+        assert_eq!(soa_questions, 1, "{asked:?}");
+    }
+
+    /// Two hops below the anchor, the shape of a real unsigned leaf such as a CDN's edge zone below
+    /// a signed TLD: the root establishes `example` Secure by DS, and `example` itself then proves
+    /// `leaf.example` an opt-out insecure delegation. `establish` must recurse through the Secure
+    /// hop rather than stop at it, or the leaf is checked against the wrong zone's state.
+    #[test]
+    fn an_opt_out_leaf_two_hops_below_the_anchor_is_insecure() {
+        let mut world = World::new();
+        let mut authority = world.example.sign(vec![soa("example")]);
+        // The closest encloser of `leaf.example` at `example` is `example` itself, matched.
+        authority.extend(world.example.sign(vec![nsec3(
+            0,
+            "0P9MHAVEQVM6T7VBL5LOP2U3T2RP3TOM",
+            "0P9MHAVEQVM6T7VBL5LOP2U3T2RP3TON",
+            &[RecordType::SOA, RecordType::NS, RecordType::DNSKEY],
+        )]));
+        // The next closer name, `leaf.example`, is covered by an opt-out span rather than matched.
+        authority.extend(world.example.sign(vec![nsec3(
+            1,
+            "4MQILD6ILHT9I78H1C2DMCH1RD72A4FE",
+            "4MQILD6ILHT9I78H1C2DMCH1RD72A4FG",
+            &[],
+        )]));
+        world.reply(
+            "leaf.example",
+            RecordType::DS,
+            message(
+                "leaf.example",
+                RecordType::DS,
+                Rcode::NOERROR,
+                vec![],
+                authority,
+            ),
+        );
+        world.reply(
+            "www.leaf.example",
+            RecordType::SOA,
+            message(
+                "www.leaf.example",
+                RecordType::SOA,
+                Rcode::NOERROR,
+                vec![],
+                vec![soa("leaf.example")],
+            ),
+        );
+        let unsigned = message(
+            "www.leaf.example",
+            RecordType::A,
+            Rcode::NOERROR,
+            vec![a("www.leaf.example")],
+            vec![],
+        );
+        let (verdict, asked) = world.judge(&unsigned, Speaker::Resolver);
+        assert_eq!(verdict.validation, Validation::Insecure(Unsigned::OptOut));
+        assert_eq!(asked[0], question("www.leaf.example", RecordType::SOA));
     }
 
     /// A server of the signed `example` also serves the unsigned child `child.example`, and it
