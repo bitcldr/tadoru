@@ -45,6 +45,10 @@ pub struct CachedAnswer {
     /// Whether this read claimed the one prefetch of a link's life, so the caller refreshes the
     /// question (`06-advanced-cache/02-prefetch.md`). Only a read given a rule claims.
     pub claimed: bool,
+    /// Whether the spans of proven denials made this answer, rather than an entry stored under the
+    /// name (RFC 8198, `07-dnssec-validation/03-denial-of-existence.md`). The query log names such
+    /// an answer apart, and it is not a hit of the answer cache.
+    pub synthesized: bool,
     /// The weakest DNSSEC state of the links the answer is read from, folded the way `freshness`
     /// is (`07-dnssec-validation/01-chain-of-trust.md`). A denial above the chain gives the state
     /// that its entry kept.
@@ -346,6 +350,7 @@ fn lookup(
                         freshness,
                         held: None,
                         claimed,
+                        synthesized: false,
                         validation,
                     }
                 }
@@ -361,6 +366,7 @@ fn lookup(
                     freshness,
                     held: None,
                     claimed: false,
+                    synthesized: false,
                     validation,
                 },
                 Value::NoRecordsOfThisType(denial) => CachedAnswer {
@@ -370,6 +376,7 @@ fn lookup(
                     freshness,
                     held: None,
                     claimed: false,
+                    synthesized: false,
                     validation,
                 },
                 // Nobody answered last time, and RFC 9520 section 3.2 says to
@@ -387,6 +394,7 @@ fn lookup(
                     freshness,
                     held: None,
                     claimed: false,
+                    synthesized: false,
                     validation,
                 },
                 // The failure entry of an answer that failed validation. A failure like any other,
@@ -411,6 +419,7 @@ fn lookup(
                             .collect(),
                     })),
                     claimed: false,
+                    synthesized: false,
                     validation,
                 },
             });
@@ -452,6 +461,7 @@ fn lookup(
                         freshness,
                         held: None,
                         claimed: false,
+                        synthesized: true,
                         validation: folded(validation, Validation::Secure),
                     });
                 }
@@ -469,6 +479,7 @@ fn lookup(
                             freshness,
                             held: None,
                             claimed: false,
+                            synthesized: true,
                             validation: folded(validation, Validation::Secure),
                         });
                     }
@@ -483,6 +494,7 @@ fn lookup(
                 freshness,
                 held: None,
                 claimed: false,
+                synthesized: false,
                 validation: folded(validation, state),
             });
         };
@@ -1873,6 +1885,7 @@ mod tests {
                 assert_eq!(answer.rcode, Rcode::NOERROR);
                 assert_eq!(answer.validation, Validation::Secure);
                 assert_eq!(answer.negative(), None);
+                assert!(answer.synthesized);
                 assert_eq!(types(&answer.records), [RecordType::A, RecordType::RRSIG]);
                 assert!(
                     answer
@@ -1888,8 +1901,10 @@ mod tests {
             // set from the answer cache.
             let nodata = read(&cache, &asking("q.w.example.com", RecordType::TXT), now).unwrap();
             assert_eq!(nodata.negative(), Some("nodata"));
+            assert!(nodata.synthesized);
             let literal = read(&cache, &asking("*.w.example.com", RecordType::A), now).unwrap();
             assert_eq!(literal.records[0].name, text("*.w.example.com"));
+            assert!(!literal.synthesized, "the source is a stored set");
         }
 
         /// A wildcard whose set the answer cache does not hold, or holds as Unchecked, answers
@@ -2095,8 +2110,10 @@ mod tests {
             assert_eq!(spans.rcode, Rcode::NXDOMAIN);
             assert_eq!(spans.validation, Validation::Secure);
             assert!(types(&spans.authorities).contains(&RecordType::NSEC));
+            assert!(spans.synthesized);
             let above = reached(None);
             assert_eq!(above.rcode, Rcode::NXDOMAIN);
+            assert!(!above.synthesized, "the denial above is a stored entry");
             assert_eq!(above.validation, Validation::Unchecked);
             assert_eq!(types(&above.authorities), [RecordType::SOA]);
         }
