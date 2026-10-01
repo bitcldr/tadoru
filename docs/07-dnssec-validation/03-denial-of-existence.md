@@ -324,11 +324,10 @@ shapes above. The errors are `ProtoError::MalformedTypeBitmap`, `ProtoError::Emp
 fail as `ProtoError::RdataLengthMismatch`, because the reader must use the whole payload. The
 master file form writes an NSEC3 salt in hex and its hash in base32hex, as RFC 5155 section 3.3
 gives them. One regression input per refused shape is in `fuzz/regressions/rdata_parse`, and a
-named test in `crates/dns-proto/tests/regressions.rs` holds each to its error. RFC 5155 is `partial` in the RFC
-index. Its wire format, the hash and the proofs landed. Aggressive use, the answers a validator
-writes with them, and the Extended DNS Errors did not. RFC 7129 is `partial` for the same proofs,
-and RFC 9276 is `partial` for `MAX_ITERATIONS`, with the deviation from section 4 that ADR-050
-records.
+named test in `crates/dns-proto/tests/regressions.rs` holds each to its error. At this step,
+the wire format landed. The hash, the proofs, aggressive use, the answers a validator writes
+with them, and the Extended DNS Errors came in later tasks. "What landed" gives the status that
+each RFC has now.
 
 ### Evidence: what a reply carries
 
@@ -1194,6 +1193,28 @@ the two servers give the same answer.
 One known difference can stay, and it is written into the test. Where Unbound's iteration limit and
 this one ever differ, the test names the zone. The first run checks the limit.
 
+### What landed
+
+Each RFC below has a row in `docs/00-project/03-rfc-index.md`. The status there is for the part
+named here.
+
+- RFC 8198 is `done`. The synthesis of sections 5.1 to 5.3 landed, for NSEC, NSEC3 and wildcards,
+  with no answer from an opt-out range. So did the caps of section 5.4 and the input rule of
+  section 9. The open benchmark measures the cost of an NSEC3 proof, and no section waits on it.
+- RFC 7129 is `done`. It explains NSEC and NSEC3 denial, and each RFC 2119 keyword in it quotes
+  another RFC. Its sections on signing, such as online signing, explain the work of phase 11.
+- RFC 9077 is `partial`, with phases 07 and 11. Section 3.4 is the part of a resolver, and it
+  landed. Sections 3.1 to 3.3 set the TTL that a signer gives NSEC and NSEC3, and phase 11 signs.
+- RFC 5155 is `partial`. The wire format, the hash and the proofs of sections 8.4 to 8.7 landed.
+  Phase 11 signs the NSEC3 chain.
+- RFC 9276 is `partial`. Section 3.2, the rule for a validator, landed with code 27. Section 3.1 is
+  for a signer, and phase 11 owns it. ADR-050 records the deviation from section 4.
+- RFC 4035: this file follows sections 4.5, 5.2, 5.3.4 and 5.4, with section 4.5 as RFC 8198
+  updates it. `01-chain-of-trust.md` and `02-signature-validation.md` name the other sections.
+- RFC 6840: this file follows sections 4.1 to 4.4, for denials. `01-chain-of-trust.md` also
+  follows sections 4.2 and 4.4, for the chain. It and `02-signature-validation.md` name the other
+  sections.
+
 ## Tasks
 
 - [x] `RecordType::NSEC`, `NSEC3` and `NSEC3PARAM`, and tests against hand-written values 47, 50
@@ -1282,10 +1303,9 @@ this one ever differ, the test names the zone. The first run checks the limit.
       synthesis test that a Bogus verdict fills nothing.
 - [x] `cache::Spans`: the zones, the two ordered maps, `Canonical`, the fill, the lifetimes with
       `MAX_SPAN_TTL`, the route, the generation, and the bound of a sixteenth with a quarter per zone.
-      What was built: the store, and the caps of RFC 8198 section 5.4 and RFC 9077 section 3.4. So
-      both RFCs are `partial` in the index. The synthesis of RFC 8198 section 5, the setting and the
-      metrics are the tasks below. A span past its zone's quarter is refused, and the zone keeps
-      what it holds.
+      What was built: the store, and the caps of RFC 8198 section 5.4 and RFC 9077 section 3.4. The
+      synthesis of RFC 8198 section 5, the setting and the metrics are the tasks below. A span
+      past its zone's quarter is refused, and the zone keeps what it holds.
 - [x] `Cache::flush` removing spans by the three rules above, and the store emptied where the
       generation moves. What was built: `Cache::retire_spans`, called from `Service::reload`, and
       `Cache::reload` setting the new bound.
@@ -1393,9 +1413,12 @@ this one ever differ, the test names the zone. The first run checks the limit.
       and the whole budget spent. Recorded in `docs/99-reference/benchmarks.md` with the commit.
 - [x] The `description` of `cache` in its `Cargo.toml` names the span store, and the one of
       `resolver` names the denial proofs.
-- [ ] `docs/00-project/03-rfc-index.md`: RFC 5155, 7129, 8198 and 9077 move to `done` where every
+- [x] `docs/00-project/03-rfc-index.md`: RFC 5155, 7129, 8198 and 9077 move to `done` where every
       task above lands. RFC 9276 gains phase 07, and its row names the deviation from section 4.
-      RFC 4035 and RFC 6840 name this file for their denial sections.
+      RFC 4035 and RFC 6840 name this file for their denial sections. What was built: two of the
+      four moved to `done`. RFC 5155 and RFC 9077 stay `partial`, because phase 11 signs, and RFC
+      9077 gains phase 11. RFC 9276 already listed phase 07. The index carries the status alone,
+      so "What landed" names the parts and the deviation.
 - [x] `docs/99-reference/glossary.md` gains the terms this file uses across phases: span, covers,
       closest encloser, next closer name, source of synthesis, opt-out, and empty non-terminal.
       What was built: five of the seven were there already. Covers and source of synthesis are

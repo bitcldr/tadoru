@@ -17,7 +17,8 @@ Zones hosted on Ariadne are signed and validate publicly.
 1. `01-signing-engine.md` - RRSIG generation, key storage, signing on zone change,
    re-signing before expiry (RFC 4034/4035).
 2. `02-nsec-chains.md` - NSEC and NSEC3 chain maintenance on record add/delete;
-   RFC 9276 guidance (iterations 0, no salt).
+   RFC 9276 guidance (iterations 0, no salt). The TTL of each NSEC and NSEC3 record is
+   the smaller of the SOA TTL and the SOA MINIMUM (RFC 9077 sections 3.1 to 3.3).
 3. `03-key-management.md` - KSK/ZSK, generate/import/publish/retire keys via API,
    DS record info for the parent, DNSKEY TTL updates.
 4. `04-rollovers.md` - RFC 7583 timing, automated ZSK rollover, manual KSK rollover
