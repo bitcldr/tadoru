@@ -6,6 +6,7 @@
 mod accounts;
 mod anchors;
 mod cache_routes;
+mod certificates;
 mod cli;
 mod clock;
 mod listeners;
@@ -1394,8 +1395,8 @@ fn cache_policy(settings: &config::Server) -> (TtlLimits, cache::StaleLimits, us
 /// The refusals that belong to this node rather than to a generation.
 ///
 /// Each reads a node-local setting. `api_listen` is refused whatever it says, until
-/// the transports carry TLS (ADR-018). `tls_listen` is refused until its listener is built. And a `[[forward]]` whose destination is one of this machine's
-/// own listeners is refused, because a query for that suffix would come back here and wait for
+/// the transports carry TLS (ADR-018). `tls_listen` is refused until its listener is built. And a
+/// `[[forward]]` whose destination is one of this machine's own listeners is refused, because a query for that suffix would come back here and wait for
 /// itself (`04-blocking-and-first-deploy/12-reverse-forwarding.md`).
 ///
 /// Neither can refuse a generation. `server.toml` is shared and every node runs the same copy, while
@@ -1490,6 +1491,13 @@ impl Reload {
         // who sets it gets the message when they apply the change, instead of
         // months later when a restart will not come back up.
         node_refusals(&self.config_root, &snapshot.server, &snapshot.node)?;
+        // Beside the bind rather than in `node_refusals`, because the owner rule asks which account
+        // runs the server. The command line runs as whoever typed it, and it binds nothing either.
+        // The files are judged whenever they are named, so a bad file is a refused revision rather
+        // than a failed handshake (`08-encrypted-transports/01-dot.md`).
+        if let Some(files) = snapshot.node.tls_files() {
+            certificates::load(files).map_err(|refused| refused.to_string())?;
+        }
         self.listeners.bind_for(snapshot)
     }
 
@@ -2304,6 +2312,73 @@ mod tests {
         assert!(!apple.canary, "one override moved the other setting");
     }
 
+    /// A reload with no listener bound, for the tests of its preflight.
+    fn test_reload(runtime: &tokio::runtime::Runtime, config_root: &std::path::Path) -> Reload {
+        let cache = Arc::new(cache::Cache::new(
+            TtlLimits::default(),
+            cache::StaleLimits::OFF,
+            1 << 20,
+        ));
+        let (listeners, _stopping) =
+            listeners::Listeners::new(MAX_UDP_PAYLOAD, runtime.handle().clone());
+        Reload {
+            listeners,
+            config_root: config_root.to_path_buf(),
+            service: DnsService::new().with_cache(Arc::clone(&cache)),
+            cache,
+            queries: None,
+            walking: std::sync::Mutex::default(),
+            metrics: std::sync::OnceLock::new(),
+            clock: clock::gate(std::time::Duration::ZERO),
+            signatures: Arc::default(),
+            runtime: runtime.handle().clone(),
+        }
+    }
+
+    /// A key file other users can read is refused at the bind, before any socket, and the same
+    /// files at a tight mode pass.
+    #[test]
+    fn a_generation_with_a_loose_key_file_is_refused() {
+        use std::os::unix::fs::PermissionsExt;
+        let runtime = tokio::runtime::Builder::new_multi_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        let dir = tempfile::tempdir().unwrap();
+        let reload = test_reload(&runtime, dir.path());
+        let chain = certificates::tests::placed(
+            dir.path(),
+            "chain.pem",
+            &certificates::tests::fixture("p256.crt"),
+            0o644,
+        );
+        let key = certificates::tests::placed(
+            dir.path(),
+            "key.pem",
+            &certificates::tests::fixture("p256.key"),
+            0o644,
+        );
+        let snapshot = config::Snapshot::new(
+            2,
+            certificates::tests::node_with(&chain, &key),
+            config::Server::default(),
+            config::Blocking::default(),
+            config::clients::Checked::default(),
+            std::collections::BTreeMap::new(),
+            std::sync::Arc::default(),
+        );
+        let refusal = reload
+            .bind_for(&snapshot)
+            .expect_err("a key other users can read is refused");
+        assert!(refusal.contains("tls_private_key_file"), "{refusal}");
+        assert!(refusal.contains("mode 0644"), "{refusal}");
+
+        std::fs::set_permissions(&key, std::fs::Permissions::from_mode(0o600)).unwrap();
+        reload
+            .bind_for(&snapshot)
+            .expect("the same files at 0600 pass");
+    }
+
     /// A generation asking for the API on a network address is refused by the
     /// preflight, and the refusal names the setting to change. The whole point is
     /// that the operator learns at apply time rather than at the next restart, so
@@ -2314,26 +2389,8 @@ mod tests {
             .enable_all()
             .build()
             .unwrap();
-        let cache = Arc::new(cache::Cache::new(
-            TtlLimits::default(),
-            cache::StaleLimits::OFF,
-            1 << 20,
-        ));
-        let (listeners, _stopping) =
-            listeners::Listeners::new(MAX_UDP_PAYLOAD, runtime.handle().clone());
         let _dir = tempfile::tempdir().unwrap();
-        let reload = Reload {
-            listeners,
-            config_root: _dir.path().to_path_buf(),
-            service: DnsService::new().with_cache(Arc::clone(&cache)),
-            cache,
-            queries: None,
-            walking: std::sync::Mutex::default(),
-            metrics: std::sync::OnceLock::new(),
-            clock: clock::gate(std::time::Duration::ZERO),
-            signatures: Arc::default(),
-            runtime: runtime.handle().clone(),
-        };
+        let reload = test_reload(&runtime, _dir.path());
 
         // A port the operating system just gave back, because a generation cannot
         // ask for port zero and a fixed port collides with whatever else runs here.

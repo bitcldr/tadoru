@@ -296,6 +296,36 @@ is true too of a name this server answers itself, such as `home.arpa`. A `[[forw
 before those names. So where a forward with `dnssec = "validate"` takes the name, the entry is
 accepted. Delete an entry that is refused.
 
+## A certificate file the server will not take
+
+The running server reads the two files that `tls_certificate_file` and `tls_private_key_file` name
+when a revision is applied. A file that is wrong refuses the revision, and the old revision keeps
+serving. The command line does not read them when it applies a revision to a stopped server. Then
+the next start reads them, and a wrong file stops that start with the same line. The line names the
+setting and the file:
+
+```
+ariadne: ./data/config, setting configuration: node.toml: tls_private_key_file names /etc/letsencrypt/live/dns.example.net/privkey.pem, with mode 0644. Remove the bits 0004
+```
+
+| The refusal says                                | What to change                                                       |
+| ----------------------------------------------- | -------------------------------------------------------------------- |
+| `which does not open`                           | The path, or the permissions of a directory on it                    |
+| `which is not a regular file`                   | The path. A directory or a named pipe is not a certificate           |
+| `which uid ... owns`                            | The owner. Root or the account that runs the server must own it     |
+| `with mode ...`                                 | The mode. Run `chmod` without the bits that the line names          |
+| `which is larger than 1 MiB` or `which is not PEM` | The path. It names a file that is not the certificate or the key |
+| `whose first certificate does not parse`        | The certificate path. It names a file that holds no X.509 certificate |
+| `which holds no certificate`                    | The certificate path. It names the key, or a file with no chain      |
+| `which holds no private key`                    | The key path. It names the certificate, or a file with no key       |
+| `private keys. It must hold one`                | The key file. Keep the key of the leaf alone                        |
+| `is not a kind the server signs with`           | The key. Order a certificate with ECDSA P-256 or RSA of 2048 bits   |
+| `is RSA of ... bits`                            | The key. Order a certificate with an RSA key of 2048 bits or more   |
+| `is not the key of the first certificate`       | One of the two paths. The leaf and its key belong together, leaf first |
+
+certbot names the pair `fullchain.pem` and `privkey.pem`. `cert.pem` holds the leaf alone and
+works too. `chain.pem` holds no leaf, and its key never matches.
+
 ## A forwarded suffix that answers nothing
 
 Every name under one suffix answers SERVFAIL, and the rest of DNS works. The destination of that

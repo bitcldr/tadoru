@@ -1,0 +1,538 @@
+//! The certificate of the TLS listeners, read from the two files that `node.toml` names
+//! (`08-encrypted-transports/01-dot.md`, ADR-059).
+//!
+//! This module reads files and judges them. It builds no TLS configuration and opens no
+//! socket, because `server` does both and reads no file.
+
+use std::fs::File;
+use std::io::Read;
+use std::os::unix::fs::MetadataExt;
+use std::path::{Path, PathBuf};
+
+use config::TlsFiles;
+use rustix::fs::{Mode, OFlags};
+use rustls::SignatureAlgorithm;
+use rustls::pki_types::pem::PemObject;
+use rustls::pki_types::{CertificateDer, PrivateKeyDer};
+use rustls::sign::CertifiedKey;
+
+/// The largest file this module reads. A chain of four certificates is under 8 KiB, so a
+/// larger file is not a certificate somebody meant.
+const LARGEST: u64 = 1 << 20;
+
+/// The mode bits a private key must not have: no group write, nothing for other users.
+const KEY_MODE: u32 = 0o027;
+
+/// The mode bits a certificate must not have: no write for the group or for other users.
+const CERTIFICATE_MODE: u32 = 0o022;
+
+/// The smallest RSA modulus the server signs with, by RFC 9325 section 4.5.
+const RSA_BITS: usize = 2048;
+
+/// Why the two files cannot serve. Each variant is one refusal of the feature file, and each
+/// message names the setting and the file, because the operator edits one of them.
+#[derive(Debug, thiserror::Error)]
+pub(crate) enum Refusal {
+    #[error("node.toml: {setting} names {}, which does not open: {error}", path.display())]
+    Unopened {
+        setting: &'static str,
+        path: PathBuf,
+        error: std::io::Error,
+    },
+    #[error("node.toml: {setting} names {}, which is not a regular file", path.display())]
+    NotAFile {
+        setting: &'static str,
+        path: PathBuf,
+    },
+    #[error(
+        "node.toml: {setting} names {}, which uid {owner} owns. The owner must be root or uid \
+         {service}, which runs the server",
+        path.display()
+    )]
+    Owner {
+        setting: &'static str,
+        path: PathBuf,
+        owner: u32,
+        service: u32,
+    },
+    #[error(
+        "node.toml: {setting} names {}, with mode {mode:04o}. Remove the bits {forbidden:04o}",
+        path.display()
+    )]
+    Mode {
+        setting: &'static str,
+        path: PathBuf,
+        mode: u32,
+        forbidden: u32,
+    },
+    #[error("node.toml: {setting} names {}, which is larger than 1 MiB", path.display())]
+    TooLarge {
+        setting: &'static str,
+        path: PathBuf,
+    },
+    #[error("node.toml: {setting} names {}, which is not PEM: {reason}", path.display())]
+    NotPem {
+        setting: &'static str,
+        path: PathBuf,
+        reason: String,
+    },
+    #[error("node.toml: tls_certificate_file names {}, which holds no certificate", path.display())]
+    NoCertificate { path: PathBuf },
+    #[error("node.toml: tls_private_key_file names {}, which holds no private key", path.display())]
+    NoKey { path: PathBuf },
+    #[error(
+        "node.toml: tls_private_key_file names {}, which holds {count} private keys. It must hold \
+         one",
+        path.display()
+    )]
+    ManyKeys { path: PathBuf, count: usize },
+    #[error(
+        "node.toml: the key in {} is not a kind the server signs with. It takes ECDSA P-256, ECDSA \
+         P-384, Ed25519, and RSA of 2048 to 4096 bits",
+        path.display()
+    )]
+    Unsupported { path: PathBuf },
+    #[error(
+        "node.toml: the key in {} is RSA of {bits} bits. RSA must have at least 2048 bits",
+        path.display()
+    )]
+    ShortRsa { path: PathBuf, bits: usize },
+    #[error(
+        "node.toml: tls_certificate_file names {}, whose first certificate does not parse: \
+         {reason}",
+        path.display()
+    )]
+    BadLeaf { path: PathBuf, reason: String },
+    #[error(
+        "node.toml: the key in {} is not the key of the first certificate in {}. The first \
+         certificate must be the leaf",
+        key.display(),
+        certificate.display()
+    )]
+    Mismatch { key: PathBuf, certificate: PathBuf },
+}
+
+/// Read both files and build the key that a handshake signs with.
+///
+/// The files are checked in the order of their refusals: that each opens, its owner and its
+/// mode, then its content. So a key that other users can read is refused before its bytes
+/// are parsed.
+pub(crate) fn load(files: &TlsFiles) -> Result<CertifiedKey, Refusal> {
+    let service = rustix::process::geteuid().as_raw();
+    let certificate = Named::new("tls_certificate_file", files.certificate());
+    let key = Named::new("tls_private_key_file", files.private_key());
+    let chain_text = certificate.read(CERTIFICATE_MODE, service)?;
+    let key_text = key.read(KEY_MODE, service)?;
+
+    let chain = CertificateDer::pem_slice_iter(&chain_text)
+        .collect::<Result<Vec<_>, _>>()
+        .map_err(|error| certificate.not_pem(error))?;
+    if chain.is_empty() {
+        return Err(Refusal::NoCertificate {
+            path: certificate.path.to_owned(),
+        });
+    }
+    let mut keys = PrivateKeyDer::pem_slice_iter(&key_text)
+        .collect::<Result<Vec<_>, _>>()
+        .map_err(|error| key.not_pem(error))?;
+    let private_key = match keys.len() {
+        0 => {
+            return Err(Refusal::NoKey {
+                path: key.path.to_owned(),
+            });
+        }
+        1 => keys.remove(0),
+        count => {
+            return Err(Refusal::ManyKeys {
+                path: key.path.to_owned(),
+                count,
+            });
+        }
+    };
+
+    let signing = rustls::crypto::ring::sign::any_supported_type(&private_key).map_err(|_| {
+        Refusal::Unsupported {
+            path: key.path.to_owned(),
+        }
+    })?;
+    if signing.algorithm() == SignatureAlgorithm::RSA {
+        let bits = rsa_bits(&private_key).ok_or_else(|| Refusal::Unsupported {
+            path: key.path.to_owned(),
+        })?;
+        if bits < RSA_BITS {
+            return Err(Refusal::ShortRsa {
+                path: key.path.to_owned(),
+                bits,
+            });
+        }
+    }
+
+    let certified = CertifiedKey::new(chain, signing);
+    certified.keys_match().map_err(|error| match error {
+        rustls::Error::InconsistentKeys(_) => Refusal::Mismatch {
+            key: key.path.to_owned(),
+            certificate: certificate.path.to_owned(),
+        },
+        // The PEM held a section, and the DER inside it is not a certificate. Review found
+        // this case reported as a mismatch, which sends the operator to the wrong file.
+        other => Refusal::BadLeaf {
+            path: certificate.path.to_owned(),
+            reason: other.to_string(),
+        },
+    })?;
+    Ok(certified)
+}
+
+/// One of the two files, with the setting that names it.
+struct Named<'a> {
+    setting: &'static str,
+    path: &'a Path,
+}
+
+impl<'a> Named<'a> {
+    fn new(setting: &'static str, path: &'a Path) -> Self {
+        Self { setting, path }
+    }
+
+    /// Open the file, judge the descriptor, and read it.
+    ///
+    /// The open does not wait for a writer, so a named pipe at the path is refused rather than
+    /// waited on.
+    /// The checks read the metadata of the descriptor that is read, so a file swapped in
+    /// after the check is not the file that is read. A symbolic link is followed, because
+    /// certbot names its files that way, and its target is what is judged.
+    fn read(&self, forbidden: u32, service: u32) -> Result<Vec<u8>, Refusal> {
+        let unopened = |error: std::io::Error| Refusal::Unopened {
+            setting: self.setting,
+            path: self.path.to_owned(),
+            error,
+        };
+        let descriptor = rustix::fs::open(
+            self.path,
+            OFlags::RDONLY | OFlags::NONBLOCK | OFlags::CLOEXEC,
+            Mode::empty(),
+        )
+        .map_err(|errno| unopened(errno.into()))?;
+        let file = File::from(descriptor);
+        let metadata = file.metadata().map_err(unopened)?;
+        if !metadata.is_file() {
+            return Err(Refusal::NotAFile {
+                setting: self.setting,
+                path: self.path.to_owned(),
+            });
+        }
+        self.judge(metadata.uid(), metadata.mode(), forbidden, service)?;
+
+        let mut text = Vec::new();
+        file.take(LARGEST + 1)
+            .read_to_end(&mut text)
+            .map_err(unopened)?;
+        if text.len() as u64 > LARGEST {
+            return Err(Refusal::TooLarge {
+                setting: self.setting,
+                path: self.path.to_owned(),
+            });
+        }
+        Ok(text)
+    }
+
+    /// The owner and mode rule of ADR-059, apart from the file so a test can name an owner
+    /// that no test process can make.
+    fn judge(&self, owner: u32, mode: u32, forbidden: u32, service: u32) -> Result<(), Refusal> {
+        if owner != 0 && owner != service {
+            return Err(Refusal::Owner {
+                setting: self.setting,
+                path: self.path.to_owned(),
+                owner,
+                service,
+            });
+        }
+        if mode & forbidden != 0 {
+            return Err(Refusal::Mode {
+                setting: self.setting,
+                path: self.path.to_owned(),
+                mode: mode & 0o7777,
+                forbidden: mode & forbidden,
+            });
+        }
+        Ok(())
+    }
+
+    fn not_pem(&self, error: rustls::pki_types::pem::Error) -> Refusal {
+        Refusal::NotPem {
+            setting: self.setting,
+            path: self.path.to_owned(),
+            reason: error.to_string(),
+        }
+    }
+}
+
+/// The bits of the modulus of an RSA key, from ring. The server parses no DER itself.
+///
+/// The floor of ring rounds the modulus up to whole octets. So it takes a key of 2047 bits whose
+/// two primes have 1024 bits each, and this count holds the floor of RFC 9325 at the bit.
+fn rsa_bits(key: &PrivateKeyDer<'_>) -> Option<usize> {
+    let pair = match key {
+        PrivateKeyDer::Pkcs1(der) => ring::rsa::KeyPair::from_der(der.secret_pkcs1_der()),
+        PrivateKeyDer::Pkcs8(der) => ring::rsa::KeyPair::from_pkcs8(der.secret_pkcs8_der()),
+        _ => return None,
+    }
+    .ok()?;
+    let components = ring::rsa::PublicKeyComponents::<Vec<u8>>::from(pair.public());
+    let first = components.n.iter().position(|octet| *octet != 0)?;
+    let significant = components.n.get(first..)?;
+    let top = significant.first()?;
+    Some(significant.len() * 8 - top.leading_zeros() as usize)
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used, clippy::expect_used)]
+pub(crate) mod tests {
+    use super::*;
+    use std::os::unix::fs::PermissionsExt;
+
+    const FIXTURES: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/fixtures/tls");
+
+    /// A file that `make.sh` wrote. The script runs once per test run, into a directory that is
+    /// read into memory and deleted, because a key in the repository trips the secret scanner.
+    pub(crate) fn fixture(name: &str) -> Vec<u8> {
+        static MADE: std::sync::OnceLock<std::collections::HashMap<String, Vec<u8>>> =
+            std::sync::OnceLock::new();
+        let made = MADE.get_or_init(|| {
+            let dir = tempfile::tempdir().unwrap();
+            let output = std::process::Command::new("sh")
+                .arg(Path::new(FIXTURES).join("make.sh"))
+                .current_dir(dir.path())
+                .output()
+                .expect("make.sh runs");
+            assert!(
+                output.status.success(),
+                "make.sh needs OpenSSL 3 and python3: {}",
+                String::from_utf8_lossy(&output.stderr)
+            );
+            std::fs::read_dir(dir.path())
+                .unwrap()
+                .map(|entry| {
+                    let entry = entry.unwrap();
+                    let name = entry.file_name().into_string().unwrap();
+                    (name, std::fs::read(entry.path()).unwrap())
+                })
+                .collect()
+        });
+        made.get(name)
+            .unwrap_or_else(|| panic!("make.sh writes no {name}"))
+            .clone()
+    }
+
+    /// Write `text` under `dir` with `mode`. A checkout leaves a key readable by everybody, so
+    /// every test places its own copy.
+    pub(crate) fn placed(dir: &Path, name: &str, text: &[u8], mode: u32) -> PathBuf {
+        let path = dir.join(name);
+        std::fs::write(&path, text).unwrap();
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(mode)).unwrap();
+        path
+    }
+
+    /// A checked node that names the two files, because only validation builds a `TlsFiles`.
+    pub(crate) fn node_with(certificate: &Path, key: &Path) -> config::Node {
+        let text = format!(
+            "tls_certificate_file = {:?}\ntls_private_key_file = {:?}\n",
+            certificate.display().to_string(),
+            key.display().to_string()
+        );
+        let raw: config::raw::Node = toml::from_str(&text).unwrap();
+        config::Node::validate(raw, Path::new("node.toml")).unwrap()
+    }
+
+    fn files(certificate: &Path, key: &Path) -> TlsFiles {
+        node_with(certificate, key).tls_files().unwrap().clone()
+    }
+
+    /// Place a chain at 0644 and a key at 0600, the modes certbot leaves, and load them.
+    fn loaded(chain: &[u8], key: &[u8]) -> Result<CertifiedKey, Refusal> {
+        let dir = tempfile::tempdir().unwrap();
+        let chain = placed(dir.path(), "chain.pem", chain, 0o644);
+        let key = placed(dir.path(), "key.pem", key, 0o600);
+        load(&files(&chain, &key))
+    }
+
+    #[test]
+    fn each_kind_of_key_the_server_takes_is_read() {
+        for (chain, key) in [
+            ("p256.crt", "p256.key"),
+            ("rsa-2048.crt", "rsa-2048.key"),
+            ("rsa-2048.crt", "rsa-2048-pkcs1.key"),
+        ] {
+            let certified = loaded(&fixture(chain), &fixture(key))
+                .unwrap_or_else(|refused| panic!("{chain} and {key}: {refused}"));
+            assert_eq!(certified.cert.len(), 2, "{chain} is the leaf and the CA");
+        }
+    }
+
+    /// Refusal 1: a file that does not open or does not parse.
+    #[test]
+    fn a_file_that_does_not_open_or_parse_is_refused() {
+        let dir = tempfile::tempdir().unwrap();
+        let key = placed(dir.path(), "key.pem", &fixture("p256.key"), 0o600);
+
+        let missing = dir.path().join("missing.pem");
+        assert!(matches!(
+            load(&files(&missing, &key)),
+            Err(Refusal::Unopened {
+                setting: "tls_certificate_file",
+                ..
+            })
+        ));
+        assert!(matches!(
+            load(&files(dir.path(), &key)),
+            Err(Refusal::NotAFile {
+                setting: "tls_certificate_file",
+                ..
+            })
+        ));
+        // A named pipe would block an open that waits for a writer. The preflight must not
+        // hang on one.
+        let pipe = dir.path().join("pipe");
+        let made = std::process::Command::new("mkfifo")
+            .arg(&pipe)
+            .status()
+            .unwrap();
+        assert!(made.success());
+        assert!(matches!(
+            load(&files(&pipe, &key)),
+            Err(Refusal::NotAFile {
+                setting: "tls_certificate_file",
+                ..
+            })
+        ));
+
+        // Base64 that decodes, to bytes that are not a certificate.
+        let garbage = b"-----BEGIN CERTIFICATE-----\nAAECAwQF\n-----END CERTIFICATE-----\n";
+        assert!(matches!(
+            loaded(garbage, &fixture("p256.key")),
+            Err(Refusal::BadLeaf { .. })
+        ));
+        let broken = b"-----BEGIN CERTIFICATE-----\n!!!!\n-----END CERTIFICATE-----\n";
+        assert!(matches!(
+            loaded(broken, &fixture("p256.key")),
+            Err(Refusal::NotPem {
+                setting: "tls_certificate_file",
+                ..
+            })
+        ));
+        let large = vec![b'#'; usize::try_from(LARGEST).unwrap() + 1];
+        assert!(matches!(
+            loaded(&large, &fixture("p256.key")),
+            Err(Refusal::TooLarge {
+                setting: "tls_certificate_file",
+                ..
+            })
+        ));
+    }
+
+    /// Refusal 2: a chain with no certificate, or a key file with no key or with two keys.
+    #[test]
+    fn a_file_without_its_one_item_is_refused() {
+        let key = fixture("p256.key");
+        let chain = fixture("p256.crt");
+        assert!(matches!(
+            loaded(&key, &key),
+            Err(Refusal::NoCertificate { .. })
+        ));
+        assert!(matches!(loaded(&chain, &chain), Err(Refusal::NoKey { .. })));
+        let two = [key.as_slice(), fixture("rsa-2048.key").as_slice()].concat();
+        assert!(matches!(
+            loaded(&chain, &two),
+            Err(Refusal::ManyKeys { count: 2, .. })
+        ));
+    }
+
+    /// Refusal 3: a key that is not the key of the leaf, which is the first certificate.
+    #[test]
+    fn a_key_that_is_not_the_leaf_key_is_refused() {
+        assert!(matches!(
+            loaded(&fixture("rsa-2048.crt"), &fixture("p256.key")),
+            Err(Refusal::Mismatch { .. })
+        ));
+        // The CA first: the leaf is in the file, but not where a client looks for it.
+        let leaf_last = [fixture("ca.crt"), fixture("p256.crt")].concat();
+        assert!(matches!(
+            loaded(&leaf_last, &fixture("p256.key")),
+            Err(Refusal::Mismatch { .. })
+        ));
+    }
+
+    /// Refusal 4: the mode rule of ADR-059, with group read of the key allowed.
+    #[test]
+    fn a_file_with_a_loose_mode_is_refused() {
+        let modes = |chain: u32, key: u32| {
+            let dir = tempfile::tempdir().unwrap();
+            let chain = placed(dir.path(), "chain.pem", &fixture("p256.crt"), chain);
+            let key = placed(dir.path(), "key.pem", &fixture("p256.key"), key);
+            load(&files(&chain, &key))
+        };
+        assert!(modes(0o644, 0o640).is_ok(), "a group can read the key");
+        assert!(modes(0o444, 0o400).is_ok());
+        for (key, forbidden) in [(0o644, 0o004), (0o660, 0o020), (0o601, 0o001)] {
+            match modes(0o644, key) {
+                Err(Refusal::Mode {
+                    setting: "tls_private_key_file",
+                    mode,
+                    forbidden: named,
+                    ..
+                }) => assert_eq!((mode, named), (key, forbidden)),
+                other => panic!("key mode {key:o}: {other:?}"),
+            }
+        }
+        for (chain, forbidden) in [(0o664, 0o020), (0o646, 0o002)] {
+            match modes(chain, 0o600) {
+                Err(Refusal::Mode {
+                    setting: "tls_certificate_file",
+                    forbidden: named,
+                    ..
+                }) => assert_eq!(named, forbidden),
+                other => panic!("chain mode {chain:o}: {other:?}"),
+            }
+        }
+        let message = modes(0o644, 0o644).unwrap_err().to_string();
+        assert!(message.contains("mode 0644"), "{message}");
+    }
+
+    /// Refusal 4, the owner half. No test process can make a file that another uid owns, so
+    /// this asks the rule directly.
+    #[test]
+    fn a_file_that_another_account_owns_is_refused() {
+        let named = Named::new("tls_private_key_file", Path::new("/k.pem"));
+        assert!(named.judge(0, 0o600, KEY_MODE, 501).is_ok(), "root");
+        assert!(
+            named.judge(501, 0o600, KEY_MODE, 501).is_ok(),
+            "the service"
+        );
+        assert!(matches!(
+            named.judge(1000, 0o600, KEY_MODE, 501),
+            Err(Refusal::Owner {
+                owner: 1000,
+                service: 501,
+                ..
+            })
+        ));
+    }
+
+    /// Refusal 5: a key ring refuses, and the RSA floor at the bit.
+    #[test]
+    fn a_key_ring_refuses_or_a_short_rsa_key_is_refused() {
+        assert!(matches!(
+            loaded(&fixture("p521.crt"), &fixture("p521.key")),
+            Err(Refusal::Unsupported { .. })
+        ));
+        assert!(matches!(
+            loaded(&fixture("rsa-2047.crt"), &fixture("rsa-2047.key")),
+            Err(Refusal::ShortRsa { bits: 2047, .. })
+        ));
+        let key = |name| PrivateKeyDer::from_pem_slice(&fixture(name)).unwrap();
+        assert_eq!(rsa_bits(&key("rsa-2048.key")), Some(2048));
+        assert_eq!(rsa_bits(&key("rsa-2048-pkcs1.key")), Some(2048));
+        assert_eq!(rsa_bits(&key("rsa-2047.key")), Some(2047));
+        assert_eq!(rsa_bits(&key("p256.key")), None);
+    }
+}
