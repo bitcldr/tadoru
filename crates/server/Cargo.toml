@@ -12,11 +12,21 @@ tokio = { workspace = true, features = ["net", "rt-multi-thread", "io-util", "sy
 socket2.workspace = true
 tracing.workspace = true
 metrics.workspace = true
+# DNS over TLS: the handshake and the stream it wraps (ADR-001 names rustls with `ring`). The
+# certificate arrives from the binary, so nothing here reads a file.
+# `arc-swap` is what a reload of that certificate swaps
+# (`08-encrypted-transports/01-dot.md`).
+rustls.workspace = true
+tokio-rustls.workspace = true
+arc-swap.workspace = true
 
 [dev-dependencies]
 dns-proto.workspace = true
 # For the limits and the access list a transport test sets on the pipeline it serves.
 ariadne-core.workspace = true
+# A certificate for the TLS tests, made in the test rather than read from a file, because a key
+# in the repository trips a secret scanner.
+rcgen.workspace = true
 # For the test zone alone (`testing.rs`). A transport test needs a name that answers with no
 # socket to anywhere else, and a zone is where a name comes from.
 zone.workspace = true
