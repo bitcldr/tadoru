@@ -67,6 +67,22 @@ An address in `tls_listen` needs both files. A revision that names one file with
 refused, and so is one that names an address and no files. The server reads both files where they
 are. It never copies the key, so a backup of the server does not hold it.
 
+The server reads both files whenever `node.toml` names them, with or without `tls_listen`, and
+refuses the revision if either one is wrong. A revision that the command line applies while the
+server is stopped is judged at the next start. The rules are these:
+
+- Root or the account that runs the server owns each file. A symbolic link is followed, and its
+  target is what is judged.
+- The key file gives nothing to other users and no write to its group, so `0600` and `0640` pass.
+  A group can read the key, because a certbot setup often grants one.
+- The certificate file gives write to nobody but its owner, so `0644` passes.
+- The certificate file holds at least one certificate, the leaf first. The key file holds one key,
+  the key of that leaf.
+- The key is ECDSA P-256, ECDSA P-384, Ed25519, or RSA of 2048 to 4096 bits.
+
+The expiry date is not a rule. A server with an expired certificate serves it, and the client
+refuses it.
+
 | Setting                     | Default                                                                                                              | Range            | What it does                                                 |
 | --------------------------- | -------------------------------------------------------------------------------------------------------------------- | ---------------- | ------------------------------------------------------------ |
 | `encrypted_allow_recursion` | `["127.0.0.0/8", "::1", "10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16", "169.254.0.0/16", "fe80::/10", "fc00::/7"]` | Up to 64 entries | Which clients this server resolves for over an encrypted transport |
