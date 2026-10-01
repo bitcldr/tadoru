@@ -1,14 +1,15 @@
-//! Transport adapters: UDP and TCP now, DoT, DoH, and DoQ in phase 08.
+//! Transport adapters: UDP, TCP and DNS over TLS now, DoH and DoQ later in phase 08.
 //!
 //! An adapter reads bytes from a socket, calls `pipeline::DnsService`, and writes
 //! the answer back. No DNS logic lives here. What differs between transports is
-//! framing, timeouts, and how many messages share a connection.
+//! framing, timeouts, and how many messages share a connection. DNS over TLS adds
+//! a handshake and then uses the connection loop of [`tcp`] unchanged.
 //!
-//! Both transports share one rule about a failed read or accept, which
+//! Every transport shares one rule about a failed read or accept, which
 //! [`Failures`] holds: the listener stays open, whatever the error was.
 //!
-//! See `docs/01-wire-format-and-transports/05-udp-transport.md` and
-//! `06-tcp-transport.md`.
+//! See `docs/01-wire-format-and-transports/05-udp-transport.md`,
+//! `06-tcp-transport.md` and `docs/08-encrypted-transports/01-dot.md`.
 
 use std::io;
 use std::time::Duration;
@@ -20,6 +21,7 @@ use tracing::{debug, warn};
 pub mod tcp;
 #[cfg(test)]
 mod testing;
+pub mod tls;
 pub mod udp;
 
 /// How long a listener that is making no progress waits before it tries again.

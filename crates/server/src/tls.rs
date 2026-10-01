@@ -1,0 +1,740 @@
+//! The DNS over TLS transport (DoT).
+//!
+//! A DoT connection is a TCP connection with a TLS session under it (RFC 7858). This module
+//! accepts the connection, runs the handshake, and hands the stream to the connection loop of
+//! `tcp.rs`. That loop serves it unchanged, so no DNS logic and no framing lives here.
+//!
+//! This module reads no file. The binary loads the two files that `node.toml` names, builds the
+//! configuration with [`server_config`], and hands this module a pointer it reads per handshake.
+//! So a certificate that a reload replaces needs no new listener.
+//!
+//! See `docs/08-encrypted-transports/01-dot.md`.
+
+use std::io;
+use std::net::SocketAddr;
+use std::sync::Arc;
+use std::time::Duration;
+
+use arc_swap::ArcSwap;
+use pipeline::{DnsService, Transport};
+use rustls::ServerConfig;
+use rustls::sign::CertifiedKey;
+use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
+use tokio_rustls::LazyConfigAcceptor;
+use tokio_rustls::server::TlsStream;
+use tracing::debug;
+
+use crate::tcp::{Admission, Bound, Profile};
+
+/// How long one handshake has, from the accept to the finished handshake.
+///
+/// A client that opens the connection and then sends nothing holds a slot for this long at most,
+/// and so does a plain client that sends half a message.
+const HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(10);
+
+/// How long an encrypted connection can sit between queries before it closes.
+///
+/// Three times the 10 seconds of plain TCP. A phone keeps one connection and asks again a few
+/// seconds later, and at 10 seconds nearly every query pays for a new handshake. RFC 7858
+/// section 3.4 sets no value and asks for a longer one while the server is quiet.
+const IDLE_TIMEOUT: Duration = Duration::from_secs(30);
+
+/// How long the close waits for the client to close its own side.
+const CLOSE_TIMEOUT: Duration = Duration::from_secs(1);
+
+/// The application the server offers in the handshake (ALPN, RFC 7301).
+///
+/// A client that offers no protocol is served. A client that offers only other protocols fails
+/// the handshake, which RFC 7301 section 3.2 requires of the server.
+const ALPN: &[u8] = b"dot";
+
+/// The certificate a listener serves, which a reload replaces without a new listener.
+///
+/// One pointer, read per handshake. Feature 06 hands the same type a certificate from ACME.
+pub type Live = Arc<ArcSwap<ServerConfig>>;
+
+/// Build the TLS configuration of a DoT listener from a certificate and its key.
+///
+/// Every setting here is a choice of this transport rather than of the operator, which is why the
+/// binary passes a certificate and reads nothing else:
+///
+/// - TLS 1.2 and 1.3, the two versions rustls has. Android 9 was the first with Private DNS and
+///   speaks TLS 1.2 alone, so both stay (RFC 9325 section 3.1.1 refuses the older two).
+/// - The cipher suites of the `ring` provider, which are AEAD suites with forward secrecy, and
+///   no compression.
+/// - `dot` as the one application protocol.
+/// - Tickets from the ring ticketer, which changes its key every six hours. rustls builds a
+///   configuration with a ticketer that issues none, so a client would pay a full handshake every
+///   time (RFC 7858 section 3.4 asks for resumption). One ticketer serves both versions, so a
+///   TLS 1.2 client gets a ticket in the form of RFC 5077. The keys live in memory alone, so a
+///   restart costs every client one full handshake.
+/// - No early data and no client certificate, which are the rustls defaults. A replayed query
+///   costs a lookup and tells an observer that a name was asked again, and a connection a phone
+///   holds for 30 seconds saves little from it.
+///
+/// The certificate arrives as a [`CertifiedKey`], which the caller already built and judged.
+/// `with_single_cert` would parse the key a second time and fail a second time for the same
+/// reason. It builds the same resolver this does.
+pub fn server_config(certified: CertifiedKey) -> Result<ServerConfig, rustls::Error> {
+    // Named rather than taken from the process, because a provider another crate installed is not
+    // the one ADR-001 names.
+    let provider = Arc::new(rustls::crypto::ring::default_provider());
+    let mut config = ServerConfig::builder_with_provider(provider)
+        .with_safe_default_protocol_versions()?
+        .with_no_client_auth()
+        .with_cert_resolver(Arc::new(rustls::sign::SingleCertAndKey::from(certified)));
+    config.alpn_protocols = vec![ALPN.to_vec()];
+    config.ticketer = rustls::crypto::ring::Ticketer::new()?;
+    Ok(config)
+}
+
+/// Bind a TLS listener, and accept nothing yet.
+///
+/// A DoT listener is a TCP socket, so this is the bind of `tcp.rs` under the name of this
+/// transport. The pair of this and [`serve_bound`] is what lets a configuration change bind
+/// before it publishes anything (`03-config-store-and-api/07-hot-reload.md`).
+pub fn bind(address: SocketAddr) -> io::Result<Bound> {
+    crate::tcp::bind(address)
+}
+
+/// Run the TLS listener until the task is cancelled.
+pub async fn serve(
+    address: SocketAddr,
+    certificate: Live,
+    service: DnsService,
+    max_udp_payload: u16,
+) -> io::Result<()> {
+    serve_bound(bind(address)?, certificate, service, max_udp_payload).await
+}
+
+/// Accept on a listener that is already bound.
+pub async fn serve_bound(
+    bound: Bound,
+    certificate: Live,
+    service: DnsService,
+    max_udp_payload: u16,
+) -> io::Result<()> {
+    let admitting = service.clone();
+    crate::tcp::accept_loop(
+        bound,
+        "tls",
+        admitting,
+        move |stream, admission, client, arrived_on| {
+            let service = service.clone();
+            let certificate = Arc::clone(&certificate);
+            async move {
+                serve_handshake(
+                    stream,
+                    admission,
+                    client,
+                    arrived_on,
+                    service,
+                    max_udp_payload,
+                    certificate,
+                )
+                .await;
+            }
+        },
+    )
+    .await
+}
+
+/// Run the handshake of one accepted connection, then serve it.
+///
+/// The connection holds its admission from before the handshake, so a client the limits refuse
+/// costs no handshake. A handshake that fails closes the connection, and nothing plain is ever
+/// read from it: a TLS stream returns no octet until the handshake is done, which is the rule of
+/// RFC 7858 section 3.1.
+async fn serve_handshake<S>(
+    stream: S,
+    admission: Admission,
+    client: SocketAddr,
+    arrived_on: SocketAddr,
+    service: DnsService,
+    max_udp_payload: u16,
+    certificate: Live,
+) where
+    S: AsyncRead + AsyncWrite + Send + Unpin + 'static,
+{
+    // One deadline for both halves, so a client that sends its ClientHello slowly does not get
+    // the rest of the handshake for free.
+    let deadline = tokio::time::Instant::now() + HANDSHAKE_TIMEOUT;
+    let acceptor = LazyConfigAcceptor::new(rustls::server::Acceptor::default(), stream);
+    tokio::pin!(acceptor);
+    let started = match tokio::time::timeout_at(deadline, acceptor.as_mut()).await {
+        Ok(Ok(started)) => started,
+        Ok(Err(error)) => {
+            debug!(%client, %error, "a TLS handshake failed");
+            return;
+        }
+        Err(_) => {
+            debug!(%client, "a TLS handshake did not arrive in time");
+            return;
+        }
+    };
+
+    // The certificate is read here rather than at the accept, so every handshake that starts
+    // after a change meets the new one. A `TlsAcceptor` holds one configuration from the accept
+    // on, and a client that connects before a change and sends its ClientHello after it would
+    // then resume on the old certificate.
+    let configuration = certificate.load_full();
+    let handshaken =
+        match tokio::time::timeout_at(deadline, started.into_stream(configuration)).await {
+            Ok(Ok(handshaken)) => handshaken,
+            // A client that offers only other application protocols lands here, and so does one that
+            // speaks a version this server refuses.
+            Ok(Err(error)) => {
+                debug!(%client, %error, "a TLS handshake failed");
+                return;
+            }
+            Err(_) => {
+                debug!(%client, "a TLS handshake did not finish in time");
+                return;
+            }
+        };
+
+    serve_handshaken(
+        handshaken,
+        admission,
+        client,
+        arrived_on,
+        service,
+        max_udp_payload,
+    )
+    .await;
+}
+
+/// Serve a connection whose handshake is done.
+///
+/// The connection loop of `tcp.rs` with the three differences of this transport: the transport
+/// every label names, the longer idle timeout, and the close that waits for the client.
+pub(crate) async fn serve_handshaken<S>(
+    stream: TlsStream<S>,
+    admission: Admission,
+    client: SocketAddr,
+    arrived_on: SocketAddr,
+    service: DnsService,
+    max_udp_payload: u16,
+) where
+    S: AsyncRead + AsyncWrite + Send + Unpin + 'static,
+{
+    crate::tcp::serve_admitted(
+        stream,
+        admission,
+        client,
+        arrived_on,
+        service,
+        max_udp_payload,
+        Profile {
+            transport: Transport::Tls,
+            idle_timeout: IDLE_TIMEOUT,
+            close: close_in_order::<S>,
+        },
+    )
+    .await;
+}
+
+/// Close a connection that ended in order: close-notify, then the wait for the client.
+///
+/// RFC 7858 section 3.4 asks for the close-notify alert, and it asks the client to close first so
+/// that the client keeps the TIME-WAIT state. `tokio_rustls::server::TlsStream::poll_shutdown`
+/// cannot do that. It sends the alert and shuts the write side of the socket at once, so the
+/// server sends the first FIN and keeps the state.
+///
+/// So this sends the alert by hand and then waits. A TLS end of stream says only that the client
+/// sent its own alert, not that it sent its FIN, so the wait reads the socket itself until it
+/// returns no octet. Both waits share one second. A client that sends neither inside the second
+/// gets an abort, and the server keeps the TIME-WAIT state. That is the cost of a slot a silent
+/// client cannot hold.
+async fn close_in_order<S>(stream: TlsStream<S>)
+where
+    S: AsyncRead + AsyncWrite + Unpin,
+{
+    let _ = tokio::time::timeout(CLOSE_TIMEOUT, async {
+        let mut stream = stream;
+        // The alert is queued on the session, and the flush is what writes it. A flush that
+        // fails is a peer that is gone, and the drop below is the whole close then.
+        stream.get_mut().1.send_close_notify();
+        if stream.flush().await.is_err() {
+            return;
+        }
+
+        let (mut socket, _) = stream.into_inner();
+        // Whatever the client sends now is read and dropped. What this waits for is the end of
+        // the stream, which is the FIN.
+        let mut unread = [0u8; 1024];
+        while matches!(socket.read(&mut unread).await, Ok(1..)) {}
+    })
+    .await;
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used, clippy::expect_used)]
+mod tests {
+    use super::*;
+    use crate::tcp::{read_message, write_message};
+    use crate::testing::zones;
+    use dns_proto::{Class, Message, RecordType};
+    use std::sync::OnceLock;
+    use tokio::net::TcpStream;
+    use tokio::sync::Semaphore;
+
+    /// One certificate for the whole test module, made at test time.
+    ///
+    /// rcgen rather than a file, because a private key in the repository trips a secret scanner,
+    /// and a transport test wants a real handshake rather than a real file. The certificate of
+    /// `ariadne/tests/fixtures/tls` holds the file rules instead.
+    struct Fixture {
+        chain: Vec<rustls::pki_types::CertificateDer<'static>>,
+        key: rustls::pki_types::PrivateKeyDer<'static>,
+    }
+
+    fn fixture() -> &'static Fixture {
+        static MADE: OnceLock<Fixture> = OnceLock::new();
+        MADE.get_or_init(|| {
+            let key = rcgen::KeyPair::generate().unwrap();
+            let mut params =
+                rcgen::CertificateParams::new(vec![String::from("example.test")]).unwrap();
+            params.distinguished_name = rcgen::DistinguishedName::new();
+            let certificate = params.self_signed(&key).unwrap();
+            Fixture {
+                chain: vec![certificate.der().clone()],
+                key: rustls::pki_types::PrivateKeyDer::Pkcs8(key.serialize_der().into()),
+            }
+        })
+    }
+
+    /// The configuration a listener serves in a test, through the public builder.
+    fn served() -> Live {
+        let made = fixture();
+        let certified = CertifiedKey::from_der(
+            made.chain.clone(),
+            made.key.clone_key(),
+            &rustls::crypto::ring::default_provider(),
+        )
+        .unwrap();
+        Arc::new(ArcSwap::from_pointee(server_config(certified).unwrap()))
+    }
+
+    /// A client that trusts the fixture certificate and offers what the argument says.
+    ///
+    /// The certificate is self-signed, so the leaf is the trust anchor as well.
+    fn client_config(alpn: &[&[u8]]) -> Arc<rustls::ClientConfig> {
+        let mut roots = rustls::RootCertStore::empty();
+        roots.add(fixture().chain[0].clone()).unwrap();
+        let mut config = rustls::ClientConfig::builder_with_provider(Arc::new(
+            rustls::crypto::ring::default_provider(),
+        ))
+        .with_safe_default_protocol_versions()
+        .unwrap()
+        .with_root_certificates(roots)
+        .with_no_client_auth();
+        config.alpn_protocols = alpn.iter().map(|name| name.to_vec()).collect();
+        Arc::new(config)
+    }
+
+    /// The name the fixture certificate carries.
+    fn server_name() -> rustls::pki_types::ServerName<'static> {
+        rustls::pki_types::ServerName::try_from("example.test").unwrap()
+    }
+
+    fn query_bytes(id: u16, name: &[u8]) -> Vec<u8> {
+        let mut bytes = id.to_be_bytes().to_vec();
+        bytes.extend_from_slice(&[0x01, 0x00]);
+        bytes.extend_from_slice(&1u16.to_be_bytes());
+        bytes.extend_from_slice(&[0, 0, 0, 0, 0, 0]);
+        bytes.extend_from_slice(name);
+        bytes.extend_from_slice(&RecordType::A.value().to_be_bytes());
+        bytes.extend_from_slice(&Class::IN.value().to_be_bytes());
+        bytes
+    }
+
+    /// A listener on a port the operating system chose, with the test zone behind it.
+    fn listening(service: DnsService) -> (SocketAddr, tokio::task::JoinHandle<()>) {
+        let bound = bind("127.0.0.1:0".parse().unwrap()).unwrap();
+        let address = bound.address();
+        let task = tokio::spawn(async move {
+            let _ = serve_bound(bound, served(), service, 1232).await;
+        });
+        (address, task)
+    }
+
+    /// A query over TLS gets the answer a query over TCP gets, through a real handshake.
+    #[tokio::test]
+    async fn answers_a_query_over_tls() {
+        let (address, listener) = listening(DnsService::new().with_zones(zones()));
+        let connector = tokio_rustls::TlsConnector::from(client_config(&[b"dot"]));
+        let socket = TcpStream::connect(address).await.unwrap();
+        let mut stream = connector.connect(server_name(), socket).await.unwrap();
+
+        write_message(
+            &mut stream,
+            &query_bytes(0x4242, b"\x07example\x04test\x00"),
+        )
+        .await
+        .unwrap();
+        let answer = tokio::time::timeout(Duration::from_secs(5), read_message(&mut stream))
+            .await
+            .expect("the TLS connection was answered")
+            .unwrap();
+        let answer = Message::parse(&answer).unwrap();
+        assert_eq!(answer.id, 0x4242);
+        assert_eq!(answer.answers.len(), 1, "the zone answered");
+        assert_eq!(
+            stream.get_ref().1.alpn_protocol(),
+            Some(ALPN),
+            "the server offered another protocol"
+        );
+        listener.abort();
+    }
+
+    /// A client that opens the TCP connection and sends nothing is closed at the deadline. A slot
+    /// it holds for longer is a slot anybody can take with a bare connect.
+    #[tokio::test(start_paused = true)]
+    async fn a_client_that_sends_nothing_is_closed_at_the_handshake_deadline() {
+        let service = DnsService::new().with_zones(zones());
+        let client_address: SocketAddr = "192.0.2.1:53535".parse().unwrap();
+        let slots = Arc::new(Semaphore::new(1));
+        let admission = Admission::new(
+            service.admit_connection(client_address.ip()).unwrap(),
+            Arc::clone(&slots).try_acquire_owned().unwrap(),
+        );
+        // In memory rather than a socket, so the paused clock decides the whole test.
+        let (mut client, server) = tokio::io::duplex(64 * 1024);
+        let start = tokio::time::Instant::now();
+        let task = tokio::spawn(serve_handshake(
+            server,
+            admission,
+            client_address,
+            "192.0.2.53:853".parse().unwrap(),
+            service,
+            1232,
+            served(),
+        ));
+
+        let mut nothing = Vec::new();
+        tokio::time::timeout(
+            Duration::from_secs(60),
+            tokio::io::AsyncReadExt::read_to_end(&mut client, &mut nothing),
+        )
+        .await
+        .expect("the server closed the connection")
+        .unwrap();
+        assert!(nothing.is_empty(), "the server sent something unasked");
+        assert_eq!(
+            start.elapsed(),
+            HANDSHAKE_TIMEOUT,
+            "a silent client held its slot for another time"
+        );
+        task.await.unwrap();
+        assert_eq!(slots.available_permits(), 1, "the slot came back");
+    }
+
+    /// A plain DNS message on the TLS port gets no DNS answer, whatever else it gets. RFC 7858
+    /// section 3.1 forbids the answer, including after a failed handshake.
+    #[tokio::test]
+    async fn a_plain_query_on_the_tls_port_is_not_answered() {
+        let (address, listener) = listening(DnsService::new().with_zones(zones()));
+        let mut socket = TcpStream::connect(address).await.unwrap();
+        write_message(
+            &mut socket,
+            &query_bytes(0x4321, b"\x07example\x04test\x00"),
+        )
+        .await
+        .unwrap();
+
+        let mut sent = Vec::new();
+        tokio::time::timeout(
+            Duration::from_secs(5),
+            tokio::io::AsyncReadExt::read_to_end(&mut socket, &mut sent),
+        )
+        .await
+        .expect("the server closed the connection")
+        .unwrap();
+        assert!(
+            !sent.windows(2).any(|pair| pair == 0x4321u16.to_be_bytes()),
+            "a plain query on the TLS port was answered"
+        );
+        // A TLS alert record, which is what a client that sent no ClientHello is owed.
+        assert!(
+            sent.is_empty() || sent[0] == 0x15,
+            "the server sent something that is not a TLS alert"
+        );
+        listener.abort();
+    }
+
+    /// One TLS connection takes one client permit and one listener slot, and both come back when
+    /// it ends. The handshake runs after they are taken, so a refused client costs none.
+    #[tokio::test]
+    async fn one_tls_connection_holds_one_permit_and_one_slot() {
+        let service = DnsService::new();
+        service.reload(
+            1,
+            pipeline::Settings {
+                zones: zones(),
+                rates: ariadne_core::RateLimits::off().with_connections(1),
+                ..pipeline::Settings::default()
+            },
+        );
+        let client_address: SocketAddr = "192.0.2.1:53535".parse().unwrap();
+        let slots = Arc::new(Semaphore::new(2));
+        let admission = Admission::new(
+            service.admit_connection(client_address.ip()).unwrap(),
+            Arc::clone(&slots).try_acquire_owned().unwrap(),
+        );
+
+        let (client, server) = tokio::io::duplex(64 * 1024);
+        let task = tokio::spawn(serve_handshake(
+            server,
+            admission,
+            client_address,
+            "192.0.2.53:853".parse().unwrap(),
+            service.clone(),
+            1232,
+            served(),
+        ));
+        let connector = tokio_rustls::TlsConnector::from(client_config(&[]));
+        let mut stream = connector.connect(server_name(), client).await.unwrap();
+
+        write_message(
+            &mut stream,
+            &query_bytes(0x5151, b"\x07example\x04test\x00"),
+        )
+        .await
+        .unwrap();
+        let answer = tokio::time::timeout(Duration::from_secs(5), read_message(&mut stream))
+            .await
+            .expect("the admitted connection was served")
+            .unwrap();
+        assert_eq!(Message::parse(&answer).unwrap().id, 0x5151);
+        assert_eq!(slots.available_permits(), 1, "one slot is held");
+        assert!(
+            service.admit_connection(client_address.ip()).is_none(),
+            "the client's one place is held"
+        );
+
+        drop(stream);
+        tokio::time::timeout(Duration::from_secs(5), task)
+            .await
+            .expect("the connection ended")
+            .unwrap();
+        assert_eq!(slots.available_permits(), 2, "the slot came back");
+        assert!(
+            service.admit_connection(client_address.ip()).is_some(),
+            "the client's place came back"
+        );
+    }
+
+    /// A client that offers another application protocol alone fails the handshake, and a client
+    /// that offers none is served (RFC 7301 section 3.2).
+    #[tokio::test]
+    async fn a_client_that_offers_another_protocol_alone_is_refused() {
+        let (address, listener) = listening(DnsService::new().with_zones(zones()));
+        let connector = tokio_rustls::TlsConnector::from(client_config(&[b"h2"]));
+        let socket = TcpStream::connect(address).await.unwrap();
+        connector
+            .connect(server_name(), socket)
+            .await
+            .expect_err("a client that speaks only HTTP/2 was served");
+
+        let connector = tokio_rustls::TlsConnector::from(client_config(&[]));
+        let socket = TcpStream::connect(address).await.unwrap();
+        let mut stream = connector.connect(server_name(), socket).await.unwrap();
+        write_message(
+            &mut stream,
+            &query_bytes(0x6161, b"\x07example\x04test\x00"),
+        )
+        .await
+        .unwrap();
+        let answer = tokio::time::timeout(Duration::from_secs(5), read_message(&mut stream))
+            .await
+            .expect("a client with no protocol list was served")
+            .unwrap();
+        assert_eq!(Message::parse(&answer).unwrap().id, 0x6161);
+        assert_eq!(
+            stream.get_ref().1.alpn_protocol(),
+            None,
+            "the server named a protocol the client did not offer"
+        );
+        listener.abort();
+    }
+
+    /// A second connection resumes the session of the first, which is what the ticketer is for.
+    /// Without it every query of a phone pays for a full handshake.
+    #[tokio::test]
+    async fn a_second_connection_resumes_the_session_of_the_first() {
+        let (address, listener) = listening(DnsService::new().with_zones(zones()));
+        // One configuration for both connections, because the client stores its ticket there.
+        let connector = tokio_rustls::TlsConnector::from(client_config(&[b"dot"]));
+
+        let socket = TcpStream::connect(address).await.unwrap();
+        let mut first = connector.connect(server_name(), socket).await.unwrap();
+        assert_eq!(
+            first.get_ref().1.handshake_kind(),
+            Some(rustls::HandshakeKind::Full),
+            "the first connection resumed something"
+        );
+        // The ticket arrives with the first answer rather than with the handshake, so the client
+        // has to read before it has one to send.
+        write_message(&mut first, &query_bytes(0x7171, b"\x07example\x04test\x00"))
+            .await
+            .unwrap();
+        tokio::time::timeout(Duration::from_secs(5), read_message(&mut first))
+            .await
+            .expect("the first connection was answered")
+            .unwrap();
+        drop(first);
+
+        let socket = TcpStream::connect(address).await.unwrap();
+        let second = connector.connect(server_name(), socket).await.unwrap();
+        assert_eq!(
+            second.get_ref().1.handshake_kind(),
+            Some(rustls::HandshakeKind::Resumed),
+            "the second connection paid for a full handshake"
+        );
+        listener.abort();
+    }
+
+    /// The close sends close-notify and waits, rather than sending the FIN first. A client that
+    /// closes first keeps the TIME-WAIT state, which RFC 7858 section 3.4 asks for.
+    #[tokio::test]
+    async fn the_close_waits_for_the_client_before_the_fin() {
+        let (address, listener) = listening(DnsService::new().with_zones(zones()));
+        let connector = tokio_rustls::TlsConnector::from(client_config(&[b"dot"]));
+        let socket = TcpStream::connect(address).await.unwrap();
+        let mut stream = connector.connect(server_name(), socket).await.unwrap();
+        write_message(
+            &mut stream,
+            &query_bytes(0x8181, b"\x07example\x04test\x00"),
+        )
+        .await
+        .unwrap();
+        tokio::time::timeout(Duration::from_secs(5), read_message(&mut stream))
+            .await
+            .expect("the connection was answered")
+            .unwrap();
+
+        // close-notify without a FIN, which is what ends the server's read in order. The client
+        // keeps its socket open, so the server has somebody to wait for.
+        stream.get_mut().1.send_close_notify();
+        stream.flush().await.unwrap();
+        let mut after = [0u8; 16];
+        assert_eq!(
+            tokio::time::timeout(Duration::from_secs(5), stream.read(&mut after))
+                .await
+                .expect("the server answered the close")
+                .unwrap(),
+            0,
+            "the server sent data rather than close-notify"
+        );
+
+        let (mut socket, _) = stream.into_inner();
+        let mut nothing = [0u8; 16];
+        tokio::time::timeout(Duration::from_millis(200), socket.read(&mut nothing))
+            .await
+            .expect_err("the server sent its FIN before the client closed");
+
+        // The client's FIN ends the wait, rather than the timer ending it. Review asked for the
+        // upper bound: a test that holds the lower one alone passes with any timeout above it.
+        let start = std::time::Instant::now();
+        socket.shutdown().await.unwrap();
+        let read = tokio::time::timeout(Duration::from_secs(5), socket.read(&mut nothing))
+            .await
+            .expect("the server closed after the client did")
+            .unwrap();
+        assert_eq!(read, 0, "the server sent data after its close-notify");
+        assert!(
+            start.elapsed() < CLOSE_TIMEOUT,
+            "the server waited for the timer rather than for the client"
+        );
+        listener.abort();
+    }
+
+    /// A client that sends no FIN of its own is dropped when the second is over, and its slot
+    /// comes back then. The slot is what the wait costs, so the wait has to end.
+    ///
+    /// A paused clock and a stream in memory, so the test holds the second rather than the
+    /// machine's scheduling. An in-memory stream has no FIN to send, which is the client this
+    /// case is about.
+    #[tokio::test(start_paused = true)]
+    async fn a_client_that_never_closes_is_dropped_after_a_second() {
+        let service = DnsService::new().with_zones(zones());
+        let client_address: SocketAddr = "192.0.2.1:53535".parse().unwrap();
+        let slots = Arc::new(Semaphore::new(1));
+        let admission = Admission::new(
+            service.admit_connection(client_address.ip()).unwrap(),
+            Arc::clone(&slots).try_acquire_owned().unwrap(),
+        );
+        let (client, server) = tokio::io::duplex(64 * 1024);
+        let task = tokio::spawn(serve_handshake(
+            server,
+            admission,
+            client_address,
+            "192.0.2.53:853".parse().unwrap(),
+            service,
+            1232,
+            served(),
+        ));
+        let connector = tokio_rustls::TlsConnector::from(client_config(&[b"dot"]));
+        let mut stream = connector.connect(server_name(), client).await.unwrap();
+
+        // close-notify ends the server's read in order, so the close runs. The client then reads
+        // nothing more and closes nothing, which is what the wait is for.
+        stream.get_mut().1.send_close_notify();
+        stream.flush().await.unwrap();
+        let start = tokio::time::Instant::now();
+        tokio::time::timeout(Duration::from_secs(60), task)
+            .await
+            .expect("the server dropped the connection")
+            .unwrap();
+        assert_eq!(
+            start.elapsed(),
+            CLOSE_TIMEOUT,
+            "the close waited for another time"
+        );
+        assert_eq!(slots.available_permits(), 1, "the slot came back");
+    }
+
+    /// An answer reaches the client without a query behind it, even when the socket was full while
+    /// it was written.
+    ///
+    /// A TLS stream takes the whole answer into its own buffer and writes what the socket accepts.
+    /// Review found that the rest then waited for the next write, so the client saw its answer 30
+    /// seconds later, at the close. The flush of the writer is what sends it.
+    #[tokio::test]
+    async fn an_answer_leaves_a_full_socket_without_a_second_query() {
+        let service = DnsService::new().with_zones(zones());
+        let client_address: SocketAddr = "192.0.2.1:53535".parse().unwrap();
+        let slots = Arc::new(Semaphore::new(1));
+        let admission = Admission::new(
+            service.admit_connection(client_address.ip()).unwrap(),
+            Arc::clone(&slots).try_acquire_owned().unwrap(),
+        );
+        // Room for a handshake record and no more, so the answer does not fit in one write.
+        let (client, server) = tokio::io::duplex(64);
+        let task = tokio::spawn(serve_handshake(
+            server,
+            admission,
+            client_address,
+            "192.0.2.53:853".parse().unwrap(),
+            service,
+            1232,
+            served(),
+        ));
+        let connector = tokio_rustls::TlsConnector::from(client_config(&[b"dot"]));
+        let mut stream = connector.connect(server_name(), client).await.unwrap();
+
+        write_message(
+            &mut stream,
+            &query_bytes(0x9191, b"\x07example\x04test\x00"),
+        )
+        .await
+        .unwrap();
+        let answer = tokio::time::timeout(Duration::from_secs(5), read_message(&mut stream))
+            .await
+            .expect("the answer waited for another write")
+            .unwrap();
+        assert_eq!(Message::parse(&answer).unwrap().id, 0x9191);
+        task.abort();
+    }
+}

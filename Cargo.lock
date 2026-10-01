@@ -2044,12 +2044,16 @@ dependencies = [
 name = "server"
 version = "0.1.0"
 dependencies = [
+ "arc-swap",
  "ariadne-core",
  "dns-proto",
  "metrics",
  "pipeline",
+ "rcgen",
+ "rustls",
  "socket2",
  "tokio",
+ "tokio-rustls",
  "tracing",
  "zone",
 ]
