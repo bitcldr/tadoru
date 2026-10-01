@@ -160,7 +160,7 @@ pub struct Server {
     /// the cache could not answer, which costs this server a forward or a walk. 0 to 100000, and
     /// 100 by default. Zero turns the limit off. A client past it still gets cached answers.
     pub rate_resolutions_per_minute: Option<u32>,
-    /// How many resolutions one client address can have running at once. 0 to 1000, and 10 by
+    /// How many resolutions one client address can have running at once. 0 to 1000, and 100 by
     /// default. Zero turns the limit off.
     pub rate_resolutions_in_flight: Option<u32>,
     /// How many TCP connections one client address can hold open at once. Five times as many

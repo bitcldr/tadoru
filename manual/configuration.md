@@ -136,7 +136,7 @@ client gets no answer at all. Over TCP it gets REFUSED, and the connection close
 A question the cache cannot answer costs this server far more than one it can, because it
 needs a forward or a walk. So a client can also start only `rate_resolutions_per_minute` of
 those in a minute, 100 by default. It can have `rate_resolutions_in_flight` of them waiting at
-once, 10 by default. The subnet gets eight times each. Past either one, the server drops that client's
+once, 100 by default. The subnet gets eight times each. Past either one, the server drops that client's
 questions the cache cannot answer, the same way, and still answers the ones it can. Many
 clients asking one name at once cost one resolution between them.
 
@@ -196,7 +196,7 @@ it is about one machine.
 | `hedge`                       | `true`             | On or off                                | Whether a slow name server earns a second query to another server of its zone                                                   |
 | `rate_queries_per_minute`     | `1000`             | 0 to 1000000                             | Queries one client address can send in a minute. Zero turns the limit off                                                       |
 | `rate_resolutions_per_minute` | `100`              | 0 to 100000                              | Questions the cache cannot answer that one client address can send in a minute                                                  |
-| `rate_resolutions_in_flight`  | `10`               | 0 to 1000                                | Such questions one client address can have waiting at once                                                                      |
+| `rate_resolutions_in_flight`  | `100`              | 0 to 1000                                | Such questions one client address can have waiting at once                                                                      |
 | `rate_connections`            | `20`               | 0 to 1000                                | TCP connections one client address can hold open at once                                                                        |
 | `ecs_send`                    | `"off"`            | `"off"` or two lengths such as `"24/56"` | Whether queries this server sends carry part of the client's address                                                            |
 | `ecs_accept`                  | `"off"`            | `"off"` or `"trusted"`                   | Whether a client subnet option from a sender in `ecs_trust` is honoured                                                         |
