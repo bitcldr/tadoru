@@ -131,10 +131,10 @@ impl Rebinding {
         // the ranges first let a delegated prefix in `inside` swallow a NAT64 prefix written inside
         // it, which is where a network-specific prefix lives, and then every translated public
         // address was refused. Review found it.
-        if let IpAddr::V6(six) = address {
-            if let Some(four) = self.embedded_ipv4(six) {
-                return self.points_inside(IpAddr::V4(four));
-            }
+        if let IpAddr::V6(six) = address
+            && let Some(four) = self.embedded_ipv4(six)
+        {
+            return self.points_inside(IpAddr::V4(four));
         }
         points_inside(address) || self.holds(address)
     }

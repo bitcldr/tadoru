@@ -3878,7 +3878,7 @@ impl DnsService {
         // this and not before it.
         match self.rebound(request, &answer, &policy, forwarder) {
             Rebound::Ordinary => {}
-            Rebound::Refused(refusal) => return refusal,
+            Rebound::Refused => return Answer::code(Rcode::SERVFAIL),
             // An answer the allow list covers goes to the clients that asked and no further. The
             // cache is keyed by name and shared by everybody, and `resolver::cacheable` stores the
             // set at the end of the chain under its own name. Storing it would answer a later
@@ -4167,7 +4167,7 @@ impl DnsService {
                 "reason" => telemetry::REFUSED_REBINDING,
             )
             .increment(1);
-            return Rebound::Refused(Answer::code(Rcode::SERVFAIL));
+            return Rebound::Refused;
         }
         let Some((record, address)) =
             rebinding.refuses(&request.question, reach, &answer.records, |name| {
@@ -4204,7 +4204,7 @@ impl DnsService {
         // SERVFAIL rather than REFUSED. REFUSED says this server will not do the work for policy
         // reasons (RFC 1035 section 4.1.1), and it did the work. What came back is the thing at
         // fault, so the failure is this server's to report.
-        Rebound::Refused(Answer::code(Rcode::SERVFAIL))
+        Rebound::Refused
     }
 
     /// Answer SERVFAIL when the real response cannot be written.
@@ -6262,8 +6262,8 @@ enum Rebound {
     Ordinary,
     /// The answer points inside and `rebind_allow` names the question. Serve it, store nothing.
     Allowed,
-    /// The answer points inside and no exception covers it.
-    Refused(Answer<'static>),
+    /// The answer points inside and no exception covers it. The client gets SERVFAIL.
+    Refused,
 }
 
 /// The answer with the records nobody asked for taken out of its answer section.
@@ -6758,15 +6758,23 @@ struct Report {
 ///
 /// The report comes back as well, because the Extended DNS Error of the answer carries the same
 /// sentence, and building it once is the cheaper way (`06-extended-dns-errors.md`).
-fn report_record<'a>(question: &Question<'a>, hit: &Hit<'_>, ttl: Ttl) -> (Record<'a>, String) {
+///
+/// `report_of` keeps the text to 255 octets, so its length fits the one length octet and the record
+/// is always made. A record that could not be made is left out rather than ending the query.
+fn report_record<'a>(
+    question: &Question<'a>,
+    hit: &Hit<'_>,
+    ttl: Ttl,
+) -> (Option<Record<'a>>, String) {
     let text = report_of(hit);
-    let mut bytes = Vec::with_capacity(text.len() + 1);
-    bytes.push(u8::try_from(text.len()).expect("cut to 255 octets or fewer above"));
-    bytes.extend_from_slice(text.as_bytes());
-    let txt = TxtData::new(&bytes)
-        .expect("one length-prefixed string")
-        .into_owned();
-    (blocked_record(question, RData::Txt(txt), ttl), text)
+    let record = u8::try_from(text.len()).ok().and_then(|len| {
+        let mut bytes = Vec::with_capacity(text.len() + 1);
+        bytes.push(len);
+        bytes.extend_from_slice(text.as_bytes());
+        let txt = TxtData::new(&bytes)?.into_owned();
+        Some(blocked_record(question, RData::Txt(txt), ttl))
+    });
+    (record, text)
 }
 
 /// How long a blocked answer lives where nothing says otherwise.
@@ -6951,7 +6959,7 @@ impl<'a> Answer<'a> {
             let (record, text) = report_record(question, hit, ttl);
             let answer = Self {
                 source: Source::Blocked,
-                records: vec![record],
+                records: record.into_iter().collect(),
                 blocked,
                 ..Self::code(Rcode::NOERROR)
             };
