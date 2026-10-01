@@ -12226,6 +12226,32 @@ mod tests {
         Arc<Mutex<Vec<(String, RecordType)>>>,
         resolver::TrustAnchors,
     ) {
+        let nsec = Record::new(
+            name_of("example"),
+            Class::IN,
+            Ttl::new(300).unwrap(),
+            RData::Nsec(dns_proto::Nsec {
+                next_domain_name: name_of("www.example"),
+                type_bit_maps: dns_proto::TypeBitmap::from_types(&[
+                    RecordType::SOA,
+                    RecordType::NS,
+                    RecordType::DNSKEY,
+                ]),
+            }),
+        );
+        signed_denying_with(vec![nsec]).await
+    }
+
+    /// [`signed_denying`] with `proof` in place of the NSEC. `example` signs each record of it as
+    /// a set of its own, beside the SOA. So two records of one owner and type do not make a proof:
+    /// the reply reads them as one set with two signatures, and the denial check drops that set.
+    async fn signed_denying_with(
+        proof: Vec<Record<'static>>,
+    ) -> (
+        std::net::SocketAddr,
+        Arc<Mutex<Vec<(String, RecordType)>>>,
+        resolver::TrustAnchors,
+    ) {
         let root = resolver::testing::Signed::around_now(".");
         let example = resolver::testing::Signed::around_now("example");
         let mut table = std::collections::HashMap::new();
@@ -12252,21 +12278,10 @@ mod tests {
                 minimum: 300,
             }),
         );
-        let nsec = Record::new(
-            name_of("example"),
-            Class::IN,
-            Ttl::new(300).unwrap(),
-            RData::Nsec(dns_proto::Nsec {
-                next_domain_name: name_of("www.example"),
-                type_bit_maps: dns_proto::TypeBitmap::from_types(&[
-                    RecordType::SOA,
-                    RecordType::NS,
-                    RecordType::DNSKEY,
-                ]),
-            }),
-        );
         let mut denial = example.sign(vec![soa]);
-        denial.extend(example.sign(vec![nsec]));
+        for record in proof {
+            denial.extend(example.sign(vec![record]));
+        }
         let (local, asked) = scripted_denying(table, denial).await;
         (local, asked, root.anchor())
     }
@@ -21647,13 +21662,15 @@ mod tests {
         #[tokio::test]
         async fn a_bogus_answer_carries_the_code_of_its_fault() {
             let wire = b"\x03www\x07example\x00";
-            let (service, _) = signed_forwarding(tampered).await;
-            for read in ["fresh", "from the cache"] {
-                let reply =
-                    answer_from(&service, &query_with_edns(wire, RecordType::A, 1232)).await;
-                assert_eq!(reply.rcode(), Rcode::SERVFAIL, "{read}");
-                assert_eq!(codes(&reply), [6], "{read}");
-            }
+            let (service, asked) = signed_forwarding(tampered).await;
+            let reply = answer_from(&service, &query_with_edns(wire, RecordType::A, 1232)).await;
+            assert_eq!(reply.rcode(), Rcode::SERVFAIL, "fresh");
+            assert_eq!(codes(&reply), [6], "fresh");
+            let before = asked.lock().unwrap().len();
+            let reply = answer_from(&service, &query_with_edns(wire, RecordType::A, 1232)).await;
+            assert_eq!(asked.lock().unwrap().len(), before, "the cache answered");
+            assert_eq!(reply.rcode(), Rcode::SERVFAIL, "from the cache");
+            assert_eq!(codes(&reply), [6], "from the cache");
             let mut cd = query_with_edns(wire, RecordType::A, 1232);
             cd[3] |= 0x10;
             let reply = answer_from(&service, &cd).await;
@@ -21665,6 +21682,81 @@ mod tests {
             let reply = answer_from(&service, &query_with_edns(wire, RecordType::A, 1232)).await;
             assert_eq!(reply.rcode(), Rcode::NOERROR);
             assert!(codes(&reply).is_empty(), "a Secure answer carried a code");
+        }
+
+        /// A denial carries the code of its proof, fresh and again from the cache
+        /// (`07-dnssec-validation/03-denial-of-existence.md`). An NSEC3 chain past the iteration
+        /// limit is Insecure with code 27: the NXDOMAIN goes out, and AD stays clear for a client
+        /// that set DO. A denial with no proof at all is SERVFAIL with code 12. A proven denial
+        /// carries none, and nor does an answer from its range.
+        #[tokio::test]
+        async fn a_denial_carries_the_code_of_its_proof() {
+            let wire = b"\x02nx\x07example\x00";
+            // The check stops at the iteration count before it computes a hash. So the two hashes
+            // and the bitmap are arbitrary, and they match no name under these parameters.
+            let costly = Record::new(
+                name_of("0p9mhaveqvm6t7vbl5lop2u3t2rp3tom.example"),
+                Class::IN,
+                Ttl::new(300).unwrap(),
+                RData::Nsec3(
+                    dns_proto::Nsec3::new(
+                        dns_proto::Nsec3Hash::SHA1,
+                        0,
+                        200,
+                        Vec::new(),
+                        dns_proto::Nsec3::hash_from_base32hex(b"35mthgpgcu1qg68fab165klnsnk3dpvl")
+                            .unwrap(),
+                        dns_proto::TypeBitmap::from_types(&[RecordType::A]),
+                    )
+                    .unwrap(),
+                ),
+            );
+            for (proof, rcode, code) in [
+                (vec![costly], Rcode::NXDOMAIN, vec![27]),
+                (Vec::new(), Rcode::SERVFAIL, vec![12]),
+            ] {
+                let (local, asked, anchor) = signed_denying_with(proof).await;
+                let service = DnsService::new().built_with(Settings {
+                    forwarding: Forwarding::to(vec![Upstream::udp([local])]),
+                    dnssec: Some(validating(anchor)),
+                    ..settings()
+                });
+                let mut before = None;
+                for read in ["fresh", "from the cache"] {
+                    let reply =
+                        answer_from(&service, &query_with_dnssec(wire, RecordType::A)).await;
+                    let now = asked.lock().unwrap().len();
+                    if let Some(before) = before {
+                        assert_eq!(now, before, "{code:?}: the cache answered");
+                    }
+                    before = Some(now);
+                    assert_eq!(reply.rcode(), rcode, "{code:?} {read}");
+                    assert!(!reply.flags.authentic_data(), "{code:?} {read}");
+                    assert_eq!(codes(&reply), code, "{read}");
+                }
+            }
+
+            let (local, asked, anchor) = signed_denying().await;
+            let service = DnsService::new().built_with(Settings {
+                forwarding: Forwarding::to(vec![Upstream::udp([local])]),
+                dnssec: Some(validating(anchor)),
+                ..settings()
+            });
+            let reply = answer_from(&service, &query_with_dnssec(wire, RecordType::A)).await;
+            assert_eq!(reply.rcode(), Rcode::NXDOMAIN);
+            assert!(reply.flags.authentic_data(), "a proven denial is Secure");
+            assert!(codes(&reply).is_empty(), "a proven denial carried a code");
+
+            // The NSEC covers `other` too, so its range answers without the upstream, and with no
+            // code 29 either. `a_span_answer_is_logged_as_synthesized_and_is_no_hit` holds that
+            // such an answer comes from the range and not from another entry.
+            let before = asked.lock().unwrap().len();
+            let other = query_with_dnssec(b"\x05other\x07example\x00", RecordType::A);
+            let reply = answer_from(&service, &other).await;
+            assert_eq!(asked.lock().unwrap().len(), before, "the range answered");
+            assert_eq!(reply.rcode(), Rcode::NXDOMAIN);
+            assert!(reply.flags.authentic_data(), "a range answer is Secure");
+            assert!(codes(&reply).is_empty(), "a range answer carried a code");
         }
 
         /// The validator reads the list the NTA task publishes, with no reload. Under an active

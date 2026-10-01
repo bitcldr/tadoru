@@ -1383,8 +1383,12 @@ this one ever differ, the test names the zone. The first run checks the limit.
       the code 27 case name the `outcome` label of `dns_dnssec_proofs_total`. The code 27 case names
       the three answers and the unsigned child zone that need a denial, because `plan` stops each
       claim at `MAX_ITERATIONS`.
-- [ ] The Extended DNS Errors of the table attached where `06-extended-dns-errors.md` attaches codes
-      (needs that file's option).
+- [x] The Extended DNS Errors of the table attached where `06-extended-dns-errors.md` attaches codes
+      (needs that file's option). What was built: `Validation::extended_error` in `core` already
+      gave codes 6, 12 and 27 for the three states. The pipeline test
+      `a_denial_carries_the_code_of_its_proof` sends 27 and 12 to the wire, fresh and from the
+      cache. It also holds that a proven denial and an answer from its range carry no code. A test
+      in `core` already holds code 6 and the text of each spent budget.
 - [ ] A benchmark of the worst NSEC3 proof on the Raspberry Pi: 150 iterations, a salt of 255 octets,
       and the whole budget spent. Recorded in `docs/99-reference/benchmarks.md` with the commit.
 - [x] The `description` of `cache` in its `Cargo.toml` names the span store, and the one of
