@@ -38,9 +38,9 @@ impl RateLimits {
     /// minute. A browser does that on a busy page, and a scanner does it for ever.
     pub const DEFAULT_RESOLUTIONS_PER_MINUTE: u32 = 100;
 
-    /// Resolutions at once where nobody says otherwise. More than any client needs, and far less
-    /// than this server can hold.
-    pub const DEFAULT_RESOLUTIONS_IN_FLIGHT: u16 = 10;
+    /// Resolutions at once where nobody says otherwise. One Mac at a cold start asks A, AAAA and
+    /// HTTPS for each name together, and it went past 10. The server-wide cap still bounds the total.
+    pub const DEFAULT_RESOLUTIONS_IN_FLIGHT: u16 = 100;
 
     /// Connections open at once where nobody says otherwise. A TCP listener holds a thousand, so
     /// fifty clients fill one rather than one client.
@@ -151,7 +151,7 @@ mod tests {
         let on = RateLimits::default();
         assert_eq!(on.queries_per_minute(), Some(1000));
         assert_eq!(on.resolutions_per_minute(), Some(100));
-        assert_eq!(on.resolutions_in_flight(), Some(10));
+        assert_eq!(on.resolutions_in_flight(), Some(100));
         assert_eq!(on.connections_open(), Some(20));
         assert_eq!(on.connections_accepted(), Some(100));
     }

@@ -500,7 +500,7 @@ a client reached a rate limit, and this server drops what goes past it
 ```
 
 A client can also reach a limit on the questions the cache cannot answer:
-`rate_resolutions_per_minute`, 100 a minute by default, and `rate_resolutions_in_flight`, 10 at
+`rate_resolutions_per_minute`, 100 a minute by default, and `rate_resolutions_in_flight`, 100 at
 once. Such a client still gets answers for the names in the cache, and silence for the rest. The
 limit on questions waiting ends as soon as one of them is answered, rather than at the end of
 the minute.
