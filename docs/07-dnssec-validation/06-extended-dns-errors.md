@@ -844,9 +844,14 @@ SERVFAIL.
       because the text is plain rather than the JSON form it offers. The Design section explains
       why.
 - [x] `docs/99-reference/glossary.md` gains "info code" and "extra text".
-- [ ] The exit criterion: `dnssec-failed.org` answers SERVFAIL with an EDE option, tested live and
-      against Unbound with `ede: yes`. Each code that differs from Unbound is written down here with
-      the reason (needs `dnssec-failed.org` and Unbound, which this machine does not reach).
+- [x] The exit criterion, the live half: `dnssec-failed.org` answers SERVFAIL with an EDE option.
+      What was built: on 2026-09-30 the built server answered SERVFAIL with code 9 three times.
+      `dnssec-failed.org` answered so under `forwarders = ["1.1.1.1"]` and under
+      `resolution = "recurse"`. `brokendnssec.net` answered so under a `[[forward]]` to `8.8.8.8`.
+      With CD set, each answered NOERROR with the records and code 9. `isc.org` and `ietf.org`
+      answered with AD. dig 9.10 does not decode EDE, so it prints `; OPT=15: 00 09 ("..")`.
+- [ ] The same names against Unbound with `ede: yes`. Each code that differs from Unbound is
+      written down here with the reason (needs Unbound, which is not installed here).
 
 ## Testing
 
