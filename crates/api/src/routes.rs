@@ -4646,6 +4646,7 @@ pub(crate) fn now_seconds() -> i64 {
         crate::cache::AnswerTotals,
         crate::cache::TailoredTotals,
         crate::cache::CutTotals,
+        crate::cache::SpanTotals,
         crate::cache::FlushCache,
         crate::cache::CacheFlushed,
         crate::cache::FlushCounts,

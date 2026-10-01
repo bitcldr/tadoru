@@ -1360,8 +1360,18 @@ this one ever differ, the test names the zone. The first run checks the limit.
       out of the work: `unverified` for a signature that failed, and `none` for the record. The
       convention test in `resolver::telemetry` takes a digit, for `nsec3`. Tests in `resolver` and
       `pipeline` hold each count, and a deliberate break of each rule failed them.
-- [ ] `totals.spans` in `GET /api/cache` and the count of zones in a flush, with `manual/api.md`
+- [x] `totals.spans` in `GET /api/cache` and the count of zones in a flush, with `manual/api.md`
       generated again.
+      What was built: `cached::Totals` gains `SpanTotals`, and `cached::Flushed` gains `spans`.
+      `SpanTotals` splits the zones of the current generation from the `older` ones, as
+      `AnswerTotals` does, because a reload leaves zones that no lookup reaches. `Spans::totals`
+      counts both and sums the bytes of each zone in one pass, so the zones and the bytes agree.
+      `Cache::flush` answers a `Removed` with the names and the zones, and `DnsService::flush` adds
+      the other stores. The cache answers no `Flushed`, because it cannot count the stores it does
+      not own, and a zero there reads as nothing removed.
+      `dns_cache_flushed_total` gains the store `spans`. The command line prints neither count, as
+      it prints no links. A test in `pipeline` fills the spans of one zone, browses, flushes a name
+      in it, and browses again.
 - [ ] `manual/troubleshooting.md` gains four cases. A reply with a malformed NSEC, NSEC3 or
       NSEC3PARAM now fails whole where it passed as opaque bytes, which the design of the records
       explains. That case joins the three below. A new name stays NXDOMAIN for a while, which is
