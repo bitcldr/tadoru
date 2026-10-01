@@ -1372,11 +1372,17 @@ this one ever differ, the test names the zone. The first run checks the limit.
       `dns_cache_flushed_total` gains the store `spans`. The command line prints neither count, as
       it prints no links. A test in `pipeline` fills the spans of one zone, browses, flushes a name
       in it, and browses again.
-- [ ] `manual/troubleshooting.md` gains four cases. A reply with a malformed NSEC, NSEC3 or
+- [x] `manual/troubleshooting.md` gains four cases. A reply with a malformed NSEC, NSEC3 or
       NSEC3PARAM now fails whole where it passed as opaque bytes, which the design of the records
       explains. That case joins the three below. A new name stays NXDOMAIN for a while, which is
       aggressive use, and a flush of the name ends it. A signed `com` name answers without AD, which
       is opt-out. A zone answers without AD and with code 27, which is its NSEC3 iteration count.
+      What was built: four sections. The malformed record case names the two counters that show a
+      dropped reply, because the client sees only SERVFAIL or a stale answer. The new name
+      case names the source `synthesized`, the flush and `aggressive_nsec`. The opt-out case and
+      the code 27 case name the `outcome` label of `dns_dnssec_proofs_total`. The code 27 case names
+      the three answers and the unsigned child zone that need a denial, because `plan` stops each
+      claim at `MAX_ITERATIONS`.
 - [ ] The Extended DNS Errors of the table attached where `06-extended-dns-errors.md` attaches codes
       (needs that file's option).
 - [ ] A benchmark of the worst NSEC3 proof on the Raspberry Pi: 150 iterations, a salt of 255 octets,
@@ -1386,8 +1392,10 @@ this one ever differ, the test names the zone. The first run checks the limit.
 - [ ] `docs/00-project/03-rfc-index.md`: RFC 5155, 7129, 8198 and 9077 move to `done` where every
       task above lands. RFC 9276 gains phase 07, and its row names the deviation from section 4.
       RFC 4035 and RFC 6840 name this file for their denial sections.
-- [ ] `docs/99-reference/glossary.md` gains the terms this file uses across phases: span, covers,
+- [x] `docs/99-reference/glossary.md` gains the terms this file uses across phases: span, covers,
       closest encloser, next closer name, source of synthesis, opt-out, and empty non-terminal.
+      What was built: five of the seven were there already. Covers and source of synthesis are
+      the two new rows.
 
 ## Testing
 

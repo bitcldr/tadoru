@@ -775,6 +775,25 @@ flushes every name under `example.com` too. Leave it out to flush the one name. 
 follow an alias: where `www.example.com` is a CNAME to a name at a content network, flush that
 target as well. `ariadne cache show www.example.com` shows the alias and its target.
 
+## A new name that answers NXDOMAIN
+
+A name that a signed zone just added can answer NXDOMAIN here for a while. The server keeps the
+NSEC and NSEC3 records that prove a range of names absent. A name inside a range gets NXDOMAIN from
+the cache, and no query goes upstream. That lasts until the record expires, which is three hours at
+most. The SOA of the zone can make it shorter.
+
+The query log shows such an answer with the source `synthesized`, and the counter
+`dns_cache_synthesized_total` counts it. To end the wait for one name, flush it:
+
+```bash
+ariadne cache flush new.example.com
+```
+
+The flush drops the ranges of the zone that holds the name, and the ranges of every zone above it.
+So the next query for any name in those zones goes upstream. To ask upstream about every name
+inside a range, put `aggressive_nsec = false` in `server.toml`.
+[configuration.md](configuration.md) has the setting.
+
 ## SERVFAIL that stays after the upstream is back
 
 The server remembers a failure for up to five minutes, so that clients who ask again do not each
@@ -859,6 +878,28 @@ that somebody changed on its way, so SERVFAIL is the correct answer. If the name
 answer before the fix, add a `[[negative_trust_anchor]]` for the zone, with an `until` a few days
 away. [configuration.md](configuration.md) has the entry.
 
+## One name answers SERVFAIL, and `dig +cd` answers SERVFAIL too
+
+An upstream sent a reply that holds a malformed NSEC, NSEC3 or NSEC3PARAM record. The server reads
+every field of these three types. So one malformed record makes the whole reply unreadable, and
+the server drops the reply. An older build passed such a record on as bytes that it did not read.
+The CD bit does not help, because the server has no records to send.
+
+If every upstream sends the same reply, the result depends on the cache. A name with no old answer
+answers SERVFAIL. A name with an old answer gets that answer with `EDE: 3`, until `stale_ttl` ends.
+
+Two counters show the dropped replies. Over UDP, the server waits for a reply that it can read,
+and `dns_upstream_mismatched_replies_total` goes up. The attempt then ends as a timeout. Over TCP,
+the attempt fails at once, and `dns_upstream_failures_total` with `reason="unparsable"` goes up.
+
+No setting makes the server take such a record. A `[[negative_trust_anchor]]` does not help
+either, because the server cannot read the reply at all. The owner of the zone or the operator of
+the upstream must fix the record. To see the reply, ask the upstream yourself:
+
+```
+dig +dnssec @ADDRESS example.com A
+```
+
 ## No answer has the AD bit
 
 The AD bit says that the server checked the answer, and that every signature passed. The server
@@ -887,7 +928,8 @@ An `insecure` answer has one of six causes. The code in `dig` tells most of them
 | 33            | A `[[negative_trust_anchor]]` covers the name                                    |
 
 An NSEC3 opt-out record says that the parent did not sign the delegation to an unsigned zone.
-"A signed zone answers without the AD bit" below covers the algorithms.
+"A signed zone answers without the AD bit" below covers the algorithms. The two
+sections after it cover opt-out and code 27.
 
 ## A name answers SERVFAIL after its owner fixed it
 
@@ -921,6 +963,37 @@ AD bit, put `dnssec_sha1 = "validate"` in `server.toml`. After the change, the s
 answers it cached before, because the change decides what those answers prove.
 
 Algorithm 16 is Ed448, which this server does not check yet. No setting changes that.
+
+## A name under `com` answers NXDOMAIN without the AD bit
+
+The zone `com` is signed, but its denials are opt-out, so the server cannot prove a name absent.
+An opt-out NSEC3 record skips the delegations that nobody signed. It proves that no signed name is
+in its range, and it says nothing about an unsigned name there. So the server answers NXDOMAIN
+without the AD bit, and the `dnssec` column of the query log says `insecure`. Other validators
+answer the same, and nothing needs to change.
+
+The server does not answer other names from an opt-out range. So each new name under `com` goes
+upstream. Other zones can use opt-out too. In the counter `dns_dnssec_proofs_total`, such a denial
+has `outcome="opt_out"`.
+
+## An answer without the AD bit, with code 27
+
+The zone hashes each name in its NSEC3 records more than 150 times. That costs the server work for
+every denial that it checks. So past 150, the server computes no hash and does not check the
+denial. The answer is there, the AD bit is clear, and `dig` shows `EDE: 27`. The `dnssec` column of
+the query log says `insecure`, and `dns_dnssec_proofs_total` has `outcome="iterations"`.
+
+Three kinds of answer need such a denial: an NXDOMAIN, an empty answer, and a wildcard answer. A
+delegation to an unsigned child zone needs one too, so every name in that child zone answers this
+way. A name that the zone signs, and that needs no denial, still answers with the AD bit. To see
+the count, ask for the NSEC3PARAM record of the zone:
+
+```
+dig +short example.com NSEC3PARAM
+```
+
+The third number is the iteration count. No setting raises the limit. The zone owner must lower the
+count, and RFC 9276 asks for 0.
 
 ## An `EDE:` line in `dig`
 
