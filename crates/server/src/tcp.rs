@@ -181,6 +181,52 @@ pub async fn serve_bound(
     service: DnsService,
     max_udp_payload: u16,
 ) -> io::Result<()> {
+    let admitting = service.clone();
+    accept_loop(
+        bound,
+        "tcp",
+        admitting,
+        move |stream, admission, client, arrived_on| {
+            // The service is cheap to clone and its clones share one socket
+            // budget, which is what makes a per-connection copy safe.
+            let service = service.clone();
+            async move {
+                serve_admitted(
+                    stream,
+                    admission,
+                    client,
+                    arrived_on,
+                    service,
+                    max_udp_payload,
+                    plain(),
+                )
+                .await;
+            }
+        },
+    )
+    .await
+}
+
+/// Accept connections until the task is cancelled, and serve each one.
+///
+/// `transport` names the caller in the error log and in the metric label. `serve` receives the
+/// stream and what this loop already took for it: the admission, the client's address, and the
+/// local address the client reached.
+///
+/// Plain TCP serves the stream at once. DNS over TLS runs a handshake on it first, and both
+/// transports take the admission before that handshake, so a refused client costs no handshake.
+/// The checks before the handshake, their order and the connection budget are therefore one
+/// implementation (`08-encrypted-transports/01-dot.md`).
+pub(crate) async fn accept_loop<F, Fut>(
+    bound: Bound,
+    transport: &'static str,
+    service: DnsService,
+    mut serve: F,
+) -> io::Result<()>
+where
+    F: FnMut(tokio::net::TcpStream, Admission, SocketAddr, SocketAddr) -> Fut,
+    Fut: Future<Output = ()> + Send + 'static,
+{
     let Bound { address, listener } = bound;
     let listener = TcpListener::from_std(listener)?;
     let connections = Arc::new(Semaphore::new(MAX_CONNECTIONS));
@@ -191,7 +237,7 @@ pub async fn serve_bound(
     // reloads inside the idle timeout held several times the budget. Review found
     // it, and the UDP worker already had this shape for the same reason.
     let mut serving = tokio::task::JoinSet::new();
-    debug!(%address, "TCP listener started");
+    debug!(%address, transport, "listener started");
 
     loop {
         let (stream, client) = match listener.accept().await {
@@ -206,7 +252,7 @@ pub async fn serve_bound(
             // ends the whole process (`main.rs`), so review found a client-side
             // reset that stopped the server.
             Err(error) => {
-                failures.absorb("tcp", &error).await;
+                failures.absorb(transport, &error).await;
                 continue;
             }
         };
@@ -224,7 +270,7 @@ pub async fn serve_bound(
         // counts against the client's minute. Found by review. The permit is held for the life
         // of the connection (`05-recursive-resolver/07-rate-limiting.md`).
         let Some(admitted) = service.admit_connection(client.ip()) else {
-            debug!(%client, "refused a TCP connection: the client is at its connection limit");
+            debug!(%client, transport, "refused a connection: the client is at its limit");
             continue;
         };
 
@@ -233,7 +279,7 @@ pub async fn serve_bound(
         // and it is visible rather than silent.
         let Ok(permit) = Arc::clone(&connections).try_acquire_owned() else {
             counter!(telemetry::TCP_REFUSED).increment(1);
-            debug!(%client, "refused a TCP connection: at the connection limit");
+            debug!(%client, transport, "refused a connection: at the connection limit");
             continue;
         };
 
@@ -241,22 +287,11 @@ pub async fn serve_bound(
         // drops. A cancelled connection runs no more code, so a release written
         // after the await would not happen at all.
         let admission = Admission::new(admitted, permit);
-        // The service is cheap to clone and its clones share one socket
-        // budget, which is what makes a per-connection copy safe.
-        let service = service.clone();
         // Finished connections are reaped here rather than awaited. Without this
         // the set grows for the life of the listener, which is the leak a
         // `JoinSet` introduces if nothing ever takes from it.
         while serving.try_join_next().is_some() {}
-        serving.spawn(serve_admitted(
-            stream,
-            admission,
-            client,
-            arrived_on,
-            service,
-            max_udp_payload,
-            plain(),
-        ));
+        serving.spawn(serve(stream, admission, client, arrived_on));
     }
 }
 
@@ -371,7 +406,18 @@ async fn serve_connection<S, C, F>(
             };
             // The whole answer goes out under one deadline, so a peer cannot
             // hold the connection by reading half of it.
-            let sent = tokio::time::timeout(WRITE_TIMEOUT, writer.write_all(&framed)).await;
+            //
+            // The flush shares that deadline. A TLS stream takes the whole answer into its own
+            // buffer and writes what the socket accepts, so a write that returns can leave
+            // ciphertext behind when the socket is full. Nothing drives that buffer out until the
+            // next write, so without the flush an answer waits for the next query, or for the
+            // close 30 seconds later. Review found it. A plain socket flushes nothing, so the
+            // call costs it a return (`08-encrypted-transports/01-dot.md`).
+            let sent = tokio::time::timeout(WRITE_TIMEOUT, async {
+                writer.write_all(&framed).await?;
+                writer.flush().await
+            })
+            .await;
             match sent {
                 Ok(Ok(())) if last => break,
                 Ok(Ok(())) => {}
