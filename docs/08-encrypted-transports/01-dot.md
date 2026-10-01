@@ -93,10 +93,12 @@ already has that variant.
 `server` gains `tokio-rustls` as a dependency, with `ring` as its crypto provider (ADR-001). The
 workspace already holds both for the blocklist fetch, so the build gains no new crate.
 
-The binary reads the certificate files and builds the TLS configuration
-(`ariadne/src/certificates.rs`). `server` receives an `Arc<ArcSwap<rustls::ServerConfig>>` and
-reads no file. So the adapter stays about bytes and sockets, and feature 06 can hand it a
-certificate from ACME through the same type.
+The binary reads the certificate files (`ariadne/src/certificates.rs`) and `server::tls` turns the
+key it loaded into the configuration, with `server_config`. The split follows who owns the choice.
+The paths are the operator's, and so is the judgement of a file. The versions, the ALPN name, the
+ticketer and the early data are this transport's, and an operator sets none of them. `server`
+therefore reads no file, and a listener receives an `Arc<ArcSwap<rustls::ServerConfig>>`, which
+feature 06 can fill from ACME instead.
 
 ### Configuration
 
@@ -153,8 +155,8 @@ refuses a revision for any of these five reasons:
 5. A key that ring refuses, or an RSA modulus under 2048 bits. ring accepts ECDSA P-256, ECDSA
    P-384, Ed25519, and RSA up to 4096 bits. Its floor rounds the modulus up to whole octets, so
    a 2047-bit key passes it when both primes have 1024 bits. OpenSSL makes a 2047-bit key from a
-   1024-bit and a 1023-bit prime, and ring refuses that one for the prime, so the test key is
-   built from two primes of 1024 bits by a script. RFC 9325 section 4.5 asks for 2048 bits. So
+   1024-bit and a 1023-bit prime. ring refuses that key for the prime. So a script builds the
+   test key from two primes of 1024 bits. RFC 9325 section 4.5 asks for 2048 bits. So
    `certificates.rs` loads an RSA key through `ring::rsa::KeyPair` as well. It counts the bits of
    the modulus from `PublicKeyComponents` and refuses fewer than 2048. The server parses no DER itself. The error
    names the kinds that it accepts, because the refusal of ring carries no reason. The chain
@@ -174,9 +176,12 @@ certbot renews a certificate without telling anybody. So the server reads both f
 hour and at each revision. If the content differs and passes the five checks, the new certificate
 serves the next handshake. A connection that is open keeps the session it has.
 
-A change builds a new `rustls::ServerConfig` with `with_single_cert`, and one `ArcSwap` holds the
-current one. `with_single_cert` installs a ticketer that issues no tickets. So the builder then
-sets `ticketer` to a new `rustls::crypto::ring::Ticketer::new()`, before it publishes the
+A change builds a new `rustls::ServerConfig`, and one `ArcSwap` holds the current one. The builder
+is `server::tls::server_config`. It takes the `CertifiedKey` that `certificates.rs` built, through
+`rustls::sign::SingleCertAndKey`. `with_single_cert` builds the same resolver after it parses the key
+itself. The key is parsed and judged already. So this skips the second parse, and the second
+failure path with it. rustls builds a configuration whose ticketer issues no tickets. So the builder sets
+`ticketer` to a new `rustls::crypto::ring::Ticketer::new()`, before it publishes the
 configuration. The new configuration has new ticket keys and an empty session cache. So no
 client resumes a session that the old certificate authenticated. A reload that finds the same
 content builds nothing, so the hourly read costs no client a full handshake.
@@ -237,9 +242,11 @@ That is why the default of the list stays private, and why the manual warns abou
 
 ### The connection
 
-The accept loop of `tls.rs` is the one of `tcp.rs`, with the same budget and the same order of
-checks. The client cap of the rate limiter comes first, then the listener cap. Only then does the
-handshake start, so a refused client costs no handshake.
+The accept loop of `tls.rs` is the one of `tcp.rs`. It is the same code rather than a copy:
+`tcp::accept_loop` accepts, takes the admission, and calls what the transport does next. Plain TCP
+serves the stream, and DoT runs a handshake on it first. So the budget and the order of the checks
+cannot drift between the two. The client cap of the rate limiter comes first, then the listener
+cap. Only then does the handshake start, so a refused client costs no handshake.
 
 The handshake runs inside the task of its connection, under a deadline of 10 seconds. A client
 that opens the TCP connection and then sends nothing holds a slot for 10 seconds at most. A plain
@@ -295,6 +302,13 @@ answer still spans several records. It also does not mean one read on the far si
 keeps no write boundaries. So the test holds the writer, not the wire: a recording `AsyncWrite`
 receives one call that holds the length field and the whole message.
 
+The writer flushes after that write, under the same deadline. A TLS stream takes the whole answer
+into a buffer of its own and writes what the socket accepts. A write that returns can therefore
+leave ciphertext behind, and nothing drives that buffer out until the next write. Review found the
+answer waiting for the next query, or for the close 30 seconds later. A plain socket flushes
+nothing, so the call costs it a return. A test sends one query through a stream of 64 octets and
+holds that the answer arrives with no second query behind it.
+
 ### TLS settings
 
 - Versions: TLS 1.2 and 1.3, the two that rustls has. TLS 1.3 is preferred, which is the rustls
@@ -333,9 +347,9 @@ packaging test, which holds `LimitNOFILE` to four listening addresses, now count
 - [x] `node.toml` reads `tls_listen`, `tls_certificate_file`, `tls_private_key_file` and
       `encrypted_allow_recursion`, with the refusals of the Configuration section.
       `manual/configuration.md` gains all four in the same commit. `raw::Node` feeds the API
-      schema, so `manual/api.md` is regenerated in that commit too. Until the listener task
-      lands, the preflight of the binary refuses a non-empty `tls_listen`, so a setting that the
-      server accepts is never one it ignores. The listener task removes that refusal.
+      schema, so `manual/api.md` is regenerated in that commit too. Until the listener task lands, the preflight of the
+      binary refuses a non-empty `tls_listen`. A setting the server accepts is never one it
+      ignores. The listener task removes that refusal.
 - [x] `ariadne/src/certificates.rs` loads and checks the files, with a test for each of the five
       refusals. Fixtures with a 2047-bit and a 2048-bit RSA key hold the boundary of the fifth.
       The test certificates come from `ariadne/tests/fixtures/tls/make.sh`, which the tests run
@@ -345,13 +359,18 @@ packaging test, which holds `LimitNOFILE` to four listening addresses, now count
       preflight of the running server loads the files beside the bind, whenever `node.toml`
       names them, with or without `tls_listen`. The command line does not, because it binds
       nothing and runs as whoever typed it, so the owner rule has no service account to read. The open does not wait for a writer, so a named pipe at the path is refused rather than
-      waited on, and a file over 1 MiB is refused as one that does not parse.
-- [ ] `crates/server/src/tls.rs`: the accept loop, the handshake deadline, the ALPN and
+      waited on. A file over 1 MiB is refused as one that does not parse.
+- [x] `crates/server/src/tls.rs`: the accept loop, the handshake deadline, the ALPN and
       resumption choices, and the close-notify close. A test runs a query over a tokio-rustls
       client against the fixture certificate. A second test holds a client that sends nothing
       after TCP to the handshake deadline. A third test sends a plain DNS message to the TLS port
       and receives no DNS answer. A fourth holds that one TLS connection takes one client permit
-      and one listener slot.
+      and one listener slot. Five more hold the ALPN refusal and the resumption. They
+      also hold the close that waits for the client, the drop at the end of the second, and the
+      flush of the writer. The certificate of these tests comes
+      from rcgen in the test rather than from a file. The fixture files of `ariadne/tests/` are
+      not in this crate, and a transport test wants a handshake rather than a file. `tcp::accept_loop` is the shared accept loop that this task took out of
+      `tcp::serve_bound`.
 - [ ] The listener set of `ariadne/src/listeners.rs` binds `tls_listen` in the preflight and
       serves it after the revision publishes.
 - [ ] The pipeline reads `encrypted_allow_recursion` for `Transport::Tls`, and the feature 02 and
@@ -364,8 +383,9 @@ packaging test, which holds `LimitNOFILE` to four listening addresses, now count
 - [ ] A new manual page, `manual/encrypted-dns.md`. It holds the four entries, a certbot example and
       the router forward of port 853. It also says what an open encrypted listener answers to a
       stranger. The page goes in both tables that list manual pages.
-- [ ] `docs/00-project/03-rfc-index.md`: RFC 7858 moves to `partial` with the first answer. It
-      moves to `done` with the last task above. Where RFC 9325 has no row, it gains one.
+- [ ] `docs/00-project/03-rfc-index.md`: RFC 7858 moves to `partial` with the first answer a
+      listener gives. It moves to `done` with the last task above. The rows of RFC 9325, RFC 7301
+      and RFC 5077 landed with `tls.rs`, which is the code that cites them.
 - [ ] The live check: an Android phone with Private DNS set to the host name gets answers from
       outside the LAN. The query log shows `tls` (needs a public host name and its certificate).
 

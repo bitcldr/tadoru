@@ -128,3 +128,6 @@ Status values: `planned`, `in-progress`, `done`, `partial`.
 | [RFC 6890](https://datatracker.ietf.org/doc/html/rfc6890)                     | Special-Purpose IP Address Registries               | 05     | partial |
 | [PROXY protocol](https://www.haproxy.org/download/1.8/doc/proxy-protocol.txt) | HAProxy PROXY protocol v1 and v2                    | 08     | planned |
 | [RFC 8555](https://datatracker.ietf.org/doc/html/rfc8555)                     | ACME (Automatic Certificate Management Environment) | 08, 09 | planned |
+| [RFC 5077](https://datatracker.ietf.org/doc/html/rfc5077)                     | TLS Session Resumption without Server-Side State    | 08     | partial |
+| [RFC 7301](https://datatracker.ietf.org/doc/html/rfc7301)                     | TLS Application-Layer Protocol Negotiation (ALPN)   | 08     | partial |
+| [RFC 9325](https://datatracker.ietf.org/doc/html/rfc9325)                     | Recommendations for Secure Use of TLS and DTLS      | 08     | partial |
