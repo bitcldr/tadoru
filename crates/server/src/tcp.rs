@@ -10,6 +10,7 @@
 //!
 //! See `docs/01-wire-format-and-transports/06-tcp-transport.md`.
 
+use std::future::Future;
 use std::io;
 use std::net::SocketAddr;
 use std::sync::Arc;
@@ -20,7 +21,7 @@ use pipeline::telemetry;
 use pipeline::{DnsService, QueryContext, Response, Transport};
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
 use tokio::net::TcpListener;
-use tokio::sync::{Semaphore, mpsc};
+use tokio::sync::{OwnedSemaphorePermit, Semaphore, mpsc};
 use tracing::{Instrument, debug, trace_span, warn};
 
 /// How long a connection can sit between queries before we close it
@@ -54,6 +55,76 @@ pub const MAX_CONNECTIONS: usize = 1000;
 /// stops reading, and TCP then stops the peer from sending. That is the
 /// backpressure: no queue grows without bound.
 const MAX_IN_FLIGHT: usize = 100;
+
+/// What one transport changes in the connection loop.
+///
+/// Plain TCP and DNS over TLS run the same loop. They differ in the transport that every query
+/// names, in how long an idle connection stays open, and in how a connection closes
+/// (`08-encrypted-transports/01-dot.md`).
+pub(crate) struct Profile<C> {
+    /// The transport that the query log and every metric label name.
+    pub(crate) transport: Transport,
+    /// How long a connection can sit between queries before it closes (RFC 7766 section 6.2.3).
+    pub(crate) idle_timeout: Duration,
+    /// How a connection that ends in order closes. It receives the whole stream back.
+    ///
+    /// A connection whose writer failed is dropped instead. Its peer stopped reading, so a close
+    /// that writes would wait on it too.
+    pub(crate) close: C,
+}
+
+/// The profile of plain TCP: an idle timeout of 10 seconds, and a close that shuts the write side.
+fn plain<S>() -> Profile<fn(S) -> ShutDown<S>> {
+    Profile {
+        transport: Transport::Tcp,
+        idle_timeout: IDLE_TIMEOUT,
+        close: ShutDown,
+    }
+}
+
+/// The close of plain TCP: a FIN. The peer reads end of file, which is how a plain DNS
+/// connection ends.
+///
+/// A future of its own rather than an `async fn`, because a profile has to name the type of its
+/// close, and the future of an `async fn` has no name.
+struct ShutDown<S>(S);
+
+impl<S: AsyncWrite + Unpin> Future for ShutDown<S> {
+    type Output = ();
+
+    fn poll(
+        mut self: std::pin::Pin<&mut Self>,
+        context: &mut std::task::Context<'_>,
+    ) -> std::task::Poll<()> {
+        // An error here is a peer that went first, and the connection is over either way.
+        std::pin::Pin::new(&mut self.0)
+            .poll_shutdown(context)
+            .map(|_| ())
+    }
+}
+
+/// What a connection holds from its accept to its end.
+///
+/// The client's place under its own connection cap, and one slot of the listener. Both come back
+/// when this drops. A transport that runs a handshake takes both before the handshake starts, so a
+/// refused client costs no handshake, and then passes this to [`serve_admitted`]. Nothing past the
+/// accept admits the connection a second time.
+pub(crate) struct Admission {
+    /// Dropped with this value, which gives the client's place back.
+    _client: pipeline::rate::Permit,
+    /// Dropped with this value, which gives the slot and the gauge back.
+    _slot: Counted,
+}
+
+impl Admission {
+    /// Hold the client's permit and the listener's slot together.
+    pub(crate) fn new(client: pipeline::rate::Permit, slot: OwnedSemaphorePermit) -> Self {
+        Self {
+            _client: client,
+            _slot: Counted::new(slot),
+        }
+    }
+}
 
 /// Run the TCP listener until the task is cancelled.
 pub async fn serve(
@@ -166,6 +237,10 @@ pub async fn serve_bound(
             continue;
         };
 
+        // The gauge and the two permits are held by one value and released when it
+        // drops. A cancelled connection runs no more code, so a release written
+        // after the await would not happen at all.
+        let admission = Admission::new(admitted, permit);
         // The service is cheap to clone and its clones share one socket
         // budget, which is what makes a per-connection copy safe.
         let service = service.clone();
@@ -173,18 +248,15 @@ pub async fn serve_bound(
         // the set grows for the life of the listener, which is the leak a
         // `JoinSet` introduces if nothing ever takes from it.
         while serving.try_join_next().is_some() {}
-        serving.spawn(async move {
-            // The gauge and the slot are held by one value and released when it
-            // drops. A cancelled connection runs no more code, so a release
-            // written after the await would not happen at all.
-            let _counted = Counted::new(permit);
-            let _admitted = admitted;
-            if let Err(error) =
-                serve_connection(stream, client, arrived_on, service, max_udp_payload).await
-            {
-                debug!(%client, %error, "TCP connection ended");
-            }
-        });
+        serving.spawn(serve_admitted(
+            stream,
+            admission,
+            client,
+            arrived_on,
+            service,
+            max_udp_payload,
+            plain(),
+        ));
     }
 }
 
@@ -196,11 +268,11 @@ pub async fn serve_bound(
 /// climbed for the life of the process.
 struct Counted {
     /// Dropped with this value, which is what gives the slot back.
-    _permit: tokio::sync::OwnedSemaphorePermit,
+    _permit: OwnedSemaphorePermit,
 }
 
 impl Counted {
-    fn new(permit: tokio::sync::OwnedSemaphorePermit) -> Self {
+    fn new(permit: OwnedSemaphorePermit) -> Self {
         gauge!(telemetry::TCP_CONNECTIONS).increment(1.0);
         Self { _permit: permit }
     }
@@ -212,27 +284,64 @@ impl Drop for Counted {
     }
 }
 
+/// Serve a connection that holds its admission already, and close it as its profile says.
+///
+/// The admission lives until the close is over, so the connection keeps its slot while it closes.
+pub(crate) async fn serve_admitted<S, C, F>(
+    stream: S,
+    admission: Admission,
+    client: SocketAddr,
+    arrived_on: SocketAddr,
+    service: DnsService,
+    max_udp_payload: u16,
+    profile: Profile<C>,
+) where
+    S: AsyncRead + AsyncWrite + Send + Unpin + 'static,
+    C: FnOnce(S) -> F + Send,
+    F: Future<Output = ()> + Send,
+{
+    let _admission = admission;
+    serve_connection(
+        stream,
+        client,
+        arrived_on,
+        service,
+        max_udp_payload,
+        profile,
+    )
+    .await;
+}
+
 /// Serve one connection.
 ///
 /// The reader and the writer are separate tasks joined by a channel. That is
 /// what lets answers leave out of order: whichever query finishes first sends
 /// first. One writer owns the socket, so no two answers interleave their bytes.
 ///
-/// The writer sends the length prefix and the body as two writes under one
-/// deadline. They are not one vectored write, which the socket does not need
-/// here because only this task writes.
+/// The writer hands the length prefix and the body to the stream as one buffer.
+/// Over TLS, two writes can put the prefix in a TLS record of its own, which shows
+/// an observer where each answer starts. RFC 7858 section 3.3 and RFC 7766
+/// section 8 ask for one write. A stream that takes part of the buffer gets the
+/// rest in a second call, which is what `write_all` does with any buffer.
 ///
-/// The stream is generic so phase 08 can pass a TLS stream to the same code.
-async fn serve_connection<S>(
+/// The stream is generic, so DNS over TLS passes its stream to the same code.
+async fn serve_connection<S, C, F>(
     stream: S,
     client: SocketAddr,
     arrived_on: SocketAddr,
     service: DnsService,
     max_udp_payload: u16,
-) -> io::Result<()>
-where
-    S: AsyncRead + AsyncWrite + Send + 'static,
+    profile: Profile<C>,
+) where
+    S: AsyncRead + AsyncWrite + Send + Unpin + 'static,
+    C: FnOnce(S) -> F + Send,
+    F: Future<Output = ()> + Send,
 {
+    let Profile {
+        transport,
+        idle_timeout,
+        close,
+    } = profile;
     let (mut reader, mut writer) = tokio::io::split(stream);
     // Each answer says whether it is the last this connection sends. A refusal for a client over
     // its rate limit is, and the writer closes after it, so an answer that finished later is not
@@ -244,33 +353,36 @@ where
     // escape the connection limit.
     let mut queries = tokio::task::JoinSet::new();
 
-    let write_side = tokio::spawn(async move {
+    // The writer gives its half back when it ends in order, which is what the close needs. A
+    // writer that failed gives nothing back, and the connection is dropped.
+    //
+    // The writer lives in a set of its own, so a cancelled connection aborts it. A detached task
+    // kept the socket for up to the write timeout after the admission gave its permits back.
+    // Found by review.
+    let mut write_side = tokio::task::JoinSet::new();
+    write_side.spawn(async move {
         while let Some((answer, last)) = pending.recv().await {
-            let Ok(len) = u16::try_from(answer.len()) else {
+            let Some(framed) = frame(&answer) else {
                 // The pipeline keeps every message inside the wire limit, so
                 // this cannot happen. Closing is still safer than sending a
                 // length that means something else.
                 warn!(%client, len = answer.len(), "response too long to frame");
-                return;
+                return None;
             };
-            // The length prefix and the body go out under one deadline, so a
-            // peer cannot hold the connection by reading half an answer.
-            let sent = tokio::time::timeout(WRITE_TIMEOUT, async {
-                writer.write_all(&len.to_be_bytes()).await?;
-                writer.write_all(&answer).await
-            })
-            .await;
+            // The whole answer goes out under one deadline, so a peer cannot
+            // hold the connection by reading half of it.
+            let sent = tokio::time::timeout(WRITE_TIMEOUT, writer.write_all(&framed)).await;
             match sent {
                 Ok(Ok(())) if last => break,
                 Ok(Ok(())) => {}
-                Ok(Err(_)) => return,
+                Ok(Err(_)) => return None,
                 Err(_) => {
                     debug!(%client, "closing a connection that stopped reading");
-                    return;
+                    return None;
                 }
             }
         }
-        let _ = writer.shutdown().await;
+        Some(writer)
     });
 
     // Told by a query whose answer ends the connection, which is a client over its rate limit.
@@ -281,7 +393,7 @@ where
         // A connection with nothing to say is closed rather than held open.
         let mut length = [0u8; 2];
         tokio::select! {
-            read = tokio::time::timeout(IDLE_TIMEOUT, reader.read_exact(&mut length)) => match read {
+            read = tokio::time::timeout(idle_timeout, reader.read_exact(&mut length)) => match read {
                 Ok(Ok(_)) => {}
                 // A closed connection and an idle one both end the loop. Neither is
                 // an error worth reporting.
@@ -316,7 +428,7 @@ where
             let context = QueryContext {
                 client,
                 arrived_on,
-                transport: Transport::Tcp,
+                transport,
                 max_udp_payload,
                 received_at: std::time::Instant::now(),
             };
@@ -324,7 +436,7 @@ where
             let mut answer = Vec::new();
             let outcome = service
                 .handle(&query, context, &mut answer)
-                .instrument(trace_span!("query", %client, transport = "tcp"))
+                .instrument(trace_span!("query", %client, transport = transport.label()))
                 .await;
             match outcome {
                 Response::Answered => {
@@ -349,15 +461,25 @@ where
     }
 
     // Cancel anything still running, then let the writer drain what was already
-    // answered and close the socket.
+    // answered, and close the connection as the transport closes one.
     queries.shutdown().await;
     drop(responses);
-    let _ = write_side.await;
-    Ok(())
+    if let Some(Ok(Some(writer))) = write_side.join_next().await {
+        close(reader.unsplit(writer)).await;
+    }
 }
 
-/// Serve one connection over any stream. Used by the tests, and by phase 08 for
-/// DNS over TLS.
+/// One message with its two-octet length in front (RFC 1035 section 4.2.2), ready for one
+/// write. `None` for a message too long for the length field to say.
+fn frame(message: &[u8]) -> Option<Vec<u8>> {
+    let len = u16::try_from(message.len()).ok()?;
+    let mut framed = Vec::with_capacity(2 + message.len());
+    framed.extend_from_slice(&len.to_be_bytes());
+    framed.extend_from_slice(message);
+    Some(framed)
+}
+
+/// Serve one plain TCP connection over a stream that did not come through the accept loop.
 ///
 /// `arrived_on` is the address the listener that accepted this connection is
 /// bound to. A stream with no socket under it, such as the one the tests use, has
@@ -373,12 +495,23 @@ where
     S: AsyncRead + AsyncWrite + Send + 'static,
 {
     // A stream that did not come through the accept loop is held to the client's connection cap
-    // here instead, so the transport of phase 08 cannot pass round it. Found by review.
+    // here instead, so no caller can pass round it. Found by review.
     let Some(_admitted) = service.admit_connection(client.ip()) else {
         debug!(%client, "refused a stream: the client is at its connection limit");
         return Ok(());
     };
-    serve_connection(stream, client, arrived_on, service, max_udp_payload).await
+    // Pinned here, because the close joins the two halves again and that needs a stream that does
+    // not move. The box keeps this function open to a stream that is not `Unpin`.
+    serve_connection(
+        Box::pin(stream),
+        client,
+        arrived_on,
+        service,
+        max_udp_payload,
+        plain(),
+    )
+    .await;
+    Ok(())
 }
 
 /// Read one length-prefixed message from a stream.
@@ -393,7 +526,7 @@ pub async fn read_message<S: AsyncRead + Unpin>(stream: &mut S) -> io::Result<Ve
     Ok(message)
 }
 
-/// Write one length-prefixed message to a stream.
+/// Write one length-prefixed message to a stream, in one write.
 ///
 /// Used by the tests. The writer task frames its own answers, because it holds
 /// one half of a split stream.
@@ -401,10 +534,9 @@ pub async fn write_message<S: AsyncWrite + Unpin>(
     stream: &mut S,
     message: &[u8],
 ) -> io::Result<()> {
-    let len = u16::try_from(message.len())
-        .map_err(|_| io::Error::new(io::ErrorKind::InvalidInput, "message too long to frame"))?;
-    stream.write_all(&len.to_be_bytes()).await?;
-    stream.write_all(message).await
+    let framed = frame(message)
+        .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidInput, "message too long to frame"))?;
+    stream.write_all(&framed).await
 }
 
 #[cfg(test)]
@@ -525,12 +657,13 @@ mod tests {
         let address: SocketAddr = "192.0.2.1:53535".parse().unwrap();
         let arrived_on: SocketAddr = "192.0.2.53:53".parse().unwrap();
         let task = tokio::spawn(async move {
-            let _ = serve_connection(
+            serve_connection(
                 server,
                 address,
                 arrived_on,
                 DnsService::new().with_zones(zones()),
                 1232,
+                plain(),
             )
             .await;
         });
@@ -555,12 +688,13 @@ mod tests {
             },
         );
         let task = tokio::spawn(async move {
-            let _ = serve_connection(
+            serve_connection(
                 server,
                 "192.0.2.1:53535".parse().unwrap(),
                 "192.0.2.53:53".parse().unwrap(),
                 service,
                 1232,
+                plain(),
             )
             .await;
         });
@@ -756,12 +890,13 @@ mod tests {
         let address: SocketAddr = "192.0.2.1:53535".parse().unwrap();
         let arrived_on: SocketAddr = "192.0.2.53:53".parse().unwrap();
         let task = tokio::spawn(async move {
-            let _ = serve_connection(
+            serve_connection(
                 server,
                 address,
                 arrived_on,
                 DnsService::new().with_zones(zones()),
                 1232,
+                plain(),
             )
             .await;
         });
@@ -781,5 +916,254 @@ mod tests {
             .await
             .expect("the connection task ended")
             .expect("and did not panic");
+    }
+
+    /// A stream that records every write that its inner stream accepted, one entry per call.
+    struct Recording {
+        inner: DuplexStream,
+        writes: Arc<std::sync::Mutex<Vec<Vec<u8>>>>,
+    }
+
+    impl AsyncRead for Recording {
+        fn poll_read(
+            mut self: std::pin::Pin<&mut Self>,
+            context: &mut std::task::Context<'_>,
+            buf: &mut tokio::io::ReadBuf<'_>,
+        ) -> std::task::Poll<io::Result<()>> {
+            std::pin::Pin::new(&mut self.inner).poll_read(context, buf)
+        }
+    }
+
+    impl AsyncWrite for Recording {
+        fn poll_write(
+            mut self: std::pin::Pin<&mut Self>,
+            context: &mut std::task::Context<'_>,
+            buf: &[u8],
+        ) -> std::task::Poll<io::Result<usize>> {
+            let written = std::pin::Pin::new(&mut self.inner).poll_write(context, buf);
+            if let std::task::Poll::Ready(Ok(count)) = &written {
+                self.writes.lock().unwrap().push(buf[..*count].to_vec());
+            }
+            written
+        }
+
+        fn poll_flush(
+            mut self: std::pin::Pin<&mut Self>,
+            context: &mut std::task::Context<'_>,
+        ) -> std::task::Poll<io::Result<()>> {
+            std::pin::Pin::new(&mut self.inner).poll_flush(context)
+        }
+
+        fn poll_shutdown(
+            mut self: std::pin::Pin<&mut Self>,
+            context: &mut std::task::Context<'_>,
+        ) -> std::task::Poll<io::Result<()>> {
+            std::pin::Pin::new(&mut self.inner).poll_shutdown(context)
+        }
+    }
+
+    /// The length field and the whole message reach the stream in one write (RFC 7858 section
+    /// 3.3, RFC 7766 section 8). Over TLS, a write of the length field alone can become a TLS
+    /// record of its own. The test holds the writer rather than the wire, because TCP keeps no
+    /// write boundaries. The stream here takes every buffer whole, so one buffer is one call.
+    #[tokio::test]
+    async fn an_answer_and_its_length_go_out_in_one_write() {
+        let (mut client, server) = tokio::io::duplex(64 * 1024);
+        let writes = Arc::new(std::sync::Mutex::new(Vec::new()));
+        let recording = Recording {
+            inner: server,
+            writes: Arc::clone(&writes),
+        };
+        let task = tokio::spawn(serve_connection(
+            recording,
+            "192.0.2.1:53535".parse().unwrap(),
+            "192.0.2.53:53".parse().unwrap(),
+            DnsService::new().with_zones(zones()),
+            1232,
+            plain(),
+        ));
+
+        write_message(
+            &mut client,
+            &query_bytes(0x5566, b"\x07example\x04test\x00"),
+        )
+        .await
+        .unwrap();
+        let answer = tokio::time::timeout(Duration::from_secs(2), read_message(&mut client))
+            .await
+            .expect("answered in time")
+            .unwrap();
+        drop(client);
+        tokio::time::timeout(Duration::from_secs(2), task)
+            .await
+            .expect("the connection ended")
+            .unwrap();
+
+        let writes = writes.lock().unwrap();
+        let mut framed = u16::try_from(answer.len()).unwrap().to_be_bytes().to_vec();
+        framed.extend_from_slice(&answer);
+        assert_eq!(writes.first(), Some(&framed), "one write held both");
+        assert_eq!(writes.len(), 1, "nothing else was written");
+    }
+
+    /// A connection that holds its admission already is not admitted a second time, and it
+    /// holds one slot of the listener until it ends.
+    ///
+    /// A transport with a handshake takes both before the handshake. With a cap of one connection
+    /// for the client, a second admission refuses the connection it is serving.
+    #[tokio::test]
+    async fn an_admitted_connection_holds_one_permit_and_one_slot() {
+        let service = DnsService::new();
+        service.reload(
+            1,
+            pipeline::Settings {
+                zones: zones(),
+                rates: ariadne_core::RateLimits::off().with_connections(1),
+                ..pipeline::Settings::default()
+            },
+        );
+        let client_address: SocketAddr = "192.0.2.1:53535".parse().unwrap();
+        let slots = Arc::new(Semaphore::new(2));
+        let admission = Admission::new(
+            service.admit_connection(client_address.ip()).unwrap(),
+            Arc::clone(&slots).try_acquire_owned().unwrap(),
+        );
+
+        let (mut client, server) = tokio::io::duplex(64 * 1024);
+        let task = tokio::spawn(serve_admitted(
+            server,
+            admission,
+            client_address,
+            "192.0.2.53:853".parse().unwrap(),
+            service.clone(),
+            1232,
+            plain(),
+        ));
+
+        write_message(
+            &mut client,
+            &query_bytes(0x7788, b"\x07example\x04test\x00"),
+        )
+        .await
+        .unwrap();
+        let answer = tokio::time::timeout(Duration::from_secs(2), read_message(&mut client))
+            .await
+            .expect("the admitted connection was served")
+            .unwrap();
+        assert_eq!(Message::parse(&answer).unwrap().id, 0x7788);
+        assert_eq!(slots.available_permits(), 1, "one slot is held");
+        assert!(
+            service.admit_connection(client_address.ip()).is_none(),
+            "the client's one place is held"
+        );
+
+        drop(client);
+        tokio::time::timeout(Duration::from_secs(2), task)
+            .await
+            .expect("the connection ended")
+            .unwrap();
+        assert_eq!(slots.available_permits(), 2, "the slot came back");
+        assert!(
+            service.admit_connection(client_address.ip()).is_some(),
+            "the client's place came back"
+        );
+    }
+
+    /// The close of the profile receives the stream, and the connection holds its slot until the
+    /// close is over. A TLS close waits up to a second for the client, and the slot is what
+    /// bounds the connections that wait.
+    #[tokio::test]
+    async fn the_slot_is_held_until_the_close_ends() {
+        let service = DnsService::new().with_zones(zones());
+        let client_address: SocketAddr = "192.0.2.1:53535".parse().unwrap();
+        let slots = Arc::new(Semaphore::new(1));
+        let admission = Admission::new(
+            service.admit_connection(client_address.ip()).unwrap(),
+            Arc::clone(&slots).try_acquire_owned().unwrap(),
+        );
+        let (closing, closed) = tokio::sync::oneshot::channel::<()>();
+        let (release, released) = tokio::sync::oneshot::channel::<()>();
+        let profile = Profile {
+            transport: Transport::Tls,
+            idle_timeout: IDLE_TIMEOUT,
+            close: move |stream: DuplexStream| async move {
+                let _ = closing.send(());
+                let _ = released.await;
+                drop(stream);
+            },
+        };
+
+        let (client, server) = tokio::io::duplex(64 * 1024);
+        let task = tokio::spawn(serve_admitted(
+            server,
+            admission,
+            client_address,
+            "192.0.2.53:853".parse().unwrap(),
+            service,
+            1232,
+            profile,
+        ));
+        drop(client);
+
+        tokio::time::timeout(Duration::from_secs(2), closed)
+            .await
+            .expect("the close ran")
+            .unwrap();
+        assert_eq!(
+            slots.available_permits(),
+            0,
+            "the slot is held while it closes"
+        );
+        release.send(()).unwrap();
+        tokio::time::timeout(Duration::from_secs(2), task)
+            .await
+            .expect("the connection ended")
+            .unwrap();
+        assert_eq!(
+            slots.available_permits(),
+            1,
+            "the slot came back after the close"
+        );
+    }
+
+    /// A writer that failed skips the close, because a peer that stopped reading does not read a
+    /// close either. The connection is dropped instead.
+    #[tokio::test(start_paused = true)]
+    async fn a_writer_that_failed_skips_the_close() {
+        let (mut client, server) = tokio::io::duplex(64);
+        let closed = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let ran = Arc::clone(&closed);
+        let profile = Profile {
+            transport: Transport::Tcp,
+            idle_timeout: IDLE_TIMEOUT,
+            close: move |_stream: DuplexStream| async move {
+                ran.store(true, std::sync::atomic::Ordering::SeqCst);
+            },
+        };
+        let task = tokio::spawn(serve_connection(
+            server,
+            "192.0.2.1:53535".parse().unwrap(),
+            "192.0.2.53:53".parse().unwrap(),
+            DnsService::new().with_zones(zones()),
+            1232,
+            profile,
+        ));
+
+        for id in 1..=MAX_IN_FLIGHT as u16 + 10 {
+            if write_message(&mut client, &query_bytes(id, b"\x07example\x04test\x00"))
+                .await
+                .is_err()
+            {
+                break;
+            }
+        }
+        tokio::time::timeout(Duration::from_secs(120), task)
+            .await
+            .expect("the connection task ended")
+            .unwrap();
+        assert!(
+            !closed.load(std::sync::atomic::Ordering::SeqCst),
+            "a connection whose writer timed out was closed in order"
+        );
     }
 }
