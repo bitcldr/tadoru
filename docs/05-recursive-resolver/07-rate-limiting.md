@@ -117,15 +117,17 @@ server's sockets and time. The recursive one costs more, which is what the two r
 
 The in-flight count is the one that bounds a burst. A fixed window lets a client send two
 windows' worth across a boundary, which is twice the rate for one moment. Twice 100 resolutions
-is 12800 queries leaving this server at once. Review found that. A cap of 10 resolutions in flight per client bounds the
-instant cost whatever the window does. It is also cheap to enforce: one
+is 12800 queries leaving this server at once. Review found that. A cap of resolutions in flight per client bounds the
+instant cost whatever the window does. At 100, a walk of 64 queries each is 6400 at once, half of that. It is also cheap to enforce: one
 counter up before a walk and down after it.
 
 The three numbers here are a starting point rather than a measurement. A browser and a laptop
 together ask tens of queries a minute, so 1000 queries covers about a hundred machines behind
 one address. A hundred resolutions a minute is a machine meeting a hundred new names a minute. A browser
-does that on a busy page, and a scanner does it for ever. Ten in flight is more than
-any client needs and far less than this server can hold. `14-benchmark-harness.md` in phase 04
+does that on a busy page, and a scanner does it for ever. The first number was ten in flight, and it
+was too low. One Mac that used this server as its own resolver went past it after a restart. macOS asks
+A, AAAA and HTTPS for each name together, and the cache was empty, so a few page loads held more
+than ten. A hundred covers that burst. `max_concurrent_resolutions` still bounds the whole server. `14-benchmark-harness.md` in phase 04
 is the tool that turns these into measured numbers, and a task below says so.
 
 ### Two keys, not one
@@ -280,7 +282,7 @@ Four settings beside the bypass list:
 # server.toml
 # rate_queries_per_minute = 1000
 # rate_resolutions_per_minute = 100
-# rate_resolutions_in_flight = 10
+# rate_resolutions_in_flight = 100
 # rate_connections = 20
 ```
 

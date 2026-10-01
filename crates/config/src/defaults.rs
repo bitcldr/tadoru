@@ -342,7 +342,7 @@ const SERVER: &str = r#"#: server.toml - how this server resolves.
 #:
 #: Between 0 and 1000.
 
-# rate_resolutions_in_flight = 10
+# rate_resolutions_in_flight = 100
 
 #: How many TCP connections one client address can hold open at once. Five
 #: times as many can be opened in a minute, so opening and closing in a loop
