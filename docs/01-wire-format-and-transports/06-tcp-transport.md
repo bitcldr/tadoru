@@ -54,8 +54,10 @@ Crate: `server`.
   sender (mpsc channel). This is what makes out-of-order natural: whoever finishes
   first sends first.
 - Write half: one task draining the mpsc channel to the socket. One writer means
-  no two answers interleave their bytes. The prefix and the body are two writes
-  under one deadline, not one vectored write.
+  no two answers interleave their bytes. The prefix and the body go out as one
+  buffer in one write, under one deadline (RFC 7766 section 8). Phase 08 made it
+  one write, because over TLS a prefix written alone can become a TLS record of its
+  own (`08-encrypted-transports/01-dot.md`).
 - Backpressure: the mpsc channel is bounded; a connection with too many in-flight
   queries stops being read until responses drain (natural TCP backpressure).
 - Connection budget: a semaphore around accept; over budget, accept-then-close
