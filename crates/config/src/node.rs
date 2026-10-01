@@ -28,6 +28,12 @@ const METRICS_PORT: u16 = 9153;
 /// Where the management API listens when an address names no port.
 const API_PORT: u16 = 8053;
 
+/// Where DNS over TLS listens when an address names no port (RFC 7858 section 3.1).
+const TLS_PORT: u16 = 853;
+
+/// The port of plain DNS, which RFC 7858 section 3.1 forbids to DNS over TLS.
+const PLAIN_PORT: u16 = 53;
+
 /// How many addresses and subnets `allow_recursion` can hold.
 ///
 /// The same number as `bypass` in `blocking.toml`, and for the same reason: every query that
@@ -59,6 +65,28 @@ impl Workers {
     }
 }
 
+/// The two files of the certificate that DNS over TLS presents.
+///
+/// One value for the pair, because one file without the other serves nothing. The paths alone:
+/// the binary reads the files and judges what they hold (`08-encrypted-transports/01-dot.md`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TlsFiles {
+    certificate: std::path::PathBuf,
+    private_key: std::path::PathBuf,
+}
+
+impl TlsFiles {
+    /// The certificate chain, PEM, the leaf first.
+    pub fn certificate(&self) -> &Path {
+        &self.certificate
+    }
+
+    /// The private key of the leaf, PEM.
+    pub fn private_key(&self) -> &Path {
+        &self.private_key
+    }
+}
+
 /// What this machine does, with every value checked.
 ///
 /// The fields are private and the accessors return what is inside. `validate`
@@ -69,7 +97,10 @@ impl Workers {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Node {
     listen: Vec<SocketAddr>,
+    tls_listen: Vec<SocketAddr>,
+    tls_files: Option<TlsFiles>,
     recursion: ariadne_core::Recursion,
+    encrypted_recursion: ariadne_core::Recursion,
     rate_bypass: Vec<ariadne_core::IpNet>,
     ecs_trust: Vec<ariadne_core::IpNet>,
     metrics_listen: Option<SocketAddr>,
@@ -130,6 +161,26 @@ impl Node {
     /// TCP and expects the same server to be there.
     pub fn listen(&self) -> &[SocketAddr] {
         &self.listen
+    }
+
+    /// Where to answer DNS over TLS. TCP alone, and no address here is also in [`Node::listen`].
+    pub fn tls_listen(&self) -> &[SocketAddr] {
+        &self.tls_listen
+    }
+
+    /// The files of the certificate that DNS over TLS presents, or `None` where the file names
+    /// none. Never `None` while [`Node::tls_listen`] holds an address.
+    pub fn tls_files(&self) -> Option<&TlsFiles> {
+        self.tls_files.as_ref()
+    }
+
+    /// Which clients this server resolves for when a query arrives encrypted.
+    ///
+    /// It replaces [`Node::recursion`] for those queries alone. A separate list keeps an open
+    /// encrypted listener from opening the plain ones, where a forged source address turns an
+    /// open resolver into a reflector (`08-encrypted-transports/01-dot.md`).
+    pub fn encrypted_recursion(&self) -> &ariadne_core::Recursion {
+        &self.encrypted_recursion
     }
 
     /// Which clients this server resolves for.
@@ -275,6 +326,42 @@ impl Node {
             }
         };
 
+        let tls_listen = match raw.tls_listen {
+            None => defaults.tls_listen,
+            Some(entries) => tls_addresses(file, &entries, &listen)?,
+        };
+        let tls_files = match (raw.tls_certificate_file, raw.tls_private_key_file) {
+            (None, None) => None,
+            (Some(certificate), Some(private_key)) => Some(TlsFiles {
+                certificate: absolute_path(file, "tls_certificate_file", &certificate)?,
+                private_key: absolute_path(file, "tls_private_key_file", &private_key)?,
+            }),
+            (Some(_), None) => {
+                return Err(ConfigError::invalid(
+                    file,
+                    "tls_private_key_file",
+                    "is missing, and tls_certificate_file names a certificate. A certificate \
+                     serves only with its key, so name both or neither",
+                ));
+            }
+            (None, Some(_)) => {
+                return Err(ConfigError::invalid(
+                    file,
+                    "tls_certificate_file",
+                    "is missing, and tls_private_key_file names a key. A key serves only with \
+                     its certificate, so name both or neither",
+                ));
+            }
+        };
+        if !tls_listen.is_empty() && tls_files.is_none() {
+            return Err(ConfigError::invalid(
+                file,
+                "tls_listen",
+                "names an address, and DNS over TLS needs a certificate. Name \
+                 tls_certificate_file and tls_private_key_file",
+            ));
+        }
+
         // An empty list is a decision and a missing line is not, the same rule the two
         // endpoints below follow. `allow_recursion = []` resolves for nobody, which is a server
         // an operator still uses for its own zones.
@@ -283,6 +370,14 @@ impl Node {
             Some(entries) => {
                 ariadne_core::Recursion::of(client_ranges(file, "allow_recursion", &entries)?)
             }
+        };
+        let encrypted_recursion = match raw.encrypted_allow_recursion {
+            None => defaults.encrypted_recursion,
+            Some(entries) => ariadne_core::Recursion::of(client_ranges(
+                file,
+                "encrypted_allow_recursion",
+                &entries,
+            )?),
         };
         let rate_bypass = match raw.rate_bypass {
             None => defaults.rate_bypass,
@@ -309,7 +404,10 @@ impl Node {
         // Metrics and DNS on one address is two servers wanting one socket. It
         // fails at startup, and whichever loses the race is the one blamed.
         if let Some(metrics) = metrics_listen
-            && listen.contains(&metrics)
+            && listen
+                .iter()
+                .chain(&tls_listen)
+                .any(|dns| overlaps(*dns, metrics))
         {
             return Err(ConfigError::invalid(
                 file,
@@ -326,7 +424,11 @@ impl Node {
             Some(text) => {
                 let address = check::address(file, "api_listen", text, API_PORT)?;
                 check::not_port_zero(file, "api_listen", address)?;
-                if listen.contains(&address) {
+                if listen
+                    .iter()
+                    .chain(&tls_listen)
+                    .any(|dns| overlaps(*dns, address))
+                {
                     return Err(ConfigError::invalid(
                         file,
                         "api_listen",
@@ -336,7 +438,7 @@ impl Node {
                         ),
                     ));
                 }
-                if metrics_listen == Some(address) {
+                if metrics_listen.is_some_and(|metrics| overlaps(metrics, address)) {
                     return Err(ConfigError::invalid(
                         file,
                         "api_listen",
@@ -395,7 +497,10 @@ impl Node {
 
         Ok(Self {
             listen,
+            tls_listen,
+            tls_files,
             recursion,
+            encrypted_recursion,
             rate_bypass,
             ecs_trust,
             metrics_listen,
@@ -419,8 +524,14 @@ impl Default for Node {
     fn default() -> Self {
         Self {
             listen: vec![SocketAddr::from(([127, 0, 0, 1], DEVELOPMENT_PORT))],
+            // No DNS over TLS until the operator names an address and a certificate.
+            tls_listen: Vec::new(),
+            tls_files: None,
             // Loopback and the private ranges, which is the house and nothing outside it.
             recursion: ariadne_core::Recursion::default(),
+            // The same as the plain list. Opening it to a phone outside the house is a decision,
+            // so the default does not make it.
+            encrypted_recursion: ariadne_core::Recursion::default(),
             rate_bypass: Vec::new(),
             ecs_trust: Vec::new(),
             metrics_listen: Some(SocketAddr::from(([127, 0, 0, 1], 9153))),
@@ -511,17 +622,86 @@ fn witness_file(file: &Path, text: &str) -> Result<Option<std::path::PathBuf>, C
     if text.is_empty() {
         return Ok(None);
     }
+    absolute_path(file, "clock_synchronized_file", text).map(Some)
+}
+
+/// A path that `setting` holds, refused where it is relative.
+///
+/// What a relative path names depends on the working directory of the process.
+fn absolute_path(
+    file: &Path,
+    setting: &str,
+    text: &str,
+) -> Result<std::path::PathBuf, ConfigError> {
     let path = std::path::PathBuf::from(text);
     match path.is_absolute() {
-        true => Ok(Some(path)),
+        true => Ok(path),
         false => Err(ConfigError::invalid(
             file,
-            "clock_synchronized_file",
+            setting,
             format!(
                 "{text:?} is not an absolute path, and a relative one names another file from another directory"
             ),
         )),
     }
+}
+
+/// Whether two TCP sockets bound to these addresses want the same port of the same address.
+///
+/// A DNS listener is never a wildcard, but the metrics endpoint and the API can be. A wildcard
+/// holds the port on every address, so `0.0.0.0:853` and `127.0.0.1:853` cannot both be bound.
+/// Either family's wildcard counts for both, because an IPv6 wildcard socket can take IPv4 too.
+fn overlaps(one: SocketAddr, other: SocketAddr) -> bool {
+    one.port() == other.port()
+        && (one.ip() == other.ip() || one.ip().is_unspecified() || other.ip().is_unspecified())
+}
+
+/// `tls_listen`, read and checked: the rules of `listen`, with port 853 as the default.
+///
+/// Port 53 is refused, because RFC 7858 section 3.1 keeps plain DNS off every port of DNS over
+/// TLS. An entry in `listen` is refused, because one TCP port cannot be plain and encrypted.
+fn tls_addresses(
+    file: &Path,
+    entries: &[String],
+    plain: &[SocketAddr],
+) -> Result<Vec<SocketAddr>, ConfigError> {
+    let setting = "tls_listen";
+    let mut addresses = Vec::with_capacity(entries.len());
+    for entry in entries {
+        let address = check::address(file, setting, entry, TLS_PORT)?;
+        check::not_a_wildcard(file, setting, address)?;
+        check::not_mapped_ipv4(file, setting, address)?;
+        check::not_port_zero(file, setting, address)?;
+        if address.port() == PLAIN_PORT {
+            return Err(ConfigError::invalid(
+                file,
+                setting,
+                format!(
+                    "{address} is on port 53, which carries plain DNS. DNS over TLS takes \
+                     another port, 853 by default"
+                ),
+            ));
+        }
+        if plain.contains(&address) {
+            return Err(ConfigError::invalid(
+                file,
+                setting,
+                format!(
+                    "{address} is also in listen, and one TCP port is plain or encrypted, \
+                     not both"
+                ),
+            ));
+        }
+        if addresses.contains(&address) {
+            return Err(ConfigError::invalid(
+                file,
+                setting,
+                format!("{address} is named twice, and it can be bound once"),
+            ));
+        }
+        addresses.push(address);
+    }
+    Ok(addresses)
 }
 
 /// The domain value back in the shape of the file, every field written.
@@ -700,6 +880,23 @@ impl From<&Node> for raw::Node {
     fn from(node: &Node) -> Self {
         Self {
             listen: Some(node.listen.iter().map(ToString::to_string).collect()),
+            tls_listen: Some(node.tls_listen.iter().map(ToString::to_string).collect()),
+            // No default, so the default file names the pair in prose and writes no key.
+            tls_certificate_file: node
+                .tls_files
+                .as_ref()
+                .map(|files| files.certificate.display().to_string()),
+            tls_private_key_file: node
+                .tls_files
+                .as_ref()
+                .map(|files| files.private_key.display().to_string()),
+            encrypted_allow_recursion: Some(
+                node.encrypted_recursion
+                    .allowed()
+                    .iter()
+                    .map(ToString::to_string)
+                    .collect(),
+            ),
             allow_recursion: Some(
                 node.recursion
                     .allowed()
@@ -813,6 +1010,177 @@ mod tests {
     fn the_worker_range_is_tested_at_both_ends() {
         assert!(parse("udp_workers = 256").is_ok());
         assert!(parse("udp_workers = 257").is_err());
+    }
+
+    const CERTIFICATE: &str = r#"
+        tls_certificate_file = "/etc/ariadne/tls/chain.pem"
+        tls_private_key_file = "/etc/ariadne/tls/key.pem"
+    "#;
+
+    /// A TLS address with its two files reaches the domain type, and a missing port is 853.
+    #[test]
+    fn a_tls_listener_with_its_files_is_read() {
+        let node = parse(&format!(
+            r#"tls_listen = ["192.168.1.2", "[2001:db8::2]:8853"]{CERTIFICATE}"#
+        ))
+        .unwrap();
+        assert_eq!(
+            node.tls_listen(),
+            [
+                "192.168.1.2:853".parse().unwrap(),
+                "[2001:db8::2]:8853".parse().unwrap()
+            ]
+        );
+        let files = node.tls_files().unwrap();
+        assert_eq!(files.certificate(), Path::new("/etc/ariadne/tls/chain.pem"));
+        assert_eq!(files.private_key(), Path::new("/etc/ariadne/tls/key.pem"));
+        assert!(parse("").unwrap().tls_listen().is_empty());
+        assert!(parse("").unwrap().tls_files().is_none());
+    }
+
+    /// Each refusal of the Configuration section of `08-encrypted-transports/01-dot.md`, by the
+    /// words its message carries.
+    #[test]
+    fn what_a_tls_listener_refuses() {
+        let refused = |text: &str, words: &str| {
+            let error = parse(text).expect_err(text);
+            assert!(error.to_string().contains(words), "{text}: {error}");
+        };
+        let with = |listen: &str| format!("\ntls_listen = [{listen}]{CERTIFICATE}");
+
+        refused(&with(r#""dns.example.net""#), "is not an address");
+        refused(&with(r#""0.0.0.0""#), "tls_listen");
+        refused(&with(r#""192.168.1.2:0""#), "tls_listen");
+        refused(&with(r#""::ffff:192.168.1.2""#), "tls_listen");
+        refused(&with(r#""192.168.1.2:53""#), "port 53");
+        refused(&with(r#""192.168.1.2", "192.168.1.2:853""#), "named twice");
+        refused(
+            &format!(
+                r#"listen = ["192.168.1.2:8853"]{}"#,
+                with(r#""192.168.1.2:8853""#)
+            ),
+            "also in listen",
+        );
+        // Another port of the same address is another socket, so it stays.
+        assert!(
+            parse(&format!(
+                r#"listen = ["192.168.1.2:53"]{}"#,
+                with(r#""192.168.1.2""#)
+            ))
+            .is_ok()
+        );
+        refused(
+            &format!(
+                r#"metrics_listen = "192.168.1.2:853"{}"#,
+                with(r#""192.168.1.2""#)
+            ),
+            "metrics_listen",
+        );
+        refused(
+            &format!(
+                r#"api_listen = "192.168.1.2:853"{}"#,
+                with(r#""192.168.1.2""#)
+            ),
+            "api_listen",
+        );
+        // A wildcard holds the port on every address, so it cannot be bound beside a listener.
+        refused(
+            &format!(
+                r#"metrics_listen = "0.0.0.0:853"{}"#,
+                with(r#""127.0.0.1""#)
+            ),
+            "metrics_listen",
+        );
+        refused(
+            &format!(r#"api_listen = "[::]:853"{}"#, with(r#""127.0.0.1""#)),
+            "api_listen",
+        );
+        refused(
+            r#"
+            listen = ["127.0.0.1:9153"]
+            metrics_listen = "0.0.0.0:9153"
+            "#,
+            "metrics_listen",
+        );
+        refused(
+            r#"
+            metrics_listen = "0.0.0.0:8053"
+            api_listen = "127.0.0.1:8053"
+            "#,
+            "api_listen",
+        );
+        assert!(
+            parse(&format!(
+                r#"metrics_listen = "0.0.0.0:9153"{}"#,
+                with(r#""127.0.0.1""#)
+            ))
+            .is_ok()
+        );
+    }
+
+    /// The files go as a pair, a listener needs them, and a relative path names a file nobody
+    /// meant.
+    #[test]
+    fn what_the_certificate_files_refuse() {
+        let refused = |text: &str, words: &str| {
+            let error = parse(text).expect_err(text);
+            assert!(error.to_string().contains(words), "{text}: {error}");
+        };
+        refused(
+            r#"tls_certificate_file = "/etc/ariadne/tls/chain.pem""#,
+            "tls_private_key_file",
+        );
+        refused(
+            r#"tls_private_key_file = "/etc/ariadne/tls/key.pem""#,
+            "tls_certificate_file",
+        );
+        refused(r#"tls_listen = ["192.168.1.2"]"#, "needs a certificate");
+        refused(
+            r#"
+            tls_certificate_file = "chain.pem"
+            tls_private_key_file = "/etc/ariadne/tls/key.pem"
+            "#,
+            "not an absolute path",
+        );
+        let error = parse(
+            r#"
+            tls_certificate_file = "/etc/ariadne/tls/chain.pem"
+            tls_private_key_file = "key.pem"
+            "#,
+        )
+        .unwrap_err();
+        assert!(
+            error.to_string().contains("tls_private_key_file"),
+            "{error}"
+        );
+        assert!(
+            error.to_string().contains("not an absolute path"),
+            "{error}"
+        );
+        // The files alone are accepted. They serve nothing until an address names them.
+        assert!(parse(CERTIFICATE).unwrap().tls_files().is_some());
+    }
+
+    /// The encrypted list starts where the plain one does and is written apart from it.
+    #[test]
+    fn the_encrypted_recursion_list_is_its_own() {
+        let node = parse("").unwrap();
+        assert_eq!(node.encrypted_recursion(), node.recursion());
+
+        let node = parse(r#"encrypted_allow_recursion = ["0.0.0.0/0", "::/0"]"#).unwrap();
+        assert!(
+            node.encrypted_recursion()
+                .allows("203.0.113.5".parse().unwrap())
+        );
+        assert!(
+            !node.recursion().allows("203.0.113.5".parse().unwrap()),
+            "the plain list keeps its default"
+        );
+        let error = parse(r#"encrypted_allow_recursion = ["10.0.0.1/8"]"#).unwrap_err();
+        assert!(
+            error.to_string().contains("encrypted_allow_recursion"),
+            "{error}"
+        );
     }
 
     /// A first start resolves for the house, and for nobody on the internet.
