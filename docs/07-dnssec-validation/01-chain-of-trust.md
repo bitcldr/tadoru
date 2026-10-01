@@ -629,8 +629,12 @@ Each set is judged on its own:
   enough (RFC 6840 section 5.4).
 - **An unsigned set.** Its zone needs a link, and the mode says which zone that is. In the walk it is
   the zone the server answered for. A forwarded reply does not name one. So the forwarding driver asks
-  `owner SOA`, and the SOA record in the answer or the authority section names the apex. A false apex
-  proves nothing, because the next step establishes it. A name that is not a cut comes back
+  `owner SOA`, and the SOA record in the answer or the authority section names the apex. Where the
+  owner is a CNAME, the forwarder follows it. The SOA in that reply then belongs to the zone at the
+  end of the chain. No CNAME owner is a zone apex (RFC 1034 section 3.6.2). So where the reply holds
+  a CNAME at the name asked, Chase asks one label up. Without that step every unsigned alias whose
+  chain leaves its zone was `Unresolvable`, which is a SERVFAIL with no error code. `www.msn.com`
+  found it. A false apex proves nothing, because the next step establishes it. A name that is not a cut comes back
   `Inside`, and Chase goes up to the real apex. A Secure zone makes the set
   `Bogus(Fault::RrsigsMissing)`. An Insecure zone makes it Insecure. A server of a Secure zone can
   also serve an unsigned child and answer for it with AA set. So in the walk, where the zone asked is
