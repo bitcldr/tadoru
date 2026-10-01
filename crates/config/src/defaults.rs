@@ -98,6 +98,28 @@ const NODE: &str = r#"#: node.toml - what this machine does.
 
 # listen = ["127.0.0.1:5300"]
 
+#: Where to answer DNS over TLS, on TCP for every entry. An address with a port
+#: after it, or without one to use 853. A phone set to use this server as its
+#: Private DNS speaks this, and nothing else.
+#:
+#: The rules of listen apply here too. Port 53 is refused, because that port
+#: carries plain DNS. An address and port that listen also names is refused,
+#: because one TCP port is plain or encrypted, not both.
+#:
+#: Empty by default. An address here needs a certificate, in two settings that
+#: have no default and so are not written below. tls_certificate_file is the
+#: certificate chain as a PEM file, the leaf first, and tls_private_key_file is
+#: the key of that leaf as a PEM file. Both take an absolute path, and one
+#: without the other is refused. For example:
+#:
+#:     tls_certificate_file = "/etc/letsencrypt/live/dns.example.net/fullchain.pem"
+#:     tls_private_key_file = "/etc/letsencrypt/live/dns.example.net/privkey.pem"
+#:
+#: The server reads both files in place. It never copies the key, so a backup of
+#: the server does not hold it.
+
+# tls_listen = []
+
 #: Which clients this server resolves for. An address or a subnet per entry, and
 #: a query from anywhere else is answered REFUSED with the RA bit clear.
 #:
@@ -118,6 +140,28 @@ const NODE: &str = r#"#: node.toml - what this machine does.
 #: answers its own zones alone.
 
 # allow_recursion = [
+#   "127.0.0.0/8",
+#   "::1",
+#   "10.0.0.0/8",
+#   "172.16.0.0/12",
+#   "192.168.0.0/16",
+#   "169.254.0.0/16",
+#   "fe80::/10",
+#   "fc00::/7",
+# ]
+
+#: Which clients this server resolves for when a query arrives over TLS. It
+#: replaces allow_recursion for those queries, and it reads the same entries.
+#:
+#: The default is the same as that of allow_recursion. A phone outside the house
+#: arrives from an address nobody knows in advance, so it needs this list to be
+#: ["0.0.0.0/0", "::/0"]. That gives any stranger who connects the resolver, the
+#: blocking and the local zones. The rate limits still apply. A forged source
+#: address cannot reach this list, because TLS needs the TCP handshake first.
+#:
+#: Up to 64 entries.
+
+# encrypted_allow_recursion = [
 #   "127.0.0.0/8",
 #   "::1",
 #   "10.0.0.0/8",
@@ -1301,7 +1345,9 @@ mod tests {
         // added to a raw type and left `None` in `From` never reaches the text,
         // so it matches a file that never documents it. Counting the settings
         // makes adding one a deliberate act. Update the numbers when you do.
-        assert_eq!(keys(&uncomment(ConfigFile::Node.default_text())).len(), 13);
+        // `tls_certificate_file` and `tls_private_key_file` are not among the 15, for the reason
+        // `root_hints` gives below: they have no default, so the file names them in prose.
+        assert_eq!(keys(&uncomment(ConfigFile::Node.default_text())).len(), 15);
         // `root_hints` is not among the 41. Its default is the list built into the server, which
         // has no spelling in the file, so the file documents it in prose and `From` leaves it out.
         // That is the blind spot above, taken on purpose, and the manual's row for it is held by
