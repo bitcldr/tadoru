@@ -1597,8 +1597,9 @@ impl DnsService {
             .turned_off
     }
 
-    /// Remove what `flush` asks for from the three stores: the answer cache, the tailored answers,
-    /// and the zone cuts of the walk in force (`06-advanced-cache/04-cache-api.md`).
+    /// Remove what `flush` asks for from every store: the answer cache and its spans, the tailored
+    /// answers, the zone cuts of the walk in force, and the links of the chains of trust
+    /// (`06-advanced-cache/04-cache-api.md`).
     ///
     /// One load of the policy, because only the policy knows which delegation store is current: the
     /// binary replaces it where its budget or its hints change. The forwarding mode has no walk, so
@@ -1608,8 +1609,11 @@ impl DnsService {
         // removal and goes with it. And once more after, below.
         self.flushes.moved();
         let policy = self.policy.load();
+        // The cache holds the answers and the spans, and it counts both.
+        let removed = self.cache.flush(flush);
         let flushed = cached::Flushed {
-            answers: self.cache.flush(flush),
+            answers: removed.answers,
+            spans: removed.spans,
             tailored: self.scoped.flush(flush),
             delegations: policy
                 .settings
@@ -1631,6 +1635,7 @@ impl DnsService {
             (cache::telemetry::STORE_TAILORED, flushed.tailored),
             (cache::telemetry::STORE_DELEGATIONS, flushed.delegations),
             (cache::telemetry::STORE_LINKS, flushed.links),
+            (cache::telemetry::STORE_SPANS, flushed.spans),
         ] {
             counter!(cache::telemetry::FLUSHED, "store" => store).increment(count as u64);
         }
@@ -1647,7 +1652,8 @@ impl DnsService {
     /// One load of the policy gives the generation, the walk and both privacy switches, the same
     /// reading a query row takes. With `store_names` off no label below is listed, because a browse
     /// never names a name the caller did not send. With `store_clients` off no tailored answer
-    /// names its network, because that network comes from a client's address.
+    /// names its network, because that network comes from a client's address. The totals count
+    /// the span store as well, which holds nothing at one name that a browse can list.
     pub fn survey(&self, name: &Name<'_>, page: &cached::Page, now: Instant) -> cached::Survey {
         let policy = self.policy.load();
         let settings = &policy.settings;
@@ -1705,6 +1711,7 @@ impl DnsService {
                 answers: answers.totals,
                 tailored: tailored_totals,
                 delegations: delegation_totals,
+                spans: self.cache.span_totals(policy.cache_generation),
             },
         }
     }
@@ -21172,6 +21179,42 @@ mod tests {
                 0,
                 "a flush is not an eviction"
             );
+        }
+
+        /// The totals of a browse count the span store, and a flush of a name in a zone counts the
+        /// zone that lost its spans.
+        #[test]
+        fn a_browse_and_a_flush_count_the_spans() {
+            let tally = Tally::default();
+            let runtime = tokio::runtime::Builder::new_current_thread()
+                .enable_all()
+                .build()
+                .expect("a runtime");
+            metrics::with_local_recorder(&tally, || {
+                runtime.block_on(async {
+                    let (local, _, anchor) = signed_denying().await;
+                    let service = DnsService::new().built_with(Settings {
+                        forwarding: Forwarding::to(vec![Upstream::udp([local])]),
+                        dnssec: Some(validating(anchor)),
+                        ..settings()
+                    });
+                    let nx = query_for(b"\x02nx\x07example\x00", RecordType::A);
+                    assert_eq!(answer_from(&service, &nx).await.rcode(), Rcode::NXDOMAIN);
+                    let now = Instant::now();
+                    let before = service.survey(&Name::root(), &page(100, None), now);
+                    assert_eq!(before.totals.spans.zones, 1, "{:?}", before.totals);
+                    assert_eq!(before.totals.spans.older, 0);
+                    assert!(before.totals.spans.bytes > 0);
+
+                    let flushed = service.flush(&Flush::Name(at("www.example")));
+                    assert_eq!(flushed.spans, 1, "{flushed:?}");
+                    let after = service.survey(&Name::root(), &page(100, None), now);
+                    assert_eq!(after.totals.spans.zones, 0);
+                    assert_eq!(after.totals.spans.bytes, 0);
+                });
+            });
+            use cache::telemetry as t;
+            assert_eq!(tally.of(t::FLUSHED, Some(("store", t::STORE_SPANS))), 1);
         }
     }
 

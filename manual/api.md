@@ -1311,6 +1311,7 @@ curl -s -X POST --unix-socket $S -H "$A" \
     "answers": 3,
     "delegations": 1,
     "links": 2,
+    "spans": 1,
     "tailored": 1
   }
 }
@@ -1662,6 +1663,7 @@ How much each store holds, whole.
 | --- | --- | --- | --- |
 | `answers` | [`AnswerTotals`](#schema-answertotals) | yes |  |
 | `delegations` | [`CutTotals`](#schema-cuttotals) | yes |  |
+| `spans` | [`SpanTotals`](#schema-spantotals) | yes |  |
 | `tailored` | [`TailoredTotals`](#schema-tailoredtotals) | yes |  |
 
 <a id="schema-cacheview"></a>
@@ -1885,6 +1887,7 @@ How much a flush removed from each store.
 | `answers` | integer | yes | Names of the answer cache, of every configuration, and names above that lost a denial. |
 | `delegations` | integer | yes | Zone cuts. |
 | `links` | integer | yes | Links of the chains of trust, which is what the signature check proved about a zone. |
+| `spans` | integer | yes | Zones that lost the ranges of names that their checked denials prove absent. |
 | `tailored` | integer | yes | Answers stored for one client network. |
 
 <a id="schema-forward"></a>
@@ -2341,6 +2344,19 @@ them said "224,572 rules" beside "the publisher declares 480 minutes" for two di
 | `origin` | string | yes | Where it reads from now: the URL, or the path inside the config root. |
 | `serving` | [`Serving`](#schema-serving) | no |  |
 | `state` | string | yes | What this source is serving: `ok`, `refused` or `empty`. `ok` means a set of its rules is answering queries. `refused` means it is serving nothing and a gate refused the body it read, which is the case an operator can decide about. `empty` is every other way of serving nothing: a source nothing has read yet, one whose host did not answer, and one whose body this build could not read. `last_attempt` says which. |
+
+<a id="schema-spantotals"></a>
+
+### SpanTotals
+
+How much the store of checked denials holds: the ranges of names that a signed NSEC or NSEC3
+record proves absent.
+
+| Field | Type | Required | Description |
+| --- | --- | --- | --- |
+| `bytes` | integer | yes |  |
+| `older` | integer | yes | Zones of an older configuration, which no lookup reaches. They stay until the bound of the store removes them. |
+| `zones` | integer | yes | Zones of the configuration running now that hold ranges. A zone counts once for each route that proved its ranges: the ordinary upstreams or the walk, and each `[[forward]]` entry. With `aggressive_nsec` off, a lookup that was in flight at the change can still leave one zone here. No answer reads it. |
 
 <a id="schema-stillstored"></a>
 
