@@ -63,8 +63,9 @@ own initiative.
 
 1. **Make the change.** Code, plus the doc updates the change requires: ticked
    tasks, ADRs, the status table. "Keep docs up to date" below lists them.
-2. **Verify it.** Run `cargo test`, `cargo clippy --all-targets`, and
-   `cargo fmt --all -- --check`. Fix what they find.
+2. **Verify it.** Run `cargo test`, `RUSTFLAGS="-D warnings" cargo clippy --all-targets`,
+   and `cargo fmt --all -- --check`. Fix what they find. Clippy passes only with no
+   warning anywhere in the workspace, including a warning in code you did not touch.
 3. **Have Codex review it as a judge.** Give it the actual diff or file list. Ask
    it to find what is wrong or fragile, not to approve. Fix what is valid, and
    say plainly which findings you rejected and why.
@@ -184,13 +185,17 @@ names a type or a function keeps that name as it is written in the code.
 cargo build              # build everything
 cargo test               # run all tests
 cargo test -p dns-proto  # tests for one crate
-cargo clippy --all-targets
+RUSTFLAGS="-D warnings" cargo clippy --all-targets   # the way CI runs it
 cargo fmt --all          # required before committing
 cargo run                # run the server
 ```
 
-Verify with all three of `cargo test`, `cargo clippy --all-targets`, and
-`cargo fmt --all -- --check` before considering a change finished. CI runs the
+Verify with all three of `cargo test`, `RUSTFLAGS="-D warnings" cargo clippy --all-targets`,
+and `cargo fmt --all -- --check` before considering a change finished. CI sets
+`RUSTFLAGS: -D warnings`, so every clippy warning fails the build. Run clippy the same
+way. A plain `cargo clippy` prints a warning and passes, and a new toolchain adds
+lints, so a warning that is not yours still fails the next push. Fix it in the same
+change, or in a commit before it. Never push with a clippy warning. CI runs the
 same three on every push, plus a one-minute smoke fuzz per target
 (`.github/workflows/`). Two jobs are scheduled nightly instead: a longer fuzz run
 per target, and a fetch of the four published blocklists that holds the reader to
