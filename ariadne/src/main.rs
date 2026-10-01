@@ -902,6 +902,7 @@ fn report_cache_size(runtime: &tokio::runtime::Handle, cache: std::sync::Arc<cac
             {
                 gauge!(cache_telemetry::ENTRIES).set(cache.len() as f64);
                 gauge!(cache_telemetry::BYTES).set(cache.accounted_bytes() as f64);
+                gauge!(cache_telemetry::SPAN_BYTES).set(cache.span_bytes() as f64);
             }
         }
     });

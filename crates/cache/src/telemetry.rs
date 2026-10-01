@@ -120,6 +120,15 @@ pub const STORE_LINKS: &str = "links";
 /// apart from the resident bytes an operating system reports.
 pub const BYTES: &str = "dns_cache_accounted_bytes";
 
+/// Answers that the spans of proven denials made, labelled by `kind`: `nxdomain`, `nodata` or
+/// `wildcard` (RFC 8198, `07-dnssec-validation/03-denial-of-existence.md`). Apart from [`HITS`],
+/// because the answer cache held nothing under the name asked.
+pub const SYNTHESIZED: &str = "dns_cache_synthesized_total";
+
+/// Bytes the span store accounts for, apart from [`BYTES`]. The same accounted number, which
+/// counts what the spans point at and not the allocator's own overhead.
+pub const SPAN_BYTES: &str = "dns_cache_span_bytes";
+
 #[cfg(test)]
 #[allow(clippy::unwrap_used, clippy::expect_used)]
 mod tests {
@@ -141,6 +150,7 @@ mod tests {
         RESTORED,
         FLUSHES,
         FLUSHED,
+        SYNTHESIZED,
     ];
     const ALL: &[&str] = &[
         HITS,
@@ -162,6 +172,8 @@ mod tests {
         FLUSHED,
         ENTRIES,
         BYTES,
+        SYNTHESIZED,
+        SPAN_BYTES,
     ];
 
     #[test]
@@ -177,7 +189,13 @@ mod tests {
             assert!(name.ends_with("_total"), "{name} is a counter");
         }
         // A gauge is a number that goes up and down, so it carries no `_total`.
-        for name in [ENTRIES, BYTES, SNAPSHOT_BYTES, SNAPSHOT_LAST_WRITE] {
+        for name in [
+            ENTRIES,
+            BYTES,
+            SNAPSHOT_BYTES,
+            SNAPSHOT_LAST_WRITE,
+            SPAN_BYTES,
+        ] {
             assert!(!name.ends_with("_total"), "{name} is a gauge");
         }
     }
@@ -231,5 +249,7 @@ mod tests {
         );
         assert_eq!(SNAPSHOT_REFUSED, "dns_cache_snapshot_refused_total");
         assert_eq!(RESTORED, "dns_cache_restored_total");
+        assert_eq!(SYNTHESIZED, "dns_cache_synthesized_total");
+        assert_eq!(SPAN_BYTES, "dns_cache_span_bytes");
     }
 }
