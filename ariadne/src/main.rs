@@ -1393,8 +1393,8 @@ fn cache_policy(settings: &config::Server) -> (TtlLimits, cache::StaleLimits, us
 /// served a moment later.
 /// The refusals that belong to this node rather than to a generation.
 ///
-/// Two of them, and both read a node-local setting. `api_listen` is refused whatever it says, until
-/// the transports carry TLS (ADR-018). And a `[[forward]]` whose destination is one of this machine's
+/// Each reads a node-local setting. `api_listen` is refused whatever it says, until
+/// the transports carry TLS (ADR-018). `tls_listen` is refused until its listener is built. And a `[[forward]]` whose destination is one of this machine's
 /// own listeners is refused, because a query for that suffix would come back here and wait for
 /// itself (`04-blocking-and-first-deploy/12-reverse-forwarding.md`).
 ///
@@ -1414,6 +1414,14 @@ pub(crate) fn node_refusals(
 ) -> Result<(), String> {
     if let Some(address) = node.api_listen() {
         return Err(api::refuse_tcp_without_authentication(address));
+    }
+    // Until the TLS listener of `08-encrypted-transports/01-dot.md` lands. A setting the server
+    // accepts and does not serve is a phone that gets no answer and a log that says nothing.
+    if let Some(address) = node.tls_listen().first() {
+        return Err(format!(
+            "node.toml: tls_listen names {address}, and this build does not serve DNS over TLS \
+             yet. Remove tls_listen"
+        ));
     }
     not_held(node.outbound_addresses())?;
     config::cross_file::no_forward_points_here(config_root, server, node)
@@ -1935,6 +1943,15 @@ mod tests {
             node_refusals(root, &server, &node).is_err(),
             "api_listen is refused whatever it says"
         );
+
+        // A TLS address is refused until its listener exists, rather than accepted and not served.
+        let (node, server) = checked(
+            "tls_listen = [\"127.0.0.1:8853\"]\ntls_certificate_file = \"/c.pem\"\n\
+             tls_private_key_file = \"/k.pem\"\n",
+            "# nothing\n",
+        );
+        let refusal = node_refusals(root, &server, &node).expect_err("tls_listen is refused");
+        assert!(refusal.contains("tls_listen"), "{refusal}");
     }
 
     /// A source address this machine does not hold is refused where the generation activates, and

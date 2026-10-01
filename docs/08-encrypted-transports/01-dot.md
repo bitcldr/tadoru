@@ -113,11 +113,21 @@ a host.
 `tls_listen` takes the same entries as `listen`. A name, a wildcard address and port zero are
 refused, for the reasons of `04-blocking-and-first-deploy/11-first-deploy-safety.md`. Port 53 is
 refused as well, by RFC 7858 section 3.1. One TCP port cannot be plain and encrypted at once. So an
-address and port in both `listen` and `tls_listen` is refused.
+address and port in both `listen` and `tls_listen` is refused. The same address on another port is
+another socket, and it stays. `metrics_listen` and `api_listen` cannot take an address of
+`tls_listen`, for the reason they cannot take one of `listen`. Either of the two can be a wildcard,
+and a wildcard holds its port on every address. So a wildcard on the port of a DNS listener is
+refused as well, for `listen` and `tls_listen` alike.
 
 A non-empty `tls_listen` needs both files. A revision that names one file without the other, or
 `tls_listen` without the files, is refused. Feature 06 relaxes the second rule, because ACME then
-supplies the certificate.
+supplies the certificate. The two files without an address are accepted, and they serve nothing.
+Each path must be absolute, the rule of `clock_synchronized_file`, because a relative path names a
+file by the working directory of the process.
+
+`config` holds the pair as one `TlsFiles` value, `Option<TlsFiles>` on the node. One file without
+the other has no value to be, so no later code tests for it. The default file names the two in
+prose and writes no line for them, because neither has a default.
 
 A path is not a secret, so the paths live in the configuration. The key itself never enters a
 TOML file, so ADR-012 rule 5 holds. But rule 5 also puts every secret under the state root, and
@@ -318,10 +328,12 @@ packaging test, which holds `LimitNOFILE` to four listening addresses, now count
       passes what it uses today, so its tests stay as they are. A test holds that a connection
       through the entry point takes one client permit and one listener slot. The same test over
       TLS belongs to the `tls.rs` task, because no TLS listener exists before it.
-- [ ] `node.toml` reads `tls_listen`, `tls_certificate_file`, `tls_private_key_file` and
+- [x] `node.toml` reads `tls_listen`, `tls_certificate_file`, `tls_private_key_file` and
       `encrypted_allow_recursion`, with the refusals of the Configuration section.
       `manual/configuration.md` gains all four in the same commit. `raw::Node` feeds the API
-      schema, so `manual/api.md` is regenerated in that commit too.
+      schema, so `manual/api.md` is regenerated in that commit too. Until the listener task
+      lands, the preflight of the binary refuses a non-empty `tls_listen`, so a setting that the
+      server accepts is never one it ignores. The listener task removes that refusal.
 - [ ] `ariadne/src/certificates.rs` loads and checks the files, with a test for each of the five
       refusals. Fixtures with a 2047-bit and a 2048-bit RSA key hold the boundary of the fifth.
       The test certificates are PEM fixtures in `ariadne/tests/fixtures/tls/`, made once
