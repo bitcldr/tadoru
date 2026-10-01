@@ -1,0 +1,37 @@
+#!/bin/sh
+# Make the TLS test certificates and keys in the working directory. The tests run this into a
+# temporary directory, because a private key in the repository trips the secret scanner.
+# Needs OpenSSL 3 and python3.
+set -eu
+here=$(dirname "$0")
+days=3650
+name=dns.example.test
+openssl req -x509 -newkey ec -pkeyopt ec_paramgen_curve:P-256 -nodes \
+  -keyout ca.key -out ca.crt -days $days -subj "/CN=Ariadne test CA" \
+  -addext "basicConstraints=critical,CA:TRUE" -addext "keyUsage=critical,keyCertSign"
+# A leaf named $1, signed by the CA. With $2, a new key of that kind. Without, the key in $1.key.
+leaf() {
+  if [ $# -gt 1 ]; then
+    openssl req -new -newkey "$2" ${3:+-pkeyopt "$3"} -nodes -keyout "$1.key" \
+      -out "$1.csr" -subj "/CN=$name"
+  else
+    openssl req -new -key "$1.key" -out "$1.csr" -subj "/CN=$name"
+  fi
+  printf 'basicConstraints=critical,CA:FALSE\nsubjectAltName=DNS:%s\nextendedKeyUsage=serverAuth\n' \
+    "$name" > "$1.ext"
+  openssl x509 -req -in "$1.csr" -CA ca.crt -CAkey ca.key -days $days \
+    -extfile "$1.ext" -out "$1.leaf"
+  cat "$1.leaf" ca.crt > "$1.crt"
+  rm "$1.csr" "$1.ext" "$1.leaf"
+}
+leaf p256 ec ec_paramgen_curve:P-256
+leaf p521 ec ec_paramgen_curve:P-521
+leaf rsa-2048 rsa:2048
+openssl pkey -in rsa-2048.key -traditional -out rsa-2048-pkcs1.key
+# OpenSSL makes a 2047-bit key from primes of 1024 and 1023 bits, which ring refuses for the
+# prime. This key has two 1024-bit primes, so ring takes it, and the server's own floor refuses it.
+python3 "$here/rsa-2047.py" > rsa-2047.cnf
+openssl asn1parse -genconf rsa-2047.cnf -out rsa-2047.der -noout
+openssl pkey -inform DER -in rsa-2047.der -out rsa-2047.key
+rm rsa-2047.cnf rsa-2047.der
+leaf rsa-2047

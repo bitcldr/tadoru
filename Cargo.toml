@@ -25,8 +25,9 @@ socket2 = { version = "0.6", features = ["all"] }
 thiserror = "2"
 # The filesystem calls `std` does not expose: `openat` with `O_NOFOLLOW`, which is the only way
 # to walk a path without a link arriving between a check and an open (ADR-030). A safe wrapper,
-# so `unsafe_code = deny` stands.
-rustix = { version = "1", features = ["fs"] }
+# so `unsafe_code = deny` stands. `process` is for `geteuid`, the service account that owns a
+# certificate file (ADR-059).
+rustix = { version = "1", features = ["fs", "process"] }
 # Configuration is TOML text and the file set is deserialized into raw types
 # before being validated into domain types (ADR-012).
 serde = { version = "1", features = ["derive"] }

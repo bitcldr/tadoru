@@ -151,10 +151,12 @@ refuses a revision for any of these five reasons:
    error names the file and the mode. Group read of the key is allowed, because certbot setups
    often grant a group.
 5. A key that ring refuses, or an RSA modulus under 2048 bits. ring accepts ECDSA P-256, ECDSA
-   P-384, Ed25519, and RSA from 2047 to 4096 bits. Its floor compares octets, so a 2047-bit key
-   passes it. RFC 9325 section 4.5 asks for 2048 bits. So `certificates.rs` loads an RSA key
-   through `ring::rsa::KeyPair` as well. It counts the bits of the modulus from
-   `PublicKeyComponents` and refuses fewer than 2048. The server parses no DER itself. The error
+   P-384, Ed25519, and RSA up to 4096 bits. Its floor rounds the modulus up to whole octets, so
+   a 2047-bit key passes it when both primes have 1024 bits. OpenSSL makes a 2047-bit key from a
+   1024-bit and a 1023-bit prime, and ring refuses that one for the prime, so the test key is
+   built from two primes of 1024 bits by a script. RFC 9325 section 4.5 asks for 2048 bits. So
+   `certificates.rs` loads an RSA key through `ring::rsa::KeyPair` as well. It counts the bits of
+   the modulus from `PublicKeyComponents` and refuses fewer than 2048. The server parses no DER itself. The error
    names the kinds that it accepts, because the refusal of ring carries no reason. The chain
    above the leaf is the client's to judge.
 
@@ -334,10 +336,16 @@ packaging test, which holds `LimitNOFILE` to four listening addresses, now count
       schema, so `manual/api.md` is regenerated in that commit too. Until the listener task
       lands, the preflight of the binary refuses a non-empty `tls_listen`, so a setting that the
       server accepts is never one it ignores. The listener task removes that refusal.
-- [ ] `ariadne/src/certificates.rs` loads and checks the files, with a test for each of the five
+- [x] `ariadne/src/certificates.rs` loads and checks the files, with a test for each of the five
       refusals. Fixtures with a 2047-bit and a 2048-bit RSA key hold the boundary of the fifth.
-      The test certificates are PEM fixtures in `ariadne/tests/fixtures/tls/`, made once
-      with `openssl` and valid for 100 years. The fixture README holds the command.
+      The test certificates come from `ariadne/tests/fixtures/tls/make.sh`, which the tests run
+      once per test run into a temporary directory. The plan was PEM files made once and
+      committed, but a committed private key trips the secret scanner, so no key is in the
+      repository. The tests need OpenSSL 3 and python3.  The
+      preflight of the running server loads the files beside the bind, whenever `node.toml`
+      names them, with or without `tls_listen`. The command line does not, because it binds
+      nothing and runs as whoever typed it, so the owner rule has no service account to read. The open does not wait for a writer, so a named pipe at the path is refused rather than
+      waited on, and a file over 1 MiB is refused as one that does not parse.
 - [ ] `crates/server/src/tls.rs`: the accept loop, the handshake deadline, the ALPN and
       resumption choices, and the close-notify close. A test runs a query over a tokio-rustls
       client against the fixture certificate. A second test holds a client that sends nothing
