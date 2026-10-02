@@ -428,9 +428,13 @@ each, the budget allows 100000 queries in flight. The rate limits of
 
 ## Tasks
 
-- [ ] `node.toml` reads `quic_listen`, `http3_listen`, `quic_idle_timeout_seconds`,
+- [x] `node.toml` reads `quic_listen`, `http3_listen`, `quic_idle_timeout_seconds`,
       `quic_max_streams` and `quic_backlog`, with the refusals of the Configuration section. A
       test for each refusal by name. `manual/configuration.md` gains all five in the same commit.
+      The reader of the TCP lists became `listener_addresses`, which takes the transport, so one
+      reader serves the TCP and the UDP lists. No QUIC listener exists yet, so the preflight of
+      the binary refuses a non-empty `quic_listen` or `http3_listen`, as it did for the lists of
+      features 01 and 02. The listener set task lifts that refusal.
 - [ ] `ariadne/src/certificates.rs` builds the QUIC TLS configuration: TLS 1.3 alone, one ALPN
       token, early data off. `quic.rs` installs a rebuilt configuration on each endpoint after a
       certificate change. A test holds each of the three values and the install (needs the
