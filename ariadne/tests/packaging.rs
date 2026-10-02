@@ -177,14 +177,14 @@ fn the_unit_names_no_root_on_the_command_line() {
 /// first version of this counting the connections alone: a listening address costs one socket for
 /// TCP and up to 256 for the UDP workers, and both come out of the same limit.
 ///
-/// An address of `tls_listen` is one of the four. It has the connection budget of TCP and its own
-/// listening socket, and no UDP worker, so it costs less than a plain address. The four are
-/// therefore counted at the cost of a plain one, whatever the mix
-/// (`08-encrypted-transports/01-dot.md`).
+/// An address of `tls_listen`, `https_listen` or `http_listen` is one of the four, and so is
+/// `doh.sock`. Each has the connection budget of TCP and its own listening socket, and no UDP
+/// worker, so each costs less than a plain address. The four are therefore counted at the cost of a
+/// plain one, whatever the mix (`08-encrypted-transports/01-dot.md`, `02-doh.md`).
 #[test]
 fn the_unit_allows_a_descriptor_for_every_socket() {
-    /// Listening addresses the limit has to cover, of `listen` and `tls_listen` together. Both
-    /// take any number.
+    /// Listeners the limit has to cover, of `listen`, `tls_listen`, `https_listen`, `http_listen`
+    /// and `doh.sock` together. The lists take any number.
     const LISTENERS: usize = 4;
 
     let unit = packaged("ariadne.service");
@@ -197,8 +197,9 @@ fn the_unit_allows_a_descriptor_for_every_socket() {
     // itself, and one socket per UDP worker at the top of the configured range.
     let workers = usize::try_from(config::Node::WORKERS.1).expect("the worker range fits");
     let plain = server::tcp::MAX_CONNECTIONS + 1 + workers;
-    // A TLS address: the connections and the listening socket. The TLS listener accepts through
-    // the loop of `tcp.rs`, so it has the same budget.
+    // A TLS, HTTPS or HTTP address, or `doh.sock`: the connections and the listening socket. The
+    // three TCP kinds accept through the loop of `tcp.rs`, and the socket holds the same cap, so
+    // they share one budget.
     let tls = server::tcp::MAX_CONNECTIONS + 1;
     // The guard of the sentence above: a TLS listener that grows a socket of its own fails here,
     // and this test then has to count the two kinds apart.

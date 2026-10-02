@@ -137,8 +137,10 @@ four listening addresses, and a node that listens on more needs the number raise
 address costs more than its connections: one socket for TCP, and one per UDP worker up to the 256
 that `udp_workers` allows. A test reads every one of those numbers from the code and refuses a unit
 that allows fewer (`ariadne/tests/packaging.rs`). An address of `tls_listen`
-(`08-encrypted-transports/01-dot.md`) is one of the four. It has the same connection budget and
-no UDP worker, so it costs less than a plain address, and the number stays.
+(`08-encrypted-transports/01-dot.md`) is one of the four, and so are an address of `https_listen`
+or `http_listen` and `doh.sock` (`08-encrypted-transports/02-doh.md`). Each has the same
+connection budget and no UDP worker, so each costs less than a plain address, and the number
+stays.
 
 `AF_NETLINK` joins the address families, and it is the one nothing obvious asks for. A blocklist
 fetch resolves the name of a list server through the system C library. That library reads the local

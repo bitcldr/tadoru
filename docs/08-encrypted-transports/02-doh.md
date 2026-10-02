@@ -358,8 +358,9 @@ all use this one shutdown. Rejected: the graceful shutdown alone, which trusts t
 ### Metrics and the descriptor budget
 
 `dns_tcp_connections_open` gains the label value `https` for every HTTP listener.
-`dns_https_responses_total` counts responses, with a `status` label. A 4xx count is how an
-operator finds a client or a proxy set up wrong. The handshake failures go to
+`dns_https_responses_total` counts responses, with a `status` label. A count of 403 or 400 is how
+an operator finds a client or a proxy set up wrong. A count of 408 is a client too slow to send its
+body. The handshake failures go to
 `dns_tls_handshake_failures_total` of `01-dot.md`.
 
 Each HTTP listener costs what a TCP listener costs: 1000 connections and its own socket. The
@@ -475,7 +476,12 @@ packaging test counts an address of `https_listen` and `http_listen` among its f
       so a new path or a new proxy list needs no new listener. `doh.sock` is keyed by its kind
       alone among the running listeners. A test holds the three answering after a commit and
       stopping when a revision drops them, and a second the certificate change reaching DoH.
-- [ ] The metrics and the packaging count.
+- [x] The metrics and the packaging count. `dns_https_responses_total` counts every response by
+      `status` through one function, the fixed 403 of a proxy listener included. A stream reset
+      is not a response, so it is not counted, and neither is a response hyper writes itself
+      for a request it cannot parse. A test runs a listener and a client on one thread inside a
+      local recorder, so it holds the wiring rather than the counting function alone. The packaging test and the unit count the three
+      HTTP listeners among the four, and `LimitNOFILE` stays.
 - [ ] `manual/encrypted-dns.md` gains DoH: the URL a browser takes, a Caddy and an nginx example
       for the plain mode, and the group a proxy user joins for `doh.sock`. It says that the plain
       listeners serve a trusted proxy alone. `manual/troubleshooting.md` gains the 400, 403 and
