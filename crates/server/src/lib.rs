@@ -18,6 +18,7 @@ use metrics::counter;
 use pipeline::telemetry;
 use tracing::{debug, warn};
 
+pub mod https;
 pub mod tcp;
 #[cfg(test)]
 mod testing;
