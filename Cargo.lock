@@ -2050,6 +2050,7 @@ dependencies = [
  "arc-swap",
  "ariadne-core",
  "dns-proto",
+ "http",
  "metrics",
  "pipeline",
  "rcgen",

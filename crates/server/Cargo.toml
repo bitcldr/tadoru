@@ -19,6 +19,8 @@ metrics.workspace = true
 rustls.workspace = true
 tokio-rustls.workspace = true
 arc-swap.workspace = true
+# DNS over HTTPS: the method, URI, header and status types the reader of a request takes.
+http.workspace = true
 
 [dev-dependencies]
 dns-proto.workspace = true
