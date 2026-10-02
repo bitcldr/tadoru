@@ -7,8 +7,13 @@ resolves names for. Nobody on the path between the phone and the server can then
 the phone asks for, or answer in the server's place. The server itself still sees each name, and so
 does the upstream it asks.
 
-This page sets it up end to end: three settings and a choice of clients, a certificate from certbot,
-the forward on your router, and a phone. Each setting has its row in "DNS over TLS" in
+The server also answers DNS over HTTPS (DoH), which browsers and Apple devices speak. A DoH
+client asks a URL on port 443, such as `https://dns.example.net/dns-query`, rather than a host
+name on port 853. The server can hold the TLS session itself, or sit behind a reverse proxy that
+already serves your other sites. "DNS over HTTPS" below sets up both.
+
+This page sets up DoT end to end first: three settings and a choice of clients, a certificate from
+certbot, the forward on your router, and a phone. Each setting has its row in "DNS over TLS" in
 [configuration.md](configuration.md).
 
 ## What you need
@@ -200,6 +205,160 @@ the certificate expires. `dns_tls_handshake_failures_total` counts the connectio
 the handshake, by `reason`: `timeout`, `protocol` or `eof`. `dns_tcp_connections_open` counts the
 open connections by `transport`, `tcp` or `tls`.
 
+## DNS over HTTPS
+
+DoH carries the same queries as DoT, inside HTTP requests. A client asks one URL: the host name of
+the certificate, then the path in `http_path`, `/dns-query` by default. Every setting has its row
+in "DNS over HTTPS" in [configuration.md](configuration.md). A query over DoH reads
+`encrypted_allow_recursion`, the same list as DoT.
+
+Choose one of two ways. Port 443 serves one program, so a machine that runs a reverse proxy on
+443 already uses the second way.
+
+- The server holds the TLS session itself, on `https_listen`. Use this when nothing else on the
+  machine answers on port 443.
+- A reverse proxy, such as Caddy or nginx, holds the TLS session. It sends each request on in
+  plain HTTP, to `http_listen` or to the socket `doh.sock`. Use this when the proxy already holds
+  port 443 and a certificate for your sites.
+
+### The server on port 443
+
+Add one setting to the four of DoT. The server serves the certificate of DoT on this address too,
+and reloads both from the same two files.
+
+```toml
+https_listen = ["192.168.1.2:443"]
+```
+
+Forward TCP port 443 from your router to that address. DoH over HTTP/2 and HTTP/1.1 uses TCP
+alone, so there is no UDP rule to add.
+
+### Behind a reverse proxy
+
+The plain listeners answer a trusted proxy and nobody else. A peer of `http_listen` outside
+`http_trust` gets 403, and the server reads nothing it sends. A peer of `doh.sock` is trusted,
+because the file mode of the socket decides who can open it.
+
+The proxy names the client in the header `X-Forwarded-For`. The server reads the last address in
+that header, because the proxy appends the address it saw there. The client in that header is the
+client for `encrypted_allow_recursion`, for the rate limits and for the query log. A request from
+a trusted proxy without that header gets 400, so a proxy set up wrong shows at once. If your proxy
+sends another header, such as `X-Real-IP`, name it in `http_client_header`.
+
+#### Caddy
+
+Caddy sets `X-Forwarded-For` by default. On the machine of the server, a TCP listener on the
+loopback address needs these settings in `node.toml`:
+
+```toml
+http_listen = ["127.0.0.1:8053"]
+http_trust = ["127.0.0.1"]
+```
+
+Then send the path to it in the `Caddyfile`:
+
+```caddy
+dns.example.net {
+	reverse_proxy /dns-query 127.0.0.1:8053
+}
+```
+
+If Caddy runs on another machine, use an address of the server's machine in `http_listen`. Put
+the address of the Caddy machine in `http_trust`.
+
+#### nginx
+
+nginx sends `X-Forwarded-For` only when its configuration says so. Use the same two settings as
+for Caddy, and this `location` in the `server` block that holds your certificate:
+
+```nginx
+location /dns-query {
+    proxy_pass http://127.0.0.1:8053;
+    proxy_http_version 1.1;
+    proxy_set_header Connection "";
+    proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+}
+```
+
+#### The socket doh.sock
+
+A Unix socket needs no port and no `http_trust`. The proxy must run on the machine of the
+server. Turn the socket on in `node.toml`:
+
+```toml
+http_socket = true
+```
+
+The server makes `doh.sock` in its runtime directory, `/run/ariadne/doh.sock` with the package.
+Its mode is `0660`, and its group is the group of the server, `ariadne`. Add the proxy's user to
+that group, then restart the proxy so that it gets the group. The user is `caddy` for Caddy. For
+nginx, it is `www-data` on Debian and Ubuntu and `nginx` on most other systems.
+
+```bash
+sudo usermod -aG ariadne caddy
+sudo systemctl restart caddy
+```
+
+Point the proxy at the socket. In the `Caddyfile`:
+
+```caddy
+dns.example.net {
+	reverse_proxy /dns-query unix//run/ariadne/doh.sock
+}
+```
+
+In nginx, change the `proxy_pass` line of the `location` above:
+
+```nginx
+    proxy_pass http://unix:/run/ariadne/doh.sock:;
+```
+
+In a container, use `http_listen` rather than the socket. The proxy then reaches the server
+through the network, and no group crosses between the two.
+
+### The browser and the phone
+
+In Firefox, open Settings, then Privacy and Security, then the part for DNS over HTTPS. Choose
+Max Protection, choose a custom provider, and type the URL:
+`https://dns.example.net/dns-query`. In Chrome and Edge, the entry is "Use secure DNS", under
+Privacy and security. Choose a custom provider there and type the same URL.
+
+An iPhone or an iPad takes the profile of "iPhone and iPad" above, with two changes in the inner
+`DNSSettings`. `DNSProtocol` is `HTTPS`, and a `ServerURL` takes the place of `ServerName`:
+
+```xml
+      <key>DNSSettings</key>
+      <dict>
+        <key>DNSProtocol</key>
+        <string>HTTPS</string>
+        <key>ServerURL</key>
+        <string>https://dns.example.net/dns-query</string>
+      </dict>
+```
+
+Give this profile its own values for `PayloadIdentifier` and `PayloadUUID`, so that it does not
+replace the profile of DoT. iOS uses one DNS profile at a time, which you choose under Settings,
+then General, then "VPN & Device Management", then DNS.
+
+The query log names these queries with the transport `https`, through the server and through a
+proxy alike.
+
+### Check DoH
+
+curl sends a query as a GET. The value of `dns` is a query for `example.com`, type A, in
+base64url. The answer is a DNS message in the wire format, so `xxd` shows it. kdig speaks DoH as
+well.
+
+```bash
+curl -sS -H 'Accept: application/dns-message' \
+  'https://dns.example.net/dns-query?dns=AAABAAABAAAAAAAAB2V4YW1wbGUDY29tAAABAAE' | xxd
+kdig +https @dns.example.net example.com A
+```
+
+A status other than 200 carries no DNS answer. Add `-i` to curl to see the status.
+[An HTTP error from DNS over HTTPS](troubleshooting.md#an-http-error-from-dns-over-https) says what
+each status means. The counter `dns_https_responses_total` counts the answers by status.
+
 ## What a stranger gets
 
 With `encrypted_allow_recursion` open to everybody, anybody who finds the address and the name can
@@ -212,8 +371,8 @@ use the server as you do. That gives them three things:
   names of the machines on your network.
 
 The rate limits apply to every client, so one stranger cannot make the server do much work. Nobody
-can forge an address over TLS, because the TCP handshake proves the address first. So nobody can
-make the server send its answers to a third party.
+can forge an address over TLS or HTTPS, because the TCP handshake proves the address first. So
+nobody can make the server send its answers to a third party.
 
 If the zones hold names you want to keep, keep the list closed. List the networks your phone uses
 instead, such as the range of your mobile carrier. The phone then loses the server on any other
@@ -226,7 +385,10 @@ network.
   forwards to.
 - The phone says the certificate is not valid. The host name on the phone must be a name the
   certificate holds. `ariadne health` shows whether the certificate expired.
-- A query gets REFUSED. The client's address is outside `encrypted_allow_recursion`.
+- A query gets REFUSED. The client's address is outside `encrypted_allow_recursion`. Behind a
+  proxy, that address is the one in the client header, not the address of the proxy.
+- A DoH client gets an HTTP error and no answer. [An HTTP error from DNS over
+  HTTPS](troubleshooting.md#an-http-error-from-dns-over-https) says what each status means.
 - The change was refused. The refusal names the setting or the file. [A certificate file the server
   will not take](troubleshooting.md#a-certificate-file-the-server-will-not-take) covers every
   refusal of the two files.

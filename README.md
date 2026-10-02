@@ -89,7 +89,7 @@ repeat it.
 | [clients.md](manual/clients.md)                        | Name a client, and which entry wins                       |
 | [zones.md](manual/zones.md)                            | Write a zone this server answers itself                   |
 | [dnssec.md](manual/dnssec.md)                          | What AD, CD and a failed signature mean to a client       |
-| [encrypted-dns.md](manual/encrypted-dns.md)            | DNS over TLS for a phone, a certificate, and the router   |
+| [encrypted-dns.md](manual/encrypted-dns.md)            | DNS over TLS and HTTPS, a certificate, and a reverse proxy |
 | [query-log.md](manual/query-log.md)                    | Reading the query log, privacy, retention                 |
 | [backup.md](manual/backup.md)                          | Backup, restore, and what a restore replaces              |
 | [benchmarks.md](manual/benchmarks.md)                  | Measure how fast your hardware answers                    |

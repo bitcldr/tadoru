@@ -22,7 +22,7 @@ other.
 | [clients.md](clients.md)                 | Name a client, which entry wins, and what the query log says                  |
 | [zones.md](zones.md)                     | Write a zone this server answers itself, and what a refusal means             |
 | [dnssec.md](dnssec.md)                   | What AD, CD and a SERVFAIL from a failed signature mean to a client           |
-| [encrypted-dns.md](encrypted-dns.md)     | DNS over TLS for a phone: the certificate, the router, and who gets answers   |
+| [encrypted-dns.md](encrypted-dns.md)     | DNS over TLS and HTTPS: the certificate, a reverse proxy, and who gets answers |
 | [query-log.md](query-log.md)             | What a row holds, how to read it back, privacy, and retention                 |
 | [backup.md](backup.md)                   | What the archive holds, and what a restore replaces                           |
 | [benchmarks.md](benchmarks.md)           | Measure how fast your own hardware answers, and write it down                 |
