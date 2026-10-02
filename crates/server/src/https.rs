@@ -26,6 +26,8 @@ use hyper::body::Incoming;
 use hyper::service::service_fn;
 use hyper_util::rt::{TokioExecutor, TokioIo, TokioTimer};
 use hyper_util::server::conn::auto;
+use metrics::counter;
+use pipeline::telemetry;
 use pipeline::{DnsService, QueryContext, Transport};
 use rustls::ServerConfig;
 use rustls::sign::CertifiedKey;
@@ -378,6 +380,7 @@ const FORBID_TIMEOUT: Duration = Duration::from_secs(1);
 /// waiting sends a reset, which can take the answer with it before the peer reads it.
 async fn forbid(mut stream: tokio::net::TcpStream) {
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    count(StatusCode::FORBIDDEN);
     let _ = tokio::time::timeout(FORBID_TIMEOUT, async {
         if stream.write_all(FORBIDDEN).await.is_err() || stream.shutdown().await.is_err() {
             return;
@@ -486,8 +489,9 @@ async fn serve_http<S>(
             let service = service.clone();
             let activity = Arc::clone(&activity);
             async move {
-                let answer =
-                    answer(request, peer, &http, &service, max_udp_payload, &activity).await;
+                let answer = answer(request, peer, &http, &service, max_udp_payload, &activity)
+                    .await
+                    .map(counted);
                 drop(in_flight);
                 answer
             }
@@ -683,6 +687,21 @@ async fn read_body(mut body: Incoming) -> Option<Vec<u8>> {
         }
     }
     Some(out)
+}
+
+/// Count one response under `dns_https_responses_total`, by its status. Every response that the
+/// handler of the HTTP listeners writes passes through here, and so does the fixed 403 of a proxy
+/// listener. A response hyper writes itself, for a request it cannot parse, never reaches the
+/// handler, so it is not counted. The statuses this code answers are a short fixed set, so the
+/// label stays small.
+fn count(status: StatusCode) {
+    counter!(telemetry::HTTPS_RESPONSES, "status" => status.as_str().to_owned()).increment(1);
+}
+
+/// The same response, counted.
+fn counted(response: Response<Full<Bytes>>) -> Response<Full<Bytes>> {
+    count(response.status());
+    response
 }
 
 /// A 200 that carries a DNS message, with the lifetime its records allow.
@@ -1633,6 +1652,61 @@ mod tests {
         std::fs::write(standing.join("kept"), b"somebody's").unwrap();
         let _bound = bind_socket(&path).expect("the bind takes the next private name");
         assert_eq!(std::fs::read(standing.join("kept")).unwrap(), b"somebody's");
+    }
+
+    /// Every response is counted under its status: an answer as 200, a refusal as its own status.
+    #[test]
+    fn a_response_is_counted_by_its_status() {
+        let tally = crate::testing::Tally::default();
+        metrics::with_local_recorder(&tally, || {
+            counted(message(query()));
+            counted(refused(Refusal::NotFound));
+            counted(refused(Refusal::NotFound));
+            count(StatusCode::FORBIDDEN);
+        });
+        let of = |status| tally.of(telemetry::HTTPS_RESPONSES, "status", status);
+        assert_eq!(of("200"), 1);
+        assert_eq!(of("404"), 2);
+        assert_eq!(of("403"), 1);
+    }
+
+    /// The listeners count what they answer: a request served through `serve_http` and the fixed
+    /// 403 of a proxy listener. On one thread, because a local recorder sees its own thread alone,
+    /// so the listener and the client share a runtime of one thread inside it.
+    #[test]
+    fn the_listeners_count_what_they_answer() {
+        let tally = crate::testing::Tally::default();
+        metrics::with_local_recorder(&tally, || {
+            let runtime = tokio::runtime::Builder::new_current_thread()
+                .enable_all()
+                .build()
+                .unwrap();
+            runtime.block_on(async {
+                let (client, served, _) = serve_in_memory(service());
+                let (mut sender, connection) =
+                    hyper::client::conn::http1::handshake(TokioIo::new(client))
+                        .await
+                        .unwrap();
+                tokio::spawn(connection);
+                read(sender.send_request(get()).await.unwrap()).await;
+                let put = Request::put("/dns-query")
+                    .body(Empty::<Bytes>::new())
+                    .unwrap();
+                sender.send_request(put).await.unwrap();
+                served.abort();
+
+                let stranger = plain_listening(service(), &["10.0.0.0/8"]);
+                let mut socket = TcpStream::connect(stranger).await.unwrap();
+                let mut answer = Vec::new();
+                tokio::io::AsyncReadExt::read_to_end(&mut socket, &mut answer)
+                    .await
+                    .unwrap();
+            });
+        });
+        let of = |status| tally.of(telemetry::HTTPS_RESPONSES, "status", status);
+        assert_eq!(of("200"), 1, "the answer");
+        assert_eq!(of("405"), 1, "the refusal of a method");
+        assert_eq!(of("403"), 1, "the stranger of a proxy listener");
     }
 
     /// A client that offers only `dot` fails the handshake, as RFC 7301 section 3.2 requires.

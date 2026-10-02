@@ -93,6 +93,11 @@ pub const TCP_CONNECTIONS: &str = "dns_tcp_connections_open";
 /// (`08-encrypted-transports/01-dot.md`).
 pub const TLS_HANDSHAKE_FAILURES: &str = "dns_tls_handshake_failures_total";
 
+/// Responses of the DNS over HTTPS listeners, by HTTP `status`. A run of 403 or 400 is most often
+/// a client or a proxy set up wrong, and 408 a client too slow to send its body
+/// (`08-encrypted-transports/02-doh.md`).
+pub const HTTPS_RESPONSES: &str = "dns_https_responses_total";
+
 /// The Unix time at which the leaf certificate of DNS over TLS expires.
 pub const TLS_CERTIFICATE_EXPIRY: &str = "dns_tls_certificate_expiry_seconds";
 
@@ -205,6 +210,7 @@ mod tests {
         TCP_REFUSED,
         TLS_HANDSHAKE_FAILURES,
         TLS_CERTIFICATE_EXPIRY,
+        HTTPS_RESPONSES,
         LISTENER_ERRORS,
         REFUSED,
         FORWARD_FAILURES,
@@ -232,6 +238,7 @@ mod tests {
         TRUNCATED,
         TCP_REFUSED,
         TLS_HANDSHAKE_FAILURES,
+        HTTPS_RESPONSES,
         LISTENER_ERRORS,
         REFUSED,
         FORWARD_FAILURES,

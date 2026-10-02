@@ -151,6 +151,14 @@ not held to the cap of connections per client, because it carries the connection
 `http_path` starts with `/` and holds no `?`, `#` or space. A client asks
 `https://dns.example.net/dns-query` with the default.
 
+The counter `dns_https_responses_total` counts the responses of the three listeners by `status`.
+A run of 403 or 400 is most often a client or a proxy set up wrong. 403 is a peer outside
+`http_trust`. 400 is a request the server cannot use, for example a trusted proxy that names no
+client, a `dns` parameter that is not base64url, or a body that breaks off. 408 is a POST whose
+body did not arrive in 10 seconds, which a slow or stalled client causes rather than a setting. A
+request that is not HTTP at all gets its answer from the HTTP library and is not counted. `dns_tcp_connections_open` counts their connections under
+`transport="https"`.
+
 ### Which address a query goes out from
 
 Leave `outbound_addresses` empty on a machine with one address of each family. Then the operating
