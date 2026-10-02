@@ -191,6 +191,7 @@ pub async fn serve_bound(
         bound,
         "tcp",
         admitting,
+        |_| false,
         move |stream, admission, client, arrived_on| {
             // The service is cheap to clone and its clones share one socket
             // budget, which is what makes a per-connection copy safe.
@@ -214,22 +215,25 @@ pub async fn serve_bound(
 
 /// Accept connections until the task is cancelled, and serve each one.
 ///
-/// `transport` names the caller in the error log and in the metric label. `serve` receives the
-/// stream and what this loop already took for it: the admission, the client's address, and the
-/// local address the client reached.
+/// `transport` names the caller in the error log and in the metric label. `exempt` names a sender
+/// that the per-client connection cap does not count, a trusted reverse proxy, and plain TCP and
+/// DoT exempt nobody. `serve` receives the stream and what this loop already took for it: the
+/// admission, the client's address, and the local address the client reached.
 ///
 /// Plain TCP serves the stream at once. DNS over TLS runs a handshake on it first, and both
 /// transports take the admission before that handshake, so a refused client costs no handshake.
 /// The checks before the handshake, their order and the connection budget are therefore one
 /// implementation (`08-encrypted-transports/01-dot.md`).
-pub(crate) async fn accept_loop<F, Fut>(
+pub(crate) async fn accept_loop<F, Fut, E>(
     bound: Bound,
     transport: &'static str,
     service: DnsService,
+    exempt: E,
     mut serve: F,
 ) -> io::Result<()>
 where
     F: FnMut(tokio::net::TcpStream, Admission, SocketAddr, SocketAddr) -> Fut,
+    E: Fn(std::net::IpAddr) -> bool,
     Fut: Future<Output = ()> + Send + 'static,
 {
     let Bound { address, listener } = bound;
@@ -274,7 +278,13 @@ where
         // closed before anything is read. Before, so an accept the full listener refuses still
         // counts against the client's minute. Found by review. The permit is held for the life
         // of the connection (`05-recursive-resolver/07-rate-limiting.md`).
-        let Some(admitted) = service.admit_connection(client.ip()) else {
+        // A sender `exempt` names, a trusted reverse proxy, carries the connections of many
+        // clients, so it is held to the listener's cap alone (`08-encrypted-transports/02-doh.md`).
+        let admitted = match exempt(client.ip()) {
+            true => Some(pipeline::rate::Permit::uncounted_connection()),
+            false => service.admit_connection(client.ip()),
+        };
+        let Some(admitted) = admitted else {
             debug!(%client, transport, "refused a connection: the client is at its limit");
             continue;
         };

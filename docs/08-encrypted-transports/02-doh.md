@@ -444,8 +444,16 @@ packaging test counts an address of `https_listen` and `http_listen` among its f
       with no response. That path has no test: it needs a request whose header hyper was reading
       as the idle shutdown started. The `ConnectionGate` of feature 07 takes the flag's place. Both
       tests fail with the check taken out, and with `INTERNAL_ERROR` as the reason.
-- [ ] `http_listen` and `http_trust`. A test holds a trusted peer with the header to the claimed
+- [x] `http_listen` and `http_trust`. A test holds a trusted peer with the header to the claimed
       address in the query log, a trusted peer with no header to 400, and any other peer to 403.
+      `https::serve_plain_bound` serves it, HTTP/1.1 and HTTP/2 with prior knowledge, with no TLS.
+      The exemption of a trusted sender from the per-client connection cap landed here too:
+      `tcp::accept_loop` takes a test of which senders are exempt, and
+      `rate::Permit::uncounted_connection` is the permit of one. A test holds a trusted proxy to
+      two connections under a cap of one on the HTTPS listener, where an ordinary client loses
+      its second. An untrusted peer of the plain listener gets a fixed `403 Forbidden` the moment
+      it connects, and nothing it sends is parsed. Review found the first version letting hyper
+      read its request first, which let a stranger hold a slot with a slow header.
 - [ ] `doh.sock` in the runtime root, with mode `0o660`, the removal of a stale file, and the
       refusal of a file that answers. A test runs a query through it with the header.
 - [ ] The listener set of `ariadne/src/listeners.rs` binds every HTTP listener in the preflight
