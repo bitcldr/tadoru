@@ -34,6 +34,9 @@ h2.workspace = true
 rustix.workspace = true
 # The cache lifetime of a DoH answer, read from its octets (`dns_proto::freshness`).
 dns-proto.workspace = true
+# DNS over QUIC and DNS over HTTP/3: the QUIC endpoint, with the TLS of `rustls` inside its
+# handshake (ADR-001 names quinn).
+quinn.workspace = true
 
 [dev-dependencies]
 # The query log, for the test that a proxy's client reaches its row.

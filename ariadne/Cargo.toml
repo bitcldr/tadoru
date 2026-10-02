@@ -54,6 +54,9 @@ metrics-exporter-prometheus.workspace = true
 # The certificate files of the TLS listeners: the PEM reader, the key ring signs with, the RSA
 # bit count, and the owner and mode of the opened descriptor (`08-encrypted-transports/01-dot.md`).
 rustls.workspace = true
+# The QUIC form of a TLS configuration, which a change of certificate installs on each endpoint of
+# DNS over QUIC and DNS over HTTP/3 (`08-encrypted-transports/03-doq.md`).
+quinn.workspace = true
 ring.workspace = true
 rustix.workspace = true
 thiserror.workspace = true

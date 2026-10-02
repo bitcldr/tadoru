@@ -88,11 +88,21 @@ pub(crate) fn config_offering(
     certified: CertifiedKey,
     alpn: Vec<Vec<u8>>,
 ) -> Result<ServerConfig, rustls::Error> {
+    config_of_versions(certified, alpn, rustls::DEFAULT_VERSIONS)
+}
+
+/// The TLS configuration of [`config_offering`], limited to `versions`. QUIC takes TLS 1.3 alone
+/// (`08-encrypted-transports/03-doq.md`).
+pub(crate) fn config_of_versions(
+    certified: CertifiedKey,
+    alpn: Vec<Vec<u8>>,
+    versions: &[&'static rustls::SupportedProtocolVersion],
+) -> Result<ServerConfig, rustls::Error> {
     // Named rather than taken from the process, because a provider another crate installed is not
     // the one ADR-001 names.
     let provider = Arc::new(rustls::crypto::ring::default_provider());
     let mut config = ServerConfig::builder_with_provider(provider)
-        .with_safe_default_protocol_versions()?
+        .with_protocol_versions(versions)?
         .with_no_client_auth()
         .with_cert_resolver(Arc::new(rustls::sign::SingleCertAndKey::from(certified)));
     config.alpn_protocols = alpn;
