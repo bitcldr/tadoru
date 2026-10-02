@@ -30,6 +30,8 @@ bytes.workspace = true
 ariadne-core.workspace = true
 # REFUSED_STREAM for a request that reaches the pipeline after its connection started to close.
 h2.workspace = true
+# The error number of a connect to `doh.sock` that would wait, which `std` has no stable name for.
+rustix.workspace = true
 # The cache lifetime of a DoH answer, read from its octets (`dns_proto::freshness`).
 dns-proto.workspace = true
 
