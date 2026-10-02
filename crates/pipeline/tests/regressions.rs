@@ -77,6 +77,7 @@ fn context(control: &[u8]) -> QueryContext {
         },
         max_udp_payload: u16::from_be_bytes([control[1], control[2]]),
         received_at: Instant::now(),
+        client_address: None,
     }
 }
 

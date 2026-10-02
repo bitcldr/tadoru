@@ -281,6 +281,7 @@ async fn worker(socket: UdpSocket, service: DnsService, max_udp_payload: u16) ->
             transport: Transport::Udp,
             max_udp_payload,
             received_at: std::time::Instant::now(),
+            client_address: None,
         };
 
         // The query is copied because the task outlives this iteration and the
