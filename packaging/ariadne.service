@@ -48,13 +48,11 @@ RestrictSUIDSGID=true
 LockPersonality=true
 MemoryDenyWriteExecute=true
 
-# AF_INET and AF_INET6 for DNS, AF_UNIX for the management socket. AF_NETLINK is the one nothing
-# obvious asks for: a blocklist fetch resolves the name of a list server through the system C
-# library, and that library reads the local addresses over a netlink socket to sort what it
-# returns. Blocking the family leaves it guessing at a step nothing in this server can see. The
-# capability set above leaves the process unable to change anything it reads there, so allowing
-# it costs little.
-RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX AF_NETLINK
+# AF_INET and AF_INET6 for DNS, AF_UNIX for the management socket, and nothing else. A blocklist
+# fetch resolves the name of a list server through the system C library, which asks for a netlink
+# socket to sort what it returns. It resolves without one, and the packaging workflow holds that on
+# a real systemd.
+RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX
 
 # Both roots, because the config root is written rather than only read. The config manager
 # projects the running generation into it, and it picks a hand edit up from it. A unit that

@@ -419,8 +419,10 @@ jobs:
       # family is a question about glibc, so this asks glibc, under the same restriction the unit
       # sets.
       #
-      # It fails where the answer is "not needed", on purpose. Then the unit is allowing a family
-      # for nothing, and the line and its test in ariadne/tests/packaging.rs both go.
+      # The first run answered "not needed": glibc falls back when the socket is refused, and the
+      # family left the unit. So this now fails the other way. Where resolution works only with the
+      # family, the unit breaks the fetch of a blocklist, and the family goes back in, with its
+      # line in ariadne/tests/packaging.rs.
       - name: Whether name resolution needs AF_NETLINK
         run: |
           try() {
@@ -435,13 +437,13 @@ jobs:
             echo "and this step proves nothing either way"
             exit 0
           fi
-          if [ "$without" = "yes" ]; then
-            echo "resolution works without AF_NETLINK here, so the unit allows it for nothing" >&2
-            echo "drop the family from packaging/ariadne.service and its line in" >&2
+          if [ "$without" = "no" ]; then
+            echo "resolution needs AF_NETLINK here, and the unit refuses it" >&2
+            echo "add the family back to packaging/ariadne.service and to its line in" >&2
             echo "ariadne/tests/packaging.rs, and say so in 13-packaging-basics.md" >&2
             exit 1
           fi
-          echo "the family is needed, which is why the unit allows it"
+          echo "resolution works without the family, which is why the unit refuses it"
 
       - name: Show the journal
         if: always()
