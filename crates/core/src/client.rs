@@ -421,7 +421,16 @@ impl Clients {
                 return *id;
             }
         }
-        self.of(&identity.observed)
+        // The client behind a trusted proxy, after the subnet and before the socket, as the claim
+        // of a sender the operator trusts (`08-encrypted-transports/02-doh.md`). The listener and
+        // the transport stay the observed ones, because the query did arrive there.
+        match identity.delegated.client_address() {
+            Some(address) => self.of(&crate::Observed {
+                client: std::net::SocketAddr::new(address, identity.observed.client.port()),
+                ..identity.observed
+            }),
+            None => self.of(&identity.observed),
+        }
     }
 
     /// What one id means, or `None` for an id past the end of this table.
@@ -612,7 +621,7 @@ mod tests {
         let observed = asked("10.0.0.5", "10.0.0.53");
         let claimed = |text: &str| {
             crate::Identity::from_observed(observed)
-                .with_delegated(crate::Delegated::claiming(net(text)))
+                .with_delegated(crate::Delegated::default().with_client_subnet(net(text)))
         };
         assert_eq!(table.of_identity(&claimed("198.51.100.0/24")), wide);
         assert_eq!(
@@ -625,6 +634,58 @@ mod tests {
         assert_eq!(
             table.of_identity(&crate::Identity::from_observed(observed)),
             forwarder
+        );
+    }
+
+    /// The address a trusted proxy claims selects the client behind the proxy, after a claimed
+    /// subnet and before the socket. The listener stays the observed one.
+    #[test]
+    fn a_claimed_address_selects_the_client_behind_the_proxy() {
+        let mut table = Clients::default();
+        let laptop = add(&mut table, "laptop");
+        let branch = add(&mut table, "branch");
+        let proxy = add(&mut table, "proxy");
+        let door = add(&mut table, "door");
+        table
+            .claim_address(address("198.51.100.7"), laptop)
+            .unwrap();
+        table.claim_subnet(net("203.0.113.0/24"), branch).unwrap();
+        table.claim_address(address("10.0.0.5"), proxy).unwrap();
+        table.claim_arrived_on(address("10.0.0.80"), door).unwrap();
+        let observed = asked("10.0.0.5", "10.0.0.53");
+        let behind = crate::Delegated::default().with_client_address(address("198.51.100.7"));
+        assert_eq!(
+            table.of_identity(&crate::Identity::from_observed(observed).with_delegated(behind)),
+            laptop
+        );
+        let mapped =
+            crate::Delegated::default().with_client_address(address("::ffff:198.51.100.7"));
+        assert_eq!(
+            table.of_identity(&crate::Identity::from_observed(observed).with_delegated(mapped)),
+            laptop,
+            "a mapped address is the IPv4 one"
+        );
+        assert_eq!(
+            table.of_identity(
+                &crate::Identity::from_observed(observed)
+                    .with_delegated(behind.with_client_subnet(net("203.0.113.0/24")))
+            ),
+            branch,
+            "a claimed subnet comes first"
+        );
+        assert_eq!(
+            table.of_identity(&crate::Identity::from_observed(observed)),
+            proxy,
+            "with no claim the socket answers"
+        );
+        // A claimed address the table does not hold still asks the rest of the table, so the
+        // listener the query arrived on names the client.
+        let at_the_door = asked("10.0.0.5", "10.0.0.80");
+        let stranger = crate::Delegated::default().with_client_address(address("192.0.2.99"));
+        assert_eq!(
+            table
+                .of_identity(&crate::Identity::from_observed(at_the_door).with_delegated(stranger)),
+            door
         );
     }
 

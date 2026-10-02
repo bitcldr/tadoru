@@ -62,9 +62,40 @@ pub struct QueryContext {
     /// limit is taken into account. Ignored on a stream transport.
     pub max_udp_payload: u16,
     pub received_at: Instant,
+    /// The address of the client behind a trusted proxy, which the proxy named in a header
+    /// (`08-encrypted-transports/02-doh.md`). `None` where nobody claimed one, and then `client` is
+    /// the client. Set through [`QueryContext::with_client_address`].
+    pub client_address: Option<std::net::IpAddr>,
 }
 
 impl QueryContext {
+    /// The same, with the client a trusted proxy named.
+    #[must_use]
+    pub const fn with_client_address(mut self, address: std::net::IpAddr) -> Self {
+        self.client_address = Some(address);
+        self
+    }
+
+    /// The client a trusted proxy named, where one did. An IPv4 address written as IPv6
+    /// (`::ffff:192.0.2.1`) reads as the IPv4 address, so the access list and the client table,
+    /// which hold IPv4 ranges, match it. Converted here rather than when the field is set,
+    /// because the field is public and a caller can set it without the builder. Found by review.
+    pub const fn claimed_address(&self) -> Option<std::net::IpAddr> {
+        match self.client_address {
+            Some(address) => Some(address.to_canonical()),
+            None => None,
+        }
+    }
+
+    /// The address this query is answered for: the client a trusted proxy named, or the sender.
+    ///
+    /// The access list, the rate limits, the client table, the trust of a client subnet option,
+    /// the bypass list and the query log all read this one. The connection cap does not, because a
+    /// connection belongs to the sender.
+    pub fn client_ip(&self) -> std::net::IpAddr {
+        self.claimed_address().unwrap_or_else(|| self.client.ip())
+    }
+
     /// What this server saw, as the observed part of an identity.
     ///
     /// The whole context is not that part: the payload limit and the arrival
@@ -1287,7 +1318,7 @@ impl DnsService {
         policy: &Policy,
         out: &mut Vec<u8>,
     ) -> Option<Response> {
-        let client = ctx.client.ip();
+        let client = ctx.client_ip();
         if !policy.settings.recursion_for(ctx.transport).allows(client) {
             return None;
         }
@@ -2076,7 +2107,7 @@ impl DnsService {
         let recursion = policy
             .settings
             .recursion_for(ctx.transport)
-            .allows(ctx.client.ip());
+            .allows(ctx.client_ip());
 
         // Who asked, once for the whole query. Both the policy below and the row further down
         // need it, and it used to be resolved inside the row: a group decides what a query is
@@ -2086,19 +2117,23 @@ impl DnsService {
         //
         // A client subnet option from a trusted sender names the client behind that sender, so it
         // picks the client here, before the group (`05-recursive-resolver/08-ecs.md`).
-        let subnet = inbound_subnet(&request, ctx.client.ip(), &policy.settings.subnets);
-        let observed = ariadne_core::Identity::from_observed(ctx.observed());
+        //
+        // The client a trusted proxy named is the sender of the option as well, because the proxy
+        // forwards that client's request (`08-encrypted-transports/02-doh.md`).
+        let subnet = inbound_subnet(&request, ctx.client_ip(), &policy.settings.subnets);
+        let mut delegated = ariadne_core::Delegated::default();
+        if let Some(address) = ctx.claimed_address() {
+            delegated = delegated.with_client_address(address);
+        }
         // The option cleared every bit past its source when it was read, so its network is
         // always one `IpNet` takes.
-        let identity = match subnet {
-            Subnet::Honoured(option) => {
-                match ariadne_core::IpNet::new(option.address(), option.source()) {
-                    Some(net) => observed.with_delegated(ariadne_core::Delegated::claiming(net)),
-                    None => observed,
-                }
-            }
-            _ => observed,
-        };
+        if let Subnet::Honoured(option) = subnet
+            && let Some(net) = ariadne_core::IpNet::new(option.address(), option.source())
+        {
+            delegated = delegated.with_client_subnet(net);
+        }
+        let identity =
+            ariadne_core::Identity::from_observed(ctx.observed()).with_delegated(delegated);
         let client = policy.settings.clients.of_identity(&identity);
         // And the policy that client runs under, read from the same snapshot.
         let asker = Asker {
@@ -2112,7 +2147,7 @@ impl DnsService {
         // synchronous and separate from the timed call.
         let deciding = Deciding {
             asker,
-            client: ctx.client.ip(),
+            client: ctx.client_ip(),
             subnet,
             held: &held,
         };
@@ -2131,9 +2166,9 @@ impl DnsService {
                     // failure. A walk that outlasted the query is costly, so it is held here.
                     // Found by review.
                     Err(_) => {
-                        if !policy.settings.rates.bypasses(ctx.client.ip()) {
+                        if !policy.settings.rates.bypasses(ctx.client_ip()) {
                             self.suppressed.hold(
-                                ctx.client.ip(),
+                                ctx.client_ip(),
                                 &request.questions[0],
                                 Instant::now(),
                             );
@@ -2567,7 +2602,7 @@ impl DnsService {
         // policy.
         self.blocked(
             question,
-            ctx.client.ip(),
+            ctx.client_ip(),
             asker.group,
             policy,
             held,
@@ -5648,7 +5683,7 @@ fn row_for(
     state::QueryRow {
         // A row without the address is still a row, so the totals stay right and
         // only the machine is removed.
-        client: settings.store_clients.then(|| ctx.client.ip()),
+        client: settings.store_clients.then(|| ctx.client_ip()),
         // Who asked, by the name the operator wrote (`05-client-identity.md`). The id was
         // resolved in `handle`, before the decision, because the group it names decides
         // what the query is answered (`06-client-groups.md`). The row keeps the name and
@@ -7129,6 +7164,7 @@ mod tests {
             transport,
             max_udp_payload: Edns::DEFAULT_PAYLOAD_SIZE,
             received_at: Instant::now(),
+            client_address: None,
         }
     }
 
@@ -18304,12 +18340,224 @@ mod tests {
     }
 
     /// The inbound direction of EDNS Client Subnet (`05-recursive-resolver/08-ecs.md`).
+    /// A query that a trusted proxy forwards, with the client it names
+    /// (`08-encrypted-transports/02-doh.md`). Each test sends one query with a claim and one
+    /// without, so the reader is held to the claimed address rather than to the proxy's.
+    mod behind_a_proxy {
+        use super::*;
+
+        /// The proxy, which sends every query, and the client it names.
+        const PROXY: &str = "192.0.2.200";
+        const CLAIMED: &str = "198.51.100.7";
+
+        fn from_proxy() -> QueryContext {
+            QueryContext {
+                client: SocketAddr::new(PROXY.parse().expect("an address"), 40000),
+                ..context(Transport::Https)
+            }
+        }
+
+        fn claiming(client: &str) -> QueryContext {
+            from_proxy().with_client_address(client.parse().expect("an address"))
+        }
+
+        fn one(text: &str) -> ariadne_core::IpNet {
+            ariadne_core::IpNet::parse(text).expect("a range")
+        }
+
+        /// `service` with the encrypted list open, so a reader past the access list sees both
+        /// documentation addresses. Its default holds the private ranges alone, and a client
+        /// outside it is refused before the rate limit and answered before the blocking test.
+        fn opened(service: DnsService) -> DnsService {
+            let running = settings_of(&service);
+            service.reload(
+                2,
+                Settings {
+                    encrypted_recursion: everybody(),
+                    ..running
+                },
+            );
+            service
+        }
+
+        async fn ask(service: &DnsService, query: &[u8], ctx: QueryContext) -> (Response, Vec<u8>) {
+            let mut out = Vec::new();
+            let response = service.handle(query, ctx, &mut out).await;
+            (response, out)
+        }
+
+        fn rcode(out: &[u8]) -> Rcode {
+            Message::parse(out).expect("an answer").rcode()
+        }
+
+        /// A mapped IPv6 address reads as the IPv4 address it carries, which is what the lists
+        /// hold, however the field was set.
+        #[test]
+        fn a_mapped_claim_reads_as_ipv4() {
+            let set_directly = QueryContext {
+                client_address: Some("::ffff:198.51.100.7".parse().expect("an address")),
+                ..from_proxy()
+            };
+            assert_eq!(
+                set_directly.client_ip(),
+                CLAIMED.parse::<std::net::IpAddr>().expect("an address")
+            );
+            let ctx = from_proxy()
+                .with_client_address("::ffff:198.51.100.7".parse().expect("an address"));
+            assert_eq!(
+                ctx.client_ip(),
+                CLAIMED.parse::<std::net::IpAddr>().expect("an address")
+            );
+            assert_eq!(
+                from_proxy().client_ip(),
+                PROXY.parse::<std::net::IpAddr>().expect("an address")
+            );
+        }
+
+        /// The access list reads the claimed client: the list holds the client and not the proxy.
+        #[tokio::test]
+        async fn the_access_list_reads_the_claimed_client() {
+            let service = DnsService::new().built_with(Settings {
+                recursion: ariadne_core::Recursion::of(Vec::new()),
+                encrypted_recursion: ariadne_core::Recursion::of(vec![one("198.51.100.7/32")]),
+                ..zoned_settings()
+            });
+            let away = query_for(b"\x03www\x07example\x03com\x00", RecordType::A);
+            let (_, refused) = ask(&service, &away, from_proxy()).await;
+            assert_eq!(
+                rcode(&refused),
+                Rcode::REFUSED,
+                "the proxy itself is outside the list"
+            );
+            let (_, answered) = ask(&service, &away, claiming(CLAIMED)).await;
+            assert_ne!(
+                rcode(&answered),
+                Rcode::REFUSED,
+                "the claimed client is inside it"
+            );
+        }
+
+        /// The rate limit counts each claimed client on its own, so one busy client behind the
+        /// proxy does not spend the budget of the others.
+        #[tokio::test]
+        async fn the_rate_limit_counts_the_claimed_client() {
+            let service = opened(DnsService::new().built_with(Settings {
+                rates: ariadne_core::RateLimits::new(1, Vec::new()),
+                ..zoned_settings()
+            }));
+            let nas = query_for(b"\x03nas\x07example\x04test\x00", RecordType::A);
+            let (first, _) = ask(&service, &nas, claiming(CLAIMED)).await;
+            assert_eq!(first, Response::Answered);
+            let (second, _) = ask(&service, &nas, claiming(CLAIMED)).await;
+            assert_eq!(
+                second,
+                Response::AnsweredThenClose,
+                "the claimed client is past its limit"
+            );
+            let (other, _) = ask(&service, &nas, claiming("203.0.113.7")).await;
+            assert_eq!(
+                other,
+                Response::Answered,
+                "another client keeps its own budget"
+            );
+        }
+
+        /// The client table and the query log read the claimed client: the row names the client
+        /// the table holds for that address, and stores that address.
+        #[tokio::test]
+        async fn the_client_table_and_the_log_read_the_claimed_client() {
+            let dir = tempfile::tempdir().unwrap();
+            let telemetry = query_log(dir.path());
+            let service = service()
+                .with_query_log(telemetry.log.clone())
+                .built_with(Settings {
+                    clients: Arc::new(named("laptop", CLAIMED)),
+                    ..zoned_settings()
+                });
+            let query = query_for(b"\x07example\x04test\x00", RecordType::A);
+            ask(&service, &query, claiming(CLAIMED)).await;
+            ask(&service, &query, from_proxy()).await;
+
+            let mut rows = wait_for_rows(&telemetry.store, 2);
+            rows.sort_by_key(|row| row.client_name.clone());
+            assert_eq!(rows[0].client, Some(PROXY.parse().expect("an address")));
+            assert_eq!(rows[0].client_name.as_deref(), Some("default"));
+            assert_eq!(rows[1].client, Some(CLAIMED.parse().expect("an address")));
+            assert_eq!(rows[1].client_name.as_deref(), Some("laptop"));
+        }
+
+        /// The trust of a client subnet option reads the claimed client, because the proxy
+        /// forwards that client's request. A trusted option picks the client of its network.
+        #[tokio::test]
+        async fn the_subnet_trust_reads_the_claimed_client() {
+            let mut clients = ariadne_core::Clients::default();
+            let id = clients
+                .add(
+                    ClientName::new("branch").expect("a name"),
+                    ariadne_core::GroupId::DEFAULT,
+                )
+                .expect("a name");
+            clients
+                .claim_subnet(one("203.0.113.0/24"), id)
+                .expect("a subnet");
+            let dir = tempfile::tempdir().unwrap();
+            let telemetry = query_log(dir.path());
+            let service = service()
+                .with_query_log(telemetry.log.clone())
+                .built_with(Settings {
+                    subnets: ariadne_core::SubnetPolicy::new(
+                        None,
+                        true,
+                        vec![one("198.51.100.7/32")],
+                    ),
+                    clients: Arc::new(clients),
+                    ..zoned_settings()
+                });
+            let query = subnets::carrying(&[0, 1, 24, 0, 203, 0, 113]);
+            ask(&service, &query, claiming(CLAIMED)).await;
+            ask(&service, &query, from_proxy()).await;
+
+            let mut rows = wait_for_rows(&telemetry.store, 2);
+            rows.sort_by_key(|row| row.client_name.clone());
+            assert_eq!(
+                rows[0].client_name.as_deref(),
+                Some("branch"),
+                "the trusted option counts"
+            );
+            assert_eq!(
+                rows[1].client_name.as_deref(),
+                Some("default"),
+                "the proxy alone is not trusted"
+            );
+        }
+
+        /// The bypass list reads the claimed client. The design listed five readers, and this is
+        /// a sixth: it asks the same question of who the client is.
+        #[tokio::test]
+        async fn the_bypass_list_reads_the_claimed_client() {
+            let service = opened(blocking(&[], &["example.test"], &[], &[CLAIMED]));
+            let query = query_for(b"\x07example\x04test\x00", RecordType::A);
+            let (_, blocked) = ask(&service, &query, from_proxy()).await;
+            let blocked = Message::parse(&blocked).expect("an answer");
+            assert_eq!(
+                blocked.answers[0].rdata,
+                RData::A(std::net::Ipv4Addr::UNSPECIFIED)
+            );
+            let (_, bypassed) = ask(&service, &query, claiming(CLAIMED)).await;
+            let bypassed = Message::parse(&bypassed).expect("an answer");
+            assert_eq!(
+                bypassed.answers[0].rdata,
+                RData::A(std::net::Ipv4Addr::new(192, 168, 1, 1))
+            );
+        }
+    }
+
     mod subnets {
         use super::*;
 
         /// A query for `nas.example.test` with an OPT record holding one option of code 8 with
         /// `value`, written byte by byte, so a malformed option can be sent too.
-        fn carrying(value: &[u8]) -> Vec<u8> {
+        pub(super) fn carrying(value: &[u8]) -> Vec<u8> {
             let mut query = query_for(b"\x03nas\x07example\x04test\x00", RecordType::A);
             query[11] = 1; // ARCOUNT
             query.push(0); // root owner
@@ -19310,6 +19558,42 @@ mod tests {
                 2,
                 "another network walked again"
             );
+        }
+
+        /// The client subnet a forwarded query carries comes from the client a trusted proxy
+        /// named, not from the proxy (`08-encrypted-transports/02-doh.md`). Two claimed clients in
+        /// two networks get two tailored answers. Were the claim ignored, the proxy's documentation
+        /// address would send no subnet, and the second query would read the plain cache.
+        #[tokio::test]
+        async fn the_outgoing_subnet_comes_from_the_claimed_client() {
+            let (service, asked) = tailoring_service(16, "192.0.2.0/24").await;
+            let running = settings_of(&service);
+            service.reload(
+                3,
+                Settings {
+                    encrypted_recursion: everybody(),
+                    ..running
+                },
+            );
+            let behind = |client: &str| {
+                QueryContext {
+                    client: "192.0.2.200:40000".parse().expect("an address"),
+                    ..context(Transport::Https)
+                }
+                .with_client_address(client.parse().expect("an address"))
+            };
+            for (client, walks) in [("93.184.216.34", 1), ("93.184.1.1", 1), ("94.1.1.1", 2)] {
+                let mut out = Vec::new();
+                service
+                    .handle(&query("www.example.test"), behind(client), &mut out)
+                    .await;
+                assert_eq!(
+                    Message::parse(&out).expect("an answer").rcode(),
+                    Rcode::NOERROR,
+                    "{client}"
+                );
+                assert_eq!(asked.load(Ordering::SeqCst), walks, "{client}");
+            }
         }
 
         /// The service of the tailoring tests: the referring root, a zone that echoes SCOPE
