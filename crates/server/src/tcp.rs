@@ -489,6 +489,7 @@ async fn serve_connection<S, C, F>(
                 transport,
                 max_udp_payload,
                 received_at: std::time::Instant::now(),
+                client_address: None,
             };
 
             let mut answer = Vec::new();
