@@ -2259,7 +2259,7 @@ impl Iteration {
                         chase = back;
                         next
                     }
-                    Err(late) => return (late, Err(IterationError::DeadlineSpent)),
+                    Err(late) => return (*late, Err(IterationError::DeadlineSpent)),
                 },
             };
             let question = match next {
@@ -2285,7 +2285,7 @@ impl Iteration {
                         Ok(stepped) => stepped,
                         Err(late) => {
                             leader.finish(Some(reply));
-                            return (late, Err(IterationError::DeadlineSpent));
+                            return (*late, Err(IterationError::DeadlineSpent));
                         }
                     };
                     chase = back;

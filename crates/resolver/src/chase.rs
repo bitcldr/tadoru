@@ -389,12 +389,13 @@ impl Chase {
     /// its deadline, and no permit or single flight with it. A step still in the queue is aborted,
     /// and a step already running goes to its end with the chase. The `Err` holds a chase in its
     /// place whose budget is spent, and the caller ends the resolution on its deadline. Found by
-    /// review.
+    /// review. The chase is boxed there, because it is over 400 octets and every `Ok` would carry
+    /// that size for an `Err` that a missed deadline alone returns.
     pub async fn next_blocking(
         self,
         deadline: tokio::time::Instant,
         step: impl FnOnce(&mut Chase) -> Chased + Send + 'static,
-    ) -> Result<(Chase, Chased), Chase> {
+    ) -> Result<(Chase, Chased), Box<Chase>> {
         let speaker = self.speaker.clone();
         let mut chase = self;
         let mut job = tokio::task::spawn_blocking(move || {
@@ -406,7 +407,7 @@ impl Chase {
             // A job already running cannot be stopped, and the pool bounds those. Found by review.
             job.abort();
             let late = Chase::sets(&[], Evidence::default(), speaker);
-            return Err(late.with_budget(CryptoBudget::spent()));
+            return Err(Box::new(late.with_budget(CryptoBudget::spent())));
         };
         match finished {
             Ok(stepped) => Ok(stepped),
@@ -3347,7 +3348,7 @@ mod tests {
             .await
             .unwrap_err();
         release.send(()).unwrap();
-        let budget = late.into_budget();
+        let budget = (*late).into_budget();
         assert_eq!(budget.stopped(), Some(ariadne_core::CryptoLimit::Calls));
         assert_eq!(budget.calls(), 0);
     }
