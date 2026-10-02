@@ -9,10 +9,9 @@
 
 pub mod request;
 
-use std::convert::Infallible;
 use std::io;
 use std::net::SocketAddr;
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -161,6 +160,10 @@ struct Activity {
     last: Mutex<Instant>,
     /// Told when an answer asks for the connection to close.
     closing: Notify,
+    /// Set when a shutdown starts. A request that has not reached the pipeline by then gets a
+    /// reset rather than an answer, so a peer that withholds the PING acknowledgment cannot keep
+    /// asking on new streams. The `ConnectionGate` of feature 07 takes this job over.
+    closed: AtomicBool,
 }
 
 impl Activity {
@@ -218,6 +221,7 @@ async fn serve_http<S>(
         in_flight: AtomicUsize::new(0),
         last: Mutex::new(Instant::now()),
         closing: Notify::new(),
+        closed: AtomicBool::new(false),
     });
     let handler = {
         let activity = Arc::clone(&activity);
@@ -230,7 +234,7 @@ async fn serve_http<S>(
                 let answer =
                     answer(request, peer, &http, &service, max_udp_payload, &activity).await;
                 drop(in_flight);
-                Ok::<_, Infallible>(answer)
+                answer
             }
         })
     };
@@ -264,6 +268,7 @@ async fn serve_http<S>(
                 break;
             }
             () = activity.closing.notified(), if bound.is_none() => {
+                activity.closed.store(true, Ordering::SeqCst);
                 connection.as_mut().graceful_shutdown();
                 bound = Some(Instant::now() + SHUTDOWN_BOUND);
             }
@@ -273,6 +278,7 @@ async fn serve_http<S>(
                     break;
                 }
                 if activity.in_flight.load(Ordering::SeqCst) == 0 {
+                    activity.closed.store(true, Ordering::SeqCst);
                     connection.as_mut().graceful_shutdown();
                     bound = Some(Instant::now() + SHUTDOWN_BOUND);
                 } else {
@@ -286,7 +292,44 @@ async fn serve_http<S>(
     drop(admission);
 }
 
+/// A request that reached the pipeline after its connection started to shut down. hyper resets
+/// the stream of a request whose service fails, which is what this is for.
+///
+/// The reset carries `REFUSED_STREAM`, which RFC 9113 section 8.7 gives a request the server did
+/// not process, so the client knows it can send it again on a new connection. hyper finds that
+/// reason in the source of the error, and uses `INTERNAL_ERROR` where it finds none. Found by
+/// review.
+///
+/// HTTP/2 alone gets it. An HTTP/1.1 request at the gate gets 503 with `Connection: close`
+/// instead, because a service error there closes the connection with no response at all. hyper
+/// serves one HTTP/1.1 request at a time, so a request pipelined behind an answer with
+/// `Connection: close` is never served. But one whose header hyper was reading when the idle
+/// shutdown started still reaches the gate. Found by review.
+#[derive(Debug)]
+struct Closed(h2::Error);
+
+impl Closed {
+    fn new() -> Self {
+        Self(h2::Error::from(h2::Reason::REFUSED_STREAM))
+    }
+}
+
+impl std::fmt::Display for Closed {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("the connection is shutting down, and the request was not answered")
+    }
+}
+
+impl std::error::Error for Closed {
+    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+        Some(&self.0)
+    }
+}
+
 /// Answer one request: read it, ask the pipeline, and turn the outcome into a response.
+///
+/// `Err` for a request that reaches the pipeline after the shutdown of its connection started,
+/// which hyper answers with a reset of the stream.
 async fn answer(
     request: Request<Incoming>,
     peer: Peer,
@@ -294,7 +337,7 @@ async fn answer(
     service: &DnsService,
     max_udp_payload: u16,
     activity: &Activity,
-) -> Response<Full<Bytes>> {
+) -> Result<Response<Full<Bytes>>, Closed> {
     let trusted = http.trusts(peer.client.ip());
     let (parts, body) = request.into_parts();
     // The body of a POST to the path, from a peer the listener serves, and nothing else. A
@@ -305,8 +348,8 @@ async fn answer(
     let body = match wanted {
         true => match tokio::time::timeout(BODY_TIMEOUT, read_body(body)).await {
             Ok(Some(body)) => body,
-            Ok(None) => return status(StatusCode::BAD_REQUEST),
-            Err(_) => return status(StatusCode::REQUEST_TIMEOUT),
+            Ok(None) => return Ok(status(StatusCode::BAD_REQUEST)),
+            Err(_) => return Ok(status(StatusCode::REQUEST_TIMEOUT)),
         },
         false => Vec::new(),
     };
@@ -318,7 +361,7 @@ async fn answer(
     };
     let query = match request::read(&parts.method, &parts.uri, &parts.headers, &body, &rules) {
         Ok(query) => query,
-        Err(refusal) => return refused(refusal),
+        Err(refusal) => return Ok(refused(refusal)),
     };
 
     let mut context = QueryContext {
@@ -332,25 +375,42 @@ async fn answer(
     if let Some(client) = query.client {
         context = context.with_client_address(client);
     }
-    let mut out = Vec::new();
-    match service.handle(&query.message, context, &mut out).await {
-        pipeline::Response::Answered => message(out),
-        pipeline::Response::AnsweredThenClose => {
-            // HTTP/1.1 closes after this response by its header. HTTP/2 has no such header, so the
-            // connection task starts the shutdown, which lets the streams in flight finish.
-            activity.closing.notify_one();
-            let mut response = message(out);
-            if parts.version < Version::HTTP_2 {
-                response
-                    .headers_mut()
-                    .insert(CONNECTION, HeaderValue::from_static("close"));
-            }
-            response
+    // The gate: a request that reaches the pipeline after the shutdown started gets a reset. A
+    // request already inside the pipeline is answered, because the shutdown lets it finish.
+    if activity.closed.load(Ordering::SeqCst) {
+        if parts.version >= Version::HTTP_2 {
+            return Err(Closed::new());
         }
-        // The pipeline drops what it cannot read. Over HTTP a dropped stream is a client that waits
-        // for its own timeout, so it gets 400 instead.
-        pipeline::Response::Drop => status(StatusCode::BAD_REQUEST),
+        let mut response = status(StatusCode::SERVICE_UNAVAILABLE);
+        response
+            .headers_mut()
+            .insert(CONNECTION, HeaderValue::from_static("close"));
+        return Ok(response);
     }
+    let mut out = Vec::new();
+    Ok(
+        match service.handle(&query.message, context, &mut out).await {
+            pipeline::Response::Answered => message(out),
+            pipeline::Response::AnsweredThenClose => {
+                // HTTP/1.1 closes after this response by its header. HTTP/2 has no such header, so the
+                // connection task starts the shutdown, which lets the streams in flight finish. The
+                // gate closes here rather than in that task, so a request that reaches the pipeline a
+                // moment from now cannot slip in before the task wakes.
+                activity.closed.store(true, Ordering::SeqCst);
+                activity.closing.notify_one();
+                let mut response = message(out);
+                if parts.version < Version::HTTP_2 {
+                    response
+                        .headers_mut()
+                        .insert(CONNECTION, HeaderValue::from_static("close"));
+                }
+                response
+            }
+            // The pipeline drops what it cannot read. Over HTTP a dropped stream is a client that waits
+            // for its own timeout, so it gets 400 instead.
+            pipeline::Response::Drop => status(StatusCode::BAD_REQUEST),
+        },
+    )
 }
 
 /// The body of a request, read up to one octet past [`LARGEST`], so the reader can refuse a body
@@ -763,6 +823,9 @@ mod tests {
         );
     }
 
+    /// The error code of RST_STREAM for a request the server did not process (RFC 9113 section 7).
+    const REFUSED_STREAM: u32 = 0x7;
+
     /// One HTTP/2 frame (RFC 9113 section 4.1): length, type, flags and stream.
     fn frame(kind: u8, flags: u8, stream: u32, payload: &[u8]) -> Vec<u8> {
         let length = u32::try_from(payload.len()).unwrap().to_be_bytes();
@@ -772,25 +835,114 @@ mod tests {
         out
     }
 
-    /// A GET of the test query on `stream`, its headers as HPACK literals with no index and no
-    /// Huffman coding, which RFC 7541 section 6.2.2 lets any encoder send.
+    /// A GET of the test query on `stream`, which ends the stream.
     fn raw_get(stream: u32) -> Vec<u8> {
-        let mut block = Vec::new();
         let path = format!("/dns-query?dns={}", encoded(&query()));
-        for (name, value) in [
-            (":method", "GET"),
+        raw_headers(stream, "GET", &path, &[], true)
+    }
+
+    /// A HEADERS frame on `stream`, its fields as HPACK literals with no index and no Huffman
+    /// coding, which RFC 7541 section 6.2.2 lets any encoder send. Every field here is shorter
+    /// than 128 octets, so each length fits the one octet this writes.
+    fn raw_headers(
+        stream: u32,
+        method: &str,
+        path: &str,
+        extra: &[(&str, &str)],
+        end_stream: bool,
+    ) -> Vec<u8> {
+        let mut block = Vec::new();
+        let fields = [
+            (":method", method),
             (":scheme", "https"),
             (":authority", "example.test"),
-            (":path", path.as_str()),
-        ] {
+            (":path", path),
+        ];
+        for (name, value) in fields.iter().chain(extra) {
             block.push(0);
             block.push(u8::try_from(name.len()).unwrap());
             block.extend_from_slice(name.as_bytes());
             block.push(u8::try_from(value.len()).unwrap());
             block.extend_from_slice(value.as_bytes());
         }
-        // END_STREAM and END_HEADERS.
-        frame(1, 0x5, stream, &block)
+        // END_HEADERS, and END_STREAM where the request has no body.
+        let flags = if end_stream { 0x5 } else { 0x4 };
+        frame(1, flags, stream, &block)
+    }
+
+    /// A peer that speaks HTTP/2 by hand, one frame at a time. It acknowledges the server's
+    /// SETTINGS and never a PING.
+    struct RawPeer(tokio::io::DuplexStream, Option<u32>);
+
+    impl RawPeer {
+        async fn open(mut client: tokio::io::DuplexStream) -> Self {
+            use tokio::io::AsyncWriteExt;
+            client
+                .write_all(b"PRI * HTTP/2.0\r\n\r\nSM\r\n\r\n")
+                .await
+                .unwrap();
+            client.write_all(&frame(4, 0, 0, &[])).await.unwrap();
+            Self(client, None)
+        }
+
+        async fn send(&mut self, octets: &[u8]) {
+            use tokio::io::AsyncWriteExt;
+            self.0.write_all(octets).await.unwrap();
+        }
+
+        /// The next frame as its type, flags and stream, or `None` once the server closed. The
+        /// error code of a RST_STREAM is kept in `reset`.
+        async fn next(&mut self) -> Option<(u8, u8, u32)> {
+            use tokio::io::{AsyncReadExt, AsyncWriteExt};
+            let mut head = [0u8; 9];
+            self.0.read_exact(&mut head).await.ok()?;
+            let length =
+                usize::from(head[0]) << 16 | usize::from(head[1]) << 8 | usize::from(head[2]);
+            let mut payload = vec![0u8; length];
+            self.0.read_exact(&mut payload).await.ok()?;
+            if head[3] == 4 && head[4] & 1 == 0 {
+                let _ = self.0.write_all(&frame(4, 1, 0, &[])).await;
+            }
+            let stream = u32::from_be_bytes([head[5], head[6], head[7], head[8]]) & 0x7fff_ffff;
+            if head[3] == 3 {
+                self.1 = payload
+                    .get(..4)
+                    .map(|code| u32::from_be_bytes([code[0], code[1], code[2], code[3]]));
+            }
+            Some((head[3], head[4], stream))
+        }
+
+        /// Read until a frame of `kind` on `stream` arrives, with `flags` set where they are given.
+        async fn until(&mut self, kind: u8, stream: u32, flags: u8) {
+            loop {
+                let (seen, set, on) = self.next().await.expect("the server closed too early");
+                if seen == kind && on == stream && set & flags == flags {
+                    return;
+                }
+            }
+        }
+
+        /// Read until every one of `wanted` arrived, each a type, a stream and flags, in any order.
+        /// The server writes the frames of different streams in no fixed order, so a GOAWAY can
+        /// come before or after the answer that caused it.
+        async fn until_all(&mut self, wanted: &[(u8, u32, u8)]) {
+            let mut missing = wanted.to_vec();
+            while !missing.is_empty() {
+                let (seen, set, on) = self.next().await.expect("the server closed too early");
+                missing.retain(|(kind, stream, flags)| {
+                    !(seen == *kind && on == *stream && set & flags == *flags)
+                });
+            }
+        }
+
+        /// Every frame until the server closes, and when it closed.
+        async fn rest(&mut self) -> (Vec<(u8, u32)>, Instant) {
+            let mut frames = Vec::new();
+            while let Some((kind, _, stream)) = self.next().await {
+                frames.push((kind, stream));
+            }
+            (frames, Instant::now())
+        }
     }
 
     /// What a raw peer saw before the server closed: the frame types in order, and when the
@@ -800,41 +952,17 @@ mod tests {
         ended: Instant,
     }
 
-    /// A peer that speaks HTTP/2 by hand. It acknowledges the server's SETTINGS, sends `streams`
-    /// GETs, reads every frame, and never acknowledges a PING. It returns when the server closes.
-    async fn stubborn_peer(mut client: tokio::io::DuplexStream, streams: u32) -> Seen {
-        use tokio::io::{AsyncReadExt, AsyncWriteExt};
-        client
-            .write_all(b"PRI * HTTP/2.0\r\n\r\nSM\r\n\r\n")
-            .await
-            .unwrap();
-        client.write_all(&frame(4, 0, 0, &[])).await.unwrap();
+    /// A [`RawPeer`] that sends `streams` GETs, reads every frame, and never acknowledges a PING.
+    /// It returns when the server closes.
+    async fn stubborn_peer(client: tokio::io::DuplexStream, streams: u32) -> Seen {
+        let mut peer = RawPeer::open(client).await;
         for index in 0..streams {
-            client.write_all(&raw_get(1 + 2 * index)).await.unwrap();
+            peer.send(&raw_get(1 + 2 * index)).await;
         }
-        let mut kinds = Vec::new();
-        loop {
-            let mut head = [0u8; 9];
-            if client.read_exact(&mut head).await.is_err() {
-                return Seen {
-                    kinds,
-                    ended: Instant::now(),
-                };
-            }
-            let length =
-                usize::from(head[0]) << 16 | usize::from(head[1]) << 8 | usize::from(head[2]);
-            let mut payload = vec![0u8; length];
-            if client.read_exact(&mut payload).await.is_err() {
-                return Seen {
-                    kinds,
-                    ended: Instant::now(),
-                };
-            }
-            kinds.push(head[3]);
-            // A SETTINGS that is not an acknowledgment gets one. A PING never does.
-            if head[3] == 4 && head[4] & 1 == 0 {
-                let _ = client.write_all(&frame(4, 1, 0, &[])).await;
-            }
+        let (frames, ended) = peer.rest().await;
+        Seen {
+            kinds: frames.into_iter().map(|(kind, _)| kind).collect(),
+            ended,
         }
     }
 
@@ -927,6 +1055,91 @@ mod tests {
             "closed after {waited:?}"
         );
         assert_eq!(slots.available_permits(), 1, "the permit came back");
+    }
+
+    /// A GET that arrives 9 seconds into a shutdown the peer will not acknowledge gets a reset
+    /// rather than an answer, and the connection still closes at the bound.
+    #[tokio::test(start_paused = true)]
+    async fn a_request_after_the_idle_shutdown_gets_a_reset() {
+        let (client, served, slots) = serve_in_memory(service());
+        let mut peer = RawPeer::open(client).await;
+        peer.send(&raw_get(1)).await;
+        peer.until(0, 1, 1).await;
+        // The idle timeout starts the shutdown with a GOAWAY.
+        peer.until(7, 0, 0).await;
+        let shutdown = Instant::now();
+        tokio::time::sleep(Duration::from_secs(9)).await;
+        peer.send(&raw_get(3)).await;
+        let (frames, ended) = tokio::time::timeout(IDLE_TIMEOUT, peer.rest())
+            .await
+            .expect("the server never closed");
+        assert!(frames.contains(&(3, 3)), "stream 3 was reset: {frames:?}");
+        assert_eq!(
+            peer.1,
+            Some(REFUSED_STREAM),
+            "the reset says the request was not processed"
+        );
+        assert!(
+            !frames.contains(&(0, 3)),
+            "stream 3 got an answer: {frames:?}"
+        );
+        let waited = ended - shutdown;
+        assert!(
+            waited >= SHUTDOWN_BOUND && waited < SHUTDOWN_BOUND + Duration::from_secs(1),
+            "closed {waited:?} into the shutdown"
+        );
+        served.await.unwrap();
+        assert_eq!(slots.available_permits(), 1, "the permit came back");
+    }
+
+    /// A POST whose body is still arriving when another stream gets `AnsweredThenClose` gets a
+    /// reset once its body ends, because it reaches the pipeline after the gate closed.
+    ///
+    /// The GOAWAY and the answer on stream 5 come in either order. A first version waited for
+    /// them in one order, so in about half the runs it never sent the body, and the body timeout
+    /// answered the POST with 408 after 10 seconds. A reset follows that answer too, which is why
+    /// a response on the POST's stream fails the test.
+    #[tokio::test]
+    async fn a_request_that_reaches_the_pipeline_after_a_close_gets_a_reset() {
+        let (client, served, _) = serve_in_memory(limited());
+        let mut peer = RawPeer::open(client).await;
+        // The one query the limit allows.
+        peer.send(&raw_get(1)).await;
+        peer.until(0, 1, 1).await;
+        // A POST that sends its headers and holds its body back.
+        peer.send(&raw_headers(
+            3,
+            "POST",
+            "/dns-query",
+            &[("content-type", MEDIA_TYPE)],
+            false,
+        ))
+        .await;
+        // A query past the limit, which closes the gate and starts the shutdown.
+        peer.send(&raw_get(5)).await;
+        peer.until_all(&[(0, 5, 1), (7, 0, 0)]).await;
+        // The body arrives now, and the POST reaches the pipeline after the gate closed. Its
+        // stream ends in a reset, and no answer comes before it.
+        peer.send(&frame(0, 1, 3, &query())).await;
+        let ending = async {
+            loop {
+                match peer.next().await {
+                    Some((3, _, 3)) => return,
+                    Some((0 | 1, _, 3)) => panic!("the POST got a response"),
+                    Some(_) => {}
+                    None => panic!("the server closed before it reset the POST"),
+                }
+            }
+        };
+        tokio::time::timeout(Duration::from_secs(5), ending)
+            .await
+            .expect("the POST was never reset");
+        assert_eq!(
+            peer.1,
+            Some(REFUSED_STREAM),
+            "the reset says the request was not processed"
+        );
+        served.abort();
     }
 
     /// A client that offers only `dot` fails the handshake, as RFC 7301 section 3.2 requires.
