@@ -1353,6 +1353,16 @@ impl DnsService {
         }
     }
 
+    /// Whether [`DnsService::admit_connection`] admits `client` now, without taking a permit or
+    /// counting anything. A QUIC listener reads this before the handshake, while nothing proves
+    /// the client's address. So a forged source address cannot spend the cap of the address it
+    /// names (`08-encrypted-transports/03-doq.md`).
+    pub fn admits_connection(&self, client: std::net::IpAddr) -> bool {
+        let policy = self.policy.load();
+        self.rates
+            .admits_connection(client, &policy.settings.rates, Instant::now())
+    }
+
     /// Read the compiled blocklists from this pointer.
     ///
     /// The refresh task owns the other end of it. A server with no task, which is every test
@@ -7382,6 +7392,30 @@ mod tests {
         );
         let response = service.handle(query, ctx, &mut out).await;
         (response, out)
+    }
+
+    /// The service reads the connection cap of the policy it runs, and the read takes nothing: a
+    /// client at its cap reads `false`, and reads `true` again once its connection closes.
+    #[test]
+    fn the_service_reads_the_connection_cap_of_its_policy() {
+        let service = service();
+        let client: std::net::IpAddr = "192.0.2.1".parse().unwrap();
+        service.reload(
+            1,
+            Settings {
+                rates: ariadne_core::RateLimits::off().with_connections(1),
+                ..settings()
+            },
+        );
+        assert!(service.admits_connection(client));
+        assert!(
+            service.admits_connection(client),
+            "the first read took a place"
+        );
+        let permit = service.admit_connection(client).unwrap();
+        assert!(!service.admits_connection(client));
+        drop(permit);
+        assert!(service.admits_connection(client));
     }
 
     /// How many addresses `big.example.test` holds.

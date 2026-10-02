@@ -219,18 +219,7 @@ impl Spend {
             self.since = now;
         }
         self.used = now;
-        let over = |count: u32, limit: Option<u32>| limit.is_some_and(|limit| count >= limit);
-        let refused = match cost {
-            Cost::Query => over(self.queries, budget.queries).then_some(Limit::Queries),
-            Cost::Resolution if over(self.resolutions, budget.resolutions) => {
-                Some(Limit::Resolutions)
-            }
-            Cost::Resolution => over(self.in_flight, budget.in_flight).then_some(Limit::InFlight),
-            Cost::Connection => (over(self.open, budget.open)
-                || over(self.connections, budget.accepted))
-            .then_some(Limit::Connections),
-        };
-        if let Some(limit) = refused {
+        if let Some(limit) = self.refusing(cost, budget) {
             let first = self.warned & limit.bit() == 0;
             self.warned |= limit.bit();
             return Err((limit, first));
@@ -247,6 +236,29 @@ impl Spend {
             }
         }
         Ok(())
+    }
+
+    /// Which limit refuses `cost` now, if one does. The window must be rolled first.
+    fn refusing(&self, cost: Cost, budget: Budget) -> Option<Limit> {
+        let over = |count: u32, limit: Option<u32>| limit.is_some_and(|limit| count >= limit);
+        match cost {
+            Cost::Query => over(self.queries, budget.queries).then_some(Limit::Queries),
+            Cost::Resolution if over(self.resolutions, budget.resolutions) => {
+                Some(Limit::Resolutions)
+            }
+            Cost::Resolution => over(self.in_flight, budget.in_flight).then_some(Limit::InFlight),
+            Cost::Connection => (over(self.open, budget.open)
+                || over(self.connections, budget.accepted))
+            .then_some(Limit::Connections),
+        }
+    }
+
+    /// Whether [`Spend::charge`] takes `cost` now, without charging it. It reads a copy, so the
+    /// window, the counts and the warnings of this key stay as they are.
+    fn admits(&self, cost: Cost, budget: Budget, now: Instant) -> bool {
+        let mut probe = *self;
+        probe.roll(now);
+        probe.refusing(cost, budget).is_none()
     }
 
     /// One resolution or one connection of this key ended.
@@ -497,6 +509,34 @@ impl RateTable {
         self.permit(client, limits, Cost::Connection, off, now)
     }
 
+    /// Whether [`RateTable::open_connection`] admits `client` now, without taking a permit. The
+    /// address and its prefix are read as a charge reads them, and nothing is counted. A QUIC
+    /// listener asks this before it proves an address, so a forged source address spends nobody's
+    /// cap (`08-encrypted-transports/03-doq.md`).
+    pub fn admits_connection(&self, client: IpAddr, limits: &RateLimits, now: Instant) -> bool {
+        if limits.connections_open().is_none() || limits.bypasses(client) {
+            return true;
+        }
+        let budget = Budget::of(limits);
+        let address = Key::Address(client);
+        // Bound first, so the address's lock is gone before the prefix's is taken. Two keys can
+        // share a shard, as `charge_both` says.
+        let landed = self
+            .lock(address)
+            .admits(address, Cost::Connection, budget, Full::Share, now);
+        match landed {
+            None => false,
+            // The shared bucket stands for the prefix as well, as in a charge.
+            Some(Landed::Shared) => true,
+            Some(_) => {
+                let prefix = Key::Prefix(prefix_of(client));
+                self.lock(prefix)
+                    .admits(prefix, Cost::Connection, budget, Full::Skip, now)
+                    .is_some()
+            }
+        }
+    }
+
     fn permit(
         self: &Arc<Self>,
         client: IpAddr,
@@ -657,6 +697,33 @@ impl Keys {
         self.slots.push(key);
         let spend = self.spends.entry(key).or_insert(Spend::fresh(now, slot));
         spend.charge(cost, own, now).map(|()| Landed::Tracked)
+    }
+
+    /// Whether [`Keys::charge`] takes `cost` for `key` now, and where it lands, without charging
+    /// it or making an entry. A key the table does not hold is a fresh entry where there is room.
+    /// Where the table is full, the address reads the shared bucket and the prefix is skipped, as
+    /// a charge does where nothing can be evicted. A charge can evict instead, so this answer is
+    /// the stricter of the two.
+    fn admits(
+        &self,
+        key: Key,
+        cost: Cost,
+        budget: Budget,
+        full: Full,
+        now: Instant,
+    ) -> Option<Landed> {
+        let own = budget.scaled(key);
+        let (admitted, landed) = match self.spends.get(&key) {
+            Some(spend) => (spend.admits(cost, own, now), Landed::Tracked),
+            None if self.spends.len() < self.most => {
+                (Spend::fresh(now, 0).admits(cost, own, now), Landed::Tracked)
+            }
+            None => match full {
+                Full::Share => (self.shared.admits(cost, budget, now), Landed::Shared),
+                Full::Skip => (true, Landed::Skipped),
+            },
+        };
+        admitted.then_some(landed)
     }
 
     /// Drop the least recently used of a sample of entries that eviction may take. Answers
@@ -1304,6 +1371,67 @@ mod tests {
         assert_eq!(over.limit, Limit::Connections);
         drop(first);
         assert!(table.open_connection(ip("192.0.2.1"), &limits, now).is_ok());
+    }
+
+    /// The read of the cap answers what a charge answers, and it counts nothing: a client at its
+    /// cap reads `false`, a thousand reads spend no budget, and an unknown client gets no entry.
+    #[test]
+    fn the_cap_is_read_without_a_charge() {
+        let table = Arc::new(RateTable::default());
+        let now = Instant::now();
+        let limits = connecting(2);
+        let client = ip("192.0.2.1");
+
+        for _ in 0..1_000 {
+            assert!(table.admits_connection(client, &limits, now));
+        }
+        assert_eq!(table.len(), 0, "a read made an entry");
+        // The reads spent neither the open cap nor the accepted count.
+        let first = table.open_connection(client, &limits, now).unwrap();
+        let _second = table.open_connection(client, &limits, now).unwrap();
+        let len = table.len();
+        assert!(!table.admits_connection(client, &limits, now));
+        assert!(table.open_connection(client, &limits, now).is_err());
+        assert_eq!(table.len(), len);
+        drop(first);
+        assert!(table.admits_connection(client, &limits, now));
+        assert!(table.open_connection(client, &limits, now).is_ok());
+
+        // A neighbour in the prefix shares its cap, which is eight times the address cap.
+        let neighbours: Vec<_> = (2..=16)
+            .filter_map(|last| {
+                table
+                    .open_connection(ip(&format!("192.0.2.{last}")), &limits, now)
+                    .ok()
+            })
+            .collect();
+        // `_second` is open, and the permit of the last open above dropped at once, so the
+        // neighbours fill the other 15 places.
+        assert_eq!(neighbours.len(), 15, "the prefix holds 16 open at once");
+        assert!(!table.admits_connection(ip("192.0.2.100"), &limits, now));
+        assert!(
+            table
+                .open_connection(ip("192.0.2.100"), &limits, now)
+                .is_err()
+        );
+
+        // Limits that are off always read `true`.
+        assert!(table.admits_connection(client, &RateLimits::off(), now));
+    }
+
+    /// A read after the window ends sees the window a charge would start, so a client whose
+    /// accepted count ran out is admitted again a minute later.
+    #[test]
+    fn the_read_rolls_the_window_as_a_charge_does() {
+        let table = Arc::new(RateTable::default());
+        let now = Instant::now();
+        let limits = connecting(2);
+        let client = ip("192.0.2.1");
+        while table.open_connection(client, &limits, now).is_ok() {}
+        assert!(!table.admits_connection(client, &limits, now));
+        let later = now + WINDOW;
+        assert!(table.admits_connection(client, &limits, later));
+        assert!(table.open_connection(client, &limits, later).is_ok());
     }
 
     /// Opening and closing in a loop spends the window's count of accepted connections, which is

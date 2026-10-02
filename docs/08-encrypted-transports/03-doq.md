@@ -450,8 +450,11 @@ each, the budget allows 100000 queries in flight. The rate limits of
       `Protocol` and `server_config` of the next `quic.rs` task landed here. Two tests hold the
       install: one on an endpoint alone, one through a certificate change of the listener set.
       The listener set task registers each endpoint it binds in `Served::endpoints`.
-- [ ] `DnsService::admits_connection` reads the client cap without taking a permit. A test holds
+- [x] `DnsService::admits_connection` reads the client cap without taking a permit. A test holds
       that a client at its cap reads `false` and that the call changes no count.
+      `RateTable::admits_connection` reads the address and its prefix as a charge does, on a copy
+      of each entry. So the window rolls in the copy alone, and no entry is made. Where the table
+      is full, it reads the shared bucket, which is stricter than a charge that can evict.
 - [ ] `crates/server/src/quic.rs`: the bind and the accept loop with its five steps. `Tuning`,
       `Protocol` and the quinn configuration landed with the TLS configuration above. Tests: a
       full budget refuses, a busy endpoint sends a Retry to an unproven address, and a handshake
