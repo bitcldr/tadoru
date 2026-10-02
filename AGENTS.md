@@ -92,13 +92,17 @@ Notes:
 
 - The PRs open as `bitcldr`, the maintainer's own account, and GitHub refuses an approval of
   one's own PR. Read the comments and the reviews with
-  `gh pr view N --json state,comments,reviews`. Approval is a comment or a review by the
-  maintainer whose whole text is `lgtm`, in any case. It counts only when no other comment on
-  the PR, from anybody, is still open. A comment is open until your reply on the PR answers it,
-  with the commit of the fix where there is one. If an `lgtm` arrives while a comment is open,
-  answer the comment and wait for a new `lgtm`.
-  A formal approval counts where GitHub allows one. Any other comment, and silence, are not
-  approval.
+  `gh pr view N --json state,comments,reviews`, and the reactions on the PR description with
+  `gh api repos/bitcldr/ariadne/issues/N/reactions`. Approval is one of these by the maintainer:
+  - a comment or a review whose whole text is `lgtm`, in any case;
+  - a thumbs-up (`+1`) or a rocket (`rocket`) reaction on the PR description.
+
+  It counts only when no other comment on the PR, from anybody, is still open. A comment is open
+  until your reply on the PR answers it, with the commit of the fix where there is one. If an
+  approval arrives while a comment is open, answer the comment and wait for a new approval. A
+  reaction stays on the description, so a new one means a reaction added after your answer.
+  A formal approval counts where GitHub allows one. Any other comment or reaction, and silence,
+  are not approval.
 - A merge by the maintainer is approval too, with or without a comment. Then skip the
   squash-merge of step 7. Pull `main`, tick the task, and start the next task.
 - A PR closed without a merge is a rejection. Stop, and ask what to do.
