@@ -18,7 +18,9 @@ use std::time::Duration;
 
 use arc_swap::ArcSwap;
 use bytes::Bytes;
-use http::header::{ALLOW, CONNECTION, CONTENT_TYPE, HeaderName, HeaderValue, InvalidHeaderName};
+use http::header::{
+    ALLOW, CACHE_CONTROL, CONNECTION, CONTENT_TYPE, HeaderName, HeaderValue, InvalidHeaderName,
+};
 use http::{Method, Request, Response, StatusCode, Version};
 use http_body_util::{BodyExt, Full};
 use hyper::body::Incoming;
@@ -368,13 +370,30 @@ async fn read_body(mut body: Incoming) -> Option<Vec<u8>> {
     Some(out)
 }
 
-/// A 200 that carries a DNS message.
+/// A 200 that carries a DNS message, with the lifetime its records allow.
+///
+/// `max-age` is what `dns_proto::freshness` reads from the octets: the smallest answer TTL, the
+/// SOA rule for a denial, and zero for neither (RFC 8484 section 5.1). `private` keeps the answer
+/// out of a shared cache, such as one in a reverse proxy, because an answer here depends on who
+/// asked: a group blocks a name for one client and not for another.
 fn message(octets: Vec<u8>) -> Response<Full<Bytes>> {
+    let lifetime = dns_proto::freshness(&octets).seconds();
     let mut response = Response::new(Full::new(Bytes::from(octets)));
+    let headers = response.headers_mut();
+    headers.insert(CONTENT_TYPE, HeaderValue::from_static(MEDIA_TYPE));
+    headers.insert(CACHE_CONTROL, HeaderValue::from(CacheControl(lifetime)));
     response
-        .headers_mut()
-        .insert(CONTENT_TYPE, HeaderValue::from_static(MEDIA_TYPE));
-    response
+}
+
+/// The value of `Cache-Control` for a lifetime in seconds.
+struct CacheControl(u32);
+
+impl From<CacheControl> for HeaderValue {
+    fn from(CacheControl(seconds): CacheControl) -> Self {
+        // Digits and ASCII alone, so the value is always a valid header.
+        HeaderValue::from_str(&format!("private, max-age={seconds}"))
+            .unwrap_or_else(|_| HeaderValue::from_static("private, max-age=0"))
+    }
 }
 
 /// A response with `code` and no body.
@@ -519,7 +538,13 @@ mod tests {
         let expected = over_tcp().await;
         assert!(Message::parse(&expected).unwrap().answers.len() == 1);
 
-        let by_get = read(sender.send_request(get()).await.unwrap()).await;
+        let answered = sender.send_request(get()).await.unwrap();
+        // The zone answers with a TTL of 300, so that is the lifetime over the wire.
+        assert_eq!(
+            answered.headers().get(CACHE_CONTROL).unwrap(),
+            "private, max-age=300"
+        );
+        let by_get = read(answered).await;
         assert_eq!(
             by_get,
             (
@@ -653,6 +678,73 @@ mod tests {
         let connector = tokio_rustls::TlsConnector::from(client_config(&[b"dot"]));
         let socket = TcpStream::connect(address).await.unwrap();
         assert!(connector.connect(server_name(), socket).await.is_err());
+    }
+
+    /// An answer of three records lasts as long as the shortest, a denial as the SOA rule allows,
+    /// and a SERVFAIL not at all. Every 200 is `private`.
+    #[test]
+    fn the_lifetime_follows_the_records() {
+        use dns_proto::{Class, Name, Opcode, Question, RData, Rcode, Record, Soa, Ttl};
+        let name = |text: &str| Name::from_text(text).unwrap();
+        let ask = Message::query(
+            0,
+            Opcode::QUERY,
+            Question {
+                name: name("www.example.test"),
+                qtype: RecordType::A,
+                qclass: Class::IN,
+            },
+        );
+        let a = |seconds: u32| {
+            Record::new(
+                name("www.example.test"),
+                Class::IN,
+                Ttl::new(seconds).unwrap(),
+                RData::A(std::net::Ipv4Addr::new(192, 0, 2, 1)),
+            )
+        };
+        let written = |message: &Message<'_>| {
+            let mut out = Vec::new();
+            message.write(&mut out).unwrap();
+            out
+        };
+        let header = |octets: Vec<u8>| {
+            let response = message(octets);
+            assert_eq!(response.status(), StatusCode::OK);
+            response
+                .headers()
+                .get(CACHE_CONTROL)
+                .unwrap()
+                .to_str()
+                .unwrap()
+                .to_owned()
+        };
+
+        let mut three = Message::response_to(&ask, 1232);
+        three.answers = vec![a(300), a(45), a(3600)];
+        assert_eq!(header(written(&three)), "private, max-age=45");
+
+        let mut denied = Message::response_to(&ask, 1232);
+        denied.set_rcode(Rcode::NXDOMAIN);
+        denied.authorities = vec![Record::new(
+            name("example.test"),
+            Class::IN,
+            Ttl::new(3600).unwrap(),
+            RData::Soa(Soa {
+                mname: name("ns.example.test"),
+                rname: name("admin.example.test"),
+                serial: 1,
+                refresh: 3600,
+                retry: 600,
+                expire: 604_800,
+                minimum: 120,
+            }),
+        )];
+        assert_eq!(header(written(&denied)), "private, max-age=120");
+
+        let mut failed = Message::response_to(&ask, 1232);
+        failed.set_rcode(Rcode::SERVFAIL);
+        assert_eq!(header(written(&failed)), "private, max-age=0");
     }
 
     /// A refusal carries its status, and a method the listener does not serve carries `Allow`.
