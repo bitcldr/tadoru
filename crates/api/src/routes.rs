@@ -142,6 +142,32 @@ pub struct Health {
     /// every state, whether or not anything validates.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub clock: Option<ClockHealth>,
+    /// Each certificate that DNS over TLS serves (`08-encrypted-transports/01-dot.md`). Absent
+    /// where `node.toml` names no certificate files.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub certificates: Vec<CertificateHealth>,
+}
+
+/// One certificate that DNS over TLS serves.
+///
+/// The server reads the files again every hour, so a certificate that certbot renews reaches the
+/// listeners without a revision. A dashboard alerts on `ok` going false.
+#[derive(Debug, Serialize, utoipa::ToSchema)]
+pub struct CertificateHealth {
+    /// Whether `state` is `ok`.
+    pub ok: bool,
+    /// `ok`, `expires_soon` inside 14 days, `reload_failed` where the last hourly read of the files
+    /// was refused, or `expired`. Where two hold, the word is the first of `expired`,
+    /// `reload_failed` and `expires_soon`.
+    pub state: String,
+    /// The certificate file that `node.toml` names.
+    pub file: String,
+    /// When the certificate that serves now expires, in seconds since the Unix epoch.
+    pub expires_at: u64,
+    /// Why the last hourly read of the files was refused. The certificate before it keeps
+    /// serving. Absent where the last read worked.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub problem: Option<String>,
 }
 
 /// How far the server trusts the wall clock.
@@ -328,7 +354,7 @@ pub struct Failure {
     path = "/api/health",
     tag = "health",
     security(),
-    responses((status = 200, body = Health, description = "The server is answering", example = json!({"live": true, "revision": 4, "listen": ["127.0.0.1:5300"], "upstreams": 2, "last_failure": {"revision": 3, "problem": "server.toml, setting max_retries: 20 is outside 0 to 10", "at": 1789137416}, "blocking": {"ok": false, "sources": 2, "serving": 1, "empty": [{"id": "hagezi-pro", "state": "refused", "problem": "it holds 3 block rules, and the fewest this source is allowed is 100"}]}, "dnssec": {"ok": true, "negative_trust_anchors": [{"suffix": "broken.example.", "until": 1789223816, "state": "active", "note": "ticket 7"}], "anchors": {"ok": true, "trusted": [20326, 38696], "last_success": 1789130000, "stale_at": 1789389200}}, "clock": {"state": "unconfirmed", "grace": true, "witnessed": false, "now": 1789137416, "floor": 1788998400, "grace_left": 540, "graced": 3, "refused": 0}}))),
+    responses((status = 200, body = Health, description = "The server is answering", example = json!({"live": true, "revision": 4, "listen": ["127.0.0.1:5300"], "upstreams": 2, "last_failure": {"revision": 3, "problem": "server.toml, setting max_retries: 20 is outside 0 to 10", "at": 1789137416}, "blocking": {"ok": false, "sources": 2, "serving": 1, "empty": [{"id": "hagezi-pro", "state": "refused", "problem": "it holds 3 block rules, and the fewest this source is allowed is 100"}]}, "dnssec": {"ok": true, "negative_trust_anchors": [{"suffix": "broken.example.", "until": 1789223816, "state": "active", "note": "ticket 7"}], "anchors": {"ok": true, "trusted": [20326, 38696], "last_success": 1789130000, "stale_at": 1789389200}}, "clock": {"state": "unconfirmed", "grace": true, "witnessed": false, "now": 1789137416, "floor": 1788998400, "grace_left": 540, "graced": 3, "refused": 0}, "certificates": [{"ok": false, "state": "expires_soon", "file": "/etc/letsencrypt/live/dns.example.net/fullchain.pem", "expires_at": 1789900000}]}))),
 )]
 async fn health(State(state): State<ApiState>) -> axum::response::Response {
     let snapshot = state.live.snapshot();
@@ -410,6 +436,16 @@ async fn health(State(state): State<ApiState>) -> axum::response::Response {
                 .clock
                 .as_ref()
                 .map(|gate| clock_health(&gate.report(wall, instant))),
+            certificates: state
+                .certificates
+                .as_ref()
+                .map_or_else(Vec::new, |reports| {
+                    reports
+                        .load()
+                        .iter()
+                        .map(|report| certificate_health(report, wall))
+                        .collect()
+                }),
             blocking_disabled: {
                 // One reading of the clock for the test and for the body. Two readings let a
                 // disable expire between them, which put `state: "on"` inside a field that is
@@ -420,6 +456,24 @@ async fn health(State(state): State<ApiState>) -> axum::response::Response {
             },
         }),
     )
+}
+
+/// One entry of the `certificates` list, judged at `now`.
+fn certificate_health(
+    report: &ariadne_core::CertificateReport,
+    now: std::time::SystemTime,
+) -> CertificateHealth {
+    let state = report.state(now);
+    CertificateHealth {
+        ok: state == ariadne_core::CertificateState::Ok,
+        state: String::from(state.label()),
+        file: report.file.display().to_string(),
+        expires_at: report
+            .expires
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_or(0, |since| since.as_secs()),
+        problem: report.problem.clone(),
+    }
 }
 
 /// The `anchors` object, from what the anchor task published, judged at `now` under `clock`. A
@@ -4896,6 +4950,44 @@ mod tests {
                 "no_answer": ["upstreams"],
             }),
             "each route is named under what it did"
+        );
+    }
+
+    /// A certificate entry carries its state, its file and its expiry, and a problem only where the
+    /// last hourly read was refused. The state is judged at the time of the request.
+    #[test]
+    fn a_certificate_entry_follows_the_report() {
+        use std::time::{Duration, UNIX_EPOCH};
+        let at = |seconds: u64| UNIX_EPOCH + Duration::from_secs(seconds);
+        let mut report = ariadne_core::CertificateReport {
+            file: std::path::PathBuf::from("/etc/letsencrypt/live/dns.example.net/fullchain.pem"),
+            expires: at(1_800_000_000),
+            problem: None,
+        };
+        assert_eq!(
+            serde_json::to_value(certificate_health(&report, at(1_790_000_000))).expect("a value"),
+            serde_json::json!({
+                "ok": true,
+                "state": "ok",
+                "file": "/etc/letsencrypt/live/dns.example.net/fullchain.pem",
+                "expires_at": 1_800_000_000_u64,
+            })
+        );
+
+        report.problem = Some(String::from(
+            "node.toml: tls_certificate_file names x, which does not open",
+        ));
+        let failed =
+            serde_json::to_value(certificate_health(&report, at(1_790_000_000))).expect("a value");
+        assert_eq!(failed["ok"], false);
+        assert_eq!(failed["state"], "reload_failed");
+        assert!(failed["problem"].is_string());
+
+        let expired =
+            serde_json::to_value(certificate_health(&report, at(1_800_000_000))).expect("a value");
+        assert_eq!(
+            expired["state"], "expired",
+            "an expiry outranks a failed reload"
         );
     }
 

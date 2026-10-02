@@ -177,6 +177,7 @@ dependencies = [
  "toml_edit",
  "tracing",
  "tracing-subscriber",
+ "x509-parser",
 ]
 
 [[package]]

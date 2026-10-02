@@ -110,6 +110,10 @@ rustls-native-certs = "0.8"
 # `alloc` is what RSA needs, and nothing else is asked for. `rustls` turns on the defaults of the same
 # ring, so the build holds them anyway. This line says what the check needs.
 ring = { version = "0.17", default-features = false, features = ["alloc"] }
+# The expiry date of the DoT certificate, for the health report and its gauge. The server parses
+# no DER itself, and rcgen already brings this reader into the lock (ADR-061,
+# `08-encrypted-transports/01-dot.md`). No feature: the server reads a field and verifies nothing.
+x509-parser = { version = "0.18", default-features = false }
 # A certificate for the tests of that fetch, which need a server they can trust. Development
 # only.
 rcgen = "0.14"

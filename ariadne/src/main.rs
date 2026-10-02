@@ -864,6 +864,7 @@ fn start(args: &Args) -> Result<(), Box<dyn std::error::Error>> {
             clock: &clock,
             lifted: &lifted,
             anchors: &anchor_report,
+            certificates: listeners.certificate_report(),
         },
         &roots.runtime.path,
         stopping,
@@ -1707,6 +1708,8 @@ struct Serving<'a> {
     lifted: &'a Arc<arc_swap::ArcSwap<HashSet<ariadne_core::NegativeAnchor>>>,
     /// What the anchor task last knew about the root keys, for the health report.
     anchors: &'a Arc<arc_swap::ArcSwap<ariadne_core::AnchorReport>>,
+    /// What the listener set knows about the TLS certificate, for the health report.
+    certificates: Arc<arc_swap::ArcSwap<Vec<ariadne_core::CertificateReport>>>,
 }
 
 async fn run(
@@ -1728,6 +1731,7 @@ async fn run(
         clock,
         lifted,
         anchors,
+        certificates,
     } = serving;
     let snapshot = live.snapshot();
     let listen = snapshot
@@ -1815,6 +1819,7 @@ async fn run(
         clock: Some(Arc::clone(clock)),
         lifted: Arc::clone(lifted),
         anchors: Some(Arc::clone(anchors)),
+        certificates: Some(certificates),
     };
     // Outside the refresh-task block below, because the switch exists whether or not anything
     // is keeping a list current.

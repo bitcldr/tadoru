@@ -16,6 +16,8 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use arc_swap::ArcSwap;
+use metrics::counter;
+use pipeline::telemetry;
 use pipeline::{DnsService, Transport};
 use rustls::ServerConfig;
 use rustls::sign::CertifiedKey;
@@ -156,42 +158,14 @@ async fn serve_handshake<S>(
 ) where
     S: AsyncRead + AsyncWrite + Send + Unpin + 'static,
 {
-    // One deadline for both halves, so a client that sends its ClientHello slowly does not get
-    // the rest of the handshake for free.
-    let deadline = tokio::time::Instant::now() + HANDSHAKE_TIMEOUT;
-    let acceptor = LazyConfigAcceptor::new(rustls::server::Acceptor::default(), stream);
-    tokio::pin!(acceptor);
-    let started = match tokio::time::timeout_at(deadline, acceptor.as_mut()).await {
-        Ok(Ok(started)) => started,
-        Ok(Err(error)) => {
-            debug!(%client, %error, "a TLS handshake failed");
-            return;
-        }
-        Err(_) => {
-            debug!(%client, "a TLS handshake did not arrive in time");
+    let handshaken = match handshake(stream, &certificate).await {
+        Ok(handshaken) => handshaken,
+        Err(failure) => {
+            debug!(%client, reason = failure.label(), "a TLS handshake failed");
+            counter!(telemetry::TLS_HANDSHAKE_FAILURES, "reason" => failure.label()).increment(1);
             return;
         }
     };
-
-    // The certificate is read here rather than at the accept, so every handshake that starts
-    // after a change meets the new one. A `TlsAcceptor` holds one configuration from the accept
-    // on, and a client that connects before a change and sends its ClientHello after it would
-    // then resume on the old certificate.
-    let configuration = certificate.load_full();
-    let handshaken =
-        match tokio::time::timeout_at(deadline, started.into_stream(configuration)).await {
-            Ok(Ok(handshaken)) => handshaken,
-            // A client that offers only other application protocols lands here, and so does one that
-            // speaks a version this server refuses.
-            Ok(Err(error)) => {
-                debug!(%client, %error, "a TLS handshake failed");
-                return;
-            }
-            Err(_) => {
-                debug!(%client, "a TLS handshake did not finish in time");
-                return;
-            }
-        };
 
     serve_handshaken(
         handshaken,
@@ -202,6 +176,70 @@ async fn serve_handshake<S>(
         max_udp_payload,
     )
     .await;
+}
+
+/// Why a handshake did not finish, the `reason` label of `dns_tls_handshake_failures_total`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Failure {
+    /// The deadline passed first. A client that connects and sends nothing ends here.
+    Timeout,
+    /// The client sent something TLS refuses: a plain DNS message, an ALPN list without `dot`,
+    /// or a version this server does not speak.
+    Protocol,
+    /// The client closed or reset the connection before the handshake was done.
+    Eof,
+}
+
+impl Failure {
+    fn label(self) -> &'static str {
+        match self {
+            Self::Timeout => "timeout",
+            Self::Protocol => "protocol",
+            Self::Eof => "eof",
+        }
+    }
+
+    /// The reason an error of the handshake stands for. rustls reports what it refuses as
+    /// `InvalidData`, and a connection that ends reads as one of the four kinds below.
+    fn of(error: &io::Error) -> Self {
+        match error.kind() {
+            io::ErrorKind::UnexpectedEof
+            | io::ErrorKind::ConnectionReset
+            | io::ErrorKind::ConnectionAborted
+            | io::ErrorKind::BrokenPipe => Self::Eof,
+            _ => Self::Protocol,
+        }
+    }
+}
+
+/// Run the handshake on `stream` with the certificate served when the ClientHello arrives.
+async fn handshake<S>(stream: S, certificate: &Live) -> Result<TlsStream<S>, Failure>
+where
+    S: AsyncRead + AsyncWrite + Unpin,
+{
+    // One deadline for both halves, so a client that sends its ClientHello slowly does not get
+    // the rest of the handshake for free.
+    let deadline = tokio::time::Instant::now() + HANDSHAKE_TIMEOUT;
+    let acceptor = LazyConfigAcceptor::new(rustls::server::Acceptor::default(), stream);
+    tokio::pin!(acceptor);
+    let started = match tokio::time::timeout_at(deadline, acceptor.as_mut()).await {
+        Ok(Ok(started)) => started,
+        Ok(Err(error)) => return Err(Failure::of(&error)),
+        Err(_) => return Err(Failure::Timeout),
+    };
+
+    // The certificate is read here rather than at the accept, so every handshake that starts
+    // after a change meets the new one. A `TlsAcceptor` holds one configuration from the accept
+    // on, and a client that connects before a change and sends its ClientHello after it would
+    // then resume on the old certificate.
+    let configuration = certificate.load_full();
+    match tokio::time::timeout_at(deadline, started.into_stream(configuration)).await {
+        Ok(Ok(handshaken)) => Ok(handshaken),
+        // A client that offers only other application protocols lands here, and so does one that
+        // speaks a version this server refuses.
+        Ok(Err(error)) => Err(Failure::of(&error)),
+        Err(_) => Err(Failure::Timeout),
+    }
 }
 
 /// Serve a connection whose handshake is done.
@@ -388,6 +426,38 @@ mod tests {
         listener.abort();
     }
 
+    /// Each reason of `dns_tls_handshake_failures_total` comes from the failure it names: a
+    /// client that sends nothing is `timeout`, a plain DNS message is `protocol`, and a client
+    /// that closes after half a ClientHello is `eof`.
+    #[tokio::test(start_paused = true)]
+    async fn a_failed_handshake_names_its_reason() {
+        let (client, server) = tokio::io::duplex(64 * 1024);
+        let silent = handshake(server, &served()).await.map(drop);
+        drop(client);
+        assert_eq!(silent, Err(Failure::Timeout));
+
+        let (mut client, server) = tokio::io::duplex(64 * 1024);
+        let mut plain = 29u16.to_be_bytes().to_vec();
+        plain.extend_from_slice(&query_bytes(0x4242, b"\x07example\x04test\x00"));
+        client.write_all(&plain).await.unwrap();
+        assert_eq!(
+            handshake(server, &served()).await.map(drop),
+            Err(Failure::Protocol)
+        );
+
+        // The first octets of a TLS record that announces a handshake, and then the end.
+        let (mut client, server) = tokio::io::duplex(64 * 1024);
+        client
+            .write_all(&[0x16, 0x03, 0x01, 0x00, 0x40])
+            .await
+            .unwrap();
+        drop(client);
+        assert_eq!(
+            handshake(server, &served()).await.map(drop),
+            Err(Failure::Eof)
+        );
+    }
+
     /// A client that opens the TCP connection and sends nothing is closed at the deadline. A slot
     /// it holds for longer is a slot anybody can take with a bare connect.
     #[tokio::test(start_paused = true)]
@@ -398,6 +468,7 @@ mod tests {
         let admission = Admission::new(
             service.admit_connection(client_address.ip()).unwrap(),
             Arc::clone(&slots).try_acquire_owned().unwrap(),
+            "tls",
         );
         // In memory rather than a socket, so the paused clock decides the whole test.
         let (mut client, server) = tokio::io::duplex(64 * 1024);
@@ -481,6 +552,7 @@ mod tests {
         let admission = Admission::new(
             service.admit_connection(client_address.ip()).unwrap(),
             Arc::clone(&slots).try_acquire_owned().unwrap(),
+            "tls",
         );
 
         let (client, server) = tokio::io::duplex(64 * 1024);
@@ -664,6 +736,7 @@ mod tests {
         let admission = Admission::new(
             service.admit_connection(client_address.ip()).unwrap(),
             Arc::clone(&slots).try_acquire_owned().unwrap(),
+            "tls",
         );
         let (client, server) = tokio::io::duplex(64 * 1024);
         let task = tokio::spawn(serve_handshake(
@@ -709,6 +782,7 @@ mod tests {
         let admission = Admission::new(
             service.admit_connection(client_address.ip()).unwrap(),
             Arc::clone(&slots).try_acquire_owned().unwrap(),
+            "tls",
         );
         // Room for a handshake record and no more, so the answer does not fit in one write.
         let (client, server) = tokio::io::duplex(64);
