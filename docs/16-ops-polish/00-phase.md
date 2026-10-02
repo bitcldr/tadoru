@@ -45,6 +45,15 @@ Round out operational features and take on the deferred learning projects.
     it in `crates/resolver/src/telemetry.rs`. What is missing is the view. Give the stats
     API a latency figure per upstream. Write a `manual/` page that names every metric the
     server exports, so an operator reads the numbers without the source.
+15. `15-integration-tests.md` - integration tests of the whole server, asked for by the
+    maintainer on 2026-10-02. Each test starts the built binary on its own config root and asks
+    it over real sockets, so it holds what the unit tests of each crate cannot: that the crates
+    work together the way an operator runs them. Resolving: the forward mode against a fake
+    upstream, the recursive mode against a fake root and the zones below it, and DNSSEC answers
+    that validate and that fail. Blocking: a list served by a local HTTP server, an operator's
+    own entries, client groups, the bypass list, each blocked answer mode, and the switch that
+    turns blocking off. Each runs over the plain and the encrypted transports where they differ.
+    The fakes live in the tests and answer from fixtures, so no test reaches the internet.
 
 ## Key design notes
 
