@@ -51,6 +51,14 @@ The platform already solved it. systemd grants an ambient capability to a proces
 unprivileged. A container gets the same with `--cap-add=NET_BIND_SERVICE`. A manual run uses the
 default unprivileged port, or `setcap` on the binary, and the manual page says both.
 
+The container sentence was wrong, and the packaging workflow showed it. Docker gives an added
+capability to root alone and never as an ambient one, so uid 65532 never had it. On host
+networking the host's limit of port 1024 applies, and the bind of port 53 failed with
+`Permission denied`. The image now carries the capability on the binary itself, with `setcap` in
+the build stage. Docker's default bounding set holds it, so the process raises it at exec and stays
+uid 65532. A container started with `--cap-drop ALL` must add `NET_BIND_SERVICE` back, or the
+binary does not start. ADR-062 records this.
+
 So there is no privilege dropping code, and this file says that plainly so nobody adds it later as
 a favor. An ADR records the decision, because it is a reversal of something the phase plan
 promised.
@@ -236,7 +244,9 @@ resolution and time. A static musl build fits `scratch` and it changes how the a
 That is a measurement for `14-benchmark-harness.md` rather than a default.
 
 A numbered user rather than a name, because the image holds no `/etc/passwd` worth reading. The image
-runs unprivileged, and a compose file adds `cap_add: [NET_BIND_SERVICE]` where port 53 is wanted.
+runs unprivileged, and the binary carries `cap_net_bind_service` as a file capability (ADR-062). A
+compose file keeps `cap_add: [NET_BIND_SERVICE]`, which holds the capability in the bounding set
+where the rest are dropped.
 
 Both architectures come from one `docker buildx build --platform linux/amd64,linux/arm64`. The arm64
 image is the one that matters most, because the machine this runs on at home is often a Raspberry Pi.
