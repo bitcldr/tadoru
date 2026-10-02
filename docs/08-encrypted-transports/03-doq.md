@@ -455,10 +455,15 @@ each, the budget allows 100000 queries in flight. The rate limits of
       `RateTable::admits_connection` reads the address and its prefix as a charge does, on a copy
       of each entry. So the window rolls in the copy alone, and no entry is made. Where the table
       is full, it reads the shared bucket, which is stricter than a charge that can evict.
-- [ ] `crates/server/src/quic.rs`: the bind and the accept loop with its five steps. `Tuning`,
+- [x] `crates/server/src/quic.rs`: the bind and the accept loop with its five steps. `Tuning`,
       `Protocol` and the quinn configuration landed with the TLS configuration above. Tests: a
       full budget refuses, a busy endpoint sends a Retry to an unproven address, and a handshake
-      that stalls closes at 10 seconds.
+      that stalls closes at 10 seconds. The bind returns a UDP socket in the preflight, and
+      `Bound::endpoint` starts quinn on it at the commit, because quinn needs the runtime. The
+      numbers sit in `Limits`, so a test runs the deadline at 300 milliseconds. A fourth test
+      holds that a client at its cap gets a Retry and then a refusal, with no handshake. The tests
+      read the counters, so `dns_quic_connections_refused_total` (`budget` and `client`),
+      `dns_quic_retries_total` and `dns_quic_handshake_failures_total` landed here.
 - [ ] A client that offers no ALPN, and a client that offers `h3` to a DoQ endpoint, fail the
       handshake. A test holds both.
 - [ ] `crates/server/src/doq.rs`: one stream per query, the frame check and the four pipeline
@@ -483,7 +488,9 @@ each, the budget allows 100000 queries in flight. The rate limits of
 - [ ] The Alt-Svc header on the HTTP/1.1 and HTTP/2 responses, where `http3_listen` holds the
       same IP address (needs the HTTPS listener from file 02).
 - [ ] The four metrics, and the `version` label on `dns_https_responses_total` (needs that metric
-      from file 02).
+      from file 02). The refusals of `budget` and `client`, the Retry count and the handshake
+      failures landed with the accept loop. The gauge, the protocol errors and the `backlog`
+      refusal are left.
 - [ ] The packaging test counts a QUIC address as one descriptor.
 - [ ] `manual/encrypted-dns.md` gains a DoQ part and a DoH3 part: the five entries, the router
       forward of UDP 853 and UDP 443, and what the three tuning entries change (needs the page
