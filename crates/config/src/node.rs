@@ -40,6 +40,12 @@ const HTTPS_PORT: u16 = 443;
 /// The port of `http_listen` where an entry names none.
 const HTTP_PORT: u16 = 8053;
 
+/// Where DNS over QUIC listens when an address names no port (RFC 9250 section 4.1.1).
+const QUIC_PORT: u16 = 853;
+
+/// The port of `http3_listen` where an entry names none, the port of HTTPS.
+const HTTP3_PORT: u16 = 443;
+
 /// The URL path of every HTTP listener where the file names none, the path of the examples of
 /// RFC 8484 section 4.1.1.
 const HTTP_PATH: &str = "/dns-query";
@@ -119,6 +125,11 @@ pub struct Node {
     http_path: String,
     http_trust: Vec<ariadne_core::IpNet>,
     http_client_header: String,
+    quic_listen: Vec<SocketAddr>,
+    http3_listen: Vec<SocketAddr>,
+    quic_idle_timeout_seconds: u32,
+    quic_max_streams: u32,
+    quic_backlog: u32,
     recursion: ariadne_core::Recursion,
     encrypted_recursion: ariadne_core::Recursion,
     rate_bypass: Vec<ariadne_core::IpNet>,
@@ -225,6 +236,33 @@ impl Node {
         &self.http_client_header
     }
 
+    /// The addresses that answer DNS over QUIC (`08-encrypted-transports/03-doq.md`). UDP alone,
+    /// and never non-empty while [`Node::tls_files`] is `None`.
+    pub fn quic_listen(&self) -> &[SocketAddr] {
+        &self.quic_listen
+    }
+
+    /// The addresses that answer DNS over HTTPS on HTTP/3. UDP alone, and never non-empty while
+    /// [`Node::tls_files`] is `None`.
+    pub fn http3_listen(&self) -> &[SocketAddr] {
+        &self.http3_listen
+    }
+
+    /// The idle timeout that every QUIC listener announces to its clients.
+    pub fn quic_idle_timeout(&self) -> std::time::Duration {
+        std::time::Duration::from_secs(u64::from(self.quic_idle_timeout_seconds))
+    }
+
+    /// How many queries or requests one QUIC connection can have open at once. At least 1.
+    pub fn quic_max_streams(&self) -> u32 {
+        self.quic_max_streams
+    }
+
+    /// How many connection attempts wait for the accept loop of a QUIC listener. At least 16.
+    pub fn quic_backlog(&self) -> u32 {
+        self.quic_backlog
+    }
+
     /// Which clients this server resolves for when a query arrives encrypted.
     ///
     /// It replaces [`Node::recursion`] for those queries alone. A separate list keeps an open
@@ -305,6 +343,17 @@ impl Node {
     /// The most names a time client is given. Sixty-four is far more than any client asks for.
     const MOST_GRACE_NAMES: usize = 64;
 
+    /// Seconds of the QUIC idle timeout. Below 5, a phone pays a new handshake for each burst of
+    /// queries. Past 5 minutes, a client that left holds its slot of the budget for nothing.
+    const QUIC_IDLE_SECONDS: (u32, u32) = (5, 300);
+
+    /// Streams one QUIC connection can have open. The top is the connection budget of a listener,
+    /// because past it one client holds more queries than a whole listener of TCP clients.
+    const QUIC_STREAMS: (u32, u32) = (1, 1_000);
+
+    /// Connection attempts that wait for the accept loop of a QUIC listener.
+    const QUIC_BACKLOG: (u32, u32) = (16, 4_096);
+
     /// Every setting whose prose in the default file must state a range, and
     /// the range it must state. Read by the test that checks the words against
     /// the numbers.
@@ -324,6 +373,21 @@ impl Node {
             "clock_grace_minutes",
             Self::GRACE_MINUTES.0 as u64,
             Self::GRACE_MINUTES.1 as u64,
+        ),
+        (
+            "quic_idle_timeout_seconds",
+            Self::QUIC_IDLE_SECONDS.0 as u64,
+            Self::QUIC_IDLE_SECONDS.1 as u64,
+        ),
+        (
+            "quic_max_streams",
+            Self::QUIC_STREAMS.0 as u64,
+            Self::QUIC_STREAMS.1 as u64,
+        ),
+        (
+            "quic_backlog",
+            Self::QUIC_BACKLOG.0 as u64,
+            Self::QUIC_BACKLOG.1 as u64,
         ),
     ];
 
@@ -385,17 +449,18 @@ impl Node {
         // before it, and the refusal names the one it collides with.
         let https_listen = match raw.https_listen {
             None => defaults.https_listen,
-            Some(entries) => tcp_addresses(
+            Some(entries) => listener_addresses(
                 file,
                 "https_listen",
                 &entries,
                 HTTPS_PORT,
                 &[("listen", &listen), ("tls_listen", &tls_listen)],
+                "TCP",
             )?,
         };
         let http_listen = match raw.http_listen {
             None => defaults.http_listen,
-            Some(entries) => tcp_addresses(
+            Some(entries) => listener_addresses(
                 file,
                 "http_listen",
                 &entries,
@@ -405,7 +470,58 @@ impl Node {
                     ("tls_listen", &tls_listen),
                     ("https_listen", &https_listen),
                 ],
+                "TCP",
             )?,
+        };
+        // One UDP port serves one protocol as well. `listen` holds UDP on every entry, and the two
+        // QUIC lists hold UDP alone, so they meet `listen` and each other, never `tls_listen`.
+        let quic_listen = match raw.quic_listen {
+            None => defaults.quic_listen,
+            Some(entries) => {
+                let addresses = listener_addresses(
+                    file,
+                    "quic_listen",
+                    &entries,
+                    QUIC_PORT,
+                    &[("listen", &listen)],
+                    "UDP",
+                )?;
+                not_on_plain_port(file, "quic_listen", &addresses, "DNS over QUIC", QUIC_PORT)?;
+                addresses
+            }
+        };
+        let http3_listen = match raw.http3_listen {
+            None => defaults.http3_listen,
+            Some(entries) => listener_addresses(
+                file,
+                "http3_listen",
+                &entries,
+                HTTP3_PORT,
+                &[("listen", &listen), ("quic_listen", &quic_listen)],
+                "UDP",
+            )?,
+        };
+        let quic_idle_timeout_seconds = match raw.quic_idle_timeout_seconds {
+            None => defaults.quic_idle_timeout_seconds,
+            Some(seconds) => check::in_range(
+                file,
+                "quic_idle_timeout_seconds",
+                seconds,
+                Self::QUIC_IDLE_SECONDS,
+                " seconds",
+            )?,
+        };
+        let quic_max_streams = match raw.quic_max_streams {
+            None => defaults.quic_max_streams,
+            Some(streams) => {
+                check::in_range(file, "quic_max_streams", streams, Self::QUIC_STREAMS, "")?
+            }
+        };
+        let quic_backlog = match raw.quic_backlog {
+            None => defaults.quic_backlog,
+            Some(backlog) => {
+                check::in_range(file, "quic_backlog", backlog, Self::QUIC_BACKLOG, "")?
+            }
         };
         let http_path = match raw.http_path {
             None => defaults.http_path,
@@ -455,6 +571,22 @@ impl Node {
                 file,
                 "https_listen",
                 "names an address, and DNS over HTTPS needs a certificate. Name \
+                 tls_certificate_file and tls_private_key_file",
+            ));
+        }
+        if !quic_listen.is_empty() && tls_files.is_none() {
+            return Err(ConfigError::invalid(
+                file,
+                "quic_listen",
+                "names an address, and DNS over QUIC needs a certificate. Name \
+                 tls_certificate_file and tls_private_key_file",
+            ));
+        }
+        if !http3_listen.is_empty() && tls_files.is_none() {
+            return Err(ConfigError::invalid(
+                file,
+                "http3_listen",
+                "names an address, and DNS over HTTP/3 needs a certificate. Name \
                  tls_certificate_file and tls_private_key_file",
             ));
         }
@@ -606,6 +738,11 @@ impl Node {
             http_path,
             http_trust,
             http_client_header,
+            quic_listen,
+            http3_listen,
+            quic_idle_timeout_seconds,
+            quic_max_streams,
+            quic_backlog,
             recursion,
             encrypted_recursion,
             rate_bypass,
@@ -640,6 +777,14 @@ impl Default for Node {
             http_path: String::from(HTTP_PATH),
             http_trust: Vec::new(),
             http_client_header: String::from(HTTP_CLIENT_HEADER),
+            quic_listen: Vec::new(),
+            http3_listen: Vec::new(),
+            // The DoT value, for the same reason: a phone asks again a few seconds later, and a
+            // short timeout makes it pay a new handshake.
+            quic_idle_timeout_seconds: 30,
+            // `MAX_IN_FLIGHT` of the TCP listener, so one QUIC client holds what one TCP client does.
+            quic_max_streams: 100,
+            quic_backlog: 256,
             // Loopback and the private ranges, which is the house and nothing outside it.
             recursion: ariadne_core::Recursion::default(),
             // The same as the plain list. Opening it to a phone outside the house is a decision,
@@ -779,35 +924,57 @@ fn tls_addresses(
     plain: &[SocketAddr],
 ) -> Result<Vec<SocketAddr>, ConfigError> {
     let setting = "tls_listen";
-    let addresses = tcp_addresses(file, setting, entries, TLS_PORT, &[("listen", plain)])?;
-    if let Some(address) = addresses
-        .iter()
-        .find(|address| address.port() == PLAIN_PORT)
-    {
-        return Err(ConfigError::invalid(
-            file,
-            setting,
-            format!(
-                "{address} is on port 53, which carries plain DNS. DNS over TLS takes \
-                 another port, 853 by default"
-            ),
-        ));
-    }
+    let addresses = listener_addresses(
+        file,
+        setting,
+        entries,
+        TLS_PORT,
+        &[("listen", plain)],
+        "TCP",
+    )?;
+    not_on_plain_port(file, setting, &addresses, "DNS over TLS", TLS_PORT)?;
     Ok(addresses)
 }
 
-/// A list of TCP listeners, read and checked: the rules of `listen`, `default_port` where an entry
+/// Refuse an address on port 53 in the list of an encrypted protocol, which RFC 7858 section 3.1
+/// and RFC 9250 section 4.1.1 keep off the port of plain DNS.
+fn not_on_plain_port(
+    file: &Path,
+    setting: &str,
+    addresses: &[SocketAddr],
+    protocol: &str,
+    default_port: u16,
+) -> Result<(), ConfigError> {
+    match addresses
+        .iter()
+        .find(|address| address.port() == PLAIN_PORT)
+    {
+        None => Ok(()),
+        Some(address) => Err(ConfigError::invalid(
+            file,
+            setting,
+            format!(
+                "{address} is on port 53, which carries plain DNS. {protocol} takes another \
+                 port, {default_port} by default"
+            ),
+        )),
+    }
+}
+
+/// A list of listeners, read and checked: the rules of `listen`, `default_port` where an entry
 /// names none, and no address and port that one of `taken` already holds.
 ///
-/// One TCP port serves one protocol, so the same address and port in two lists is refused, and
-/// the refusal names the other list. The same address on another port is another socket, and it
-/// stays.
-fn tcp_addresses(
+/// One port of a transport serves one protocol, so the same address and port in two lists of
+/// that transport is refused, and the refusal names the other list. `transport` is `TCP` or
+/// `UDP`, and `taken` holds the lists that bind it. The same address on another port is another
+/// socket, and it stays.
+fn listener_addresses(
     file: &Path,
     setting: &str,
     entries: &[String],
     default_port: u16,
     taken: &[(&str, &[SocketAddr])],
+    transport: &str,
 ) -> Result<Vec<SocketAddr>, ConfigError> {
     let mut addresses = Vec::with_capacity(entries.len());
     for entry in entries {
@@ -819,7 +986,9 @@ fn tcp_addresses(
             return Err(ConfigError::invalid(
                 file,
                 setting,
-                format!("{address} is also in {other}, and one TCP port serves one protocol"),
+                format!(
+                    "{address} is also in {other}, and one {transport} port serves one protocol"
+                ),
             ));
         }
         if addresses.contains(&address) {
@@ -1062,6 +1231,11 @@ impl From<&Node> for raw::Node {
             http_path: Some(node.http_path.clone()),
             http_trust: Some(node.http_trust.iter().map(ToString::to_string).collect()),
             http_client_header: Some(node.http_client_header.clone()),
+            quic_listen: Some(node.quic_listen.iter().map(ToString::to_string).collect()),
+            http3_listen: Some(node.http3_listen.iter().map(ToString::to_string).collect()),
+            quic_idle_timeout_seconds: Some(node.quic_idle_timeout_seconds),
+            quic_max_streams: Some(node.quic_max_streams),
+            quic_backlog: Some(node.quic_backlog),
             encrypted_allow_recursion: Some(
                 node.encrypted_recursion
                     .allowed()
@@ -1455,6 +1629,129 @@ mod tests {
             "is not an address or a subnet",
         );
         refused(r#"http_trust = ["::ffff:10.0.0.1"]"#, "http_trust");
+    }
+
+    /// The five settings of DNS over QUIC reach the domain type, with 853 and 443 for a missing
+    /// port, and their defaults where the file names nothing.
+    #[test]
+    fn the_quic_settings_are_read() {
+        let node = parse(&format!(
+            r#"
+            quic_listen = ["192.168.1.2", "[2001:db8::2]:8853"]
+            http3_listen = ["192.168.1.2"]
+            quic_idle_timeout_seconds = 60
+            quic_max_streams = 20
+            quic_backlog = 1024
+            {CERTIFICATE}"#
+        ))
+        .unwrap();
+        assert_eq!(
+            node.quic_listen(),
+            [
+                "192.168.1.2:853".parse().unwrap(),
+                "[2001:db8::2]:8853".parse().unwrap()
+            ]
+        );
+        assert_eq!(node.http3_listen(), ["192.168.1.2:443".parse().unwrap()]);
+        assert_eq!(node.quic_idle_timeout(), std::time::Duration::from_secs(60));
+        assert_eq!(node.quic_max_streams(), 20);
+        assert_eq!(node.quic_backlog(), 1024);
+
+        let defaults = parse("").unwrap();
+        assert!(defaults.quic_listen().is_empty());
+        assert!(defaults.http3_listen().is_empty());
+        assert_eq!(
+            defaults.quic_idle_timeout(),
+            std::time::Duration::from_secs(30)
+        );
+        assert_eq!(defaults.quic_max_streams(), 100);
+        assert_eq!(defaults.quic_backlog(), 256);
+    }
+
+    /// Each refusal of the Configuration section of `08-encrypted-transports/03-doq.md`, by the
+    /// words its message carries.
+    #[test]
+    fn what_the_quic_settings_refuse() {
+        let refused = |text: &str, words: &str| {
+            let error = parse(text).expect_err(text);
+            assert!(error.to_string().contains(words), "{text}: {error}");
+        };
+        let quic = |listen: &str| format!("\nquic_listen = [{listen}]{CERTIFICATE}");
+        let http3 = |listen: &str| format!("\nhttp3_listen = [{listen}]{CERTIFICATE}");
+
+        // The rules of `listen`, for both lists.
+        for list in [quic, http3] {
+            refused(&list(r#""dns.example.net""#), "is not an address");
+            refused(&list(r#""0.0.0.0""#), "_listen");
+            refused(&list(r#""192.168.1.2:0""#), "_listen");
+            refused(&list(r#""::ffff:192.168.1.2""#), "_listen");
+            refused(
+                &list(r#""192.168.1.2:8853", "192.168.1.2:8853""#),
+                "named twice",
+            );
+        }
+
+        // Port 53 carries plain DNS, by RFC 9250 section 4.1.1.
+        refused(&quic(r#""192.168.1.2:53""#), "port 53");
+
+        // `listen` holds UDP on its port, and the two QUIC lists share UDP.
+        refused(
+            &format!(
+                r#"listen = ["192.168.1.2:8853"]{}"#,
+                quic(r#""192.168.1.2:8853""#)
+            ),
+            "also in listen, and one UDP port",
+        );
+        refused(
+            &format!(
+                r#"listen = ["192.168.1.2:8443"]{}"#,
+                http3(r#""192.168.1.2:8443""#)
+            ),
+            "also in listen, and one UDP port",
+        );
+        refused(
+            &format!(
+                r#"quic_listen = ["192.168.1.2:8443"]{}"#,
+                http3(r#""192.168.1.2:8443""#)
+            ),
+            "also in quic_listen, and one UDP port",
+        );
+
+        // A TCP list on the same address and port is another socket, so it stays.
+        assert!(
+            parse(&format!(
+                r#"tls_listen = ["192.168.1.2"]{}"#,
+                quic(r#""192.168.1.2""#)
+            ))
+            .is_ok()
+        );
+        assert!(
+            parse(&format!(
+                r#"https_listen = ["192.168.1.2"]{}"#,
+                http3(r#""192.168.1.2""#)
+            ))
+            .is_ok()
+        );
+
+        refused(r#"quic_listen = ["192.168.1.2"]"#, "needs a certificate");
+        refused(r#"http3_listen = ["192.168.1.2"]"#, "needs a certificate");
+
+        for (setting, low, high) in [
+            ("quic_idle_timeout_seconds", 4, 301),
+            ("quic_max_streams", 0, 1001),
+            ("quic_backlog", 15, 4097),
+        ] {
+            refused(&format!("{setting} = {low}"), setting);
+            refused(&format!("{setting} = {high}"), setting);
+        }
+        for (setting, low, high) in [
+            ("quic_idle_timeout_seconds", 5, 300),
+            ("quic_max_streams", 1, 1000),
+            ("quic_backlog", 16, 4096),
+        ] {
+            assert!(parse(&format!("{setting} = {low}")).is_ok(), "{setting}");
+            assert!(parse(&format!("{setting} = {high}")).is_ok(), "{setting}");
+        }
     }
 
     /// The encrypted list starts where the plain one does and is written apart from it.

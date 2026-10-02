@@ -1464,6 +1464,20 @@ pub(crate) fn node_refusals(
     if let Some(address) = node.api_listen() {
         return Err(api::refuse_tcp_without_authentication(address));
     }
+    // Until the QUIC listeners of `08-encrypted-transports/03-doq.md` land. A setting the server
+    // accepts and does not serve is a client that gets no answer and a log that says nothing.
+    if let Some(address) = node.quic_listen().first() {
+        return Err(format!(
+            "node.toml: quic_listen names {address}, and this build does not serve DNS over \
+             QUIC yet. Remove quic_listen"
+        ));
+    }
+    if let Some(address) = node.http3_listen().first() {
+        return Err(format!(
+            "node.toml: http3_listen names {address}, and this build does not serve DNS over \
+             HTTP/3 yet. Remove http3_listen"
+        ));
+    }
     not_held(node.outbound_addresses())?;
     config::cross_file::no_forward_points_here(config_root, server, node)
         .map_err(|refused| refused.to_string())
@@ -1998,6 +2012,19 @@ mod tests {
             node_refusals(root, &server, &node).is_err(),
             "api_listen is refused whatever it says"
         );
+
+        // The QUIC listeners are refused until they exist, rather than accepted and not served.
+        for setting in ["quic_listen", "http3_listen"] {
+            let (node, server) = checked(
+                &format!(
+                    "{setting} = [\"127.0.0.1:8853\"]\ntls_certificate_file = \"/c.pem\"\n\
+                     tls_private_key_file = \"/k.pem\"\n"
+                ),
+                "# nothing\n",
+            );
+            let refusal = node_refusals(root, &server, &node).expect_err(setting);
+            assert!(refusal.contains(setting), "{refusal}");
+        }
     }
 
     /// A source address this machine does not hold is refused where the generation activates, and

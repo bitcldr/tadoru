@@ -75,6 +75,28 @@ pub struct Node {
     /// The header a trusted proxy names the client in. The server reads the last address of the
     /// last such header. The default is `"X-Forwarded-For"`.
     pub http_client_header: Option<String>,
+    /// Where to answer DNS over QUIC, on UDP for every entry, with the certificate of DNS over TLS.
+    /// An address with a port after it, or without one to default to 853. The rules of `listen`
+    /// apply, and port 53 is refused as well. An address and port in `listen` cannot also be here,
+    /// and one in `tls_listen` can, because that one is TCP. Empty by default. A non-empty list
+    /// needs `tls_certificate_file` and `tls_private_key_file`.
+    pub quic_listen: Option<Vec<String>>,
+    /// Where to answer DNS over HTTPS on HTTP/3, on UDP for every entry, with the certificate of
+    /// DNS over TLS. An address with a port after it, or without one to default to 443. The rules
+    /// of `listen` apply. An address and port in `listen` or `quic_listen` cannot also be here,
+    /// and one in `https_listen` can, because that one is TCP. Empty by default. A non-empty list
+    /// needs `tls_certificate_file` and `tls_private_key_file`.
+    pub http3_listen: Option<Vec<String>>,
+    /// The idle timeout every QUIC listener announces, in seconds. A connection with no traffic
+    /// for this long closes, or sooner where the client announces less. 5 to 300, and 30 by
+    /// default.
+    pub quic_idle_timeout_seconds: Option<u32>,
+    /// How many queries or requests one QUIC connection can have open at once. A client that
+    /// wants more waits for one to finish. 1 to 1000, and 100 by default.
+    pub quic_max_streams: Option<u32>,
+    /// How many connection attempts wait for a QUIC listener to take them. Past it, an attempt is
+    /// refused at once. 16 to 4096, and 256 by default.
+    pub quic_backlog: Option<u32>,
     /// Which clients this server resolves for. An address or a subnet per entry, and a query
     /// from anywhere else is answered REFUSED. The default is loopback and the private ranges.
     /// An empty list resolves for nobody, which is a server that answers its own zones alone.

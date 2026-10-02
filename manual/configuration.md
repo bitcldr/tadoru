@@ -159,6 +159,34 @@ body did not arrive in 10 seconds, which a slow or stalled client causes rather 
 request that is not HTTP at all gets its answer from the HTTP library and is not counted. `dns_tcp_connections_open` counts their connections under
 `transport="https"`.
 
+### DNS over QUIC
+
+Five settings turn on DNS over QUIC (DoQ) and DNS over HTTPS on HTTP/3 (DoH3). QUIC runs over UDP
+and carries each query on its own stream, so one lost packet delays one answer alone. This build
+refuses an address in `quic_listen` or `http3_listen`, because it does not serve either protocol
+yet. It reads and checks all five, so a file that names them is judged now. The paragraphs after
+the table say what the listeners do once a build serves them.
+
+| Setting                     | Default | Range      | What it does                                             |
+| --------------------------- | ------- | ---------- | -------------------------------------------------------- |
+| `quic_listen`               | `[]`    | Addresses  | Where to answer DoQ, with the certificate of TLS         |
+| `http3_listen`              | `[]`    | Addresses  | Where to answer DoH3, with the certificate of TLS        |
+| `quic_idle_timeout_seconds` | `30`    | 5 to 300   | How long a quiet QUIC connection stays open              |
+| `quic_max_streams`          | `100`   | 1 to 1000  | How many queries one QUIC connection can have open       |
+| `quic_backlog`              | `256`   | 16 to 4096 | How many connection attempts wait for a QUIC listener    |
+
+An entry of `quic_listen` follows the rules of `listen`, and a port left out defaults to 853. Port
+53 is refused, because it carries plain DNS. An entry of `http3_listen` follows the same rules,
+and a port left out defaults to 443. Both lists use UDP, so neither can hold an address and port
+that `listen` holds, and the two cannot share one. An address and port in `tls_listen` or
+`https_listen` can also be in a QUIC list, because those use TCP. Port 853 for both DoT and DoQ is
+the usual setup. An address in either list needs the two certificate files of DNS over TLS.
+
+The three numbers apply to every QUIC listener. The server announces `quic_idle_timeout_seconds`
+to each client, and the shorter of the two sides applies. If a phone reconnects too often, raise
+it. A client past `quic_max_streams` waits for a query to finish before it sends the next one. A
+connection attempt past `quic_backlog` is refused at once.
+
 ### Which address a query goes out from
 
 Leave `outbound_addresses` empty on a machine with one address of each family. Then the operating
