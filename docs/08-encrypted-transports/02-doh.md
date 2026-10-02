@@ -392,8 +392,13 @@ packaging test counts an address of `https_listen` and `http_listen` among its f
       POST body is, with 413. An `Accept` entry with a weight of zero does not allow the media
       type (RFC 9110 section 12.4.2). The workspace names `http`, which hyper already brought into
       the lock.
-- [ ] The fuzz target `doh_request` in `crates/server/fuzz/`, with seeds for a GET and a POST.
-      The fuzz workflow of `.github/workflows/` gains it.
+- [x] The fuzz target `doh_request` in `crates/server/fuzz/`, with seeds for a GET and a POST.
+      The fuzz workflow of `.github/workflows/` gains it. A third seed is a POST from a trusted
+      proxy with its client header, and a fourth a POST padded one octet past 65535. Two bits of
+      the first octet pad the body, because libFuzzer gives an input 4096 octets by default and
+      the limit is past that. Both fuzz workflows run it. Beside the rule that it never
+      panics, the target holds an accepted GET to the one encoding of its message, which found a
+      decoder with its trailing-bits rule taken out in under 90 seconds.
 - [ ] `crates/server/src/https.rs`: the accept loop, the handshake, ALPN, the HTTP/2 limits and
       the idle timeout (needs `tls.rs` and the certificate rebuild from file 01). A test
       sends one query by GET and one by POST over HTTP/2 and over HTTP/1.1, and holds the
