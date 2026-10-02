@@ -391,8 +391,11 @@ packaging test, which holds `LimitNOFILE` to four listening addresses, now count
       `pipeline::Settings::recursion_for` picks the list from the transport, and the HTTPS and
       QUIC transports already read the encrypted list. It landed with the listener task, because
       a TLS listener that read `allow_recursion` would accept the encrypted list and ignore it.
-- [ ] The hourly reload. A test holds that a changed file serves the next handshake, and that a
-      broken file leaves the old certificate.
+- [x] The hourly reload. A test holds that a changed file serves the next handshake, and that a
+      broken file leaves the old certificate. `Listeners::reload_certificate` reads the files
+      outside the publishing lock and stores inside it, only while the revision it read is the
+      running one. A second test holds that a reload of a revision that left stores nothing. A
+      failed reload is a warning for now. The health entry of the next task reports it.
 - [ ] The health entry and the three metrics.
 - [ ] The packaging test counts a TLS address among its four.
 - [ ] A new manual page, `manual/encrypted-dns.md`. It holds the four entries, a certbot example and
