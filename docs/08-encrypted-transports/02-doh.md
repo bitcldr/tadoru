@@ -486,9 +486,17 @@ packaging test counts an address of `https_listen` and `http_listen` among its f
       for the plain mode, and the group a proxy user joins for `doh.sock`. It says that the plain
       listeners serve a trusted proxy alone. `manual/troubleshooting.md` gains the 400, 403 and
       406 answers and what each means.
-- [ ] `docs/00-project/03-rfc-index.md`: RFC 8484 moves to `partial` with the first answer and to
-      `done` with the last task above. Rows for RFC 9113, RFC 9111 and RFC 4648 where they are
-      missing.
+- [x] `docs/00-project/03-rfc-index.md`: RFC 8484 moved to `partial` with the first answer. The
+      plan moved it to `done` with the last task above. It stays at `partial` instead, as RFC 7858
+      does in `01-dot.md`. Every rule of the Spec section binds a server, and every one of them
+      landed, but the rules for a client did not. Feature 04 builds that client and moves the row
+      to `done`. RFC 9113 and RFC 9111 gained rows at `partial`, and this file owns them. Of RFC
+      9113, Ariadne owns the HTTP/2 limits of "The connection" above, and hyper implements the
+      protocol.
+      Of RFC 9111, Ariadne sends an explicit freshness lifetime (section 4.2) with `private`
+      (section 5.2.2.7), and holds no HTTP cache. The RFC 4648 row of phase 07 adds phase 08,
+      for the strict base64url decoder of section 5 in `request.rs`. It stays at `partial`,
+      because the code implements the encodings it needs, and not every part of the RFC.
 - [ ] The live check: Firefox on mobile data with the DoH URL of this server opens a page. The
       query log shows `https` (needs a public host name and its certificate).
 

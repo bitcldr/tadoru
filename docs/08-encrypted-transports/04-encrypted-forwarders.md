@@ -740,8 +740,10 @@ The `protocol` label of the existing upstream metrics now also reads `tls`, `htt
       forwarders: the operator table, a private root in the trust store, and the plain path of
       `[[forward]]`. `manual/troubleshooting.md` gains the certificate failure and the empty trust
       store.
-- [ ] `docs/00-project/03-rfc-index.md`: RFC 8484 and RFC 9250 move to `partial` with their first
-      upstream answer, and the client side is named here. RFC 8310 gains a row, at `partial`, and
+- [ ] `docs/00-project/03-rfc-index.md`: RFC 9250 moves to `partial` with its first upstream
+      answer, and the client side is named here. RFC 8484 records the client part in the file that
+      owns its row, `02-doh.md`, and moves to `done` with it, because the server part is complete
+      there. RFC 8310 gains a row, at `partial`, and
       this file owns it. The part on fallback lists what landed, the extension and the parts that
       did not. RFC 7250 gains a row at `planned`. RFC 7858 records the client part in the file
       that owns its row, `01-dot.md`, and moves to `done` with it, because the server part is
