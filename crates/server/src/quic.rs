@@ -736,4 +736,49 @@ mod tests {
             1
         );
     }
+
+    /// A client that offers `alpn` and trusts `root`, connecting to `address`.
+    async fn connect_offering(
+        root: &rustls::pki_types::CertificateDer<'static>,
+        address: SocketAddr,
+        alpn: &[&[u8]],
+    ) -> Result<quinn::Connection, quinn::ConnectionError> {
+        let tls = testing::client_trusting(root.clone(), alpn);
+        let quic = quinn::crypto::rustls::QuicClientConfig::try_from(tls).unwrap();
+        let mut client = quinn::Endpoint::client("127.0.0.1:0".parse().unwrap()).unwrap();
+        client.set_default_client_config(quinn::ClientConfig::new(Arc::new(quic)));
+        let connecting = client.connect(address, "example.test").unwrap();
+        tokio::time::timeout(Duration::from_secs(5), connecting)
+            .await
+            .expect("the attempt ends one way or the other")
+    }
+
+    /// A client that offers no ALPN, or only `h3`, fails the handshake of a DoQ endpoint, by RFC
+    /// 9001 section 8.1. DoT serves a client without ALPN, and QUIC does not.
+    #[test]
+    fn a_client_without_the_token_of_the_endpoint_fails_the_handshake() {
+        let tally = testing::Tally::default();
+        counted(&tally, async {
+            let (address, root) = serving(Limits::SERVED, DnsService::new());
+            for alpn in [&[][..], &[b"h3".as_slice()][..]] {
+                let failed = connect_offering(&root, address, alpn).await.unwrap_err();
+                // 0x0178 is the TLS alert no_application_protocol, 120, as a QUIC crypto error.
+                assert!(
+                    matches!(
+                        &failed,
+                        quinn::ConnectionError::ConnectionClosed(close)
+                            if u64::from(close.error_code) == 0x0178
+                    ),
+                    "{alpn:?}: {failed:?}"
+                );
+            }
+            // The token of the endpoint, among others, is served.
+            let offered: &[&[u8]] = &[b"h3", b"doq"];
+            assert!(connect_offering(&root, address, offered).await.is_ok());
+        });
+        assert_eq!(
+            tally.of(telemetry::QUIC_HANDSHAKE_FAILURES, "reason", "protocol"),
+            2
+        );
+    }
 }
