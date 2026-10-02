@@ -118,10 +118,12 @@ pub async fn serve_bound(
     max_udp_payload: u16,
 ) -> io::Result<()> {
     let admitting = service.clone();
+    let exempt = trusted_sender(&http);
     crate::tcp::accept_loop(
         bound,
         "https",
         admitting,
+        exempt,
         move |stream, admission, client, arrived_on| {
             let service = service.clone();
             let certificate = Arc::clone(&certificate);
@@ -141,6 +143,79 @@ pub async fn serve_bound(
         },
     )
     .await
+}
+
+/// Accept plain HTTP from a reverse proxy, on `http_listen`, until the task is cancelled.
+///
+/// No TLS: the proxy holds the TLS session with the client, and names the client in a header.
+/// The listener answers a peer in `http_trust` alone. A plain listener open to anybody is plain DNS
+/// with more steps. HTTP/1.1 and HTTP/2 with prior knowledge are both served.
+///
+/// A peer that is not trusted gets [`FORBIDDEN`] the moment it connects, and the connection
+/// closes. Nothing it sends is parsed, so a stranger costs no request parse and cannot hold the
+/// slot with a slow header. It is still an HTTP answer, so a proxy set up wrong sees the reason in
+/// its log. Review found the first version letting hyper read the request before the check.
+pub async fn serve_plain_bound(
+    bound: Bound,
+    http: LiveHttp,
+    service: DnsService,
+    max_udp_payload: u16,
+) -> io::Result<()> {
+    let admitting = service.clone();
+    let exempt = trusted_sender(&http);
+    crate::tcp::accept_loop(
+        bound,
+        "https",
+        admitting,
+        exempt,
+        move |stream, admission, client, arrived_on| {
+            let service = service.clone();
+            let http = Arc::clone(&http);
+            async move {
+                if !http.load().trusts(client.ip()) {
+                    debug!(%client, "refused a peer on a proxy listener: it is not in http_trust");
+                    forbid(stream).await;
+                    return;
+                }
+                let peer = Peer {
+                    client,
+                    arrived_on,
+                    proxy_only: true,
+                };
+                serve_http(stream, admission, peer, http, service, max_udp_payload).await;
+            }
+        },
+    )
+    .await
+}
+
+/// The whole answer to a peer a proxy listener does not trust, written before it sends anything.
+const FORBIDDEN: &[u8] =
+    b"HTTP/1.1 403 Forbidden\r\nContent-Length: 0\r\nConnection: close\r\n\r\n";
+
+/// How long the answer to an untrusted peer has, to be written and for the peer to close.
+const FORBID_TIMEOUT: Duration = Duration::from_secs(1);
+
+/// Write [`FORBIDDEN`] and close, without reading a request. The write side shuts first, and what
+/// the peer sent is read and dropped until it closes, inside one second. A close with unread data
+/// waiting sends a reset, which can take the answer with it before the peer reads it.
+async fn forbid(mut stream: tokio::net::TcpStream) {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    let _ = tokio::time::timeout(FORBID_TIMEOUT, async {
+        if stream.write_all(FORBIDDEN).await.is_err() || stream.shutdown().await.is_err() {
+            return;
+        }
+        let mut unread = [0u8; 1024];
+        while matches!(stream.read(&mut unread).await, Ok(1..)) {}
+    })
+    .await;
+}
+
+/// Whether a sender is a proxy in `http_trust`, read at each accept, so a revision that changes
+/// the list counts from the next connection on.
+fn trusted_sender(http: &LiveHttp) -> impl Fn(std::net::IpAddr) -> bool + use<> {
+    let http = Arc::clone(http);
+    move |sender| http.load().trusts(sender)
 }
 
 /// Who is on the other end of one connection, and which kind of listener it reached.
@@ -520,12 +595,21 @@ mod tests {
 
     /// The same, with `service` behind it.
     fn listening_with(service: DnsService) -> SocketAddr {
+        listening_trusting(service, &[])
+    }
+
+    /// The same, trusting the proxies of `trust`.
+    fn listening_trusting(service: DnsService, trust: &[&str]) -> SocketAddr {
         let bound = bind("127.0.0.1:0".parse().unwrap()).unwrap();
         let address = bound.address();
         let certificate: Live =
             Arc::new(ArcSwap::from_pointee(server_config(certified()).unwrap()));
+        let trust = trust
+            .iter()
+            .map(|text| ariadne_core::IpNet::parse(text).unwrap())
+            .collect();
         let http = Arc::new(ArcSwap::from_pointee(
-            Http::new(String::from("/dns-query"), "X-Forwarded-For", Vec::new()).unwrap(),
+            Http::new(String::from("/dns-query"), "X-Forwarded-For", trust).unwrap(),
         ));
         tokio::spawn(serve_bound(bound, certificate, http, service, 1232));
         address
@@ -1140,6 +1224,152 @@ mod tests {
             "the reset says the request was not processed"
         );
         served.abort();
+    }
+
+    /// A plain listener for a proxy on a port the operating system chose, trusting `trust`.
+    fn plain_listening(service: DnsService, trust: &[&str]) -> SocketAddr {
+        let bound = bind("127.0.0.1:0".parse().unwrap()).unwrap();
+        let address = bound.address();
+        let trust = trust
+            .iter()
+            .map(|text| ariadne_core::IpNet::parse(text).unwrap())
+            .collect();
+        let http = Arc::new(ArcSwap::from_pointee(
+            Http::new(String::from("/dns-query"), "X-Forwarded-For", trust).unwrap(),
+        ));
+        tokio::spawn(serve_plain_bound(bound, http, service, 1232));
+        address
+    }
+
+    /// An HTTP/1.1 sender on a plain connection.
+    async fn plain(address: SocketAddr) -> hyper::client::conn::http1::SendRequest<Empty<Bytes>> {
+        let socket = TcpStream::connect(address).await.unwrap();
+        let (sender, connection) = hyper::client::conn::http1::handshake(TokioIo::new(socket))
+            .await
+            .unwrap();
+        tokio::spawn(connection);
+        sender
+    }
+
+    /// A GET from a proxy, naming the client in `X-Forwarded-For` where `client` is given.
+    fn forwarded(client: Option<&str>) -> Request<Empty<Bytes>> {
+        let mut request =
+            Request::get(format!("/dns-query?dns={}", encoded(&query()))).header("host", "dns");
+        if let Some(client) = client {
+            request = request.header("x-forwarded-for", format!("203.0.113.1, {client}"));
+        }
+        request.body(Empty::new()).unwrap()
+    }
+
+    /// A trusted proxy with the header gets the answer, and the query log names the client it
+    /// claimed. A trusted proxy with no header gets 400. Any other peer gets 403.
+    #[tokio::test]
+    async fn a_plain_listener_serves_a_trusted_proxy_alone() {
+        let dir = tempfile::tempdir().unwrap();
+        let telemetry =
+            state::TelemetryStore::open(dir.path(), state::telemetry::Retention::default())
+                .unwrap();
+        telemetry
+            .store
+            .reload(state::telemetry::Retention::default(), true, true);
+        let logged = service().with_query_log(telemetry.log.clone());
+        let trusted = plain_listening(logged, &["127.0.0.1"]);
+
+        let mut sender = plain(trusted).await;
+        let answered = sender
+            .send_request(forwarded(Some("198.51.100.7")))
+            .await
+            .unwrap();
+        assert_eq!(answered.status(), StatusCode::OK);
+        answered.into_body().collect().await.unwrap();
+        let rows = (0..40)
+            .find_map(|_| {
+                let rows = telemetry
+                    .store
+                    .reader()
+                    .unwrap()
+                    .between(0, i64::MAX, None, 10)
+                    .unwrap()
+                    .rows;
+                if rows.is_empty() {
+                    std::thread::sleep(Duration::from_millis(50));
+                    None
+                } else {
+                    Some(rows)
+                }
+            })
+            .expect("the query log never held the row");
+        assert_eq!(
+            rows[0].client,
+            Some("198.51.100.7".parse().unwrap()),
+            "the row names the client the proxy claimed, not the proxy"
+        );
+
+        let no_header = sender.send_request(forwarded(None)).await.unwrap();
+        assert_eq!(no_header.status(), StatusCode::BAD_REQUEST);
+
+        // A stranger gets the 403 without sending a byte, so nothing of its request is parsed.
+        let stranger = plain_listening(service(), &["10.0.0.0/8"]);
+        let mut socket = TcpStream::connect(stranger).await.unwrap();
+        let mut answer = Vec::new();
+        tokio::time::timeout(
+            Duration::from_secs(5),
+            tokio::io::AsyncReadExt::read_to_end(&mut socket, &mut answer),
+        )
+        .await
+        .expect("the stranger got its answer and the close")
+        .unwrap();
+        assert_eq!(answer, FORBIDDEN);
+    }
+
+    /// A trusted proxy carries the connections of many clients, so the per-client cap does not
+    /// count it. With a cap of one connection on the HTTPS listener, a trusted proxy holds two,
+    /// where an ordinary client's second connection is closed at the accept. The plain listener
+    /// refuses an untrusted peer whatever its count, so the HTTPS listener is where the cap decides.
+    #[tokio::test]
+    async fn a_trusted_proxy_is_exempt_from_the_connection_cap() {
+        let capped = || {
+            let service = service();
+            service.reload(
+                1,
+                pipeline::Settings {
+                    rates: ariadne_core::RateLimits::new(1000, Vec::new()).with_connections(1),
+                    zones: zones(),
+                    ..pipeline::Settings::default()
+                },
+            );
+            service
+        };
+        let open = |address| async move {
+            let (sender, connection) = hyper::client::conn::http1::handshake::<_, Empty<Bytes>>(
+                TokioIo::new(tls(address, &[b"http/1.1"]).await),
+            )
+            .await
+            .unwrap();
+            tokio::spawn(connection);
+            sender
+        };
+
+        let trusted = listening_trusting(capped(), &["127.0.0.1"]);
+        let mut first = open(trusted).await;
+        let mut second = open(trusted).await;
+        for sender in [&mut first, &mut second] {
+            let answered = sender
+                .send_request(forwarded(Some("198.51.100.7")))
+                .await
+                .unwrap();
+            assert_eq!(answered.status(), StatusCode::OK);
+        }
+
+        // An ordinary client: its second connection is closed before the handshake.
+        let ordinary = listening_trusting(capped(), &["10.0.0.0/8"]);
+        let _held = open(ordinary).await;
+        let connector = tokio_rustls::TlsConnector::from(client_config(&[b"http/1.1"]));
+        let socket = TcpStream::connect(ordinary).await.unwrap();
+        assert!(
+            connector.connect(server_name(), socket).await.is_err(),
+            "the second connection of an ordinary client was served"
+        );
     }
 
     /// A client that offers only `dot` fails the handshake, as RFC 7301 section 3.2 requires.

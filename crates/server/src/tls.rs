@@ -131,6 +131,7 @@ pub async fn serve_bound(
         bound,
         "tls",
         admitting,
+        |_| false,
         move |stream, admission, client, arrived_on| {
             let service = service.clone();
             let certificate = Arc::clone(&certificate);

@@ -350,6 +350,14 @@ impl Permit {
             held: Vec::new(),
         }
     }
+
+    /// A connection permit no limit counts, for a sender the operator exempts from the
+    /// per-client cap: a reverse proxy in `http_trust` carries the connections of many clients
+    /// (`08-encrypted-transports/02-doh.md`). The cap of the listener still holds it.
+    #[must_use]
+    pub fn uncounted_connection() -> Self {
+        Self::free(Cost::Connection)
+    }
 }
 
 impl Drop for Permit {
