@@ -482,7 +482,7 @@ packaging test counts an address of `https_listen` and `http_listen` among its f
       for a request it cannot parse. A test runs a listener and a client on one thread inside a
       local recorder, so it holds the wiring rather than the counting function alone. The packaging test and the unit count the three
       HTTP listeners among the four, and `LimitNOFILE` stays.
-- [ ] `manual/encrypted-dns.md` gains DoH: the URL a browser takes, a Caddy and an nginx example
+- [x] `manual/encrypted-dns.md` gains DoH: the URL a browser takes, a Caddy and an nginx example
       for the plain mode, and the group a proxy user joins for `doh.sock`. It says that the plain
       listeners serve a trusted proxy alone. `manual/troubleshooting.md` gains the 400, 403 and
       406 answers and what each means.
