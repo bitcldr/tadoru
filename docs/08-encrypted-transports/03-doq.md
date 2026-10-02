@@ -467,9 +467,14 @@ each, the budget allows 100000 queries in flight. The rate limits of
       handshake. A test holds both. rustls refuses a missing token under QUIC by itself, with the
       alert `no_application_protocol`, so `quic.rs` needs no check after the handshake. The test
       reads the close code, 0x0178, and the `protocol` count of the failed handshakes.
-- [ ] `crates/server/src/doq.rs`: one stream per query, the frame check and the four pipeline
+- [x] `crates/server/src/doq.rs`: one stream per query, the frame check and the four pipeline
       results. A test runs a query over a quinn client against the fixture certificate, and the
-      answer carries ID 0.
+      answer carries ID 0. The pipeline has three results today: `Response::Close` comes with the
+      `ConnectionGate` of feature 07. Tests hold the other three: an answer with ID 0, a dropped
+      query that resets its stream with `DOQ_UNSPECIFIED_ERROR`, and a refusal that answers and
+      then closes with `DOQ_EXCESSIVE_LOAD`. The close of a broken rule, its counter
+      `dns_quic_protocol_errors_total`, and the drop of a query whose stream the client stopped
+      landed here too. The next two tasks hold them with tests.
 - [ ] One test per detected protocol error: a non-zero ID, a short message, two messages on one
       stream, and a unidirectional stream each close the connection. A missing FIN resets its
       stream alone.
@@ -490,8 +495,8 @@ each, the budget allows 100000 queries in flight. The rate limits of
       same IP address (needs the HTTPS listener from file 02).
 - [ ] The four metrics, and the `version` label on `dns_https_responses_total` (needs that metric
       from file 02). The refusals of `budget` and `client`, the Retry count and the handshake
-      failures landed with the accept loop. The gauge, the protocol errors and the `backlog`
-      refusal are left.
+      failures landed with the accept loop, and the protocol errors with `doq.rs`. The gauge and
+      the `backlog` refusal are left.
 - [ ] The packaging test counts a QUIC address as one descriptor.
 - [ ] `manual/encrypted-dns.md` gains a DoQ part and a DoH3 part: the five entries, the router
       forward of UDP 853 and UDP 443, and what the three tuning entries change (needs the page

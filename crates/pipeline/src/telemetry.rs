@@ -111,6 +111,12 @@ pub const QUIC_RETRIES: &str = "dns_quic_retries_total";
 /// `protocol` for one that failed.
 pub const QUIC_HANDSHAKE_FAILURES: &str = "dns_quic_handshake_failures_total";
 
+/// Broken rules of RFC 9250 on DNS over QUIC, by `reason`. `message_id` is a query whose ID is not
+/// 0, and `length` a stream whose octets differ from its length field. Both close the connection.
+/// `fin` is a stream with no end after its query, and it resets that stream alone. A run of them
+/// is a client that does not follow the RFC.
+pub const QUIC_PROTOCOL_ERRORS: &str = "dns_quic_protocol_errors_total";
+
 /// The Unix time at which the leaf certificate of DNS over TLS expires.
 pub const TLS_CERTIFICATE_EXPIRY: &str = "dns_tls_certificate_expiry_seconds";
 
@@ -227,6 +233,7 @@ mod tests {
         QUIC_REFUSED,
         QUIC_RETRIES,
         QUIC_HANDSHAKE_FAILURES,
+        QUIC_PROTOCOL_ERRORS,
         LISTENER_ERRORS,
         REFUSED,
         FORWARD_FAILURES,
@@ -258,6 +265,7 @@ mod tests {
         QUIC_REFUSED,
         QUIC_RETRIES,
         QUIC_HANDSHAKE_FAILURES,
+        QUIC_PROTOCOL_ERRORS,
         LISTENER_ERRORS,
         REFUSED,
         FORWARD_FAILURES,
