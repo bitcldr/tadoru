@@ -2312,7 +2312,7 @@ mod tests {
                 UpstreamClient::new().with_sources(&[gone]),
                 UpstreamClient::new()
                     .with_sources(&[gone])
-                    .with_excluded_ports(&[1..=1023]),
+                    .with_excluded_ports(std::slice::from_ref(&(1..=1023))),
             ] {
                 assert!(asked(&client, target).await.reply.is_ok());
                 assert_eq!(heard.recv().await, Some(IpAddr::V4(Ipv4Addr::LOCALHOST)));

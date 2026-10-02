@@ -533,9 +533,10 @@ impl<'a> Reader<'a> {
         // 32-bit one it can: `usize::try_from` of `u32::MAX` succeeds there. A saturating pair
         // gives a length no file can satisfy, so `take` refuses it.
         let offsets = self.take(entries.saturating_add(1).saturating_mul(size_of::<u32>()))?;
-        let offsets: Vec<u32> = offsets
-            .chunks_exact(size_of::<u32>())
-            .map(|piece| u32::from_le_bytes([piece[0], piece[1], piece[2], piece[3]]))
+        let (pieces, _) = offsets.as_chunks::<{ size_of::<u32>() }>();
+        let offsets: Vec<u32> = pieces
+            .iter()
+            .map(|piece| u32::from_le_bytes(*piece))
             .collect();
         let buffer = self.take(bytes)?;
 
