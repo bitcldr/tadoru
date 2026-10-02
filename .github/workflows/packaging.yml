@@ -327,8 +327,10 @@ jobs:
             ss -lnu | grep ':53'
             exit 1
           fi
+          # `sudo` for the read as well as the write: the config root is mode 0750 and belongs to
+          # the service account, so the runner's own user cannot read in it.
           sudo sed -i 's/^# *listen = .*/listen = ["127.0.0.1:53"]/' /etc/ariadne/node.toml
-          grep -q '^listen = \["127.0.0.1:53"\]$' /etc/ariadne/node.toml || {
+          sudo grep -q '^listen = \["127.0.0.1:53"\]$' /etc/ariadne/node.toml || {
             echo "node.toml no longer has a commented listen, so this test changed nothing" >&2
             exit 1
           }
@@ -354,7 +356,7 @@ jobs:
         run: |
           sudo cp /etc/ariadne/server.toml /tmp/server.toml
           sudo sed -i 's/^# max_retries = 2$/max_retries = 3/' /tmp/server.toml
-          grep -q '^max_retries = 3$' /tmp/server.toml || {
+          sudo grep -q '^max_retries = 3$' /tmp/server.toml || {
             echo 'the default file no longer has a commented max_retries, so this edits nothing' >&2
             exit 1
           }
