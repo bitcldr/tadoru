@@ -28,24 +28,36 @@ use tokio::task::JoinHandle;
 
 use crate::certificates;
 
-/// What a listener answers: plain DNS on UDP and TCP, or DNS over TLS.
+/// What a listener answers: plain DNS on UDP and TCP, DNS over TLS, DNS over HTTPS, plain HTTP
+/// from a proxy, or plain HTTP from a proxy on `doh.sock`.
 ///
 /// Part of the key of a running listener. The configuration refuses one address and port in
-/// both lists of one revision, but a revision can move an address from one list to the other.
+/// two lists of one revision, but a revision can move an address from one list to another.
 /// The address alone would then read as served, and the new kind would never be bound.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
 enum Kind {
     Plain,
     Tls,
+    Https,
+    Http,
+    Socket,
 }
 
-/// The sockets of one address, bound and serving nothing yet.
+/// The key of `doh.sock` among the running listeners. A socket has no address, and there is one
+/// of it, so its kind alone says which listener it is.
+const SOCKET_KEY: SocketAddr =
+    SocketAddr::new(std::net::IpAddr::V4(std::net::Ipv4Addr::UNSPECIFIED), 0);
+
+/// The sockets of one listener, bound and serving nothing yet.
 enum Sockets {
     Plain {
         udp: server::udp::Bound,
         tcp: server::tcp::Bound,
     },
     Tls(server::tcp::Bound),
+    Https(server::tcp::Bound),
+    Http(server::tcp::Bound),
+    Socket(server::https::SocketBound),
 }
 
 /// One address, bound and serving nothing yet.
@@ -59,6 +71,9 @@ impl Prepared {
         match self.sockets {
             Sockets::Plain { .. } => Kind::Plain,
             Sockets::Tls(_) => Kind::Tls,
+            Sockets::Https(_) => Kind::Https,
+            Sockets::Http(_) => Kind::Http,
+            Sockets::Socket(_) => Kind::Socket,
         }
     }
 }
@@ -74,12 +89,39 @@ enum Certificate {
     /// problem as they are. Only a commit whose candidate belongs to another revision gets this.
     /// Review found that `Same` there cleared a refused hourly read that nothing had repeated.
     Unread,
-    /// The files changed, and this configuration replaces the one served.
+    /// The files changed, and these configurations replace the ones served.
     New {
         content: [u8; 32],
         expires: std::time::SystemTime,
-        configuration: Arc<rustls::ServerConfig>,
+        configurations: Configurations,
     },
+}
+
+/// The TLS configurations of one certificate: one for DoT and one for DoH. They differ in ALPN,
+/// and each has its own ticket keys and session cache, so no ticket of one listener resumes on the
+/// other (`08-encrypted-transports/02-doh.md`).
+struct Configurations {
+    dot: Arc<rustls::ServerConfig>,
+    doh: Arc<rustls::ServerConfig>,
+}
+
+impl Configurations {
+    /// Both configurations from one key. The key passed the checks of `certificates.rs`, so what
+    /// fails here is rustls itself, such as a ticketer it cannot make.
+    fn of(key: rustls::sign::CertifiedKey) -> Result<Self, String> {
+        let failed = |error: rustls::Error| format!("cannot build the TLS configuration: {error}");
+        Ok(Self {
+            dot: Arc::new(server::tls::server_config(key.clone()).map_err(failed)?),
+            doh: Arc::new(server::https::server_config(key).map_err(failed)?),
+        })
+    }
+}
+
+/// The pointers the encrypted listeners read per handshake.
+#[derive(Clone)]
+struct Lives {
+    dot: server::tls::Live,
+    doh: server::tls::Live,
 }
 
 /// What one preflight bound and built, for the commit of its revision.
@@ -99,9 +141,16 @@ struct Served {
     expires: std::time::SystemTime,
     /// Why the last hourly read of the files failed. `None` after a read that worked.
     problem: Option<String>,
-    /// The pointer every TLS listener reads per handshake. A change of certificate is a store
-    /// here, and no listener restarts for it.
-    live: server::tls::Live,
+    /// The pointers every TLS and HTTPS listener reads per handshake. A change of certificate is
+    /// a store here, and no listener restarts for it.
+    lives: Lives,
+}
+
+impl Served {
+    fn store(&self, configurations: Configurations) {
+        self.lives.dot.store(configurations.dot);
+        self.lives.doh.store(configurations.doh);
+    }
 }
 
 /// One address that is being served.
@@ -133,6 +182,11 @@ pub struct Listeners {
     /// What the health report reads about the certificate, which every change above writes.
     /// Empty while no revision names the files.
     report: Arc<ArcSwap<Vec<ariadne_core::CertificateReport>>>,
+    /// What the HTTP listeners read from the configuration: the path, the client header and the
+    /// proxies believed. Every commit stores its revision's, so no HTTP listener restarts for it.
+    http: server::https::LiveHttp,
+    /// The runtime root, where `doh.sock` is.
+    runtime_dir: std::path::PathBuf,
     /// Where listener tasks are started.
     ///
     /// Held rather than taken from the ambient runtime, because the caller is the
@@ -148,7 +202,13 @@ impl Listeners {
     pub fn new(
         max_udp_payload: u16,
         runtime: tokio::runtime::Handle,
+        runtime_dir: std::path::PathBuf,
     ) -> (Arc<Self>, tokio::sync::mpsc::UnboundedReceiver<String>) {
+        // The defaults of `node.toml`, which the first commit replaces before any HTTP listener
+        // runs. The header name is a constant, so it is a valid one.
+        let http =
+            server::https::Http::new(String::from("/dns-query"), "X-Forwarded-For", Vec::new())
+                .unwrap_or_else(|_| unreachable!("a header name this code wrote"));
         let (stopped, stopping) = tokio::sync::mpsc::unbounded_channel();
         (
             Arc::new(Self {
@@ -157,6 +217,8 @@ impl Listeners {
                 running: Mutex::new(HashMap::new()),
                 certificate: Mutex::new(None),
                 report: Arc::default(),
+                http: Arc::new(ArcSwap::from_pointee(http)),
+                runtime_dir,
                 runtime,
                 stopped,
             }),
@@ -231,6 +293,37 @@ impl Listeners {
                 sockets: Sockets::Tls(tcp),
             });
         }
+        for address in snapshot.node.https_listen() {
+            if served.contains(&(Kind::Https, *address)) {
+                continue;
+            }
+            let tcp = server::https::bind(*address)
+                .map_err(|error| format!("cannot listen on {address} over HTTPS: {error}"))?;
+            prepared.push(Prepared {
+                address: *address,
+                sockets: Sockets::Https(tcp),
+            });
+        }
+        for address in snapshot.node.http_listen() {
+            if served.contains(&(Kind::Http, *address)) {
+                continue;
+            }
+            let tcp = server::https::bind(*address)
+                .map_err(|error| format!("cannot listen on {address} over HTTP: {error}"))?;
+            prepared.push(Prepared {
+                address: *address,
+                sockets: Sockets::Http(tcp),
+            });
+        }
+        if snapshot.node.http_socket() && !served.contains(&(Kind::Socket, SOCKET_KEY)) {
+            let path = self.runtime_dir.join(server::https::SOCKET);
+            let socket = server::https::bind_socket(&path)
+                .map_err(|error| format!("cannot listen on {}: {error}", path.display()))?;
+            prepared.push(Prepared {
+                address: SOCKET_KEY,
+                sockets: Sockets::Socket(socket),
+            });
+        }
 
         let candidate = Candidate {
             revision: snapshot.revision,
@@ -256,14 +349,10 @@ impl Listeners {
         if same {
             return Ok(Certificate::Same);
         }
-        // The key passed the checks of `certificates.rs`, so what fails here is rustls itself,
-        // such as a ticketer it cannot make.
-        let configuration = server::tls::server_config(loaded.key)
-            .map_err(|error| format!("cannot build the TLS configuration: {error}"))?;
         Ok(Certificate::New {
             content: loaded.content,
             expires: loaded.expires,
-            configuration: Arc::new(configuration),
+            configurations: Configurations::of(loaded.key)?,
         })
     }
 
@@ -320,7 +409,19 @@ impl Listeners {
             .node
             .tls_files()
             .map(|files| files.certificate().to_path_buf());
-        let live = self.publish(certificate, file);
+        let lives = self.publish(certificate, file);
+        // The settings of the HTTP listeners, before any of them starts. The configuration checked
+        // the header name, so a failure keeps the settings that run and says so.
+        match server::https::Http::new(
+            snapshot.node.http_path().to_owned(),
+            snapshot.node.http_client_header(),
+            snapshot.node.http_trust().to_vec(),
+        ) {
+            Ok(http) => self.http.store(Arc::new(http)),
+            Err(error) => {
+                tracing::error!(%error, "the HTTP settings of this revision did not apply")
+            }
+        }
 
         let mut running = match self.running.lock() {
             Ok(running) => running,
@@ -343,12 +444,33 @@ impl Listeners {
                     // A revision with an address in `tls_listen` names both files, which the
                     // configuration holds, so the certificate is there. The arm stays rather
                     // than a panic, because a socket left unserved is the smaller failure.
-                    let Some(live) = live.clone() else {
+                    let Some(lives) = lives.clone() else {
                         tracing::error!(%address, "no certificate for a TLS listener");
                         continue;
                     };
                     tracing::info!(%address, transport = "TLS", "listening");
-                    vec![self.spawn_tls(address, tcp, live, service.clone())]
+                    vec![self.spawn_tls(address, tcp, lives.dot, service.clone())]
+                }
+                Sockets::Https(tcp) => {
+                    // The same reason as TLS: `https_listen` needs both files.
+                    let Some(lives) = lives.clone() else {
+                        tracing::error!(%address, "no certificate for an HTTPS listener");
+                        continue;
+                    };
+                    tracing::info!(%address, transport = "HTTPS", "listening");
+                    vec![self.spawn_https(address, tcp, lives.doh, service.clone())]
+                }
+                Sockets::Http(tcp) => {
+                    tracing::info!(%address, transport = "HTTP", "listening");
+                    vec![self.spawn_http(address, tcp, service.clone())]
+                }
+                Sockets::Socket(socket) => {
+                    tracing::info!(
+                        socket = %self.runtime_dir.join(server::https::SOCKET).display(),
+                        transport = "HTTP",
+                        "listening"
+                    );
+                    vec![self.spawn_socket(socket, service.clone())]
                 }
             };
             running.insert((kind, address), Running { tasks });
@@ -357,14 +479,16 @@ impl Listeners {
         // What the new snapshot does not ask for. Aborted after the new
         // listeners are serving, so an address that stays in the list is never
         // unserved for a moment.
-        let plain = snapshot.node.listen();
-        let tls = snapshot.node.tls_listen();
+        let node = &snapshot.node;
         let gone: Vec<(Kind, SocketAddr)> = running
             .keys()
             .copied()
             .filter(|(kind, address)| match kind {
-                Kind::Plain => !plain.contains(address),
-                Kind::Tls => !tls.contains(address),
+                Kind::Plain => !node.listen().contains(address),
+                Kind::Tls => !node.tls_listen().contains(address),
+                Kind::Https => !node.https_listen().contains(address),
+                Kind::Http => !node.http_listen().contains(address),
+                Kind::Socket => !node.http_socket(),
             })
             .collect();
         for key in gone {
@@ -378,15 +502,12 @@ impl Listeners {
         }
     }
 
-    /// Put the certificate of a revision in force, and return the pointer the TLS listeners read.
+    /// Put the certificate of a revision in force, and return the pointers the encrypted listeners
+    /// read.
     ///
     /// `file` is the certificate file the revision names. The preflight read it, so a problem
     /// that an hourly read left behind is over.
-    fn publish(
-        &self,
-        certificate: Certificate,
-        file: Option<std::path::PathBuf>,
-    ) -> Option<server::tls::Live> {
+    fn publish(&self, certificate: Certificate, file: Option<std::path::PathBuf>) -> Option<Lives> {
         let mut served = match self.certificate.lock() {
             Ok(served) => served,
             Err(poisoned) => poisoned.into_inner(),
@@ -405,14 +526,14 @@ impl Listeners {
                 Certificate::New {
                     content,
                     expires,
-                    configuration,
+                    configurations,
                 },
                 Some(file),
             ) => match served.as_mut() {
                 // A store rather than a new pointer, so the listeners that run keep reading
                 // it and the next handshake meets the new certificate.
                 Some(current) => {
-                    current.live.store(configuration);
+                    current.store(configurations);
                     current.content = content;
                     current.file = file;
                     current.expires = expires;
@@ -424,13 +545,16 @@ impl Listeners {
                         file,
                         expires,
                         problem: None,
-                        live: Arc::new(ArcSwap::new(configuration)),
+                        lives: Lives {
+                            dot: Arc::new(ArcSwap::new(configurations.dot)),
+                            doh: Arc::new(ArcSwap::new(configurations.doh)),
+                        },
                     });
                 }
             },
         }
         self.report_on(served.as_ref());
-        served.as_ref().map(|served| Arc::clone(&served.live))
+        served.as_ref().map(|served| served.lives.clone())
     }
 
     /// Write what the health report and the expiry gauge read, from what is served now.
@@ -509,15 +633,12 @@ impl Listeners {
             let outcome = match read {
                 Err(problem) => Err(problem),
                 Ok(loaded) if loaded.content == current.content => Ok(false),
-                Ok(loaded) => match server::tls::server_config(loaded.key) {
-                    Ok(configuration) => {
-                        current.live.store(Arc::new(configuration));
-                        current.content = loaded.content;
-                        current.expires = loaded.expires;
-                        Ok(true)
-                    }
-                    Err(error) => Err(format!("cannot build the TLS configuration: {error}")),
-                },
+                Ok(loaded) => Configurations::of(loaded.key).map(|configurations| {
+                    current.store(configurations);
+                    current.content = loaded.content;
+                    current.expires = loaded.expires;
+                    true
+                }),
             };
             current.problem = outcome.as_ref().err().cloned();
             self.report_on(Some(current));
@@ -554,11 +675,11 @@ impl Listeners {
     #[cfg(test)]
     fn served_configuration(&self) -> Option<Arc<rustls::ServerConfig>> {
         match self.certificate.lock() {
-            Ok(served) => served.as_ref().map(|served| served.live.load_full()),
+            Ok(served) => served.as_ref().map(|served| served.lives.dot.load_full()),
             Err(poisoned) => poisoned
                 .into_inner()
                 .as_ref()
-                .map(|served| served.live.load_full()),
+                .map(|served| served.lives.dot.load_full()),
         }
     }
 
@@ -592,6 +713,64 @@ impl Listeners {
             let _ = stopped.send(match outcome {
                 Ok(()) => format!("the TCP listener on {address} stopped"),
                 Err(error) => format!("the TCP listener on {address} failed: {error}"),
+            });
+        })
+    }
+
+    fn spawn_https(
+        &self,
+        address: SocketAddr,
+        bound: server::tcp::Bound,
+        certificate: server::tls::Live,
+        service: DnsService,
+    ) -> JoinHandle<()> {
+        let stopped = self.stopped.clone();
+        let max_udp_payload = self.max_udp_payload;
+        let http = Arc::clone(&self.http);
+        self.runtime.spawn(async move {
+            let outcome =
+                server::https::serve_bound(bound, certificate, http, service, max_udp_payload)
+                    .await;
+            let _ = stopped.send(match outcome {
+                Ok(()) => format!("the HTTPS listener on {address} stopped"),
+                Err(error) => format!("the HTTPS listener on {address} failed: {error}"),
+            });
+        })
+    }
+
+    fn spawn_http(
+        &self,
+        address: SocketAddr,
+        bound: server::tcp::Bound,
+        service: DnsService,
+    ) -> JoinHandle<()> {
+        let stopped = self.stopped.clone();
+        let max_udp_payload = self.max_udp_payload;
+        let http = Arc::clone(&self.http);
+        self.runtime.spawn(async move {
+            let outcome =
+                server::https::serve_plain_bound(bound, http, service, max_udp_payload).await;
+            let _ = stopped.send(match outcome {
+                Ok(()) => format!("the HTTP listener on {address} stopped"),
+                Err(error) => format!("the HTTP listener on {address} failed: {error}"),
+            });
+        })
+    }
+
+    fn spawn_socket(
+        &self,
+        bound: server::https::SocketBound,
+        service: DnsService,
+    ) -> JoinHandle<()> {
+        let stopped = self.stopped.clone();
+        let max_udp_payload = self.max_udp_payload;
+        let http = Arc::clone(&self.http);
+        self.runtime.spawn(async move {
+            let outcome =
+                server::https::serve_socket_bound(bound, http, service, max_udp_payload).await;
+            let _ = stopped.send(match outcome {
+                Ok(()) => String::from("the HTTP listener on doh.sock stopped"),
+                Err(error) => format!("the HTTP listener on doh.sock failed: {error}"),
             });
         })
     }
@@ -675,7 +854,11 @@ mod tests {
     /// review: the first version asserted the bookkeeping alone.
     #[tokio::test]
     async fn an_address_that_leaves_the_list_stops_being_served() {
-        let (listeners, _stopping) = Listeners::new(1232, tokio::runtime::Handle::current());
+        let (listeners, _stopping) = Listeners::new(
+            1232,
+            tokio::runtime::Handle::current(),
+            std::env::temp_dir(),
+        );
         let service = DnsService::new();
         let first = free_address();
         let second = free_address();
@@ -726,7 +909,11 @@ mod tests {
     /// serving across a generation that still asks for it.
     #[tokio::test]
     async fn an_address_that_stays_is_not_rebound() {
-        let (listeners, _stopping) = Listeners::new(1232, tokio::runtime::Handle::current());
+        let (listeners, _stopping) = Listeners::new(
+            1232,
+            tokio::runtime::Handle::current(),
+            std::env::temp_dir(),
+        );
         let service = DnsService::new();
         let address = free_address();
 
@@ -747,7 +934,11 @@ mod tests {
     /// served because of it.
     #[tokio::test]
     async fn a_port_that_is_held_is_refused_by_the_preflight() {
-        let (listeners, _stopping) = Listeners::new(1232, tokio::runtime::Handle::current());
+        let (listeners, _stopping) = Listeners::new(
+            1232,
+            tokio::runtime::Handle::current(),
+            std::env::temp_dir(),
+        );
         let held = std::net::UdpSocket::bind("127.0.0.1:0").unwrap();
         let address = held.local_addr().unwrap();
 
@@ -763,7 +954,11 @@ mod tests {
     /// commit, rather than held for the life of the process.
     #[tokio::test]
     async fn sockets_bound_for_a_refused_change_are_given_back() {
-        let (listeners, _stopping) = Listeners::new(1232, tokio::runtime::Handle::current());
+        let (listeners, _stopping) = Listeners::new(
+            1232,
+            tokio::runtime::Handle::current(),
+            std::env::temp_dir(),
+        );
         let service = DnsService::new();
         let running = free_address();
         let abandoned = free_address();
@@ -924,7 +1119,11 @@ mod tests {
     /// answering throughout.
     #[tokio::test]
     async fn an_address_in_tls_listen_answers_over_tls() {
-        let (listeners, _stopping) = Listeners::new(1232, tokio::runtime::Handle::current());
+        let (listeners, _stopping) = Listeners::new(
+            1232,
+            tokio::runtime::Handle::current(),
+            std::env::temp_dir(),
+        );
         let service = DnsService::new();
         let dir = tempfile::tempdir().unwrap();
         let (chain, key) = placed_pair(dir.path(), 0);
@@ -957,7 +1156,11 @@ mod tests {
     /// replaces it, and the listener that runs serves the new one without a restart.
     #[tokio::test]
     async fn the_configuration_changes_only_with_the_files() {
-        let (listeners, _stopping) = Listeners::new(1232, tokio::runtime::Handle::current());
+        let (listeners, _stopping) = Listeners::new(
+            1232,
+            tokio::runtime::Handle::current(),
+            std::env::temp_dir(),
+        );
         let service = DnsService::new();
         let dir = tempfile::tempdir().unwrap();
         let (first_chain, first_key) = placed_pair(dir.path(), 0);
@@ -997,7 +1200,11 @@ mod tests {
     /// revision with the same files builds it again rather than reading a pointer nobody serves.
     #[tokio::test]
     async fn a_revision_without_files_forgets_the_certificate() {
-        let (listeners, _stopping) = Listeners::new(1232, tokio::runtime::Handle::current());
+        let (listeners, _stopping) = Listeners::new(
+            1232,
+            tokio::runtime::Handle::current(),
+            std::env::temp_dir(),
+        );
         let service = DnsService::new();
         let dir = tempfile::tempdir().unwrap();
         let (chain, key) = placed_pair(dir.path(), 0);
@@ -1026,7 +1233,11 @@ mod tests {
     /// and the certificate before it keeps serving.
     #[tokio::test]
     async fn a_reload_serves_changed_files_and_keeps_the_old_for_broken_ones() {
-        let (listeners, _stopping) = Listeners::new(1232, tokio::runtime::Handle::current());
+        let (listeners, _stopping) = Listeners::new(
+            1232,
+            tokio::runtime::Handle::current(),
+            std::env::temp_dir(),
+        );
         let service = DnsService::new();
         let dir = tempfile::tempdir().unwrap();
         let place = |chain: &[u8], key: &[u8]| {
@@ -1082,7 +1293,11 @@ mod tests {
     /// nothing. The revision that replaced it read its own files at its preflight.
     #[tokio::test]
     async fn a_reload_from_a_revision_that_left_stores_nothing() {
-        let (listeners, _stopping) = Listeners::new(1232, tokio::runtime::Handle::current());
+        let (listeners, _stopping) = Listeners::new(
+            1232,
+            tokio::runtime::Handle::current(),
+            std::env::temp_dir(),
+        );
         let service = DnsService::new();
         let dir = tempfile::tempdir().unwrap();
         let (first_chain, first_key) = placed_pair(dir.path(), 0);
@@ -1122,13 +1337,214 @@ mod tests {
         );
     }
 
+    /// A snapshot with one plain address and the three HTTP listeners: `https`, `http` from a
+    /// proxy at 127.0.0.1, and `doh.sock` where `socket` says, with the certificate files.
+    fn serving_doh(
+        revision: u64,
+        plain: SocketAddr,
+        https: &[SocketAddr],
+        http: &[SocketAddr],
+        socket: bool,
+        certificate: &std::path::Path,
+        key: &std::path::Path,
+    ) -> Snapshot {
+        let list = |addresses: &[SocketAddr]| {
+            addresses
+                .iter()
+                .map(|address| format!("\"{address}\""))
+                .collect::<Vec<_>>()
+                .join(", ")
+        };
+        let raw: config::raw::Node = toml::from_str(&format!(
+            "listen = [\"{plain}\"]\nudp_workers = 1\nmetrics_listen = \"\"\n\
+             https_listen = [{}]\nhttp_listen = [{}]\nhttp_socket = {socket}\n\
+             http_trust = [\"127.0.0.1\"]\n\
+             tls_certificate_file = {:?}\ntls_private_key_file = {:?}\n",
+            list(https),
+            list(http),
+            certificate.display().to_string(),
+            key.display().to_string(),
+        ))
+        .unwrap();
+        let node = Node::validate(raw, std::path::Path::new("node.toml")).unwrap();
+        Snapshot::new(
+            revision,
+            node,
+            Server::default(),
+            config::Blocking::default(),
+            config::clients::Checked::default(),
+            std::collections::BTreeMap::new(),
+            std::sync::Arc::default(),
+        )
+    }
+
+    /// The test query by GET, as a proxy forwards it for 198.51.100.7.
+    fn doh_get() -> http::Request<http_body_util::Empty<bytes::Bytes>> {
+        // `example.test A`, written as base64url by hand: twelve octets of header and the question.
+        http::Request::get("/dns-query?dns=M0QBAAABAAAAAAAAB2V4YW1wbGUEdGVzdAAAAQAB")
+            .header("host", "dns.example.test")
+            .header("x-forwarded-for", "198.51.100.7")
+            .body(http_body_util::Empty::new())
+            .unwrap()
+    }
+
+    /// The status of one GET over a connection already open.
+    async fn status_over<S>(stream: S) -> Option<http::StatusCode>
+    where
+        S: tokio::io::AsyncRead + tokio::io::AsyncWrite + Send + Unpin + 'static,
+    {
+        let (mut sender, connection) =
+            hyper::client::conn::http1::handshake(hyper_util::rt::TokioIo::new(stream))
+                .await
+                .ok()?;
+        tokio::spawn(connection);
+        let response = sender.send_request(doh_get()).await.ok()?;
+        Some(response.status())
+    }
+
+    /// The status of a GET over HTTPS to `address`, trusting both test certificates.
+    async fn over_https(address: SocketAddr) -> Option<http::StatusCode> {
+        let mut roots = rustls::RootCertStore::empty();
+        for which in 0..2 {
+            roots.add(made(which).leaf.clone()).unwrap();
+        }
+        let mut config = rustls::ClientConfig::builder_with_provider(Arc::new(
+            rustls::crypto::ring::default_provider(),
+        ))
+        .with_safe_default_protocol_versions()
+        .unwrap()
+        .with_root_certificates(roots)
+        .with_no_client_auth();
+        config.alpn_protocols = vec![b"http/1.1".to_vec()];
+        let connector = tokio_rustls::TlsConnector::from(Arc::new(config));
+        let name = rustls::pki_types::ServerName::try_from("dns.example.test").unwrap();
+        let asked = async {
+            let socket = tokio::net::TcpStream::connect(address).await.ok()?;
+            let stream = connector.connect(name, socket).await.ok()?;
+            status_over(stream).await
+        };
+        tokio::time::timeout(std::time::Duration::from_secs(5), asked)
+            .await
+            .ok()
+            .flatten()
+    }
+
+    async fn over_http(address: SocketAddr) -> Option<http::StatusCode> {
+        let asked = async {
+            let socket = tokio::net::TcpStream::connect(address).await.ok()?;
+            status_over(socket).await
+        };
+        tokio::time::timeout(std::time::Duration::from_secs(5), asked)
+            .await
+            .ok()
+            .flatten()
+    }
+
+    async fn over_socket(path: &std::path::Path) -> Option<http::StatusCode> {
+        let asked = async {
+            let socket = tokio::net::UnixStream::connect(path).await.ok()?;
+            status_over(socket).await
+        };
+        tokio::time::timeout(std::time::Duration::from_secs(5), asked)
+            .await
+            .ok()
+            .flatten()
+    }
+
+    /// The three HTTP listeners answer DNS over HTTPS after the commit, and stop when a revision
+    /// drops them. The plain address beside them keeps answering throughout.
+    #[tokio::test]
+    async fn the_http_listeners_answer_and_stop_with_the_revision() {
+        // A short directory, because macOS caps the path of a socket near 104 octets.
+        let runtime_dir = tempfile::Builder::new()
+            .prefix("rt")
+            .tempdir_in("/tmp")
+            .unwrap();
+        let (listeners, _stopping) = Listeners::new(
+            1232,
+            tokio::runtime::Handle::current(),
+            runtime_dir.path().to_path_buf(),
+        );
+        let service = DnsService::new();
+        let dir = tempfile::tempdir().unwrap();
+        let (chain, key) = placed_pair(dir.path(), 0);
+        let plain = free_address();
+        let https = free_address();
+        let http = free_address();
+        let socket = runtime_dir.path().join(server::https::SOCKET);
+
+        let first = serving_doh(1, plain, &[https], &[http], true, &chain, &key);
+        listeners.bind_for(&first, loaded(&first)).unwrap();
+        listeners.commit(&first, &service);
+        assert_eq!(listeners.serving(), 4, "plain, HTTPS, HTTP and the socket");
+        assert_eq!(over_https(https).await, Some(http::StatusCode::OK));
+        assert_eq!(over_http(http).await, Some(http::StatusCode::OK));
+        assert_eq!(over_socket(&socket).await, Some(http::StatusCode::OK));
+
+        let second = serving_doh(2, plain, &[], &[], false, &chain, &key);
+        listeners.bind_for(&second, loaded(&second)).unwrap();
+        listeners.commit(&second, &service);
+        assert_eq!(listeners.addresses(), vec![plain]);
+        assert_eq!(over_https(https).await, None, "HTTPS still answers");
+        assert_eq!(over_http(http).await, None, "HTTP still answers");
+        assert_eq!(over_socket(&socket).await, None, "the socket still answers");
+        assert!(answers(plain).await, "the plain address stopped");
+    }
+
+    /// A revision with other certificate files reaches the HTTPS listener without a restart, as it
+    /// reaches DoT, and the two listeners hold configurations of their own.
+    #[tokio::test]
+    async fn a_new_certificate_reaches_the_https_listener() {
+        let (listeners, _stopping) = Listeners::new(
+            1232,
+            tokio::runtime::Handle::current(),
+            std::env::temp_dir(),
+        );
+        let service = DnsService::new();
+        let dir = tempfile::tempdir().unwrap();
+        let (first_chain, first_key) = placed_pair(dir.path(), 0);
+        let (second_chain, second_key) = placed_pair(dir.path(), 1);
+        let plain = free_address();
+        let https = free_address();
+
+        let first = serving_doh(1, plain, &[https], &[], false, &first_chain, &first_key);
+        listeners.bind_for(&first, loaded(&first)).unwrap();
+        listeners.commit(&first, &service);
+        let lives = match listeners.certificate.lock() {
+            Ok(served) => served.as_ref().unwrap().lives.clone(),
+            Err(poisoned) => poisoned.into_inner().as_ref().unwrap().lives.clone(),
+        };
+        assert!(
+            !Arc::ptr_eq(&lives.dot.load_full(), &lives.doh.load_full()),
+            "DoT and DoH share one configuration"
+        );
+        assert_eq!(
+            lives.doh.load().alpn_protocols,
+            [b"h2".to_vec(), b"http/1.1".to_vec()]
+        );
+        let before = lives.doh.load_full();
+
+        let other = serving_doh(2, plain, &[https], &[], false, &second_chain, &second_key);
+        listeners.bind_for(&other, loaded(&other)).unwrap();
+        listeners.commit(&other, &service);
+        assert!(
+            !Arc::ptr_eq(&before, &lives.doh.load_full()),
+            "the HTTPS configuration stayed"
+        );
+        assert_eq!(over_https(https).await, Some(http::StatusCode::OK));
+    }
+
     /// An address that moves from `listen` to `tls_listen` in one revision is refused, because
     /// the plain listener holds the port until the commit. In two revisions it moves, and then it
     /// answers over TLS alone. The way back is the same two steps, and its first step only
     /// removes, so it binds nothing that can fail.
     #[tokio::test]
     async fn an_address_moves_between_the_lists_in_two_revisions() {
-        let (listeners, _stopping) = Listeners::new(1232, tokio::runtime::Handle::current());
+        let (listeners, _stopping) = Listeners::new(
+            1232,
+            tokio::runtime::Handle::current(),
+            std::env::temp_dir(),
+        );
         let service = DnsService::new();
         let dir = tempfile::tempdir().unwrap();
         let (chain, key) = placed_pair(dir.path(), 0);
