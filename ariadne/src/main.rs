@@ -774,6 +774,10 @@ fn start(args: &Args) -> Result<(), Box<dyn std::error::Error>> {
     // shard and the query path must not pay for reporting.
     report_cache_size(runtime.handle(), Arc::clone(&cache));
 
+    // certbot renews the certificate without telling anybody, so the files are read again every
+    // hour (`08-encrypted-transports/01-dot.md`).
+    reload_certificates(runtime.handle(), Arc::clone(&listeners), Arc::clone(&live));
+
     // The cache snapshot, loaded after the first commit and beside live queries, and written on its
     // own clock (`06-advanced-cache/03-persistent-cache.md`). A load that held the listeners back
     // would put the size of the file on the time to the first answer.
@@ -904,6 +908,43 @@ fn report_cache_size(runtime: &tokio::runtime::Handle, cache: std::sync::Arc<cac
                 gauge!(cache_telemetry::ENTRIES).set(cache.len() as f64);
                 gauge!(cache_telemetry::BYTES).set(cache.accounted_bytes() as f64);
                 gauge!(cache_telemetry::SPAN_BYTES).set(cache.span_bytes() as f64);
+            }
+        }
+    });
+}
+
+/// Read the TLS certificate files again every hour, and serve them where they changed.
+///
+/// The first read is an hour after the start, because the commit that started the listeners read
+/// the files a moment ago. The read runs on the blocking pool, because it opens files.
+///
+/// A file that fails the checks leaves the old certificate serving, and the warning names the
+/// file and the reason. The next hour reads it again.
+fn reload_certificates(
+    runtime: &tokio::runtime::Handle,
+    listeners: Arc<listeners::Listeners>,
+    live: Arc<config::Live>,
+) {
+    const EVERY: Duration = Duration::from_secs(60 * 60);
+    runtime.spawn(async move {
+        let mut every = tokio::time::interval_at(tokio::time::Instant::now() + EVERY, EVERY);
+        // A machine that slept through several hours reads the files once when it wakes, rather
+        // than once for each hour it missed. Found by review.
+        every.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+        loop {
+            every.tick().await;
+            let listeners = Arc::clone(&listeners);
+            let live = Arc::clone(&live);
+            match tokio::task::spawn_blocking(move || listeners.reload_certificate(&live)).await {
+                Ok(Ok(true)) => {
+                    tracing::info!("the TLS certificate changed, and the next handshake serves it")
+                }
+                Ok(Ok(false)) => {}
+                Ok(Err(refused)) => tracing::warn!(
+                    %refused,
+                    "the TLS certificate did not reload, and the old one keeps serving"
+                ),
+                Err(error) => tracing::error!(%error, "the TLS certificate reload stopped"),
             }
         }
     });

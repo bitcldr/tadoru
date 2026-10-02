@@ -308,6 +308,10 @@ setting and the file:
 ariadne: ./data/config, setting configuration: node.toml: tls_private_key_file names /etc/letsencrypt/live/dns.example.net/privkey.pem, with mode 0644. Remove the bits 0004
 ```
 
+The server also reads both files every hour. A file that is wrong then leaves the old certificate
+serving. The log shows the warning `the TLS certificate did not reload`, with the same line in it.
+The warning comes again every hour until the file is right.
+
 | The refusal says                                | What to change                                                       |
 | ----------------------------------------------- | -------------------------------------------------------------------- |
 | `which does not open`                           | The path, or the permissions of a directory on it                    |
