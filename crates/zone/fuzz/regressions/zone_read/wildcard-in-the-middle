@@ -1,0 +1,4 @@
+1$TTL 300
+@ IN SOA ns adfin 1 3600 600 604800 300
+@ IN NS ns
+a.b.* IN  CNAME a.b.c
