@@ -431,8 +431,12 @@ packaging test, which holds `LimitNOFILE` to four listening addresses, now count
       one of them landed, but the rules for a client did not. Feature 04 builds that client, and
       it moves the row to `done`. Padding, which section 8 asks both sides to consider, belongs to
       feature 05 and the RFC 7830 row.
-- [ ] The live check: an Android phone with Private DNS set to the host name gets answers from
-      outside the LAN. The query log shows `tls` (needs a public host name and its certificate).
+- [ ] The live check: a phone set to use the host name for DNS over TLS gets answers from outside
+      the LAN. The query log shows `tls` (needs a public host name and its certificate). An Android
+      phone uses Private DNS. An iPhone takes a configuration profile with a DNS
+      settings payload (`com.apple.dnsSettings.managed`, protocol `TLS`), because iOS has no
+      setting for it. Either one passes the
+      check.
 
 ## Testing
 
@@ -465,8 +469,9 @@ dig +tls @192.168.1.2 example.com A
 kdig +tls-ca=/path/to/ca.pem +tls-hostname=dns.example.net @192.168.1.2 example.com A
 ```
 
-**The exit criterion.** An Android phone on mobile data, with Private DNS set to the host name,
-opens a page. The query log of the server shows the phone's queries with `tls`.
+**The exit criterion.** A phone on mobile data, set to use the host name for DNS over TLS, opens a
+page. That is Private DNS on Android, and a configuration profile with a DNS settings payload on an
+iPhone. The query log of the server shows the phone's queries with `tls`.
 
 ## References
 

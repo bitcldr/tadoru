@@ -106,10 +106,68 @@ then use it to flood a third party with answers, because nothing proves where a 
 
 ## The phone
 
+### Android
+
 On Android, open Settings, then Network and internet, then Private DNS. The labels differ between
 makers. If you do not find the entry, search Settings for "Private DNS". Choose "Private DNS
-provider hostname", and type the host name, `dns.example.net`. Android asks the server on port 853 and checks
-the certificate. If either fails, Android shows an error under the setting.
+provider hostname", and type the host name, `dns.example.net`. Android asks the server on port 853
+and checks the certificate. If either fails, Android shows an error under the setting.
+
+### iPhone and iPad
+
+iOS has no setting in its Settings app for DNS over TLS. It takes a configuration profile instead,
+from iOS 14 on. Save
+this as `ariadne-dot.mobileconfig`, with your host name in `ServerName`:
+
+```xml
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+  <key>PayloadContent</key>
+  <array>
+    <dict>
+      <key>DNSSettings</key>
+      <dict>
+        <key>DNSProtocol</key>
+        <string>TLS</string>
+        <key>ServerName</key>
+        <string>dns.example.net</string>
+      </dict>
+      <key>PayloadDisplayName</key>
+      <string>Ariadne DNS over TLS</string>
+      <key>PayloadIdentifier</key>
+      <string>net.example.dns.ariadne.dot</string>
+      <key>PayloadType</key>
+      <string>com.apple.dnsSettings.managed</string>
+      <key>PayloadUUID</key>
+      <string>6F1A2B3C-4D5E-4F60-8A71-92B3C4D5E6F7</string>
+      <key>PayloadVersion</key>
+      <integer>1</integer>
+    </dict>
+  </array>
+  <key>PayloadDisplayName</key>
+  <string>Ariadne DNS</string>
+  <key>PayloadIdentifier</key>
+  <string>net.example.dns.ariadne</string>
+  <key>PayloadType</key>
+  <string>Configuration</string>
+  <key>PayloadUUID</key>
+  <string>0A1B2C3D-4E5F-4061-8273-94A5B6C7D8E9</string>
+  <key>PayloadVersion</key>
+  <integer>1</integer>
+</dict>
+</plist>
+```
+
+Send the file to the phone with AirDrop, or open it in Safari. Install it under Settings, then
+General, then "VPN & Device Management". To stop, remove the profile on the same page.
+
+The profile names no address, so iOS looks the host name up through its usual resolver first. The
+name must therefore resolve to your home address from outside. A second profile installed beside
+this one needs its own values in both places for `PayloadIdentifier` and for `PayloadUUID`. iOS
+knows a profile by its `PayloadIdentifier`, so a second profile with the same one replaces this
+one. `uuidgen` prints a new UUID.
 
 The query log names the phone's queries with the transport `tls`. [query-log.md](query-log.md) says
 how to read it back.
