@@ -203,6 +203,14 @@ four things:
 The test of `ecs_trust` reads the claimed address too, because the proxy forwards the request
 of the client behind it.
 
+The code found three more readers of the client address, and each one reads the claimed address as
+well. Each asks who the client is, the question the claim answers. The `bypass` list of blocking is
+one, or a bypassed laptop behind the proxy is blocked. The address that a forwarded query carries
+in its own client subnet option is another. The hold after a costly failure is the third, which is
+a rate limit of `07-rate-limiting.md`. `QueryContext::client_ip` answers for all of them: the claimed
+address where there is one, and the sender otherwise. The connection cap reads `client`, the
+sender.
+
 The connection cap of the rate limiter reads the HTTP sender, because a connection belongs to
 the proxy. The sender is the socket peer, or the source that a PROXY header of feature 07 named.
 A sender in `http_trust` is exempt from that per-client cap, because it carries the connections of
@@ -359,11 +367,15 @@ packaging test counts an address of `https_listen` and `http_listen` among its f
       empty answer, and 0 for neither. The fuzz target `freshness` and its seeds come in the same
       commit. A message it cannot read is 0 as well. The target holds the walk to the records
       that `Message::parse` reads, wherever it reads them. Both fuzz workflows run it.
-- [ ] `Delegated::with_client_address` and `client_address` in `core`, and the rename of
+- [x] `Delegated::with_client_address` and `client_address` in `core`, and the rename of
       `claiming` to `with_client_subnet`. `QueryContext::client_address` carries the claim.
       The pipeline reads it for the access list, the rate limits, `Clients::of_identity`, the
       `ecs_trust` test and the query log. A test per reader sends one query with a claim and
-      holds the reader to the claimed address.
+      holds the reader to the claimed address. `QueryContext::client_ip` is the one reader of
+      both fields, and the bypass list, the outgoing client subnet and the hold after a failure
+      read it too. The first two have a test of their own. The hold does not, because it needs a
+      resolution that outlasts its deadline, and it reads the same `client_ip`. `with_client_subnet` became a builder on a `Delegated` value, beside
+      `with_client_address`, so one query can carry both claims.
 - [ ] `node.toml` reads `https_listen`, `http_listen`, `http_socket`, `http_path`, `http_trust`
       and `http_client_header`, with the refusals of the Configuration section. A test per
       refusal. `manual/configuration.md` gains all six in the same commit.

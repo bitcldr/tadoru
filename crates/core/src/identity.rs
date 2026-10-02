@@ -8,7 +8,7 @@
 //!
 //! See `docs/04-blocking-and-first-deploy/05-client-identity.md`.
 
-use std::net::SocketAddr;
+use std::net::{IpAddr, SocketAddr};
 
 use crate::Transport;
 
@@ -42,6 +42,7 @@ impl Identity {
             observed,
             delegated: Delegated {
                 client_subnet: None,
+                client_address: None,
             },
             derived: Derived {},
         }
@@ -77,19 +78,36 @@ pub struct Observed {
 pub struct Delegated {
     /// The client subnet a trusted sender claimed in an EDNS Client Subnet option (RFC 7871).
     client_subnet: Option<crate::IpNet>,
+    /// The client address a trusted proxy claimed in an HTTP header, or a PROXY protocol header
+    /// named (`08-encrypted-transports/02-doh.md`, `07-proxy-protocol.md`).
+    client_address: Option<IpAddr>,
 }
 
 impl Delegated {
-    /// A claim of `subnet`, from a sender the operator trusts (`05-recursive-resolver/08-ecs.md`).
-    pub const fn claiming(subnet: crate::IpNet) -> Self {
-        Self {
-            client_subnet: Some(subnet),
-        }
+    /// The same, with a claim of `subnet` from a sender the operator trusts
+    /// (`05-recursive-resolver/08-ecs.md`).
+    #[must_use]
+    pub const fn with_client_subnet(mut self, subnet: crate::IpNet) -> Self {
+        self.client_subnet = Some(subnet);
+        self
     }
 
     /// The subnet a trusted sender claimed, where one did.
     pub const fn client_subnet(&self) -> Option<crate::IpNet> {
         self.client_subnet
+    }
+
+    /// The same, with the address of the client behind a trusted proxy. An IPv4 address written as
+    /// IPv6 (`::ffff:192.0.2.1`) is kept as the IPv4 address, which is what a client table holds.
+    #[must_use]
+    pub const fn with_client_address(mut self, address: IpAddr) -> Self {
+        self.client_address = Some(address.to_canonical());
+        self
+    }
+
+    /// The address a trusted proxy claimed for the client, where one did.
+    pub const fn client_address(&self) -> Option<IpAddr> {
+        self.client_address
     }
 }
 
