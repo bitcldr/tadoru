@@ -415,7 +415,9 @@ packaging test, which holds `LimitNOFILE` to four listening addresses, now count
       (`ariadne_core::certificate`), the JSON of an entry (`api`), the report through a commit, a
       refused reload and a revision without files (`listeners.rs`), the expiry read of the leaf
       (`certificates.rs`), and each reason of a failed handshake (`tls.rs`).
-- [ ] The packaging test counts a TLS address among its four.
+- [x] The packaging test counts a TLS address among its four. It computes the cost of a TLS
+      address beside the cost of a plain one, holds that the TLS one is not larger, and counts
+      the four at the larger cost. `LimitNOFILE` stays at 8192.
 - [ ] A new manual page, `manual/encrypted-dns.md`. It holds the four entries, a certbot example and
       the router forward of port 853. It also says what an open encrypted listener answers to a
       stranger. The page goes in both tables that list manual pages.
