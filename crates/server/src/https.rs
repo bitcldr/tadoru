@@ -455,6 +455,11 @@ mod tests {
 
     /// A listener on a port the operating system chose, serving the test zone.
     fn listening() -> SocketAddr {
+        listening_with(service())
+    }
+
+    /// The same, with `service` behind it.
+    fn listening_with(service: DnsService) -> SocketAddr {
         let bound = bind("127.0.0.1:0".parse().unwrap()).unwrap();
         let address = bound.address();
         let certificate: Live =
@@ -462,7 +467,7 @@ mod tests {
         let http = Arc::new(ArcSwap::from_pointee(
             Http::new(String::from("/dns-query"), "X-Forwarded-For", Vec::new()).unwrap(),
         ));
-        tokio::spawn(serve_bound(bound, certificate, http, service(), 1232));
+        tokio::spawn(serve_bound(bound, certificate, http, service, 1232));
         address
     }
 
@@ -669,6 +674,93 @@ mod tests {
                 "the slot came back, http2 {http2}"
             );
         }
+    }
+
+    /// The test zone, with each client held to one query a minute.
+    fn limited() -> DnsService {
+        let service = service();
+        service.reload(
+            1,
+            pipeline::Settings {
+                rates: ariadne_core::RateLimits::new(1, Vec::new()),
+                zones: zones(),
+                ..pipeline::Settings::default()
+            },
+        );
+        service
+    }
+
+    /// Over HTTP/1.1 the answer past the rate limit carries `Connection: close`, and the
+    /// connection ends after it.
+    #[tokio::test]
+    async fn a_rate_limited_answer_closes_an_http1_connection() {
+        let address = listening_with(limited());
+        let (mut sender, connection) =
+            hyper::client::conn::http1::handshake(TokioIo::new(tls(address, &[b"http/1.1"]).await))
+                .await
+                .unwrap();
+        let connection = tokio::spawn(connection);
+
+        let first = sender.send_request(get()).await.unwrap();
+        assert_eq!(
+            first.headers().get(CONNECTION),
+            None,
+            "the first answer keeps it open"
+        );
+        first.into_body().collect().await.unwrap();
+
+        let limited = sender.send_request(get()).await.unwrap();
+        assert_eq!(limited.status(), StatusCode::OK);
+        assert_eq!(limited.headers().get(CONNECTION).unwrap(), "close");
+        let body = limited.into_body().collect().await.unwrap().to_bytes();
+        assert_eq!(
+            Message::parse(&body).unwrap().rcode(),
+            dns_proto::Rcode::REFUSED,
+            "a bare REFUSED"
+        );
+        tokio::time::timeout(Duration::from_secs(5), connection)
+            .await
+            .expect("the connection ended")
+            .unwrap()
+            .unwrap();
+    }
+
+    /// Over HTTP/2 the server sends GOAWAY after the answer past the rate limit, so the answer
+    /// arrives and the connection then ends.
+    #[tokio::test]
+    async fn a_rate_limited_answer_closes_an_http2_connection() {
+        let address = listening_with(limited());
+        let (mut sender, connection) = hyper::client::conn::http2::handshake(
+            TokioExecutor::new(),
+            TokioIo::new(tls(address, &[b"h2"]).await),
+        )
+        .await
+        .unwrap();
+        let connection = tokio::spawn(connection);
+
+        let first = sender.send_request(get()).await.unwrap();
+        first.into_body().collect().await.unwrap();
+        let limited = sender.send_request(get()).await.unwrap();
+        assert_eq!(limited.status(), StatusCode::OK);
+        let body = limited.into_body().collect().await.unwrap().to_bytes();
+        assert_eq!(
+            Message::parse(&body).unwrap().rcode(),
+            dns_proto::Rcode::REFUSED
+        );
+
+        // The GOAWAY ends the connection once the stream is done, while the client still holds
+        // its sender, so the client did not end it. The connection returns `Ok`, which hyper gives
+        // for a peer that said GOAWAY, and not for a socket that broke without one, so the end is
+        // the graceful shutdown rather than an error.
+        tokio::time::timeout(Duration::from_secs(5), connection)
+            .await
+            .expect("the server ended the connection")
+            .unwrap()
+            .unwrap();
+        assert!(
+            sender.send_request(get()).await.is_err(),
+            "no request goes out after the GOAWAY"
+        );
     }
 
     /// A client that offers only `dot` fails the handshake, as RFC 7301 section 3.2 requires.
