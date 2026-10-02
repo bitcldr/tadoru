@@ -46,12 +46,15 @@ jobs:
             https://filters.adtidy.org/extension/chromium/filters/15.txt
           wc -l lists/*
 
+      # An absolute path, because `cargo test` runs a test from the directory of its crate. The
+      # relative `lists` named `crates/blocklist/lists`, and the job failed every night on a file
+      # that was not there.
       - name: Read them
         env:
-          ARIADNE_REAL_LISTS: lists
+          ARIADNE_REAL_LISTS: ${{ github.workspace }}/lists
         run: cargo test -p blocklist --test real_lists -- --ignored --nocapture
 
       - name: Read the Adblock lists
         env:
-          ARIADNE_REAL_LISTS: lists
+          ARIADNE_REAL_LISTS: ${{ github.workspace }}/lists
         run: cargo test -p blocklist --test adblock_lists -- --ignored --nocapture
