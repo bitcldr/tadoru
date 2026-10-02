@@ -16,6 +16,16 @@ ARG SOURCE_DATE_EPOCH
 # `--locked` so the image builds the dependency versions this repository tested, rather than
 # whatever is newest on the day somebody builds it.
 RUN cargo build --release --locked --bin ariadne
+# The right to bind port 53, carried by the binary itself (ADR-062). Docker gives a capability to
+# root alone and never as an ambient one, so `--cap-add NET_BIND_SERVICE` does not reach uid 65532,
+# and on host networking the host's limit of port 1024 applies. A file capability is raised at
+# exec while the container's bounding set holds it, and Docker's default set does. A container
+# started with `--cap-drop ALL` must add NET_BIND_SERVICE back, or the binary does not start.
+# Found by the packaging workflow, which had never passed its port 53 step.
+RUN apt-get update \
+ && apt-get install -y --no-install-recommends libcap2-bin \
+ && setcap cap_net_bind_service=+ep target/release/ariadne \
+ && getcap target/release/ariadne
 # Two directories, made here because the final stage has no shell to make them with. The `COPY`
 # lines below carry them across with their owner.
 #

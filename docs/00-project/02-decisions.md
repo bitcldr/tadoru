@@ -1791,3 +1791,36 @@ Decided 2026-10-01, with the health task of `08-encrypted-transports/01-dot.md`.
   - `x509-cert` matched the wording of ADR-001 more closely, but it added four crates for one
     field. The DER walk contradicted the rule that the server parses no DER itself.
   - Feature 06 reads the expiry of an ACME certificate through the same function.
+
+## ADR-062: The container image carries `CAP_NET_BIND_SERVICE` on its binary (supersedes part of ADR-035)
+
+Decided 2026-10-01, when the packaging workflow failed its port 53 step. This replaces the clause
+of ADR-035 point 2 that says a container gets the capability from `--cap-add=NET_BIND_SERVICE`.
+The rest of ADR-035 stands: the binary never runs as root and never drops privileges.
+
+- **Context:** The image runs as uid 65532. Docker gives an added capability to root alone and
+  never sets an ambient one, so a non-root process gets no capability from `--cap-add`. On a
+  network namespace of its own, Docker lowers the unprivileged port floor to 0, so that case hid
+  the problem. On host networking, which the manual recommends, the host's floor of 1024 applies.
+  The bind of port 53 then failed with `Permission denied`, and the workflow step that tests it had
+  never passed. Three ways were weighed: a file capability on the binary, root inside the
+  container with one capability, and no port 53 in a container.
+- **Decision:**
+  - The build stage runs `setcap cap_net_bind_service=+ep` on the binary. A file capability is
+    raised at exec, as long as the container's bounding set holds it. Docker's default set does.
+  - The image stays uid 65532. The manual and the compose file keep `--cap-add NET_BIND_SERVICE`,
+    which keeps the capability in the bounding set where a setup drops the rest.
+  - The packaging workflow holds that a container with `--cap-drop ALL` refuses to start the
+    binary, and that one with the capability added back starts it.
+- **Consequences:**
+  - A container with no capability in its bounding set cannot start the binary. Linux refuses the
+    exec of a file whose capability it cannot grant. The manual says so beside the docker command.
+  - The binary holds the capability whatever port `listen` names. The capability is the right to
+    bind a low port and nothing else, so a binary on port 5300 gains nothing it uses.
+  - A file capability starts the binary in the secure mode of glibc. The loader then ignores
+    `LD_PRELOAD` and strips a fixed list of variables, among them `TMPDIR` and the resolver's
+    `RES_OPTIONS` and `LOCALDOMAIN`. The server reads none of them. `RUST_LOG` is not on that list,
+    so the log level still follows it.
+  - Root inside the container was rejected because it breaks the promise of ADR-035 point 1.
+    Dropping port 53 from containers was rejected because host networking is the deployment the
+    manual tells an operator to use.

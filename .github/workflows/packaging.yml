@@ -168,6 +168,22 @@ jobs:
           docker logs ariadne-53
           exit 1
 
+      # The capability is on the binary, and a container that allows none cannot start it. Linux
+      # refuses the exec of a file whose effective capability it cannot grant (capabilities(7),
+      # "Safety checking for capability-dumb binaries"). The manual says so, and this holds the
+      # refusal to that one reason: another failure of the start does not pass it.
+      - name: The binary carries the capability, and a container that allows none refuses it
+        run: |
+          if said=$(docker run --rm --cap-drop ALL ariadne:ci --version 2>&1); then
+            echo "the binary started with every capability dropped, so it carries none" >&2
+            exit 1
+          fi
+          printf '%s\n' "$said" | grep -qi 'operation not permitted' || {
+            echo "the start failed for another reason: $said" >&2
+            exit 1
+          }
+          docker run --rm --cap-drop ALL --cap-add NET_BIND_SERVICE ariadne:ci --version
+
       # The whole point of the capability rather than root: the process is uid 65532 while it holds
       # a privileged port.
       - name: The process on port 53 is not root
