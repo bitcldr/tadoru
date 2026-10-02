@@ -225,7 +225,7 @@ parses.
 
 Targets in `dns-proto`: `name_parse`, `rdata_parse`, `header_parse`,
 `record_parse`, `message_parse`, `write_within`, `client_subnet_parse`, `extended_error_parse`,
-`canonical_write`. In
+`canonical_write`, `freshness`. In
 `pipeline`: `pipeline`. In
 `blocklist`: `read_line` and `artifact_decode`. In `cache`: `snapshot_decode`. In `zone`:
 `zone_read`. In `resolver`: `step_read`,

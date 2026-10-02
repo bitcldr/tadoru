@@ -355,9 +355,10 @@ packaging test counts an address of `https_listen` and `http_listen` among its f
 
 ## Tasks
 
-- [ ] `dns_proto::freshness` with its unit tests: the smallest answer TTL, the SOA rule for an
+- [x] `dns_proto::freshness` with its unit tests: the smallest answer TTL, the SOA rule for an
       empty answer, and 0 for neither. The fuzz target `freshness` and its seeds come in the same
-      commit.
+      commit. A message it cannot read is 0 as well. The target holds the walk to the records
+      that `Message::parse` reads, wherever it reads them. Both fuzz workflows run it.
 - [ ] `Delegated::with_client_address` and `client_address` in `core`, and the rename of
       `claiming` to `with_client_subnet`. `QueryContext::client_address` carries the claim.
       The pipeline reads it for the access list, the rate limits, `Clients::of_identity`, the
