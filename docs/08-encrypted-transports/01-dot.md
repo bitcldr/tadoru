@@ -418,9 +418,12 @@ packaging test, which holds `LimitNOFILE` to four listening addresses, now count
 - [x] The packaging test counts a TLS address among its four. It computes the cost of a TLS
       address beside the cost of a plain one, holds that the TLS one is not larger, and counts
       the four at the larger cost. `LimitNOFILE` stays at 8192.
-- [ ] A new manual page, `manual/encrypted-dns.md`. It holds the four entries, a certbot example and
+- [x] A new manual page, `manual/encrypted-dns.md`. It holds the four entries, a certbot example and
       the router forward of port 853. It also says what an open encrypted listener answers to a
-      stranger. The page goes in both tables that list manual pages.
+      stranger. The page goes in both tables that list manual pages. certbot leaves its key at
+      0600 for root, under directories at 0700, so the page grants the `ariadne` group read of the
+      key and a way through the two directories. A container mounts the directory read-only and
+      gets that group with `--group-add`.
 - [ ] `docs/00-project/03-rfc-index.md`: RFC 7858 moves to `partial` with the first answer a
       listener gives. It moves to `done` with the last task above. The rows of RFC 9325, RFC 7301
       and RFC 5077 landed with `tls.rs`, which is the code that cites them.
@@ -455,7 +458,7 @@ not, and `kdig` from Knot does.
 
 ```bash
 dig +tls @192.168.1.2 example.com A
-kdig +tls-ca=/path/to/ca.pem +tls-host=dns.example.net @192.168.1.2 example.com A
+kdig +tls-ca=/path/to/ca.pem +tls-hostname=dns.example.net @192.168.1.2 example.com A
 ```
 
 **The exit criterion.** An Android phone on mobile data, with Private DNS set to the host name,
