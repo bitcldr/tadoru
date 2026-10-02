@@ -137,6 +137,7 @@ pub async fn serve_bound(
                     client,
                     arrived_on,
                     proxy_only: false,
+                    on_socket: false,
                 };
                 serve_http(stream, admission, peer, http, service, max_udp_payload).await;
             }
@@ -181,12 +182,188 @@ pub async fn serve_plain_bound(
                     client,
                     arrived_on,
                     proxy_only: true,
+                    on_socket: false,
                 };
                 serve_http(stream, admission, peer, http, service, max_udp_payload).await;
             }
         },
     )
     .await
+}
+
+/// The name of the socket of the plain mode, in the runtime root, beside the `api.sock` of the
+/// management API. A different file, so a proxy that reaches DNS does not reach the API.
+pub const SOCKET: &str = "doh.sock";
+
+/// The mode of `doh.sock`: the server's user and group connect, and nobody else. The operator
+/// adds the proxy's user to the group.
+pub const SOCKET_MODE: u32 = 0o660;
+
+/// What a peer of `doh.sock` reports as its address, and as the address it reached. A socket peer
+/// has none. `127.0.0.1` says "this machine" and port 0 says "no port". A request on the socket
+/// must name its client, so no decision reads this value.
+const SOCKET_PEER: SocketAddr =
+    SocketAddr::new(std::net::IpAddr::V4(std::net::Ipv4Addr::LOCALHOST), 0);
+
+/// `doh.sock`, bound and accepting nothing yet.
+#[derive(Debug)]
+pub struct SocketBound {
+    listener: std::os::unix::net::UnixListener,
+}
+
+/// Bind `doh.sock` at `path`, and accept nothing yet.
+///
+/// Synchronous, for the preflight of a revision, which holds no runtime. A file at the path that
+/// answers a connect is another server's, and the bind fails as a held port fails. A file that
+/// answers nothing is left by an earlier process, and this takes the name over.
+///
+/// The socket is bound at a private name, given its mode, and then renamed into place, which is
+/// one atomic step. So it is never reachable at its name with a wider mode, and nothing here
+/// unlinks the name, which keeps a second starter from removing a live socket. The management
+/// socket is claimed the same way.
+///
+/// One race is left, as for the management socket. Two servers that start at the same instant
+/// with one runtime directory both find the name free and both rename onto it, and the first
+/// keeps a socket nobody reaches. Two servers of one installation are stopped earlier by the lock
+/// of the state root, so this takes a misconfiguration.
+pub fn bind_socket(path: &std::path::Path) -> io::Result<SocketBound> {
+    use std::os::unix::fs::PermissionsExt;
+    match probe(path) {
+        Ok(()) => {
+            return Err(io::Error::new(
+                io::ErrorKind::AddrInUse,
+                format!("{} is already being served", path.display()),
+            ));
+        }
+        Err(error)
+            if matches!(
+                error.kind(),
+                io::ErrorKind::NotFound | io::ErrorKind::ConnectionRefused
+            ) => {}
+        Err(error) => {
+            return Err(io::Error::new(
+                error.kind(),
+                format!(
+                    "cannot tell whether {} is being served: {error}",
+                    path.display()
+                ),
+            ));
+        }
+    }
+    // A private directory beside the socket, open to this process's user alone. The socket is born
+    // there with whatever mode the umask gives, so nobody else can reach it before its mode is set.
+    // Every peer of the socket is trusted to name a client, so a connection made in that window
+    // would be one. Review found the window with the socket born beside its published name.
+    let private = private_directory(path)?;
+    let mine = private.join(SOCKET);
+    let placed = std::os::unix::net::UnixListener::bind(&mine).and_then(|listener| {
+        std::fs::set_permissions(&mine, std::fs::Permissions::from_mode(SOCKET_MODE))?;
+        listener.set_nonblocking(true)?;
+        std::fs::rename(&mine, path)?;
+        Ok(listener)
+    });
+    // What this bind made and nothing else: the socket where the rename did not happen, then the
+    // directory, which `remove_dir` takes only when it is empty.
+    let _ = std::fs::remove_file(&mine);
+    let _ = std::fs::remove_dir(&private);
+    Ok(SocketBound { listener: placed? })
+}
+
+/// A new directory of mode 0700 beside `path`, named for this process and a counter.
+///
+/// `mkdir` fails where the name exists, so the directory this returns is one this call made, and
+/// nothing that was there before is touched or removed. Review found the first version removing
+/// whatever stood at the name, which a crash or another user can leave there.
+fn private_directory(path: &std::path::Path) -> io::Result<std::path::PathBuf> {
+    use std::os::unix::fs::DirBuilderExt;
+    let mut last = None;
+    for attempt in 0..64 {
+        let mut name = path.as_os_str().to_owned();
+        name.push(format!(".{}.{attempt}", std::process::id()));
+        let candidate = std::path::PathBuf::from(name);
+        match std::fs::DirBuilder::new().mode(0o700).create(&candidate) {
+            Ok(()) => return Ok(candidate),
+            Err(error) if error.kind() == io::ErrorKind::AlreadyExists => last = Some(error),
+            Err(error) => return Err(error),
+        }
+    }
+    Err(last.unwrap_or_else(|| io::Error::other("no private name was free")))
+}
+
+/// Whether something answers a connect to the socket at `path`, without waiting for it.
+///
+/// A connect that would wait is a live listener whose queue of connections is full, and it
+/// counts as an answer. A blocking connect waited there, and the preflight with it. Found by
+/// review.
+fn probe(path: &std::path::Path) -> io::Result<()> {
+    let socket = socket2::Socket::new(socket2::Domain::UNIX, socket2::Type::STREAM, None)?;
+    socket.set_nonblocking(true)?;
+    match socket.connect(&socket2::SockAddr::unix(path)?) {
+        Ok(()) => Ok(()),
+        // `EAGAIN` on Linux and `EINPROGRESS` elsewhere, for a listener whose queue is full.
+        Err(error)
+            if error.kind() == io::ErrorKind::WouldBlock
+                || rustix::io::Errno::from_io_error(&error)
+                    == Some(rustix::io::Errno::INPROGRESS) =>
+        {
+            Ok(())
+        }
+        Err(error) => Err(error),
+    }
+}
+
+/// Accept plain HTTP from a reverse proxy on `doh.sock`, until the task is cancelled.
+///
+/// Every peer is the proxy, so none is refused and none is counted against a client. The cap of
+/// 1000 connections of a TCP listener holds the socket too, and a connection holds its slot for its
+/// life. The connections belong to this listener, so a listener a reload retires takes them with
+/// it.
+pub async fn serve_socket_bound(
+    bound: SocketBound,
+    http: LiveHttp,
+    service: DnsService,
+    max_udp_payload: u16,
+) -> io::Result<()> {
+    let listener = tokio::net::UnixListener::from_std(bound.listener)?;
+    let connections = Arc::new(tokio::sync::Semaphore::new(crate::tcp::MAX_CONNECTIONS));
+    let mut failures = crate::Failures::default();
+    let mut serving = tokio::task::JoinSet::new();
+    loop {
+        let stream = match listener.accept().await {
+            Ok((stream, _)) => {
+                failures.cleared();
+                stream
+            }
+            Err(error) => {
+                failures.absorb("https", &error).await;
+                continue;
+            }
+        };
+        let Ok(slot) = Arc::clone(&connections).try_acquire_owned() else {
+            debug!("refused a connection on doh.sock: at the connection limit");
+            continue;
+        };
+        let admission = Admission::new(
+            pipeline::rate::Permit::uncounted_connection(),
+            slot,
+            "https",
+        );
+        let peer = Peer {
+            client: SOCKET_PEER,
+            arrived_on: SOCKET_PEER,
+            proxy_only: true,
+            on_socket: true,
+        };
+        while serving.try_join_next().is_some() {}
+        serving.spawn(serve_http(
+            stream,
+            admission,
+            peer,
+            Arc::clone(&http),
+            service.clone(),
+            max_udp_payload,
+        ));
+    }
 }
 
 /// The whole answer to a peer a proxy listener does not trust, written before it sends anything.
@@ -225,6 +402,9 @@ struct Peer {
     arrived_on: SocketAddr,
     /// Whether the listener serves a trusted proxy alone, as `http_listen` and `doh.sock` do.
     proxy_only: bool,
+    /// Whether the peer came through `doh.sock`. The file mode of the socket decides who can
+    /// connect, so whoever connected is the proxy.
+    on_socket: bool,
 }
 
 /// What the requests of one connection share with the task that drives it.
@@ -413,7 +593,7 @@ async fn answer(
     max_udp_payload: u16,
     activity: &Activity,
 ) -> Result<Response<Full<Bytes>>, Closed> {
-    let trusted = http.trusts(peer.client.ip());
+    let trusted = peer.on_socket || http.trusts(peer.client.ip());
     let (parts, body) = request.into_parts();
     // The body of a POST to the path, from a peer the listener serves, and nothing else. A
     // request the first rows refuse costs no read.
@@ -757,6 +937,7 @@ mod tests {
                 client: "192.0.2.1:53535".parse().unwrap(),
                 arrived_on: "192.0.2.53:443".parse().unwrap(),
                 proxy_only: false,
+                on_socket: false,
             };
             let slots = Arc::new(tokio::sync::Semaphore::new(1));
             let admission = Admission::new(
@@ -1063,6 +1244,7 @@ mod tests {
             client: "127.0.0.1:53535".parse().unwrap(),
             arrived_on: "127.0.0.1:443".parse().unwrap(),
             proxy_only: false,
+            on_socket: false,
         };
         let slots = Arc::new(tokio::sync::Semaphore::new(1));
         let admission = Admission::new(
@@ -1370,6 +1552,87 @@ mod tests {
             connector.connect(server_name(), socket).await.is_err(),
             "the second connection of an ordinary client was served"
         );
+    }
+
+    /// A short directory for a socket. macOS caps the path of a socket near 104 octets, and its
+    /// own temporary directories are long.
+    fn socket_dir() -> tempfile::TempDir {
+        tempfile::Builder::new()
+            .prefix("doh")
+            .tempdir_in("/tmp")
+            .unwrap()
+    }
+
+    /// A query through `doh.sock` with the client header is answered, and one without it gets
+    /// 400: whoever connects is the proxy, and the proxy names the client. The socket has mode
+    /// 0660.
+    #[tokio::test]
+    async fn a_query_through_the_socket_is_answered() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = socket_dir();
+        let path = dir.path().join(SOCKET);
+        let bound = bind_socket(&path).unwrap();
+        let mode = std::fs::metadata(&path).unwrap().permissions().mode() & 0o777;
+        assert_eq!(mode, SOCKET_MODE);
+        let http = Arc::new(ArcSwap::from_pointee(
+            Http::new(String::from("/dns-query"), "X-Forwarded-For", Vec::new()).unwrap(),
+        ));
+        tokio::spawn(serve_socket_bound(bound, http, service(), 1232));
+
+        let socket = tokio::net::UnixStream::connect(&path).await.unwrap();
+        let (mut sender, connection) = hyper::client::conn::http1::handshake(TokioIo::new(socket))
+            .await
+            .unwrap();
+        tokio::spawn(connection);
+        let answered = sender
+            .send_request(forwarded(Some("198.51.100.7")))
+            .await
+            .unwrap();
+        assert_eq!(answered.status(), StatusCode::OK);
+        let (_, kind, body) = read(answered).await;
+        assert_eq!(kind.as_deref(), Some(MEDIA_TYPE));
+        assert_eq!(body, over_tcp().await);
+        let no_header = sender.send_request(forwarded(None)).await.unwrap();
+        assert_eq!(no_header.status(), StatusCode::BAD_REQUEST);
+    }
+
+    /// A socket file an earlier process left, which nothing answers, is taken over. One that
+    /// answers belongs to another server, and the bind fails as a held port fails.
+    #[test]
+    fn a_stale_socket_is_taken_over_and_a_live_one_is_refused() {
+        let dir = socket_dir();
+        let path = dir.path().join(SOCKET);
+        drop(std::os::unix::net::UnixListener::bind(&path).unwrap());
+        assert!(path.exists(), "the stale file is there");
+        let taken = bind_socket(&path).expect("a stale file is taken over");
+        let left: Vec<_> = std::fs::read_dir(dir.path())
+            .unwrap()
+            .map(|entry| entry.unwrap().file_name())
+            .collect();
+        assert_eq!(left, [SOCKET], "the private directory of the bind is gone");
+
+        let refused = bind_socket(&path).expect_err("the socket answers");
+        assert_eq!(refused.kind(), io::ErrorKind::AddrInUse);
+        assert!(
+            refused.to_string().contains("already being served"),
+            "{refused}"
+        );
+        drop(taken);
+    }
+
+    /// A directory that already stands at the first private name is left as it is, with what it
+    /// holds, and the bind takes the next name.
+    #[test]
+    fn a_directory_at_the_private_name_is_left_alone() {
+        let dir = socket_dir();
+        let path = dir.path().join(SOCKET);
+        let standing = dir
+            .path()
+            .join(format!("{SOCKET}.{}.0", std::process::id()));
+        std::fs::create_dir(&standing).unwrap();
+        std::fs::write(standing.join("kept"), b"somebody's").unwrap();
+        let _bound = bind_socket(&path).expect("the bind takes the next private name");
+        assert_eq!(std::fs::read(standing.join("kept")).unwrap(), b"somebody's");
     }
 
     /// A client that offers only `dot` fails the handshake, as RFC 7301 section 3.2 requires.
