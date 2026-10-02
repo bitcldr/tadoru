@@ -417,8 +417,12 @@ packaging test counts an address of `https_listen` and `http_listen` among its f
       to the SOA rule for NXDOMAIN, and to 0 for SERVFAIL. Every 200 carries `private`. The one
       builder of a 200 sets the header, so no answer leaves without it, and the HTTP/2 test holds
       the lifetime of a served answer as well. `server` gains `dns-proto` as a dependency for it.
-- [ ] The rate-limit refusal closes the connection. A test holds HTTP/1.1 to `Connection: close`
-      and HTTP/2 to a GOAWAY after the answer.
+- [x] The rate-limit refusal closes the connection. A test holds HTTP/1.1 to `Connection: close`
+      and HTTP/2 to a GOAWAY after the answer. Both hold that the answer is a bare REFUSED that
+      arrives, and that the connection then ends with the client still holding it open. Over
+      HTTP/2 the client's connection ends with `Ok`, which hyper gives after a GOAWAY and not for
+      a broken socket, inside 5 seconds, well before the idle timeout of 30. Each test fails with
+      its own half of the close taken out, which ties the end to the rate limit's signal.
 - [ ] The bound of the graceful shutdown. A raw HTTP/2 peer reads every answer but never
       acknowledges the shutdown PING. A test holds that the connection closes at the bound and
       that its permit returns, after the idle timeout and after `AnsweredThenClose`.
