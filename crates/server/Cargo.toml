@@ -34,6 +34,9 @@ h2.workspace = true
 dns-proto.workspace = true
 
 [dev-dependencies]
+# The query log, for the test that a proxy's client reaches its row.
+state.workspace = true
+tempfile.workspace = true
 # A certificate for the TLS tests, made in the test rather than read from a file, because a key
 # in the repository trips a secret scanner.
 rcgen.workspace = true
