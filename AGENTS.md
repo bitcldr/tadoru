@@ -77,8 +77,9 @@ this loop for every change. Do not shortcut it, and do not merge without approva
    is the commit subject. The body says what changed and why, the test and lint result, and
    what Codex found, with the findings you rejected and why. Its first line links the issue of
    the feature: `Part of #N`, with the number from the link under the title of the feature file.
-   A change that belongs to no feature file, such as a CI fix, leaves that line out. Nothing goes after the last paragraph, as in a commit. In the
-   chat, give the PR link and a short summary.
+   A change that belongs to no feature file, such as a CI fix, leaves that line out. Nothing goes
+   after the last paragraph, as in a commit. Assign the PR to `bitcldr`
+   (`gh pr create --assignee bitcldr`). In the chat, give the PR link and a short summary.
 6. **Wait for the review on the PR.** Do not start the next task. The maintainer approves,
    asks for changes, or comments. Answer each comment on the PR. A fix is a new commit on the
    branch, verified and reviewed as in steps 3 and 4. Then say in the PR what changed.
@@ -90,9 +91,14 @@ this loop for every change. Do not shortcut it, and do not merge without approva
 Notes:
 
 - The PRs open as `bitcldr`, the maintainer's own account, and GitHub refuses an approval of
-  one's own PR. So approval is a comment or a review comment by the maintainer whose text is
-  `approve`, or a formal approval where GitHub allows one. Any other comment, and silence, are
-  not approval.
+  one's own PR. Read the comments and the reviews with
+  `gh pr view N --json state,comments,reviews`. Approval is a comment or a review by the
+  maintainer whose whole text is `lgtm`, in any case. It counts only when no other comment on
+  the PR, from anybody, is still open. A comment is open until your reply on the PR answers it,
+  with the commit of the fix where there is one. If an `lgtm` arrives while a comment is open,
+  answer the comment and wait for a new `lgtm`.
+  A formal approval counts where GitHub allows one. Any other comment, and silence, are not
+  approval.
 - If the maintainer merges the PR, skip the squash-merge of step 7. Pull `main`, tick the task,
   and start the next task.
 - A PR closed without a merge is a rejection. Stop, and ask what to do.
