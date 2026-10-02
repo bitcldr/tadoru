@@ -431,11 +431,19 @@ packaging test counts an address of `https_listen` and `http_listen` among its f
       unanswered. Both tests fail with the bound taken out. The bound starts at the start of the
       shutdown. The later of that and the deadline that `ConnectionGate::close` returns comes
       with feature 07, which builds the gate.
-- [ ] Admission after a shutdown. A raw HTTP/2 peer waits for the idle shutdown, withholds the
+- [x] Admission after a shutdown. A raw HTTP/2 peer waits for the idle shutdown, withholds the
       PING acknowledgment, and sends a GET 9 seconds later. The GET gets a reset, and the
       connection closes at the bound. A second peer pauses a POST in its body, and a rate-limited
       query on another stream gets `AnsweredThenClose`. The POST then ends its body and gets a
-      reset.
+      reset. The gate is a flag of the connection in `https.rs` for now, set when a shutdown
+      starts and read just before `DnsService::handle`. A rate-limited answer sets it before it
+      returns, so no request slips in before the connection task wakes. A request past the gate
+      fails its service, and hyper resets its stream with `REFUSED_STREAM`, which RFC 9113
+      section 8.7 gives a request the server did not process. An HTTP/1.1 request at the gate gets
+      503 with `Connection: close` instead, because a service error there closes the connection
+      with no response. That path has no test: it needs a request whose header hyper was reading
+      as the idle shutdown started. The `ConnectionGate` of feature 07 takes the flag's place. Both
+      tests fail with the check taken out, and with `INTERNAL_ERROR` as the reason.
 - [ ] `http_listen` and `http_trust`. A test holds a trusted peer with the header to the claimed
       address in the query log, a trusted peer with no header to 400, and any other peer to 403.
 - [ ] `doh.sock` in the runtime root, with mode `0o660`, the removal of a stale file, and the

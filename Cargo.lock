@@ -2051,6 +2051,7 @@ dependencies = [
  "ariadne-core",
  "bytes",
  "dns-proto",
+ "h2",
  "http",
  "http-body-util",
  "hyper",
