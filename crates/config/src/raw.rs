@@ -38,8 +38,7 @@ pub struct Node {
     /// after it, or without one to default to 5300. A name, a wildcard address and
     /// port zero are all refused. The default is `["127.0.0.1:5300"]`.
     pub listen: Option<Vec<String>>,
-    /// Where to answer DNS over TLS, on TCP for every entry. Refused today, whatever it says,
-    /// because the TLS listener is not built yet. An address with a port after it, or
+    /// Where to answer DNS over TLS, on TCP for every entry. An address with a port after it, or
     /// without one to default to 853. The rules of `listen` apply, and port 53 is refused as well.
     /// An address and port in `listen` cannot also be here. Empty by default. A non-empty list
     /// needs `tls_certificate_file` and `tls_private_key_file`.
