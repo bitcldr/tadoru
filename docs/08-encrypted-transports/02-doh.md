@@ -334,7 +334,10 @@ The idle timeout is 30 seconds, the value of DoT, for the same phone. The connec
 the requests in flight and notes the time of the last one. At 30 seconds with none in flight, it
 calls `close` on the `ConnectionGate` of feature 07. It then calls the graceful shutdown of the
 connection. A request that reaches `handle` after `close` gets a reset. The time to read a
-request header is 10 seconds. A response that the client does not read for 10 seconds closes the
+request header is 30 seconds, the idle timeout. The plan said 10. But hyper starts the header timer
+whenever it waits for a request head, the wait for the next request of a kept-alive HTTP/1.1
+connection as well, so 10 seconds closed a phone's connection at 10 seconds. The test of the idle
+timeout found it. A response that the client does not read for 10 seconds closes the
 connection, the `WRITE_TIMEOUT` of `tcp.rs`.
 
 Every graceful shutdown of an HTTP/2 connection has a hard bound. The graceful shutdown of hyper
@@ -399,10 +402,17 @@ packaging test counts an address of `https_listen` and `http_listen` among its f
       the limit is past that. Both fuzz workflows run it. Beside the rule that it never
       panics, the target holds an accepted GET to the one encoding of its message, which found a
       decoder with its trailing-bits rule taken out in under 90 seconds.
-- [ ] `crates/server/src/https.rs`: the accept loop, the handshake, ALPN, the HTTP/2 limits and
+- [x] `crates/server/src/https.rs`: the accept loop, the handshake, ALPN, the HTTP/2 limits and
       the idle timeout (needs `tls.rs` and the certificate rebuild from file 01). A test
       sends one query by GET and one by POST over HTTP/2 and over HTTP/1.1, and holds the
-      answers to the TCP answers.
+      answers to the TCP answers. `tls::config_offering` builds both configurations, so DoT and
+      DoH differ in ALPN alone, and `tls::accept_tls` is the one handshake of both, with its
+      failure count. A test holds the idle timeout over both versions, and found the header
+      timer of hyper closing HTTP/1.1 at 10 seconds; the Connection section says why it is 30.
+      More tests hold the refusal of a client that offers only `dot` and a refusal's status
+      with `Allow`. Every shutdown is bounded at 10 seconds now, and the `ConnectionGate` of
+      feature 07 joins that bound with its later tasks. The certificate of a revision reaches
+      this listener with the listener-set task.
 - [ ] The response headers. A test holds `max-age` to the smallest TTL of a three-record answer,
       to the SOA rule for NXDOMAIN, and to 0 for SERVFAIL. Every 200 carries `private`.
 - [ ] The rate-limit refusal closes the connection. A test holds HTTP/1.1 to `Connection: close`

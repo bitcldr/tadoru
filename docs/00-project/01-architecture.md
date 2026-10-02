@@ -54,6 +54,9 @@ Dependency rules that prevent cycles (from external review):
   binary crate, not by depending on `zone`.
 - The request pipeline lives in its own crate; `server` only adapts bytes from a
   transport into calls on the pipeline.
+- `server` depends on `ariadne-core` for the ranges of `http_trust`, the proxies whose client
+  header a DNS over HTTPS listener believes (`08-encrypted-transports/02-doh.md`). `core` is the
+  pure crate under the pipeline, so this adds no edge the pipeline does not already have.
 - `config` and `state` are separate crates because they are separate technologies with
   separate failure modes (ADR-012). Neither exposes a universal storage trait; both
   offer concrete types whose public APIs speak domain types only (ADR-006, ADR-011).
