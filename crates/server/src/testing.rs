@@ -143,6 +143,19 @@ impl Tally {
     }
 }
 
+impl Tally {
+    /// The count of `name` with no label.
+    pub(crate) fn unlabelled(&self, name: &str) -> u64 {
+        let counts = match self.counts.lock() {
+            Ok(counts) => counts,
+            Err(poisoned) => poisoned.into_inner(),
+        };
+        counts
+            .get(&format!("{name}{{}}"))
+            .map_or(0, |count| count.load(std::sync::atomic::Ordering::Relaxed))
+    }
+}
+
 impl metrics::Recorder for Tally {
     fn describe_counter(
         &self,

@@ -98,6 +98,19 @@ pub const TLS_HANDSHAKE_FAILURES: &str = "dns_tls_handshake_failures_total";
 /// (`08-encrypted-transports/02-doh.md`).
 pub const HTTPS_RESPONSES: &str = "dns_https_responses_total";
 
+/// QUIC connection attempts refused, by `reason`: `budget` where the listener holds its 1000
+/// connections, `client` where the client is at its connection cap
+/// (`08-encrypted-transports/03-doq.md`).
+pub const QUIC_REFUSED: &str = "dns_quic_connections_refused_total";
+
+/// QUIC connection attempts answered with a Retry, which makes the client prove its address. A
+/// Retry is not a refusal: the client comes back with the proof and is served.
+pub const QUIC_RETRIES: &str = "dns_quic_retries_total";
+
+/// QUIC handshakes that did not finish, by `reason`: `timeout` for one past its 10 seconds, and
+/// `protocol` for one that failed.
+pub const QUIC_HANDSHAKE_FAILURES: &str = "dns_quic_handshake_failures_total";
+
 /// The Unix time at which the leaf certificate of DNS over TLS expires.
 pub const TLS_CERTIFICATE_EXPIRY: &str = "dns_tls_certificate_expiry_seconds";
 
@@ -211,6 +224,9 @@ mod tests {
         TLS_HANDSHAKE_FAILURES,
         TLS_CERTIFICATE_EXPIRY,
         HTTPS_RESPONSES,
+        QUIC_REFUSED,
+        QUIC_RETRIES,
+        QUIC_HANDSHAKE_FAILURES,
         LISTENER_ERRORS,
         REFUSED,
         FORWARD_FAILURES,
@@ -239,6 +255,9 @@ mod tests {
         TCP_REFUSED,
         TLS_HANDSHAKE_FAILURES,
         HTTPS_RESPONSES,
+        QUIC_REFUSED,
+        QUIC_RETRIES,
+        QUIC_HANDSHAKE_FAILURES,
         LISTENER_ERRORS,
         REFUSED,
         FORWARD_FAILURES,
