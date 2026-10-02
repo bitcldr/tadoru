@@ -210,22 +210,23 @@ fn the_unit_allows_a_descriptor_for_every_socket() {
     );
 }
 
-/// The address families the server actually uses, and the one that is easy to forget.
+/// The address families the server uses, and no other.
 ///
-/// AF_UNIX is the management socket. AF_NETLINK is name resolution: a blocklist fetch resolves
-/// the name of a list server through the system C library, which reads the local addresses over
-/// a netlink socket. Without it that fetch fails to resolve and nothing says why.
+/// AF_UNIX is the management socket. AF_NETLINK is not here: the system C library asks for it to
+/// sort the addresses a blocklist fetch resolves, and it resolves without it. The packaging
+/// workflow asks glibc that question under systemd, and it fails the day the answer changes.
 #[test]
 fn the_unit_allows_the_families_the_server_uses() {
     let unit = packaged("ariadne.service");
     let allowed =
         setting(&unit, "RestrictAddressFamilies").expect("the unit restricts address families");
-    for family in ["AF_INET", "AF_INET6", "AF_UNIX", "AF_NETLINK"] {
-        assert!(
-            allowed.split_whitespace().any(|name| name == family),
-            "RestrictAddressFamilies is `{allowed}`, and {family} is one the server uses"
-        );
-    }
+    let mut families: Vec<&str> = allowed.split_whitespace().collect();
+    families.sort_unstable();
+    assert_eq!(
+        families,
+        ["AF_INET", "AF_INET6", "AF_UNIX"],
+        "RestrictAddressFamilies is `{allowed}`"
+    );
 }
 
 /// The image runs unprivileged, holds one volume, and keeps the socket out of it.
