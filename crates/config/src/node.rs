@@ -34,6 +34,20 @@ const TLS_PORT: u16 = 853;
 /// The port of plain DNS, which RFC 7858 section 3.1 forbids to DNS over TLS.
 const PLAIN_PORT: u16 = 53;
 
+/// The port of `https_listen` where an entry names none, the port of HTTPS.
+const HTTPS_PORT: u16 = 443;
+
+/// The port of `http_listen` where an entry names none.
+const HTTP_PORT: u16 = 8053;
+
+/// The URL path of every HTTP listener where the file names none, the path of the examples of
+/// RFC 8484 section 4.1.1.
+const HTTP_PATH: &str = "/dns-query";
+
+/// The header a proxy names the client in where the file names none. Caddy and Traefik send it
+/// by default, and nginx with one line.
+const HTTP_CLIENT_HEADER: &str = "X-Forwarded-For";
+
 /// How many addresses and subnets `allow_recursion` can hold.
 ///
 /// The same number as `bypass` in `blocking.toml`, and for the same reason: every query that
@@ -99,6 +113,12 @@ pub struct Node {
     listen: Vec<SocketAddr>,
     tls_listen: Vec<SocketAddr>,
     tls_files: Option<TlsFiles>,
+    https_listen: Vec<SocketAddr>,
+    http_listen: Vec<SocketAddr>,
+    http_socket: bool,
+    http_path: String,
+    http_trust: Vec<ariadne_core::IpNet>,
+    http_client_header: String,
     recursion: ariadne_core::Recursion,
     encrypted_recursion: ariadne_core::Recursion,
     rate_bypass: Vec<ariadne_core::IpNet>,
@@ -172,6 +192,37 @@ impl Node {
     /// none. Never `None` while [`Node::tls_listen`] holds an address.
     pub fn tls_files(&self) -> Option<&TlsFiles> {
         self.tls_files.as_ref()
+    }
+
+    /// The addresses that answer DNS over HTTPS (`08-encrypted-transports/02-doh.md`). Never
+    /// non-empty while [`Node::tls_files`] is `None`.
+    pub fn https_listen(&self) -> &[SocketAddr] {
+        &self.https_listen
+    }
+
+    /// The addresses that answer plain HTTP from a trusted reverse proxy.
+    pub fn http_listen(&self) -> &[SocketAddr] {
+        &self.http_listen
+    }
+
+    /// Whether plain HTTP from a reverse proxy is answered on `doh.sock` in the runtime root.
+    pub fn http_socket(&self) -> bool {
+        self.http_socket
+    }
+
+    /// The URL path of every HTTP listener.
+    pub fn http_path(&self) -> &str {
+        &self.http_path
+    }
+
+    /// The proxies whose client header the server believes.
+    pub fn http_trust(&self) -> &[ariadne_core::IpNet] {
+        &self.http_trust
+    }
+
+    /// The header a trusted proxy names the client in, as the file writes it.
+    pub fn http_client_header(&self) -> &str {
+        &self.http_client_header
     }
 
     /// Which clients this server resolves for when a query arrives encrypted.
@@ -330,6 +381,44 @@ impl Node {
             None => defaults.tls_listen,
             Some(entries) => tls_addresses(file, &entries, &listen)?,
         };
+        // One TCP port serves one protocol, so each list is checked against the lists read
+        // before it, and the refusal names the one it collides with.
+        let https_listen = match raw.https_listen {
+            None => defaults.https_listen,
+            Some(entries) => tcp_addresses(
+                file,
+                "https_listen",
+                &entries,
+                HTTPS_PORT,
+                &[("listen", &listen), ("tls_listen", &tls_listen)],
+            )?,
+        };
+        let http_listen = match raw.http_listen {
+            None => defaults.http_listen,
+            Some(entries) => tcp_addresses(
+                file,
+                "http_listen",
+                &entries,
+                HTTP_PORT,
+                &[
+                    ("listen", &listen),
+                    ("tls_listen", &tls_listen),
+                    ("https_listen", &https_listen),
+                ],
+            )?,
+        };
+        let http_path = match raw.http_path {
+            None => defaults.http_path,
+            Some(path) => url_path(file, path)?,
+        };
+        let http_trust = match raw.http_trust {
+            None => defaults.http_trust,
+            Some(entries) => client_ranges(file, "http_trust", &entries)?,
+        };
+        let http_client_header = match raw.http_client_header {
+            None => defaults.http_client_header,
+            Some(name) => header_name(file, name)?,
+        };
         let tls_files = match (raw.tls_certificate_file, raw.tls_private_key_file) {
             (None, None) => None,
             (Some(certificate), Some(private_key)) => Some(TlsFiles {
@@ -358,6 +447,14 @@ impl Node {
                 file,
                 "tls_listen",
                 "names an address, and DNS over TLS needs a certificate. Name \
+                 tls_certificate_file and tls_private_key_file",
+            ));
+        }
+        if !https_listen.is_empty() && tls_files.is_none() {
+            return Err(ConfigError::invalid(
+                file,
+                "https_listen",
+                "names an address, and DNS over HTTPS needs a certificate. Name \
                  tls_certificate_file and tls_private_key_file",
             ));
         }
@@ -407,6 +504,8 @@ impl Node {
             && listen
                 .iter()
                 .chain(&tls_listen)
+                .chain(&https_listen)
+                .chain(&http_listen)
                 .any(|dns| overlaps(*dns, metrics))
         {
             return Err(ConfigError::invalid(
@@ -427,6 +526,8 @@ impl Node {
                 if listen
                     .iter()
                     .chain(&tls_listen)
+                    .chain(&https_listen)
+                    .chain(&http_listen)
                     .any(|dns| overlaps(*dns, address))
                 {
                     return Err(ConfigError::invalid(
@@ -499,6 +600,12 @@ impl Node {
             listen,
             tls_listen,
             tls_files,
+            https_listen,
+            http_listen,
+            http_socket: raw.http_socket.unwrap_or(defaults.http_socket),
+            http_path,
+            http_trust,
+            http_client_header,
             recursion,
             encrypted_recursion,
             rate_bypass,
@@ -527,6 +634,12 @@ impl Default for Node {
             // No DNS over TLS until the operator names an address and a certificate.
             tls_listen: Vec::new(),
             tls_files: None,
+            https_listen: Vec::new(),
+            http_listen: Vec::new(),
+            http_socket: false,
+            http_path: String::from(HTTP_PATH),
+            http_trust: Vec::new(),
+            http_client_header: String::from(HTTP_CLIENT_HEADER),
             // Loopback and the private ranges, which is the house and nothing outside it.
             recursion: ariadne_core::Recursion::default(),
             // The same as the plain list. Opening it to a phone outside the house is a decision,
@@ -666,30 +779,47 @@ fn tls_addresses(
     plain: &[SocketAddr],
 ) -> Result<Vec<SocketAddr>, ConfigError> {
     let setting = "tls_listen";
+    let addresses = tcp_addresses(file, setting, entries, TLS_PORT, &[("listen", plain)])?;
+    if let Some(address) = addresses
+        .iter()
+        .find(|address| address.port() == PLAIN_PORT)
+    {
+        return Err(ConfigError::invalid(
+            file,
+            setting,
+            format!(
+                "{address} is on port 53, which carries plain DNS. DNS over TLS takes \
+                 another port, 853 by default"
+            ),
+        ));
+    }
+    Ok(addresses)
+}
+
+/// A list of TCP listeners, read and checked: the rules of `listen`, `default_port` where an entry
+/// names none, and no address and port that one of `taken` already holds.
+///
+/// One TCP port serves one protocol, so the same address and port in two lists is refused, and
+/// the refusal names the other list. The same address on another port is another socket, and it
+/// stays.
+fn tcp_addresses(
+    file: &Path,
+    setting: &str,
+    entries: &[String],
+    default_port: u16,
+    taken: &[(&str, &[SocketAddr])],
+) -> Result<Vec<SocketAddr>, ConfigError> {
     let mut addresses = Vec::with_capacity(entries.len());
     for entry in entries {
-        let address = check::address(file, setting, entry, TLS_PORT)?;
+        let address = check::address(file, setting, entry, default_port)?;
         check::not_a_wildcard(file, setting, address)?;
         check::not_mapped_ipv4(file, setting, address)?;
         check::not_port_zero(file, setting, address)?;
-        if address.port() == PLAIN_PORT {
+        if let Some((other, _)) = taken.iter().find(|(_, held)| held.contains(&address)) {
             return Err(ConfigError::invalid(
                 file,
                 setting,
-                format!(
-                    "{address} is on port 53, which carries plain DNS. DNS over TLS takes \
-                     another port, 853 by default"
-                ),
-            ));
-        }
-        if plain.contains(&address) {
-            return Err(ConfigError::invalid(
-                file,
-                setting,
-                format!(
-                    "{address} is also in listen, and one TCP port is plain or encrypted, \
-                     not both"
-                ),
+                format!("{address} is also in {other}, and one TCP port serves one protocol"),
             ));
         }
         if addresses.contains(&address) {
@@ -702,6 +832,42 @@ fn tls_addresses(
         addresses.push(address);
     }
     Ok(addresses)
+}
+
+/// `http_path`, checked: a path that starts with `/` and holds no `?`, `#` or space, which would
+/// make it a query, a fragment or two words rather than a path.
+fn url_path(file: &Path, path: String) -> Result<String, ConfigError> {
+    let refused = |why: &str| {
+        Err(ConfigError::invalid(
+            file,
+            "http_path",
+            format!("{path:?} {why}. Write a path such as \"/dns-query\""),
+        ))
+    };
+    if !path.starts_with('/') {
+        return refused("does not start with /");
+    }
+    if let Some(bad) = path
+        .chars()
+        .find(|c| matches!(c, '?' | '#') || c.is_whitespace() || c.is_control())
+    {
+        return refused(&format!("holds {bad:?}, which a path cannot"));
+    }
+    Ok(path)
+}
+
+/// `http_client_header`, checked: a header name as RFC 9110 section 5.1 writes one, a token of
+/// the characters it lists.
+fn header_name(file: &Path, name: String) -> Result<String, ConfigError> {
+    let token = |c: char| c.is_ascii_alphanumeric() || "!#$%&'*+-.^_`|~".contains(c);
+    if name.is_empty() || !name.chars().all(token) {
+        return Err(ConfigError::invalid(
+            file,
+            "http_client_header",
+            format!("{name:?} is not a header name. Write one such as \"X-Forwarded-For\""),
+        ));
+    }
+    Ok(name)
 }
 
 /// The domain value back in the shape of the file, every field written.
@@ -890,6 +1056,12 @@ impl From<&Node> for raw::Node {
                 .tls_files
                 .as_ref()
                 .map(|files| files.private_key.display().to_string()),
+            https_listen: Some(node.https_listen.iter().map(ToString::to_string).collect()),
+            http_listen: Some(node.http_listen.iter().map(ToString::to_string).collect()),
+            http_socket: Some(node.http_socket),
+            http_path: Some(node.http_path.clone()),
+            http_trust: Some(node.http_trust.iter().map(ToString::to_string).collect()),
+            http_client_header: Some(node.http_client_header.clone()),
             encrypted_allow_recursion: Some(
                 node.encrypted_recursion
                     .allowed()
@@ -1159,6 +1331,130 @@ mod tests {
         );
         // The files alone are accepted. They serve nothing until an address names them.
         assert!(parse(CERTIFICATE).unwrap().tls_files().is_some());
+    }
+
+    /// The six settings of DNS over HTTPS reach the domain type, with 443 and 8053 for a missing
+    /// port, and their defaults where the file names nothing.
+    #[test]
+    fn the_http_settings_are_read() {
+        let node = parse(&format!(
+            r#"
+            https_listen = ["192.168.1.2"]
+            http_listen = ["127.0.0.1", "[::1]:9053"]
+            http_socket = true
+            http_path = "/resolve"
+            http_trust = ["127.0.0.1", "10.0.0.0/8"]
+            http_client_header = "X-Real-IP"
+            {CERTIFICATE}"#
+        ))
+        .unwrap();
+        assert_eq!(node.https_listen(), ["192.168.1.2:443".parse().unwrap()]);
+        assert_eq!(
+            node.http_listen(),
+            [
+                "127.0.0.1:8053".parse().unwrap(),
+                "[::1]:9053".parse().unwrap()
+            ]
+        );
+        assert!(node.http_socket());
+        assert_eq!(node.http_path(), "/resolve");
+        assert_eq!(node.http_trust().len(), 2);
+        assert_eq!(node.http_client_header(), "X-Real-IP");
+
+        let defaults = parse("").unwrap();
+        assert!(defaults.https_listen().is_empty());
+        assert!(defaults.http_listen().is_empty());
+        assert!(!defaults.http_socket());
+        assert_eq!(defaults.http_path(), "/dns-query");
+        assert!(defaults.http_trust().is_empty());
+        assert_eq!(defaults.http_client_header(), "X-Forwarded-For");
+    }
+
+    /// Each refusal of the Configuration section of `08-encrypted-transports/02-doh.md`, by the
+    /// words its message carries.
+    #[test]
+    fn what_the_http_settings_refuse() {
+        let refused = |text: &str, words: &str| {
+            let error = parse(text).expect_err(text);
+            assert!(error.to_string().contains(words), "{text}: {error}");
+        };
+        let https = |listen: &str| format!("\nhttps_listen = [{listen}]{CERTIFICATE}");
+        let http = |listen: &str| format!("\nhttp_listen = [{listen}]\n");
+
+        // The rules of `listen`, for both lists.
+        for list in [https, http] {
+            refused(&list(r#""dns.example.net""#), "is not an address");
+            refused(&list(r#""0.0.0.0""#), "_listen");
+            refused(&list(r#""192.168.1.2:0""#), "_listen");
+            refused(&list(r#""::ffff:192.168.1.2""#), "_listen");
+            refused(
+                &list(r#""192.168.1.2:8443", "192.168.1.2:8443""#),
+                "named twice",
+            );
+        }
+
+        // One address and port serves one protocol, and the refusal names the other list.
+        refused(
+            &format!(
+                r#"listen = ["192.168.1.2:8443"]{}"#,
+                https(r#""192.168.1.2:8443""#)
+            ),
+            "also in listen",
+        );
+        refused(
+            &format!(
+                r#"tls_listen = ["192.168.1.2:8443"]{}"#,
+                https(r#""192.168.1.2:8443""#)
+            ),
+            "also in tls_listen",
+        );
+        refused(
+            &format!(
+                r#"https_listen = ["192.168.1.2:8443"]{}{}"#,
+                http(r#""192.168.1.2:8443""#),
+                CERTIFICATE
+            ),
+            "also in https_listen",
+        );
+        // Another port of the same address is another socket, so it stays.
+        assert!(
+            parse(&format!(
+                r#"listen = ["192.168.1.2:53"]{}"#,
+                https(r#""192.168.1.2""#)
+            ))
+            .is_ok()
+        );
+        // The metrics endpoint cannot take an HTTP listener's port either.
+        refused(
+            &format!(
+                r#"metrics_listen = "127.0.0.1:8053"{}"#,
+                http(r#""127.0.0.1""#)
+            ),
+            "also a DNS listener",
+        );
+
+        refused(r#"https_listen = ["192.168.1.2"]"#, "needs a certificate");
+
+        refused(r#"http_path = "dns-query""#, "does not start with /");
+        refused(r#"http_path = "/dns-query?x=1""#, "holds '?'");
+        refused(r#"http_path = "/dns query""#, "holds ' '");
+        refused(r#"http_path = "/dns#query""#, "holds '#'");
+
+        refused(r#"http_client_header = """#, "is not a header name");
+        refused(
+            r#"http_client_header = "X Forwarded For""#,
+            "is not a header name",
+        );
+        refused(
+            r#"http_client_header = "X-Forwarded-For:""#,
+            "is not a header name",
+        );
+
+        refused(
+            r#"http_trust = ["proxy.lan"]"#,
+            "is not an address or a subnet",
+        );
+        refused(r#"http_trust = ["::ffff:10.0.0.1"]"#, "http_trust");
     }
 
     /// The encrypted list starts where the plain one does and is written apart from it.

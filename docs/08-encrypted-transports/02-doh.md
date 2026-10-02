@@ -376,9 +376,14 @@ packaging test counts an address of `https_listen` and `http_listen` among its f
       read it too. The first two have a test of their own. The hold does not, because it needs a
       resolution that outlasts its deadline, and it reads the same `client_ip`. `with_client_subnet` became a builder on a `Delegated` value, beside
       `with_client_address`, so one query can carry both claims.
-- [ ] `node.toml` reads `https_listen`, `http_listen`, `http_socket`, `http_path`, `http_trust`
+- [x] `node.toml` reads `https_listen`, `http_listen`, `http_socket`, `http_path`, `http_trust`
       and `http_client_header`, with the refusals of the Configuration section. A test per
-      refusal. `manual/configuration.md` gains all six in the same commit.
+      refusal. `manual/configuration.md` gains all six in the same commit. `raw::Node` feeds the
+      API schema, so `manual/api.md` is regenerated in that commit too. Until the listener task
+      lands, the preflight of the binary refuses a non-empty `https_listen` or `http_listen` and
+      `http_socket = true`, as it did for `tls_listen`. The listener task removes that refusal.
+      One reader, `tcp_addresses`, now checks `tls_listen`, `https_listen` and `http_listen`, so
+      the three refuse alike and name the list an address collides with.
 - [ ] `crates/server/src/https/request.rs`: the checks of the request table and the base64url
       decoder. A unit test per row of the table. A test holds that a padded value and one with
       trailing bits set are refused.
