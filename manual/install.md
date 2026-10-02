@@ -62,8 +62,9 @@ in `data/config/node.toml` to answer the rest of your network. What you give up 
 network namespace: the container sees every interface of the host. A bridge network with
 `-p 53:5300` does not answer yet.
 
-To answer on port 53, change two things. Name port 53 in `listen`, and add the capability that
-lets an unprivileged process bind it. The capability on its own changes no port.
+To answer on port 53, name port 53 in `listen`. The binary in the image carries the capability
+that lets an unprivileged process bind it, so the process stays uid 65532. The capability on its
+own changes no port.
 
 ```bash
 sudo sed -i 's/^# *listen = .*/listen = ["127.0.0.1:53"]/' data/config/node.toml
@@ -74,7 +75,13 @@ docker run -d --name ariadne --restart unless-stopped \
 
 The `docker rm -f` is there because the name is taken by the container you already started. That
 capability is the right to bind a privileged port, and it is the only privilege the server takes.
-It never runs as root. While `listen` names a port above 1024, leave the flag out.
+It never runs as root. Docker allows it by default, and `--cap-add` keeps it allowed where a
+setup drops the rest.
+
+If you start the container with `--cap-drop ALL`, also give `--cap-add NET_BIND_SERVICE`. Without
+it the container does not start, and Docker reports `operation not permitted` for
+`/usr/bin/ariadne`. The binary asks for the capability when it starts, and a container that
+allows none refuses to run it.
 
 `packaging/compose.yaml` is the same thing as a compose file. Run it from the `packaging`
 directory, because compose reads its relative paths from where that file is. The image also
