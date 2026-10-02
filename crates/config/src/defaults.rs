@@ -157,6 +157,40 @@ const NODE: &str = r#"#: node.toml - what this machine does.
 
 # http_client_header = "X-Forwarded-For"
 
+#: Where to answer DNS over QUIC, on UDP for every entry, with the certificate
+#: above. An address with a port after it, or without one to use 853. QUIC
+#: carries each query on its own stream, so one lost packet delays one answer
+#: alone. The rules of listen apply, and port 53 is refused. An address and port
+#: that listen also names is refused, because listen holds UDP on it. The same
+#: address and port in tls_listen is allowed, because that one is TCP. Empty by
+#: default, and an address here needs the two certificate files.
+
+# quic_listen = []
+
+#: Where to answer DNS over HTTPS on HTTP/3, on UDP for every entry, with the
+#: certificate above. An address with a port after it, or without one to use
+#: 443. An address and port that listen or quic_listen names is refused, and
+#: the same one in https_listen is allowed. Empty by default, and an address
+#: here needs the two certificate files.
+
+# http3_listen = []
+
+#: The idle timeout every QUIC listener announces, in seconds. A connection with
+#: no traffic for this long closes, or sooner where the client asks for less. A
+#: phone that reconnects too often wants a longer one. 5 to 300.
+
+# quic_idle_timeout_seconds = 30
+
+#: How many queries or requests one QUIC connection can have open at once. A
+#: client that wants more waits for one to finish. 1 to 1000.
+
+# quic_max_streams = 100
+
+#: How many connection attempts wait for a QUIC listener to take them. Past it,
+#: an attempt is refused at once. 16 to 4096.
+
+# quic_backlog = 256
+
 #: Which clients this server resolves for. An address or a subnet per entry, and
 #: a query from anywhere else is answered REFUSED with the RA bit clear.
 #:
@@ -1382,9 +1416,9 @@ mod tests {
         // added to a raw type and left `None` in `From` never reaches the text,
         // so it matches a file that never documents it. Counting the settings
         // makes adding one a deliberate act. Update the numbers when you do.
-        // `tls_certificate_file` and `tls_private_key_file` are not among the 21, for the reason
+        // `tls_certificate_file` and `tls_private_key_file` are not among the 26, for the reason
         // `root_hints` gives below: they have no default, so the file names them in prose.
-        assert_eq!(keys(&uncomment(ConfigFile::Node.default_text())).len(), 21);
+        assert_eq!(keys(&uncomment(ConfigFile::Node.default_text())).len(), 26);
         // `root_hints` is not among the 41. Its default is the list built into the server, which
         // has no spelling in the file, so the file documents it in prose and `From` leaves it out.
         // That is the blind spot above, taken on purpose, and the manual's row for it is held by
