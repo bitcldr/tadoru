@@ -59,38 +59,52 @@ few open tasks. They wait for a second machine, a release, outside tools or phas
 
 ## Change workflow
 
-Follow this loop for every change. Do not shortcut it, and do not commit on your
-own initiative.
+Every task goes through a pull request (PR), and the maintainer's review of it is the gate. Follow
+this loop for every change. Do not shortcut it, and do not merge without approval.
 
-1. **Make the change.** Code, plus the doc updates the change requires: ticked
+1. **Branch.** Start from an up-to-date `main`, on a branch named after the task, such as
+   `08.02-doh-manual`. One task is one branch and one PR.
+2. **Make the change.** Code, plus the doc updates the change requires: ticked
    tasks, ADRs, the status table. "Keep docs up to date" below lists them.
-2. **Verify it.** Run `cargo test`, `RUSTFLAGS="-D warnings" cargo clippy --all-targets`,
+3. **Verify it.** Run `cargo test`, `RUSTFLAGS="-D warnings" cargo clippy --all-targets`,
    and `cargo fmt --all -- --check`. Fix what they find. Clippy passes only with no
    warning anywhere in the workspace, including a warning in code you did not touch.
-3. **Have Codex review it as a judge.** Give it the actual diff or file list. Ask
+4. **Have Codex review it as a judge.** Give it the actual diff or file list. Ask
    it to find what is wrong or fragile, not to approve. Fix what is valid, and
-   say plainly which findings you rejected and why.
-4. **Report briefly, then stop.** Give a short summary of what changed and why,
-   the test and lint result, and anything Codex flagged. **Do not commit.** Leave
-   the working tree dirty so the maintainer can read the change.
-5. **Wait for review.** The maintainer reads the diff and can ask questions.
-   Answer them. If a question exposes a real problem, go back to step 1.
-6. **Ask for the commit.** Once the questions are done, ask whether to commit.
-   Silence is not a yes.
-7. **On "commit": commit, then propose what is next.** Write the message, commit,
-   and say what the next piece of work is and why. Wait for agreement before you
-   start it. "Commit messages" below gives the format. A commit that ticks a task
-   also ticks it on GitHub, which "Tracking on GitHub" below describes.
+   say plainly which findings you rejected and why. After a round of fixes, ask again,
+   until a round finds nothing valid.
+5. **Commit, push, and open the PR.** "Commit messages" below gives the format. The PR title
+   is the commit subject. The body says what changed and why, the test and lint result, and
+   what Codex found, with the findings you rejected and why. Its first line links the issue of
+   the feature: `Part of #N`, with the number from the link under the title of the feature file.
+   A change that belongs to no feature file, such as a CI fix, leaves that line out. Nothing goes
+   after the last paragraph, as in a commit. Assign the PR to `bitcldr`
+   (`gh pr create --assignee bitcldr`). In the chat, give the PR link and a short summary.
+6. **Wait for the review on the PR.** Do not start the next task. The maintainer approves,
+   asks for changes, or comments. Answer each comment on the PR. A fix is a new commit on the
+   branch, verified and reviewed as in steps 3 and 4. Then say in the PR what changed.
+7. **On approval: merge, then move on.** Squash-merge the PR with the commit message of step 5
+   as the message, and delete the branch. Pull `main`. Tick the task on GitHub with the hash of
+   the merge commit on `main`, as "Tracking on GitHub" below describes. Then start the next task of
+   the feature file, without asking.
 
 Notes:
 
-- Steps 3 to 6 are the point of this loop. Reporting and committing in one breath
-  removes the maintainer's chance to read the change, which is how they learn the
-  codebase.
+- The PRs open as `bitcldr`, the maintainer's own account, and GitHub refuses an approval of
+  one's own PR. Read the comments and the reviews with
+  `gh pr view N --json state,comments,reviews`. Approval is a comment or a review by the
+  maintainer whose whole text is `lgtm`, in any case. It counts only when no other comment on
+  the PR, from anybody, is still open. A comment is open until your reply on the PR answers it,
+  with the commit of the fix where there is one. If an `lgtm` arrives while a comment is open,
+  answer the comment and wait for a new `lgtm`.
+  A formal approval counts where GitHub allows one. Any other comment, and silence, are not
+  approval.
+- A merge by the maintainer is approval too, with or without a comment. Then skip the
+  squash-merge of step 7. Pull `main`, tick the task, and start the next task.
+- A PR closed without a merge is a rejection. Stop, and ask what to do.
+- One PR is open at a time. The next task starts from `main` after the merge.
 - A trivial edit (a typo, comment wording, formatting) skips the Codex review. It
-  still waits for a commit instruction.
-- If the maintainer says "commit" while other work is pending, commit only what
-  is finished.
+  still goes through a PR.
 
 ## Tracking on GitHub
 
@@ -109,12 +123,13 @@ docs are the source of truth. GitHub mirrors them, so a task is ticked in the do
 
 The rules:
 
-- After a commit that ticks a task, tick the same line in the issue and add the commit's short
-  hash. When the last task of a file is done, close the issue as completed.
+- After the merge of a PR that ticks a task, tick the same line in the issue. Add the short hash
+  of the merge commit on `main`, which `gh pr view N --json mergeCommit` names. A hash of the
+  branch stops existing with the branch.
+  When the last task of a file is done, close the issue as completed.
 - A task added to a file is added to its issue. A task deleted from a file is deleted from it.
 - A new feature file gets its issue in the commit that adds the file, and the link under its
   title. A new phase gets its milestone the same way.
-- Push before you tick a task with a hash, so the hash links to a commit GitHub has.
 - Use `gh` as `bitcldr`. Adding an item to the project needs the token's `project` scope. If
   `gh` refuses for want of it, say so and leave the item for the maintainer.
 
