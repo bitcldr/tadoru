@@ -8,11 +8,19 @@
 //! of certificate rebuilds it, as it rebuilds the configurations of DoT and DoH. See
 //! `docs/08-encrypted-transports/03-doq.md`.
 
+use std::future::Future;
+use std::io;
+use std::net::SocketAddr;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::Duration;
 
+use metrics::counter;
+use pipeline::{DnsService, telemetry};
 use quinn::crypto::rustls::{NoInitialCipherSuite, QuicServerConfig};
 use rustls::sign::CertifiedKey;
+use tokio::sync::{OwnedSemaphorePermit, Semaphore};
+use tracing::debug;
 
 /// The protocol an endpoint serves.
 ///
@@ -33,6 +41,23 @@ impl Protocol {
         match self {
             Self::Doq => b"doq",
             Self::Http3 => b"h3",
+        }
+    }
+
+    /// The code that closes a connection because of load: `DOQ_EXCESSIVE_LOAD` (RFC 9250 section
+    /// 4.3) or `H3_EXCESSIVE_LOAD` (RFC 9114 section 8.1).
+    pub fn excessive_load(self) -> quinn::VarInt {
+        match self {
+            Self::Doq => quinn::VarInt::from_u32(0x4),
+            Self::Http3 => quinn::VarInt::from_u32(0x0107),
+        }
+    }
+
+    /// The name of the protocol in a log line.
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Doq => "doq",
+            Self::Http3 => "h3",
         }
     }
 
@@ -178,6 +203,239 @@ impl Live {
     }
 }
 
+/// How many handshakes run at once before an attempt from an address nothing proved gets a Retry.
+/// Each forged attempt holds a slot for the handshake deadline at most, so this bounds what forged
+/// attempts cost.
+const HANDSHAKES: usize = 64;
+
+/// How long a handshake can take, the deadline of the DoT handshake.
+const HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(10);
+
+/// The numbers the accept loop holds an endpoint to. A test makes them small.
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct Limits {
+    /// Connections open at once, the budget of a TCP listener.
+    pub(crate) connections: usize,
+    /// Handshakes at once before an unproven address gets a Retry.
+    pub(crate) handshakes: usize,
+    /// The deadline of one handshake.
+    pub(crate) handshake_timeout: Duration,
+}
+
+impl Limits {
+    /// The numbers of a running server.
+    pub(crate) const SERVED: Self = Self {
+        connections: crate::tcp::MAX_CONNECTIONS,
+        handshakes: HANDSHAKES,
+        handshake_timeout: HANDSHAKE_TIMEOUT,
+    };
+}
+
+/// A UDP socket bound for a QUIC endpoint, and no endpoint yet.
+///
+/// The bind runs in the preflight of a configuration change, outside the runtime. quinn needs the
+/// runtime to start an endpoint, so [`Bound::endpoint`] runs at the commit, as a TCP listener
+/// starts to accept there (`03-config-store-and-api/07-hot-reload.md`).
+#[derive(Debug)]
+pub struct Bound {
+    address: SocketAddr,
+    socket: std::net::UdpSocket,
+}
+
+impl Bound {
+    /// The address the socket is on.
+    pub fn address(&self) -> SocketAddr {
+        self.address
+    }
+
+    /// Start the endpoint on the socket, serving `config`. It must run inside the runtime.
+    pub fn endpoint(self, config: quinn::ServerConfig) -> io::Result<quinn::Endpoint> {
+        let runtime = quinn::default_runtime()
+            .ok_or_else(|| io::Error::other("no async runtime for the QUIC endpoint"))?;
+        quinn::Endpoint::new(
+            quinn::EndpointConfig::default(),
+            Some(config),
+            self.socket,
+            runtime,
+        )
+    }
+}
+
+/// Bind the UDP socket of a QUIC endpoint, and serve nothing yet.
+pub fn bind(address: SocketAddr) -> io::Result<Bound> {
+    let socket = std::net::UdpSocket::bind(address)?;
+    let address = socket.local_addr()?;
+    Ok(Bound { address, socket })
+}
+
+/// One connection's place in the budget of its endpoint and in its client's cap. Both come back
+/// when it drops, which is when the task of the connection ends or is cancelled.
+pub struct Admission {
+    _slot: OwnedSemaphorePermit,
+    _client: pipeline::rate::Permit,
+}
+
+/// One handshake in progress. The count goes down when it drops, however the handshake ends.
+struct Handshaking(Arc<AtomicUsize>);
+
+impl Handshaking {
+    fn new(count: &Arc<AtomicUsize>) -> Self {
+        count.fetch_add(1, Ordering::SeqCst);
+        Self(Arc::clone(count))
+    }
+}
+
+impl Drop for Handshaking {
+    fn drop(&mut self) {
+        self.0.fetch_sub(1, Ordering::SeqCst);
+    }
+}
+
+/// Accept connection attempts until the endpoint closes, and serve each one with `serve`, under the
+/// limits of a running server. `serve` gets the connection after its handshake, with the places it
+/// holds. See [`accept_loop`] for the order of the checks.
+pub async fn accept<F, Fut>(
+    endpoint: quinn::Endpoint,
+    protocol: Protocol,
+    service: DnsService,
+    serve: F,
+) where
+    F: Fn(quinn::Connection, Admission) -> Fut + Clone + Send + 'static,
+    Fut: Future<Output = ()> + Send + 'static,
+{
+    accept_loop(endpoint, protocol, service, Limits::SERVED, serve).await;
+}
+
+/// Accept connection attempts until the endpoint closes, and serve each one with `serve`.
+///
+/// A QUIC attempt arrives before anything proves its source address, unlike a TCP accept. So the
+/// checks run in this order (`08-encrypted-transports/03-doq.md`):
+///
+/// 1. A full budget refuses the attempt.
+/// 2. An unproven address gets a Retry where the endpoint is busy with handshakes or the client
+///    is at its cap. A Retry costs this server no state.
+/// 3. A proven address at its cap is refused, so it costs no handshake.
+/// 4. The attempt takes a budget slot, and its handshake runs under a deadline.
+/// 5. After the handshake, the connection takes the client's permit. A refusal closes it with the
+///    code of excessive load.
+///
+/// The permit comes after the handshake, unlike on TCP, so a forged source address cannot spend
+/// the cap of the address it names.
+pub(crate) async fn accept_loop<F, Fut>(
+    endpoint: quinn::Endpoint,
+    protocol: Protocol,
+    service: DnsService,
+    limits: Limits,
+    serve: F,
+) where
+    F: Fn(quinn::Connection, Admission) -> Fut + Clone + Send + 'static,
+    Fut: Future<Output = ()> + Send + 'static,
+{
+    let budget = Arc::new(Semaphore::new(limits.connections));
+    let handshaking = Arc::new(AtomicUsize::new(0));
+    // The connections belong to this endpoint, as on TCP. A listener a reload retires takes its
+    // connections and its handshakes with it.
+    let mut serving = tokio::task::JoinSet::new();
+    let transport = protocol.label();
+    debug!(address = ?endpoint.local_addr().ok(), transport, "listener started");
+
+    while let Some(incoming) = endpoint.accept().await {
+        while serving.try_join_next().is_some() {}
+        let client = incoming.remote_address();
+        let proven = incoming.remote_address_validated();
+
+        // Step 1 looks for a free place and takes none. This loop is the one task that takes a
+        // place, so the place is still free at step 4.
+        if budget.available_permits() == 0 {
+            counter!(telemetry::QUIC_REFUSED, "reason" => "budget").increment(1);
+            debug!(%client, transport, "refused a connection: at the connection limit");
+            incoming.refuse();
+            continue;
+        }
+        let admits = service.admits_connection(client.ip());
+        if !proven && (!admits || handshaking.load(Ordering::SeqCst) >= limits.handshakes) {
+            counter!(telemetry::QUIC_RETRIES).increment(1);
+            // A Retry fails only for an address already proven, which this one is not.
+            if let Err(failed) = incoming.retry() {
+                failed.into_incoming().refuse();
+            }
+            continue;
+        }
+        if !admits {
+            counter!(telemetry::QUIC_REFUSED, "reason" => "client").increment(1);
+            debug!(%client, transport, "refused a connection: the client is at its limit");
+            incoming.refuse();
+            continue;
+        }
+
+        let Ok(slot) = Arc::clone(&budget).try_acquire_owned() else {
+            counter!(telemetry::QUIC_REFUSED, "reason" => "budget").increment(1);
+            incoming.refuse();
+            continue;
+        };
+        let started = Handshaking::new(&handshaking);
+        let service = service.clone();
+        let serve = serve.clone();
+        // The handshake runs in the task of the connection, so a slow one holds up no other
+        // attempt.
+        serving.spawn(async move {
+            let connection = match handshake(incoming, limits.handshake_timeout).await {
+                Ok(connection) => connection,
+                Err(failure) => {
+                    debug!(%client, transport, reason = failure.label(), "a QUIC handshake failed");
+                    counter!(telemetry::QUIC_HANDSHAKE_FAILURES, "reason" => failure.label())
+                        .increment(1);
+                    return;
+                }
+            };
+            drop(started);
+            let Some(permit) = service.admit_connection(client.ip()) else {
+                debug!(%client, transport, "closed a connection: the client is at its limit");
+                connection.close(protocol.excessive_load(), b"");
+                return;
+            };
+            let admission = Admission {
+                _slot: slot,
+                _client: permit,
+            };
+            serve(connection, admission).await;
+        });
+    }
+}
+
+/// Why a handshake did not finish.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Failure {
+    /// It ran past its deadline.
+    Timeout,
+    /// QUIC or TLS ended it, such as a client that offers no protocol this endpoint serves.
+    Protocol,
+}
+
+impl Failure {
+    /// The `reason` label of the metric.
+    fn label(self) -> &'static str {
+        match self {
+            Self::Timeout => "timeout",
+            Self::Protocol => "protocol",
+        }
+    }
+}
+
+/// Run the handshake of `incoming` under `deadline`. A handshake past it is dropped, which closes
+/// the connection.
+async fn handshake(
+    incoming: quinn::Incoming,
+    deadline: Duration,
+) -> Result<quinn::Connection, Failure> {
+    let connecting = incoming.accept().map_err(|_| Failure::Protocol)?;
+    match tokio::time::timeout(deadline, connecting).await {
+        Err(_) => Err(Failure::Timeout),
+        Ok(Err(_)) => Err(Failure::Protocol),
+        Ok(Ok(connection)) => Ok(connection),
+    }
+}
+
 #[cfg(test)]
 #[allow(clippy::unwrap_used, clippy::expect_used)]
 mod tests {
@@ -314,5 +572,168 @@ mod tests {
             Protocol::Http3,
         );
         assert!(format!("{http3:?}").contains("max_concurrent_uni_streams: 8"));
+    }
+
+    /// An endpoint of DoQ on a certificate of its own, served by the accept loop under `limits`.
+    /// Each connection is held until the client closes it. Returns the address and the root a
+    /// client trusts.
+    fn serving(
+        limits: Limits,
+        service: DnsService,
+    ) -> (SocketAddr, rustls::pki_types::CertificateDer<'static>) {
+        let (certified, root) = testing::another_certified();
+        let config = server_config(
+            crypto(certified, Protocol::Doq).unwrap(),
+            TUNING,
+            Protocol::Doq,
+        );
+        let bound = bind("127.0.0.1:0".parse().unwrap()).unwrap();
+        let address = bound.address();
+        let endpoint = bound.endpoint(config).unwrap();
+        tokio::spawn(accept_loop(
+            endpoint,
+            Protocol::Doq,
+            service,
+            limits,
+            |connection: quinn::Connection, admission| async move {
+                connection.closed().await;
+                drop(admission);
+            },
+        ));
+        (address, root)
+    }
+
+    /// Connect a new client, and answer the connection or why it failed.
+    async fn connect(
+        root: &rustls::pki_types::CertificateDer<'static>,
+        address: SocketAddr,
+    ) -> Result<quinn::Connection, quinn::ConnectionError> {
+        let client = client(root.clone(), Protocol::Doq);
+        let connecting = client.connect(address, "example.test").unwrap();
+        tokio::time::timeout(Duration::from_secs(5), connecting)
+            .await
+            .expect("the attempt ends one way or the other")
+    }
+
+    /// Whether the error is the CONNECTION_REFUSED that `Incoming::refuse` sends.
+    fn refused(error: &quinn::ConnectionError) -> bool {
+        matches!(
+            error,
+            quinn::ConnectionError::ConnectionClosed(close)
+                if close.error_code == quinn::TransportErrorCode::CONNECTION_REFUSED
+        )
+    }
+
+    /// Run `test` on a runtime of this thread, with `tally` recording what it counts.
+    fn counted<F: Future<Output = ()>>(tally: &testing::Tally, test: F) {
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        metrics::with_local_recorder(tally, || runtime.block_on(test));
+    }
+
+    /// A full budget refuses the next attempt, and a closed connection gives its place back.
+    #[test]
+    fn a_full_budget_refuses() {
+        let tally = testing::Tally::default();
+        counted(&tally, async {
+            let limits = Limits {
+                connections: 1,
+                ..Limits::SERVED
+            };
+            let (address, root) = serving(limits, DnsService::new());
+            let first = connect(&root, address).await.unwrap();
+            let second = connect(&root, address).await.unwrap_err();
+            assert!(refused(&second), "{second:?}");
+            first.close(quinn::VarInt::from_u32(0), b"");
+            // The place comes back once the task of the first connection ends.
+            let mut third = connect(&root, address).await;
+            for _ in 0..50 {
+                if third.is_ok() {
+                    break;
+                }
+                tokio::time::sleep(Duration::from_millis(20)).await;
+                third = connect(&root, address).await;
+            }
+            assert!(third.is_ok(), "{third:?}");
+        });
+        assert_eq!(tally.of(telemetry::QUIC_REFUSED, "reason", "budget"), 1);
+    }
+
+    /// An endpoint at its count of handshakes sends a Retry to an address nothing proved. The
+    /// client comes back with the proof and is served.
+    #[test]
+    fn a_busy_endpoint_sends_a_retry_to_an_unproven_address() {
+        let tally = testing::Tally::default();
+        counted(&tally, async {
+            let limits = Limits {
+                handshakes: 0,
+                ..Limits::SERVED
+            };
+            let (address, root) = serving(limits, DnsService::new());
+            assert!(connect(&root, address).await.is_ok());
+        });
+        assert_eq!(tally.unlabelled(telemetry::QUIC_RETRIES), 1);
+        assert_eq!(tally.of(telemetry::QUIC_REFUSED, "reason", "budget"), 0);
+    }
+
+    /// A client at its cap gets a Retry while its address is unproven, and a refusal once it
+    /// proves it. Neither costs a handshake, and the open connection keeps its permit.
+    #[test]
+    fn a_client_at_its_cap_proves_its_address_and_is_refused() {
+        let tally = testing::Tally::default();
+        counted(&tally, async {
+            let service = DnsService::new();
+            service.reload(
+                1,
+                pipeline::Settings {
+                    rates: ariadne_core::RateLimits::off().with_connections(1),
+                    ..pipeline::Settings::default()
+                },
+            );
+            let (address, root) = serving(Limits::SERVED, service);
+            let _first = connect(&root, address).await.unwrap();
+            let second = connect(&root, address).await.unwrap_err();
+            assert!(refused(&second), "{second:?}");
+        });
+        assert_eq!(tally.unlabelled(telemetry::QUIC_RETRIES), 1);
+        assert_eq!(tally.of(telemetry::QUIC_REFUSED, "reason", "client"), 1);
+        assert_eq!(
+            tally.of(telemetry::QUIC_HANDSHAKE_FAILURES, "reason", "timeout"),
+            0
+        );
+    }
+
+    /// A handshake that stalls ends at its deadline, and the endpoint serves the next client.
+    ///
+    /// A relay stands in for the client: it passes the first packet of a real client to the
+    /// endpoint, and nothing after it in either direction. The endpoint then has an Initial and
+    /// no client that answers.
+    #[test]
+    fn a_handshake_that_stalls_closes_at_its_deadline() {
+        let tally = testing::Tally::default();
+        counted(&tally, async {
+            let limits = Limits {
+                handshake_timeout: Duration::from_millis(300),
+                ..Limits::SERVED
+            };
+            let (address, root) = serving(limits, DnsService::new());
+            let relay = tokio::net::UdpSocket::bind("127.0.0.1:0").await.unwrap();
+            let stalled = client(root.clone(), Protocol::Doq);
+            let _attempt = stalled
+                .connect(relay.local_addr().unwrap(), "example.test")
+                .unwrap();
+            let mut first = vec![0; 2048];
+            let (length, _) = relay.recv_from(&mut first).await.unwrap();
+            relay.send_to(&first[..length], address).await.unwrap();
+
+            tokio::time::sleep(Duration::from_millis(600)).await;
+            assert!(connect(&root, address).await.is_ok());
+        });
+        assert_eq!(
+            tally.of(telemetry::QUIC_HANDSHAKE_FAILURES, "reason", "timeout"),
+            1
+        );
     }
 }
