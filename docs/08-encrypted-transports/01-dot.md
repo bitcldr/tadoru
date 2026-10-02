@@ -424,9 +424,13 @@ packaging test, which holds `LimitNOFILE` to four listening addresses, now count
       0600 for root, under directories at 0700, so the page grants the `ariadne` group read of the
       key and a way through the two directories. A container mounts the directory read-only and
       gets that group with `--group-add`.
-- [ ] `docs/00-project/03-rfc-index.md`: RFC 7858 moves to `partial` with the first answer a
-      listener gives. It moves to `done` with the last task above. The rows of RFC 9325, RFC 7301
-      and RFC 5077 landed with `tls.rs`, which is the code that cites them.
+- [x] `docs/00-project/03-rfc-index.md`: RFC 7858 moved to `partial` with the first answer a
+      listener gave. The rows of RFC 9325, RFC 7301 and RFC 5077 landed with `tls.rs`, which is the
+      code that cites them. The plan moved RFC 7858 to `done` here, with the manual page. It stays
+      at `partial` instead, because every rule of the Spec section above binds a server and every
+      one of them landed, but the rules for a client did not. Feature 04 builds that client, and
+      it moves the row to `done`. Padding, which section 8 asks both sides to consider, belongs to
+      feature 05 and the RFC 7830 row.
 - [ ] The live check: an Android phone with Private DNS set to the host name gets answers from
       outside the LAN. The query log shows `tls` (needs a public host name and its certificate).
 
