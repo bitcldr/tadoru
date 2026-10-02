@@ -115,6 +115,43 @@ rate limits still apply. Nobody can forge a source address through it, because T
 handshake first. So the same value is much less dangerous here than in `allow_recursion`, where it
 makes an open resolver on UDP.
 
+### DNS over HTTPS
+
+Six settings turn on DNS over HTTPS, which browsers and the Apple platforms speak. They ask for a
+URL rather than a host name. This build refuses an address in `https_listen` or `http_listen`, and
+`http_socket = true`, because it does not serve DNS over HTTPS yet. It reads and checks all six, so
+a file that names them is judged now. The paragraphs after the table say what the listeners do
+once a build serves them.
+
+| Setting              | Default             | Range           | What it does                                                |
+| -------------------- | ------------------- | --------------- | ----------------------------------------------------------- |
+| `https_listen`       | `[]`                | Addresses       | Where to answer DNS over HTTPS, with the certificate of TLS |
+| `http_listen`        | `[]`                | Addresses       | Where to answer plain HTTP from a reverse proxy             |
+| `http_socket`        | `false`             | `true`, `false` | Whether to answer plain HTTP from a proxy on `doh.sock`     |
+| `http_path`          | `"/dns-query"`      | A URL path      | The path of every HTTP listener                             |
+| `http_trust`         | `[]`                | Up to 64 entries | The proxies whose client header the server believes        |
+| `http_client_header` | `"X-Forwarded-For"` | A header name   | The header a trusted proxy names the client in              |
+
+An entry of `https_listen` follows the rules of `listen`, and a port left out defaults to 443. An
+entry of `http_listen` does too, with 8053. One address and port serves one protocol, so it cannot
+be in two of `listen`, `tls_listen`, `https_listen` and `http_listen`. The same address on another
+port can. An address in `https_listen` needs the two certificate files of DNS over TLS, and the
+server serves the same certificate on both.
+
+`http_listen` and `doh.sock` are for a reverse proxy that holds the TLS session with the client.
+They will answer only a proxy in `http_trust`, or one that can open the socket, and refuse
+everybody else. `doh.sock` is in the runtime directory, beside the socket of the management API. Its file
+mode lets the server's own group connect, so add the proxy's user to that group.
+
+A proxy names the client in a header, and the server will read the last address of the last
+`http_client_header` field. A proxy appends the address it saw, so the last entry is its own. The
+earlier entries came from the client, who can write anything. A query over any of the three
+listeners will read `encrypted_allow_recursion`. The client the proxy names will be the client for
+that list, for the rate limits, for the client table and for the query log.
+
+`http_path` starts with `/` and holds no `?`, `#` or space. A client asks
+`https://dns.example.net/dns-query` with the default.
+
 ### Which address a query goes out from
 
 Leave `outbound_addresses` empty on a machine with one address of each family. Then the operating
