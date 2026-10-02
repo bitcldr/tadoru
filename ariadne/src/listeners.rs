@@ -10,6 +10,10 @@
 //! pointer write. Serving is handing an already-bound socket to a task. Only the
 //! first of the three can fail, and when it does, nothing has changed.
 //!
+//! The certificate of the TLS listeners follows the same order. The preflight builds the TLS
+//! configuration, which can fail, and the commit swaps one pointer that every TLS listener reads
+//! per handshake (`08-encrypted-transports/01-dot.md`).
+//!
 //! This lives in the binary because the binary owns the runtime and because
 //! `config` must not depend on `server` (`docs/00-project/01-architecture.md`).
 
@@ -17,15 +21,76 @@ use std::collections::HashMap;
 use std::net::SocketAddr;
 use std::sync::{Arc, Mutex};
 
+use arc_swap::ArcSwap;
 use config::Snapshot;
 use pipeline::DnsService;
 use tokio::task::JoinHandle;
 
-/// One address, bound on both transports and serving on neither yet.
+use crate::certificates;
+
+/// What a listener answers: plain DNS on UDP and TCP, or DNS over TLS.
+///
+/// Part of the key of a running listener. The configuration refuses one address and port in
+/// both lists of one revision, but a revision can move an address from one list to the other.
+/// The address alone would then read as served, and the new kind would never be bound.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
+enum Kind {
+    Plain,
+    Tls,
+}
+
+/// The sockets of one address, bound and serving nothing yet.
+enum Sockets {
+    Plain {
+        udp: server::udp::Bound,
+        tcp: server::tcp::Bound,
+    },
+    Tls(server::tcp::Bound),
+}
+
+/// One address, bound and serving nothing yet.
 struct Prepared {
     address: SocketAddr,
-    udp: server::udp::Bound,
-    tcp: server::tcp::Bound,
+    sockets: Sockets,
+}
+
+impl Prepared {
+    fn kind(&self) -> Kind {
+        match self.sockets {
+            Sockets::Plain { .. } => Kind::Plain,
+            Sockets::Tls(_) => Kind::Tls,
+        }
+    }
+}
+
+/// What the commit does to the certificate the TLS listeners serve.
+enum Certificate {
+    /// The revision names no files, so no TLS listener runs after it.
+    Unnamed,
+    /// The files hold what is served now. The configuration stays, and so do its ticket keys, so
+    /// no client pays a full handshake for a revision that changed something else.
+    Same,
+    /// The files changed, and this configuration replaces the one served.
+    New {
+        content: [u8; 32],
+        configuration: Arc<rustls::ServerConfig>,
+    },
+}
+
+/// What one preflight bound and built, for the commit of its revision.
+struct Candidate {
+    revision: u64,
+    sockets: Vec<Prepared>,
+    certificate: Certificate,
+}
+
+/// The certificate the TLS listeners serve now.
+struct Served {
+    /// The digest of the files it came from, which the next preflight compares.
+    content: [u8; 32],
+    /// The pointer every TLS listener reads per handshake. A change of certificate is a store
+    /// here, and no listener restarts for it.
+    live: server::tls::Live,
 }
 
 /// One address that is being served.
@@ -47,8 +112,13 @@ pub struct Listeners {
     /// preflight, and the next preflight drops it, which is what gives its ports
     /// back. Found by review: a map keyed by revision held those sockets until
     /// some later revision happened to commit.
-    prepared: Mutex<Option<(u64, Vec<Prepared>)>>,
-    running: Mutex<HashMap<SocketAddr, Running>>,
+    prepared: Mutex<Option<Candidate>>,
+    running: Mutex<HashMap<(Kind, SocketAddr), Running>>,
+    /// The certificate of the TLS listeners, if a revision named one.
+    ///
+    /// Written by the commit alone, so the preflight that compares against it and the commit
+    /// that replaces it see the same value: the write path holds its lock across both.
+    certificate: Mutex<Option<Served>>,
     /// Where listener tasks are started.
     ///
     /// Held rather than taken from the ambient runtime, because the caller is the
@@ -71,6 +141,7 @@ impl Listeners {
                 max_udp_payload,
                 prepared: Mutex::new(None),
                 running: Mutex::new(HashMap::new()),
+                certificate: Mutex::new(None),
                 runtime,
                 stopped,
             }),
@@ -78,24 +149,35 @@ impl Listeners {
         )
     }
 
-    /// Bind whatever this snapshot asks for and is not already served.
+    /// Bind whatever this snapshot asks for and is not already served, and build the TLS
+    /// configuration of `certificate` where its files changed.
     ///
     /// This is the preflight. It runs on the thread that submits the command,
     /// with the configuration lock held and no async runtime, which is why the
     /// binds are synchronous.
     ///
+    /// `certificate` is what the caller loaded from the files the snapshot names, and `None`
+    /// where it names none. The caller loads it because the judgement of a file belongs to the
+    /// binary, and this set only serves what passed.
+    ///
     /// An address that is already served is not rebound. `SO_REUSEPORT` would
     /// allow it, and binding a second set of sockets for an address that is
     /// already answering would spread that address's traffic across sockets
     /// nobody is going to serve.
-    pub fn bind_for(&self, snapshot: &Snapshot) -> Result<(), String> {
+    pub fn bind_for(
+        &self,
+        snapshot: &Snapshot,
+        certificate: Option<certificates::Loaded>,
+    ) -> Result<(), String> {
         // Whatever a previous preflight left belonged to a command that was
         // refused, and its sockets are still bound. They go **before** anything
         // is bound here, or this bind fails against our own leftovers when the
         // new generation asks for the same address. Found by review.
         self.forget_prepared();
 
-        let served: Vec<SocketAddr> = match self.running.lock() {
+        let certificate = self.certificate_for(certificate)?;
+
+        let served: Vec<(Kind, SocketAddr)> = match self.running.lock() {
             Ok(running) => running.keys().copied().collect(),
             Err(poisoned) => poisoned.into_inner().keys().copied().collect(),
         };
@@ -108,7 +190,7 @@ impl Listeners {
 
         let mut prepared = Vec::new();
         for address in snapshot.node.listen() {
-            if served.contains(address) {
+            if served.contains(&(Kind::Plain, *address)) {
                 continue;
             }
             let udp = server::udp::bind_all(*address, workers)
@@ -117,16 +199,56 @@ impl Listeners {
                 .map_err(|error| format!("cannot listen on {address} over TCP: {error}"))?;
             prepared.push(Prepared {
                 address: *address,
-                udp,
-                tcp,
+                sockets: Sockets::Plain { udp, tcp },
+            });
+        }
+        // An address that moves between the two lists in one revision is still held by its old
+        // listener here, because the commit stops the old one after it starts the new one. That
+        // bind fails and names the address, and the move takes two revisions.
+        for address in snapshot.node.tls_listen() {
+            if served.contains(&(Kind::Tls, *address)) {
+                continue;
+            }
+            let tcp = server::tls::bind(*address)
+                .map_err(|error| format!("cannot listen on {address} over TLS: {error}"))?;
+            prepared.push(Prepared {
+                address: *address,
+                sockets: Sockets::Tls(tcp),
             });
         }
 
+        let candidate = Candidate {
+            revision: snapshot.revision,
+            sockets: prepared,
+            certificate,
+        };
         match self.prepared.lock() {
-            Ok(mut waiting) => *waiting = Some((snapshot.revision, prepared)),
-            Err(poisoned) => *poisoned.into_inner() = Some((snapshot.revision, prepared)),
+            Ok(mut waiting) => *waiting = Some(candidate),
+            Err(poisoned) => *poisoned.into_inner() = Some(candidate),
         }
         Ok(())
+    }
+
+    /// What the commit does to the certificate, with the configuration built where it changed.
+    fn certificate_for(&self, loaded: Option<certificates::Loaded>) -> Result<Certificate, String> {
+        let Some(loaded) = loaded else {
+            return Ok(Certificate::Unnamed);
+        };
+        let same = match self.certificate.lock() {
+            Ok(served) => served.as_ref().map(|served| served.content),
+            Err(poisoned) => poisoned.into_inner().as_ref().map(|served| served.content),
+        } == Some(loaded.content);
+        if same {
+            return Ok(Certificate::Same);
+        }
+        // The key passed the checks of `certificates.rs`, so what fails here is rustls itself,
+        // such as a ticketer it cannot make.
+        let configuration = server::tls::server_config(loaded.key)
+            .map_err(|error| format!("cannot build the TLS configuration: {error}"))?;
+        Ok(Certificate::New {
+            content: loaded.content,
+            configuration: Arc::new(configuration),
+        })
     }
 
     /// Give back whatever a preflight bound and nothing committed.
@@ -135,7 +257,9 @@ impl Listeners {
             Ok(mut waiting) => waiting.take(),
             Err(poisoned) => poisoned.into_inner().take(),
         };
-        if let Some((revision, sockets)) = dropped
+        if let Some(Candidate {
+            revision, sockets, ..
+        }) = dropped
             && !sockets.is_empty()
         {
             tracing::debug!(
@@ -158,56 +282,116 @@ impl Listeners {
             Ok(mut waiting) => waiting.take(),
             Err(poisoned) => poisoned.into_inner().take(),
         };
-        let mine = match taken {
-            Some((revision, prepared)) if revision == snapshot.revision => prepared,
-            Some((revision, dropped)) => {
+        let (mine, certificate) = match taken {
+            Some(candidate) if candidate.revision == snapshot.revision => {
+                (candidate.sockets, candidate.certificate)
+            }
+            Some(Candidate {
+                revision, sockets, ..
+            }) => {
                 tracing::debug!(
                     revision,
-                    addresses = dropped.len(),
+                    addresses = sockets.len(),
                     "gave back sockets bound for a change that was refused"
                 );
-                Vec::new()
+                (Vec::new(), Certificate::Same)
             }
-            None => Vec::new(),
+            None => (Vec::new(), Certificate::Same),
         };
+
+        // Before the listeners, so a new TLS listener starts on the certificate of this revision.
+        let live = self.publish(certificate);
 
         let mut running = match self.running.lock() {
             Ok(running) => running,
             Err(poisoned) => poisoned.into_inner(),
         };
 
-        for Prepared { address, udp, tcp } in mine {
-            let mut tasks = Vec::with_capacity(2);
-            for (transport, task) in [
-                ("UDP", self.spawn_udp(address, udp, service.clone())),
-                ("TCP", self.spawn_tcp(address, tcp, service.clone())),
-            ] {
-                tracing::info!(%address, transport, "listening");
-                tasks.push(task);
-            }
-            running.insert(address, Running { tasks });
+        for prepared in mine {
+            let address = prepared.address;
+            let kind = prepared.kind();
+            let tasks = match prepared.sockets {
+                Sockets::Plain { udp, tcp } => {
+                    tracing::info!(%address, transport = "UDP", "listening");
+                    tracing::info!(%address, transport = "TCP", "listening");
+                    vec![
+                        self.spawn_udp(address, udp, service.clone()),
+                        self.spawn_tcp(address, tcp, service.clone()),
+                    ]
+                }
+                Sockets::Tls(tcp) => {
+                    // A revision with an address in `tls_listen` names both files, which the
+                    // configuration holds, so the certificate is there. The arm stays rather
+                    // than a panic, because a socket left unserved is the smaller failure.
+                    let Some(live) = live.clone() else {
+                        tracing::error!(%address, "no certificate for a TLS listener");
+                        continue;
+                    };
+                    tracing::info!(%address, transport = "TLS", "listening");
+                    vec![self.spawn_tls(address, tcp, live, service.clone())]
+                }
+            };
+            running.insert((kind, address), Running { tasks });
         }
 
         // What the new snapshot does not ask for. Aborted after the new
         // listeners are serving, so an address that stays in the list is never
         // unserved for a moment.
-        let wanted = snapshot.node.listen();
-        let gone: Vec<SocketAddr> = running
+        let plain = snapshot.node.listen();
+        let tls = snapshot.node.tls_listen();
+        let gone: Vec<(Kind, SocketAddr)> = running
             .keys()
             .copied()
-            .filter(|address| !wanted.contains(address))
+            .filter(|(kind, address)| match kind {
+                Kind::Plain => !plain.contains(address),
+                Kind::Tls => !tls.contains(address),
+            })
             .collect();
-        for address in gone {
-            if let Some(Running { tasks }) = running.remove(&address) {
+        for key in gone {
+            if let Some(Running { tasks }) = running.remove(&key) {
                 for task in tasks {
                     task.abort();
                 }
-                tracing::info!(%address, "stopped listening");
+                let (kind, address) = key;
+                tracing::info!(%address, ?kind, "stopped listening");
             }
         }
     }
 
+    /// Put the certificate of a revision in force, and return the pointer the TLS listeners read.
+    fn publish(&self, certificate: Certificate) -> Option<server::tls::Live> {
+        let mut served = match self.certificate.lock() {
+            Ok(served) => served,
+            Err(poisoned) => poisoned.into_inner(),
+        };
+        match certificate {
+            // No TLS listener runs after this revision, so nothing reads the pointer.
+            Certificate::Unnamed => *served = None,
+            Certificate::Same => {}
+            Certificate::New {
+                content,
+                configuration,
+            } => match served.as_mut() {
+                // A store rather than a new pointer, so the listeners that run keep reading
+                // it and the next handshake meets the new certificate.
+                Some(current) => {
+                    current.live.store(configuration);
+                    current.content = content;
+                }
+                None => {
+                    *served = Some(Served {
+                        content,
+                        live: Arc::new(ArcSwap::new(configuration)),
+                    });
+                }
+            },
+        }
+        served.as_ref().map(|served| Arc::clone(&served.live))
+    }
+
     /// How many addresses are being served, for the startup log and a test.
+    ///
+    /// An address that serves plain DNS and DNS over TLS on two ports counts twice.
     pub fn serving(&self) -> usize {
         match self.running.lock() {
             Ok(running) => running.len(),
@@ -219,11 +403,27 @@ impl Listeners {
     #[cfg(test)]
     fn addresses(&self) -> Vec<SocketAddr> {
         let mut addresses: Vec<SocketAddr> = match self.running.lock() {
-            Ok(running) => running.keys().copied().collect(),
-            Err(poisoned) => poisoned.into_inner().keys().copied().collect(),
+            Ok(running) => running.keys().map(|(_, address)| *address).collect(),
+            Err(poisoned) => poisoned
+                .into_inner()
+                .keys()
+                .map(|(_, address)| *address)
+                .collect(),
         };
         addresses.sort_unstable();
         addresses
+    }
+
+    /// The TLS configuration served now, for a test that checks whether a revision replaced it.
+    #[cfg(test)]
+    fn served_configuration(&self) -> Option<Arc<rustls::ServerConfig>> {
+        match self.certificate.lock() {
+            Ok(served) => served.as_ref().map(|served| served.live.load_full()),
+            Err(poisoned) => poisoned
+                .into_inner()
+                .as_ref()
+                .map(|served| served.live.load_full()),
+        }
     }
 
     fn spawn_udp(
@@ -256,6 +456,25 @@ impl Listeners {
             let _ = stopped.send(match outcome {
                 Ok(()) => format!("the TCP listener on {address} stopped"),
                 Err(error) => format!("the TCP listener on {address} failed: {error}"),
+            });
+        })
+    }
+
+    fn spawn_tls(
+        &self,
+        address: SocketAddr,
+        bound: server::tcp::Bound,
+        certificate: server::tls::Live,
+        service: DnsService,
+    ) -> JoinHandle<()> {
+        let stopped = self.stopped.clone();
+        let max_udp_payload = self.max_udp_payload;
+        self.runtime.spawn(async move {
+            let outcome =
+                server::tls::serve_bound(bound, certificate, service, max_udp_payload).await;
+            let _ = stopped.send(match outcome {
+                Ok(()) => format!("the TLS listener on {address} stopped"),
+                Err(error) => format!("the TLS listener on {address} failed: {error}"),
             });
         })
     }
@@ -317,7 +536,7 @@ mod tests {
         let second = free_address();
 
         let both = listening_on(1, &[first, second]);
-        listeners.bind_for(&both).unwrap();
+        listeners.bind_for(&both, None).unwrap();
         listeners.commit(&both, &service);
         assert_eq!(listeners.addresses(), sorted(&[first, second]));
         assert!(answers(first).await, "the first address does not answer");
@@ -325,7 +544,7 @@ mod tests {
 
         // A generation that keeps one and drops the other.
         let one = listening_on(2, &[first]);
-        listeners.bind_for(&one).unwrap();
+        listeners.bind_for(&one, None).unwrap();
         listeners.commit(&one, &service);
         assert_eq!(listeners.addresses(), vec![first]);
         assert_eq!(listeners.serving(), 1);
@@ -367,12 +586,12 @@ mod tests {
         let address = free_address();
 
         let first = listening_on(1, &[address]);
-        listeners.bind_for(&first).unwrap();
+        listeners.bind_for(&first, None).unwrap();
         listeners.commit(&first, &service);
         let before = listeners.addresses();
 
         let second = listening_on(2, &[address]);
-        listeners.bind_for(&second).unwrap();
+        listeners.bind_for(&second, None).unwrap();
         listeners.commit(&second, &service);
 
         assert_eq!(listeners.addresses(), before);
@@ -389,7 +608,7 @@ mod tests {
 
         let wanted = listening_on(1, &[address]);
         let problem = listeners
-            .bind_for(&wanted)
+            .bind_for(&wanted, None)
             .expect_err("the address is held by this test");
         assert!(problem.contains(&address.to_string()), "{problem}");
         assert_eq!(listeners.serving(), 0);
@@ -406,23 +625,325 @@ mod tests {
 
         // Revision 1 serves one address.
         let first = listening_on(1, &[running]);
-        listeners.bind_for(&first).unwrap();
+        listeners.bind_for(&first, None).unwrap();
         listeners.commit(&first, &service);
 
         // Revision 2 binds another and is then refused, so nothing commits it.
         listeners
-            .bind_for(&listening_on(2, &[running, abandoned]))
+            .bind_for(&listening_on(2, &[running, abandoned]), None)
             .unwrap();
 
         // Revision 3 does not want it. Committing 3 drops what 2 bound, so the
         // port is free again.
         let third = listening_on(3, &[running]);
-        listeners.bind_for(&third).unwrap();
+        listeners.bind_for(&third, None).unwrap();
         listeners.commit(&third, &service);
         assert_eq!(listeners.addresses(), vec![running]);
 
         std::net::UdpSocket::bind(abandoned)
             .expect("the socket bound for the refused change was not given back");
+    }
+
+    /// A snapshot with one plain address, these TLS addresses, and the two certificate files.
+    fn serving_tls(
+        revision: u64,
+        plain: SocketAddr,
+        tls: &[SocketAddr],
+        certificate: &std::path::Path,
+        key: &std::path::Path,
+    ) -> Snapshot {
+        let tls = tls
+            .iter()
+            .map(|address| format!("\"{address}\""))
+            .collect::<Vec<_>>()
+            .join(", ");
+        let raw: config::raw::Node = toml::from_str(&format!(
+            "listen = [\"{plain}\"]\nudp_workers = 1\nmetrics_listen = \"\"\n\
+             tls_listen = [{tls}]\ntls_certificate_file = {:?}\ntls_private_key_file = {:?}\n",
+            certificate.display().to_string(),
+            key.display().to_string(),
+        ))
+        .unwrap();
+        let node = Node::validate(raw, std::path::Path::new("node.toml")).unwrap();
+        Snapshot::new(
+            revision,
+            node,
+            Server::default(),
+            config::Blocking::default(),
+            config::clients::Checked::default(),
+            std::collections::BTreeMap::new(),
+            std::sync::Arc::default(),
+        )
+    }
+
+    /// The certificate files of `snapshot`, loaded and judged the way the preflight does it.
+    fn loaded(snapshot: &Snapshot) -> Option<certificates::Loaded> {
+        snapshot
+            .node
+            .tls_files()
+            .map(|files| certificates::load(files).unwrap())
+    }
+
+    /// A self-signed certificate for `dns.example.test` and its key, made in memory.
+    struct Made {
+        chain: String,
+        key: String,
+        leaf: rustls::pki_types::CertificateDer<'static>,
+    }
+
+    /// Two certificates, so a test can swap one for the other.
+    ///
+    /// rcgen rather than the `make.sh` of `certificates.rs`. A process that a test spawns keeps a
+    /// copy of a socket that a parallel test binds at that moment. The other test then finds
+    /// the port it gave back still held until the process ends. Found by the tests of this
+    /// file, which failed nearly every run beside a test that ran `make.sh`.
+    fn made(which: usize) -> &'static Made {
+        static MADE: std::sync::OnceLock<Vec<Made>> = std::sync::OnceLock::new();
+        let all = MADE.get_or_init(|| {
+            (0..2)
+                .map(|_| {
+                    let key = rcgen::KeyPair::generate().unwrap();
+                    let params =
+                        rcgen::CertificateParams::new(vec![String::from("dns.example.test")])
+                            .unwrap();
+                    let certificate = params.self_signed(&key).unwrap();
+                    Made {
+                        chain: certificate.pem(),
+                        key: key.serialize_pem(),
+                        leaf: certificate.der().clone(),
+                    }
+                })
+                .collect()
+        });
+        &all[which]
+    }
+
+    /// Place certificate `which` and its key at the modes certbot leaves.
+    fn placed_pair(
+        dir: &std::path::Path,
+        which: usize,
+    ) -> (std::path::PathBuf, std::path::PathBuf) {
+        let made = made(which);
+        (
+            certificates::tests::placed(dir, &format!("{which}.crt"), made.chain.as_bytes(), 0o644),
+            certificates::tests::placed(dir, &format!("{which}.key"), made.key.as_bytes(), 0o600),
+        )
+    }
+
+    /// Whether a DNS query over TLS to this address is answered, by a client that trusts both
+    /// certificates of [`made`].
+    async fn answers_over_tls(address: SocketAddr) -> bool {
+        leaf_over_tls(address).await.is_some()
+    }
+
+    /// The leaf certificate of a TLS connection whose DNS query was answered, or `None` where
+    /// the query was not.
+    async fn leaf_over_tls(
+        address: SocketAddr,
+    ) -> Option<rustls::pki_types::CertificateDer<'static>> {
+        let mut roots = rustls::RootCertStore::empty();
+        for which in 0..2 {
+            roots.add(made(which).leaf.clone()).unwrap();
+        }
+        let config = rustls::ClientConfig::builder_with_provider(Arc::new(
+            rustls::crypto::ring::default_provider(),
+        ))
+        .with_safe_default_protocol_versions()
+        .unwrap()
+        .with_root_certificates(roots)
+        .with_no_client_auth();
+        let connector = tokio_rustls::TlsConnector::from(Arc::new(config));
+        let name = rustls::pki_types::ServerName::try_from("dns.example.test").unwrap();
+
+        let asked = async {
+            let socket = tokio::net::TcpStream::connect(address).await.ok()?;
+            let mut stream = connector.connect(name, socket).await.ok()?;
+            let mut query = vec![0x33, 0x44, 0x01, 0x00, 0, 1, 0, 0, 0, 0, 0, 0];
+            query.extend_from_slice(b"\x07example\x04test\x00\x00\x01\x00\x01");
+            server::tcp::write_message(&mut stream, &query).await.ok()?;
+            let answer = server::tcp::read_message(&mut stream).await.ok()?;
+            if answer.get(..2) != Some(&[0x33, 0x44][..]) {
+                return None;
+            }
+            let leaf = stream.get_ref().1.peer_certificates()?.first()?;
+            Some(leaf.clone().into_owned())
+        };
+        tokio::time::timeout(std::time::Duration::from_secs(5), asked)
+            .await
+            .ok()
+            .flatten()
+    }
+
+    /// An address in `tls_listen` answers DNS over TLS after the commit, with the certificate
+    /// the files name, and stops when a revision drops it. The plain address beside it keeps
+    /// answering throughout.
+    #[tokio::test]
+    async fn an_address_in_tls_listen_answers_over_tls() {
+        let (listeners, _stopping) = Listeners::new(1232, tokio::runtime::Handle::current());
+        let service = DnsService::new();
+        let dir = tempfile::tempdir().unwrap();
+        let (chain, key) = placed_pair(dir.path(), 0);
+        let plain = free_address();
+        let encrypted = free_address();
+
+        let first = serving_tls(1, plain, &[encrypted], &chain, &key);
+        listeners.bind_for(&first, loaded(&first)).unwrap();
+        listeners.commit(&first, &service);
+        assert_eq!(listeners.serving(), 2);
+        assert!(
+            answers_over_tls(encrypted).await,
+            "the TLS address does not answer"
+        );
+        assert!(answers(plain).await, "the plain address does not answer");
+
+        let second = serving_tls(2, plain, &[], &chain, &key);
+        listeners.bind_for(&second, loaded(&second)).unwrap();
+        listeners.commit(&second, &service);
+        assert_eq!(listeners.addresses(), vec![plain]);
+        assert!(
+            !answers_over_tls(encrypted).await,
+            "the TLS address that left the list is still answering"
+        );
+        assert!(answers(plain).await, "the plain address stopped");
+    }
+
+    /// A revision that leaves the files alone keeps the TLS configuration, and with it the
+    /// ticket keys, so no client pays a full handshake for it. A revision with other files
+    /// replaces it, and the listener that runs serves the new one without a restart.
+    #[tokio::test]
+    async fn the_configuration_changes_only_with_the_files() {
+        let (listeners, _stopping) = Listeners::new(1232, tokio::runtime::Handle::current());
+        let service = DnsService::new();
+        let dir = tempfile::tempdir().unwrap();
+        let (first_chain, first_key) = placed_pair(dir.path(), 0);
+        let (second_chain, second_key) = placed_pair(dir.path(), 1);
+        let plain = free_address();
+        let encrypted = free_address();
+
+        let first = serving_tls(1, plain, &[encrypted], &first_chain, &first_key);
+        listeners.bind_for(&first, loaded(&first)).unwrap();
+        listeners.commit(&first, &service);
+        let before = listeners.served_configuration().unwrap();
+
+        let same = serving_tls(2, plain, &[encrypted], &first_chain, &first_key);
+        listeners.bind_for(&same, loaded(&same)).unwrap();
+        listeners.commit(&same, &service);
+        assert!(
+            Arc::ptr_eq(&before, &listeners.served_configuration().unwrap()),
+            "the same files built a new configuration"
+        );
+
+        let other = serving_tls(3, plain, &[encrypted], &second_chain, &second_key);
+        listeners.bind_for(&other, loaded(&other)).unwrap();
+        listeners.commit(&other, &service);
+        assert!(
+            !Arc::ptr_eq(&before, &listeners.served_configuration().unwrap()),
+            "other files kept the old configuration"
+        );
+        // The client trusts both, so an answer alone does not tell them apart.
+        assert_eq!(
+            leaf_over_tls(encrypted).await,
+            Some(made(1).leaf.clone()),
+            "the listener that runs does not serve the new certificate"
+        );
+    }
+
+    /// A revision that drops the files and the TLS addresses forgets the certificate, so a later
+    /// revision with the same files builds it again rather than reading a pointer nobody serves.
+    #[tokio::test]
+    async fn a_revision_without_files_forgets_the_certificate() {
+        let (listeners, _stopping) = Listeners::new(1232, tokio::runtime::Handle::current());
+        let service = DnsService::new();
+        let dir = tempfile::tempdir().unwrap();
+        let (chain, key) = placed_pair(dir.path(), 0);
+        let plain = free_address();
+        let encrypted = free_address();
+
+        let first = serving_tls(1, plain, &[encrypted], &chain, &key);
+        listeners.bind_for(&first, loaded(&first)).unwrap();
+        listeners.commit(&first, &service);
+        assert!(listeners.served_configuration().is_some());
+
+        let none = listening_on(2, &[plain]);
+        listeners.bind_for(&none, None).unwrap();
+        listeners.commit(&none, &service);
+        assert!(listeners.served_configuration().is_none());
+        assert_eq!(listeners.addresses(), vec![plain]);
+    }
+
+    /// An address that moves from `listen` to `tls_listen` in one revision is refused, because
+    /// the plain listener holds the port until the commit. In two revisions it moves, and then it
+    /// answers over TLS alone. The way back is the same two steps, and its first step only
+    /// removes, so it binds nothing that can fail.
+    #[tokio::test]
+    async fn an_address_moves_between_the_lists_in_two_revisions() {
+        let (listeners, _stopping) = Listeners::new(1232, tokio::runtime::Handle::current());
+        let service = DnsService::new();
+        let dir = tempfile::tempdir().unwrap();
+        let (chain, key) = placed_pair(dir.path(), 0);
+        let kept = free_address();
+        let moved = free_address();
+
+        let first = listening_on(1, &[kept, moved]);
+        listeners.bind_for(&first, None).unwrap();
+        listeners.commit(&first, &service);
+
+        let at_once = serving_tls(2, kept, &[moved], &chain, &key);
+        let refusal = listeners
+            .bind_for(&at_once, loaded(&at_once))
+            .expect_err("the plain listener holds the port");
+        assert!(refusal.contains("over TLS"), "{refusal}");
+        assert!(
+            answers(moved).await,
+            "the refused revision stopped the address"
+        );
+
+        let removed = listening_on(3, &[kept]);
+        listeners.bind_for(&removed, None).unwrap();
+        listeners.commit(&removed, &service);
+        let added = serving_tls(4, kept, &[moved], &chain, &key);
+        bind_when_free(&listeners, &added, loaded(&added)).await;
+        listeners.commit(&added, &service);
+        assert!(
+            answers_over_tls(moved).await,
+            "the moved address does not answer"
+        );
+        assert!(
+            !answers(moved).await,
+            "the moved address still answers plain UDP"
+        );
+
+        let back = listening_on(5, &[kept]);
+        listeners.bind_for(&back, None).unwrap();
+        listeners.commit(&back, &service);
+        let plain_again = listening_on(6, &[kept, moved]);
+        bind_when_free(&listeners, &plain_again, None).await;
+        listeners.commit(&plain_again, &service);
+        assert!(answers(moved).await, "the address did not move back");
+    }
+
+    /// The preflight of `snapshot`, tried until a port that a commit just gave up is free.
+    ///
+    /// A commit aborts the old listener, and the task drops its socket at its next poll, a moment
+    /// later. An operator applies the next revision seconds after the first, so the wait here is
+    /// the test standing in for that person. Two seconds and no more, so a port that stays held
+    /// fails the test.
+    async fn bind_when_free(
+        listeners: &Listeners,
+        snapshot: &Snapshot,
+        certificate: Option<certificates::Loaded>,
+    ) {
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(2);
+        let mut certificate = certificate;
+        loop {
+            // The certificate is moved into the preflight, so a retry loads it again.
+            let attempt = certificate.take().or_else(|| loaded(snapshot));
+            match listeners.bind_for(snapshot, attempt) {
+                Ok(()) => return,
+                Err(problem) if std::time::Instant::now() > deadline => panic!("{problem}"),
+                Err(_) => tokio::time::sleep(std::time::Duration::from_millis(20)).await,
+            }
+        }
     }
 
     fn sorted(addresses: &[SocketAddr]) -> Vec<SocketAddr> {

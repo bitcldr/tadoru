@@ -15,6 +15,7 @@ use rustls::SignatureAlgorithm;
 use rustls::pki_types::pem::PemObject;
 use rustls::pki_types::{CertificateDer, PrivateKeyDer};
 use rustls::sign::CertifiedKey;
+use sha2::{Digest, Sha256};
 
 /// The largest file this module reads. A chain of four certificates is under 8 KiB, so a
 /// larger file is not a certificate somebody meant.
@@ -112,12 +113,22 @@ pub(crate) enum Refusal {
     Mismatch { key: PathBuf, certificate: PathBuf },
 }
 
+/// The key that a handshake signs with, and a digest of the two files it came from.
+#[derive(Debug)]
+pub(crate) struct Loaded {
+    pub(crate) key: CertifiedKey,
+    /// SHA-256 over both files. A reload that reads the same content builds no new TLS
+    /// configuration, because a new one has new ticket keys and costs every client a full
+    /// handshake. A digest rather than the text, so the key is not kept twice.
+    pub(crate) content: [u8; 32],
+}
+
 /// Read both files and build the key that a handshake signs with.
 ///
 /// The files are checked in the order of their refusals: that each opens, its owner and its
 /// mode, then its content. So a key that other users can read is refused before its bytes
 /// are parsed.
-pub(crate) fn load(files: &TlsFiles) -> Result<CertifiedKey, Refusal> {
+pub(crate) fn load(files: &TlsFiles) -> Result<Loaded, Refusal> {
     let service = rustix::process::geteuid().as_raw();
     let certificate = Named::new("tls_certificate_file", files.certificate());
     let key = Named::new("tls_private_key_file", files.private_key());
@@ -180,7 +191,18 @@ pub(crate) fn load(files: &TlsFiles) -> Result<CertifiedKey, Refusal> {
             reason: other.to_string(),
         },
     })?;
-    Ok(certified)
+    // The length of the chain first, so the same octets split another way between the two
+    // files are another content.
+    let content = Sha256::new()
+        .chain_update((chain_text.len() as u64).to_be_bytes())
+        .chain_update(&chain_text)
+        .chain_update(&key_text)
+        .finalize()
+        .into();
+    Ok(Loaded {
+        key: certified,
+        content,
+    })
 }
 
 /// One of the two files, with the setting that names it.
@@ -353,7 +375,7 @@ pub(crate) mod tests {
         let dir = tempfile::tempdir().unwrap();
         let chain = placed(dir.path(), "chain.pem", chain, 0o644);
         let key = placed(dir.path(), "key.pem", key, 0o600);
-        load(&files(&chain, &key))
+        load(&files(&chain, &key)).map(|loaded| loaded.key)
     }
 
     #[test]
