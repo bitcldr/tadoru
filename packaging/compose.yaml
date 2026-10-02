@@ -24,9 +24,10 @@ services:
     network_mode: host
 
     # The right to bind port 53, and nothing else. The server starts unprivileged and never drops
-    # privileges. The capability alone changes no port: `listen` in data/config/node.toml is what
-    # says 53. Leave this out while that setting names a port above 1024, because then it does
-    # nothing.
+    # privileges. The binary in the image carries the capability, and this line keeps it allowed
+    # where a setup drops the rest. Keep it whenever you add `cap_drop: [ALL]`, or the binary does
+    # not start. The capability alone changes no port: `listen` in data/config/node.toml is what
+    # says 53.
     cap_add:
       - NET_BIND_SERVICE
 
