@@ -1,8 +1,679 @@
 //! The DNS over HTTPS transport (DoH).
 //!
-//! A DoH request is an HTTP request whose body or URL carries one DNS message (RFC 8484). The
-//! checks of one request are in [`request`], a pure function a fuzz target reaches. The listener
-//! that accepts a connection and serves HTTP on it comes with the next task of
-//! `docs/08-encrypted-transports/02-doh.md`.
+//! A DoH request is an HTTP request whose body or URL carries one DNS message (RFC 8484). This
+//! module accepts a TCP connection, runs the TLS handshake of `tls.rs`, and serves HTTP/1.1 or
+//! HTTP/2 on it with hyper, whichever the client picked by ALPN. The checks of one request are in
+//! [`request`], a pure function a fuzz target reaches, and no DNS logic lives here.
+//!
+//! See `docs/08-encrypted-transports/02-doh.md`.
 
 pub mod request;
+
+use std::convert::Infallible;
+use std::io;
+use std::net::SocketAddr;
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
+
+use arc_swap::ArcSwap;
+use bytes::Bytes;
+use http::header::{ALLOW, CONNECTION, CONTENT_TYPE, HeaderName, HeaderValue, InvalidHeaderName};
+use http::{Method, Request, Response, StatusCode, Version};
+use http_body_util::{BodyExt, Full};
+use hyper::body::Incoming;
+use hyper::service::service_fn;
+use hyper_util::rt::{TokioExecutor, TokioIo, TokioTimer};
+use hyper_util::server::conn::auto;
+use pipeline::{DnsService, QueryContext, Transport};
+use rustls::ServerConfig;
+use rustls::sign::CertifiedKey;
+use tokio::io::{AsyncRead, AsyncWrite};
+use tokio::sync::Notify;
+use tokio::time::Instant;
+use tracing::debug;
+
+use crate::tcp::{Admission, Bound};
+use crate::tls::Live;
+use request::{LARGEST, MEDIA_TYPE, Refusal};
+
+/// The application protocols the HTTPS listener offers, HTTP/2 first. A client that offers no
+/// protocol gets HTTP/1.1. A client that offers only `dot` fails the handshake.
+const ALPN: [&[u8]; 2] = [b"h2", b"http/1.1"];
+
+/// How long a connection sits with no request in flight before it closes, the value of DoT for
+/// the same phone (`01-dot.md`).
+const IDLE_TIMEOUT: Duration = Duration::from_secs(30);
+
+/// How long a client has to send the body of a POST, the 10 seconds a plain TCP client has for a
+/// message.
+const BODY_TIMEOUT: Duration = Duration::from_secs(10);
+
+/// How long a shutdown waits for the peer before the connection is dropped. h2 sends its final
+/// GOAWAY only after the peer acknowledges a PING, so a peer that never does would hold the
+/// connection for ever. The `WRITE_TIMEOUT` of `tcp.rs`.
+const SHUTDOWN_BOUND: Duration = Duration::from_secs(10);
+
+/// Streams at once on one HTTP/2 connection, the `MAX_IN_FLIGHT` of `tcp.rs`. A client past it
+/// waits for a stream, which is the backpressure.
+const MAX_STREAMS: u32 = 100;
+
+/// The largest header list of an HTTP/2 request. A GET of a query too big for it goes by POST.
+const HEADER_LIST: u32 = 16 * 1024;
+
+/// What the HTTP listeners read from the configuration, which a revision replaces.
+#[derive(Debug, Clone)]
+pub struct Http {
+    path: String,
+    client_header: HeaderName,
+    trust: Vec<ariadne_core::IpNet>,
+}
+
+impl Http {
+    /// The URL path, the header a proxy names the client in, and the proxies believed.
+    ///
+    /// The configuration checked the header name already, so an error here is a caller that did
+    /// not come through it.
+    pub fn new(
+        path: String,
+        client_header: &str,
+        trust: Vec<ariadne_core::IpNet>,
+    ) -> Result<Self, InvalidHeaderName> {
+        Ok(Self {
+            path,
+            client_header: HeaderName::from_bytes(client_header.as_bytes())?,
+            trust,
+        })
+    }
+
+    fn trusts(&self, peer: std::net::IpAddr) -> bool {
+        self.trust.iter().any(|range| range.contains(peer))
+    }
+}
+
+/// The settings of the HTTP listeners, which a revision replaces without a new listener.
+pub type LiveHttp = Arc<ArcSwap<Http>>;
+
+/// Build the TLS configuration of a DoH listener: the choices of DoT, with `h2` and `http/1.1`
+/// as the application protocols.
+pub fn server_config(certified: CertifiedKey) -> Result<ServerConfig, rustls::Error> {
+    crate::tls::config_offering(certified, ALPN.iter().map(|name| name.to_vec()).collect())
+}
+
+/// Bind an HTTPS listener, and accept nothing yet.
+pub fn bind(address: SocketAddr) -> io::Result<Bound> {
+    crate::tcp::bind(address)
+}
+
+/// Accept on a listener that is already bound, until the task is cancelled.
+///
+/// The accept loop of `tcp.rs`, so the client cap, the listener cap and their order are the ones
+/// of plain TCP and DoT, and a refused client costs no handshake.
+pub async fn serve_bound(
+    bound: Bound,
+    certificate: Live,
+    http: LiveHttp,
+    service: DnsService,
+    max_udp_payload: u16,
+) -> io::Result<()> {
+    let admitting = service.clone();
+    crate::tcp::accept_loop(
+        bound,
+        "https",
+        admitting,
+        move |stream, admission, client, arrived_on| {
+            let service = service.clone();
+            let certificate = Arc::clone(&certificate);
+            let http = Arc::clone(&http);
+            async move {
+                let Some(stream) = crate::tls::accept_tls(stream, &certificate, client).await
+                else {
+                    return;
+                };
+                let peer = Peer {
+                    client,
+                    arrived_on,
+                    proxy_only: false,
+                };
+                serve_http(stream, admission, peer, http, service, max_udp_payload).await;
+            }
+        },
+    )
+    .await
+}
+
+/// Who is on the other end of one connection, and which kind of listener it reached.
+#[derive(Debug, Clone, Copy)]
+struct Peer {
+    client: SocketAddr,
+    arrived_on: SocketAddr,
+    /// Whether the listener serves a trusted proxy alone, as `http_listen` and `doh.sock` do.
+    proxy_only: bool,
+}
+
+/// What the requests of one connection share with the task that drives it.
+struct Activity {
+    /// Requests that have started and not finished.
+    in_flight: AtomicUsize,
+    /// When the last request started or finished, or the connection opened.
+    last: Mutex<Instant>,
+    /// Told when an answer asks for the connection to close.
+    closing: Notify,
+}
+
+impl Activity {
+    fn touch(&self) {
+        let mut last = match self.last.lock() {
+            Ok(last) => last,
+            Err(poisoned) => poisoned.into_inner(),
+        };
+        *last = Instant::now();
+    }
+
+    /// When the connection turns idle, if nothing starts before then.
+    fn idle_at(&self) -> Instant {
+        let last = match self.last.lock() {
+            Ok(last) => *last,
+            Err(poisoned) => *poisoned.into_inner(),
+        };
+        last + IDLE_TIMEOUT
+    }
+}
+
+/// One request in flight, counted while it lives.
+struct InFlight(Arc<Activity>);
+
+impl InFlight {
+    fn start(activity: &Arc<Activity>) -> Self {
+        activity.in_flight.fetch_add(1, Ordering::SeqCst);
+        activity.touch();
+        Self(Arc::clone(activity))
+    }
+}
+
+impl Drop for InFlight {
+    fn drop(&mut self) {
+        self.0.touch();
+        self.0.in_flight.fetch_sub(1, Ordering::SeqCst);
+    }
+}
+
+/// Serve HTTP on one connection until it ends, it idles out, or an answer closes it.
+///
+/// The admission is held until the function returns, so the connection keeps its slot and its
+/// client permit for its whole life.
+async fn serve_http<S>(
+    stream: S,
+    admission: Admission,
+    peer: Peer,
+    http: LiveHttp,
+    service: DnsService,
+    max_udp_payload: u16,
+) where
+    S: AsyncRead + AsyncWrite + Send + Unpin + 'static,
+{
+    let activity = Arc::new(Activity {
+        in_flight: AtomicUsize::new(0),
+        last: Mutex::new(Instant::now()),
+        closing: Notify::new(),
+    });
+    let handler = {
+        let activity = Arc::clone(&activity);
+        service_fn(move |request: Request<Incoming>| {
+            let in_flight = InFlight::start(&activity);
+            let http = http.load_full();
+            let service = service.clone();
+            let activity = Arc::clone(&activity);
+            async move {
+                let answer =
+                    answer(request, peer, &http, &service, max_udp_payload, &activity).await;
+                drop(in_flight);
+                Ok::<_, Infallible>(answer)
+            }
+        })
+    };
+
+    let mut builder = auto::Builder::new(TokioExecutor::new());
+    // hyper starts this timer whenever it waits for a request head, the wait for the next request
+    // of a kept-alive connection as well. So it is the idle timeout of HTTP/1.1, and it takes the
+    // value of the idle timeout. At 10 seconds it closed a phone's connection at 10 seconds, which
+    // the test of the idle timeout found. A slow request header gets the same 30 seconds.
+    builder
+        .http1()
+        .timer(TokioTimer::new())
+        .header_read_timeout(IDLE_TIMEOUT);
+    builder
+        .http2()
+        .timer(TokioTimer::new())
+        .max_concurrent_streams(MAX_STREAMS)
+        .max_header_list_size(HEADER_LIST);
+    let connection = builder.serve_connection(TokioIo::new(stream), handler);
+    tokio::pin!(connection);
+
+    // Set once a shutdown starts. At this instant the connection is dropped, whatever the peer did.
+    let mut bound: Option<Instant> = None;
+    loop {
+        let wake = bound.unwrap_or_else(|| activity.idle_at());
+        tokio::select! {
+            ended = connection.as_mut() => {
+                if let Err(error) = ended {
+                    debug!(client = %peer.client, %error, "an HTTPS connection ended with an error");
+                }
+                break;
+            }
+            () = activity.closing.notified(), if bound.is_none() => {
+                connection.as_mut().graceful_shutdown();
+                bound = Some(Instant::now() + SHUTDOWN_BOUND);
+            }
+            () = tokio::time::sleep_until(wake) => {
+                if bound.is_some() {
+                    debug!(client = %peer.client, "an HTTPS connection outlived its shutdown");
+                    break;
+                }
+                if activity.in_flight.load(Ordering::SeqCst) == 0 {
+                    connection.as_mut().graceful_shutdown();
+                    bound = Some(Instant::now() + SHUTDOWN_BOUND);
+                } else {
+                    // A request is in flight, so the connection is not idle. The next look is a
+                    // whole timeout later, rather than at once and again.
+                    activity.touch();
+                }
+            }
+        }
+    }
+    drop(admission);
+}
+
+/// Answer one request: read it, ask the pipeline, and turn the outcome into a response.
+async fn answer(
+    request: Request<Incoming>,
+    peer: Peer,
+    http: &Http,
+    service: &DnsService,
+    max_udp_payload: u16,
+    activity: &Activity,
+) -> Response<Full<Bytes>> {
+    let trusted = http.trusts(peer.client.ip());
+    let (parts, body) = request.into_parts();
+    // The body of a POST to the path, from a peer the listener serves, and nothing else. A
+    // request the first rows refuse costs no read.
+    let wanted = parts.method == Method::POST
+        && parts.uri.path() == http.path
+        && (trusted || !peer.proxy_only);
+    let body = match wanted {
+        true => match tokio::time::timeout(BODY_TIMEOUT, read_body(body)).await {
+            Ok(Some(body)) => body,
+            Ok(None) => return status(StatusCode::BAD_REQUEST),
+            Err(_) => return status(StatusCode::REQUEST_TIMEOUT),
+        },
+        false => Vec::new(),
+    };
+    let rules = request::Rules {
+        path: &http.path,
+        client_header: &http.client_header,
+        trusted,
+        proxy_only: peer.proxy_only,
+    };
+    let query = match request::read(&parts.method, &parts.uri, &parts.headers, &body, &rules) {
+        Ok(query) => query,
+        Err(refusal) => return refused(refusal),
+    };
+
+    let mut context = QueryContext {
+        client: peer.client,
+        arrived_on: peer.arrived_on,
+        transport: Transport::Https,
+        max_udp_payload,
+        received_at: std::time::Instant::now(),
+        client_address: None,
+    };
+    if let Some(client) = query.client {
+        context = context.with_client_address(client);
+    }
+    let mut out = Vec::new();
+    match service.handle(&query.message, context, &mut out).await {
+        pipeline::Response::Answered => message(out),
+        pipeline::Response::AnsweredThenClose => {
+            // HTTP/1.1 closes after this response by its header. HTTP/2 has no such header, so the
+            // connection task starts the shutdown, which lets the streams in flight finish.
+            activity.closing.notify_one();
+            let mut response = message(out);
+            if parts.version < Version::HTTP_2 {
+                response
+                    .headers_mut()
+                    .insert(CONNECTION, HeaderValue::from_static("close"));
+            }
+            response
+        }
+        // The pipeline drops what it cannot read. Over HTTP a dropped stream is a client that waits
+        // for its own timeout, so it gets 400 instead.
+        pipeline::Response::Drop => status(StatusCode::BAD_REQUEST),
+    }
+}
+
+/// The body of a request, read up to one octet past [`LARGEST`], so the reader can refuse a body
+/// that is too long in the order of its checks. `None` where the body breaks off.
+async fn read_body(mut body: Incoming) -> Option<Vec<u8>> {
+    let mut out = Vec::new();
+    while let Some(frame) = body.frame().await {
+        let Ok(data) = frame.ok()?.into_data() else {
+            continue;
+        };
+        let room = (LARGEST + 1).saturating_sub(out.len());
+        out.extend_from_slice(&data[..data.len().min(room)]);
+        if out.len() > LARGEST {
+            break;
+        }
+    }
+    Some(out)
+}
+
+/// A 200 that carries a DNS message.
+fn message(octets: Vec<u8>) -> Response<Full<Bytes>> {
+    let mut response = Response::new(Full::new(Bytes::from(octets)));
+    response
+        .headers_mut()
+        .insert(CONTENT_TYPE, HeaderValue::from_static(MEDIA_TYPE));
+    response
+}
+
+/// A response with `code` and no body.
+fn status(code: StatusCode) -> Response<Full<Bytes>> {
+    let mut response = Response::new(Full::new(Bytes::new()));
+    *response.status_mut() = code;
+    response
+}
+
+/// The response of a refusal: its status, and `Allow` for a method this listener does not serve.
+fn refused(refusal: Refusal) -> Response<Full<Bytes>> {
+    let mut response = status(refusal.status());
+    if refusal == Refusal::Method {
+        response
+            .headers_mut()
+            .insert(ALLOW, HeaderValue::from_static("GET, POST"));
+    }
+    response
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used, clippy::expect_used)]
+mod tests {
+    use super::*;
+    use crate::testing::{certified, client_config, server_name, zones};
+    use dns_proto::{Message, RecordType};
+    use http_body_util::Empty;
+    use tokio::net::TcpStream;
+
+    /// A query for `example.test A` with ID 0, which RFC 8484 section 4.1 asks a client to send.
+    fn query() -> Vec<u8> {
+        let mut bytes = vec![0, 0, 1, 0, 0, 1, 0, 0, 0, 0, 0, 0];
+        bytes.extend_from_slice(b"\x07example\x04test\x00");
+        bytes.extend_from_slice(&RecordType::A.value().to_be_bytes());
+        bytes.extend_from_slice(&1u16.to_be_bytes());
+        bytes
+    }
+
+    fn encoded(octets: &[u8]) -> String {
+        const ALPHABET: &[u8; 64] =
+            b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_";
+        let mut out = String::new();
+        for chunk in octets.chunks(3) {
+            let bits = u32::from(chunk[0]) << 16
+                | u32::from(*chunk.get(1).unwrap_or(&0)) << 8
+                | u32::from(*chunk.get(2).unwrap_or(&0));
+            for index in 0..=chunk.len() {
+                out.push(char::from(
+                    ALPHABET[((bits >> (18 - 6 * index)) & 63) as usize],
+                ));
+            }
+        }
+        out
+    }
+
+    fn service() -> DnsService {
+        DnsService::new().with_zones(zones())
+    }
+
+    /// A listener on a port the operating system chose, serving the test zone.
+    fn listening() -> SocketAddr {
+        let bound = bind("127.0.0.1:0".parse().unwrap()).unwrap();
+        let address = bound.address();
+        let certificate: Live =
+            Arc::new(ArcSwap::from_pointee(server_config(certified()).unwrap()));
+        let http = Arc::new(ArcSwap::from_pointee(
+            Http::new(String::from("/dns-query"), "X-Forwarded-For", Vec::new()).unwrap(),
+        ));
+        tokio::spawn(serve_bound(bound, certificate, http, service(), 1232));
+        address
+    }
+
+    /// What the same query gets over plain TCP, from the same pipeline.
+    async fn over_tcp() -> Vec<u8> {
+        let mut out = Vec::new();
+        let context = QueryContext {
+            client: "127.0.0.1:40000".parse().unwrap(),
+            arrived_on: "127.0.0.1:53".parse().unwrap(),
+            transport: Transport::Tcp,
+            max_udp_payload: 1232,
+            received_at: std::time::Instant::now(),
+            client_address: None,
+        };
+        service().handle(&query(), context, &mut out).await;
+        out
+    }
+
+    async fn tls(
+        address: SocketAddr,
+        alpn: &[&[u8]],
+    ) -> tokio_rustls::client::TlsStream<TcpStream> {
+        let connector = tokio_rustls::TlsConnector::from(client_config(alpn));
+        let socket = TcpStream::connect(address).await.unwrap();
+        connector.connect(server_name(), socket).await.unwrap()
+    }
+
+    fn get() -> Request<Empty<Bytes>> {
+        Request::get(format!(
+            "https://example.test/dns-query?dns={}",
+            encoded(&query())
+        ))
+        .header("accept", MEDIA_TYPE)
+        .body(Empty::new())
+        .unwrap()
+    }
+
+    fn post() -> Request<Full<Bytes>> {
+        Request::post("https://example.test/dns-query")
+            .header("content-type", MEDIA_TYPE)
+            .body(Full::new(Bytes::from(query())))
+            .unwrap()
+    }
+
+    /// The status, the media type and the body of a response.
+    async fn read(response: Response<Incoming>) -> (StatusCode, Option<String>, Vec<u8>) {
+        let status = response.status();
+        let kind = response
+            .headers()
+            .get(CONTENT_TYPE)
+            .map(|value| value.to_str().unwrap().to_owned());
+        let body = response
+            .into_body()
+            .collect()
+            .await
+            .unwrap()
+            .to_bytes()
+            .to_vec();
+        (status, kind, body)
+    }
+
+    /// A GET and a POST over HTTP/2 get the answer plain TCP gets.
+    #[tokio::test]
+    async fn a_get_and_a_post_over_http2_answer_as_tcp_does() {
+        let address = listening();
+        let stream = tls(address, &[b"h2"]).await;
+        assert_eq!(stream.get_ref().1.alpn_protocol(), Some(&b"h2"[..]));
+        let (mut sender, connection) =
+            hyper::client::conn::http2::handshake(TokioExecutor::new(), TokioIo::new(stream))
+                .await
+                .unwrap();
+        tokio::spawn(connection);
+        let expected = over_tcp().await;
+        assert!(Message::parse(&expected).unwrap().answers.len() == 1);
+
+        let by_get = read(sender.send_request(get()).await.unwrap()).await;
+        assert_eq!(
+            by_get,
+            (
+                StatusCode::OK,
+                Some(String::from(MEDIA_TYPE)),
+                expected.clone()
+            )
+        );
+
+        let (mut sender, connection) = hyper::client::conn::http2::handshake(
+            TokioExecutor::new(),
+            TokioIo::new(tls(address, &[b"h2"]).await),
+        )
+        .await
+        .unwrap();
+        tokio::spawn(connection);
+        let by_post = read(sender.send_request(post()).await.unwrap()).await;
+        assert_eq!(
+            by_post,
+            (StatusCode::OK, Some(String::from(MEDIA_TYPE)), expected)
+        );
+    }
+
+    /// A GET and a POST over HTTP/1.1 get the answer plain TCP gets, and a client that offers no
+    /// application protocol gets HTTP/1.1.
+    #[tokio::test]
+    async fn a_get_and_a_post_over_http1_answer_as_tcp_does() {
+        let address = listening();
+        let expected = over_tcp().await;
+        for alpn in [&[b"http/1.1".as_slice()][..], &[]] {
+            let stream = tls(address, alpn).await;
+            let (mut sender, connection) =
+                hyper::client::conn::http1::handshake(TokioIo::new(stream))
+                    .await
+                    .unwrap();
+            tokio::spawn(connection);
+            let by_get = read(sender.send_request(get()).await.unwrap()).await;
+            assert_eq!(by_get.2, expected, "GET with {alpn:?}");
+            assert_eq!(by_get.0, StatusCode::OK);
+
+            let stream = tls(address, alpn).await;
+            let (mut sender, connection) =
+                hyper::client::conn::http1::handshake(TokioIo::new(stream))
+                    .await
+                    .unwrap();
+            tokio::spawn(connection);
+            let by_post = read(sender.send_request(post()).await.unwrap()).await;
+            assert_eq!(by_post.2, expected, "POST with {alpn:?}");
+        }
+    }
+
+    /// A connection with no request in flight closes 30 seconds after its last answer, and not
+    /// before, and it gives its listener slot back, over both versions. hyper closes an HTTP/1.1
+    /// connection by its header timer, and the connection task closes an HTTP/2 one. In memory, so
+    /// the paused clock decides it.
+    #[tokio::test(start_paused = true)]
+    async fn an_idle_connection_closes_at_the_idle_timeout() {
+        for http2 in [false, true] {
+            let service = service();
+            let peer = Peer {
+                client: "192.0.2.1:53535".parse().unwrap(),
+                arrived_on: "192.0.2.53:443".parse().unwrap(),
+                proxy_only: false,
+            };
+            let slots = Arc::new(tokio::sync::Semaphore::new(1));
+            let admission = Admission::new(
+                service.admit_connection(peer.client.ip()).unwrap(),
+                Arc::clone(&slots).try_acquire_owned().unwrap(),
+                "https",
+            );
+            let http = Arc::new(ArcSwap::from_pointee(
+                Http::new(String::from("/dns-query"), "X-Forwarded-For", Vec::new()).unwrap(),
+            ));
+            let (client, server) = tokio::io::duplex(64 * 1024);
+            let served = tokio::spawn(serve_http(server, admission, peer, http, service, 1232));
+
+            let answered = if http2 {
+                let (mut sender, connection) = hyper::client::conn::http2::handshake(
+                    TokioExecutor::new(),
+                    TokioIo::new(client),
+                )
+                .await
+                .unwrap();
+                tokio::spawn(connection);
+                let answered = sender.send_request(get()).await.unwrap();
+                // Kept, because an HTTP/2 client with no sender left ends the connection itself.
+                std::mem::forget(sender);
+                answered
+            } else {
+                let (mut sender, connection) =
+                    hyper::client::conn::http1::handshake(TokioIo::new(client))
+                        .await
+                        .unwrap();
+                tokio::spawn(connection);
+                let answered = sender.send_request(get()).await.unwrap();
+                // Kept alive past the end of this block, so the server rather than the client ends
+                // the connection.
+                std::mem::forget(sender);
+                answered
+            };
+            assert_eq!(answered.status(), StatusCode::OK, "http2 {http2}");
+            answered.into_body().collect().await.unwrap();
+            let start = Instant::now();
+
+            tokio::time::sleep(IDLE_TIMEOUT - Duration::from_secs(1)).await;
+            assert!(
+                !served.is_finished(),
+                "closed before the idle timeout, http2 {http2}"
+            );
+            tokio::time::timeout(IDLE_TIMEOUT * 3, served)
+                .await
+                .unwrap_or_else(|_| panic!("the connection never closed, http2 {http2}"))
+                .unwrap();
+            let waited = start.elapsed();
+            assert!(
+                waited >= IDLE_TIMEOUT && waited < IDLE_TIMEOUT + SHUTDOWN_BOUND,
+                "closed after {waited:?}, http2 {http2}"
+            );
+            assert_eq!(
+                slots.available_permits(),
+                1,
+                "the slot came back, http2 {http2}"
+            );
+        }
+    }
+
+    /// A client that offers only `dot` fails the handshake, as RFC 7301 section 3.2 requires.
+    #[tokio::test]
+    async fn a_client_that_offers_only_dot_fails_the_handshake() {
+        let address = listening();
+        let connector = tokio_rustls::TlsConnector::from(client_config(&[b"dot"]));
+        let socket = TcpStream::connect(address).await.unwrap();
+        assert!(connector.connect(server_name(), socket).await.is_err());
+    }
+
+    /// A refusal carries its status, and a method the listener does not serve carries `Allow`.
+    #[tokio::test]
+    async fn a_refusal_carries_its_status() {
+        let address = listening();
+        let (mut sender, connection) =
+            hyper::client::conn::http1::handshake(TokioIo::new(tls(address, &[b"http/1.1"]).await))
+                .await
+                .unwrap();
+        tokio::spawn(connection);
+        let put = Request::put("/dns-query")
+            .body(Empty::<Bytes>::new())
+            .unwrap();
+        let response = sender.send_request(put).await.unwrap();
+        assert_eq!(response.status(), StatusCode::METHOD_NOT_ALLOWED);
+        assert_eq!(response.headers().get(ALLOW).unwrap(), "GET, POST");
+        let elsewhere = Request::get("/other").body(Empty::<Bytes>::new()).unwrap();
+        assert_eq!(
+            sender.send_request(elsewhere).await.unwrap().status(),
+            StatusCode::NOT_FOUND
+        );
+    }
+}

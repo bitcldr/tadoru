@@ -78,6 +78,16 @@ pub type Live = Arc<ArcSwap<ServerConfig>>;
 /// `with_single_cert` would parse the key a second time and fail a second time for the same
 /// reason. It builds the same resolver this does.
 pub fn server_config(certified: CertifiedKey) -> Result<ServerConfig, rustls::Error> {
+    config_offering(certified, vec![ALPN.to_vec()])
+}
+
+/// The TLS configuration of an encrypted listener, offering `alpn` in its order. Every other
+/// choice is the one [`server_config`] describes, so DoT and DoH differ in the application
+/// protocol alone (`08-encrypted-transports/02-doh.md`).
+pub(crate) fn config_offering(
+    certified: CertifiedKey,
+    alpn: Vec<Vec<u8>>,
+) -> Result<ServerConfig, rustls::Error> {
     // Named rather than taken from the process, because a provider another crate installed is not
     // the one ADR-001 names.
     let provider = Arc::new(rustls::crypto::ring::default_provider());
@@ -85,7 +95,7 @@ pub fn server_config(certified: CertifiedKey) -> Result<ServerConfig, rustls::Er
         .with_safe_default_protocol_versions()?
         .with_no_client_auth()
         .with_cert_resolver(Arc::new(rustls::sign::SingleCertAndKey::from(certified)));
-    config.alpn_protocols = vec![ALPN.to_vec()];
+    config.alpn_protocols = alpn;
     config.ticketer = rustls::crypto::ring::Ticketer::new()?;
     Ok(config)
 }
@@ -158,13 +168,8 @@ async fn serve_handshake<S>(
 ) where
     S: AsyncRead + AsyncWrite + Send + Unpin + 'static,
 {
-    let handshaken = match handshake(stream, &certificate).await {
-        Ok(handshaken) => handshaken,
-        Err(failure) => {
-            debug!(%client, reason = failure.label(), "a TLS handshake failed");
-            counter!(telemetry::TLS_HANDSHAKE_FAILURES, "reason" => failure.label()).increment(1);
-            return;
-        }
+    let Some(handshaken) = accept_tls(stream, &certificate, client).await else {
+        return;
     };
 
     serve_handshaken(
@@ -176,6 +181,28 @@ async fn serve_handshake<S>(
         max_udp_payload,
     )
     .await;
+}
+
+/// Run the handshake of one connection, and count and log it where it fails.
+///
+/// The one handshake of every encrypted TCP listener, DoT and DoH alike, so both count a failure
+/// under the same metric and the same reasons.
+pub(crate) async fn accept_tls<S>(
+    stream: S,
+    certificate: &Live,
+    client: SocketAddr,
+) -> Option<TlsStream<S>>
+where
+    S: AsyncRead + AsyncWrite + Unpin,
+{
+    match handshake(stream, certificate).await {
+        Ok(handshaken) => Some(handshaken),
+        Err(failure) => {
+            debug!(%client, reason = failure.label(), "a TLS handshake failed");
+            counter!(telemetry::TLS_HANDSHAKE_FAILURES, "reason" => failure.label()).increment(1);
+            None
+        }
+    }
 }
 
 /// Why a handshake did not finish, the `reason` label of `dns_tls_handshake_failures_total`.
@@ -311,69 +338,14 @@ where
 mod tests {
     use super::*;
     use crate::tcp::{read_message, write_message};
-    use crate::testing::zones;
+    use crate::testing::{certified, client_config, server_name, zones};
     use dns_proto::{Class, Message, RecordType};
-    use std::sync::OnceLock;
     use tokio::net::TcpStream;
     use tokio::sync::Semaphore;
 
-    /// One certificate for the whole test module, made at test time.
-    ///
-    /// rcgen rather than a file, because a private key in the repository trips a secret scanner,
-    /// and a transport test wants a real handshake rather than a real file. The certificate of
-    /// `ariadne/tests/fixtures/tls` holds the file rules instead.
-    struct Fixture {
-        chain: Vec<rustls::pki_types::CertificateDer<'static>>,
-        key: rustls::pki_types::PrivateKeyDer<'static>,
-    }
-
-    fn fixture() -> &'static Fixture {
-        static MADE: OnceLock<Fixture> = OnceLock::new();
-        MADE.get_or_init(|| {
-            let key = rcgen::KeyPair::generate().unwrap();
-            let mut params =
-                rcgen::CertificateParams::new(vec![String::from("example.test")]).unwrap();
-            params.distinguished_name = rcgen::DistinguishedName::new();
-            let certificate = params.self_signed(&key).unwrap();
-            Fixture {
-                chain: vec![certificate.der().clone()],
-                key: rustls::pki_types::PrivateKeyDer::Pkcs8(key.serialize_der().into()),
-            }
-        })
-    }
-
     /// The configuration a listener serves in a test, through the public builder.
     fn served() -> Live {
-        let made = fixture();
-        let certified = CertifiedKey::from_der(
-            made.chain.clone(),
-            made.key.clone_key(),
-            &rustls::crypto::ring::default_provider(),
-        )
-        .unwrap();
-        Arc::new(ArcSwap::from_pointee(server_config(certified).unwrap()))
-    }
-
-    /// A client that trusts the fixture certificate and offers what the argument says.
-    ///
-    /// The certificate is self-signed, so the leaf is the trust anchor as well.
-    fn client_config(alpn: &[&[u8]]) -> Arc<rustls::ClientConfig> {
-        let mut roots = rustls::RootCertStore::empty();
-        roots.add(fixture().chain[0].clone()).unwrap();
-        let mut config = rustls::ClientConfig::builder_with_provider(Arc::new(
-            rustls::crypto::ring::default_provider(),
-        ))
-        .with_safe_default_protocol_versions()
-        .unwrap()
-        .with_root_certificates(roots)
-        .with_no_client_auth();
-        config.alpn_protocols = alpn.iter().map(|name| name.to_vec()).collect();
-        Arc::new(config)
-    }
-
-    /// The name the fixture certificate carries.
-    fn server_name() -> rustls::pki_types::ServerName<'static> {
-        rustls::pki_types::ServerName::try_from("example.test").unwrap()
+        Arc::new(ArcSwap::from_pointee(server_config(certified()).unwrap()))
     }
 
     fn query_bytes(id: u16, name: &[u8]) -> Vec<u8> {
