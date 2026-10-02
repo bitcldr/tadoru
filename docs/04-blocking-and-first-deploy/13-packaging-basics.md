@@ -91,7 +91,7 @@ PrivateDevices=true
 ProtectKernelTunables=true
 ProtectKernelModules=true
 ProtectControlGroups=true
-RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX AF_NETLINK
+RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX
 RestrictNamespaces=true
 RestrictSUIDSGID=true
 LockPersonality=true
@@ -150,6 +150,12 @@ under `systemd-run`, with the family and without it. The job fails where the res
 works. A red build there is the instruction to take the line out, and to take its
 test out with it. The question belongs to glibc rather than to this code, so glibc is what gets
 asked.
+
+The first run that reached the step, on 2026-10-02, answered "not needed". Resolution worked with
+the family and without it. glibc asks for a netlink socket to sort its answer, and it falls back
+when the socket is refused. So the family left the unit and its test. The step now fails the other
+way: where resolution works only with the family, the unit breaks the fetch, and the family comes
+back.
 
 `Type=simple` rather than `notify`. A notify unit needs the binary to speak the systemd protocol,
 which is a dependency and a message to get right. What it buys is systemd knowing the moment the
@@ -406,8 +412,8 @@ already do: a job that takes an hour does not run on a push.
       revision in the past does not make it fail, and neither does a blocklist serving no rules.
       Both add a clause to the line instead.
 - [x] `packaging/ariadne.service`, with both roots in `ReadWritePaths`, the platform defaults on the
-      command line, and `RuntimeDirectory`. It also allows `AF_NETLINK`, without which a blocklist
-      fetch cannot resolve the name of a list server.
+      command line, and `RuntimeDirectory`. It allowed `AF_NETLINK` for the name resolution of a
+      blocklist fetch, until the workflow showed that resolution works without it.
 - [x] `packaging/Dockerfile`, multi-stage, distroless, numbered user, one `/data` volume, and the
       health check. The runtime directory moved out of the volume, and the Spec section above says
       why. `.dockerignore` lands with it. Each `fuzz/` directory is its own cargo workspace, so the
