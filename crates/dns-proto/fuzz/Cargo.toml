@@ -78,3 +78,10 @@ path = "fuzz_targets/canonical_write.rs"
 test = false
 doc = false
 bench = false
+
+[[bin]]
+name = "freshness"
+path = "fuzz_targets/freshness.rs"
+test = false
+doc = false
+bench = false

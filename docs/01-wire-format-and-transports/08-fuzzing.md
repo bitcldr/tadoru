@@ -56,6 +56,7 @@ poisons whatever caches the value downstream.
 | `client_subnet_parse` | `ClientSubnet::parse` on arbitrary bytes: an option that reads writes back to exactly its input, because the reader refuses every form the writer would change (`05-recursive-resolver/08-ecs.md`) | done |
 | `extended_error_parse` | `ExtendedError::parse` on arbitrary bytes: an option that reads writes back to exactly its input. The same bytes as the one option of an OPT record leave the message readable and read the same through `Edns::extended_errors` (`07-dnssec-validation/06-extended-dns-errors.md`) | done |
 | `canonical_write` | `RData::write_canonical`, with the type from the first two input bytes. It never panics. A parsed canonical form writes the same bytes again. A listed name in another case writes the same bytes (`07-dnssec-validation/02-signature-validation.md`) | done |
+| `freshness` | `dns_proto::freshness`, the cache lifetime of a DoH answer read from its octets. It never panics. Where `Message::parse` reads the input, it equals the lifetime the parsed records give (`08-encrypted-transports/02-doh.md`) | done |
 | `pipeline`      | `DnsService::handle` with the transport and the server's UDP limit taken from the input: a dropped query writes nothing, an answer parses, echoes the id and the question, and fits the budget | done |
 | `read_line`     | One line of a blocklist, in each of the formats the reader knows: a rule or a refusal, and never a panic                                                        | done           |
 | `artifact_decode` | A compiled artifact's bytes: the decoder either gives a revision or refuses, and a checksum mismatch never reads past the buffer                              | done           |
@@ -65,9 +66,10 @@ poisons whatever caches the value downstream.
 | `signature_check` | The DNSSEC check on a reply, at a time from the first four bytes. It never panics. No set passes `per_set` crypto calls, and no resolution passes `calls` or `failures` (`07-dnssec-validation/02-signature-validation.md`) | done |
 | `plan_denial` | The planner of NSEC and NSEC3 proofs, with the claim from the first byte and the evidence from a reply. It never panics, names three sets at most, and never passes the hash bound (`07-dnssec-validation/03-denial-of-existence.md`) | done |
 
-The targets live with the crate they fuzz: `crates/dns-proto/fuzz/` for the first
-six, then `crates/pipeline/fuzz/`, `crates/blocklist/fuzz/`, `crates/zone/fuzz/` and
-`crates/resolver/fuzz/`. Each is its own cargo workspace. They are split because the
+The targets live with the crate they fuzz: `crates/dns-proto/fuzz/` for the
+targets of the wire format, then `crates/pipeline/fuzz/`, `crates/blocklist/fuzz/`,
+`crates/cache/fuzz/`, `crates/zone/fuzz/` and `crates/resolver/fuzz/`. The table says
+which crate each target reads. Each is its own cargo workspace. They are split because the
 crate map forbids `dns-proto` from depending on `pipeline`, and a fuzz crate that
 reached across would invert that.
 
