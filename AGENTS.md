@@ -99,8 +99,8 @@ Notes:
   answer the comment and wait for a new `lgtm`.
   A formal approval counts where GitHub allows one. Any other comment, and silence, are not
   approval.
-- If the maintainer merges the PR, skip the squash-merge of step 7. Pull `main`, tick the task,
-  and start the next task.
+- A merge by the maintainer is approval too, with or without a comment. Then skip the
+  squash-merge of step 7. Pull `main`, tick the task, and start the next task.
 - A PR closed without a merge is a rejection. Stop, and ask what to do.
 - One PR is open at a time. The next task starts from `main` after the merge.
 - A trivial edit (a typo, comment wording, formatting) skips the Codex review. It
