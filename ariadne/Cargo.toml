@@ -63,5 +63,9 @@ workspace = true
 
 [dev-dependencies]
 tempfile.workspace = true
+# A DNS over TLS client and its certificates, for the tests that a TLS address of the listener
+# set answers.
+tokio-rustls.workspace = true
+rcgen.workspace = true
 # The signed root of `resolver::testing`, for the tests of the anchor task.
 resolver = { workspace = true, features = ["test-signing"] }

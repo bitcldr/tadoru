@@ -68,6 +68,7 @@ impl AnswerIdentity {
             store_clients: _,
             blocking: _,
             recursion: _,
+            encrypted_recursion: _,
             rates: _,
             subnets,
             max_resolutions: _,

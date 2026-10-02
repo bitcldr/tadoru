@@ -1297,6 +1297,9 @@ fn build_settings(snapshot: &config::Snapshot, walking: &Walking) -> pipeline::S
             entries: std::sync::Arc::new(blocking.entries().clone()),
         },
         recursion,
+        // The list of the encrypted transports, from `node.toml` for the same reason
+        // (`08-encrypted-transports/01-dot.md`).
+        encrypted_recursion: snapshot.node.encrypted_recursion().clone(),
         // From `server.toml`, unlike the list above it, because it is about answers rather than
         // about the networks this machine is plugged into. A cluster shares it
         // (`04-blocking-and-first-deploy/11-first-deploy-safety.md`).
@@ -1394,10 +1397,10 @@ fn cache_policy(settings: &config::Server) -> (TtlLimits, cache::StaleLimits, us
 /// served a moment later.
 /// The refusals that belong to this node rather than to a generation.
 ///
-/// Each reads a node-local setting. `api_listen` is refused whatever it says, until
-/// the transports carry TLS (ADR-018). `tls_listen` is refused until its listener is built. And a
-/// `[[forward]]` whose destination is one of this machine's own listeners is refused, because a query for that suffix would come back here and wait for
-/// itself (`04-blocking-and-first-deploy/12-reverse-forwarding.md`).
+/// Each reads a node-local setting. `api_listen` is refused whatever it says, until the
+/// transports carry TLS (ADR-018). And a `[[forward]]` whose destination is one of this
+/// machine's own listeners is refused, because a query for that suffix would come back here and
+/// wait for itself (`04-blocking-and-first-deploy/12-reverse-forwarding.md`).
 ///
 /// Neither can refuse a generation. `server.toml` is shared and every node runs the same copy, while
 /// `listen` and `api_listen` are node-local (`00-project/05-storage-layout.md`). So the next node's
@@ -1415,14 +1418,6 @@ pub(crate) fn node_refusals(
 ) -> Result<(), String> {
     if let Some(address) = node.api_listen() {
         return Err(api::refuse_tcp_without_authentication(address));
-    }
-    // Until the TLS listener of `08-encrypted-transports/01-dot.md` lands. A setting the server
-    // accepts and does not serve is a phone that gets no answer and a log that says nothing.
-    if let Some(address) = node.tls_listen().first() {
-        return Err(format!(
-            "node.toml: tls_listen names {address}, and this build does not serve DNS over TLS \
-             yet. Remove tls_listen"
-        ));
     }
     not_held(node.outbound_addresses())?;
     config::cross_file::no_forward_points_here(config_root, server, node)
@@ -1495,10 +1490,13 @@ impl Reload {
         // runs the server. The command line runs as whoever typed it, and it binds nothing either.
         // The files are judged whenever they are named, so a bad file is a refused revision rather
         // than a failed handshake (`08-encrypted-transports/01-dot.md`).
-        if let Some(files) = snapshot.node.tls_files() {
-            certificates::load(files).map_err(|refused| refused.to_string())?;
-        }
-        self.listeners.bind_for(snapshot)
+        let certificate = snapshot
+            .node
+            .tls_files()
+            .map(certificates::load)
+            .transpose()
+            .map_err(|refused| refused.to_string())?;
+        self.listeners.bind_for(snapshot, certificate)
     }
 
     /// The settings for `snapshot`, with the recursive mode's store kept where its budget and its
@@ -1951,15 +1949,6 @@ mod tests {
             node_refusals(root, &server, &node).is_err(),
             "api_listen is refused whatever it says"
         );
-
-        // A TLS address is refused until its listener exists, rather than accepted and not served.
-        let (node, server) = checked(
-            "tls_listen = [\"127.0.0.1:8853\"]\ntls_certificate_file = \"/c.pem\"\n\
-             tls_private_key_file = \"/k.pem\"\n",
-            "# nothing\n",
-        );
-        let refusal = node_refusals(root, &server, &node).expect_err("tls_listen is refused");
-        assert!(refusal.contains("tls_listen"), "{refusal}");
     }
 
     /// A source address this machine does not hold is refused where the generation activates, and

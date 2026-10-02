@@ -251,7 +251,17 @@ pub struct Settings {
     ///
     /// Not behind an `Arc`, unlike the three tables below. It is a handful of ranges, so a
     /// revision copies less than a pointer's worth of indirection saves.
+    ///
+    /// A query over an encrypted transport reads [`Settings::encrypted_recursion`] instead.
+    /// [`Settings::recursion_for`] picks between the two.
     pub recursion: ariadne_core::Recursion,
+    /// Which clients this server does work for over TLS, HTTPS and QUIC
+    /// (`08-encrypted-transports/01-dot.md`).
+    ///
+    /// A separate list, so that opening it to a phone outside the house leaves UDP closed. An
+    /// encrypted transport needs the TCP or QUIC handshake first, which proves that the client
+    /// owns its address, so nobody can forge a source and use the answer as a reflection.
+    pub encrypted_recursion: ariadne_core::Recursion,
     /// How much one client inside that list can ask, and who is exempt
     /// (`05-recursive-resolver/07-rate-limiting.md`).
     pub rates: ariadne_core::RateLimits,
@@ -321,6 +331,18 @@ impl Settings {
     pub fn group_of(&self, client: ariadne_core::ClientId) -> &Group {
         let id = self.clients.group_of(client).unwrap_or_default();
         self.groups.at(id)
+    }
+
+    /// The recursion access list of a query that arrived over `transport`.
+    ///
+    /// Plain UDP and TCP read [`Settings::recursion`], and the encrypted transports read
+    /// [`Settings::encrypted_recursion`]. Every reader of the list asks here, so the rate limits
+    /// and the refusal cannot disagree about which list a query is under.
+    pub fn recursion_for(&self, transport: Transport) -> &ariadne_core::Recursion {
+        match transport {
+            Transport::Udp | Transport::Tcp => &self.recursion,
+            Transport::Tls | Transport::Https | Transport::Quic => &self.encrypted_recursion,
+        }
     }
 }
 
@@ -510,6 +532,7 @@ impl Default for Settings {
             store_clients: true,
             blocking: Blocking::default(),
             recursion: ariadne_core::Recursion::default(),
+            encrypted_recursion: ariadne_core::Recursion::default(),
             rates: ariadne_core::RateLimits::default(),
             subnets: ariadne_core::SubnetPolicy::default(),
             max_resolutions: DnsService::DEFAULT_MAX_RESOLUTIONS,
@@ -1265,7 +1288,7 @@ impl DnsService {
         out: &mut Vec<u8>,
     ) -> Option<Response> {
         let client = ctx.client.ip();
-        if !policy.settings.recursion.allows(client) {
+        if !policy.settings.recursion_for(ctx.transport).allows(client) {
             return None;
         }
         let over = self
@@ -2050,7 +2073,10 @@ impl DnsService {
         // from the same snapshot as everything else (`11-first-deploy-safety.md`). It decides two
         // things: whether a query that needs the cache or an upstream is answered at all, and
         // whether the answer says recursion is available.
-        let recursion = policy.settings.recursion.allows(ctx.client.ip());
+        let recursion = policy
+            .settings
+            .recursion_for(ctx.transport)
+            .allows(ctx.client.ip());
 
         // Who asked, once for the whole query. Both the policy below and the row further down
         // need it, and it used to be resolved inside the row: a group decides what a query is
@@ -18925,6 +18951,52 @@ mod tests {
                 },
             );
             service
+        }
+
+        /// A client outside `allow_recursion` and inside `encrypted_allow_recursion` is refused
+        /// over TCP and resolved over TLS. The list follows the transport the query arrived on,
+        /// and the plain list stays closed when the encrypted one opens
+        /// (`08-encrypted-transports/01-dot.md`).
+        #[tokio::test]
+        async fn the_encrypted_list_decides_a_query_over_tls() {
+            let (root, _) = fake_root().await;
+            let service = recursing(root);
+            let running = settings_of(&service);
+            service.reload(
+                2,
+                Settings {
+                    recursion: ariadne_core::Recursion::of(Vec::new()),
+                    encrypted_recursion: ariadne_core::Recursion::of(vec![
+                        ariadne_core::IpNet::parse("192.0.2.10/32").expect("a range"),
+                    ]),
+                    ..running
+                },
+            );
+            let over = |transport| {
+                let service = service.clone();
+                async move {
+                    let mut out = Vec::new();
+                    let ctx = QueryContext {
+                        client: SocketAddr::new(INSIDE.parse().expect("an address"), 53535),
+                        ..context(transport)
+                    };
+                    service
+                        .handle(&query("www.example.com"), ctx, &mut out)
+                        .await;
+                    Message::parse(&out).expect("a response").into_owned()
+                }
+            };
+
+            let plain = over(Transport::Tcp).await;
+            let encrypted = over(Transport::Tls).await;
+
+            assert_eq!(plain.rcode(), Rcode::REFUSED, "TCP read the encrypted list");
+            assert_eq!(encrypted.rcode(), Rcode::NOERROR, "TLS read the plain list");
+            assert_eq!(
+                encrypted.answers[0].rdata,
+                RData::A(std::net::Ipv4Addr::new(203, 0, 113, 7))
+            );
+            assert!(encrypted.flags.recursion_available(), "RA follows the list");
         }
 
         /// The same question with RD clear, which asks this server not to recurse.
