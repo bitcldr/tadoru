@@ -454,8 +454,17 @@ packaging test counts an address of `https_listen` and `http_listen` among its f
       its second. An untrusted peer of the plain listener gets a fixed `403 Forbidden` the moment
       it connects, and nothing it sends is parsed. Review found the first version letting hyper
       read its request first, which let a stranger hold a slot with a slow header.
-- [ ] `doh.sock` in the runtime root, with mode `0o660`, the removal of a stale file, and the
+- [x] `doh.sock` in the runtime root, with mode `0o660`, the removal of a stale file, and the
       refusal of a file that answers. A test runs a query through it with the header.
+      `https::bind_socket` is synchronous, for the preflight. It binds the socket inside a fresh
+      private directory of mode 0700, sets its mode, and renames it into place, the way the
+      management socket is claimed. So nobody but the server's user reaches it before its mode
+      is set, and nothing unlinks a live name. A stale file is replaced by that rename rather
+      than removed first. The private directory is one `mkdir` made, so nothing else that stands
+      at a name is touched. The probe of a live socket does not block, so a listener with a full
+      queue of connections cannot hang the preflight. `serve_socket_bound` holds the cap of 1000
+      connections and counts no client, because every peer is the proxy. Review found the window
+      before the mode, the blocking probe and a removal of whatever stood at the private name.
 - [ ] The listener set of `ariadne/src/listeners.rs` binds every HTTP listener in the preflight
       and serves it after the revision publishes.
 - [ ] The metrics and the packaging count.
