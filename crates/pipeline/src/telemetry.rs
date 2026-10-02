@@ -86,8 +86,15 @@ pub const ECS_RECEIVED: &str = "dns_ecs_received_total";
 /// direction is off. The answer to each says it covers every client.
 pub const ECS_IGNORED: &str = "dns_ecs_ignored_total";
 
-/// TCP connections open right now.
+/// TCP connections open right now, by `transport`: `tcp`, or `tls` for DNS over TLS.
 pub const TCP_CONNECTIONS: &str = "dns_tcp_connections_open";
+
+/// DNS over TLS handshakes that did not finish, by `reason`: `timeout`, `protocol` or `eof`
+/// (`08-encrypted-transports/01-dot.md`).
+pub const TLS_HANDSHAKE_FAILURES: &str = "dns_tls_handshake_failures_total";
+
+/// The Unix time at which the leaf certificate of DNS over TLS expires.
+pub const TLS_CERTIFICATE_EXPIRY: &str = "dns_tls_certificate_expiry_seconds";
 
 /// TCP connections refused because the server is at its limit.
 pub const TCP_REFUSED: &str = "dns_tcp_connections_refused_total";
@@ -196,6 +203,8 @@ mod tests {
         TRUNCATED,
         TCP_CONNECTIONS,
         TCP_REFUSED,
+        TLS_HANDSHAKE_FAILURES,
+        TLS_CERTIFICATE_EXPIRY,
         LISTENER_ERRORS,
         REFUSED,
         FORWARD_FAILURES,
@@ -222,6 +231,7 @@ mod tests {
         MALFORMED,
         TRUNCATED,
         TCP_REFUSED,
+        TLS_HANDSHAKE_FAILURES,
         LISTENER_ERRORS,
         REFUSED,
         FORWARD_FAILURES,
@@ -258,6 +268,7 @@ mod tests {
         assert!(!CLOCK_STATE.ends_with("_total"));
         assert!(!NTA_ACTIVE.ends_with("_total"));
         assert!(!TRUST_ANCHOR_KEYS.ends_with("_total"));
+        assert!(!TLS_CERTIFICATE_EXPIRY.ends_with("_total"));
         // A histogram carries its unit instead.
         assert!(QUERY_DURATION.ends_with("_seconds"));
     }
