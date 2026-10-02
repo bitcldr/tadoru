@@ -205,7 +205,8 @@ publisher changed something, so it does not run on a push.
 
 Fuzzing needs nightly and runs from the crate that owns the target:
 `crates/dns-proto/` for the wire format, `crates/pipeline/` for the request
-pipeline, and likewise for `blocklist`, `cache`, `zone` and `resolver`. Each has its own
+pipeline, `crates/server/` for a DNS over HTTPS request, and likewise for `blocklist`, `cache`,
+`zone` and `resolver`. Each has its own
 `fuzz/` cargo workspace.
 
 ```bash
@@ -226,7 +227,7 @@ parses.
 Targets in `dns-proto`: `name_parse`, `rdata_parse`, `header_parse`,
 `record_parse`, `message_parse`, `write_within`, `client_subnet_parse`, `extended_error_parse`,
 `canonical_write`, `freshness`. In
-`pipeline`: `pipeline`. In
+`pipeline`: `pipeline`. In `server`: `doh_request`. In
 `blocklist`: `read_line` and `artifact_decode`. In `cache`: `snapshot_decode`. In `zone`:
 `zone_read`. In `resolver`: `step_read`,
 `signature_check` and `plan_denial`. See
