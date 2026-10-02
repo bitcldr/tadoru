@@ -113,6 +113,14 @@ curl -s --unix-socket $S \
     "serving": 1,
     "sources": 2
   },
+  "certificates": [
+    {
+      "expires_at": 1789900000,
+      "file": "/etc/letsencrypt/live/dns.example.net/fullchain.pem",
+      "ok": false,
+      "state": "expires_soon"
+    }
+  ],
   "clock": {
     "floor": 1788998400,
     "grace": true,
@@ -1689,6 +1697,23 @@ What the cache holds at one name, and which labels below it hold something.
 | `tailored` | array of [`TailoredEntry`](#schema-tailoredentry) | yes |  |
 | `totals` | [`CacheTotals`](#schema-cachetotals) | yes |  |
 
+<a id="schema-certificatehealth"></a>
+
+### CertificateHealth
+
+One certificate that DNS over TLS serves.
+
+The server reads the files again every hour, so a certificate that certbot renews reaches the
+listeners without a revision. A dashboard alerts on `ok` going false.
+
+| Field | Type | Required | Description |
+| --- | --- | --- | --- |
+| `expires_at` | integer | yes | When the certificate that serves now expires, in seconds since the Unix epoch. |
+| `file` | string | yes | The certificate file that `node.toml` names. |
+| `ok` | boolean | yes | Whether `state` is `ok`. |
+| `problem` | string | no | Why the last hourly read of the files was refused. The certificate before it keeps serving. Absent where the last read worked. |
+| `state` | string | yes | `ok`, `expires_soon` inside 14 days, `reload_failed` where the last hourly read of the files was refused, or `expired`. Where two hold, the word is the first of `expired`, `reload_failed` and `expires_soon`. |
+
 <a id="schema-changeaccount"></a>
 
 ### ChangeAccount
@@ -1922,6 +1947,7 @@ Whether the server is answering, and what it is answering with.
 | --- | --- | --- | --- |
 | `blocking` | [`BlockingHealth`](#schema-blockinghealth) | no |  |
 | `blocking_disabled` | [`BlockingState`](#schema-blockingstate) | no |  |
+| `certificates` | array of [`CertificateHealth`](#schema-certificatehealth) | no | Each certificate that DNS over TLS serves. Absent where `node.toml` names no certificate files. |
 | `clock` | [`ClockHealth`](#schema-clockhealth) | no |  |
 | `dnssec` | [`DnssecHealth`](#schema-dnssechealth) | no |  |
 | `last_failure` | [`Failure`](#schema-failure) | no |  |

@@ -117,11 +117,16 @@ pub(crate) struct Admission {
 }
 
 impl Admission {
-    /// Hold the client's permit and the listener's slot together.
-    pub(crate) fn new(client: pipeline::rate::Permit, slot: OwnedSemaphorePermit) -> Self {
+    /// Hold the client's permit and the listener's slot together. `transport` is the label the
+    /// gauge of open connections counts this one under.
+    pub(crate) fn new(
+        client: pipeline::rate::Permit,
+        slot: OwnedSemaphorePermit,
+        transport: &'static str,
+    ) -> Self {
         Self {
             _client: client,
-            _slot: Counted::new(slot),
+            _slot: Counted::new(slot, transport),
         }
     }
 }
@@ -286,7 +291,7 @@ where
         // The gauge and the two permits are held by one value and released when it
         // drops. A cancelled connection runs no more code, so a release written
         // after the await would not happen at all.
-        let admission = Admission::new(admitted, permit);
+        let admission = Admission::new(admitted, permit, transport);
         // Finished connections are reaped here rather than awaited. Without this
         // the set grows for the life of the listener, which is the leak a
         // `JoinSet` introduces if nothing ever takes from it.
@@ -304,18 +309,25 @@ where
 struct Counted {
     /// Dropped with this value, which is what gives the slot back.
     _permit: OwnedSemaphorePermit,
+    /// The `transport` label of the gauge, `tcp` or `tls`. The name of the gauge stays
+    /// `dns_tcp_connections_open` for both, because a dashboard reads it, and a DoT connection is
+    /// a TCP connection (`08-encrypted-transports/01-dot.md`).
+    transport: &'static str,
 }
 
 impl Counted {
-    fn new(permit: OwnedSemaphorePermit) -> Self {
-        gauge!(telemetry::TCP_CONNECTIONS).increment(1.0);
-        Self { _permit: permit }
+    fn new(permit: OwnedSemaphorePermit, transport: &'static str) -> Self {
+        gauge!(telemetry::TCP_CONNECTIONS, "transport" => transport).increment(1.0);
+        Self {
+            _permit: permit,
+            transport,
+        }
     }
 }
 
 impl Drop for Counted {
     fn drop(&mut self) {
-        gauge!(telemetry::TCP_CONNECTIONS).decrement(1.0);
+        gauge!(telemetry::TCP_CONNECTIONS, "transport" => self.transport).decrement(1.0);
     }
 }
 
@@ -1073,6 +1085,7 @@ mod tests {
         let admission = Admission::new(
             service.admit_connection(client_address.ip()).unwrap(),
             Arc::clone(&slots).try_acquire_owned().unwrap(),
+            "tcp",
         );
 
         let (mut client, server) = tokio::io::duplex(64 * 1024);
@@ -1126,6 +1139,7 @@ mod tests {
         let admission = Admission::new(
             service.admit_connection(client_address.ip()).unwrap(),
             Arc::clone(&slots).try_acquire_owned().unwrap(),
+            "tcp",
         );
         let (closing, closed) = tokio::sync::oneshot::channel::<()>();
         let (release, released) = tokio::sync::oneshot::channel::<()>();
