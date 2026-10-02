@@ -697,7 +697,7 @@ impl Iteration {
                 .await;
             let (back, next) = match stepped {
                 Ok(stepped) => stepped,
-                Err(late) => return (late, Err(PrimingError::DeadlineSpent)),
+                Err(late) => return (*late, Err(PrimingError::DeadlineSpent)),
             };
             chase = back;
             let asked = match next {
