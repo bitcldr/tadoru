@@ -181,9 +181,14 @@ fuzz_target!(|data: &[u8]| {
     // A wildcard owner can answer a name no line wrote about that name directly, so this check
     // is only safe where the file holds none. Whether a wildcard answers a given name correctly
     // is what the zone crate's own unit tests hold to RFC 4592, not this fuzz target.
+    //
+    // A `*` label anywhere in an owner counts, not only the first. `a.b.*.iot.home.arpa.` makes
+    // `*.iot.home.arpa.` an empty non-terminal, which RFC 4592 section 4.9 makes a wildcard
+    // with no data, so a name no line wrote answers NODATA. The scheduled run found it
+    // (`regressions/zone_read/wildcard-in-the-middle`).
     let has_wildcard = owners
         .keys()
-        .any(|owner| owner.labels().next() == Some(b"*".as_slice()));
+        .any(|owner| owner.labels().any(|label| label == b"*".as_slice()));
     if let Some(absent) = Name::from_text(&absent) {
         if !has_wildcard && !owners.keys().any(|owner| owner.is_subdomain_of(&absent)) {
             assert_eq!(
