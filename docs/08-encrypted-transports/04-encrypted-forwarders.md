@@ -742,7 +742,8 @@ The `protocol` label of the existing upstream metrics now also reads `tls`, `htt
       upstream answer, and the client side is named here. RFC 8310 gains a row, at `partial`, and
       this file owns it. The part on fallback lists what landed, the extension and the parts that
       did not. RFC 7250 gains a row at `planned`. RFC 7858 records the client part in the file
-      that owns its row.
+      that owns its row, `01-dot.md`, and moves to `done` with it, because the server part is
+      complete there.
 - [ ] The live check: each cell of the operator table answers `example.com A` from a running
       server. The query log shows the answer, and the upstream metrics show the protocol.
 - [ ] Encrypted destinations in `[[forward]]` (needs `ariadne_core::Forward` to hold a
