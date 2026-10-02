@@ -28,9 +28,10 @@ hyper-util.workspace = true
 http-body-util.workspace = true
 bytes.workspace = true
 ariadne-core.workspace = true
+# The cache lifetime of a DoH answer, read from its octets (`dns_proto::freshness`).
+dns-proto.workspace = true
 
 [dev-dependencies]
-dns-proto.workspace = true
 # A certificate for the TLS tests, made in the test rather than read from a file, because a key
 # in the repository trips a secret scanner.
 rcgen.workspace = true

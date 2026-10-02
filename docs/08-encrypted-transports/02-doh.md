@@ -413,8 +413,10 @@ packaging test counts an address of `https_listen` and `http_listen` among its f
       with `Allow`. Every shutdown is bounded at 10 seconds now, and the `ConnectionGate` of
       feature 07 joins that bound with its later tasks. The certificate of a revision reaches
       this listener with the listener-set task.
-- [ ] The response headers. A test holds `max-age` to the smallest TTL of a three-record answer,
-      to the SOA rule for NXDOMAIN, and to 0 for SERVFAIL. Every 200 carries `private`.
+- [x] The response headers. A test holds `max-age` to the smallest TTL of a three-record answer,
+      to the SOA rule for NXDOMAIN, and to 0 for SERVFAIL. Every 200 carries `private`. The one
+      builder of a 200 sets the header, so no answer leaves without it, and the HTTP/2 test holds
+      the lifetime of a served answer as well. `server` gains `dns-proto` as a dependency for it.
 - [ ] The rate-limit refusal closes the connection. A test holds HTTP/1.1 to `Connection: close`
       and HTTP/2 to a GOAWAY after the answer.
 - [ ] The bound of the graceful shutdown. A raw HTTP/2 peer reads every answer but never
