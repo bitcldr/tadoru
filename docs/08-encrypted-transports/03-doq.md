@@ -261,9 +261,8 @@ does not wait for it (`tokio` 1.53.1, `sync/watch.rs`). A slow receiver then kee
 certificate on QUIC after DoT and DoH changed. The rebuild also gets no signal of the install.
 
 A client that offers no ALPN, or only other tokens, fails the handshake, by RFC 9001 section 8.1.
-This differs from DoT, where a client without ALPN is served. A test holds the refusal. If rustls
-does not refuse a missing ALPN under QUIC, `quic.rs` reads the agreed protocol after the
-handshake and closes the connection.
+This differs from DoT, where a client without ALPN is served. rustls refuses a missing token under
+QUIC by itself, with the alert `no_application_protocol`, and a test holds the refusal.
 
 ### Why 0-RTT stays off
 
@@ -464,8 +463,10 @@ each, the budget allows 100000 queries in flight. The rate limits of
       holds that a client at its cap gets a Retry and then a refusal, with no handshake. The tests
       read the counters, so `dns_quic_connections_refused_total` (`budget` and `client`),
       `dns_quic_retries_total` and `dns_quic_handshake_failures_total` landed here.
-- [ ] A client that offers no ALPN, and a client that offers `h3` to a DoQ endpoint, fail the
-      handshake. A test holds both.
+- [x] A client that offers no ALPN, and a client that offers `h3` to a DoQ endpoint, fail the
+      handshake. A test holds both. rustls refuses a missing token under QUIC by itself, with the
+      alert `no_application_protocol`, so `quic.rs` needs no check after the handshake. The test
+      reads the close code, 0x0178, and the `protocol` count of the failed handshakes.
 - [ ] `crates/server/src/doq.rs`: one stream per query, the frame check and the four pipeline
       results. A test runs a query over a quinn client against the fixture certificate, and the
       answer carries ID 0.
