@@ -1,4 +1,5 @@
-//! Transport adapters: UDP, TCP and DNS over TLS now, DoH and DoQ later in phase 08.
+//! Transport adapters: UDP, TCP, DNS over TLS and DNS over HTTPS now, DNS over QUIC later in
+//! phase 08.
 //!
 //! An adapter reads bytes from a socket, calls `pipeline::DnsService`, and writes
 //! the answer back. No DNS logic lives here. What differs between transports is
@@ -19,6 +20,7 @@ use pipeline::telemetry;
 use tracing::{debug, warn};
 
 pub mod https;
+pub mod quic;
 pub mod tcp;
 #[cfg(test)]
 mod testing;

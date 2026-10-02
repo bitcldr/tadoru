@@ -97,22 +97,48 @@ enum Certificate {
     },
 }
 
-/// The TLS configurations of one certificate: one for DoT and one for DoH. They differ in ALPN,
-/// and each has its own ticket keys and session cache, so no ticket of one listener resumes on the
-/// other (`08-encrypted-transports/02-doh.md`).
+/// The TLS configurations of one certificate: one each for DoT, DoH, DoQ and DoH3. They differ
+/// in ALPN, and the two of QUIC take TLS 1.3 alone. Each has its own ticket keys and session
+/// cache, so no ticket of one listener resumes on another (`08-encrypted-transports/02-doh.md`).
 struct Configurations {
     dot: Arc<rustls::ServerConfig>,
     doh: Arc<rustls::ServerConfig>,
+    quic: Quic,
+}
+
+/// The two QUIC configurations of one certificate, in the form quinn takes.
+#[derive(Clone)]
+struct Quic {
+    doq: Arc<quinn::crypto::rustls::QuicServerConfig>,
+    http3: Arc<quinn::crypto::rustls::QuicServerConfig>,
+}
+
+impl Quic {
+    /// The configuration an endpoint of `protocol` serves.
+    fn of(&self, protocol: server::quic::Protocol) -> Arc<quinn::crypto::rustls::QuicServerConfig> {
+        match protocol {
+            server::quic::Protocol::Doq => self.doq.clone(),
+            server::quic::Protocol::Http3 => self.http3.clone(),
+        }
+    }
 }
 
 impl Configurations {
-    /// Both configurations from one key. The key passed the checks of `certificates.rs`, so what
+    /// Every configuration from one key. The key passed the checks of `certificates.rs`, so what
     /// fails here is rustls itself, such as a ticketer it cannot make.
     fn of(key: rustls::sign::CertifiedKey) -> Result<Self, String> {
         let failed = |error: rustls::Error| format!("cannot build the TLS configuration: {error}");
+        let quic = |protocol| {
+            server::quic::crypto(key.clone(), protocol)
+                .map_err(|error| format!("cannot build the QUIC TLS configuration: {error}"))
+        };
         Ok(Self {
             dot: Arc::new(server::tls::server_config(key.clone()).map_err(failed)?),
-            doh: Arc::new(server::https::server_config(key).map_err(failed)?),
+            doh: Arc::new(server::https::server_config(key.clone()).map_err(failed)?),
+            quic: Quic {
+                doq: quic(server::quic::Protocol::Doq)?,
+                http3: quic(server::quic::Protocol::Http3)?,
+            },
         })
     }
 }
@@ -144,12 +170,22 @@ struct Served {
     /// The pointers every TLS and HTTPS listener reads per handshake. A change of certificate is
     /// a store here, and no listener restarts for it.
     lives: Lives,
+    /// The QUIC configurations of this certificate, which an endpoint that starts later serves.
+    quic: Quic,
+    /// The QUIC endpoints that run. quinn holds its configuration inside the endpoint and reads
+    /// no pointer, so a change of certificate installs on each of them
+    /// (`08-encrypted-transports/03-doq.md`).
+    endpoints: Vec<server::quic::Live>,
 }
 
 impl Served {
-    fn store(&self, configurations: Configurations) {
+    fn store(&mut self, configurations: Configurations) {
         self.lives.dot.store(configurations.dot);
         self.lives.doh.store(configurations.doh);
+        self.quic = configurations.quic;
+        for endpoint in &self.endpoints {
+            endpoint.install(self.quic.of(endpoint.protocol()));
+        }
     }
 }
 
@@ -549,6 +585,8 @@ impl Listeners {
                             dot: Arc::new(ArcSwap::new(configurations.dot)),
                             doh: Arc::new(ArcSwap::new(configurations.doh)),
                         },
+                        quic: configurations.quic,
+                        endpoints: Vec::new(),
                     });
                 }
             },
@@ -1532,6 +1570,102 @@ mod tests {
             "the HTTPS configuration stayed"
         );
         assert_eq!(over_https(https).await, Some(http::StatusCode::OK));
+    }
+
+    /// A new certificate is installed on every QUIC endpoint that runs, so the next QUIC handshake
+    /// meets it. quinn reads no pointer, so this is the one path a QUIC endpoint has to it.
+    #[tokio::test]
+    async fn a_new_certificate_reaches_a_quic_endpoint() {
+        let (listeners, _stopping) = Listeners::new(
+            1232,
+            tokio::runtime::Handle::current(),
+            std::env::temp_dir(),
+        );
+        let service = DnsService::new();
+        let dir = tempfile::tempdir().unwrap();
+        let (first_chain, first_key) = placed_pair(dir.path(), 0);
+        let (second_chain, second_key) = placed_pair(dir.path(), 1);
+        let plain = free_address();
+        let https = free_address();
+
+        let first = serving_doh(1, plain, &[https], &[], false, &first_chain, &first_key);
+        listeners.bind_for(&first, loaded(&first)).unwrap();
+        listeners.commit(&first, &service);
+
+        // An endpoint of DoQ on the configuration served now, as the listener set registers one.
+        let protocol = server::quic::Protocol::Doq;
+        let tuning = server::quic::Tuning {
+            idle_timeout: std::time::Duration::from_secs(30),
+            max_streams: 100,
+            backlog: 256,
+        };
+        let endpoint = {
+            let mut served = match listeners.certificate.lock() {
+                Ok(served) => served,
+                Err(poisoned) => poisoned.into_inner(),
+            };
+            let served = served.as_mut().unwrap();
+            let config = server::quic::server_config(served.quic.of(protocol), tuning, protocol);
+            let endpoint =
+                quinn::Endpoint::server(config.clone(), "127.0.0.1:0".parse().unwrap()).unwrap();
+            served
+                .endpoints
+                .push(server::quic::Live::new(endpoint.clone(), protocol, config));
+            endpoint
+        };
+        let accepting = endpoint.clone();
+        tokio::spawn(async move {
+            while let Some(incoming) = accepting.accept().await {
+                tokio::spawn(async move {
+                    if let Ok(connection) = incoming.await {
+                        connection.closed().await;
+                    }
+                });
+            }
+        });
+        let address = endpoint.local_addr().unwrap();
+        assert_eq!(leaf_over_quic(address).await, Some(made(0).leaf.clone()));
+
+        let other = serving_doh(2, plain, &[https], &[], false, &second_chain, &second_key);
+        listeners.bind_for(&other, loaded(&other)).unwrap();
+        listeners.commit(&other, &service);
+        assert_eq!(leaf_over_quic(address).await, Some(made(1).leaf.clone()));
+        endpoint.close(quinn::VarInt::from_u32(0), b"");
+    }
+
+    /// The leaf a DoQ endpoint at this address presents, to a client that trusts both
+    /// certificates of [`made`].
+    async fn leaf_over_quic(
+        address: SocketAddr,
+    ) -> Option<rustls::pki_types::CertificateDer<'static>> {
+        let mut roots = rustls::RootCertStore::empty();
+        for which in 0..2 {
+            roots.add(made(which).leaf.clone()).unwrap();
+        }
+        let mut tls = rustls::ClientConfig::builder_with_provider(Arc::new(
+            rustls::crypto::ring::default_provider(),
+        ))
+        .with_protocol_versions(&[&rustls::version::TLS13])
+        .unwrap()
+        .with_root_certificates(roots)
+        .with_no_client_auth();
+        tls.alpn_protocols = vec![b"doq".to_vec()];
+        let quic = quinn::crypto::rustls::QuicClientConfig::try_from(tls).unwrap();
+        let mut client = quinn::Endpoint::client("127.0.0.1:0".parse().unwrap()).unwrap();
+        client.set_default_client_config(quinn::ClientConfig::new(Arc::new(quic)));
+        let connecting = client.connect(address, "dns.example.test").unwrap();
+        let connection = tokio::time::timeout(std::time::Duration::from_secs(5), connecting)
+            .await
+            .ok()?
+            .ok()?;
+        let leaf = connection
+            .peer_identity()?
+            .downcast::<Vec<rustls::pki_types::CertificateDer<'static>>>()
+            .ok()?
+            .first()
+            .cloned();
+        client.close(quinn::VarInt::from_u32(0), b"");
+        leaf
     }
 
     /// An address that moves from `listen` to `tls_listen` in one revision is refused, because
