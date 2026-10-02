@@ -104,6 +104,10 @@ pub struct ApiState {
     /// What the anchor task last knew about the root keys, which it publishes after each refresh.
     /// `None` where the state is built by hand, and then the `anchors` object is absent.
     pub anchors: Option<Arc<arc_swap::ArcSwap<ariadne_core::AnchorReport>>>,
+    /// What the listener set knows about each certificate of the TLS listeners, which it writes at
+    /// each revision and each hourly read (`08-encrypted-transports/01-dot.md`). `None` where the
+    /// state is built by hand, and then the `certificates` list is absent.
+    pub certificates: Option<Arc<arc_swap::ArcSwap<Vec<ariadne_core::CertificateReport>>>>,
 }
 
 /// The two things a report about blocking reads, both without a lock.
@@ -640,6 +644,7 @@ pub(crate) mod testing {
             clock: None,
             lifted: Arc::default(),
             anchors: None,
+            certificates: None,
         };
         (dir, state, manager, token)
     }
@@ -792,6 +797,7 @@ pub(crate) mod testing {
             clock: None,
             lifted: Arc::default(),
             anchors: None,
+            certificates: None,
         };
         (dir, state, manager, whole.expose().to_string(), writer)
     }

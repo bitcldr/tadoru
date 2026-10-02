@@ -57,6 +57,8 @@ rustls.workspace = true
 ring.workspace = true
 rustix.workspace = true
 thiserror.workspace = true
+# The expiry date of the leaf, for the health report and the expiry gauge (ADR-061).
+x509-parser.workspace = true
 
 [lints]
 workspace = true

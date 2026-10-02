@@ -70,9 +70,14 @@ enum Certificate {
     /// The files hold what is served now. The configuration stays, and so do its ticket keys, so
     /// no client pays a full handshake for a revision that changed something else.
     Same,
+    /// No preflight read the files of this revision, so the commit leaves the certificate and its
+    /// problem as they are. Only a commit whose candidate belongs to another revision gets this.
+    /// Review found that `Same` there cleared a refused hourly read that nothing had repeated.
+    Unread,
     /// The files changed, and this configuration replaces the one served.
     New {
         content: [u8; 32],
+        expires: std::time::SystemTime,
         configuration: Arc<rustls::ServerConfig>,
     },
 }
@@ -88,6 +93,12 @@ struct Candidate {
 struct Served {
     /// The digest of the files it came from, which the next preflight compares.
     content: [u8; 32],
+    /// The certificate file of the revision that serves it, for the health report.
+    file: std::path::PathBuf,
+    /// When its leaf expires.
+    expires: std::time::SystemTime,
+    /// Why the last hourly read of the files failed. `None` after a read that worked.
+    problem: Option<String>,
     /// The pointer every TLS listener reads per handshake. A change of certificate is a store
     /// here, and no listener restarts for it.
     live: server::tls::Live,
@@ -119,6 +130,9 @@ pub struct Listeners {
     /// Written by the commit alone, so the preflight that compares against it and the commit
     /// that replaces it see the same value: the write path holds its lock across both.
     certificate: Mutex<Option<Served>>,
+    /// What the health report reads about the certificate, which every change above writes.
+    /// Empty while no revision names the files.
+    report: Arc<ArcSwap<Vec<ariadne_core::CertificateReport>>>,
     /// Where listener tasks are started.
     ///
     /// Held rather than taken from the ambient runtime, because the caller is the
@@ -142,6 +156,7 @@ impl Listeners {
                 prepared: Mutex::new(None),
                 running: Mutex::new(HashMap::new()),
                 certificate: Mutex::new(None),
+                report: Arc::default(),
                 runtime,
                 stopped,
             }),
@@ -247,6 +262,7 @@ impl Listeners {
             .map_err(|error| format!("cannot build the TLS configuration: {error}"))?;
         Ok(Certificate::New {
             content: loaded.content,
+            expires: loaded.expires,
             configuration: Arc::new(configuration),
         })
     }
@@ -294,13 +310,17 @@ impl Listeners {
                     addresses = sockets.len(),
                     "gave back sockets bound for a change that was refused"
                 );
-                (Vec::new(), Certificate::Same)
+                (Vec::new(), Certificate::Unread)
             }
-            None => (Vec::new(), Certificate::Same),
+            None => (Vec::new(), Certificate::Unread),
         };
 
         // Before the listeners, so a new TLS listener starts on the certificate of this revision.
-        let live = self.publish(certificate);
+        let file = snapshot
+            .node
+            .tls_files()
+            .map(|files| files.certificate().to_path_buf());
+        let live = self.publish(certificate, file);
 
         let mut running = match self.running.lock() {
             Ok(running) => running,
@@ -359,34 +379,85 @@ impl Listeners {
     }
 
     /// Put the certificate of a revision in force, and return the pointer the TLS listeners read.
-    fn publish(&self, certificate: Certificate) -> Option<server::tls::Live> {
+    ///
+    /// `file` is the certificate file the revision names. The preflight read it, so a problem
+    /// that an hourly read left behind is over.
+    fn publish(
+        &self,
+        certificate: Certificate,
+        file: Option<std::path::PathBuf>,
+    ) -> Option<server::tls::Live> {
         let mut served = match self.certificate.lock() {
             Ok(served) => served,
             Err(poisoned) => poisoned.into_inner(),
         };
-        match certificate {
+        match (certificate, file) {
             // No TLS listener runs after this revision, so nothing reads the pointer.
-            Certificate::Unnamed => *served = None,
-            Certificate::Same => {}
-            Certificate::New {
-                content,
-                configuration,
-            } => match served.as_mut() {
+            (Certificate::Unnamed, _) | (_, None) => *served = None,
+            (Certificate::Unread, Some(_)) => {}
+            (Certificate::Same, Some(file)) => {
+                if let Some(current) = served.as_mut() {
+                    current.file = file;
+                    current.problem = None;
+                }
+            }
+            (
+                Certificate::New {
+                    content,
+                    expires,
+                    configuration,
+                },
+                Some(file),
+            ) => match served.as_mut() {
                 // A store rather than a new pointer, so the listeners that run keep reading
                 // it and the next handshake meets the new certificate.
                 Some(current) => {
                     current.live.store(configuration);
                     current.content = content;
+                    current.file = file;
+                    current.expires = expires;
+                    current.problem = None;
                 }
                 None => {
                     *served = Some(Served {
                         content,
+                        file,
+                        expires,
+                        problem: None,
                         live: Arc::new(ArcSwap::new(configuration)),
                     });
                 }
             },
         }
+        self.report_on(served.as_ref());
         served.as_ref().map(|served| Arc::clone(&served.live))
+    }
+
+    /// Write what the health report and the expiry gauge read, from what is served now.
+    ///
+    /// The gauge keeps its last value after the files leave the configuration, because the
+    /// exporter has no way to drop one series. The health report is what says no certificate
+    /// serves.
+    fn report_on(&self, served: Option<&Served>) {
+        let report = served.map(|served| ariadne_core::CertificateReport {
+            file: served.file.clone(),
+            expires: served.expires,
+            problem: served.problem.clone(),
+        });
+        if let Some(report) = &report {
+            let seconds = report
+                .expires
+                .duration_since(std::time::UNIX_EPOCH)
+                .map_or(0, |since| since.as_secs());
+            #[allow(clippy::cast_precision_loss)]
+            metrics::gauge!(pipeline::telemetry::TLS_CERTIFICATE_EXPIRY).set(seconds as f64);
+        }
+        self.report.store(Arc::new(report.into_iter().collect()));
+    }
+
+    /// What the health report reads about the certificate, which this set keeps current.
+    pub fn certificate_report(&self) -> Arc<ArcSwap<Vec<ariadne_core::CertificateReport>>> {
+        Arc::clone(&self.report)
     }
 
     /// Read the certificate files of the running revision again, and serve them where their
@@ -407,19 +478,20 @@ impl Listeners {
     /// them stores what it read at its commit, after this store. If certbot wrote between the
     /// two reads, the older content serves until the next hour.
     pub fn reload_certificate(&self, live: &config::Live) -> Result<bool, String> {
-        match read_certificate(live)? {
-            Some((revision, loaded)) => self.store_certificate(live, revision, loaded),
+        match read_certificate(live) {
+            Some((revision, read)) => self.store_certificate(live, revision, read),
             None => Ok(false),
         }
     }
 
     /// The second half of [`Listeners::reload_certificate`]: store what the files of `revision`
-    /// hold, if that revision still runs and the content changed.
+    /// hold, if that revision still runs and the content changed. A read that failed is stored
+    /// as the problem of the certificate that keeps serving.
     fn store_certificate(
         &self,
         live: &config::Live,
         revision: u64,
-        loaded: certificates::Loaded,
+        read: Result<certificates::Loaded, String>,
     ) -> Result<bool, String> {
         live.while_current(|current| {
             if current.revision != revision {
@@ -431,17 +503,25 @@ impl Listeners {
             };
             // No certificate is served before the first commit, and that commit reads the files
             // itself.
-            let Some(served) = served.as_mut() else {
+            let Some(current) = served.as_mut() else {
                 return Ok(false);
             };
-            if served.content == loaded.content {
-                return Ok(false);
-            }
-            let configuration = server::tls::server_config(loaded.key)
-                .map_err(|error| format!("cannot build the TLS configuration: {error}"))?;
-            served.live.store(Arc::new(configuration));
-            served.content = loaded.content;
-            Ok(true)
+            let outcome = match read {
+                Err(problem) => Err(problem),
+                Ok(loaded) if loaded.content == current.content => Ok(false),
+                Ok(loaded) => match server::tls::server_config(loaded.key) {
+                    Ok(configuration) => {
+                        current.live.store(Arc::new(configuration));
+                        current.content = loaded.content;
+                        current.expires = loaded.expires;
+                        Ok(true)
+                    }
+                    Err(error) => Err(format!("cannot build the TLS configuration: {error}")),
+                },
+            };
+            current.problem = outcome.as_ref().err().cloned();
+            self.report_on(Some(current));
+            outcome
         })
     }
 
@@ -538,13 +618,11 @@ impl Listeners {
 
 /// The first half of [`Listeners::reload_certificate`]: the files the running revision names,
 /// loaded and judged, with that revision. `None` where it names no files.
-fn read_certificate(live: &config::Live) -> Result<Option<(u64, certificates::Loaded)>, String> {
+fn read_certificate(live: &config::Live) -> Option<(u64, Result<certificates::Loaded, String>)> {
     let snapshot = live.snapshot();
-    let Some(files) = snapshot.node.tls_files() else {
-        return Ok(None);
-    };
-    let loaded = certificates::load(files).map_err(|refused| refused.to_string())?;
-    Ok(Some((snapshot.revision, loaded)))
+    let files = snapshot.node.tls_files()?;
+    let read = certificates::load(files).map_err(|refused| refused.to_string());
+    Some((snapshot.revision, read))
 }
 
 #[cfg(test)]
@@ -931,10 +1009,16 @@ mod tests {
         listeners.commit(&first, &service);
         assert!(listeners.served_configuration().is_some());
 
+        assert_eq!(listeners.certificate_report().load().len(), 1);
+
         let none = listening_on(2, &[plain]);
         listeners.bind_for(&none, None).unwrap();
         listeners.commit(&none, &service);
         assert!(listeners.served_configuration().is_none());
+        assert!(
+            listeners.certificate_report().load().is_empty(),
+            "the health report names a certificate nothing serves"
+        );
         assert_eq!(listeners.addresses(), vec![plain]);
     }
 
@@ -983,6 +1067,15 @@ mod tests {
             Some(made(1).leaf.clone()),
             "a broken file replaced the certificate"
         );
+
+        // The health report names the refusal, and the next read that works clears it.
+        let report = listeners.certificate_report().load_full();
+        assert_eq!(report.len(), 1);
+        assert_eq!(report[0].file, chain);
+        assert_eq!(report[0].problem.as_deref(), Some(refusal.as_str()));
+        place(made(1).chain.as_bytes(), made(1).key.as_bytes());
+        assert_eq!(listeners.reload_certificate(&live), Ok(false));
+        assert_eq!(listeners.certificate_report().load()[0].problem, None);
     }
 
     /// A reload that read the files of a revision that stopped running before the store stores
@@ -1010,7 +1103,7 @@ mod tests {
             &second_chain,
             &second_key,
         ));
-        let (revision, read) = read_certificate(&live).unwrap().unwrap();
+        let (revision, read) = read_certificate(&live).unwrap();
         live.publish(serving_tls(
             2,
             plain,

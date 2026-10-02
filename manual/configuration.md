@@ -88,6 +88,15 @@ server is stopped is judged at the next start. The rules are these:
 The expiry date is not a rule. A server with an expired certificate serves it, and the client
 refuses it.
 
+The health report lists the certificate under `certificates`. Its `state` is `ok`, `expires_soon`
+inside 14 days, `reload_failed` where the last hourly read was refused, or `expired`. Three
+metrics follow DNS over TLS. The gauge `dns_tls_certificate_expiry_seconds` is the Unix time at
+which the certificate expires. The counter `dns_tls_handshake_failures_total` counts the
+handshakes that did not finish, by `reason`: `timeout`, `protocol` or `eof`. The gauge
+`dns_tcp_connections_open` counts the open connections by `transport`, `tcp` or `tls`. After a
+revision removes the two files, the expiry gauge keeps its last value until the server restarts.
+The health report then lists no certificate.
+
 A revision that changes either file serves the new certificate from the next handshake. The
 server also reads both files again every hour, so a certificate that certbot renews serves
 without a revision, if the renewed files pass the rules below. A connection that is open keeps its session. A revision that leaves both files as they are keeps the

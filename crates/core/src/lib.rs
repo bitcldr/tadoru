@@ -7,6 +7,7 @@ pub mod account;
 pub mod anchors;
 pub mod blocked;
 pub mod cached;
+pub mod certificate;
 pub mod client;
 pub mod clock;
 pub mod command;
@@ -32,6 +33,7 @@ pub use account::{Role, check_display, check_name};
 pub use anchors::{AnchorProblem, AnchorReport, AnchorStates, PendingAnchor};
 pub use blocked::Blocked;
 pub use cached::{Flushes, Seen};
+pub use certificate::{CertificateReport, CertificateState};
 pub use client::{
     ClientId, ClientName, Clients, GroupId, GroupName, NameProblem, NotAdded, WrittenTwice,
 };

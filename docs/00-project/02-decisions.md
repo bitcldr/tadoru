@@ -1768,3 +1768,26 @@ Decided 2026-09-30, with `08-encrypted-transports/01-dot.md`.
   - An encrypted transport that a later feature adds reads this list. DoH behind a
     reverse proxy (feature 02) and PROXY protocol (feature 07) decide in their own files which
     list a forwarded client gets.
+
+## ADR-061: The expiry date of a TLS certificate comes from `x509-parser` (extends ADR-001)
+
+Decided 2026-10-01, with the health task of `08-encrypted-transports/01-dot.md`.
+
+- **Context:** The health report names a certificate that expires inside 14 days, and a gauge
+  carries the time it expires. That time is the `notAfter` field of the leaf, inside its DER.
+  rustls and webpki read the field when they verify a chain, and neither one gives it to a
+  caller. The design says the server parses no DER itself, because a hand-written walk of X.509
+  is a parser of untrusted input that buys no learning in DNS. Three readers were weighed:
+  `x509-parser`, the RustCrypto `x509-cert`, and a short DER walk of the server's own.
+- **Decision:**
+  - `ariadne` depends on `x509-parser` with no features. It reads the validity of the leaf, and
+    it verifies nothing. rustls stays the only code that judges a certificate.
+  - The binary reads the field in `certificates.rs`, next to the other checks of the files. A leaf
+    that `x509-parser` cannot read is refused, as a leaf that rustls cannot read is.
+- **Consequences:**
+  - The build gains no new crate. rcgen, a development dependency since the blocklist fetch,
+    already brings `x509-parser` and its `nom` and `asn1-rs` into the lock. They now reach the
+    server binary as well.
+  - `x509-cert` matched the wording of ADR-001 more closely, but it added four crates for one
+    field. The DER walk contradicted the rule that the server parses no DER itself.
+  - Feature 06 reads the expiry of an ACME certificate through the same function.

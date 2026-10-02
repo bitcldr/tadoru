@@ -208,9 +208,19 @@ reason. The health report then shows the failure until a reload works.
 
 ### Health and metrics
 
-The health report gains one entry per certificate. It reads `ok`, `expires soon` inside 14 days,
-`expired`, or `reload failed`. Fourteen days is half of the renewal margin certbot leaves by
-default, so a renewal that failed once still shows in time.
+The health report gains one entry per certificate, in a `certificates` list. Its `state` reads
+`ok`, `expires_soon` inside 14 days, `reload_failed`, or `expired`. The plan wrote the words with a
+space. They have an underscore, as every other word of the health report does. Where two hold,
+the state is the worse one: `expired`, then `reload_failed`, then `expires_soon`. A failed reload
+outranks a near expiry, because it is why the renewal does not arrive. Fourteen days is half of the
+renewal margin certbot leaves by default, so a renewal that failed once still shows in time. The
+entry also names the certificate file, the expiry time, and the refusal of a failed reload.
+
+The expiry time is the `notAfter` field of the leaf. `x509-parser` reads it (ADR-061), because
+rustls reads the field only to verify a chain and gives it to nobody. `certificates::load` reads it
+beside the other checks, and a leaf it cannot read is refused. The report is
+`ariadne_core::CertificateReport`, in `core` because the binary writes it and the API reads it.
+The listener set writes it at each commit and each hourly read.
 
 Three metrics:
 
@@ -219,6 +229,11 @@ Three metrics:
   and `eof`.
 - `dns_tcp_connections_open` gains a `transport` label, `tcp` or `tls`. The name stays, because a
   dashboard reads it.
+
+A reset during the handshake counts as `eof`, beside a close, because the client left in both. Any
+other error of rustls is `protocol`. The expiry gauge keeps its last value after a revision removes
+the files, because the exporter cannot drop one series. The health report is what says that no
+certificate serves.
 
 ### Who an encrypted listener serves
 
@@ -396,7 +411,10 @@ packaging test, which holds `LimitNOFILE` to four listening addresses, now count
       outside the publishing lock and stores inside it, only while the revision it read is the
       running one. A second test holds that a reload of a revision that left stores nothing. A
       failed reload is a warning for now. The health entry of the next task reports it.
-- [ ] The health entry and the three metrics.
+- [x] The health entry and the three metrics. Tests hold each state at its boundary
+      (`ariadne_core::certificate`), the JSON of an entry (`api`), the report through a commit, a
+      refused reload and a revision without files (`listeners.rs`), the expiry read of the leaf
+      (`certificates.rs`), and each reason of a failed handshake (`tls.rs`).
 - [ ] The packaging test counts a TLS address among its four.
 - [ ] A new manual page, `manual/encrypted-dns.md`. It holds the four entries, a certbot example and
       the router forward of port 853. It also says what an open encrypted listener answers to a
