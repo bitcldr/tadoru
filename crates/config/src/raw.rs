@@ -55,18 +55,16 @@ pub struct Node {
     /// TLS. An address with a port after it, or without one to default to 443. The rules of
     /// `listen` apply. An address and port in `listen`, `tls_listen` or `http_listen` cannot also
     /// be here. Empty by default. A non-empty list needs `tls_certificate_file` and
-    /// `tls_private_key_file`. Refused today, whatever it says, because the HTTPS listener is not
-    /// built yet.
+    /// `tls_private_key_file`.
     pub https_listen: Option<Vec<String>>,
     /// Where to answer plain HTTP from a reverse proxy that holds the TLS session with the client.
     /// An address with a port after it, or without one to default to 8053. The rules of `listen`
     /// apply, and an address and port of another listener cannot also be here. It answers only
-    /// the proxies in `http_trust`. Empty by default. Refused today, whatever it says, because the
-    /// HTTP listener is not built yet.
+    /// the proxies in `http_trust`, and 403 to anybody else. Empty by default.
     pub http_listen: Option<Vec<String>>,
     /// Whether to answer plain HTTP from a reverse proxy on `doh.sock`, a Unix socket in the
-    /// runtime directory. The file mode of the socket decides who connects. `false` by default.
-    /// Refused today when `true`, because the HTTP listener is not built yet.
+    /// runtime directory. The file mode of the socket, 0660, decides who connects. `false` by
+    /// default.
     pub http_socket: Option<bool>,
     /// The URL path of every HTTP listener. It starts with `/` and holds no `?`, `#` or space.
     /// The default is `"/dns-query"`.

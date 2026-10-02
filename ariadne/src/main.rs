@@ -573,8 +573,11 @@ fn start(args: &Args) -> Result<(), Box<dyn std::error::Error>> {
             Arc::clone(&clock),
         );
     }
-    let (listeners, stopping) =
-        listeners::Listeners::new(MAX_UDP_PAYLOAD, runtime.handle().clone());
+    let (listeners, stopping) = listeners::Listeners::new(
+        MAX_UDP_PAYLOAD,
+        runtime.handle().clone(),
+        roots.runtime.path.clone(),
+    );
     let reload = Arc::new(Reload {
         listeners: Arc::clone(&listeners),
         config_root: roots.config.path.clone(),
@@ -1461,26 +1464,6 @@ pub(crate) fn node_refusals(
     if let Some(address) = node.api_listen() {
         return Err(api::refuse_tcp_without_authentication(address));
     }
-    // Until the HTTP listeners of `08-encrypted-transports/02-doh.md` land. A setting the server
-    // accepts and does not serve is a browser that gets no answer and a log that says nothing.
-    if let Some(address) = node.https_listen().first() {
-        return Err(format!(
-            "node.toml: https_listen names {address}, and this build does not serve DNS over \
-             HTTPS yet. Remove https_listen"
-        ));
-    }
-    if let Some(address) = node.http_listen().first() {
-        return Err(format!(
-            "node.toml: http_listen names {address}, and this build does not serve DNS over \
-             HTTPS yet. Remove http_listen"
-        ));
-    }
-    if node.http_socket() {
-        return Err(String::from(
-            "node.toml: http_socket is true, and this build does not serve DNS over HTTPS yet. \
-             Remove http_socket",
-        ));
-    }
     not_held(node.outbound_addresses())?;
     config::cross_file::no_forward_points_here(config_root, server, node)
         .map_err(|refused| refused.to_string())
@@ -2015,21 +1998,6 @@ mod tests {
             node_refusals(root, &server, &node).is_err(),
             "api_listen is refused whatever it says"
         );
-
-        // The HTTP listeners are refused until they exist, rather than accepted and not served.
-        for (text, setting) in [
-            (
-                "https_listen = [\"127.0.0.1:8443\"]\ntls_certificate_file = \"/c.pem\"\n\
-                 tls_private_key_file = \"/k.pem\"\n",
-                "https_listen",
-            ),
-            ("http_listen = [\"127.0.0.1:8054\"]\n", "http_listen"),
-            ("http_socket = true\n", "http_socket"),
-        ] {
-            let (node, server) = checked(text, "# nothing\n");
-            let refusal = node_refusals(root, &server, &node).expect_err(setting);
-            assert!(refusal.contains(setting), "{refusal}");
-        }
     }
 
     /// A source address this machine does not hold is refused where the generation activates, and
@@ -2389,8 +2357,11 @@ mod tests {
             cache::StaleLimits::OFF,
             1 << 20,
         ));
-        let (listeners, _stopping) =
-            listeners::Listeners::new(MAX_UDP_PAYLOAD, runtime.handle().clone());
+        let (listeners, _stopping) = listeners::Listeners::new(
+            MAX_UDP_PAYLOAD,
+            runtime.handle().clone(),
+            config_root.to_path_buf(),
+        );
         Reload {
             listeners,
             config_root: config_root.to_path_buf(),

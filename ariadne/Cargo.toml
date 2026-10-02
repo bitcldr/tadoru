@@ -69,5 +69,8 @@ tempfile.workspace = true
 # set answers.
 tokio-rustls.workspace = true
 rcgen.workspace = true
+# A DNS over HTTPS request, for the test that the HTTP listeners of the set answer.
+http.workspace = true
+bytes.workspace = true
 # The signed root of `resolver::testing`, for the tests of the anchor task.
 resolver = { workspace = true, features = ["test-signing"] }

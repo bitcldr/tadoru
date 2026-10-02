@@ -63,10 +63,10 @@ Port 53 is refused, because it carries plain DNS. An address and port that `list
 refused, because one TCP port is plain or encrypted, not both. `metrics_listen` and `api_listen`
 cannot take an address of `tls_listen` either.
 
-To move an address and port from `listen` to `tls_listen`, use two revisions. Remove it from
-`listen` in the first, and add it to `tls_listen` in the second. In one revision, the plain
-listener still holds the port when the TLS listener binds it, so the revision is refused with
-`cannot listen on ... over TLS`.
+To move an address and port from one of `listen`, `tls_listen`, `https_listen` and `http_listen`
+to another, use two revisions. Remove it from the first list in one revision, and add it to the
+second in the next. In one revision, the old listener still holds the port when the new one binds
+it, so the revision is refused with `cannot listen on ...`.
 
 An address in `tls_listen` needs both files. A revision that names one file without the other is
 refused, and so is one that names an address and no files. The server reads both files where they
@@ -118,10 +118,8 @@ makes an open resolver on UDP.
 ### DNS over HTTPS
 
 Six settings turn on DNS over HTTPS, which browsers and the Apple platforms speak. They ask for a
-URL rather than a host name. This build refuses an address in `https_listen` or `http_listen`, and
-`http_socket = true`, because it does not serve DNS over HTTPS yet. It reads and checks all six, so
-a file that names them is judged now. The paragraphs after the table say what the listeners do
-once a build serves them.
+URL rather than a host name. A listener starts when the revision that names it is applied, and
+stops when a revision removes it. No restart is needed.
 
 | Setting              | Default             | Range           | What it does                                                |
 | -------------------- | ------------------- | --------------- | ----------------------------------------------------------- |
@@ -139,15 +137,16 @@ port can. An address in `https_listen` needs the two certificate files of DNS ov
 server serves the same certificate on both.
 
 `http_listen` and `doh.sock` are for a reverse proxy that holds the TLS session with the client.
-They will answer only a proxy in `http_trust`, or one that can open the socket, and refuse
-everybody else. `doh.sock` is in the runtime directory, beside the socket of the management API. Its file
+They answer only a proxy in `http_trust`, or one that can open the socket. Any other peer of
+`http_listen` gets 403 the moment it connects, and nothing it sends is read. `doh.sock` is in the runtime directory, beside the socket of the management API. Its file
 mode lets the server's own group connect, so add the proxy's user to that group.
 
-A proxy names the client in a header, and the server will read the last address of the last
+A proxy names the client in a header, and the server reads the last address of the last
 `http_client_header` field. A proxy appends the address it saw, so the last entry is its own. The
 earlier entries came from the client, who can write anything. A query over any of the three
-listeners will read `encrypted_allow_recursion`. The client the proxy names will be the client for
-that list, for the rate limits, for the client table and for the query log.
+listeners reads `encrypted_allow_recursion`. The client the proxy names is the client for that
+list, for the rate limits, for the client table and for the query log. A proxy in `http_trust` is
+not held to the cap of connections per client, because it carries the connections of many.
 
 `http_path` starts with `/` and holds no `?`, `#` or space. A client asks
 `https://dns.example.net/dns-query` with the default.

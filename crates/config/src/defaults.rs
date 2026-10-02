@@ -125,23 +125,20 @@ const NODE: &str = r#"#: node.toml - what this machine does.
 #: and the Apple platforms ask for a URL, https://<host><http_path>, rather than
 #: a host name on port 853. The rules of listen apply, and an address and port
 #: that another listener names is refused. Empty by default, and an address here
-#: needs the two certificate files. This build refuses an address here, because
-#: it does not serve DNS over HTTPS yet.
+#: needs the two certificate files.
 
 # https_listen = []
 
 #: Where to answer plain HTTP from a reverse proxy, such as Caddy or nginx, that
 #: holds the TLS session with the client. An address with a port after it, or
-#: without one to use 8053. It answers only the proxies in http_trust. Empty by
-#: default. This build refuses an address here, because it does not serve DNS
-#: over HTTPS yet.
+#: without one to use 8053. It answers only the proxies in http_trust, and 403
+#: to anybody else. Empty by default.
 
 # http_listen = []
 
 #: Whether to answer plain HTTP from a reverse proxy on doh.sock, a Unix socket
 #: in the runtime directory. The file mode of the socket decides who connects,
-#: so add the proxy's user to the group of the server. This build refuses true,
-#: because it does not serve DNS over HTTPS yet.
+#: so add the proxy's user to the group of the server.
 
 # http_socket = false
 
