@@ -1,5 +1,7 @@
 # Phase 13: DHCP Server
 
+Milestone: [13 DHCP server](https://github.com/bitcldr/ariadne/milestone/13).
+
 ## Skipped for now
 
 This phase is deferred. The project stays on DNS, and the work order goes past this

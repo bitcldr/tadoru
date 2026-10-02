@@ -1,5 +1,7 @@
 # Phase 15: WASM Plugin System
 
+Milestone: [15 WASM plugin system](https://github.com/bitcldr/ariadne/milestone/15).
+
 ## Goal
 
 Custom request handling without recompiling Ariadne: the equivalent of Technitium's

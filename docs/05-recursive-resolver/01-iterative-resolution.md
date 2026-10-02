@@ -1,5 +1,7 @@
 # Iterative resolution
 
+Tracked in [#46](https://github.com/bitcldr/ariadne/issues/46).
+
 ## What
 
 The server answers a question by asking the servers that hold the name. It starts at the

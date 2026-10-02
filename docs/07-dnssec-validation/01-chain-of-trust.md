@@ -1,5 +1,7 @@
 # Chain of trust
 
+Tracked in [#59](https://github.com/bitcldr/ariadne/issues/59).
+
 ## What
 
 A validating resolver proves each answer before it trusts it. The proof is a chain of signed keys.

@@ -1,5 +1,7 @@
 # DNS over HTTPS
 
+Tracked in [#66](https://github.com/bitcldr/ariadne/issues/66).
+
 ## What
 
 The server answers DNS over HTTPS (DoH, DNS messages inside HTTP requests over TLS) on the

@@ -1,5 +1,7 @@
 # The Configuration Command Line
 
+Tracked in [#23](https://github.com/bitcldr/ariadne/issues/23).
+
 ## What
 
 `ariadne config edit|apply|show|validate|rollback`: a way to change the configuration

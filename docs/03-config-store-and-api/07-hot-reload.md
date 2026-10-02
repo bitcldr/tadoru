@@ -1,5 +1,7 @@
 # Hot Reload
 
+Tracked in [#24](https://github.com/bitcldr/ariadne/issues/24).
+
 ## What
 
 Turn an activated generation into the running server without a restart. One

@@ -1,5 +1,7 @@
 # EDNS Client Subnet
 
+Tracked in [#53](https://github.com/bitcldr/ariadne/issues/53).
+
 ## What
 
 EDNS Client Subnet ([RFC 7871](https://datatracker.ietf.org/doc/html/rfc7871)) puts part of a

@@ -1,5 +1,7 @@
 # Fuzzing
 
+Tracked in [#9](https://github.com/bitcldr/ariadne/issues/9).
+
 ## What
 
 Continuous automated testing of the parsers with random and mutated inputs,

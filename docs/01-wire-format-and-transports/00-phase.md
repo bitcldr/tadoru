@@ -1,5 +1,7 @@
 # Phase 01: Wire Format and Basic Transports
 
+Milestone: [01 Wire format and basic transports](https://github.com/bitcldr/ariadne/milestone/1). Its checklist is tracked in [#1](https://github.com/bitcldr/ariadne/issues/1).
+
 ## Goal
 
 Parse and build DNS messages, and answer them over both UDP (User Datagram Protocol)

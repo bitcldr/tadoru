@@ -1,5 +1,7 @@
 # Observability Skeleton
 
+Tracked in [#10](https://github.com/bitcldr/ariadne/issues/10).
+
 ## What
 
 Structured logging (tracing) and a metrics registry from the first commit, with

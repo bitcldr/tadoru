@@ -1,5 +1,7 @@
 # Phase 05: Recursive Resolver
 
+Milestone: [05 Recursive resolver](https://github.com/bitcldr/ariadne/milestone/5).
+
 ## Goal
 
 Full iterative resolution from the root servers, no upstream needed. Data structures

@@ -1,5 +1,7 @@
 # Benchmark Harness
 
+Tracked in [#45](https://github.com/bitcldr/ariadne/issues/45).
+
 ## What
 
 A way to measure how fast this server answers, repeatably, and a place to write the numbers down.

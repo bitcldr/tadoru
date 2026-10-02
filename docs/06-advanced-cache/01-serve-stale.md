@@ -1,5 +1,7 @@
 # Serve stale
 
+Tracked in [#55](https://github.com/bitcldr/ariadne/issues/55).
+
 ## What
 
 An answer stays in the cache for a time past its time to live (TTL). That time is the stale

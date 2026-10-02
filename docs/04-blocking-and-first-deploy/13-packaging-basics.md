@@ -1,5 +1,7 @@
 # Packaging Basics
 
+Tracked in [#44](https://github.com/bitcldr/ariadne/issues/44).
+
 ## What
 
 Four things turn a binary into something an operator installs. A container image for amd64

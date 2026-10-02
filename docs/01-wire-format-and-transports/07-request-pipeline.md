@@ -1,5 +1,7 @@
 # Request Pipeline
 
+Tracked in [#8](https://github.com/bitcldr/ariadne/issues/8).
+
 ## What
 
 The transport-neutral core that turns a parsed query into a response. Every transport

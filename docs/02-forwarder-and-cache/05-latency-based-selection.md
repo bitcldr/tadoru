@@ -1,5 +1,7 @@
 # Latency-Based Upstream Selection
 
+Tracked in [#16](https://github.com/bitcldr/ariadne/issues/16).
+
 ## What
 
 Choose which upstream resolver to ask, using how fast each one has been

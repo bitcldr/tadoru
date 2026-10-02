@@ -1,5 +1,7 @@
 # Privacy Levels
 
+Tracked in [#29](https://github.com/bitcldr/ariadne/issues/29).
+
 ## What
 
 Three switches deciding what the query log stores: the domain asked for, the

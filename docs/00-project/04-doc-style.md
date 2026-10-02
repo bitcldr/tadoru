@@ -19,12 +19,16 @@ Rules for every file in `docs/`. These are hard rules, not suggestions.
 
 - Phase directories: `NN-phase-name/` where NN is the work order (01, 02, ...).
 - Feature files inside a phase: `NN-feature-name.md`, ordered by implementation order.
-- `00-phase.md` in each phase directory states the phase goal and exit criteria.
+- `00-phase.md` in each phase directory states the phase goal and exit criteria. The line under
+  its title links the GitHub milestone of the phase, and a feature file links its GitHub issue the
+  same way. `AGENTS.md` says how the two stay in step.
 
 ## Feature file template
 
 ```markdown
 # Feature name
+
+Tracked in [#N](https://github.com/bitcldr/ariadne/issues/N).
 
 ## What
 

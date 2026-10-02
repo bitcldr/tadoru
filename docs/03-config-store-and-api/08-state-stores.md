@@ -1,5 +1,7 @@
 # State Stores
 
+Tracked in [#25](https://github.com/bitcldr/ariadne/issues/25).
+
 ## What
 
 Three SQLite databases, one per concern: `control` for revisions and the command

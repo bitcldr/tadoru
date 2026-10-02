@@ -1,5 +1,7 @@
 # EDNS: Extension Mechanisms for DNS
 
+Tracked in [#5](https://github.com/bitcldr/ariadne/issues/5).
+
 ## What
 
 Support EDNS (Extension Mechanisms for DNS,

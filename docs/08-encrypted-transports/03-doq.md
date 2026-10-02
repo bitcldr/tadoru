@@ -1,5 +1,7 @@
 # DNS over QUIC and DNS over HTTP/3
 
+Tracked in [#67](https://github.com/bitcldr/ariadne/issues/67).
+
 ## What
 
 The server answers DNS over QUIC (DoQ, [RFC 9250](https://datatracker.ietf.org/doc/html/rfc9250))

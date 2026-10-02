@@ -1,5 +1,7 @@
 # Request Coalescing
 
+Tracked in [#15](https://github.com/bitcldr/ariadne/issues/15).
+
 ## What
 
 When several clients ask the same question at the same time, send one query

@@ -1,5 +1,7 @@
 # The File Watcher
 
+Tracked in [#22](https://github.com/bitcldr/ariadne/issues/22).
+
 ## What
 
 Notice when somebody edits a config file with an editor over SSH, and turn that

@@ -1,5 +1,7 @@
 # Phase 14: Authentication and Authorization
 
+Milestone: [14 Authentication and authorization](https://github.com/bitcldr/ariadne/milestone/14).
+
 ## Goal
 
 Multi-user management with fine-grained permissions, two-factor login, and single

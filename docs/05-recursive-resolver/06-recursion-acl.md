@@ -1,5 +1,7 @@
 # Who gets recursion
 
+Tracked in [#51](https://github.com/bitcldr/ariadne/issues/51).
+
 ## What
 
 This server does work for a client only where an operator allowed that client to ask. The list

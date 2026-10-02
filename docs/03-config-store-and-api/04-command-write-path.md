@@ -1,5 +1,7 @@
 # The Command Write Path
 
+Tracked in [#21](https://github.com/bitcldr/ariadne/issues/21).
+
 ## What
 
 Every change to the configuration is a command: a record saying who asked, what
