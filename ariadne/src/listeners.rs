@@ -389,6 +389,62 @@ impl Listeners {
         served.as_ref().map(|served| Arc::clone(&served.live))
     }
 
+    /// Read the certificate files of the running revision again, and serve them where their
+    /// content changed. Returns whether the certificate changed.
+    ///
+    /// certbot renews a certificate without telling anybody, so a task calls this every hour
+    /// (`08-encrypted-transports/01-dot.md`). The files are read outside the publishing lock,
+    /// because the lock is for a pointer swap rather than for a disk. The store happens inside
+    /// it, and only if the revision the paths came from is still the running one. A revision
+    /// that landed in between read its own files at its preflight, and a store from the old
+    /// paths would undo it.
+    ///
+    /// A file that fails the checks returns the refusal and stores nothing, so the old
+    /// certificate keeps serving. The same content builds nothing, so the hourly read costs no
+    /// client a full handshake.
+    ///
+    /// One race is left. A revision whose preflight read the files a moment before this read
+    /// them stores what it read at its commit, after this store. If certbot wrote between the
+    /// two reads, the older content serves until the next hour.
+    pub fn reload_certificate(&self, live: &config::Live) -> Result<bool, String> {
+        match read_certificate(live)? {
+            Some((revision, loaded)) => self.store_certificate(live, revision, loaded),
+            None => Ok(false),
+        }
+    }
+
+    /// The second half of [`Listeners::reload_certificate`]: store what the files of `revision`
+    /// hold, if that revision still runs and the content changed.
+    fn store_certificate(
+        &self,
+        live: &config::Live,
+        revision: u64,
+        loaded: certificates::Loaded,
+    ) -> Result<bool, String> {
+        live.while_current(|current| {
+            if current.revision != revision {
+                return Ok(false);
+            }
+            let mut served = match self.certificate.lock() {
+                Ok(served) => served,
+                Err(poisoned) => poisoned.into_inner(),
+            };
+            // No certificate is served before the first commit, and that commit reads the files
+            // itself.
+            let Some(served) = served.as_mut() else {
+                return Ok(false);
+            };
+            if served.content == loaded.content {
+                return Ok(false);
+            }
+            let configuration = server::tls::server_config(loaded.key)
+                .map_err(|error| format!("cannot build the TLS configuration: {error}"))?;
+            served.live.store(Arc::new(configuration));
+            served.content = loaded.content;
+            Ok(true)
+        })
+    }
+
     /// How many addresses are being served, for the startup log and a test.
     ///
     /// An address that serves plain DNS and DNS over TLS on two ports counts twice.
@@ -478,6 +534,17 @@ impl Listeners {
             });
         })
     }
+}
+
+/// The first half of [`Listeners::reload_certificate`]: the files the running revision names,
+/// loaded and judged, with that revision. `None` where it names no files.
+fn read_certificate(live: &config::Live) -> Result<Option<(u64, certificates::Loaded)>, String> {
+    let snapshot = live.snapshot();
+    let Some(files) = snapshot.node.tls_files() else {
+        return Ok(None);
+    };
+    let loaded = certificates::load(files).map_err(|refused| refused.to_string())?;
+    Ok(Some((snapshot.revision, loaded)))
 }
 
 #[cfg(test)]
@@ -869,6 +936,97 @@ mod tests {
         listeners.commit(&none, &service);
         assert!(listeners.served_configuration().is_none());
         assert_eq!(listeners.addresses(), vec![plain]);
+    }
+
+    /// The hourly reload serves a changed file from the next handshake. A broken file is refused,
+    /// and the certificate before it keeps serving.
+    #[tokio::test]
+    async fn a_reload_serves_changed_files_and_keeps_the_old_for_broken_ones() {
+        let (listeners, _stopping) = Listeners::new(1232, tokio::runtime::Handle::current());
+        let service = DnsService::new();
+        let dir = tempfile::tempdir().unwrap();
+        let place = |chain: &[u8], key: &[u8]| {
+            (
+                certificates::tests::placed(dir.path(), "chain.pem", chain, 0o644),
+                certificates::tests::placed(dir.path(), "key.pem", key, 0o600),
+            )
+        };
+        let (chain, key) = place(made(0).chain.as_bytes(), made(0).key.as_bytes());
+        let plain = free_address();
+        let encrypted = free_address();
+        let first = serving_tls(1, plain, &[encrypted], &chain, &key);
+        listeners.bind_for(&first, loaded(&first)).unwrap();
+        listeners.commit(&first, &service);
+        let live = config::Live::new(first);
+
+        assert_eq!(
+            listeners.reload_certificate(&live),
+            Ok(false),
+            "nothing changed"
+        );
+
+        place(made(1).chain.as_bytes(), made(1).key.as_bytes());
+        assert_eq!(listeners.reload_certificate(&live), Ok(true));
+        assert_eq!(
+            leaf_over_tls(encrypted).await,
+            Some(made(1).leaf.clone()),
+            "the next handshake does not meet the renewed certificate"
+        );
+
+        place(b"not a certificate", made(1).key.as_bytes());
+        let refusal = listeners
+            .reload_certificate(&live)
+            .expect_err("a broken file is refused");
+        assert!(refusal.contains("tls_certificate_file"), "{refusal}");
+        assert_eq!(
+            leaf_over_tls(encrypted).await,
+            Some(made(1).leaf.clone()),
+            "a broken file replaced the certificate"
+        );
+    }
+
+    /// A reload that read the files of a revision that stopped running before the store stores
+    /// nothing. The revision that replaced it read its own files at its preflight.
+    #[tokio::test]
+    async fn a_reload_from_a_revision_that_left_stores_nothing() {
+        let (listeners, _stopping) = Listeners::new(1232, tokio::runtime::Handle::current());
+        let service = DnsService::new();
+        let dir = tempfile::tempdir().unwrap();
+        let (first_chain, first_key) = placed_pair(dir.path(), 0);
+        let (second_chain, second_key) = placed_pair(dir.path(), 1);
+        let plain = free_address();
+        let encrypted = free_address();
+        let first = serving_tls(1, plain, &[encrypted], &first_chain, &first_key);
+        listeners.bind_for(&first, loaded(&first)).unwrap();
+        listeners.commit(&first, &service);
+        let before = listeners.served_configuration().unwrap();
+
+        // The reload reads revision 1, whose files now hold certificate 1. Revision 2 is published
+        // between the read and the store, so the store finds another revision running.
+        let live = config::Live::new(serving_tls(
+            1,
+            plain,
+            &[encrypted],
+            &second_chain,
+            &second_key,
+        ));
+        let (revision, read) = read_certificate(&live).unwrap().unwrap();
+        live.publish(serving_tls(
+            2,
+            plain,
+            &[encrypted],
+            &first_chain,
+            &first_key,
+        ));
+
+        assert_eq!(
+            listeners.store_certificate(&live, revision, read),
+            Ok(false)
+        );
+        assert!(
+            Arc::ptr_eq(&before, &listeners.served_configuration().unwrap()),
+            "a reload of a revision that left replaced the certificate"
+        );
     }
 
     /// An address that moves from `listen` to `tls_listen` in one revision is refused, because

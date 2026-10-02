@@ -88,8 +88,9 @@ server is stopped is judged at the next start. The rules are these:
 The expiry date is not a rule. A server with an expired certificate serves it, and the client
 refuses it.
 
-A revision that changes either file serves the new certificate from the next handshake. A
-connection that is open keeps its session. A revision that leaves both files as they are keeps the
+A revision that changes either file serves the new certificate from the next handshake. The
+server also reads both files again every hour, so a certificate that certbot renews serves
+without a revision, if the renewed files pass the rules below. A connection that is open keeps its session. A revision that leaves both files as they are keeps the
 TLS session keys, so a phone that reconnects resumes its session rather than starting a new one.
 
 | Setting                     | Default                                                                                                              | Range            | What it does                                                 |
