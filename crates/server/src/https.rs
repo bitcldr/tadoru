@@ -763,6 +763,172 @@ mod tests {
         );
     }
 
+    /// One HTTP/2 frame (RFC 9113 section 4.1): length, type, flags and stream.
+    fn frame(kind: u8, flags: u8, stream: u32, payload: &[u8]) -> Vec<u8> {
+        let length = u32::try_from(payload.len()).unwrap().to_be_bytes();
+        let mut out = vec![length[1], length[2], length[3], kind, flags];
+        out.extend_from_slice(&stream.to_be_bytes());
+        out.extend_from_slice(payload);
+        out
+    }
+
+    /// A GET of the test query on `stream`, its headers as HPACK literals with no index and no
+    /// Huffman coding, which RFC 7541 section 6.2.2 lets any encoder send.
+    fn raw_get(stream: u32) -> Vec<u8> {
+        let mut block = Vec::new();
+        let path = format!("/dns-query?dns={}", encoded(&query()));
+        for (name, value) in [
+            (":method", "GET"),
+            (":scheme", "https"),
+            (":authority", "example.test"),
+            (":path", path.as_str()),
+        ] {
+            block.push(0);
+            block.push(u8::try_from(name.len()).unwrap());
+            block.extend_from_slice(name.as_bytes());
+            block.push(u8::try_from(value.len()).unwrap());
+            block.extend_from_slice(value.as_bytes());
+        }
+        // END_STREAM and END_HEADERS.
+        frame(1, 0x5, stream, &block)
+    }
+
+    /// What a raw peer saw before the server closed: the frame types in order, and when the
+    /// stream ended.
+    struct Seen {
+        kinds: Vec<u8>,
+        ended: Instant,
+    }
+
+    /// A peer that speaks HTTP/2 by hand. It acknowledges the server's SETTINGS, sends `streams`
+    /// GETs, reads every frame, and never acknowledges a PING. It returns when the server closes.
+    async fn stubborn_peer(mut client: tokio::io::DuplexStream, streams: u32) -> Seen {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        client
+            .write_all(b"PRI * HTTP/2.0\r\n\r\nSM\r\n\r\n")
+            .await
+            .unwrap();
+        client.write_all(&frame(4, 0, 0, &[])).await.unwrap();
+        for index in 0..streams {
+            client.write_all(&raw_get(1 + 2 * index)).await.unwrap();
+        }
+        let mut kinds = Vec::new();
+        loop {
+            let mut head = [0u8; 9];
+            if client.read_exact(&mut head).await.is_err() {
+                return Seen {
+                    kinds,
+                    ended: Instant::now(),
+                };
+            }
+            let length =
+                usize::from(head[0]) << 16 | usize::from(head[1]) << 8 | usize::from(head[2]);
+            let mut payload = vec![0u8; length];
+            if client.read_exact(&mut payload).await.is_err() {
+                return Seen {
+                    kinds,
+                    ended: Instant::now(),
+                };
+            }
+            kinds.push(head[3]);
+            // A SETTINGS that is not an acknowledgment gets one. A PING never does.
+            if head[3] == 4 && head[4] & 1 == 0 {
+                let _ = client.write_all(&frame(4, 1, 0, &[])).await;
+            }
+        }
+    }
+
+    /// Serve one in-memory connection with `service`, and hand back the peer's end, the task and
+    /// the semaphore whose permit the connection holds.
+    fn serve_in_memory(
+        service: DnsService,
+    ) -> (
+        tokio::io::DuplexStream,
+        tokio::task::JoinHandle<()>,
+        Arc<tokio::sync::Semaphore>,
+    ) {
+        let peer = Peer {
+            client: "127.0.0.1:53535".parse().unwrap(),
+            arrived_on: "127.0.0.1:443".parse().unwrap(),
+            proxy_only: false,
+        };
+        let slots = Arc::new(tokio::sync::Semaphore::new(1));
+        let admission = Admission::new(
+            service.admit_connection(peer.client.ip()).unwrap(),
+            Arc::clone(&slots).try_acquire_owned().unwrap(),
+            "https",
+        );
+        let http = Arc::new(ArcSwap::from_pointee(
+            Http::new(String::from("/dns-query"), "X-Forwarded-For", Vec::new()).unwrap(),
+        ));
+        let (client, server) = tokio::io::duplex(64 * 1024);
+        let served = tokio::spawn(serve_http(server, admission, peer, http, service, 1232));
+        (client, served, slots)
+    }
+
+    /// A peer that reads every answer and never acknowledges the shutdown PING is dropped at the
+    /// bound, 10 seconds after the idle shutdown started, and the connection's permit returns.
+    #[tokio::test(start_paused = true)]
+    async fn an_idle_shutdown_the_peer_ignores_ends_at_the_bound() {
+        let (client, served, slots) = serve_in_memory(service());
+        let start = Instant::now();
+        let seen = tokio::time::timeout(IDLE_TIMEOUT * 3, stubborn_peer(client, 1))
+            .await
+            .expect("the server never closed the connection");
+        served.await.unwrap();
+        let waited = seen.ended - start;
+        assert!(
+            seen.kinds.contains(&0),
+            "the answer's DATA arrived: {:?}",
+            seen.kinds
+        );
+        assert!(
+            seen.kinds.contains(&7),
+            "a GOAWAY started the shutdown: {:?}",
+            seen.kinds
+        );
+        assert!(
+            seen.kinds.contains(&6),
+            "a PING asked for the acknowledgment: {:?}",
+            seen.kinds
+        );
+        assert!(
+            waited >= IDLE_TIMEOUT + SHUTDOWN_BOUND
+                && waited < IDLE_TIMEOUT + SHUTDOWN_BOUND + Duration::from_secs(1),
+            "closed after {waited:?}"
+        );
+        assert_eq!(slots.available_permits(), 1, "the permit came back");
+    }
+
+    /// The same bound after `AnsweredThenClose`: the rate-limited answer arrives, the shutdown
+    /// starts, and a peer that never acknowledges its PING is dropped 10 seconds later.
+    #[tokio::test(start_paused = true)]
+    async fn a_close_after_a_limited_answer_ends_at_the_bound() {
+        let (client, served, slots) = serve_in_memory(limited());
+        let start = Instant::now();
+        let seen = tokio::time::timeout(IDLE_TIMEOUT * 3, stubborn_peer(client, 2))
+            .await
+            .expect("the server never closed the connection");
+        served.await.unwrap();
+        let waited = seen.ended - start;
+        assert!(
+            seen.kinds.contains(&7),
+            "a GOAWAY started the shutdown: {:?}",
+            seen.kinds
+        );
+        assert_eq!(
+            seen.kinds.iter().filter(|kind| **kind == 0).count(),
+            2,
+            "both answers arrived: {:?}",
+            seen.kinds
+        );
+        assert!(
+            waited >= SHUTDOWN_BOUND && waited < SHUTDOWN_BOUND + Duration::from_secs(1),
+            "closed after {waited:?}"
+        );
+        assert_eq!(slots.available_permits(), 1, "the permit came back");
+    }
+
     /// A client that offers only `dot` fails the handshake, as RFC 7301 section 3.2 requires.
     #[tokio::test]
     async fn a_client_that_offers_only_dot_fails_the_handshake() {
