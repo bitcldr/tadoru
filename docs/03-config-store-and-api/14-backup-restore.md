@@ -1,5 +1,7 @@
 # Backup and Restore
 
+Tracked in [#31](https://github.com/bitcldr/ariadne/issues/31).
+
 ## What
 
 `ariadne backup` writes one archive holding the active configuration generation,

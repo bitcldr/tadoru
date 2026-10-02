@@ -1,5 +1,7 @@
 # Adblock Plus Syntax, the DNS Part
 
+Tracked in [#34](https://github.com/bitcldr/ariadne/issues/34).
+
 ## What
 
 The lists most people point a DNS blocker at are published in Adblock Plus syntax. This

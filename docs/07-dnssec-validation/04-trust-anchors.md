@@ -1,5 +1,7 @@
 # Trust anchors
 
+Tracked in [#62](https://github.com/bitcldr/ariadne/issues/62).
+
 ## What
 
 A trust anchor is a key a validator trusts without proof. Every DNSSEC (Domain Name System

@@ -1,5 +1,7 @@
 # Encrypted Forwarders
 
+Tracked in [#68](https://github.com/bitcldr/ariadne/issues/68).
+
 ## What
 
 The server forwards over three encrypted transports:

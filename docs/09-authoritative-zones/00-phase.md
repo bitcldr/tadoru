@@ -1,5 +1,7 @@
 # Phase 09: Authoritative Zone Engine
 
+Milestone: [09 Authoritative zone engine](https://github.com/bitcldr/ariadne/milestone/9).
+
 ## Goal
 
 Host real domains. The local-zone-lite core from phase 04 grows into a full

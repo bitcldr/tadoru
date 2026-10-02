@@ -1,5 +1,7 @@
 # Prefetch
 
+Tracked in [#56](https://github.com/bitcldr/ariadne/issues/56).
+
 ## What
 
 Prefetch refreshes a cached answer shortly before it expires, so the next client reads a fresh

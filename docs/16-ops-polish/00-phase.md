@@ -1,5 +1,7 @@
 # Phase 16: Ops Polish and Stretch Goals
 
+Milestone: [16 Ops polish and stretch goals](https://github.com/bitcldr/ariadne/milestone/16).
+
 ## Goal
 
 Round out operational features and take on the deferred learning projects.

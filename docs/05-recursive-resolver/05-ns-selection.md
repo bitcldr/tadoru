@@ -1,5 +1,7 @@
 # Choosing a name server
 
+Tracked in [#50](https://github.com/bitcldr/ariadne/issues/50).
+
 ## What
 
 A zone has several name servers and they are not alike. One answers in 8

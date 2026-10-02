@@ -1,5 +1,7 @@
 # UDP Transport
 
+Tracked in [#6](https://github.com/bitcldr/ariadne/issues/6).
+
 ## What
 
 Listen for DNS queries on UDP (User Datagram Protocol,

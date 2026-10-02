@@ -1,5 +1,7 @@
 # Authentication and Tokens
 
+Tracked in [#27](https://github.com/bitcldr/ariadne/issues/27).
+
 ## What
 
 Who can call the API, and how they prove it. A one-time setup token printed at

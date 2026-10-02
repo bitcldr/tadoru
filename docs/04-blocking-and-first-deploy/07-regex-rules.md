@@ -1,5 +1,7 @@
 # Regular Expression Rules
 
+Tracked in [#38](https://github.com/bitcldr/ariadne/issues/38).
+
 ## What
 
 A rule that matches a name by pattern rather than by name. It is a set of typed fields rather

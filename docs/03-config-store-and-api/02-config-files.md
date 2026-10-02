@@ -1,5 +1,7 @@
 # Configuration Files
 
+Tracked in [#19](https://github.com/bitcldr/ariadne/issues/19).
+
 ## What
 
 The set of TOML files that hold what an operator decided, and the two-step way

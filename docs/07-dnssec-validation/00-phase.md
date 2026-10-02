@@ -1,5 +1,7 @@
 # Phase 07: DNSSEC Validation
 
+Milestone: [07 DNSSEC validation](https://github.com/bitcldr/ariadne/milestone/7).
+
 ## Goal
 
 Ariadne is a validating resolver: forged answers are rejected, the AD (Authenticated

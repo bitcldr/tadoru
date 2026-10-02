@@ -1,5 +1,7 @@
 # The cache API
 
+Tracked in [#58](https://github.com/bitcldr/ariadne/issues/58).
+
 ## What
 
 Two routes of the management API (application programming interface) read and empty the cache.

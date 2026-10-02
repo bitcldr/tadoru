@@ -1,5 +1,7 @@
 # Rate limiting
 
+Tracked in [#52](https://github.com/bitcldr/ariadne/issues/52).
+
 ## What
 
 A client inside the access list is allowed to ask. This file decides how much. Each client prefix

@@ -1,5 +1,7 @@
 # DNS Message Format
 
+Tracked in [#2](https://github.com/bitcldr/ariadne/issues/2).
+
 ## What
 
 Parse bytes from the network into a DNS message structure, and build bytes from

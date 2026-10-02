@@ -1,5 +1,7 @@
 # Upstream Client
 
+Tracked in [#12](https://github.com/bitcldr/ariadne/issues/12).
+
 ## What
 
 Send a query to another resolver and bring back the answer. This is the

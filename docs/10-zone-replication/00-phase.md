@@ -1,5 +1,7 @@
 # Phase 10: Zone Replication
 
+Milestone: [10 Zone replication](https://github.com/bitcldr/ariadne/milestone/10).
+
 ## Goal
 
 Standard zone transfer with the rest of the DNS world. Inside a future Ariadne cluster

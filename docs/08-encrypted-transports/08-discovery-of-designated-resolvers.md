@@ -1,5 +1,7 @@
 # Discovery of Designated Resolvers
 
+Tracked in [#72](https://github.com/bitcldr/ariadne/issues/72).
+
 ## What
 
 A client asks this server for `_dns.resolver.arpa`, type SVCB, and gets back the encrypted

@@ -1,5 +1,7 @@
 # Local Zone, Lite
 
+Tracked in [#41](https://github.com/bitcldr/ariadne/issues/41).
+
 ## What
 
 Names this server answers for itself. `nas.home.arpa` resolves to the machine in the

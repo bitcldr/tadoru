@@ -1,5 +1,7 @@
 # First Deploy Safety
 
+Tracked in [#42](https://github.com/bitcldr/ariadne/issues/42).
+
 ## What
 
 Four rules that make a box on a home network safe on the day it is plugged in.

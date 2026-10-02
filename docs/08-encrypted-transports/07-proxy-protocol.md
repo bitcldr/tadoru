@@ -1,5 +1,7 @@
 # PROXY Protocol
 
+Tracked in [#71](https://github.com/bitcldr/ariadne/issues/71).
+
 ## What
 
 A load balancer in front of this server hides the client. Every query then arrives from the

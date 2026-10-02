@@ -1,5 +1,7 @@
 # Blocking Responses
 
+Tracked in [#35](https://github.com/bitcldr/ariadne/issues/35).
+
 ## What
 
 What the server answers for a name a rule blocks. The default is the null address, which is

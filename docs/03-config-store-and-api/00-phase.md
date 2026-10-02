@@ -1,5 +1,7 @@
 # Phase 03: Configuration Files, State Stores, and HTTP API
 
+Milestone: [03 Configuration files, state stores, and HTTP API](https://github.com/bitcldr/ariadne/milestone/3). Its checklist is tracked in [#17](https://github.com/bitcldr/ariadne/issues/17).
+
 ## Goal
 
 Durable configuration and a management API before anything is deployed. Config lives in

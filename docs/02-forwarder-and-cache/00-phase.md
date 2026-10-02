@@ -1,5 +1,7 @@
 # Phase 02: Forwarder and Bounded Cache
 
+Milestone: [02 Forwarder and bounded cache](https://github.com/bitcldr/ariadne/milestone/2). Its checklist is tracked in [#11](https://github.com/bitcldr/ariadne/issues/11).
+
 ## Goal
 
 Ariadne answers real queries by forwarding to upstream resolvers (plain UDP/TCP for

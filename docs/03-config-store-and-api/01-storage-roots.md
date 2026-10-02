@@ -1,5 +1,7 @@
 # Storage Roots
 
+Tracked in [#18](https://github.com/bitcldr/ariadne/issues/18).
+
 ## What
 
 Decide where every file lives before anything writes one. Two roots: a config

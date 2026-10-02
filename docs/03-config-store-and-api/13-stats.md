@@ -1,5 +1,7 @@
 # Statistics
 
+Tracked in [#30](https://github.com/bitcldr/ariadne/issues/30).
+
 ## What
 
 Hourly aggregates built from the query log: how many queries, how many were

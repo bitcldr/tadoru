@@ -1,5 +1,7 @@
 # Negative Caching
 
+Tracked in [#14](https://github.com/bitcldr/ariadne/issues/14).
+
 ## What
 
 Remember that a name does not exist, and remember that an upstream resolver
