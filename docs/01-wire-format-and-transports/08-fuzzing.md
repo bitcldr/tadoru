@@ -58,6 +58,7 @@ poisons whatever caches the value downstream.
 | `canonical_write` | `RData::write_canonical`, with the type from the first two input bytes. It never panics. A parsed canonical form writes the same bytes again. A listed name in another case writes the same bytes (`07-dnssec-validation/02-signature-validation.md`) | done |
 | `freshness` | `dns_proto::freshness`, the cache lifetime of a DoH answer read from its octets. It never panics. Where `Message::parse` reads the input, it equals the lifetime the parsed records give (`08-encrypted-transports/02-doh.md`) | done |
 | `pipeline`      | `DnsService::handle` with the transport and the server's UDP limit taken from the input: a dropped query writes nothing, an answer parses, echoes the id and the question, and fits the budget | done |
+| `doh_request` | `server::https::request::read` on a request built from the input: the rules and the method from the first byte, then the target, header lines and body. Two more bits of that byte pad the body to 65535 or 65536 octets, so the limit is reached at the default input size. It never panics. A proxy listener refuses an untrusted peer first, an accepted message is 12 to 65535 octets, a client is named exactly where the peer is trusted, and an accepted GET value is the one encoding of its message (`08-encrypted-transports/02-doh.md`) | done |
 | `read_line`     | One line of a blocklist, in each of the formats the reader knows: a rule or a refusal, and never a panic                                                        | done           |
 | `artifact_decode` | A compiled artifact's bytes: the decoder either gives a revision or refuses, and a checksum mismatch never reads past the buffer                              | done           |
 | `snapshot_decode` | A cache snapshot's bytes, half of them sealed with a correct checksum: the decoder gives a snapshot or refuses, and a snapshot it gives writes back to exactly its input (`06-advanced-cache/03-persistent-cache.md`) | done |
@@ -67,7 +68,7 @@ poisons whatever caches the value downstream.
 | `plan_denial` | The planner of NSEC and NSEC3 proofs, with the claim from the first byte and the evidence from a reply. It never panics, names three sets at most, and never passes the hash bound (`07-dnssec-validation/03-denial-of-existence.md`) | done |
 
 The targets live with the crate they fuzz: `crates/dns-proto/fuzz/` for the
-targets of the wire format, then `crates/pipeline/fuzz/`, `crates/blocklist/fuzz/`,
+targets of the wire format, then `crates/pipeline/fuzz/`, `crates/server/fuzz/`, `crates/blocklist/fuzz/`,
 `crates/cache/fuzz/`, `crates/zone/fuzz/` and `crates/resolver/fuzz/`. The table says
 which crate each target reads. Each is its own cargo workspace. They are split because the
 crate map forbids `dns-proto` from depending on `pipeline`, and a fuzz crate that
