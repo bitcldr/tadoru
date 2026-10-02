@@ -232,8 +232,9 @@ both cases. The RFC index records it as a deviation.
 
 ### TLS for QUIC
 
-The binary builds the TLS configuration, as it does for DoT (`ariadne/src/certificates.rs`). For
-QUIC it builds a `rustls::ServerConfig` with three differences from the DoT one:
+`server::quic::tls_config` builds the TLS configuration, as `server::tls::server_config` does for
+DoT. The binary passes it the certificate from `ariadne/src/certificates.rs`. For QUIC it builds
+a `rustls::ServerConfig` with three differences from the DoT one:
 
 1. TLS 1.3 alone, by RFC 9001 section 4.2.
 2. The ALPN token of the protocol, and no other.
@@ -242,13 +243,18 @@ QUIC it builds a `rustls::ServerConfig` with three differences from the DoT one:
 
 A certificate change of feature 01 rebuilds every TLS configuration from the one key: DoT, DoH,
 DoQ and DoH3. Each gets new ticket keys and an empty session cache. quinn holds its configuration
-inside the endpoint and reads no `ArcSwap`. So the rebuild holds a clone of each QUIC `Endpoint`
-beside the DoT and DoH slots. It turns each configuration into the QUIC form of quinn
-(`QuicServerConfig`), which also checks that a TLS 1.3 suite is present. It then calls
-`Endpoint::set_server_config` itself, in the same function that stores the DoT and DoH slots.
-That call takes `&self` and does not wait, by the quinn API documentation. The quinn source is not
-in the local registry, so this is an inference. A connection that is open keeps what it has.
-A handshake that starts after the rebuild returns gets the new certificate. `server` reads no file.
+inside the endpoint and reads no `ArcSwap`. So `Served` in `ariadne/src/listeners.rs` holds a
+`server::quic::Live` for each QUIC endpoint, beside the DoT and DoH slots. A `Live` is the
+endpoint with its protocol and the quinn configuration it started on. An install replaces the TLS
+part of that configuration alone. So the limits stay, and so does the key of the address token
+that a Retry carries. quinn sends no other tokens here, because the `bloom` feature that NEW_TOKEN
+needs is off. A new key voids every token, and each client then proves its address again. `Configurations::of` turns each QUIC configuration into
+the form of quinn (`QuicServerConfig`), which also checks that a TLS 1.3 suite is present. So a
+key that cannot serve QUIC refuses the change before anything is stored. `Served::store` then
+calls `Live::install` on each endpoint, in the same function that stores the DoT and DoH slots.
+`install` calls `Endpoint::set_server_config`, which takes `&self` and does not wait, by the
+quinn 0.11 source. A connection that is open keeps what it has. A handshake that starts after the
+rebuild returns gets the new certificate. `server` reads no file.
 
 Rejected: a `tokio::sync::watch` channel to a task in `quic.rs`. A send wakes the receiver and
 does not wait for it (`tokio` 1.53.1, `sync/watch.rs`). A slow receiver then keeps the old
@@ -435,15 +441,21 @@ each, the budget allows 100000 queries in flight. The rate limits of
       reader serves the TCP and the UDP lists. No QUIC listener exists yet, so the preflight of
       the binary refuses a non-empty `quic_listen` or `http3_listen`, as it did for the lists of
       features 01 and 02. The listener set task lifts that refusal.
-- [ ] `ariadne/src/certificates.rs` builds the QUIC TLS configuration: TLS 1.3 alone, one ALPN
+- [x] `server::quic::tls_config` builds the QUIC TLS configuration: TLS 1.3 alone, one ALPN
       token, early data off. `quic.rs` installs a rebuilt configuration on each endpoint after a
       certificate change. A test holds each of the three values and the install (needs the
-      certificate rebuild from file 01).
+      certificate rebuild from file 01). The plan named `ariadne/src/certificates.rs`. The
+      configuration is built beside the DoT one in `tls.rs` instead, and the rebuild runs in
+      `ariadne/src/listeners.rs`, where the DoT and DoH rebuild already was. The install needs the quinn configuration, so `Tuning`,
+      `Protocol` and `server_config` of the next `quic.rs` task landed here. Two tests hold the
+      install: one on an endpoint alone, one through a certificate change of the listener set.
+      The listener set task registers each endpoint it binds in `Served::endpoints`.
 - [ ] `DnsService::admits_connection` reads the client cap without taking a permit. A test holds
       that a client at its cap reads `false` and that the call changes no count.
-- [ ] `crates/server/src/quic.rs`: `Tuning`, `Protocol`, the bind, the quinn configuration and the
-      accept loop with its five steps. Tests: a full budget refuses, a busy endpoint sends a Retry
-      to an unproven address, and a handshake that stalls closes at 10 seconds.
+- [ ] `crates/server/src/quic.rs`: the bind and the accept loop with its five steps. `Tuning`,
+      `Protocol` and the quinn configuration landed with the TLS configuration above. Tests: a
+      full budget refuses, a busy endpoint sends a Retry to an unproven address, and a handshake
+      that stalls closes at 10 seconds.
 - [ ] A client that offers no ALPN, and a client that offers `h3` to a DoQ endpoint, fail the
       handshake. A test holds both.
 - [ ] `crates/server/src/doq.rs`: one stream per query, the frame check and the four pipeline

@@ -38,45 +38,78 @@ struct Fixture {
     key: rustls::pki_types::PrivateKeyDer<'static>,
 }
 
-fn fixture() -> &'static Fixture {
-    static MADE: OnceLock<Fixture> = OnceLock::new();
-    MADE.get_or_init(|| {
+impl Fixture {
+    /// A new key and a self-signed certificate for `example.test`.
+    fn make() -> Self {
         let key = rcgen::KeyPair::generate().expect("a key");
         let mut params = rcgen::CertificateParams::new(vec![String::from("example.test")])
             .expect("a name this fixture wrote");
         params.distinguished_name = rcgen::DistinguishedName::new();
         let certificate = params.self_signed(&key).expect("a certificate");
-        Fixture {
+        Self {
             chain: vec![certificate.der().clone()],
             key: rustls::pki_types::PrivateKeyDer::Pkcs8(key.serialize_der().into()),
         }
-    })
+    }
+
+    /// The certificate and its key, as the binary hands them to a listener.
+    fn certified(&self) -> CertifiedKey {
+        CertifiedKey::from_der(
+            self.chain.clone(),
+            self.key.clone_key(),
+            &rustls::crypto::ring::default_provider(),
+        )
+        .expect("the fixture's key matches its certificate")
+    }
+}
+
+fn fixture() -> &'static Fixture {
+    static MADE: OnceLock<Fixture> = OnceLock::new();
+    MADE.get_or_init(Fixture::make)
 }
 
 /// The fixture certificate and its key, as the binary hands them to a listener.
 pub(crate) fn certified() -> CertifiedKey {
-    let made = fixture();
-    CertifiedKey::from_der(
-        made.chain.clone(),
-        made.key.clone_key(),
-        &rustls::crypto::ring::default_provider(),
-    )
-    .expect("the fixture's key matches its certificate")
+    fixture().certified()
+}
+
+/// A certificate of its own for the same name, for a test that changes the certificate a listener
+/// serves. It returns the certificate as a client trusts it, too.
+pub(crate) fn another_certified() -> (CertifiedKey, rustls::pki_types::CertificateDer<'static>) {
+    let made = Fixture::make();
+    (made.certified(), made.chain[0].clone())
 }
 
 /// A client that trusts the fixture certificate and offers what the argument says.
 ///
 /// The certificate is self-signed, so the leaf is the trust anchor as well.
 pub(crate) fn client_config(alpn: &[&[u8]]) -> Arc<rustls::ClientConfig> {
+    client_trusting(fixture().chain[0].clone(), alpn)
+}
+
+/// A client that trusts `root` alone and offers what `alpn` says.
+pub(crate) fn client_trusting(
+    root: rustls::pki_types::CertificateDer<'static>,
+    alpn: &[&[u8]],
+) -> Arc<rustls::ClientConfig> {
+    client_of_versions(root, alpn, rustls::DEFAULT_VERSIONS)
+}
+
+/// A client that trusts `root` alone, offers `alpn`, and speaks `versions` of TLS alone.
+pub(crate) fn client_of_versions(
+    root: rustls::pki_types::CertificateDer<'static>,
+    alpn: &[&[u8]],
+    versions: &[&'static rustls::SupportedProtocolVersion],
+) -> Arc<rustls::ClientConfig> {
     let mut roots = rustls::RootCertStore::empty();
     roots
-        .add(fixture().chain[0].clone())
-        .expect("the fixture certificate is a root");
+        .add(root)
+        .expect("a self-signed certificate is a root");
     let mut config = rustls::ClientConfig::builder_with_provider(Arc::new(
         rustls::crypto::ring::default_provider(),
     ))
-    .with_safe_default_protocol_versions()
-    .expect("the default versions")
+    .with_protocol_versions(versions)
+    .expect("versions the provider has")
     .with_root_certificates(roots)
     .with_no_client_auth();
     config.alpn_protocols = alpn.iter().map(|name| name.to_vec()).collect();
