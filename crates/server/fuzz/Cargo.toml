@@ -1,0 +1,26 @@
+[package]
+name = "server-fuzz"
+version = "0.0.0"
+publish = false
+edition = "2024"
+
+# Its own workspace root: the fuzz crate needs nightly and a different profile
+# from the rest of the tree, so it stays out of the main workspace.
+[workspace]
+
+[package.metadata]
+cargo-fuzz = true
+
+[dependencies]
+libfuzzer-sys = "0.4"
+http = "1"
+
+[dependencies.server]
+path = ".."
+
+[[bin]]
+name = "doh_request"
+path = "fuzz_targets/doh_request.rs"
+test = false
+doc = false
+bench = false
