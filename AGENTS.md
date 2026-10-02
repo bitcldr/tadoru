@@ -79,7 +79,8 @@ own initiative.
    Silence is not a yes.
 7. **On "commit": commit, then propose what is next.** Write the message, commit,
    and say what the next piece of work is and why. Wait for agreement before you
-   start it. "Commit messages" below gives the format.
+   start it. "Commit messages" below gives the format. A commit that ticks a task
+   also ticks it on GitHub, which "Tracking on GitHub" below describes.
 
 Notes:
 
@@ -90,6 +91,32 @@ Notes:
   still waits for a commit instruction.
 - If the maintainer says "commit" while other work is pending, commit only what
   is finished.
+
+## Tracking on GitHub
+
+Tasks live in two places, and the two must agree: the checklists in `docs/`, and the GitHub
+project <https://github.com/users/bitcldr/projects/4> of the repository `bitcldr/ariadne`. The
+docs are the source of truth. GitHub mirrors them, so a task is ticked in the doc first.
+
+- **One milestone per phase**, titled `NN Phase title`. The `00-phase.md` of the phase links it
+  on the line under its title.
+- **One issue per feature file**, titled `[Type] NN.FF Feature title`. `Type` is `Feat`, `Docs`,
+  `Test`, `CI`, `Fix`, `Chore` or `Perf`, with the matching lowercase label. It is assigned to
+  `bitcldr`, sits in the milestone of its phase, and is an item of the project. The feature file
+  links it on the line under its title: `Tracked in [#N](https://github.com/bitcldr/ariadne/issues/N).`
+- **The issue body lists the tasks of the file** as a checklist, in the order of the file. A done
+  task carries the short hash of the commit that ticked it, such as `(1431dd4)`.
+
+The rules:
+
+- After a commit that ticks a task, tick the same line in the issue and add the commit's short
+  hash. When the last task of a file is done, close the issue as completed.
+- A task added to a file is added to its issue. A task deleted from a file is deleted from it.
+- A new feature file gets its issue in the commit that adds the file, and the link under its
+  title. A new phase gets its milestone the same way.
+- Push before you tick a task with a hash, so the hash links to a commit GitHub has.
+- Use `gh` as `bitcldr`. Adding an item to the project needs the token's `project` scope. If
+  `gh` refuses for want of it, say so and leave the item for the maintainer.
 
 ## Consulting Codex
 
@@ -315,7 +342,8 @@ Docs are the source of truth, so stale docs are bugs. Doc updates belong in the
   rather than leaving it silently undone; if it is no longer needed, delete it and
   note why. If work produced a task the file does not list, add it. The checklists
   are the record of where the phase actually stands, so a stale one misleads the
-  next session into redoing or skipping work.
+  next session into redoing or skipping work. The feature's GitHub issue follows the
+  file, as "Tracking on GitHub" says.
 - **RFC behavior landed?** Update the status column in
   `docs/00-project/03-rfc-index.md`, in the same commit as the code
   (`planned` -> `partial`/`done`). `partial` needs an owner: the feature file says which

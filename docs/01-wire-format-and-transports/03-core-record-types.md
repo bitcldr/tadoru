@@ -1,5 +1,7 @@
 # Core Record Types
 
+Tracked in [#4](https://github.com/bitcldr/ariadne/issues/4).
+
 ## What
 
 Typed parsing and building of the RDATA (resource data) payload for the record

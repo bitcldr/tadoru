@@ -1,5 +1,7 @@
 # Domain Names and Compression
 
+Tracked in [#3](https://github.com/bitcldr/ariadne/issues/3).
+
 ## What
 
 Encode and decode domain names in DNS wire format, including the pointer compression

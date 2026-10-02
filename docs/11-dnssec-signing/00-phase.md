@@ -1,5 +1,7 @@
 # Phase 11: DNSSEC Signing
 
+Milestone: [11 DNSSEC signing](https://github.com/bitcldr/ariadne/milestone/11).
+
 ## Goal
 
 Zones hosted on Ariadne are signed and validate publicly.

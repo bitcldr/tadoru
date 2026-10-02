@@ -1,5 +1,7 @@
 # Phase 08: Encrypted Transports and ACME
 
+Milestone: [08 Encrypted transports and ACME](https://github.com/bitcldr/ariadne/milestone/8).
+
 ## Goal
 
 Ariadne serves and consumes encrypted DNS: DoT (DNS over TLS), DoH (DNS over HTTPS),

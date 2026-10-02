@@ -1,5 +1,7 @@
 # Root priming
 
+Tracked in [#47](https://github.com/bitcldr/ariadne/issues/47).
+
 ## What
 
 The walk starts at the root, so it needs the root's servers. Priming is the query that

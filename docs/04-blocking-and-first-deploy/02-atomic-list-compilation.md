@@ -1,5 +1,7 @@
 # Atomic List Compilation
 
+Tracked in [#33](https://github.com/bitcldr/ariadne/issues/33).
+
 ## What
 
 A refresh pass turns the bytes of a source into a compiled set away from the query path. It

@@ -1,5 +1,7 @@
 # QNAME minimisation
 
+Tracked in [#48](https://github.com/bitcldr/ariadne/issues/48).
+
 ## What
 
 The walk stops telling every server the whole name. It asks each one only as much of the

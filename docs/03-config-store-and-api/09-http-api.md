@@ -1,5 +1,7 @@
 # The HTTP API
 
+Tracked in [#26](https://github.com/bitcldr/ariadne/issues/26).
+
 ## What
 
 A REST interface at `/api` for reading and changing everything the server

@@ -1,5 +1,7 @@
 # Phase 06: Advanced Cache
 
+Milestone: [06 Advanced cache](https://github.com/bitcldr/ariadne/milestone/6).
+
 ## Goal
 
 The cache survives restarts warm and hides upstream failures from clients.

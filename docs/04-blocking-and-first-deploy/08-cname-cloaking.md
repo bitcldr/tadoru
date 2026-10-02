@@ -1,5 +1,7 @@
 # CNAME Cloaking
 
+Tracked in [#39](https://github.com/bitcldr/ariadne/issues/39).
+
 ## What
 
 A second blocking test, against the names inside an answer rather than the name in the

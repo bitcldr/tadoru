@@ -1,5 +1,7 @@
 # Denial of existence
 
+Tracked in [#61](https://github.com/bitcldr/ariadne/issues/61).
+
 ## What
 
 A signed zone proves that a name does not exist, or that it holds no records of one type. It

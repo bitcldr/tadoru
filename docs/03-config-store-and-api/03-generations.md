@@ -1,5 +1,7 @@
 # Configuration Generations
 
+Tracked in [#20](https://github.com/bitcldr/ariadne/issues/20).
+
 ## What
 
 Every change to the configuration becomes a numbered, durable generation: a

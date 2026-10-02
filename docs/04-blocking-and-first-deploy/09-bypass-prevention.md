@@ -1,5 +1,7 @@
 # Bypass Prevention
 
+Tracked in [#40](https://github.com/bitcldr/ariadne/issues/40).
+
 ## What
 
 Three small answers that keep a client asking this server rather than somebody else's.

@@ -1,5 +1,7 @@
 # Persistent cache
 
+Tracked in [#57](https://github.com/bitcldr/ariadne/issues/57).
+
 ## What
 
 The server writes its answer cache to one file in the state root on a timer, and once more as it

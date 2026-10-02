@@ -1,5 +1,7 @@
 # Client Groups
 
+Tracked in [#37](https://github.com/bitcldr/ariadne/issues/37).
+
 ## What
 
 A group is a policy with a name, and a client belongs to one. The group says which

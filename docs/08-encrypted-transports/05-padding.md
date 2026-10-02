@@ -1,5 +1,7 @@
 # EDNS Padding
 
+Tracked in [#69](https://github.com/bitcldr/ariadne/issues/69).
+
 ## What
 
 The server pads each answer it sends over an encrypted transport, so that the size of the answer

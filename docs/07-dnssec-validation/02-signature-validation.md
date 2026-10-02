@@ -1,5 +1,7 @@
 # Signature validation
 
+Tracked in [#60](https://github.com/bitcldr/ariadne/issues/60).
+
 ## What
 
 This file checks one signature over one set of records. The signature is an RRSIG (Resource Record

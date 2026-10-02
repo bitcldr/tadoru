@@ -1,5 +1,7 @@
 # The Query Log
 
+Tracked in [#28](https://github.com/bitcldr/ariadne/issues/28).
+
 ## What
 
 A row in `telemetry.sqlite` for every query answered: when, which client, what

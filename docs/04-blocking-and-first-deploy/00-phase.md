@@ -1,5 +1,7 @@
 # Phase 04: Blocking, Client Groups, Local Records, First Homelab Deploy
 
+Milestone: [04 Blocking, client groups, local records, first homelab deploy](https://github.com/bitcldr/ariadne/milestone/4).
+
 ## Goal
 
 Ariadne replaces Pi-hole: ad and malware blocking with per-client group policies, plus

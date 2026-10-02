@@ -1,5 +1,7 @@
 # Client Identity
 
+Tracked in [#36](https://github.com/bitcldr/ariadne/issues/36).
+
 ## What
 
 Who asked. This feature turns what a transport knows about a query into a named client. So

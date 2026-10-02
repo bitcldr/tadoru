@@ -1,5 +1,7 @@
 # The outbound network
 
+Tracked in [#54](https://github.com/bitcldr/ariadne/issues/54).
+
 ## What
 
 Three questions about the queries this server sends, and none of them is about DNS.

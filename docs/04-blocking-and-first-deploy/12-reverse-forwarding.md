@@ -1,5 +1,7 @@
 # Reverse and Suffix Forwarding
 
+Tracked in [#43](https://github.com/bitcldr/ariadne/issues/43).
+
 ## What
 
 Sending some names to a resolver of the operator's choosing rather than out to the internet.

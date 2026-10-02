@@ -1,5 +1,7 @@
 # Case randomisation, and the rest of RFC 5452
 
+Tracked in [#49](https://github.com/bitcldr/ariadne/issues/49).
+
 ## What
 
 The walk writes the outbound name in a random mixture of upper and lower case. It then

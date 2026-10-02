@@ -1,5 +1,7 @@
 # The clock sanity gate
 
+Tracked in [#63](https://github.com/bitcldr/ariadne/issues/63).
+
 ## What
 
 A DNSSEC ([DNS Security Extensions](https://datatracker.ietf.org/doc/html/rfc4033)) signature is

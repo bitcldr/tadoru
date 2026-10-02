@@ -1,5 +1,7 @@
 # Phase 12: Clustering
 
+Milestone: [12 Clustering](https://github.com/bitcldr/ariadne/milestone/12).
+
 ## Goal
 
 Two or more Ariadne nodes behave as one server: shared configuration, independent

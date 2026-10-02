@@ -1,5 +1,7 @@
 # DNS over TLS
 
+Tracked in [#65](https://github.com/bitcldr/ariadne/issues/65).
+
 ## What
 
 The server answers DNS over TLS (DoT, DNS inside a TLS session over TCP) on the addresses in

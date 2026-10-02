@@ -1,5 +1,7 @@
 # Extended DNS Errors
 
+Tracked in [#64](https://github.com/bitcldr/ariadne/issues/64).
+
 ## What
 
 An answer can carry a reason beside its response code. That reason is an Extended DNS Error

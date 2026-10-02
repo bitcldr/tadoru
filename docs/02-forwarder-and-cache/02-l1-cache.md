@@ -1,5 +1,7 @@
 # L1 Cache
 
+Tracked in [#13](https://github.com/bitcldr/ariadne/issues/13).
+
 ## What
 
 Keep answers in memory so the same question is not asked upstream twice. L1
