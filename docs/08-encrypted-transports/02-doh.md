@@ -423,9 +423,14 @@ packaging test counts an address of `https_listen` and `http_listen` among its f
       HTTP/2 the client's connection ends with `Ok`, which hyper gives after a GOAWAY and not for
       a broken socket, inside 5 seconds, well before the idle timeout of 30. Each test fails with
       its own half of the close taken out, which ties the end to the rate limit's signal.
-- [ ] The bound of the graceful shutdown. A raw HTTP/2 peer reads every answer but never
+- [x] The bound of the graceful shutdown. A raw HTTP/2 peer reads every answer but never
       acknowledges the shutdown PING. A test holds that the connection closes at the bound and
-      that its permit returns, after the idle timeout and after `AnsweredThenClose`.
+      that its permit returns, after the idle timeout and after `AnsweredThenClose`. The peer
+      speaks the frames itself over an in-memory stream, because an HTTP/2 client always
+      acknowledges a PING, and it acknowledges the server's SETTINGS so that only the PING goes
+      unanswered. Both tests fail with the bound taken out. The bound starts at the start of the
+      shutdown. The later of that and the deadline that `ConnectionGate::close` returns comes
+      with feature 07, which builds the gate.
 - [ ] Admission after a shutdown. A raw HTTP/2 peer waits for the idle shutdown, withholds the
       PING acknowledgment, and sends a GET 9 seconds later. The GET gets a reset, and the
       connection closes at the bound. A second peer pauses a POST in its body, and a rate-limited
