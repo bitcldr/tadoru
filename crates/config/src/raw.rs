@@ -51,6 +51,32 @@ pub struct Node {
     /// by default. The server reads the key in place and never copies it, so a backup of the
     /// server does not carry it.
     pub tls_private_key_file: Option<String>,
+    /// Where to answer DNS over HTTPS, on TCP for every entry, with the certificate of DNS over
+    /// TLS. An address with a port after it, or without one to default to 443. The rules of
+    /// `listen` apply. An address and port in `listen`, `tls_listen` or `http_listen` cannot also
+    /// be here. Empty by default. A non-empty list needs `tls_certificate_file` and
+    /// `tls_private_key_file`. Refused today, whatever it says, because the HTTPS listener is not
+    /// built yet.
+    pub https_listen: Option<Vec<String>>,
+    /// Where to answer plain HTTP from a reverse proxy that holds the TLS session with the client.
+    /// An address with a port after it, or without one to default to 8053. The rules of `listen`
+    /// apply, and an address and port of another listener cannot also be here. It answers only
+    /// the proxies in `http_trust`. Empty by default. Refused today, whatever it says, because the
+    /// HTTP listener is not built yet.
+    pub http_listen: Option<Vec<String>>,
+    /// Whether to answer plain HTTP from a reverse proxy on `doh.sock`, a Unix socket in the
+    /// runtime directory. The file mode of the socket decides who connects. `false` by default.
+    /// Refused today when `true`, because the HTTP listener is not built yet.
+    pub http_socket: Option<bool>,
+    /// The URL path of every HTTP listener. It starts with `/` and holds no `?`, `#` or space.
+    /// The default is `"/dns-query"`.
+    pub http_path: Option<String>,
+    /// The reverse proxies whose client header this server believes, on `https_listen` and
+    /// `http_listen`. An address or a subnet per entry, up to 64, and empty by default.
+    pub http_trust: Option<Vec<String>>,
+    /// The header a trusted proxy names the client in. The server reads the last address of the
+    /// last such header. The default is `"X-Forwarded-For"`.
+    pub http_client_header: Option<String>,
     /// Which clients this server resolves for. An address or a subnet per entry, and a query
     /// from anywhere else is answered REFUSED. The default is loopback and the private ranges.
     /// An empty list resolves for nobody, which is a server that answers its own zones alone.
