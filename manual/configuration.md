@@ -49,8 +49,8 @@ wrong listener. An empty list is a server that answers nothing.
 ### DNS over TLS
 
 Three settings turn on DNS over TLS, which a phone set to use this server as its Private DNS
-speaks. All three are empty until you set them. This build refuses an address in `tls_listen`,
-because it does not serve DNS over TLS yet.
+speaks. All three are empty until you set them. An address in `tls_listen` starts to answer when
+the revision that adds it is applied, and stops when a revision removes it. No restart is needed.
 
 | Setting                | Default | Range           | What it does                                          |
 | ---------------------- | ------- | --------------- | ----------------------------------------------------- |
@@ -62,6 +62,11 @@ An entry of `tls_listen` follows the rules of `listen`, and a port left out defa
 Port 53 is refused, because it carries plain DNS. An address and port that `listen` also names is
 refused, because one TCP port is plain or encrypted, not both. `metrics_listen` and `api_listen`
 cannot take an address of `tls_listen` either.
+
+To move an address and port from `listen` to `tls_listen`, use two revisions. Remove it from
+`listen` in the first, and add it to `tls_listen` in the second. In one revision, the plain
+listener still holds the port when the TLS listener binds it, so the revision is refused with
+`cannot listen on ... over TLS`.
 
 An address in `tls_listen` needs both files. A revision that names one file without the other is
 refused, and so is one that names an address and no files. The server reads both files where they
@@ -82,6 +87,10 @@ server is stopped is judged at the next start. The rules are these:
 
 The expiry date is not a rule. A server with an expired certificate serves it, and the client
 refuses it.
+
+A revision that changes either file serves the new certificate from the next handshake. A
+connection that is open keeps its session. A revision that leaves both files as they are keeps the
+TLS session keys, so a phone that reconnects resumes its session rather than starting a new one.
 
 | Setting                     | Default                                                                                                              | Range            | What it does                                                 |
 | --------------------------- | -------------------------------------------------------------------------------------------------------------------- | ---------------- | ------------------------------------------------------------ |

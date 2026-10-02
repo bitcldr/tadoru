@@ -185,6 +185,8 @@ failure path with it. rustls builds a configuration whose ticketer issues no tic
 configuration. The new configuration has new ticket keys and an empty session cache. So no
 client resumes a session that the old certificate authenticated. A reload that finds the same
 content builds nothing, so the hourly read costs no client a full handshake.
+The content is a SHA-256 digest of both files, which `certificates::load` returns beside the key.
+So the server keeps no second copy of the key text.
 Feature 06 adds a second source of certificates. The reload then carries a source generation, and a
 stale reload publishes nothing.
 
@@ -371,11 +373,24 @@ packaging test, which holds `LimitNOFILE` to four listening addresses, now count
       from rcgen in the test rather than from a file. The fixture files of `ariadne/tests/` are
       not in this crate, and a transport test wants a handshake rather than a file. `tcp::accept_loop` is the shared accept loop that this task took out of
       `tcp::serve_bound`.
-- [ ] The listener set of `ariadne/src/listeners.rs` binds `tls_listen` in the preflight and
-      serves it after the revision publishes.
-- [ ] The pipeline reads `encrypted_allow_recursion` for `Transport::Tls`, and the feature 02 and
+- [x] The listener set of `ariadne/src/listeners.rs` binds `tls_listen` in the preflight and
+      serves it after the revision publishes. The interim refusal of `tls_listen` is gone. The
+      preflight builds the TLS configuration where the files changed, and the commit stores it in
+      the one pointer that every TLS listener reads. A revision with the same files builds
+      nothing. A running listener is keyed by its kind and its address, so an address that moves
+      between `listen` and `tls_listen` is bound for its new kind. That move takes two
+      revisions, because the old listener holds the port until the commit. Tests hold a query
+      over TLS through the set, the stop of an address that leaves the list, the kept
+      configuration for the same files, the new leaf for other files, and the move in two
+      revisions. Their certificates come from rcgen rather than from `make.sh`. A process that a
+      test spawns keeps a copy of a socket that a parallel test binds at that moment, and the
+      other test then finds its port held until the process ends.
+- [x] The pipeline reads `encrypted_allow_recursion` for `Transport::Tls`, and the feature 02 and
       03 transports later. A test sends one query from an address outside `allow_recursion` and
       inside the encrypted list, over TCP and over TLS. TCP answers REFUSED and TLS answers.
+      `pipeline::Settings::recursion_for` picks the list from the transport, and the HTTPS and
+      QUIC transports already read the encrypted list. It landed with the listener task, because
+      a TLS listener that read `allow_recursion` would accept the encrypted list and ignore it.
 - [ ] The hourly reload. A test holds that a changed file serves the next handshake, and that a
       broken file leaves the old certificate.
 - [ ] The health entry and the three metrics.
