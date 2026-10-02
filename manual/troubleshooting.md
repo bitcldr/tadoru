@@ -330,6 +330,47 @@ The warning comes again every hour until the file is right.
 certbot names the pair `fullchain.pem` and `privkey.pem`. `cert.pem` holds the leaf alone and
 works too. `chain.pem` holds no leaf, and its key never matches.
 
+## An HTTP error from DNS over HTTPS
+
+A DoH request that the server cannot answer gets an HTTP status other than 200, and no DNS
+answer. The status says which part of the request failed. The server checks in the order of this
+table, and the first failure answers. A GET skips the row of 408, because it has no body.
+
+| Status | What it means                                                                   |
+| ------ | ------------------------------------------------------------------------------- |
+| 403    | The peer of `http_listen` is not in `http_trust`                                |
+| 404    | The path is not `http_path`                                                     |
+| 408    | A POST body did not arrive in 10 seconds                                        |
+| 405    | The method is not GET or POST                                                   |
+| 400    | A trusted proxy named no client, or the request does not carry one DNS query    |
+| 406    | The `Accept` header does not allow `application/dns-message`                    |
+| 415    | A POST has another `Content-Type` than `application/dns-message`                |
+| 413    | A POST body is longer than 65535 octets                                         |
+
+403 on every request means that the proxy is not in `http_trust`. The address in that list must
+be the address that the server sees the proxy connect from. A proxy on the same machine that
+connects to `127.0.0.1` comes from `127.0.0.1`, and one that connects to the machine's own address
+comes from that address. The socket `doh.sock` never sends 403. A proxy that cannot open it gets
+an error from its own system, `permission denied`, and its log shows it.
+
+400 has three common causes. A trusted proxy sent no `X-Forwarded-For`, or the header named in
+`http_client_header`. nginx needs a `proxy_set_header` line for it. The header holds something
+that is not one address in its last entry. Or the `dns` parameter of a GET is not base64url
+without padding, or it decodes to fewer than 12 octets. A tool that writes base64 with `+`, `/` or
+`=` makes the last one.
+
+406 means that the client asked for another answer format in `Accept`. A client that leaves out
+`Accept`, or sends `*/*`, gets the DNS message. A browser that opens the URL as a page allows
+`*/*`, so it passes this check. It then gets 400, because its request carries no `dns` parameter.
+
+```bash
+# How many answers of each status the three listeners sent.
+curl -s http://127.0.0.1:9153/metrics | grep dns_https_responses_total
+```
+
+A request that is not HTTP at all gets its answer from the HTTP library, and the counter does not
+count it.
+
 ## A forwarded suffix that answers nothing
 
 Every name under one suffix answers SERVFAIL, and the rest of DNS works. The destination of that
