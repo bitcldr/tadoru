@@ -120,6 +120,46 @@ const NODE: &str = r#"#: node.toml - what this machine does.
 
 # tls_listen = []
 
+#: Where to answer DNS over HTTPS, on TCP for every entry, with the certificate
+#: above. An address with a port after it, or without one to use 443. Browsers
+#: and the Apple platforms ask for a URL, https://<host><http_path>, rather than
+#: a host name on port 853. The rules of listen apply, and an address and port
+#: that another listener names is refused. Empty by default, and an address here
+#: needs the two certificate files. This build refuses an address here, because
+#: it does not serve DNS over HTTPS yet.
+
+# https_listen = []
+
+#: Where to answer plain HTTP from a reverse proxy, such as Caddy or nginx, that
+#: holds the TLS session with the client. An address with a port after it, or
+#: without one to use 8053. It answers only the proxies in http_trust. Empty by
+#: default. This build refuses an address here, because it does not serve DNS
+#: over HTTPS yet.
+
+# http_listen = []
+
+#: Whether to answer plain HTTP from a reverse proxy on doh.sock, a Unix socket
+#: in the runtime directory. The file mode of the socket decides who connects,
+#: so add the proxy's user to the group of the server. This build refuses true,
+#: because it does not serve DNS over HTTPS yet.
+
+# http_socket = false
+
+#: The URL path of every HTTP listener. It starts with / and holds no ?, # or
+#: space.
+
+# http_path = "/dns-query"
+
+#: The reverse proxies whose client header this server believes. An address or
+#: a subnet per entry. Up to 64 entries. Empty by default.
+
+# http_trust = []
+
+#: The header a trusted proxy names the client in. The server reads the last
+#: address of the last such header, which is the one the proxy wrote.
+
+# http_client_header = "X-Forwarded-For"
+
 #: Which clients this server resolves for. An address or a subnet per entry, and
 #: a query from anywhere else is answered REFUSED with the RA bit clear.
 #:
@@ -1345,9 +1385,9 @@ mod tests {
         // added to a raw type and left `None` in `From` never reaches the text,
         // so it matches a file that never documents it. Counting the settings
         // makes adding one a deliberate act. Update the numbers when you do.
-        // `tls_certificate_file` and `tls_private_key_file` are not among the 15, for the reason
+        // `tls_certificate_file` and `tls_private_key_file` are not among the 21, for the reason
         // `root_hints` gives below: they have no default, so the file names them in prose.
-        assert_eq!(keys(&uncomment(ConfigFile::Node.default_text())).len(), 15);
+        assert_eq!(keys(&uncomment(ConfigFile::Node.default_text())).len(), 21);
         // `root_hints` is not among the 41. Its default is the list built into the server, which
         // has no spelling in the file, so the file documents it in prose and `From` leaves it out.
         // That is the blind spot above, taken on purpose, and the manual's row for it is held by
