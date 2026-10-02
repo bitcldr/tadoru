@@ -384,9 +384,14 @@ packaging test counts an address of `https_listen` and `http_listen` among its f
       `http_socket = true`, as it did for `tls_listen`. The listener task removes that refusal.
       One reader, `tcp_addresses`, now checks `tls_listen`, `https_listen` and `http_listen`, so
       the three refuse alike and name the list an address collides with.
-- [ ] `crates/server/src/https/request.rs`: the checks of the request table and the base64url
+- [x] `crates/server/src/https/request.rs`: the checks of the request table and the base64url
       decoder. A unit test per row of the table. A test holds that a padded value and one with
-      trailing bits set are refused.
+      trailing bits set are refused. `request::read` takes the method, the URI, the headers, the
+      body and `Rules`: the path, the client header, whether the peer is trusted, and whether the
+      listener serves a proxy alone. The decoded message of a GET is held to 65535 octets as a
+      POST body is, with 413. An `Accept` entry with a weight of zero does not allow the media
+      type (RFC 9110 section 12.4.2). The workspace names `http`, which hyper already brought into
+      the lock.
 - [ ] The fuzz target `doh_request` in `crates/server/fuzz/`, with seeds for a GET and a POST.
       The fuzz workflow of `.github/workflows/` gains it.
 - [ ] `crates/server/src/https.rs`: the accept loop, the handshake, ALPN, the HTTP/2 limits and
