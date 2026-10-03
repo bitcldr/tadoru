@@ -17,6 +17,10 @@
 /// (`05-recursive-resolver/01-iterative-resolution.md`). Review asked which of the two this was.
 pub const UPSTREAM_QUERIES: &str = "dns_upstream_queries_total";
 
+/// TLS handshakes with an encrypted upstream that finished. Labelled by protocol, and by
+/// `resumed`, which says whether the handshake resumed an earlier session.
+pub const UPSTREAM_HANDSHAKES: &str = "dns_upstream_handshakes_total";
+
 /// Answers accepted from an upstream. Labelled by protocol.
 pub const UPSTREAM_ANSWERS: &str = "dns_upstream_answers_total";
 
