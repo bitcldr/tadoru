@@ -740,14 +740,14 @@ The `protocol` label of the existing upstream metrics now also reads `tls`, `htt
       forwarders: the operator table, a private root in the trust store, and the plain path of
       `[[forward]]`. `manual/troubleshooting.md` gains the certificate failure and the empty trust
       store.
-- [ ] `docs/00-project/03-rfc-index.md`: RFC 9250 moves to `partial` with its first upstream
-      answer, and the client side is named here. RFC 8484 records the client part in the file that
-      owns its row, `02-doh.md`, and moves to `done` with it, because the server part is complete
-      there. RFC 8310 gains a row, at `partial`, and
-      this file owns it. The part on fallback lists what landed, the extension and the parts that
-      did not. RFC 7250 gains a row at `planned`. RFC 7858 records the client part in the file
-      that owns its row, `01-dot.md`, and moves to `done` with it, because the server part is
-      complete there.
+- [ ] `docs/00-project/03-rfc-index.md`: RFC 9250 records the client part in the file that owns
+      its row, `03-doq.md`. It stays `partial` until phase 10 carries zone transfers. RFC 8484
+      records the client part in the file that owns its row, `02-doh.md`, and moves to `done` with
+      it, because the server part is complete there. RFC 8310 gains a row, at `partial`, and this
+      file owns it. The part on fallback lists what landed, the extension and the parts that did
+      not. RFC 7250 gains a row at `planned`. RFC 7858 records the client part in the file that
+      owns its row, `01-dot.md`, and moves to `done` with it, because the server part is complete
+      there.
 - [ ] The live check: each cell of the operator table answers `example.com A` from a running
       server. The query log shows the answer, and the upstream metrics show the protocol.
 - [ ] Encrypted destinations in `[[forward]]` (needs `ariadne_core::Forward` to hold a
