@@ -12,15 +12,18 @@
 //! with the same checks that a TCP answer passes.
 
 use std::net::SocketAddr;
+use std::pin::Pin;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
+use std::task::{Context, Poll};
 
 use dns_proto::ProtoError;
 use metrics::counter;
 use quinn::crypto::rustls::QuicClientConfig;
 use quinn::{
-    ClientConfig, Connection, ConnectionError, Endpoint, EndpointConfig, ReadToEndError,
-    RecvStream, SendStream, TokioRuntime, TransportConfig, VarInt,
+    AsyncUdpSocket, ClientConfig, Connection, ConnectionError, Endpoint, EndpointConfig,
+    ReadToEndError, RecvStream, Runtime, SendStream, TokioRuntime, TransportConfig, UdpPoller,
+    VarInt,
 };
 use rustls::pki_types::ServerName;
 use tokio::time::Instant;
@@ -57,25 +60,107 @@ pub(crate) struct Doq {
 /// The endpoint of each address family, made by the first connection of the family.
 #[derive(Default)]
 struct Endpoints {
-    v4: Option<Bound>,
-    v6: Option<Bound>,
-}
-
-/// An endpoint, and the place in the socket budget that its UDP socket holds. The place goes
-/// back once this drops. The endpoint can outlive it in the connections it serves, which the
-/// `BudgetSocket` task closes (`08-encrypted-transports/04-encrypted-forwarders.md`).
-struct Bound {
-    endpoint: Endpoint,
-    _permit: Permit,
+    v4: Option<Endpoint>,
+    v6: Option<Endpoint>,
 }
 
 impl Endpoints {
-    fn of(&mut self, target: SocketAddr) -> &mut Option<Bound> {
+    fn of(&mut self, target: SocketAddr) -> &mut Option<Endpoint> {
         match target {
             SocketAddr::V4(_) => &mut self.v4,
             SocketAddr::V6(_) => &mut self.v6,
         }
     }
+}
+
+/// The UDP socket of an endpoint, with the place in the socket budget that it holds.
+///
+/// quinn keeps the socket in the endpoint driver and in the state of each connection, so no step
+/// of the `Endpoint` API proves that the socket closed. The permit rides on the socket instead:
+/// it goes back when the last handle of this wrapper drops, whoever held it. Each poller that
+/// quinn asks for holds a handle too. The socket is the first field, so it closes before the
+/// permit goes back.
+#[derive(Debug)]
+pub(crate) struct BudgetSocket {
+    socket: Arc<dyn AsyncUdpSocket>,
+    _permit: Permit,
+}
+
+impl BudgetSocket {
+    /// Wrap `socket`, which holds `permit`, for quinn on tokio.
+    pub(crate) fn new(socket: std::net::UdpSocket, permit: Permit) -> std::io::Result<Self> {
+        Ok(Self {
+            socket: TokioRuntime.wrap_udp_socket(socket)?,
+            _permit: permit,
+        })
+    }
+}
+
+impl AsyncUdpSocket for BudgetSocket {
+    fn create_io_poller(self: Arc<Self>) -> Pin<Box<dyn UdpPoller>> {
+        let inner = Arc::clone(&self.socket).create_io_poller();
+        Box::pin(Polling {
+            inner,
+            _socket: self,
+        })
+    }
+
+    fn try_send(&self, transmit: &quinn::udp::Transmit<'_>) -> std::io::Result<()> {
+        self.socket.try_send(transmit)
+    }
+
+    fn poll_recv(
+        &self,
+        context: &mut Context<'_>,
+        buffers: &mut [std::io::IoSliceMut<'_>],
+        meta: &mut [quinn::udp::RecvMeta],
+    ) -> Poll<std::io::Result<usize>> {
+        self.socket.poll_recv(context, buffers, meta)
+    }
+
+    fn local_addr(&self) -> std::io::Result<SocketAddr> {
+        self.socket.local_addr()
+    }
+
+    fn max_transmit_segments(&self) -> usize {
+        self.socket.max_transmit_segments()
+    }
+
+    fn max_receive_segments(&self) -> usize {
+        self.socket.max_receive_segments()
+    }
+
+    fn may_fragment(&self) -> bool {
+        self.socket.may_fragment()
+    }
+}
+
+/// A poller of the inner socket that keeps the [`BudgetSocket`] alive while it exists. The inner
+/// poller is the first field, so its handle of the socket drops before the wrapper can return the
+/// place.
+#[derive(Debug)]
+struct Polling {
+    inner: Pin<Box<dyn UdpPoller>>,
+    _socket: Arc<BudgetSocket>,
+}
+
+impl UdpPoller for Polling {
+    fn poll_writable(
+        mut self: Pin<&mut Self>,
+        context: &mut Context<'_>,
+    ) -> Poll<std::io::Result<()>> {
+        self.inner.as_mut().poll_writable(context)
+    }
+}
+
+/// Close `endpoint`, wait until its connections drained, and drop it. The draining period of
+/// each connection is three probe timeouts (RFC 9000 section 10.2). The socket closes once the
+/// last handle of it drops, which can come later, and its place in the budget comes back then.
+fn retire(endpoint: Endpoint) {
+    tokio::spawn(async move {
+        endpoint.close(VarInt::from_u32(0), b"");
+        endpoint.wait_idle().await;
+    });
 }
 
 impl Doq {
@@ -229,14 +314,19 @@ impl Doq {
         budget: &SocketBudget,
     ) -> Result<Endpoint, UpstreamError> {
         let rules = self.pool.rules();
-        let fits = |bound: &&Bound| {
-            bound
-                .endpoint
-                .local_addr()
-                .is_ok_and(|local| rules.allows(local))
-        };
-        if let Some(bound) = self.lock().of(target).as_ref().filter(fits) {
-            return Ok(bound.endpoint.clone());
+        let fits =
+            |endpoint: &&Endpoint| endpoint.local_addr().is_ok_and(|local| rules.allows(local));
+        {
+            let mut endpoints = self.lock();
+            let slot = endpoints.of(target);
+            if let Some(endpoint) = slot.as_ref().filter(fits) {
+                return Ok(endpoint.clone());
+            }
+            // The endpoint there no longer fits the rules. It retires now, so its place in the
+            // budget comes back once its socket closed, and the new one can take it.
+            if let Some(old) = slot.take() {
+                retire(old);
+            }
         }
         // The socket of the endpoint holds this place in the budget.
         let permit = budget.acquire()?;
@@ -244,26 +334,22 @@ impl Doq {
             .await?
             .into_std()
             .map_err(|error| socket_error(target, error))?;
-        let made = Endpoint::new(
+        let socket =
+            BudgetSocket::new(socket, permit).map_err(|error| socket_error(target, error))?;
+        let made = Endpoint::new_with_abstract_socket(
             EndpointConfig::default(),
             None,
-            socket,
+            Arc::new(socket),
             Arc::new(TokioRuntime),
         )
         .map_err(|error| socket_error(target, error))?;
         // Two connects of one family can bind at once. The first to get here keeps its endpoint,
-        // and the other socket closes.
+        // and the other one closes with its socket.
         let mut endpoints = self.lock();
         let slot = endpoints.of(target);
         match slot.as_ref().filter(fits) {
-            Some(bound) => Ok(bound.endpoint.clone()),
-            None => {
-                let bound = slot.insert(Bound {
-                    endpoint: made,
-                    _permit: permit,
-                });
-                Ok(bound.endpoint.clone())
-            }
+            Some(endpoint) => Ok(endpoint.clone()),
+            None => Ok(slot.insert(made).clone()),
         }
     }
 
@@ -599,14 +685,7 @@ pub(crate) mod tests {
             within(async { tokio::join!(ask(&doq, address.clone(), query(0), soon()), serving) })
                 .await;
         assert_eq!(answer.unwrap(), query(0));
-        let old = doq
-            .lock()
-            .v4
-            .as_ref()
-            .unwrap()
-            .endpoint
-            .local_addr()
-            .unwrap();
+        let old = doq.lock().v4.as_ref().unwrap().local_addr().unwrap();
         first.close(VarInt::from_u32(0), b"");
 
         // The new rules leave out the port of the old endpoint.
@@ -625,15 +704,144 @@ pub(crate) mod tests {
             within(async { tokio::join!(ask(&doq, address.clone(), query(0), soon()), serving) })
                 .await;
         assert_eq!(answer.unwrap(), query(0));
-        let new = doq
-            .lock()
-            .v4
-            .as_ref()
-            .unwrap()
-            .endpoint
-            .local_addr()
-            .unwrap();
+        let new = doq.lock().v4.as_ref().unwrap().local_addr().unwrap();
         assert_ne!(new.port(), old.port());
+    }
+
+    /// Wait until `budget` has a free place, and take it.
+    async fn freed(budget: &SocketBudget) -> Permit {
+        within(async {
+            loop {
+                if let Ok(permit) = budget.acquire() {
+                    return permit;
+                }
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        })
+        .await
+    }
+
+    /// The local address of the endpoint of the IPv4 family.
+    fn endpoint_address(doq: &Doq) -> SocketAddr {
+        doq.lock().v4.as_ref().unwrap().local_addr().unwrap()
+    }
+
+    /// New rules that leave out the port of `old`.
+    fn without_port_of(doq: &Doq, old: SocketAddr) {
+        doq.pool.set_rules(crate::connections::Outbound {
+            ports: crate::ports::PortSet::excluding(std::slice::from_ref(
+                &(old.port()..=old.port()),
+            ))
+            .map(Arc::new),
+            sources: Vec::new(),
+        });
+    }
+
+    /// A socket holds its place until the last handle drops, a poller included. The socket is
+    /// closed by then: its address binds again.
+    #[tokio::test]
+    async fn a_budget_socket_gives_its_place_back_after_it_closed() {
+        let budget = SocketBudget::new(1);
+        let bound = std::net::UdpSocket::bind("127.0.0.1:0").unwrap();
+        let address = bound.local_addr().unwrap();
+        let socket = Arc::new(BudgetSocket::new(bound, budget.acquire().unwrap()).unwrap());
+        let poller = Arc::clone(&socket).create_io_poller();
+        drop(socket);
+        assert!(
+            budget.acquire().is_err(),
+            "a poller left the socket and its place went back"
+        );
+        drop(poller);
+        let permit = budget.acquire().expect("the place did not come back");
+        std::net::UdpSocket::bind(address).expect("the socket is still open");
+        drop(permit);
+    }
+
+    /// With a budget of one, an endpoint that no longer fits the rules retires while a query
+    /// waits on it. The new endpoint gets no place until the old socket closed, and the place
+    /// comes back only then: the old address binds once the place is free.
+    #[tokio::test]
+    async fn a_retired_endpoint_gives_its_place_back_once_its_socket_closed() {
+        let mut server = server(None).await;
+        let budget = SocketBudget::new(1);
+        let doq = doq(server.roots.clone());
+        let address = address_of(server.socket);
+        let first = query(0);
+        let serving = async {
+            let connection = within(server.connections.recv()).await.unwrap();
+            echo(&connection).await;
+            connection
+        };
+        let (answer, connection) =
+            within(async { tokio::join!(doq.ask(&address, &first, soon(), &budget), serving) })
+                .await;
+        assert_eq!(answer.unwrap(), query(0));
+        let old = endpoint_address(&doq);
+
+        // A query waits on the connection, and the server never answers it.
+        let waiting = tokio::spawn({
+            let (doq, address, budget) = (doq.clone(), address.clone(), budget.clone());
+            async move { doq.ask(&address, &query(0), soon(), &budget).await }
+        });
+        let _stream = within(connection.accept_bi()).await.unwrap();
+
+        without_port_of(&doq, old);
+        let refused = doq.endpoint(address.socket(), &budget).await.unwrap_err();
+        assert_eq!(refused.label(), "no_sockets_left", "{refused}");
+        let permit = freed(&budget).await;
+        std::net::UdpSocket::bind(old).expect("the place came back before the socket closed");
+        drop(permit);
+        assert!(within(waiting).await.unwrap().is_err());
+    }
+
+    /// A clone of a `Connection` keeps the socket of a retired endpoint open past `wait_idle`,
+    /// and its place stays out until the clone drops.
+    #[tokio::test]
+    async fn a_kept_connection_holds_the_place_of_a_retired_endpoint() {
+        let mut server = server(None).await;
+        let budget = SocketBudget::new(1);
+        let doq = doq(server.roots.clone());
+        let address = address_of(server.socket);
+        let first = query(0);
+        let serving = async {
+            let connection = within(server.connections.recv()).await.unwrap();
+            echo(&connection).await;
+            connection
+        };
+        let (answer, _connection) =
+            within(async { tokio::join!(doq.ask(&address, &first, soon(), &budget), serving) })
+                .await;
+        assert_eq!(answer.unwrap(), query(0));
+        let old = endpoint_address(&doq);
+        let key = Key {
+            protocol: UpstreamProtocol::Quic,
+            socket: address.socket(),
+            name: address.server_name().cloned(),
+            path: None,
+        };
+        let pooled = doq
+            .pool
+            .get(&key, soon(), || async {
+                unreachable!("the connection is in the pool")
+            })
+            .await
+            .unwrap();
+        let kept = pooled.connection.connection.clone();
+        doq.pool.lost(&key, pooled.generation);
+        drop(pooled);
+
+        without_port_of(&doq, old);
+        assert!(doq.endpoint(address.socket(), &budget).await.is_err());
+        // Past the draining period of the closed connection, the clone still holds the socket.
+        tokio::time::sleep(Duration::from_secs(2)).await;
+        assert!(
+            budget.acquire().is_err(),
+            "the place came back while a clone held the socket"
+        );
+        drop(kept);
+        let permit = freed(&budget).await;
+        std::net::UdpSocket::bind(old).expect("the place came back before the socket closed");
+        drop(permit);
     }
 
     /// What a test server writes on a stream, from the query that came.

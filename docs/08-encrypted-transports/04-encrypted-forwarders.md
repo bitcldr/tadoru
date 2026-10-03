@@ -772,13 +772,17 @@ The `protocol` label of the existing upstream metrics now also reads `tls`, `htt
       `BudgetSocket` moves it onto the socket. The test of a rules change during an active DoT
       query moved to the task of the drain, and the two tests of a retired DoQ endpoint moved to
       the task of `BudgetSocket`, because each needs the code of that task.
-- [ ] `BudgetSocket` in `doq.rs` holds the permit and wraps the UDP socket of the endpoint, through
+- [x] `BudgetSocket` in `doq.rs` holds the permit and wraps the UDP socket of the endpoint, through
       `Endpoint::new_with_abstract_socket`. Its drop closes the socket, then drops the permit. A
       unit test drops it, then holds that the old local address binds and the permit is back. A
       test with a budget of one retires a DoQ endpoint with an active query. The permit comes
       back only after the socket closed: a UDP bind to the old local address then succeeds. A
       second DoQ test keeps a clone of a `Connection` past `wait_idle`. The permit stays out
       until that clone drops, and then the bind succeeds.
+      Each poller that `quinn` asks the socket for holds a handle of the wrapper too, and the unit
+      test holds it. An endpoint that no longer fits the rules retires at the next connect of its
+      family, before that connect asks for a place. The tests confirm the reading of `quinn` on
+      0.11.12: a kept `Connection` holds the socket open past `wait_idle`.
 - [ ] `Resolution::resolve` moves past `NoSocketsLeft` to an upstream with an open connection. A
       test with a budget of one holds an open connection to upstream B and chooses upstream A
       first, and B answers.
