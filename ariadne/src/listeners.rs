@@ -485,7 +485,9 @@ impl Listeners {
             snapshot.node.http_client_header(),
             snapshot.node.http_trust().to_vec(),
         ) {
-            Ok(http) => self.http.store(Arc::new(http)),
+            Ok(http) => self.http.store(Arc::new(
+                http.with_http3(snapshot.node.http3_listen().to_vec()),
+            )),
             Err(error) => {
                 tracing::error!(%error, "the HTTP settings of this revision did not apply")
             }
@@ -1614,17 +1616,30 @@ mod tests {
     where
         S: tokio::io::AsyncRead + tokio::io::AsyncWrite + Send + Unpin + 'static,
     {
+        head_over(stream).await.map(|head| head.status)
+    }
+
+    /// The status and headers of one DoH GET over `stream`.
+    async fn head_over<S>(stream: S) -> Option<http::response::Parts>
+    where
+        S: tokio::io::AsyncRead + tokio::io::AsyncWrite + Send + Unpin + 'static,
+    {
         let (mut sender, connection) =
             hyper::client::conn::http1::handshake(hyper_util::rt::TokioIo::new(stream))
                 .await
                 .ok()?;
         tokio::spawn(connection);
         let response = sender.send_request(doh_get()).await.ok()?;
-        Some(response.status())
+        Some(response.into_parts().0)
     }
 
     /// The status of a GET over HTTPS to `address`, trusting both test certificates.
     async fn over_https(address: SocketAddr) -> Option<http::StatusCode> {
+        head_over_https(address).await.map(|head| head.status)
+    }
+
+    /// The status and headers of one DoH GET over HTTPS to `address`.
+    async fn head_over_https(address: SocketAddr) -> Option<http::response::Parts> {
         let mut roots = rustls::RootCertStore::empty();
         for which in 0..2 {
             roots.add(made(which).leaf.clone()).unwrap();
@@ -1642,7 +1657,7 @@ mod tests {
         let asked = async {
             let socket = tokio::net::TcpStream::connect(address).await.ok()?;
             let stream = connector.connect(name, socket).await.ok()?;
-            status_over(stream).await
+            head_over(stream).await
         };
         tokio::time::timeout(std::time::Duration::from_secs(5), asked)
             .await
@@ -1974,6 +1989,62 @@ mod tests {
             );
         }
         assert!(answers(plain).await, "the plain address stopped");
+    }
+
+    /// An HTTPS response names the HTTP/3 listener of its own IP address in Alt-Svc, from the
+    /// `http3_listen` of the revision. A revision that drops it stops the header.
+    #[tokio::test]
+    async fn an_https_response_advertises_the_http3_listener_of_the_revision() {
+        let (listeners, _stopping) = Listeners::new(
+            1232,
+            tokio::runtime::Handle::current(),
+            std::env::temp_dir(),
+        );
+        let service = DnsService::new();
+        let dir = tempfile::tempdir().unwrap();
+        let (chain, key) = placed_pair(dir.path(), 0);
+        let plain = free_address();
+        let https = free_address();
+        let http3 = free_address();
+        let snapshot = |revision: u64, http3: &[SocketAddr]| {
+            let list = http3
+                .iter()
+                .map(|address| format!("\"{address}\""))
+                .collect::<Vec<_>>()
+                .join(", ");
+            let raw: config::raw::Node = toml::from_str(&format!(
+                "listen = [\"{plain}\"]\nudp_workers = 1\nmetrics_listen = \"\"\n\
+                 https_listen = [\"{https}\"]\nhttp3_listen = [{list}]\n\
+                 tls_certificate_file = {:?}\ntls_private_key_file = {:?}\n",
+                chain.display().to_string(),
+                key.display().to_string(),
+            ))
+            .unwrap();
+            Snapshot::new(
+                revision,
+                Node::validate(raw, std::path::Path::new("node.toml")).unwrap(),
+                Server::default(),
+                config::Blocking::default(),
+                config::clients::Checked::default(),
+                std::collections::BTreeMap::new(),
+                std::sync::Arc::default(),
+            )
+        };
+
+        let first = snapshot(1, &[http3]);
+        listeners.bind_for(&first, loaded(&first)).unwrap();
+        listeners.commit(&first, &service);
+        let head = head_over_https(https).await.unwrap();
+        assert_eq!(
+            head.headers.get(http::header::ALT_SVC).unwrap(),
+            &format!("h3=\":{}\"; ma=86400", http3.port())
+        );
+
+        let second = snapshot(2, &[]);
+        listeners.bind_for(&second, loaded(&second)).unwrap();
+        listeners.commit(&second, &service);
+        let head = head_over_https(https).await.unwrap();
+        assert!(head.headers.get(http::header::ALT_SVC).is_none());
     }
 
     /// A revision that changes the tuning puts it on the QUIC endpoints that stay.

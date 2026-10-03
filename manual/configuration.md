@@ -179,7 +179,9 @@ An entry of `quic_listen` follows the rules of `listen`, and a port left out def
 and a port left out defaults to 443. Both lists use UDP, so neither can hold an address and port
 that `listen` holds, and the two cannot share one. An address and port in `tls_listen` or
 `https_listen` can also be in a QUIC list, because those use TCP. Port 853 for both DoT and DoQ is
-the usual setup. An address in either list needs the two certificate files of DNS over TLS.
+the usual setup. An address in either list needs the two certificate files of DNS over TLS. A
+response of `https_listen` names the `http3_listen` port on the same IP address in an Alt-Svc
+header, such as `h3=":443"; ma=86400`, so a browser can move to HTTP/3 by itself.
 
 The three numbers apply to every QUIC listener, including the ones that run when a revision
 changes them. A connection that is open keeps the numbers it started with. The server announces

@@ -18,7 +18,8 @@ use std::time::Duration;
 use arc_swap::ArcSwap;
 use bytes::Bytes;
 use http::header::{
-    ALLOW, CACHE_CONTROL, CONNECTION, CONTENT_TYPE, HeaderName, HeaderValue, InvalidHeaderName,
+    ALLOW, ALT_SVC, CACHE_CONTROL, CONNECTION, CONTENT_TYPE, HeaderName, HeaderValue,
+    InvalidHeaderName,
 };
 use http::{Method, Request, Response, StatusCode, Version};
 use http_body_util::{BodyExt, Full};
@@ -64,12 +65,19 @@ const MAX_STREAMS: u32 = 100;
 /// The largest header list of an HTTP/2 request. A GET of a query too big for it goes by POST.
 pub(crate) const HEADER_LIST: u32 = 16 * 1024;
 
+/// How long a client keeps an Alt-Svc of HTTP/3, in seconds: one day. A revision that drops the
+/// HTTP/3 listener leaves the client to try it and fall back for at most that long.
+const ALT_SVC_AGE: u32 = 86_400;
+
 /// What the HTTP listeners read from the configuration, which a revision replaces.
 #[derive(Debug, Clone)]
 pub struct Http {
     pub(crate) path: String,
     pub(crate) client_header: HeaderName,
     trust: Vec<ariadne_core::IpNet>,
+    /// The addresses of `http3_listen`, which an Alt-Svc header names to a client of HTTP/1.1 or
+    /// HTTP/2 (RFC 7838).
+    http3: Vec<SocketAddr>,
 }
 
 impl Http {
@@ -86,7 +94,27 @@ impl Http {
             path,
             client_header: HeaderName::from_bytes(client_header.as_bytes())?,
             trust,
+            http3: Vec::new(),
         })
+    }
+
+    /// The same settings, with the addresses that answer DNS over HTTPS on HTTP/3.
+    #[must_use]
+    pub fn with_http3(mut self, http3: Vec<SocketAddr>) -> Self {
+        self.http3 = http3;
+        self
+    }
+
+    /// The Alt-Svc value for a request that reached `arrived_on`, such as `h3=":443"; ma=86400`.
+    /// `None` where no HTTP/3 listener holds that IP address. An address on another IP is not
+    /// named, because a client takes the alternative on the host it asked, and another IP is
+    /// another host to it (RFC 7838 section 2.1).
+    fn alt_svc(&self, arrived_on: std::net::IpAddr) -> Option<HeaderValue> {
+        let http3 = self
+            .http3
+            .iter()
+            .find(|address| address.ip() == arrived_on)?;
+        HeaderValue::from_str(&format!("h3=\":{}\"; ma={ALT_SVC_AGE}", http3.port())).ok()
     }
 
     pub(crate) fn trusts(&self, peer: std::net::IpAddr) -> bool {
@@ -491,6 +519,7 @@ async fn serve_http<S>(
             async move {
                 let answer = answer(request, peer, &http, &service, max_udp_payload, &activity)
                     .await
+                    .map(|response| advertised(response, peer, &http))
                     .map(counted);
                 drop(in_flight);
                 answer
@@ -696,6 +725,23 @@ async fn read_body(mut body: Incoming) -> Option<Vec<u8>> {
 /// label stays small.
 pub(crate) fn count(status: StatusCode) {
     counter!(telemetry::HTTPS_RESPONSES, "status" => status.as_str().to_owned()).increment(1);
+}
+
+/// The response, with an Alt-Svc header that names the HTTP/3 listener on the IP address the
+/// request reached. Only `https_listen` advertises it. A plain listener serves a proxy, and the
+/// proxy rather than this server decides what its clients are told.
+fn advertised(
+    mut response: Response<Full<Bytes>>,
+    peer: Peer,
+    http: &Http,
+) -> Response<Full<Bytes>> {
+    if peer.proxy_only || peer.on_socket {
+        return response;
+    }
+    if let Some(value) = http.alt_svc(peer.arrived_on.ip()) {
+        response.headers_mut().insert(ALT_SVC, value);
+    }
+    response
 }
 
 /// The same response, counted.
@@ -1805,5 +1851,91 @@ mod tests {
             sender.send_request(elsewhere).await.unwrap().status(),
             StatusCode::NOT_FOUND
         );
+    }
+
+    /// The Alt-Svc header of one GET over HTTP/1.1 or HTTP/2, from a listener whose request reached
+    /// `arrived_on`, with `http3` as the addresses of `http3_listen`.
+    async fn alt_svc_of(
+        http2: bool,
+        arrived_on: &str,
+        proxy_only: bool,
+        http3: &[&str],
+    ) -> Option<HeaderValue> {
+        let service = service();
+        let peer = Peer {
+            client: "127.0.0.1:53535".parse().unwrap(),
+            arrived_on: arrived_on.parse().unwrap(),
+            proxy_only,
+            on_socket: false,
+        };
+        let slots = Arc::new(tokio::sync::Semaphore::new(1));
+        let admission = Admission::new(
+            service.admit_connection(peer.client.ip()).unwrap(),
+            Arc::clone(&slots).try_acquire_owned().unwrap(),
+            "https",
+        );
+        let trust = match proxy_only {
+            true => vec![ariadne_core::IpNet::parse("127.0.0.1").unwrap()],
+            false => Vec::new(),
+        };
+        let http = Arc::new(ArcSwap::from_pointee(
+            Http::new(String::from("/dns-query"), "X-Forwarded-For", trust)
+                .unwrap()
+                .with_http3(http3.iter().map(|text| text.parse().unwrap()).collect()),
+        ));
+        let (client, server) = tokio::io::duplex(64 * 1024);
+        tokio::spawn(serve_http(server, admission, peer, http, service, 1232));
+        let mut request = get();
+        if proxy_only {
+            request
+                .headers_mut()
+                .insert("x-forwarded-for", HeaderValue::from_static("192.0.2.9"));
+        }
+        let answered = if http2 {
+            let (mut sender, connection) =
+                hyper::client::conn::http2::handshake(TokioExecutor::new(), TokioIo::new(client))
+                    .await
+                    .unwrap();
+            tokio::spawn(connection);
+            sender.send_request(request).await.unwrap()
+        } else {
+            let (mut sender, connection) =
+                hyper::client::conn::http1::handshake(TokioIo::new(client))
+                    .await
+                    .unwrap();
+            tokio::spawn(connection);
+            sender.send_request(request).await.unwrap()
+        };
+        assert_eq!(answered.status(), StatusCode::OK);
+        answered.headers().get(ALT_SVC).cloned()
+    }
+
+    /// A response of `https_listen` names the HTTP/3 listener on the IP address the request
+    /// reached, on HTTP/1.1 and HTTP/2. It names none on another IP, and a plain listener, which
+    /// serves a proxy, names none at all.
+    #[tokio::test]
+    async fn an_https_response_names_the_http3_listener_of_its_address() {
+        for http2 in [false, true] {
+            assert_eq!(
+                alt_svc_of(http2, "192.0.2.53:443", false, &["192.0.2.53:8443"]).await,
+                Some(HeaderValue::from_static("h3=\":8443\"; ma=86400")),
+                "http2 {http2}"
+            );
+            assert_eq!(
+                alt_svc_of(http2, "192.0.2.53:443", false, &["192.0.2.54:443"]).await,
+                None,
+                "another IP, http2 {http2}"
+            );
+            assert_eq!(
+                alt_svc_of(http2, "192.0.2.53:443", false, &[]).await,
+                None,
+                "no HTTP/3, http2 {http2}"
+            );
+            assert_eq!(
+                alt_svc_of(http2, "192.0.2.53:8053", true, &["192.0.2.53:443"]).await,
+                None,
+                "a plain listener, http2 {http2}"
+            );
+        }
     }
 }
