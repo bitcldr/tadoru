@@ -101,6 +101,26 @@ pub async fn serve(
     service: DnsService,
     max_udp_payload: u16,
 ) {
+    serve_within(
+        connection,
+        admission,
+        arrived_on,
+        service,
+        max_udp_payload,
+        READ_TIMEOUT,
+    )
+    .await;
+}
+
+/// [`serve`], with `read_timeout` as the time a stream has to reach its end. A test makes it short.
+async fn serve_within(
+    connection: quinn::Connection,
+    admission: Admission,
+    arrived_on: SocketAddr,
+    service: DnsService,
+    max_udp_payload: u16,
+    read_timeout: Duration,
+) {
     let mut streams = tokio::task::JoinSet::new();
     // Told by the stream whose answer asks for the close, before it sends that answer. The loop
     // then accepts no more streams while the answer waits for its acknowledgement.
@@ -121,7 +141,14 @@ pub async fn serve(
                     received_at: std::time::Instant::now(),
                     client_address: None,
                 };
-                streams.spawn(answer(send, recv, context, service.clone(), Arc::clone(&closing)));
+                streams.spawn(answer(
+                    send,
+                    recv,
+                    context,
+                    service.clone(),
+                    Arc::clone(&closing),
+                    read_timeout,
+                ));
             }
             Some(joined) = streams.join_next() => match joined {
                 Ok(Ended::Done) | Err(_) => {}
@@ -172,9 +199,10 @@ async fn answer(
     context: QueryContext,
     service: DnsService,
     closing: Arc<tokio::sync::Notify>,
+    read_timeout: Duration,
 ) -> Ended {
     let client = context.client;
-    let stream = match tokio::time::timeout(READ_TIMEOUT, recv.read_to_end(LARGEST_STREAM)).await {
+    let stream = match tokio::time::timeout(read_timeout, recv.read_to_end(LARGEST_STREAM)).await {
         Ok(Ok(stream)) => stream,
         // More octets than one message can take is a second message on the stream.
         Ok(Err(quinn::ReadToEndError::TooLong)) => return Ended::Broken(Broken::Length),
@@ -258,6 +286,14 @@ mod tests {
 
     /// A DoQ endpoint on loopback that serves `service`, and the root a client trusts.
     fn serving(service: DnsService) -> (SocketAddr, rustls::pki_types::CertificateDer<'static>) {
+        serving_within(service, READ_TIMEOUT)
+    }
+
+    /// [`serving`], with `read_timeout` as the time a stream has to reach its end.
+    fn serving_within(
+        service: DnsService,
+        read_timeout: Duration,
+    ) -> (SocketAddr, rustls::pki_types::CertificateDer<'static>) {
         let (certified, root) = testing::another_certified();
         let tuning = quic::Tuning {
             idle_timeout: Duration::from_secs(30),
@@ -275,7 +311,14 @@ mod tests {
             Protocol::Doq,
             service,
             move |connection, admission| {
-                serve(connection, admission, address, serving.clone(), 1232)
+                serve_within(
+                    connection,
+                    admission,
+                    address,
+                    serving.clone(),
+                    1232,
+                    read_timeout,
+                )
             },
         ));
         (address, root)
@@ -408,5 +451,162 @@ mod tests {
         assert_eq!(unframe(&[]), Err(Broken::Length));
         // A message of one octet has no ID, and goes to the pipeline as it is.
         assert_eq!(unframe(&[0, 1, 0xff]), Ok(&[0xff][..]));
+    }
+
+    /// How the connection ended, once the server closed it.
+    async fn closed(connection: &quinn::Connection) -> quinn::ConnectionError {
+        tokio::time::timeout(Duration::from_secs(5), connection.closed())
+            .await
+            .expect("the server closes the connection")
+    }
+
+    /// Whether the server closed the connection with `DOQ_PROTOCOL_ERROR`.
+    fn protocol_error(error: &quinn::ConnectionError) -> bool {
+        matches!(
+            error,
+            quinn::ConnectionError::ApplicationClosed(close) if close.error_code == PROTOCOL_ERROR
+        )
+    }
+
+    /// Send `stream` on a new connection, and answer how the server closed that connection.
+    async fn closed_by(stream: &[u8]) -> quinn::ConnectionError {
+        let (address, root) = serving(service());
+        let connection = connect(address, root).await;
+        let (mut send, _recv) = connection.open_bi().await.unwrap();
+        send.write_all(stream).await.unwrap();
+        send.finish().unwrap();
+        closed(&connection).await
+    }
+
+    /// Each broken rule of RFC 9250 section 4.3.3 that this server detects closes the connection
+    /// with `DOQ_PROTOCOL_ERROR`, and the counter names it.
+    #[test]
+    fn each_broken_rule_closes_the_connection() {
+        let tally = testing::Tally::default();
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        metrics::with_local_recorder(&tally, || {
+            runtime.block_on(async {
+                let good = frame(&query(0)).unwrap();
+                // A query whose ID is not 0.
+                let error = closed_by(&frame(&query(1)).unwrap()).await;
+                assert!(protocol_error(&error), "an ID of 1: {error:?}");
+                // A stream that ends before the octets its length field promises.
+                let error = closed_by(&good[..good.len() - 3]).await;
+                assert!(protocol_error(&error), "a short message: {error:?}");
+                // Two messages on one stream.
+                let error = closed_by(&[good.clone(), good.clone()].concat()).await;
+                assert!(protocol_error(&error), "two messages: {error:?}");
+                // More octets than the largest message and its length field can be.
+                let mut long = vec![0xff, 0xff];
+                long.resize(LARGEST_STREAM + 10, 0);
+                let error = closed_by(&long).await;
+                assert!(
+                    protocol_error(&error),
+                    "a stream past 65537 octets: {error:?}"
+                );
+            });
+        });
+        assert_eq!(
+            tally.of(telemetry::QUIC_PROTOCOL_ERRORS, "reason", "message_id"),
+            1
+        );
+        assert_eq!(
+            tally.of(telemetry::QUIC_PROTOCOL_ERRORS, "reason", "length"),
+            3
+        );
+    }
+
+    /// A DoQ endpoint allows no unidirectional stream, by RFC 9250 section 4.3.3. The limit of zero
+    /// is in the transport parameters, and QUIC holds the client to it: a peer that opens one
+    /// anyway gets `STREAM_LIMIT_ERROR` rather than `DOQ_PROTOCOL_ERROR`, which the design records
+    /// as a deviation. quinn as a client never sends a stream past the limit, so this test reads
+    /// the limit from the client side. The open does not finish against DoQ, and it finishes at
+    /// once against an endpoint of HTTP/3 with the same tuning. Both handshakes finish, and a
+    /// certificate sets no stream limit. So the difference is the limit, and not a slow open.
+    #[tokio::test]
+    async fn the_endpoint_allows_no_unidirectional_stream() {
+        let (address, root) = serving(service());
+        let connection = connect(address, root).await;
+        let opened = tokio::time::timeout(Duration::from_millis(300), connection.open_uni()).await;
+        assert!(
+            opened.is_err(),
+            "the server allowed a unidirectional stream"
+        );
+        assert!(ask(&connection, &frame(&query(0)).unwrap()).await.is_ok());
+
+        // The control: the same open against a limit of 8.
+        let (certified, root) = testing::another_certified();
+        let tuning = quic::Tuning {
+            idle_timeout: Duration::from_secs(30),
+            max_streams: 100,
+            backlog: 256,
+        };
+        let crypto = quic::crypto(certified, Protocol::Http3).unwrap();
+        let http3 = quinn::Endpoint::server(
+            quic::server_config(crypto, tuning, Protocol::Http3),
+            "127.0.0.1:0".parse().unwrap(),
+        )
+        .unwrap();
+        let accepting = http3.clone();
+        tokio::spawn(async move {
+            while let Some(incoming) = accepting.accept().await {
+                if let Ok(connection) = incoming.await {
+                    tokio::spawn(async move { connection.closed().await });
+                }
+            }
+        });
+        let tls = testing::client_trusting(root, &[b"h3"]);
+        let quic = quinn::crypto::rustls::QuicClientConfig::try_from(tls).unwrap();
+        let mut client = quinn::Endpoint::client("127.0.0.1:0".parse().unwrap()).unwrap();
+        client.set_default_client_config(quinn::ClientConfig::new(Arc::new(quic)));
+        let other = client
+            .connect(http3.local_addr().unwrap(), "example.test")
+            .unwrap()
+            .await
+            .unwrap();
+        let opened = tokio::time::timeout(Duration::from_millis(300), other.open_uni()).await;
+        assert!(matches!(opened, Ok(Ok(_))), "the control opened no stream");
+    }
+
+    /// A stream with no end after its query is reset with `DOQ_PROTOCOL_ERROR` once its time runs
+    /// out. The client can be slow rather than wrong, so the connection stays and serves the next
+    /// stream.
+    #[test]
+    fn a_missing_end_resets_its_stream_alone() {
+        let tally = testing::Tally::default();
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        metrics::with_local_recorder(&tally, || {
+            runtime.block_on(async {
+                let (address, root) = serving_within(service(), Duration::from_millis(300));
+                let connection = connect(address, root).await;
+                let (mut send, mut recv) = connection.open_bi().await.unwrap();
+                send.write_all(&frame(&query(0)).unwrap()).await.unwrap();
+                let reset =
+                    tokio::time::timeout(Duration::from_secs(5), recv.read_to_end(LARGEST_STREAM))
+                        .await
+                        .unwrap()
+                        .unwrap_err();
+                assert!(
+                    matches!(
+                        reset,
+                        quinn::ReadToEndError::Read(quinn::ReadError::Reset(code))
+                            if code == PROTOCOL_ERROR
+                    ),
+                    "{reset:?}"
+                );
+                assert!(ask(&connection, &frame(&query(0)).unwrap()).await.is_ok());
+                assert!(connection.close_reason().is_none());
+            });
+        });
+        assert_eq!(
+            tally.of(telemetry::QUIC_PROTOCOL_ERRORS, "reason", "fin"),
+            1
+        );
     }
 }
