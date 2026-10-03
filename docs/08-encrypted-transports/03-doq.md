@@ -276,7 +276,8 @@ one round trip on a resumed connection, and a phone holds its connection for 30 
 
 Rejected: 0-RTT for QUERY alone, which section 4.5 allows. It saves the round trip, and it breaks
 the premise of ADR-060. Session resumption stays on: a resumed handshake without early data still
-skips the certificate, and it proves the address.
+skips the certificate, and it proves the address. Tickets close 0-RTT a second time, because
+rustls never lets a ticket carry early data. Only its session store can.
 
 ### The accept loop
 
@@ -488,8 +489,13 @@ each, the budget allows 100000 queries in flight. The rate limits of
       after the end changes nothing, because the server already read the query. The test sends a
       query to an upstream that never answers, stops the stream, and waits past the deadline: no
       response is counted. The same query on the next stream, not stopped, answers SERVFAIL.
-- [ ] A 0-RTT attempt is refused. A test resumes a session, tries 0-RTT, and sees the early data
-      refused and the query answered after the handshake.
+- [x] A 0-RTT attempt is refused. A test resumes a session, tries 0-RTT, and sees the early data
+      refused and the query answered after the handshake. Two settings close 0-RTT, and the
+      first is early data off. The second: rustls puts the session in a ticket, and it never lets
+      a ticket carry early data (`server/tls13.rs` of rustls 0.23). So the client gets no ticket
+      that allows early data, and quinn refuses the attempt on the client side. The test has a
+      control, an endpoint with early data on and tickets off, where the same client sends 0-RTT.
+      With both settings gone from `tls_config`, the test fails.
 - [ ] `crates/server/src/http3.rs`: h3 over h3-quinn, onto the request reader. A test sends a GET
       and a POST over HTTP/3 and gets the answers of HTTP/2 (needs `https/request.rs` from file
       02).
