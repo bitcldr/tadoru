@@ -763,17 +763,22 @@ The `protocol` label of the existing upstream metrics now also reads `tls`, `htt
       resolution still carries the OPT record. That attempt charges one transmission, not two.
       The test makes four attempts possible against one address, and the address gets three
       queries, each with the OPT record. A mutation of each of the three guards fails it.
-- [ ] The socket budget counts open connections, and it is one value for the run. A test with a
+- [x] The socket budget counts open connections, and it is one value for the run. A test with a
       budget of one refuses the second connect. A second test keeps a connection open across a
-      revision and refuses a new connect after it. A test with a budget of one changes the
-      outbound rules during an active DoT query, and the replacement connects once that query
-      ends. A test with a budget of one retires a DoQ endpoint with an active query. The permit
-      comes back only after the socket closed: a UDP bind to the old local address then
-      succeeds. A second DoQ test keeps a clone of a `Connection` past `wait_idle`. The permit
-      stays out until that clone drops, and then the bind succeeds.
+      revision and refuses a new connect after it. `resolver::SocketBudget` is the public value,
+      in `budget.rs`, and `UpstreamClient::with_budget` shares it. Its permit owns a handle of the
+      budget. `Budgeted` holds the permit of a DoT or DoH connection beside its stream and drops
+      the stream first, with a unit test. A DoQ endpoint holds one permit, with a test, until
+      `BudgetSocket` moves it onto the socket. The test of a rules change during an active DoT
+      query moved to the task of the drain, and the two tests of a retired DoQ endpoint moved to
+      the task of `BudgetSocket`, because each needs the code of that task.
 - [ ] `BudgetSocket` in `doq.rs` holds the permit and wraps the UDP socket of the endpoint, through
       `Endpoint::new_with_abstract_socket`. Its drop closes the socket, then drops the permit. A
-      unit test drops it, then holds that the old local address binds and the permit is back.
+      unit test drops it, then holds that the old local address binds and the permit is back. A
+      test with a budget of one retires a DoQ endpoint with an active query. The permit comes
+      back only after the socket closed: a UDP bind to the old local address then succeeds. A
+      second DoQ test keeps a clone of a `Connection` past `wait_idle`. The permit stays out
+      until that clone drops, and then the bind succeeds.
 - [ ] `Resolution::resolve` moves past `NoSocketsLeft` to an upstream with an open connection. A
       test with a budget of one holds an open connection to upstream B and chooses upstream A
       first, and B answers.
@@ -783,7 +788,9 @@ The `protocol` label of the existing upstream metrics now also reads `tls`, `htt
       the first attempt. A test with 8 addresses holds that the retry reaches the eighth.
 - [ ] A revision that changes `outbound_addresses` or puts the local port of an open connection
       in `exclude_ports` drains that connection. Tests hold it for DoT and for the DoQ
-      endpoint, and the next query uses an allowed source.
+      endpoint, and the next query uses an allowed source. A test with a budget of one changes
+      the outbound rules during an active DoT query, and the replacement connects once that
+      query ends.
 - [ ] `UpstreamHealth::choose` keeps an explore counter of its own. A test with 16 measured
       upstreams holds that each of the 15 that are not the fastest gets fresh samples. A starved
       upstream that turns fast wins first place.

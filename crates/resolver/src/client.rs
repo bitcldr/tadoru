@@ -8,7 +8,7 @@
 //! See `docs/02-forwarder-and-cache/01-upstream-client.md`.
 
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
-use std::sync::atomic::{AtomicU32, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicU32, Ordering};
 use std::time::Duration;
 
 use dns_proto::{Edns, Message, Name, Question, Rcode, RecordType};
@@ -17,6 +17,8 @@ use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::{TcpStream, UdpSocket};
 use tokio::time::Instant;
 
+pub use crate::budget::DEFAULT_MAX_SOCKETS;
+use crate::budget::SocketBudget;
 use crate::case::{CaseMarks, Read, randomise_case, read_reply};
 use crate::doh::{Doh, aged};
 use crate::doq::Doq;
@@ -30,55 +32,6 @@ use crate::telemetry::{
 };
 use crate::tls::TlsClients;
 use crate::upstream::{Upstream, UpstreamAddress, UpstreamProtocol};
-
-/// How many query sockets may exist at once.
-///
-/// A socket per query makes the port unpredictable, and it makes sockets a
-/// resource a client can spend. Dnsmasq and Unbound both cap this for the same
-/// reason. Past the ceiling a query is refused rather than queued: a queue here
-/// is memory an attacker chooses the size of, and the coalescing in
-/// `04-request-coalescing.md` is what keeps the real number far below it.
-pub const DEFAULT_MAX_SOCKETS: usize = 1024;
-
-/// How many query sockets are in flight, and the ceiling they share.
-///
-/// Shared state rather than a global, so two servers in one process do not
-/// spend each other's budget and a test does not spend another test's. Clones
-/// of a client share one budget, which is the point: the limit is on sockets,
-/// and a clone does not create more file descriptors.
-#[derive(Debug)]
-struct SocketBudget {
-    in_flight: AtomicUsize,
-    limit: usize,
-}
-
-/// Holds one socket's place in the budget and gives it back on drop.
-///
-/// A guard rather than a pair of counter calls, because every early return in
-/// an attempt would otherwise have to remember to decrement, and one that
-/// forgets leaks the budget until a restart.
-struct SocketPermit<'a>(&'a SocketBudget);
-
-impl SocketBudget {
-    fn acquire(&self) -> Option<SocketPermit<'_>> {
-        // Increment only when there is room, rather than incrementing and
-        // rolling back. A rollback leaves the count briefly above the limit,
-        // and a query arriving in that window is refused even though a socket
-        // has just been freed.
-        self.in_flight
-            .fetch_update(Ordering::Relaxed, Ordering::Relaxed, |taken| {
-                (taken < self.limit).then_some(taken + 1)
-            })
-            .ok()
-            .map(|_| SocketPermit(self))
-    }
-}
-
-impl Drop for SocketPermit<'_> {
-    fn drop(&mut self) {
-        self.0.in_flight.fetch_sub(1, Ordering::Relaxed);
-    }
-}
 
 /// The largest reply we will read from a datagram.
 ///
@@ -197,7 +150,7 @@ pub struct UpstreamClient {
     /// Whether this server validates. DO and CD then go on every query, and no retry drops the OPT
     /// record (`07-dnssec-validation/01-chain-of-trust.md`).
     dnssec: bool,
-    sockets: std::sync::Arc<SocketBudget>,
+    sockets: SocketBudget,
     /// The servers known not to copy the case of the question, where the case is randomised at
     /// all. `None` sends every name in the case the caller wrote. Shared by every clone, so the
     /// walk and the forwarding path learn one table (`05-recursive-resolver/04-case-randomization.md`).
@@ -249,10 +202,7 @@ impl UpstreamClient {
             payload_size: Edns::DEFAULT_PAYLOAD_SIZE,
             edns: true,
             dnssec: false,
-            sockets: std::sync::Arc::new(SocketBudget {
-                in_flight: AtomicUsize::new(0),
-                limit: DEFAULT_MAX_SOCKETS,
-            }),
+            sockets: SocketBudget::default(),
             case: None,
             ports: None,
             sources: std::sync::Arc::from([]),
@@ -334,11 +284,22 @@ impl UpstreamClient {
     /// on a clone gives that clone an allowance of its own, which is two
     /// budgets rather than a smaller one.
     pub fn with_max_sockets(mut self, max_sockets: usize) -> Self {
-        self.sockets = std::sync::Arc::new(SocketBudget {
-            in_flight: AtomicUsize::new(0),
-            limit: max_sockets,
-        });
+        self.sockets = SocketBudget::new(max_sockets);
         self
+    }
+
+    /// Spend `budget`, which other clients can share. The client of each revision takes the
+    /// budget of the run, so the connections that outlive a revision count against the one
+    /// allowance (`08-encrypted-transports/04-encrypted-forwarders.md`).
+    #[must_use]
+    pub fn with_budget(mut self, budget: SocketBudget) -> Self {
+        self.sockets = budget;
+        self
+    }
+
+    /// The budget this client spends.
+    pub fn budget(&self) -> &SocketBudget {
+        &self.sockets
     }
 
     /// What to advertise to an upstream. `Edns::DEFAULT_PAYLOAD_SIZE` by
@@ -840,9 +801,7 @@ impl UpstreamClient {
         randomise: bool,
     ) -> Result<Message<'static>, UpstreamError> {
         let target = address.socket();
-        let _permit = self.sockets.acquire().ok_or(UpstreamError::NoSocketsLeft {
-            limit: self.sockets.limit,
-        })?;
+        let _permit = self.sockets.acquire()?;
         let socket = bind_ephemeral(target, self.local()).await?;
 
         // Connecting a datagram socket makes the kernel drop anything that did
@@ -917,9 +876,7 @@ impl UpstreamClient {
         randomise: bool,
     ) -> Result<Message<'static>, UpstreamError> {
         let target = address.socket();
-        let _permit = self.sockets.acquire().ok_or(UpstreamError::NoSocketsLeft {
-            limit: self.sockets.limit,
-        })?;
+        let _permit = self.sockets.acquire()?;
         let id = transaction_id();
         let outbound = outbound_name(request, randomise);
         let query = with_name(request, &outbound).to_query(id, sending);
@@ -985,7 +942,9 @@ impl UpstreamClient {
                 address: target,
                 source,
             })?;
-        let answer = dot.ask(address, &body, deadline, self.timeout).await?;
+        let answer = dot
+            .ask(address, &body, deadline, self.timeout, &self.sockets)
+            .await?;
         stream_reply(
             answer.bytes,
             answer.id,
@@ -1020,7 +979,7 @@ impl UpstreamClient {
                 address: target,
                 source,
             })?;
-        let answer = doh.ask(address, &body, deadline).await?;
+        let answer = doh.ask(address, &body, deadline, &self.sockets).await?;
         let mut reply = stream_reply(answer.bytes, 0, request, &outbound, randomise, target)?;
         aged(&mut reply, answer.age);
         Ok(reply)
@@ -1050,7 +1009,7 @@ impl UpstreamClient {
                 address: target,
                 source,
             })?;
-        let answer = doq.ask(address, &body, deadline).await?;
+        let answer = doq.ask(address, &body, deadline, &self.sockets).await?;
         stream_reply(answer, 0, request, &outbound, randomise, target)
     }
 }
@@ -2691,5 +2650,118 @@ mod tests {
         let (answer, seen) = tokio::join!(client.resolve(&request, &upstream), serving);
         assert_eq!(seen[..2], [0, 0], "the ID went out other than 0");
         assert_eq!(answer.unwrap().answers[0].rdata, RData::A(REAL.into()));
+    }
+
+    /// A DoT test server that answers every query with [`REAL`], and the upstream that asks it.
+    async fn answering_dot() -> (crate::dot::tests::Peer, Upstream) {
+        use crate::dot::tests::{NAME, peer, read_frame, write_frame};
+
+        let mut peer = peer(NAME).await;
+        let mut streams =
+            std::mem::replace(&mut peer.streams, tokio::sync::mpsc::unbounded_channel().1);
+        tokio::spawn(async move {
+            while let Some(mut stream) = streams.recv().await {
+                tokio::spawn(async move {
+                    while let Some(frame) = read_frame(&mut stream).await {
+                        let query = Message::parse(&frame).unwrap();
+                        let mut reply = Vec::new();
+                        answer_with(&query, REAL).write(&mut reply).unwrap();
+                        write_frame(&mut stream, &reply).await;
+                    }
+                });
+            }
+        });
+        let upstream = Upstream::tls(
+            peer.address.server_name().cloned().unwrap(),
+            [peer.address.socket()],
+        );
+        (peer, upstream)
+    }
+
+    /// The roots that trust both test servers.
+    fn both(one: &crate::dot::tests::Peer, two: &crate::dot::tests::Peer) -> rustls::RootCertStore {
+        let mut roots = one.roots.clone();
+        roots.roots.extend(two.roots.roots.iter().cloned());
+        roots
+    }
+
+    /// With a budget of one, an open DoT connection holds the place: a query on it takes none,
+    /// and a connect to a second upstream is refused.
+    #[tokio::test]
+    async fn an_open_connection_holds_its_place_in_the_budget() {
+        let (first, to_first) = answering_dot().await;
+        let (second, to_second) = answering_dot().await;
+        let client = UpstreamClient::new()
+            .with_max_sockets(1)
+            .with_encrypted(Encrypted::new(
+                &TlsClients::new(both(&first, &second)).unwrap(),
+            ));
+        let request = Request::new(question());
+        for _ in 0..2 {
+            assert!(client.resolve(&request, &to_first).await.is_ok());
+        }
+        let refused = client.resolve(&request, &to_second).await.unwrap_err();
+        assert_eq!(refused.label(), "no_sockets_left", "{refused}");
+        assert_eq!(first.accepted.load(std::sync::atomic::Ordering::SeqCst), 1);
+        assert_eq!(second.accepted.load(std::sync::atomic::Ordering::SeqCst), 0);
+    }
+
+    /// The budget is one value for the run. A connection opened by the client of one revision
+    /// stays open for the client of the next, which reuses it, and its place still counts.
+    #[tokio::test]
+    async fn the_budget_and_the_connections_outlive_a_revision() {
+        let (first, to_first) = answering_dot().await;
+        let (second, to_second) = answering_dot().await;
+        let encrypted = Encrypted::new(&TlsClients::new(both(&first, &second)).unwrap());
+        let budget = crate::SocketBudget::new(1);
+        let request = Request::new(question());
+        let before = UpstreamClient::new()
+            .with_budget(budget.clone())
+            .with_encrypted(encrypted.clone());
+        assert!(before.resolve(&request, &to_first).await.is_ok());
+        drop(before);
+
+        let after = UpstreamClient::new()
+            .with_budget(budget)
+            .with_encrypted(encrypted);
+        assert!(after.resolve(&request, &to_first).await.is_ok());
+        let refused = after.resolve(&request, &to_second).await.unwrap_err();
+        assert_eq!(refused.label(), "no_sockets_left", "{refused}");
+        assert_eq!(first.accepted.load(std::sync::atomic::Ordering::SeqCst), 1);
+    }
+
+    /// A DoQ endpoint holds one place in the budget, so with a budget of one a plain query waits
+    /// for no socket and fails with `NoSocketsLeft`.
+    #[tokio::test]
+    async fn a_doq_endpoint_holds_its_place_in_the_budget() {
+        use crate::doq::tests::{NAME, framed, serve_with, server};
+
+        let mut server = server(None).await;
+        let client = UpstreamClient::new()
+            .with_max_sockets(1)
+            .with_encrypted(Encrypted::new(
+                &TlsClients::new(server.roots.clone()).unwrap(),
+            ));
+        let upstream = Upstream::quic(
+            rustls::pki_types::ServerName::try_from(NAME).unwrap(),
+            [server.socket],
+        );
+        let serving = async {
+            let connection = server.connections.recv().await.unwrap();
+            serve_with(&connection, |query| {
+                let query = Message::parse(query).unwrap();
+                let mut reply = Vec::new();
+                answer_with(&query, REAL).write(&mut reply).unwrap();
+                framed(&reply)
+            })
+            .await;
+            connection
+        };
+        let request = Request::new(question());
+        let (answer, _connection) = tokio::join!(client.resolve(&request, &upstream), serving);
+        assert!(answer.is_ok());
+        let plain = Upstream::udp(["127.0.0.1:9".parse().unwrap()]);
+        let refused = client.resolve(&request, &plain).await.unwrap_err();
+        assert_eq!(refused.label(), "no_sockets_left", "{refused}");
     }
 }

@@ -25,8 +25,9 @@ use tokio::time::Instant;
 use tokio_rustls::TlsConnector;
 
 use crate::UpstreamError;
+use crate::budget::SocketBudget;
 use crate::client::{connect, socket_error};
-use crate::connections::{CONNECT_LIMIT, Key, Pool, SWEEP_EVERY, handshake_error};
+use crate::connections::{Budgeted, CONNECT_LIMIT, Key, Pool, SWEEP_EVERY, handshake_error};
 use crate::telemetry::UPSTREAM_HANDSHAKES;
 use crate::upstream::{UpstreamAddress, UpstreamProtocol};
 
@@ -80,6 +81,7 @@ impl Dot {
         query: &[u8],
         deadline: Instant,
         write_limit: Duration,
+        budget: &SocketBudget,
     ) -> Result<Answer, UpstreamError> {
         let target = address.socket();
         // A message is at least a header, and the length prefix holds 65535 bytes at most.
@@ -121,7 +123,13 @@ impl Dot {
                     // `open` reads the rules of the pool once it runs, in its own task. The pool
                     // calls this function under its lock, so a read here would wait on itself.
                     .get(&key, deadline, || {
-                        open(self.tls.clone(), target, name.clone(), self.pool.clone())
+                        open(
+                            self.tls.clone(),
+                            target,
+                            name.clone(),
+                            self.pool.clone(),
+                            budget.clone(),
+                        )
                     })
                     .await
                     .map_err(|error| error.upstream(target))?;
@@ -160,7 +168,10 @@ async fn open(
     target: SocketAddr,
     name: ServerName<'static>,
     pool: Pool<DotConnection>,
+    budget: SocketBudget,
 ) -> Result<(DotConnection, SocketAddr), UpstreamError> {
+    // The connection holds this place in the budget for as long as its socket lives.
+    let permit = budget.acquire()?;
     let rules = pool.rules();
     let stream = connect(target, rules.local())
         .await
@@ -181,7 +192,7 @@ async fn open(
         "resumed" => if resumed { "true" } else { "false" },
     )
     .increment(1);
-    Ok((DotConnection::start(stream), local))
+    Ok((DotConnection::start(Budgeted::new(stream, permit)), local))
 }
 
 /// Why a query on an open connection got no answer.
@@ -621,6 +632,10 @@ pub(crate) mod tests {
             .expect("the test waited past its limit")
     }
 
+    /// A budget that no test here fills, shared by the tests of the module.
+    static PLENTY: std::sync::LazyLock<crate::SocketBudget> =
+        std::sync::LazyLock::new(crate::SocketBudget::default);
+
     fn soon() -> Instant {
         Instant::now() + Duration::from_secs(5)
     }
@@ -644,7 +659,10 @@ pub(crate) mod tests {
             let address = peer.address.clone();
             asking.spawn(async move {
                 let query = query(n);
-                (dot.ask(&address, &query, soon(), LIMIT).await, query)
+                (
+                    dot.ask(&address, &query, soon(), LIMIT, &PLENTY).await,
+                    query,
+                )
             });
         }
         let mut stream = within(peer.streams.recv()).await.unwrap();
@@ -685,7 +703,7 @@ pub(crate) mod tests {
         let client = Arc::clone(TlsClients::new(peer.roots.clone()).unwrap().dot());
         for dot in [Dot::new(Arc::clone(&client)), Dot::new(client)] {
             let query = query(1);
-            let asking = dot.ask(&peer.address, &query, soon(), LIMIT);
+            let asking = dot.ask(&peer.address, &query, soon(), LIMIT, &PLENTY);
             let serving = async {
                 let mut stream = peer.streams.recv().await.unwrap();
                 let frame = read_frame(&mut stream).await.unwrap();
@@ -718,12 +736,12 @@ pub(crate) mod tests {
         let mut peer = peer("other.example.test").await;
         let dot = dot(peer.roots.clone());
         let error = dot
-            .ask(&peer.address, &query(1), soon(), LIMIT)
+            .ask(&peer.address, &query(1), soon(), LIMIT, &PLENTY)
             .await
             .unwrap_err();
         assert_eq!(error.label(), "certificate", "{error}");
         let error = dot
-            .ask(&peer.address, &query(2), soon(), LIMIT)
+            .ask(&peer.address, &query(2), soon(), LIMIT, &PLENTY)
             .await
             .unwrap_err();
         assert_eq!(error.label(), "down", "{error}");
@@ -746,9 +764,13 @@ pub(crate) mod tests {
             stream
         };
         let first = query(1);
-        let (answer, mut stream) =
-            within(async { tokio::join!(dot.ask(&peer.address, &first, soon(), LIMIT), serving) })
-                .await;
+        let (answer, mut stream) = within(async {
+            tokio::join!(
+                dot.ask(&peer.address, &first, soon(), LIMIT, &PLENTY),
+                serving
+            )
+        })
+        .await;
         assert_echo(&answer.unwrap(), &first);
         stream.shutdown().await.unwrap();
         drop(stream);
@@ -777,9 +799,13 @@ pub(crate) mod tests {
             write_frame(&mut stream, &frame).await;
             stream
         };
-        let (answer, _stream) =
-            within(async { tokio::join!(dot.ask(&peer.address, &second, soon(), LIMIT), serving) })
-                .await;
+        let (answer, _stream) = within(async {
+            tokio::join!(
+                dot.ask(&peer.address, &second, soon(), LIMIT, &PLENTY),
+                serving
+            )
+        })
+        .await;
         assert_echo(&answer.unwrap(), &second);
     }
 
@@ -795,9 +821,13 @@ pub(crate) mod tests {
             stream.shutdown().await.unwrap();
         };
         let first = query(1);
-        let (answer, ()) =
-            within(async { tokio::join!(dot.ask(&peer.address, &first, soon(), LIMIT), serving) })
-                .await;
+        let (answer, ()) = within(async {
+            tokio::join!(
+                dot.ask(&peer.address, &first, soon(), LIMIT, &PLENTY),
+                serving
+            )
+        })
+        .await;
         // A second send would wait on a connection that nobody answers, and end with `timeout`.
         assert_eq!(answer.unwrap_err().label(), "connection_lost");
     }
@@ -815,9 +845,13 @@ pub(crate) mod tests {
             (stream, frame)
         };
         let shortly = Instant::now() + Duration::from_millis(500);
-        let (answer, (mut stream, frame)) =
-            within(async { tokio::join!(dot.ask(&peer.address, &first, shortly, LIMIT), serving) })
-                .await;
+        let (answer, (mut stream, frame)) = within(async {
+            tokio::join!(
+                dot.ask(&peer.address, &first, shortly, LIMIT, &PLENTY),
+                serving
+            )
+        })
+        .await;
         assert_eq!(answer.unwrap_err().label(), "timeout");
 
         let connection = dot
@@ -855,9 +889,13 @@ pub(crate) mod tests {
             let frame = read_frame(&mut stream).await.unwrap();
             write_frame(&mut stream, &frame).await;
         };
-        let (answer, ()) =
-            within(async { tokio::join!(dot.ask(&peer.address, &second, soon(), LIMIT), serving) })
-                .await;
+        let (answer, ()) = within(async {
+            tokio::join!(
+                dot.ask(&peer.address, &second, soon(), LIMIT, &PLENTY),
+                serving
+            )
+        })
+        .await;
         assert_echo(&answer.unwrap(), &second);
     }
 
@@ -870,14 +908,14 @@ pub(crate) mod tests {
         for _ in 0..MOST_PENDING {
             let dot = dot.clone();
             let address = peer.address.clone();
-            asking.spawn(async move { dot.ask(&address, &query(1), soon(), LIMIT).await });
+            asking.spawn(async move { dot.ask(&address, &query(1), soon(), LIMIT, &PLENTY).await });
         }
         let mut stream = within(peer.streams.recv()).await.unwrap();
         for _ in 0..MOST_PENDING {
             read_frame(&mut stream).await.unwrap();
         }
         let error = dot
-            .ask(&peer.address, &query(2), soon(), LIMIT)
+            .ask(&peer.address, &query(2), soon(), LIMIT, &PLENTY)
             .await
             .unwrap_err();
         assert_eq!(error.label(), "busy", "{error}");

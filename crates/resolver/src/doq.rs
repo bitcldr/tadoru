@@ -26,6 +26,7 @@ use rustls::pki_types::ServerName;
 use tokio::time::Instant;
 
 use crate::UpstreamError;
+use crate::budget::{Permit, SocketBudget};
 use crate::client::{bind_ephemeral, socket_error};
 use crate::connections::{IDLE_LIMIT, Key, Pool, SWEEP_EVERY};
 use crate::telemetry::UPSTREAM_HANDSHAKES;
@@ -56,12 +57,20 @@ pub(crate) struct Doq {
 /// The endpoint of each address family, made by the first connection of the family.
 #[derive(Default)]
 struct Endpoints {
-    v4: Option<Endpoint>,
-    v6: Option<Endpoint>,
+    v4: Option<Bound>,
+    v6: Option<Bound>,
+}
+
+/// An endpoint, and the place in the socket budget that its UDP socket holds. The place goes
+/// back once this drops. The endpoint can outlive it in the connections it serves, which the
+/// `BudgetSocket` task closes (`08-encrypted-transports/04-encrypted-forwarders.md`).
+struct Bound {
+    endpoint: Endpoint,
+    _permit: Permit,
 }
 
 impl Endpoints {
-    fn of(&mut self, target: SocketAddr) -> &mut Option<Endpoint> {
+    fn of(&mut self, target: SocketAddr) -> &mut Option<Bound> {
         match target {
             SocketAddr::V4(_) => &mut self.v4,
             SocketAddr::V6(_) => &mut self.v6,
@@ -105,6 +114,7 @@ impl Doq {
         address: &UpstreamAddress,
         query: &[u8],
         deadline: Instant,
+        budget: &SocketBudget,
     ) -> Result<Vec<u8>, UpstreamError> {
         let target = address.socket();
         let Some(name) = address.server_name() else {
@@ -134,7 +144,9 @@ impl Doq {
                     .pool
                     // `open` reads the rules of the pool once it runs, in its own task. The pool
                     // calls this function under its lock, so a read here would wait on itself.
-                    .get(&key, deadline, || self.clone().open(target, name.clone()))
+                    .get(&key, deadline, || {
+                        self.clone().open(target, name.clone(), budget.clone())
+                    })
                     .await
                     .map_err(|error| error.upstream(target))?;
                 match pooled.connection.ask(&frame).await {
@@ -177,8 +189,9 @@ impl Doq {
         self,
         target: SocketAddr,
         name: ServerName<'static>,
+        budget: SocketBudget,
     ) -> Result<(DoqConnection, SocketAddr), UpstreamError> {
-        let endpoint = self.endpoint(target).await?;
+        let endpoint = self.endpoint(target, &budget).await?;
         let local = endpoint
             .local_addr()
             .map_err(|error| socket_error(target, error))?;
@@ -210,18 +223,23 @@ impl Doq {
     /// The endpoint of the family of `target`, bound now where there is none yet, or where the
     /// one there no longer fits the outbound rules of the pool. The connections of a replaced
     /// endpoint keep it until they close. The drain of that endpoint is the task of a revision.
-    async fn endpoint(&self, target: SocketAddr) -> Result<Endpoint, UpstreamError> {
+    async fn endpoint(
+        &self,
+        target: SocketAddr,
+        budget: &SocketBudget,
+    ) -> Result<Endpoint, UpstreamError> {
         let rules = self.pool.rules();
-        let fits =
-            |endpoint: &Endpoint| endpoint.local_addr().is_ok_and(|local| rules.allows(local));
-        if let Some(endpoint) = self
-            .lock()
-            .of(target)
-            .as_ref()
-            .filter(|endpoint| fits(endpoint))
-        {
-            return Ok(endpoint.clone());
+        let fits = |bound: &&Bound| {
+            bound
+                .endpoint
+                .local_addr()
+                .is_ok_and(|local| rules.allows(local))
+        };
+        if let Some(bound) = self.lock().of(target).as_ref().filter(fits) {
+            return Ok(bound.endpoint.clone());
         }
+        // The socket of the endpoint holds this place in the budget.
+        let permit = budget.acquire()?;
         let socket = bind_ephemeral(target, rules.local())
             .await?
             .into_std()
@@ -237,9 +255,15 @@ impl Doq {
         // and the other socket closes.
         let mut endpoints = self.lock();
         let slot = endpoints.of(target);
-        match slot.as_ref().filter(|endpoint| fits(endpoint)) {
-            Some(endpoint) => Ok(endpoint.clone()),
-            None => Ok(slot.insert(made).clone()),
+        match slot.as_ref().filter(fits) {
+            Some(bound) => Ok(bound.endpoint.clone()),
+            None => {
+                let bound = slot.insert(Bound {
+                    endpoint: made,
+                    _permit: permit,
+                });
+                Ok(bound.endpoint.clone())
+            }
         }
     }
 
@@ -472,7 +496,7 @@ pub(crate) mod tests {
         query: Vec<u8>,
         deadline: Instant,
     ) -> Result<Vec<u8>, UpstreamError> {
-        doq.ask(&address, &query, deadline).await
+        doq.ask(&address, &query, deadline, &PLENTY).await
     }
 
     /// `running`, under a limit, so a test whose server waits on a client that never comes fails
@@ -482,6 +506,10 @@ pub(crate) mod tests {
             .await
             .expect("the test waited past its limit")
     }
+
+    /// A budget that no test here fills, shared by the tests of the module.
+    static PLENTY: std::sync::LazyLock<crate::SocketBudget> =
+        std::sync::LazyLock::new(crate::SocketBudget::default);
 
     fn soon() -> Instant {
         Instant::now() + Duration::from_secs(5)
@@ -571,7 +599,14 @@ pub(crate) mod tests {
             within(async { tokio::join!(ask(&doq, address.clone(), query(0), soon()), serving) })
                 .await;
         assert_eq!(answer.unwrap(), query(0));
-        let old = doq.lock().v4.as_ref().unwrap().local_addr().unwrap();
+        let old = doq
+            .lock()
+            .v4
+            .as_ref()
+            .unwrap()
+            .endpoint
+            .local_addr()
+            .unwrap();
         first.close(VarInt::from_u32(0), b"");
 
         // The new rules leave out the port of the old endpoint.
@@ -590,7 +625,14 @@ pub(crate) mod tests {
             within(async { tokio::join!(ask(&doq, address.clone(), query(0), soon()), serving) })
                 .await;
         assert_eq!(answer.unwrap(), query(0));
-        let new = doq.lock().v4.as_ref().unwrap().local_addr().unwrap();
+        let new = doq
+            .lock()
+            .v4
+            .as_ref()
+            .unwrap()
+            .endpoint
+            .local_addr()
+            .unwrap();
         assert_ne!(new.port(), old.port());
     }
 
