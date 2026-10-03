@@ -13,6 +13,7 @@ pub mod clock;
 pub mod command;
 pub mod destination;
 pub mod forward;
+pub mod forwarder;
 pub mod identity;
 pub mod ip_net;
 pub mod key;
@@ -40,6 +41,9 @@ pub use client::{
 pub use clock::{Clock, ClockGate, ClockReport};
 pub use command::{ChangeOrigin, CommandId, CommandState};
 pub use forward::{Dnssec, Forward, Forwards, Via};
+pub use forwarder::{
+    EncryptedForwarder, Encryption, Forwarder, ForwarderError, HostName, PeerName, UrlPath,
+};
 pub use identity::{Delegated, Derived, Identity, Observed};
 pub use ip_net::IpNet;
 pub use key::{CacheKey, Generation};
