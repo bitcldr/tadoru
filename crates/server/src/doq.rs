@@ -873,4 +873,87 @@ mod tests {
             "the control took no early data, so the client cannot try it"
         );
     }
+
+    /// An upstream on loopback that answers every query with one A record, 192.0.2.7.
+    async fn answering_upstream() -> SocketAddr {
+        let socket = tokio::net::UdpSocket::bind("127.0.0.1:0").await.unwrap();
+        let address = socket.local_addr().unwrap();
+        tokio::spawn(async move {
+            let mut buffer = vec![0; 512];
+            while let Ok((length, from)) = socket.recv_from(&mut buffer).await {
+                let mut reply = buffer[..length].to_vec();
+                reply[2] |= 0x80; // QR
+                reply[3] = 0x80; // RA, NOERROR
+                reply[6..8].copy_from_slice(&1u16.to_be_bytes()); // one answer
+                reply[8..12].fill(0);
+                // Drop any additional section the query carried, such as its OPT record.
+                let question_end = 12 + {
+                    let mut at = 12;
+                    while reply[at] != 0 {
+                        at += 1 + usize::from(reply[at]);
+                    }
+                    at + 1 + 4 - 12
+                };
+                reply.truncate(question_end);
+                reply.extend_from_slice(&[0xc0, 12, 0, 1, 0, 1, 0, 0, 0, 60, 0, 4, 192, 0, 2, 7]);
+                let _ = socket.send_to(&reply, from).await;
+            }
+        });
+        address
+    }
+
+    /// The response code of the framed answer `framed`.
+    fn rcode(framed: &[u8]) -> dns_proto::Rcode {
+        dns_proto::Message::parse(unframe(framed).unwrap())
+            .unwrap()
+            .rcode()
+    }
+
+    /// DoQ is an encrypted transport, so it reads `encrypted_allow_recursion`. One client, outside
+    /// `allow_recursion` and inside the encrypted list, asks one name that needs recursion over
+    /// TCP and over DoQ. TCP answers REFUSED, and DoQ answers.
+    #[tokio::test]
+    async fn doq_reads_the_encrypted_recursion_list() {
+        let upstream = answering_upstream().await;
+        let service = DnsService::new();
+        service.reload(
+            1,
+            pipeline::Settings {
+                recursion: ariadne_core::Recursion::of(Vec::new()),
+                encrypted_recursion: ariadne_core::Recursion::of(vec![
+                    ariadne_core::IpNet::parse("127.0.0.1/32").unwrap(),
+                ]),
+                forwarding: pipeline::Forwarding::to(vec![pipeline::Upstream::udp([upstream])]),
+                ..pipeline::Settings::default()
+            },
+        );
+        let asked = frame(&query_for(b"\x05asked\x07example\x03net\x00")).unwrap();
+
+        // Over TCP, which reads `allow_recursion`.
+        let bound = crate::tcp::bind("127.0.0.1:0".parse().unwrap()).unwrap();
+        let tcp = bound.address();
+        tokio::spawn(crate::tcp::serve_bound(bound, service.clone(), 1232));
+        let mut stream = tokio::net::TcpStream::connect(tcp).await.unwrap();
+        tokio::io::AsyncWriteExt::write_all(&mut stream, &asked)
+            .await
+            .unwrap();
+        let mut length = [0; 2];
+        tokio::io::AsyncReadExt::read_exact(&mut stream, &mut length)
+            .await
+            .unwrap();
+        let mut answer = vec![0; usize::from(u16::from_be_bytes(length))];
+        tokio::io::AsyncReadExt::read_exact(&mut stream, &mut answer)
+            .await
+            .unwrap();
+        let over_tcp = [length.to_vec(), answer].concat();
+        assert_eq!(rcode(&over_tcp), dns_proto::Rcode::REFUSED);
+
+        // Over DoQ, which reads `encrypted_allow_recursion`.
+        let (address, root) = serving(service);
+        let connection = connect(address, root).await;
+        let over_doq = ask(&connection, &asked).await.unwrap();
+        assert_eq!(rcode(&over_doq), dns_proto::Rcode::NOERROR);
+        let parsed = dns_proto::Message::parse(unframe(&over_doq).unwrap()).unwrap();
+        assert_eq!(parsed.answers.len(), 1);
+    }
 }

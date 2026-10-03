@@ -516,9 +516,12 @@ each, the budget allows 100000 queries in flight. The rate limits of
       removes the explicit close passes it. A close before the server confirms the handshake goes
       out as a transport `APPLICATION_ERROR`, by RFC 9000 section 10.2.3, so the test waits for
       the confirmation.
-- [ ] The pipeline reads `encrypted_allow_recursion` for `Transport::Quic`. A test sends one query
+- [x] The pipeline reads `encrypted_allow_recursion` for `Transport::Quic`. A test sends one query
       from an address outside `allow_recursion` and inside the encrypted list, over TCP and over
-      DoQ. TCP answers REFUSED and DoQ answers (needs the encrypted list from file 01).
+      DoQ. TCP answers REFUSED and DoQ answers (needs the encrypted list from file 01). The
+      pipeline did so already, since feature 01 named the transport, so this task is the test. A
+      fake upstream on loopback answers the name, so the DoQ answer is NOERROR with one record.
+      With `Transport::Quic` on the plain list, the test fails.
 - [ ] The Alt-Svc header on the HTTP/1.1 and HTTP/2 responses, where `http3_listen` holds the
       same IP address (needs the HTTPS listener from file 02).
 - [ ] The four metrics, and the `version` label on `dns_https_responses_total` (needs that metric
