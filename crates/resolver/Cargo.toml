@@ -23,6 +23,13 @@ thiserror.workspace = true
 rustls.workspace = true
 # The TLS stream of DNS over TLS to an upstream, on the clients of `TlsClients`.
 tokio-rustls.workspace = true
+# The HTTP/2 client of DNS over HTTPS to an upstream (ADR-001 names hyper). The request and the
+# body types come from `http`, `bytes` and `http-body-util`, and `hyper-util` runs it on tokio.
+hyper = { workspace = true, features = ["client", "http2"] }
+hyper-util.workspace = true
+http.workspace = true
+http-body-util.workspace = true
+bytes.workspace = true
 
 # Lets a test elsewhere send the walk's queries to a server on loopback. Only a dev-dependency
 # turns it on, so no build of the server carries the hook.
@@ -34,6 +41,8 @@ test-signing = []
 [dev-dependencies]
 # A certificate for the handshake tests of the TLS clients, made in the test.
 rcgen.workspace = true
+# The HTTP/2 server that the tests of DNS over HTTPS ask.
+hyper = { workspace = true, features = ["server", "http2"] }
 tokio = { workspace = true, features = ["macros", "rt", "rt-multi-thread", "test-util"] }
 # The cost of one signature check per algorithm, which
 # `docs/07-dnssec-validation/02-signature-validation.md` left open pending a number.
