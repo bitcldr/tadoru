@@ -53,6 +53,15 @@ impl Protocol {
         }
     }
 
+    /// The code that closes a connection normally: `DOQ_NO_ERROR` (RFC 9250 section 4.3) or
+    /// `H3_NO_ERROR` (RFC 9114 section 8.1).
+    pub fn no_error(self) -> quinn::VarInt {
+        match self {
+            Self::Doq => quinn::VarInt::from_u32(0x0),
+            Self::Http3 => quinn::VarInt::from_u32(0x0100),
+        }
+    }
+
     /// The name of the protocol in a log line.
     pub fn label(self) -> &'static str {
         match self {
@@ -172,25 +181,56 @@ pub fn server_config(
 pub struct Live {
     endpoint: quinn::Endpoint,
     protocol: Protocol,
-    /// The configuration of [`server_config`] that the endpoint started on. An install replaces
-    /// its TLS part alone, so the limits stay and so does the key of the address token of a Retry.
+    tuning: Tuning,
+    /// The configuration of [`server_config`] that the endpoint runs on. An install replaces its
+    /// TLS part alone, so the limits stay and so does the key of the address token of a Retry.
     /// A new key voids every token a client holds, and that client then proves its address again.
     config: quinn::ServerConfig,
 }
 
 impl Live {
-    /// The endpoint, the protocol it serves, and the configuration it started on.
-    pub fn new(endpoint: quinn::Endpoint, protocol: Protocol, config: quinn::ServerConfig) -> Self {
+    /// The endpoint, the protocol it serves, the tuning it was built with, and the configuration
+    /// it started on.
+    pub fn new(
+        endpoint: quinn::Endpoint,
+        protocol: Protocol,
+        tuning: Tuning,
+        config: quinn::ServerConfig,
+    ) -> Self {
         Self {
             endpoint,
             protocol,
+            tuning,
             config,
         }
+    }
+
+    /// Start an endpoint of `protocol` on `bound`, with `crypto` and `tuning`. It must run inside
+    /// the runtime, because quinn starts the task that drives the socket.
+    pub fn start(
+        bound: Bound,
+        protocol: Protocol,
+        tuning: Tuning,
+        crypto: Arc<QuicServerConfig>,
+    ) -> io::Result<Self> {
+        let config = server_config(crypto, tuning, protocol);
+        let endpoint = bound.endpoint(config.clone())?;
+        Ok(Self::new(endpoint, protocol, tuning, config))
+    }
+
+    /// The endpoint, for the accept loop and for its close.
+    pub fn endpoint(&self) -> &quinn::Endpoint {
+        &self.endpoint
     }
 
     /// The protocol the endpoint serves, which picks the TLS configuration to install.
     pub fn protocol(&self) -> Protocol {
         self.protocol
+    }
+
+    /// The tuning the endpoint runs on.
+    pub fn tuning(&self) -> Tuning {
+        self.tuning
     }
 
     /// Serve `crypto` on every handshake that starts after this returns. A connection that is
@@ -200,6 +240,14 @@ impl Live {
         let mut config = self.config.clone();
         config.crypto = crypto;
         self.endpoint.set_server_config(Some(config));
+    }
+
+    /// Run on `tuning` from the next handshake on, with `crypto`. The configuration is new, and
+    /// so is the key of the address token, which a change of tuning makes rare.
+    pub fn retune(&mut self, tuning: Tuning, crypto: Arc<QuicServerConfig>) {
+        self.config = server_config(crypto, tuning, self.protocol);
+        self.tuning = tuning;
+        self.endpoint.set_server_config(Some(self.config.clone()));
     }
 }
 
@@ -539,7 +587,7 @@ mod tests {
         assert!(connects(first_root.clone(), address).await);
         assert!(!connects(second_root.clone(), address).await);
 
-        let live = Live::new(endpoint.clone(), Protocol::Doq, config);
+        let live = Live::new(endpoint.clone(), Protocol::Doq, TUNING, config);
         live.install(crypto(second, live.protocol()).unwrap());
 
         assert!(connects(second_root, address).await);

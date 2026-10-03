@@ -504,9 +504,18 @@ each, the budget allows 100000 queries in flight. The rate limits of
       400 and 405 with `Allow`, and the close with `H3_EXCESSIVE_LOAD` after a refusal for a
       client over its limit. h3 reports no acknowledgement, so that close waits one second, or
       less where the client closes first.
-- [ ] The listener set of `ariadne/src/listeners.rs` binds both lists in the preflight and
+- [x] The listener set of `ariadne/src/listeners.rs` binds both lists in the preflight and
       serves them after the revision publishes. A retired listener closes with the no-error code
-      of its protocol. A test holds that a client sees the close at once.
+      of its protocol. A test holds that a client sees the close at once. The preflight binds a
+      UDP socket per address, and the commit starts each endpoint inside the runtime and adds it
+      to the endpoints that a change of certificate installs on. A revision that changes the three
+      numbers puts them on the endpoints that stay, and a second test holds it. The refusal of the
+      two lists in the preflight of the binary is gone. The explicit close sends the code, and the
+      drop of a connection sends the same one: quinn closes a DoQ connection with 0, and h3 closes
+      its own with `H3_NO_ERROR`. So the test holds what the client sees, and a mutation that
+      removes the explicit close passes it. A close before the server confirms the handshake goes
+      out as a transport `APPLICATION_ERROR`, by RFC 9000 section 10.2.3, so the test waits for
+      the confirmation.
 - [ ] The pipeline reads `encrypted_allow_recursion` for `Transport::Quic`. A test sends one query
       from an address outside `allow_recursion` and inside the encrypted list, over TCP and over
       DoQ. TCP answers REFUSED and DoQ answers (needs the encrypted list from file 01).

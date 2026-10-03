@@ -162,10 +162,9 @@ request that is not HTTP at all gets its answer from the HTTP library and is not
 ### DNS over QUIC
 
 Five settings turn on DNS over QUIC (DoQ) and DNS over HTTPS on HTTP/3 (DoH3). QUIC runs over UDP
-and carries each query on its own stream, so one lost packet delays one answer alone. This build
-refuses an address in `quic_listen` or `http3_listen`, because it does not serve either protocol
-yet. It reads and checks all five, so a file that names them is judged now. The paragraphs after
-the table say what the listeners do once a build serves them.
+and carries each query on its own stream, so one lost packet delays one answer alone. A listener
+starts when the revision that names it is applied, and stops when a revision removes it. A
+connection that is open then gets a close at once. No restart is needed.
 
 | Setting                     | Default | Range      | What it does                                             |
 | --------------------------- | ------- | ---------- | -------------------------------------------------------- |
@@ -182,8 +181,9 @@ that `listen` holds, and the two cannot share one. An address and port in `tls_l
 `https_listen` can also be in a QUIC list, because those use TCP. Port 853 for both DoT and DoQ is
 the usual setup. An address in either list needs the two certificate files of DNS over TLS.
 
-The three numbers apply to every QUIC listener. The server announces `quic_idle_timeout_seconds`
-to each client, and the shorter of the two sides applies. If a phone reconnects too often, raise
+The three numbers apply to every QUIC listener, including the ones that run when a revision
+changes them. A connection that is open keeps the numbers it started with. The server announces
+`quic_idle_timeout_seconds` to each client, and the shorter of the two sides applies. If a phone reconnects too often, raise
 it. A client past `quic_max_streams` waits for a query to finish before it sends the next one. A
 connection attempt past `quic_backlog` is refused at once.
 
