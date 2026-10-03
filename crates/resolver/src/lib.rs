@@ -1,5 +1,6 @@
 pub mod anchors;
 pub mod assemble;
+mod budget;
 pub mod cacheable;
 pub mod case;
 pub mod chain;
@@ -44,6 +45,7 @@ pub use anchors::{
 pub use assemble::{
     Aggressive, CachedAnswer, Due, assemble, assemble_reaching, assemble_stale, due_at,
 };
+pub use budget::{DEFAULT_MAX_SOCKETS, SocketBudget};
 pub use cacheable::{Cacheable, cacheable};
 pub use case::CaseMarks;
 pub use chain::{Above, Chain, Heard, Link, Proved};

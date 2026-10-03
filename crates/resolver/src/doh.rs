@@ -27,8 +27,9 @@ use tokio::time::Instant;
 use tokio_rustls::TlsConnector;
 
 use crate::UpstreamError;
+use crate::budget::SocketBudget;
 use crate::client::{connect, socket_error};
-use crate::connections::{Key, Pool, SWEEP_EVERY, handshake_error};
+use crate::connections::{Budgeted, Key, Pool, SWEEP_EVERY, handshake_error};
 use crate::telemetry::UPSTREAM_HANDSHAKES;
 use crate::upstream::{UpstreamAddress, UpstreamProtocol};
 
@@ -76,6 +77,7 @@ impl Doh {
         address: &UpstreamAddress,
         query: &[u8],
         deadline: Instant,
+        budget: &SocketBudget,
     ) -> Result<Answer, UpstreamError> {
         let target = address.socket();
         let (Some(name), Some(path)) = (address.server_name(), address.path()) else {
@@ -105,7 +107,13 @@ impl Doh {
                     // `open` reads the rules of the pool once it runs, in its own task. The pool
                     // calls this function under its lock, so a read here would wait on itself.
                     .get(&key, deadline, || {
-                        open(self.tls.clone(), target, name.clone(), self.pool.clone())
+                        open(
+                            self.tls.clone(),
+                            target,
+                            name.clone(),
+                            self.pool.clone(),
+                            budget.clone(),
+                        )
                     })
                     .await
                     .map_err(|error| error.upstream(target))?;
@@ -158,7 +166,10 @@ async fn open(
     target: SocketAddr,
     name: ServerName<'static>,
     pool: Pool<DohConnection>,
+    budget: SocketBudget,
 ) -> Result<(DohConnection, SocketAddr), UpstreamError> {
+    // The connection holds this place in the budget for as long as its socket lives.
+    let permit = budget.acquire()?;
     let rules = pool.rules();
     let stream = connect(target, rules.local())
         .await
@@ -190,13 +201,15 @@ async fn open(
         "resumed" => if resumed { "true" } else { "false" },
     )
     .increment(1);
-    let (sender, driver) =
-        hyper::client::conn::http2::handshake(TokioExecutor::new(), TokioIo::new(stream))
-            .await
-            .map_err(|error| UpstreamError::Handshake {
-                address: target,
-                source: std::io::Error::other(error),
-            })?;
+    let (sender, driver) = hyper::client::conn::http2::handshake(
+        TokioExecutor::new(),
+        TokioIo::new(Budgeted::new(stream, permit)),
+    )
+    .await
+    .map_err(|error| UpstreamError::Handshake {
+        address: target,
+        source: std::io::Error::other(error),
+    })?;
     // The driver ends once every handle of the connection dropped, with a GOAWAY, or once the
     // server closed it.
     tokio::spawn(driver);
@@ -510,6 +523,10 @@ pub(crate) mod tests {
         Doh::new(Arc::clone(TlsClients::new(roots).unwrap().doh()))
     }
 
+    /// A budget that no test here fills, shared by the tests of the module.
+    static PLENTY: std::sync::LazyLock<crate::SocketBudget> =
+        std::sync::LazyLock::new(crate::SocketBudget::default);
+
     fn soon() -> Instant {
         Instant::now() + Duration::from_secs(5)
     }
@@ -527,7 +544,7 @@ pub(crate) mod tests {
     async fn a_query_goes_as_a_post_and_its_answer_comes_back() {
         let mut server = server(&[b"h2"], echo(), Close::Never).await;
         let answer = doh(server.roots.clone())
-            .ask(&server.address, &query(), soon())
+            .ask(&server.address, &query(), soon(), &PLENTY)
             .await
             .unwrap();
         assert_eq!(answer.bytes, query());
@@ -557,7 +574,7 @@ pub(crate) mod tests {
         });
         let server = server(&[b"h2"], failing, Close::Never).await;
         let error = doh(server.roots.clone())
-            .ask(&server.address, &query(), soon())
+            .ask(&server.address, &query(), soon(), &PLENTY)
             .await
             .unwrap_err();
         assert!(
@@ -577,7 +594,7 @@ pub(crate) mod tests {
         });
         let server = server(&[b"h2"], html, Close::Never).await;
         let error = doh(server.roots.clone())
-            .ask(&server.address, &query(), soon())
+            .ask(&server.address, &query(), soon(), &PLENTY)
             .await
             .unwrap_err();
         assert!(
@@ -599,7 +616,7 @@ pub(crate) mod tests {
         });
         let server = server(&[b"h2"], aged, Close::Never).await;
         let answer = doh(server.roots.clone())
-            .ask(&server.address, &query(), soon())
+            .ask(&server.address, &query(), soon(), &PLENTY)
             .await
             .unwrap();
         assert_eq!(answer.age, 100);
@@ -616,7 +633,7 @@ pub(crate) mod tests {
         });
         let server = server(&[b"h2"], long, Close::Never).await;
         let error = doh(server.roots.clone())
-            .ask(&server.address, &query(), soon())
+            .ask(&server.address, &query(), soon(), &PLENTY)
             .await
             .unwrap_err();
         assert_eq!(error.label(), "unparsable", "{error}");
@@ -638,7 +655,7 @@ pub(crate) mod tests {
             let mut client = (**TlsClients::new(server.roots.clone()).unwrap().doh()).clone();
             client.alpn_protocols = offered;
             let error = Doh::new(Arc::new(client))
-                .ask(&server.address, &query(), soon())
+                .ask(&server.address, &query(), soon(), &PLENTY)
                 .await
                 .unwrap_err();
             assert_eq!(error.label(), "handshake", "{alpn:?}: {error}");
@@ -653,7 +670,10 @@ pub(crate) mod tests {
         let server = server(&[b"h2"], echo(), Close::AfterAnswer).await;
         let doh = doh(server.roots.clone());
         for _ in 0..2 {
-            let answer = doh.ask(&server.address, &query(), soon()).await.unwrap();
+            let answer = doh
+                .ask(&server.address, &query(), soon(), &PLENTY)
+                .await
+                .unwrap();
             assert_eq!(answer.bytes, query());
         }
         assert_eq!(server.accepted.load(Ordering::SeqCst), 2);
@@ -666,7 +686,10 @@ pub(crate) mod tests {
         let server = server(&[b"h2"], echo(), Close::AtSecondRequest).await;
         let doh = doh(server.roots.clone());
         for _ in 0..2 {
-            let answer = doh.ask(&server.address, &query(), soon()).await.unwrap();
+            let answer = doh
+                .ask(&server.address, &query(), soon(), &PLENTY)
+                .await
+                .unwrap();
             assert_eq!(answer.bytes, query());
         }
         assert_eq!(server.accepted.load(Ordering::SeqCst), 2);
