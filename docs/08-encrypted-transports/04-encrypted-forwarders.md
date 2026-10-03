@@ -671,8 +671,12 @@ The `protocol` label of the existing upstream metrics now also reads `tls`, `htt
       encrypted entry, and the `Upstream` task lifts that refusal.
 - [x] `[[forward]]` refuses an encrypted entry in `to`, with a test. The message names the entry
       and its scheme, and says to write a plain address or move the entry to `forwarders`.
-- [ ] The check that no forwarder points at this machine compares against `tls_listen` as well
-      (needs `tls_listen` from file 01).
+- [x] The check that no forwarder points at this machine compares against `tls_listen` as well
+      (needs `tls_listen` from file 01). An encrypted forwarder meets `listen` and the listener of
+      its own transport: TLS meets `tls_listen`, HTTPS meets `https_listen` over TCP, and QUIC meets
+      `quic_listen`. Aimed there, it is the same loop. Aimed at the listener of another transport,
+      it gets no answer, so it stays. A plain forwarder, `[[forward]]` and the root hints meet
+      `listen` alone, because an encrypted listener does not answer them.
 - [ ] `resolver::Upstream` gets private fields, the constructors `tls`, `https` and `quic`, and a
       parsed server name. `is_supported` answers true for all five arms, and
       `only_the_plain_protocols_are_supported_yet` becomes a test that each arm is supported.
