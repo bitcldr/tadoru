@@ -1051,10 +1051,15 @@ fn build_forwarding(
 ) -> Forwarding {
     // One upstream per address rather than one holding them all. They are
     // separate operators as far as this server knows.
+    // The preflight refuses an encrypted entry until the transports of
+    // `08-encrypted-transports/04-encrypted-forwarders.md` land, so every entry here is plain.
     let upstreams: Vec<Upstream> = settings
         .forwarders()
         .iter()
-        .map(|address| Upstream::udp([*address]))
+        .filter_map(|forwarder| match forwarder {
+            config::Forwarder::Plain(address) => Some(Upstream::udp([*address])),
+            config::Forwarder::Encrypted(_) => None,
+        })
         .collect();
 
     let policy = RetryPolicy {
@@ -1463,6 +1468,19 @@ pub(crate) fn node_refusals(
 ) -> Result<(), String> {
     if let Some(address) = node.api_listen() {
         return Err(api::refuse_tcp_without_authentication(address));
+    }
+    // Until the encrypted transports of `08-encrypted-transports/04-encrypted-forwarders.md` land.
+    // An entry the server accepts and does not use is a forwarder that never answers.
+    if let Some((at, entry)) = server
+        .forwarders()
+        .iter()
+        .enumerate()
+        .find(|(_, forwarder)| matches!(forwarder, config::Forwarder::Encrypted(_)))
+    {
+        return Err(format!(
+            "server.toml: forwarders[{at}] is {entry}, and this build does not forward over TLS, \
+             HTTPS or QUIC yet. Name a plain resolver"
+        ));
     }
     not_held(node.outbound_addresses())?;
     config::cross_file::no_forward_points_here(config_root, server, node)
@@ -1998,6 +2016,15 @@ mod tests {
             node_refusals(root, &server, &node).is_err(),
             "api_listen is refused whatever it says"
         );
+
+        // An encrypted forwarder is refused until the transports exist, rather than accepted and
+        // never asked.
+        let (node, server) = checked(
+            "listen = [\"127.0.0.1:5300\"]\n",
+            "forwarders = [\"tls://dns.quad9.net (9.9.9.9)\"]\n",
+        );
+        let refusal = node_refusals(root, &server, &node).expect_err("an encrypted forwarder");
+        assert!(refusal.contains("forwarders[0]"), "{refusal}");
     }
 
     /// A source address this machine does not hold is refused where the generation activates, and
