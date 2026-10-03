@@ -50,7 +50,7 @@ pub use chase::testing;
 pub use chase::{
     Chase, Chased, DenialSets, Judged, MOST_QUESTIONS, Speaker, Trust, Validator, Verdict,
 };
-pub use client::{Exchange, UpstreamClient};
+pub use client::{Encrypted, Exchange, UpstreamClient};
 pub use delegation::{Delegation, Known, Signer, Source};
 pub use delegations::Delegations;
 pub use denial::Unproven;

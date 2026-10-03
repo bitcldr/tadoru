@@ -18,6 +18,7 @@ use tokio::net::{TcpStream, UdpSocket};
 use tokio::time::Instant;
 
 use crate::case::{CaseMarks, Read, randomise_case, read_reply};
+use crate::dot::Dot;
 use crate::error::UpstreamError;
 use crate::ports::{PortSet, TRIES};
 use crate::request::{Recursion, Request, Sending};
@@ -25,6 +26,7 @@ use crate::telemetry::{
     CASE_MISMATCHES, EDNS_FALLBACKS, TCP_FALLBACKS, UNRANDOMISED_RETRIES, UPSTREAM_ANSWERS,
     UPSTREAM_FAILURES, UPSTREAM_MISMATCHES, UPSTREAM_QUERIES,
 };
+use crate::tls::TlsClients;
 use crate::upstream::{Upstream, UpstreamAddress, UpstreamProtocol};
 
 /// How many query sockets may exist at once.
@@ -143,6 +145,33 @@ impl Sends {
     }
 }
 
+/// The encrypted transports and their connections, which outlive a revision of the
+/// configuration. The binary makes one value for the whole run and hands a clone to the client of
+/// each revision, so a revision that keeps an upstream keeps its open connection
+/// (`08-encrypted-transports/04-encrypted-forwarders.md`).
+///
+/// A clone shares the connections.
+#[derive(Clone)]
+pub struct Encrypted {
+    dot: Dot,
+}
+
+impl Encrypted {
+    /// The transports on the TLS clients of `clients`. This starts the task that closes idle
+    /// connections, so it needs a tokio runtime.
+    pub fn new(clients: &TlsClients) -> Self {
+        Self {
+            dot: Dot::new(std::sync::Arc::clone(clients.dot())),
+        }
+    }
+}
+
+impl std::fmt::Debug for Encrypted {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter.debug_struct("Encrypted").finish_non_exhaustive()
+    }
+}
+
 /// Sends queries and decides which replies are answers.
 ///
 /// Concrete, not a trait: there is one implementation, and ADR-006 says a trait
@@ -173,6 +202,9 @@ pub struct UpstreamClient {
     /// The addresses a query goes out from, or empty for the kernel's choice
     /// (`05-recursive-resolver/09-outbound-network.md`).
     sources: std::sync::Arc<[IpAddr]>,
+    /// The encrypted transports, or `None` where this client speaks plain DNS alone. A query to
+    /// an encrypted upstream then fails with `unsupported_protocol`.
+    encrypted: Option<Encrypted>,
 }
 
 /// What an exchange does when a server's reply comes back with the case of the question changed.
@@ -218,7 +250,15 @@ impl UpstreamClient {
             case: None,
             ports: None,
             sources: std::sync::Arc::from([]),
+            encrypted: None,
         }
+    }
+
+    /// Send the queries for an encrypted upstream on the connections of `encrypted`.
+    #[must_use]
+    pub fn with_encrypted(mut self, encrypted: Encrypted) -> Self {
+        self.encrypted = Some(encrypted);
+        self
     }
 
     /// The same, setting DO and CD on every query where `on` says this server validates (RFC 4035
@@ -458,10 +498,13 @@ impl UpstreamClient {
             recursion,
         };
         let target = address.socket();
-        let randomise = self
-            .case
-            .as_ref()
-            .is_some_and(|marks| marks.randomises(target, std::time::Instant::now()));
+        // An encrypted query carries the name in the case the caller wrote. The certificate
+        // proved the peer, so the case adds nothing, and a mismatch would lead to plain TCP.
+        let randomise = !protocol.is_encrypted()
+            && self
+                .case
+                .as_ref()
+                .is_some_and(|marks| marks.randomises(target, std::time::Instant::now()));
         let spent = self
             .attempt(
                 request, protocol, address, deadline, sending, randomise, sends,
@@ -723,6 +766,23 @@ impl UpstreamClient {
                         .await,
                 )
             }
+            UpstreamProtocol::Tls => match &self.encrypted {
+                Some(encrypted) => {
+                    sends.add(1);
+                    Exchange::of(
+                        self.query_tls(
+                            &encrypted.dot,
+                            request,
+                            address,
+                            deadline,
+                            sending,
+                            randomise,
+                        )
+                        .await,
+                    )
+                }
+                None => Exchange::refused(UpstreamError::unsupported(protocol)),
+            },
             other => Exchange::refused(UpstreamError::unsupported(other)),
         }
     }
@@ -851,52 +911,97 @@ impl UpstreamClient {
             Ok::<_, std::io::Error>(reply)
         };
 
-        let mut bytes = match tokio::time::timeout_at(deadline, exchange).await {
+        let bytes = match tokio::time::timeout_at(deadline, exchange).await {
             Err(_) => return Err(UpstreamError::TimedOut { address: target }),
             Ok(Err(source)) => return Err(socket_error(target, source)),
             Ok(Ok(bytes)) => bytes,
         };
 
-        // A stream carries one reply from one peer, so a mismatch here is a
-        // broken or hostile upstream rather than an injected packet. There is
-        // nothing to keep waiting for, so it is an error rather than a discard.
-        // The same three-step read as a datagram gets, so a transport without
-        // the case check is not the one an attacker picks.
-        let len = bytes.len();
-        let reply = match read_reply(&mut bytes, id, &request.question, &outbound, randomise) {
-            Read::Reply(reply) => reply,
-            Read::CaseMismatch => {
-                return Err(UpstreamError::CaseMismatch {
-                    address: target,
-                    stream: true,
-                });
-            }
-            Read::Unparsable(source) => {
-                return Err(UpstreamError::Unparsable {
-                    address: target,
-                    source,
-                });
-            }
-            Read::NotOurs => {
-                return Err(UpstreamError::Unparsable {
-                    address: target,
-                    source: dns_proto::ProtoError::TrailingBytes { offset: 0, len },
-                });
-            }
-        };
-
-        // TC over a stream has no next step. RFC 7766 section 8 says a stream
-        // response does not need the bit, because 65535 bytes is the frame
-        // limit, so an upstream that sets it has cut the answer and asking
-        // again over the same transport returns the same cut answer. Failing
-        // the attempt sends the question to somebody else, which is better than
-        // handing a client part of an answer with no sign that part is missing.
-        if reply.flags.truncated() {
-            return Err(UpstreamError::TruncatedOverStream { address: target });
-        }
-
-        Ok(reply)
+        stream_reply(bytes, id, request, &outbound, randomise, target)
     }
+
+    /// Ask over DNS over TLS, on the pooled connection of `address`. The connection writes its
+    /// own ID. `randomise` is false for every encrypted query, which `exchange_counted` decides.
+    async fn query_tls(
+        &self,
+        dot: &Dot,
+        request: &Request<'_>,
+        address: &UpstreamAddress,
+        deadline: Instant,
+        sending: Sending,
+        randomise: bool,
+    ) -> Result<Message<'static>, UpstreamError> {
+        let target = address.socket();
+        let outbound = outbound_name(request, randomise);
+        let mut body = Vec::new();
+        with_name(request, &outbound)
+            .to_query(0, sending)
+            .write(&mut body)
+            .map_err(|source| UpstreamError::Unparsable {
+                address: target,
+                source,
+            })?;
+        let answer = dot.ask(address, &body, deadline, self.timeout).await?;
+        stream_reply(
+            answer.bytes,
+            answer.id,
+            request,
+            &outbound,
+            randomise,
+            target,
+        )
+    }
+}
+
+/// Read the reply that came over a stream to query `id`: TCP, or a connection of an encrypted
+/// transport.
+///
+/// A stream carries one reply from one peer, so a mismatch here is a broken or hostile upstream
+/// rather than an injected packet. There is nothing to keep waiting for, so it is an error rather
+/// than a discard. The same three-step read as a datagram gets, so a transport without the case
+/// check is not the one an attacker picks.
+fn stream_reply(
+    mut bytes: Vec<u8>,
+    id: u16,
+    request: &Request<'_>,
+    outbound: &Name<'_>,
+    randomise: bool,
+    target: SocketAddr,
+) -> Result<Message<'static>, UpstreamError> {
+    let len = bytes.len();
+    let reply = match read_reply(&mut bytes, id, &request.question, outbound, randomise) {
+        Read::Reply(reply) => reply,
+        Read::CaseMismatch => {
+            return Err(UpstreamError::CaseMismatch {
+                address: target,
+                stream: true,
+            });
+        }
+        Read::Unparsable(source) => {
+            return Err(UpstreamError::Unparsable {
+                address: target,
+                source,
+            });
+        }
+        Read::NotOurs => {
+            return Err(UpstreamError::Unparsable {
+                address: target,
+                source: dns_proto::ProtoError::TrailingBytes { offset: 0, len },
+            });
+        }
+    };
+
+    // TC over a stream has no next step. RFC 7766 section 8 says a stream
+    // response does not need the bit, because 65535 bytes is the frame
+    // limit, so an upstream that sets it has cut the answer and asking
+    // again over the same transport returns the same cut answer. Failing
+    // the attempt sends the question to somebody else, which is better than
+    // handing a client part of an answer with no sign that part is missing.
+    if reply.flags.truncated() {
+        return Err(UpstreamError::TruncatedOverStream { address: target });
+    }
+
+    Ok(reply)
 }
 
 /// Bind a socket for one query, on a port the kernel chooses.
@@ -2368,5 +2473,55 @@ mod tests {
                 IpAddr::V6(Ipv6Addr::UNSPECIFIED)
             );
         }
+    }
+
+    /// An encrypted query carries the name in the case the caller wrote, though the client
+    /// randomizes the case. An answer in another case is no mismatch, and nothing goes to the
+    /// plain TCP port: the peer accepts one connection, the TLS one.
+    #[tokio::test]
+    async fn an_encrypted_query_keeps_its_case_and_never_reaches_plain_tcp() {
+        use crate::dot::tests::{NAME, peer, read_frame, write_frame};
+
+        let mut peer = peer(NAME).await;
+        let client = UpstreamClient::new()
+            .with_case_randomisation(true)
+            .with_encrypted(Encrypted::new(
+                &TlsClients::new(peer.roots.clone()).unwrap(),
+            ));
+        let upstream = Upstream::tls(
+            peer.address.server_name().cloned().unwrap(),
+            [peer.address.socket()],
+        );
+        // 26 letters, so a random case that comes out all lower case is one chance in 2^26.
+        let asked = Question {
+            name: Name::parse(b"\x1aabcdefghijklmnopqrstuvwxyz\x07example\x03com\x00", 0)
+                .unwrap()
+                .0
+                .into_owned(),
+            qtype: RecordType::A,
+            qclass: Class::IN,
+        };
+        let serving = async {
+            let mut stream = peer.streams.recv().await.unwrap();
+            let frame = read_frame(&mut stream).await.unwrap();
+            let query = Message::parse(&frame).unwrap().into_owned();
+            let exact = query.questions[0].name.eq_exact(&asked.name);
+            let mut reply = Vec::new();
+            answer_with(&query, REAL).write(&mut reply).unwrap();
+            // The server writes the question back in upper case.
+            let span = dns_proto::Header::LEN..dns_proto::Header::LEN + asked.name.wire_len();
+            reply[span.clone()].make_ascii_uppercase();
+            write_frame(&mut stream, &reply).await;
+            (stream, exact)
+        };
+        let request = Request::new(asked.clone());
+        let (answer, (_stream, exact)) = tokio::join!(client.resolve(&request, &upstream), serving);
+        assert_eq!(
+            peer.accepted.load(std::sync::atomic::Ordering::SeqCst),
+            1,
+            "a query reached the plain TCP port"
+        );
+        assert!(exact, "the name went out in another case");
+        assert_eq!(answer.unwrap().answers[0].rdata, RData::A(REAL.into()));
     }
 }
