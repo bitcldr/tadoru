@@ -809,9 +809,10 @@ The `protocol` label of the existing upstream metrics now also reads `tls`, `htt
       so no new query reaches them. Each closes when the last query on it drops its handle,
       which is the drain of every transport. An endpoint that breaks them retires at once, and
       the retire waits for its connections to end before it closes the endpoint.
-- [ ] `UpstreamHealth::choose` keeps an explore counter of its own. A test with 16 measured
+- [x] `UpstreamHealth::choose` keeps an explore counter of its own. A test with 16 measured
       upstreams holds that each of the 15 that are not the fastest gets fresh samples. A starved
       upstream that turns fast wins first place.
+      Both tests fail under the old rule, where upstreams 11 to 15 never got a turn.
 - [ ] Each peer error records a sample at the timeout value. A test with a primary that fails
       with `Certificate` and a healthy secondary holds that the secondary goes first after one
       resolution. The primary wins back first place once it is fixed and `Down` ends.
