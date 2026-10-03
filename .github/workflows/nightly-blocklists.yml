@@ -1,13 +1,14 @@
-name: Scheduled real blocklists
+name: Nightly published blocklists
 
-# The samples in `crates/blocklist/tests/lists/` run on every push. They cannot see a line a
-# publisher added yesterday, and neither can a copy of a whole file in the repository, because
-# a copy is one day of one list. So this job fetches the four published files and holds the
-# reader to them: nothing invalid, nothing unsupported, and the count each publisher declares
-# in its own header.
+# Runs every night at 04:00 UTC, and by hand from the Actions tab. It never runs on a push.
 #
-# A failure here is a publisher who changed a format, not a broken commit. It runs nightly and
-# it does not run on a push, so nobody's push fails because a list moved.
+# `ci.yml` tests the blocklist reader on every push, against the sample files in
+# `crates/blocklist/tests/lists/`. A sample cannot show a line that a publisher added yesterday.
+# So this job downloads the four published lists and holds the reader to them: nothing invalid,
+# nothing unsupported, and the count that each publisher declares in its own header.
+#
+# A failure here means that a publisher changed a format, not that a commit broke something. So
+# it stays off the push, and no push fails because a list changed.
 on:
   schedule:
     - cron: "0 4 * * *"

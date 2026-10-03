@@ -40,7 +40,7 @@ The samples are 108 kilobytes together. The four published files are 11 megabyte
 four times this whole repository, and every refresh of them adds that again to its history.
 
 A copy of a whole file here answers no question that a sample leaves open. Both are one day of
-one list. `.github/workflows/real-lists-scheduled.yml` is what watches the publishers. It
+one list. `.github/workflows/nightly-blocklists.yml` is what watches the publishers. It
 fetches the four files every night and runs the test that reads them whole:
 
 ```bash
