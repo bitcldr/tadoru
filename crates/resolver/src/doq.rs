@@ -153,13 +153,19 @@ impl UdpPoller for Polling {
     }
 }
 
-/// Close `endpoint`, wait until its connections drained, and drop it. The draining period of
-/// each connection is three probe timeouts (RFC 9000 section 10.2). The socket closes once the
-/// last handle of it drops, which can come later, and its place in the budget comes back then.
+/// Whether the socket of `endpoint` fits `rules`.
+fn fits(endpoint: &Endpoint, rules: &Outbound) -> bool {
+    endpoint.local_addr().is_ok_and(|local| rules.allows(local))
+}
+
+/// Wait until every connection of `endpoint` ended, close it, and drop it. A connection ends once
+/// the last query on it drops its handle, and then it drains for three probe timeouts (RFC 9000
+/// section 10.2). The socket closes once the last handle of it drops, which can come later, and
+/// its place in the budget comes back then.
 fn retire(endpoint: Endpoint) {
     tokio::spawn(async move {
-        endpoint.close(VarInt::from_u32(0), b"");
         endpoint.wait_idle().await;
+        endpoint.close(VarInt::from_u32(0), b"");
     });
 }
 
@@ -189,8 +195,24 @@ impl Doq {
     }
 
     /// Put the outbound rules of a revision in force for the next connect.
+    ///
+    /// The pool forgets a connection that breaks the rules, and quinn closes it once the last
+    /// query on it drops its handle. An endpoint that breaks them retires: it keeps its
+    /// connections until they end, and the next connect of its family binds a new one.
     pub(crate) fn set_rules(&self, rules: Outbound) {
-        self.pool.set_rules(rules);
+        // The endpoints first, then the pool, the order of `endpoint`.
+        let mut guard = self.lock();
+        drop(self.pool.set_rules(rules.clone()));
+        let endpoints = &mut *guard;
+        for slot in [&mut endpoints.v4, &mut endpoints.v6] {
+            if slot
+                .as_ref()
+                .is_some_and(|endpoint| !fits(endpoint, &rules))
+                && let Some(old) = slot.take()
+            {
+                retire(old);
+            }
+        }
     }
 
     /// Whether this and `other` share one pool of connections.
@@ -318,18 +340,19 @@ impl Doq {
     /// The endpoint of the family of `target`, bound now where there is none yet, or where the
     /// one there no longer fits the outbound rules of the pool. The connections of a replaced
     /// endpoint keep it until they close. The drain of that endpoint is the task of a revision.
+    ///
+    /// The lock of the endpoints is taken before the lock of the pool, here and in
+    /// [`Self::set_rules`], so the rules read under it are the rules in force.
     async fn endpoint(
         &self,
         target: SocketAddr,
         budget: &SocketBudget,
     ) -> Result<Endpoint, UpstreamError> {
-        let rules = self.pool.rules();
-        let fits =
-            |endpoint: &&Endpoint| endpoint.local_addr().is_ok_and(|local| rules.allows(local));
         {
             let mut endpoints = self.lock();
+            let rules = self.pool.rules();
             let slot = endpoints.of(target);
-            if let Some(endpoint) = slot.as_ref().filter(fits) {
+            if let Some(endpoint) = slot.as_ref().filter(|endpoint| fits(endpoint, &rules)) {
                 return Ok(endpoint.clone());
             }
             // The endpoint there no longer fits the rules. It retires now, so its place in the
@@ -340,7 +363,7 @@ impl Doq {
         }
         // The socket of the endpoint holds this place in the budget.
         let permit = budget.acquire()?;
-        let socket = bind_ephemeral(target, rules.local())
+        let socket = bind_ephemeral(target, self.pool.rules().local())
             .await?
             .into_std()
             .map_err(|error| socket_error(target, error))?;
@@ -353,14 +376,23 @@ impl Doq {
             Arc::new(TokioRuntime),
         )
         .map_err(|error| socket_error(target, error))?;
+        let mut endpoints = self.lock();
+        // The rules now. A revision can have changed them while this socket was bound, and then
+        // the new endpoint is refused rather than kept.
+        let rules = self.pool.rules();
+        let slot = endpoints.of(target);
         // Two connects of one family can bind at once. The first to get here keeps its endpoint,
         // and the other one closes with its socket.
-        let mut endpoints = self.lock();
-        let slot = endpoints.of(target);
-        match slot.as_ref().filter(fits) {
-            Some(endpoint) => Ok(endpoint.clone()),
-            None => Ok(slot.insert(made).clone()),
+        if let Some(endpoint) = slot.as_ref().filter(|endpoint| fits(endpoint, &rules)) {
+            return Ok(endpoint.clone());
         }
+        if !fits(&made, &rules) {
+            return Err(UpstreamError::ConnectionLost { address: target });
+        }
+        if let Some(old) = slot.take() {
+            retire(old);
+        }
+        Ok(slot.insert(made).clone())
     }
 
     fn lock(&self) -> MutexGuard<'_, Endpoints> {
@@ -718,6 +750,54 @@ pub(crate) mod tests {
         assert_ne!(new.port(), old.port());
     }
 
+    /// A rule change retires the endpoint, and a query that waits on it still gets its answer:
+    /// the endpoint keeps its connections until they end. The next query binds a new endpoint.
+    #[tokio::test]
+    async fn a_retired_endpoint_keeps_its_queries() {
+        let mut server = server(None).await;
+        let doq = doq(server.roots.clone());
+        let address = address_of(server.socket);
+        let serving = async {
+            let connection = within(server.connections.recv()).await.unwrap();
+            echo(&connection).await;
+            connection
+        };
+        let (answer, connection) =
+            within(async { tokio::join!(ask(&doq, address.clone(), query(0), soon()), serving) })
+                .await;
+        assert_eq!(answer.unwrap(), query(0));
+        let old = endpoint_address(&doq);
+
+        let waiting = tokio::spawn({
+            let (doq, address) = (doq.clone(), address.clone());
+            async move { ask(&doq, address, query(0), soon()).await }
+        });
+        let (mut send, mut recv) = within(connection.accept_bi()).await.unwrap();
+        let rules = crate::connections::Outbound {
+            ports: crate::ports::PortSet::excluding(std::slice::from_ref(
+                &(old.port()..=old.port()),
+            ))
+            .map(Arc::new),
+            sources: Vec::new(),
+        };
+        doq.set_rules(rules);
+        assert!(doq.lock().v4.is_none(), "the endpoint did not retire");
+        let asked = recv.read_to_end(MOST_STREAM).await.unwrap();
+        send.write_all(&asked).await.unwrap();
+        send.finish().unwrap();
+        assert_eq!(within(waiting).await.unwrap().unwrap(), query(0));
+
+        let serving = async {
+            let connection = within(server.connections.recv()).await.unwrap();
+            echo(&connection).await
+        };
+        let (answer, _) =
+            within(async { tokio::join!(ask(&doq, address.clone(), query(0), soon()), serving) })
+                .await;
+        assert_eq!(answer.unwrap(), query(0));
+        assert_ne!(endpoint_address(&doq).port(), old.port());
+    }
+
     /// Wait until `budget` has a free place, and take it.
     async fn freed(budget: &SocketBudget) -> Permit {
         within(async {
@@ -791,7 +871,8 @@ pub(crate) mod tests {
         // A query waits on the connection, and the server never answers it.
         let waiting = tokio::spawn({
             let (doq, address, budget) = (doq.clone(), address.clone(), budget.clone());
-            async move { doq.ask(&address, &query(0), soon(), &budget).await }
+            let shortly = Instant::now() + Duration::from_secs(1);
+            async move { doq.ask(&address, &query(0), shortly, &budget).await }
         });
         let _stream = within(connection.accept_bi()).await.unwrap();
 
