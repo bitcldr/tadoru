@@ -669,7 +669,8 @@ The `protocol` label of the existing upstream metrics now also reads `tls`, `htt
       round-trips. The check against this machine covers each address of an encrypted entry, on
       its own port. No encrypted transport exists yet, so the preflight of the binary refuses an
       encrypted entry, and the `Upstream` task lifts that refusal.
-- [ ] `[[forward]]` refuses an encrypted entry in `to`, with a test.
+- [x] `[[forward]]` refuses an encrypted entry in `to`, with a test. The message names the entry
+      and its scheme, and says to write a plain address or move the entry to `forwarders`.
 - [ ] The check that no forwarder points at this machine compares against `tls_listen` as well
       (needs `tls_listen` from file 01).
 - [ ] `resolver::Upstream` gets private fields, the constructors `tls`, `https` and `quic`, and a
