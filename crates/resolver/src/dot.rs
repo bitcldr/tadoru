@@ -27,7 +27,9 @@ use tokio_rustls::TlsConnector;
 use crate::UpstreamError;
 use crate::budget::SocketBudget;
 use crate::client::{connect, socket_error};
-use crate::connections::{Budgeted, CONNECT_LIMIT, Key, Pool, SWEEP_EVERY, handshake_error};
+use crate::connections::{
+    Budgeted, CONNECT_LIMIT, Key, Outbound, Pool, SWEEP_EVERY, handshake_error,
+};
 use crate::telemetry::UPSTREAM_HANDSHAKES;
 use crate::upstream::{UpstreamAddress, UpstreamProtocol};
 
@@ -63,6 +65,16 @@ impl Dot {
             tls: TlsConnector::from(client),
             pool,
         }
+    }
+
+    /// Put the outbound rules of a revision in force for the next connect.
+    pub(crate) fn set_rules(&self, rules: Outbound) {
+        self.pool.set_rules(rules);
+    }
+
+    /// Whether this and `other` share one pool of connections.
+    pub(crate) fn same_as(&self, other: &Self) -> bool {
+        self.pool.same_as(&other.pool)
     }
 
     /// Whether `address` has an open connection, so a query to it takes no new socket.
@@ -597,12 +609,18 @@ pub(crate) mod tests {
     /// A DoT test server that answers every query with one A record, and the upstream that asks
     /// it.
     pub(crate) async fn answering() -> (Peer, Upstream) {
+        answering_after(Duration::ZERO).await
+    }
+
+    /// The same, where each answer waits `delay` first.
+    pub(crate) async fn answering_after(delay: Duration) -> (Peer, Upstream) {
         let mut peer = peer(NAME).await;
         let mut streams = std::mem::replace(&mut peer.streams, mpsc::unbounded_channel().1);
         tokio::spawn(async move {
             while let Some(mut stream) = streams.recv().await {
                 tokio::spawn(async move {
                     while let Some(frame) = read_frame(&mut stream).await {
+                        tokio::time::sleep(delay).await;
                         let query = dns_proto::Message::parse(&frame).unwrap();
                         let mut response =
                             dns_proto::Message::response_to(&query, 1232).into_owned();

@@ -20,6 +20,7 @@ use tokio::time::Instant;
 pub use crate::budget::DEFAULT_MAX_SOCKETS;
 use crate::budget::SocketBudget;
 use crate::case::{CaseMarks, Read, randomise_case, read_reply};
+use crate::connections::Outbound;
 use crate::doh::{Doh, aged};
 use crate::doq::Doq;
 use crate::dot::Dot;
@@ -122,6 +123,25 @@ impl Encrypted {
             doh: Doh::new(std::sync::Arc::clone(clients.doh())),
             doq: Doq::new(std::sync::Arc::clone(clients.quic())),
         }
+    }
+
+    /// Put the outbound rules of a revision in force for the next connect of every transport: the
+    /// source ports that `exclude_ports` leaves, and the addresses of `outbound_addresses`
+    /// (`05-recursive-resolver/09-outbound-network.md`).
+    pub fn set_rules(&self, excluded: &[std::ops::RangeInclusive<u16>], sources: &[IpAddr]) {
+        let rules = Outbound {
+            ports: PortSet::excluding(excluded).map(std::sync::Arc::new),
+            sources: sources.to_vec(),
+        };
+        self.dot.set_rules(rules.clone());
+        self.doh.set_rules(rules.clone());
+        self.doq.set_rules(rules);
+    }
+
+    /// Whether this value and `other` share their connections, as the clients of two revisions
+    /// of one run do.
+    pub fn shares_connections_with(&self, other: &Self) -> bool {
+        self.dot.same_as(&other.dot) && self.doh.same_as(&other.doh) && self.doq.same_as(&other.doq)
     }
 }
 
@@ -295,6 +315,11 @@ impl UpstreamClient {
     pub fn with_budget(mut self, budget: SocketBudget) -> Self {
         self.sockets = budget;
         self
+    }
+
+    /// The encrypted transports this client sends on, where it has them.
+    pub fn encrypted(&self) -> Option<&Encrypted> {
+        self.encrypted.as_ref()
     }
 
     /// The budget this client spends.
