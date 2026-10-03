@@ -1,24 +1,30 @@
-.idea
+# Build output.
 /target
-# A development run's storage roots, when nothing moves them elsewhere.
-/data
 **/*.rs.bk
+# Each fuzz workspace under crates/*/fuzz/ ignores its own target, corpus and artifacts.
+
+# A development run of the server: its storage roots, when nothing moves them elsewhere, and the
+# archive and passphrase file of a backup made by hand (manual/backup.md).
+/data
+ariadne/data
+*.tar.gz
+passphrase
+
+# Benchmarks and profiling. Python leaves __pycache__ beside bench/queries.py the first time
+# anything imports it. A profiler drops its output where it was started: bench/profile.sh writes
+# into its scratch directory, and a run by hand from the root does not.
+__pycache__/
+/cargo-flamegraph.trace
+/perf.data
+/perf.data.old
+/flamegraph.svg
+
 # Instructions and settings for coding agents. They stay on the machine that uses them.
 AGENTS.md
 CLAUDE.md
 CLAUDE.local.md
 .claude/
-/fuzz/target
-/fuzz/artifacts
+
+# Editors and the operating system.
+.idea
 .DS_Store
-passphrase
-# Python leaves this beside bench/queries.py the first time anything imports it.
-__pycache__/
-# What a profiler drops where it was started. bench/profile.sh writes into its scratch directory,
-# and a run by hand from here does not.
-/cargo-flamegraph.trace
-/perf.data
-/perf.data.old
-/flamegraph.svg
-*.tar.gz
-ariadne/data
