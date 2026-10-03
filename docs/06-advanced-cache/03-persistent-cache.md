@@ -575,7 +575,7 @@ ownership table gains a row: `cache/snapshot.bin`, written by the snapshot task 
       Its first two inputs were written by the encoder, because each needs a correct checksum: a
       name count of `u32::MAX`, and a name that points at itself. A minute of fuzzing, 4.2 million
       runs, found no crash.
-- [x] The target in the matrix of `.github/workflows/ci.yml` and `fuzz-scheduled.yml`, in the target
+- [x] The target in the matrix of `.github/workflows/ci.yml` and `nightly-fuzz.yml`, in the target
       list of `AGENTS.md`, and in the table of `01-wire-format-and-transports/08-fuzzing.md`.
 - [x] `manual/configuration.md`: the row for `cache_snapshot_minutes`.
 - [x] `manual/query-log.md`: `store_names = false` also deletes the cache snapshot.

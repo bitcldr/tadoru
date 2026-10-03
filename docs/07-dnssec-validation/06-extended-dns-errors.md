@@ -783,7 +783,7 @@ SERVFAIL.
       each error its own kept part. The buffer starts with bytes the writer must leave. A seed
       with three errors and a client subnet option gives it a start.
 - [x] A fuzz target `extended_error_parse` in `crates/dns-proto/fuzz`, with seeds, in the matrix of
-      `.github/workflows/ci.yml` and `fuzz-scheduled.yml`, and in the target list of `AGENTS.md`.
+      `.github/workflows/ci.yml` and `nightly-fuzz.yml`, and in the target list of `AGENTS.md`.
 - [x] `core`: `Validation::extended_error`, a `match` with no wildcard arm, and one test per row of
       the mapping (needs the states from `01-chain-of-trust.md` and `Clock` from
       `05-clock-sanity-gate.md`). `Fault::Budget` carries its `CryptoLimit` for the text of code 6.

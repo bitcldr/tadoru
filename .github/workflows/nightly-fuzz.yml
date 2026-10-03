@@ -1,8 +1,11 @@
-name: Scheduled fuzzing
+name: Nightly fuzzing
 
-# The smoke run on every push proves the targets still work. This one looks for
-# bugs. An hour per target is what the phase 01 exit criterion asked for, and
-# the corpus is cached between runs so each night starts where the last stopped.
+# Runs every night at 03:00 UTC, and by hand from the Actions tab.
+#
+# The smoke fuzz of `ci.yml` runs on every push for one minute per target. It proves that the
+# targets still build and run. This job looks for bugs: an hour per target, which is what the
+# phase 01 exit criterion asked for. The corpus is cached between runs, so each night starts where
+# the last one stopped.
 on:
   schedule:
     - cron: "0 3 * * *"

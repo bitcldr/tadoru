@@ -369,7 +369,7 @@ The files themselves live in the repository:
 | `packaging/compose.yaml`                 | An example with the capability and the volume  |
 | `ariadne/tests/packaging.rs`             | What the four files must be true of            |
 | `.github/workflows/packaging.yml`        | Running them, on a real systemd and a real Docker |
-| `.github/workflows/packaging-scheduled.yml` | Both architectures, nightly                 |
+| `.github/workflows/nightly-images.yml`   | Both architectures, nightly                    |
 
 They are tested rather than only written, and the testing splits in two, because the two halves
 cost different amounts.
