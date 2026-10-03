@@ -564,7 +564,7 @@ pub(crate) mod tests {
         let certificate = params.self_signed(&key).unwrap();
         let mut roots = RootCertStore::empty();
         roots.add(certificate.der().clone()).unwrap();
-        let mut config = rustls::ServerConfig::builder_with_provider(crate::crypto::tls_provider())
+        let config = rustls::ServerConfig::builder_with_provider(crate::crypto::tls_provider())
             .with_safe_default_protocol_versions()
             .unwrap()
             .with_no_client_auth()
@@ -573,6 +573,11 @@ pub(crate) mod tests {
                 rustls::pki_types::PrivateKeyDer::Pkcs8(key.serialize_der().into()),
             )
             .unwrap();
+        peer_with(config, roots).await
+    }
+
+    /// A DoT server on loopback that serves `config`, for a client that trusts `roots`.
+    async fn peer_with(mut config: rustls::ServerConfig, roots: RootCertStore) -> Peer {
         config.alpn_protocols = vec![b"dot".to_vec()];
         let acceptor = TlsAcceptor::from(Arc::new(config));
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
@@ -617,7 +622,66 @@ pub(crate) mod tests {
 
     /// The same, where each answer waits `delay` first.
     pub(crate) async fn answering_after(delay: Duration) -> (Peer, Upstream) {
-        let mut peer = peer(NAME).await;
+        answers(peer(NAME).await, delay)
+    }
+
+    /// A DoT server that presents a certificate for another name until `fixed` is set, and then
+    /// one for [`NAME`]. It answers as [`answering_after`] does, after `delay`.
+    pub(crate) async fn switching(
+        fixed: Arc<std::sync::atomic::AtomicBool>,
+        delay: Duration,
+    ) -> (Peer, Upstream) {
+        #[derive(Debug)]
+        struct Switching {
+            fixed: Arc<std::sync::atomic::AtomicBool>,
+            good: Arc<rustls::sign::CertifiedKey>,
+            other: Arc<rustls::sign::CertifiedKey>,
+        }
+        impl rustls::server::ResolvesServerCert for Switching {
+            fn resolve(
+                &self,
+                _: rustls::server::ClientHello<'_>,
+            ) -> Option<Arc<rustls::sign::CertifiedKey>> {
+                Some(Arc::clone(
+                    if self.fixed.load(std::sync::atomic::Ordering::SeqCst) {
+                        &self.good
+                    } else {
+                        &self.other
+                    },
+                ))
+            }
+        }
+        let provider = crate::crypto::tls_provider();
+        let mut roots = RootCertStore::empty();
+        let mut certified = |holds: &str| {
+            let key = rcgen::KeyPair::generate().unwrap();
+            let mut params = rcgen::CertificateParams::new(vec![holds.to_owned()]).unwrap();
+            params.distinguished_name = rcgen::DistinguishedName::new();
+            let certificate = params.self_signed(&key).unwrap();
+            roots.add(certificate.der().clone()).unwrap();
+            let signing = provider
+                .key_provider
+                .load_private_key(rustls::pki_types::PrivateKeyDer::Pkcs8(
+                    key.serialize_der().into(),
+                ))
+                .unwrap();
+            Arc::new(rustls::sign::CertifiedKey::new(
+                vec![certificate.der().clone()],
+                signing,
+            ))
+        };
+        let good = certified(NAME);
+        let other = certified("other.example.test");
+        let config = rustls::ServerConfig::builder_with_provider(Arc::clone(&provider))
+            .with_safe_default_protocol_versions()
+            .unwrap()
+            .with_no_client_auth()
+            .with_cert_resolver(Arc::new(Switching { fixed, good, other }));
+        answers(peer_with(config, roots).await, delay)
+    }
+
+    /// Answer each query on the connections of `peer` with one A record, after `delay`.
+    fn answers(mut peer: Peer, delay: Duration) -> (Peer, Upstream) {
         let mut streams = std::mem::replace(&mut peer.streams, mpsc::unbounded_channel().1);
         tokio::spawn(async move {
             while let Some(mut stream) = streams.recv().await {
