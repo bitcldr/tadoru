@@ -651,7 +651,8 @@ Two new metrics:
 
 - `dns_upstream_connections_open`, a gauge, with a `protocol` label.
 - `dns_upstream_handshakes_total`, a counter, with `protocol` and `resumed` labels. rustls tells
-  which kind of handshake ran through `handshake_kind()`.
+  which kind of handshake ran through `handshake_kind()`. `quinn` does not pass that on, so a DoQ
+  handshake counts with `resumed="unknown"`.
 
 The `protocol` label of the existing upstream metrics now also reads `tls`, `https` and `quic`.
 
@@ -742,7 +743,7 @@ The `protocol` label of the existing upstream metrics now also reads `tls`, `htt
       65535 octets fails with `Unparsable`. The resend rules of DoT hold for DoH, with a test
       for a server that closes with a GOAWAY and one that drops the connection at the next
       request. `Encrypted` carries the DoH transport, and `UpstreamError` gains `Http` here.
-- [ ] `doq.rs` (needs `quinn` in the workspace from file 03): one stream per query, ID 0, FIN after
+- [x] `doq.rs` (needs `quinn` in the workspace from file 03): one stream per query, ID 0, FIN after
       the query. A test runs against a `quinn` server on loopback. Tests hold the protocol errors:
       octets after the answer, FIN before a full answer, a nonzero ID, and a stream that the
       server opens. A cancellation during the send of the query sends STOP_SENDING and
@@ -750,6 +751,13 @@ The `protocol` label of the existing upstream metrics now also reads `tls`, `htt
       acknowledgments of the server, and a cancellation after `finish` then sends both signals. A
       cancellation after the peer acknowledges the FIN sends STOP_SENDING, ignores
       `ClosedStream`, and the connection then serves another query.
+      The client grants the server no stream, so `quinn` on the server never opens one: the test
+      holds that the open of the server does not complete, and the query is answered. The first
+      connection of an address family binds its endpoint under the outbound rules, and a connect
+      binds a new one where the old one no longer fits them. `TlsClients`
+      checks the DoQ client in the form `quinn` takes, so `Encrypted::new` cannot fail on it.
+      `quinn` reports a refused certificate as a TLS alert, which becomes `Certificate`.
+      `UpstreamError` gains `Protocol` here. Each of the two resend paths has a test.
 - [ ] The EDNS guards for encrypted protocols. With validation off, a FORMERR without an OPT record
       from a DoT upstream gets no retry without EDNS. A later visit to the same address in one
       resolution still carries the OPT record. That attempt charges one transmission, not two.
@@ -782,9 +790,9 @@ The `protocol` label of the existing upstream metrics now also reads `tls`, `htt
       resolution. The primary wins back first place once it is fixed and `Down` ends.
 - [ ] The resend after `ConnectionLost` counts against `MAX_TRANSMISSIONS`. A test loses pooled
       connections again and again, and the fourth send to one address never leaves.
-- [ ] The error `Protocol`, the end of `UnsupportedProtocol`, the warning rule, and
-      `dns_upstream_connections_open`. The other errors and `dns_upstream_handshakes_total` came
-      with `dot.rs`, and `Http` came with `doh.rs`.
+- [ ] The end of `UnsupportedProtocol`, the warning rule, and `dns_upstream_connections_open`.
+      The other errors and `dns_upstream_handshakes_total` came with `dot.rs`, `Http` with
+      `doh.rs`, and `Protocol` with `doq.rs`.
 - [ ] The `resolver` description and the crate map of `docs/00-project/01-architecture.md` name the
       encrypted transports.
 - [ ] `manual/configuration.md`: the entry for `forwarders` gives the three forms, the eight

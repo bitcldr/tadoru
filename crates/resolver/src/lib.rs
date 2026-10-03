@@ -11,6 +11,7 @@ pub mod delegation;
 pub mod delegations;
 pub mod denial;
 mod doh;
+mod doq;
 mod dot;
 pub mod error;
 mod evidence;
