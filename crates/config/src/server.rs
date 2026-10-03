@@ -9,7 +9,7 @@
 //!
 //! See `docs/03-config-store-and-api/02-config-files.md`.
 
-use std::net::{IpAddr, SocketAddr};
+use std::net::IpAddr;
 use std::path::Path;
 use std::time::{Duration, SystemTime};
 
@@ -85,7 +85,7 @@ pub struct Server {
 pub enum Resolving {
     /// Hand the question to these. Empty means nothing is forwarded, and the server answers only
     /// from its own data.
-    Forward(Vec<SocketAddr>),
+    Forward(Vec<ariadne_core::Forwarder>),
     /// Walk from the root.
     Recurse,
 }
@@ -255,7 +255,7 @@ impl Server {
     /// Where to send a question this server cannot answer itself. Empty means
     /// it forwards nothing and answers only from its own data, and it is empty in the recursive
     /// mode.
-    pub fn forwarders(&self) -> &[SocketAddr] {
+    pub fn forwarders(&self) -> &[ariadne_core::Forwarder] {
         match &self.resolving {
             Resolving::Forward(forwarders) => forwarders,
             Resolving::Recurse => &[],
@@ -660,7 +660,23 @@ impl Server {
                 // found the first version naming the list alone.
                 for (at, entry) in entries.iter().enumerate() {
                     let setting = format!("forwarders[{at}]");
-                    forwarders.push(check::destination(file, &setting, entry, DNS_PORT)?);
+                    forwarders.push(forwarder(file, &setting, entry)?);
+                }
+                // One list holds one kind. A mixed list falls back from encrypted to plain the
+                // moment the encrypted entries fail, which is the downgrade an observer on the
+                // path wants (`08-encrypted-transports/04-encrypted-forwarders.md`).
+                let encrypted = forwarders
+                    .iter()
+                    .filter(|entry| matches!(entry, ariadne_core::Forwarder::Encrypted(_)))
+                    .count();
+                if encrypted > 0 && encrypted < forwarders.len() {
+                    return Err(ConfigError::invalid(
+                        file,
+                        "forwarders",
+                        "mixes plain and encrypted entries. A plain entry answers whenever the \
+                         encrypted ones fail, so anybody on the path can force the plain one. \
+                         Make every entry encrypted, or every entry plain",
+                    ));
                 }
                 forwarders
             }
@@ -1960,6 +1976,146 @@ fn send_bits(file: &Path, text: &str) -> Result<ariadne_core::SendBits, ConfigEr
     Ok(ariadne_core::SendBits { v4, v6 })
 }
 
+/// One entry of `forwarders`: a plain address, or an encrypted entry that starts with a scheme.
+fn forwarder(
+    file: &Path,
+    setting: &str,
+    text: &str,
+) -> Result<ariadne_core::Forwarder, ConfigError> {
+    match text.split_once("://") {
+        None => Ok(ariadne_core::Forwarder::Plain(check::destination(
+            file, setting, text, DNS_PORT,
+        )?)),
+        Some((scheme, rest)) => encrypted_forwarder(file, setting, text, scheme, rest)
+            .map(ariadne_core::Forwarder::Encrypted),
+    }
+}
+
+/// An encrypted entry: `scheme://name[:port][/path] (address, address)`, with each refusal of the
+/// design naming the entry (`08-encrypted-transports/04-encrypted-forwarders.md`).
+fn encrypted_forwarder(
+    file: &Path,
+    setting: &str,
+    text: &str,
+    scheme: &str,
+    rest: &str,
+) -> Result<ariadne_core::EncryptedForwarder, ConfigError> {
+    use ariadne_core::{EncryptedForwarder, Encryption, PeerName};
+    let refuse = |problem: String| ConfigError::invalid(file, setting, format!("{text} {problem}"));
+    let https = match scheme {
+        "tls" | "quic" => false,
+        "https" => true,
+        other => {
+            return Err(refuse(format!(
+                "has the scheme {other}, and an encrypted forwarder takes tls, https or quic"
+            )));
+        }
+    };
+    // The addresses: the server never looks the name up, so they are written here.
+    let Some((head, list)) = rest.split_once('(') else {
+        return Err(refuse(String::from(
+            "names no addresses. The server never looks a forwarder up, because at a cold start \
+             the forwarder is the resolver it would ask. Write the addresses after the name, as in \
+             tls://dns.quad9.net (9.9.9.9, 149.112.112.112)",
+        )));
+    };
+    let Some(list) = list.trim_end().strip_suffix(')') else {
+        return Err(refuse(String::from(
+            "opens a list of addresses and does not close it. End the entry with )",
+        )));
+    };
+    let mut addresses = Vec::new();
+    for item in list.split(',') {
+        let item = item.trim();
+        let Ok(address) = item.parse::<IpAddr>() else {
+            return Err(refuse(format!(
+                "names {item:?} in its addresses, and each one is an IP address with no port"
+            )));
+        };
+        if address.is_unspecified() {
+            return Err(refuse(format!(
+                "names {address}, which is every address rather than one. Name the address of \
+                 the resolver"
+            )));
+        }
+        addresses.push(address);
+    }
+    // The name, the port and the path. A space can stand before the parenthesis, and nowhere
+    // else in this part.
+    let head = head.trim_end();
+    if head.contains(char::is_whitespace) || head.is_empty() {
+        return Err(refuse(String::from(
+            "has a space or nothing where the name goes. Write the name right after ://",
+        )));
+    }
+    let (authority, path) = match head.find('/') {
+        Some(at) => (&head[..at], Some(&head[at..])),
+        None => (head, None),
+    };
+    let protocol = match (https, path) {
+        (false, None) => match scheme {
+            "tls" => Encryption::Tls,
+            _ => Encryption::Quic,
+        },
+        (false, Some(_)) => {
+            return Err(refuse(format!(
+                "has a path, and a {scheme} entry has none. Only an https entry takes a path"
+            )));
+        }
+        (true, None) => {
+            return Err(refuse(String::from(
+                "has no path. A DoH resolver answers at a path, most often /dns-query",
+            )));
+        }
+        (true, Some(path)) => {
+            // Operators publish the template of RFC 8484 with `{?dns}` at the end, so it is
+            // dropped. Any other query is refused, because the server writes the query itself.
+            let path = path.strip_suffix("{?dns}").unwrap_or(path);
+            if path.contains('?') {
+                return Err(refuse(String::from(
+                    "has a query in its path. The server writes the query of each request itself, \
+                     so write the path alone",
+                )));
+            }
+            Encryption::https(path).map_err(|error| refuse(error.to_string()))?
+        }
+    };
+    let (name, port) = split_port(authority).ok_or_else(|| {
+        refuse(format!(
+            "names the port of {authority:?}, and a port is a number from 1 to 65535"
+        ))
+    })?;
+    let Some(name) = PeerName::parse(name) else {
+        return Err(refuse(format!(
+            "names {name:?}, which is neither a host name of letters, digits and hyphens nor an \
+             IP address"
+        )));
+    };
+    EncryptedForwarder::new(protocol, name, port, addresses)
+        .map_err(|error| refuse(error.to_string()))
+}
+
+/// Split `name[:port]`, with an IPv6 name in brackets when a port follows. `None` for a port that
+/// is not a number.
+fn split_port(authority: &str) -> Option<(&str, Option<u16>)> {
+    if let Some(inner) = authority.strip_prefix('[') {
+        let (address, after) = inner.split_once(']')?;
+        return match after.strip_prefix(':') {
+            None if after.is_empty() => Some((address, None)),
+            None => None,
+            Some(port) => Some((address, Some(port.parse().ok()?))),
+        };
+    }
+    // A bare IPv6 address has colons of its own and no port.
+    if authority.parse::<std::net::Ipv6Addr>().is_ok() {
+        return Some((authority, None));
+    }
+    match authority.rsplit_once(':') {
+        None => Some((authority, None)),
+        Some((name, port)) => Some((name, Some(port.parse().ok()?))),
+    }
+}
+
 impl From<&Server> for raw::Server {
     fn from(server: &Server) -> Self {
         Self {
@@ -2160,7 +2316,9 @@ mod tests {
         assert!(error.to_string().contains("forward or recurse"), "{error}");
         assert_eq!(
             parse("forwarders = [\"9.9.9.9\"]").unwrap().resolving(),
-            &Resolving::Forward(vec!["9.9.9.9:53".parse().unwrap()]),
+            &Resolving::Forward(vec![ariadne_core::Forwarder::Plain(
+                "9.9.9.9:53".parse().unwrap()
+            )]),
             "forward is the default"
         );
     }
@@ -2261,8 +2419,14 @@ mod tests {
         )
         .unwrap();
 
-        assert_eq!(server.forwarders()[0].port(), 53);
-        assert_eq!(server.forwarders()[1].port(), 5353);
+        assert_eq!(
+            server.forwarders()[0],
+            ariadne_core::Forwarder::Plain("1.1.1.1:53".parse().unwrap())
+        );
+        assert_eq!(
+            server.forwarders()[1],
+            ariadne_core::Forwarder::Plain("9.9.9.9:5353".parse().unwrap())
+        );
         assert_eq!(server.resolution_deadline, Duration::from_millis(5000));
         assert_eq!(server.upstream_timeout, Duration::from_millis(1500));
         assert_eq!(server.max_retries, 4);
@@ -3215,6 +3379,107 @@ mod tests {
         let error =
             parse(r#"forwarders = ["dns.example.com"]"#).expect_err("a name is not an address");
         assert!(error.to_string().contains("forwarders"), "{error}");
+    }
+
+    /// The encrypted forms read into their entries, with the port of each transport where the
+    /// entry names none.
+    #[test]
+    fn the_encrypted_forms_of_a_forwarder_are_read() {
+        let server = parse(
+            r#"forwarders = [
+                "tls://dns.quad9.net (9.9.9.9, 149.112.112.112)",
+                "https://cloudflare-dns.com/dns-query (1.1.1.1, 1.0.0.1)",
+                "quic://dns.adguard-dns.com:8853 (94.140.14.14)",
+                "https://dns.google/dns-query{?dns} (8.8.8.8)",
+                "tls://[2606:4700:4700::1111]:8853 (2606:4700:4700::1111)",
+            ]"#,
+        )
+        .unwrap();
+        let written: Vec<String> = server
+            .forwarders()
+            .iter()
+            .map(ToString::to_string)
+            .collect();
+        assert_eq!(
+            written,
+            [
+                "tls://dns.quad9.net (9.9.9.9, 149.112.112.112)",
+                "https://cloudflare-dns.com/dns-query (1.1.1.1, 1.0.0.1)",
+                "quic://dns.adguard-dns.com:8853 (94.140.14.14)",
+                "https://dns.google/dns-query (8.8.8.8)",
+                "tls://[2606:4700:4700::1111]:8853 (2606:4700:4700::1111)",
+            ]
+        );
+        // An HTTPS entry can name port 53, and TLS and QUIC cannot.
+        assert!(
+            parse(r#"forwarders = ["https://dns.example.net:53/dns-query (192.0.2.1)"]"#).is_ok()
+        );
+    }
+
+    /// Each of the eight refusals of the design, by the words its message carries, and naming the
+    /// entry (`08-encrypted-transports/04-encrypted-forwarders.md`).
+    #[test]
+    fn each_refusal_of_an_encrypted_forwarder_names_the_entry() {
+        let refused = |entry: &str, words: &str| {
+            let text = format!("forwarders = [{entry:?}]");
+            let error = parse(&text).expect_err(entry);
+            let message = error.to_string();
+            assert!(message.contains(words), "{entry}: {message}");
+            assert!(message.contains("forwarders[0]"), "{entry}: {message}");
+        };
+        // 1. A scheme that is not tls, https or quic.
+        refused(
+            "udp://dns.example.net (192.0.2.1)",
+            "takes tls, https or quic",
+        );
+        // 2. A name with no parentheses after it.
+        refused("tls://dns.example.net", "never looks a forwarder up");
+        // 3. An https entry with no path.
+        refused("https://dns.example.net (192.0.2.1)", "/dns-query");
+        // 4. An https entry with a query string. `{?dns}` is the exception, read above.
+        refused(
+            "https://dns.example.net/dns-query?dns=x (192.0.2.1)",
+            "has a query",
+        );
+        // 5. A name that is not a host name and not an address.
+        refused("tls://dns_example.net (192.0.2.1)", "neither a host name");
+        // 6. A wildcard address, or a port of zero. The address of this machine is the cross-file
+        // check, which `cross_file.rs` holds.
+        refused("tls://dns.example.net (0.0.0.0)", "every address");
+        refused("tls://dns.example.net:0 (192.0.2.1)", "port 0");
+        // 7. A list that mixes plain and encrypted entries.
+        let mixed = parse(r#"forwarders = ["9.9.9.9", "tls://dns.quad9.net (9.9.9.9)"]"#)
+            .expect_err("a mixed list");
+        assert!(
+            mixed.to_string().contains("mixes plain and encrypted"),
+            "{mixed}"
+        );
+        // 8. Port 53 for tls and quic.
+        refused("tls://dns.example.net:53 (192.0.2.1)", "port 53");
+        refused("quic://dns.example.net:53 (192.0.2.1)", "port 53");
+        // And the shapes around them: an address with a port, no closing parenthesis, a port that
+        // is not a number, a path on a tls entry.
+        refused("tls://dns.example.net (192.0.2.1:853)", "with no port");
+        refused("tls://dns.example.net (192.0.2.1", "does not close it");
+        refused("tls://dns.example.net:x (192.0.2.1)", "is a number");
+        refused("tls://dns.example.net/dns-query (192.0.2.1)", "has a path");
+        refused("tls:// dns.example.net (192.0.2.1)", "where the name goes");
+        refused("tls:// (192.0.2.1)", "where the name goes");
+    }
+
+    /// Every plain entry of phase 02 reads as before, and a plain list holds no encrypted entry.
+    #[test]
+    fn a_plain_list_reads_as_before() {
+        let server =
+            parse(r#"forwarders = ["1.1.1.1", "9.9.9.9:5353", "[2620:fe::fe]:53"]"#).unwrap();
+        assert_eq!(
+            server.forwarders(),
+            [
+                ariadne_core::Forwarder::Plain("1.1.1.1:53".parse().unwrap()),
+                ariadne_core::Forwarder::Plain("9.9.9.9:5353".parse().unwrap()),
+                ariadne_core::Forwarder::Plain("[2620:fe::fe]:53".parse().unwrap()),
+            ]
+        );
     }
 
     /// Anything this crate can turn into the shape of a file, it reads back

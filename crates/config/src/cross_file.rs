@@ -93,10 +93,17 @@ pub fn no_forward_points_here(
 ) -> Result<(), ConfigError> {
     let mine: Vec<(std::net::IpAddr, u16, u32)> =
         node.listen().iter().copied().map(endpoint).collect();
-    for (at, destination) in server.forwarders().iter().enumerate() {
-        if !mine.contains(&endpoint(*destination)) {
+    for (at, forwarder) in server.forwarders().iter().enumerate() {
+        let destinations: Vec<std::net::SocketAddr> = match forwarder {
+            ariadne_core::Forwarder::Plain(address) => vec![*address],
+            ariadne_core::Forwarder::Encrypted(entry) => entry.sockets().collect(),
+        };
+        let Some(destination) = destinations
+            .into_iter()
+            .find(|destination| mine.contains(&endpoint(*destination)))
+        else {
             continue;
-        }
+        };
         return Err(ConfigError::invalid(
             &root.join(crate::server::FILE),
             &format!("forwarders[{at}]"),
@@ -548,6 +555,15 @@ mod tests {
         // And an upstream this machine does not listen on is nobody's business here.
         let other = server("forwarders = [\"192.168.1.1\", \"127.0.0.1:53\"]\n");
         assert!(no_forward_points_here(root(), &other, &node).is_ok());
+
+        // An encrypted entry is held to the rule at each of its addresses, on its own port.
+        let encrypted = server(
+            "forwarders = [\"https://dns.example.net:53/dns-query (192.168.1.9, 192.168.1.5)\"]\n",
+        );
+        assert!(encrypted.forwarders().len() == 1);
+        let error = no_forward_points_here(root(), &encrypted, &node)
+            .expect_err("the second address of the entry is this server");
+        assert!(error.to_string().contains("192.168.1.5:53"), "{error}");
     }
 
     /// An IPv4 range written as an IPv6 one matches no client, because a rule of one family
