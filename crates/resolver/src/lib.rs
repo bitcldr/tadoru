@@ -5,6 +5,7 @@ pub mod case;
 pub mod chain;
 pub mod chase;
 pub mod client;
+mod connections;
 mod crypto;
 pub mod delegation;
 pub mod delegations;
