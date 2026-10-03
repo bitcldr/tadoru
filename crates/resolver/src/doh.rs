@@ -66,8 +66,11 @@ impl Doh {
     }
 
     /// Put the outbound rules of a revision in force for the next connect.
+    ///
+    /// The pool forgets a connection that breaks the rules. The queries on it keep their handles
+    /// until they end, and hyper closes the connection with a GOAWAY when the last one drops.
     pub(crate) fn set_rules(&self, rules: Outbound) {
-        self.pool.set_rules(rules);
+        drop(self.pool.set_rules(rules));
     }
 
     /// Whether this and `other` share one pool of connections.

@@ -227,11 +227,13 @@ enum Slot<C> {
         id: u64,
         done: watch::Receiver<Outcome<C>>,
     },
-    /// An open connection, the number of its handshake, and when a query last took it.
+    /// An open connection, the number of its handshake, when a query last took it, and the local
+    /// address of its socket, which a revision checks against its outbound rules.
     Open {
         connection: C,
         generation: u64,
         used: Instant,
+        local: SocketAddr,
     },
     /// The last connect failed. A query fails at once until `until`.
     Down {
@@ -279,9 +281,24 @@ impl<C: Clone + Send + Sync + 'static> Pool<C> {
         }
     }
 
-    /// Put new outbound rules in force. A handshake that ends after this is checked against them.
-    pub(crate) fn set_rules(&self, rules: Outbound) {
-        self.lock().rules = rules;
+    /// Put new outbound rules in force, and answer the open connections that break them. The pool
+    /// forgets those, so the next query for their key opens a new connection from an allowed
+    /// address and port. The caller drains each. A handshake that ends after this is checked
+    /// against the new rules.
+    pub(crate) fn set_rules(&self, rules: Outbound) -> Vec<C> {
+        let mut slots = self.lock();
+        let mut broken = Vec::new();
+        slots.slots.retain(|_, slot| match slot {
+            Slot::Open {
+                connection, local, ..
+            } if !rules.allows(*local) => {
+                broken.push(connection.clone());
+                false
+            }
+            _ => true,
+        });
+        slots.rules = rules;
+        broken
     }
 
     /// Whether this and `other` are handles of one pool.
@@ -336,6 +353,7 @@ impl<C: Clone + Send + Sync + 'static> Pool<C> {
                     connection,
                     generation,
                     used,
+                    ..
                 }) => {
                     *used = now;
                     return Ok(Pooled {
@@ -414,6 +432,7 @@ impl<C: Clone + Send + Sync + 'static> Pool<C> {
                             connection: connection.clone(),
                             generation: id,
                             used: now,
+                            local,
                         },
                     );
                 }
@@ -437,6 +456,15 @@ impl<C: Clone + Send + Sync + 'static> Pool<C> {
                 };
                 Err(down(&mut slots, key, current, now, error))
             }
+        }
+    }
+
+    /// The local address of the open connection of `key`, for a test.
+    #[cfg(test)]
+    pub(crate) fn local_of(&self, key: &Key) -> Option<SocketAddr> {
+        match self.lock().slots.get(key) {
+            Some(Slot::Open { local, .. }) => Some(*local),
+            _ => None,
         }
     }
 
