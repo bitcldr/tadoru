@@ -8,14 +8,6 @@
 //! The pool does not know the transports. A query hands it the function that connects, and the
 //! connection type is the transport's own. So DoT, DoH and DoQ share these rules.
 
-#![cfg_attr(
-    not(test),
-    allow(
-        dead_code,
-        reason = "dot.rs, doh.rs and doq.rs of the next tasks use the pool"
-    )
-)]
-
 use std::collections::HashMap;
 use std::future::Future;
 use std::net::{IpAddr, SocketAddr};
@@ -178,6 +170,13 @@ impl<C: Clone + Send + Sync + 'static> Pool<C> {
     }
 
     /// Put new outbound rules in force. A handshake that ends after this is checked against them.
+    #[cfg_attr(
+        not(test),
+        allow(
+            dead_code,
+            reason = "the revision task that drains connections calls it"
+        )
+    )]
     pub(crate) fn set_rules(&self, rules: Outbound) {
         self.lock().rules = rules;
     }

@@ -723,11 +723,18 @@ The `protocol` label of the existing upstream metrics now also reads `tls`, `htt
       gets an entry. A write past `upstream_timeout_ms` closes the connection. A test runs the
       client over `tokio::io::duplex` with a small buffer and a peer that stops reading.
       `write_all` returns, `flush` blocks, no frame follows, and the connection closes at the
-      deadline. The connection takes any stream, so the tests run it over `tokio::io::duplex`,
-      and `Dot::new` takes the write limit. A query that finds its connection closed or draining
-      sent nothing, so it moves to a new connection once, apart from the one resend.
-- [ ] `client.rs` sends no case-randomized name and no plain TCP escalation to an encrypted
+      deadline. The connection takes any stream, so the tests run it over `tokio::io::duplex`.
+      Each frame carries the write limit of its query, because the pool outlives a revision that
+      changes it. A
+      query that finds its connection closed or draining sent nothing, so it moves to a new
+      connection once, apart from the one resend.
+- [x] `client.rs` sends no case-randomized name and no plain TCP escalation to an encrypted
       upstream. A test holds that a case mismatch over TLS sends nothing over plain TCP.
+      `UpstreamClient::with_encrypted` takes `resolver::Encrypted`, the value of the run that
+      holds the transports and their connections. A client without it still answers
+      `unsupported_protocol` for an encrypted upstream, until `build_forwarding` hands it one.
+      `UpstreamProtocol::is_encrypted` decides the case, and a TCP answer and a TLS answer share
+      one reader.
 - [ ] `doh.rs`: POST, ID 0, the headers, the status and type checks, the `Age` adjustment, and the
       body limit. A test server from `hyper` with HTTP/2 answers each case. A 500 fails with
       `Http { status: 500 }`. A TLS test server that selects no ALPN, and one that selects
