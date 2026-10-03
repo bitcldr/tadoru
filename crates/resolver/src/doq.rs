@@ -188,6 +188,11 @@ impl Doq {
         }
     }
 
+    /// Whether `address` has an open connection, so a query to it takes no new socket.
+    pub(crate) fn is_open(&self, address: &UpstreamAddress) -> bool {
+        self.pool.is_open(&Key::of(UpstreamProtocol::Quic, address))
+    }
+
     /// Send `query`, a whole DNS message with ID 0, to `address`, and wait for its answer until
     /// `deadline`. The answer comes without its length field.
     ///
@@ -215,12 +220,7 @@ impl Doq {
         let mut frame = Vec::with_capacity(query.len() + 2);
         frame.extend_from_slice(&length.to_be_bytes());
         frame.extend_from_slice(query);
-        let key = Key {
-            protocol: UpstreamProtocol::Quic,
-            socket: target,
-            name: Some(name.clone()),
-            path: None,
-        };
+        let key = Key::of(UpstreamProtocol::Quic, address);
         let asking = async {
             let mut resent = false;
             let mut moved = false;
