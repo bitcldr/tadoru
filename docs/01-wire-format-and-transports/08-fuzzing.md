@@ -240,7 +240,7 @@ The unit tests have the same hole: all 210 passed with a 256-byte name accepted.
       suite on a push to `main` and on every pull request, and independently a
       one-minute fuzz per target. A minute is not a
       search: it checks the target still builds and that the committed seeds and
-      regressions still pass. `fuzz-scheduled.yml` does the searching, an hour
+      regressions still pass. `nightly-fuzz.yml` does the searching, an hour
       per target each night, with the corpus cached between runs so a night
       starts where the last one stopped. Either way a crash is uploaded as an
       artifact, because a crash you cannot reproduce is not a finding.
