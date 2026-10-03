@@ -61,6 +61,9 @@ pub struct UpstreamHealth {
     /// A counter that decides the weighted choice, so a test can reason about
     /// the shares without a random generator in the way.
     choices: AtomicU64,
+    /// A counter of the exploring turns alone, which moves on across blocks. The position inside
+    /// one block reaches ten upstreams at most, so with sixteen five of them never got a turn.
+    explores: AtomicU64,
     /// How far one measurement moves an average, in hundredths. Fixed at
     /// construction, so the read path does not synchronize on it.
     alpha: u64,
@@ -81,6 +84,7 @@ impl UpstreamHealth {
             latency: (0..total).map(|_| AtomicU32::new(0)).collect(),
             starts,
             choices: AtomicU64::new(0),
+            explores: AtomicU64::new(0),
             alpha: DEFAULT_ALPHA_PERCENT,
         }
     }
@@ -144,11 +148,12 @@ impl UpstreamHealth {
         if others == 0 {
             return fastest;
         }
-        // The position **within** the exploring window, so the ten turns of one
-        // block are spread over the losers. Using the block number instead sent
-        // every explore of a block to one loser, which with four upstreams
-        // meant two of them waited a hundred queries for a sample.
-        let nth = (percent - FASTEST_PERCENT) as usize % others;
+        // A counter of the exploring turns, so they go round the losers one after another and
+        // each gets a turn once in every `others` of them. The block number sent every explore of
+        // a block to one loser, and the position inside a block reached ten losers at most
+        // (`08-encrypted-transports/04-encrypted-forwarders.md`).
+        #[allow(clippy::cast_possible_truncation)]
+        let nth = (self.explores.fetch_add(1, Ordering::Relaxed) % others as u64) as usize;
         (0..self.len())
             .filter(|index| *index != fastest)
             .nth(nth)
@@ -513,6 +518,57 @@ mod tests {
         for (n, count) in chosen.iter().enumerate().skip(1) {
             assert!(*count > 0, "upstream {n} got nothing in a whole block");
         }
+    }
+
+    /// With sixteen measured upstreams, each of the fifteen that are not the fastest gets a turn,
+    /// and so a fresh sample, within fifteen exploring turns.
+    #[test]
+    fn every_one_of_fifteen_losers_gets_a_turn() {
+        let list = upstreams(16);
+        let health = UpstreamHealth::new(&list);
+        health.record(0, 0, address(0), "udp", Duration::from_millis(1));
+        for n in 1..16u8 {
+            health.record(
+                usize::from(n),
+                0,
+                address(n),
+                "udp",
+                Duration::from_millis(100),
+            );
+        }
+        let mut chosen = [0usize; 16];
+        // Two blocks of a hundred hold twenty exploring turns.
+        for _ in 0..200 {
+            chosen[health.choose(&list)] += 1;
+        }
+        for (n, count) in chosen.iter().enumerate().skip(1) {
+            assert!(*count > 0, "upstream {n} never got a turn");
+        }
+    }
+
+    /// A starved upstream that turns fast gets its turn, and its fresh samples win it first place.
+    #[test]
+    fn a_starved_upstream_that_turns_fast_wins_first_place() {
+        let list = upstreams(16);
+        let health = UpstreamHealth::new(&list);
+        health.record(0, 0, address(0), "udp", Duration::from_millis(50));
+        for n in 1..16u8 {
+            health.record(usize::from(n), 0, address(n), "udp", Duration::from_secs(2));
+        }
+        // Upstream 15 now answers in a millisecond, each time it is asked. It gets one turn in
+        // every 150 choices, and about seventeen samples bring its average below the 50 of the
+        // fastest.
+        for _ in 0..3000 {
+            let chosen = health.choose(&list);
+            let rtt = match chosen {
+                15 => Duration::from_millis(1),
+                0 => Duration::from_millis(50),
+                _ => Duration::from_secs(2),
+            };
+            let n = u8::try_from(chosen).unwrap();
+            health.record(chosen, 0, address(n), "udp", rtt);
+        }
+        assert_eq!(health.fastest(), Some(15));
     }
 
     /// A timeout is a sample at the timeout value. Skipping it would leave an
