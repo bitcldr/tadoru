@@ -408,7 +408,8 @@ const FORBID_TIMEOUT: Duration = Duration::from_secs(1);
 /// waiting sends a reset, which can take the answer with it before the peer reads it.
 async fn forbid(mut stream: tokio::net::TcpStream) {
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
-    count(StatusCode::FORBIDDEN);
+    // The fixed answer is an HTTP/1.1 response, whatever the peer meant to speak.
+    count(StatusCode::FORBIDDEN, Version::HTTP_11);
     let _ = tokio::time::timeout(FORBID_TIMEOUT, async {
         if stream.write_all(FORBIDDEN).await.is_err() || stream.shutdown().await.is_err() {
             return;
@@ -517,10 +518,11 @@ async fn serve_http<S>(
             let service = service.clone();
             let activity = Arc::clone(&activity);
             async move {
+                let version = request.version();
                 let answer = answer(request, peer, &http, &service, max_udp_payload, &activity)
                     .await
                     .map(|response| advertised(response, peer, &http))
-                    .map(counted);
+                    .map(|response| counted(response, version));
                 drop(in_flight);
                 answer
             }
@@ -718,13 +720,23 @@ async fn read_body(mut body: Incoming) -> Option<Vec<u8>> {
     Some(out)
 }
 
-/// Count one response under `dns_https_responses_total`, by its status. Every response that the
-/// handler of the HTTP listeners writes passes through here, and so does the fixed 403 of a proxy
-/// listener. A response hyper writes itself, for a request it cannot parse, never reaches the
-/// handler, so it is not counted. The statuses this code answers are a short fixed set, so the
-/// label stays small.
-pub(crate) fn count(status: StatusCode) {
-    counter!(telemetry::HTTPS_RESPONSES, "status" => status.as_str().to_owned()).increment(1);
+/// Count one response under `dns_https_responses_total`, by its status and its HTTP version. Every
+/// response that the handler of an HTTP listener writes passes through here, on HTTP/3 as well,
+/// and so does the fixed 403 of a proxy listener. A response hyper writes itself, for a request it
+/// cannot parse, never reaches the handler, so it is not counted. The statuses this code answers
+/// are a short fixed set, and so are the versions, so the labels stay small.
+pub(crate) fn count(status: StatusCode, version: Version) {
+    let version = match version {
+        Version::HTTP_2 => "2",
+        Version::HTTP_3 => "3",
+        _ => "1.1",
+    };
+    counter!(
+        telemetry::HTTPS_RESPONSES,
+        "status" => status.as_str().to_owned(),
+        "version" => version,
+    )
+    .increment(1);
 }
 
 /// The response, with an Alt-Svc header that names the HTTP/3 listener on the IP address the
@@ -744,9 +756,9 @@ fn advertised(
     response
 }
 
-/// The same response, counted.
-fn counted(response: Response<Full<Bytes>>) -> Response<Full<Bytes>> {
-    count(response.status());
+/// The same response, counted, for a request of `version`.
+fn counted(response: Response<Full<Bytes>>, version: Version) -> Response<Full<Bytes>> {
+    count(response.status(), version);
     response
 }
 
@@ -1705,15 +1717,18 @@ mod tests {
     fn a_response_is_counted_by_its_status() {
         let tally = crate::testing::Tally::default();
         metrics::with_local_recorder(&tally, || {
-            counted(message(query()));
-            counted(refused(Refusal::NotFound));
-            counted(refused(Refusal::NotFound));
-            count(StatusCode::FORBIDDEN);
+            counted(message(query()), Version::HTTP_11);
+            counted(refused(Refusal::NotFound), Version::HTTP_2);
+            counted(refused(Refusal::NotFound), Version::HTTP_2);
+            count(StatusCode::FORBIDDEN, Version::HTTP_11);
         });
         let of = |status| tally.of(telemetry::HTTPS_RESPONSES, "status", status);
         assert_eq!(of("200"), 1);
         assert_eq!(of("404"), 2);
         assert_eq!(of("403"), 1);
+        let version = |value| tally.of(telemetry::HTTPS_RESPONSES, "version", value);
+        assert_eq!(version("1.1"), 2);
+        assert_eq!(version("2"), 2);
     }
 
     /// The listeners count what they answer: a request served through `serve_http` and the fixed

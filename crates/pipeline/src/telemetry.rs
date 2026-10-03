@@ -93,10 +93,15 @@ pub const TCP_CONNECTIONS: &str = "dns_tcp_connections_open";
 /// (`08-encrypted-transports/01-dot.md`).
 pub const TLS_HANDSHAKE_FAILURES: &str = "dns_tls_handshake_failures_total";
 
-/// Responses of the DNS over HTTPS listeners, by HTTP `status`. A run of 403 or 400 is most often
-/// a client or a proxy set up wrong, and 408 a client too slow to send its body
-/// (`08-encrypted-transports/02-doh.md`).
+/// Responses of the DNS over HTTPS listeners, by HTTP `status` and by `version`: `1.1`, `2` or `3`.
+/// A run of 403 or 400 is most often a client or a proxy set up wrong, and 408 a client too slow to
+/// send its body (`08-encrypted-transports/02-doh.md`).
 pub const HTTPS_RESPONSES: &str = "dns_https_responses_total";
+
+/// QUIC connections served right now, by `protocol`: `doq` or `h3`. A connection counts from its
+/// admission, after the handshake and the client's permit, to its end. One that the client cap
+/// refuses after its handshake closes at once and never counts (`08-encrypted-transports/03-doq.md`).
+pub const QUIC_CONNECTIONS: &str = "dns_quic_connections_open";
 
 /// QUIC connection attempts refused, by `reason`: `budget` where the listener holds its 1000
 /// connections, `client` where the client is at its connection cap
@@ -230,6 +235,7 @@ mod tests {
         TLS_HANDSHAKE_FAILURES,
         TLS_CERTIFICATE_EXPIRY,
         HTTPS_RESPONSES,
+        QUIC_CONNECTIONS,
         QUIC_REFUSED,
         QUIC_RETRIES,
         QUIC_HANDSHAKE_FAILURES,
