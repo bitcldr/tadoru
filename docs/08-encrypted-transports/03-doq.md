@@ -522,8 +522,12 @@ each, the budget allows 100000 queries in flight. The rate limits of
       pipeline did so already, since feature 01 named the transport, so this task is the test. A
       fake upstream on loopback answers the name, so the DoQ answer is NOERROR with one record.
       With `Transport::Quic` on the plain list, the test fails.
-- [ ] The Alt-Svc header on the HTTP/1.1 and HTTP/2 responses, where `http3_listen` holds the
-      same IP address (needs the HTTPS listener from file 02).
+- [x] The Alt-Svc header on the HTTP/1.1 and HTTP/2 responses, where `http3_listen` holds the
+      same IP address (needs the HTTPS listener from file 02). `Http` carries the addresses of
+      `http3_listen`, so a revision changes the header with no listener restart. Only
+      `https_listen` sends it: a plain listener serves a proxy, and the proxy decides what its
+      clients are told. The lifetime is one day (`ma=86400`). One test holds the header case by
+      case on both versions, and one holds it through a revision of the listener set.
 - [ ] The four metrics, and the `version` label on `dns_https_responses_total` (needs that metric
       from file 02). The refusals of `budget` and `client`, the Retry count and the handshake
       failures landed with the accept loop, and the protocol errors with `doq.rs`. The gauge and
