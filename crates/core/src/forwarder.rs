@@ -293,6 +293,42 @@ impl EncryptedForwarder {
     }
 }
 
+/// The form a file writes: `scheme://name[:port][path] (address, address)`. The port is written
+/// only where it is not the transport's own, and an IPv6 name goes in brackets then.
+impl std::fmt::Display for EncryptedForwarder {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "{}://", self.protocol.scheme())?;
+        match (&self.name, self.port == self.protocol.default_port()) {
+            (PeerName::Address(std::net::IpAddr::V6(address)), false) => write!(f, "[{address}]")?,
+            (name, _) => write!(f, "{name}")?,
+        }
+        if self.port != self.protocol.default_port() {
+            write!(f, ":{}", self.port)?;
+        }
+        if let Encryption::Https { path } = &self.protocol {
+            f.write_str(path.as_str())?;
+        }
+        f.write_str(" (")?;
+        for (at, address) in self.addresses.iter().enumerate() {
+            if at > 0 {
+                f.write_str(", ")?;
+            }
+            write!(f, "{address}")?;
+        }
+        f.write_str(")")
+    }
+}
+
+/// The form a file writes: a plain entry as its socket address, and an encrypted one as above.
+impl std::fmt::Display for Forwarder {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Plain(address) => write!(f, "{address}"),
+            Self::Encrypted(entry) => write!(f, "{entry}"),
+        }
+    }
+}
+
 #[cfg(test)]
 #[allow(clippy::unwrap_used, clippy::expect_used)]
 mod tests {
@@ -462,5 +498,44 @@ mod tests {
             assert_eq!(PeerName::parse(bad), None, "{bad:?}");
         }
         assert_eq!(host("dns.google").to_string(), "dns.google");
+    }
+
+    /// The written form names the port only where it is not the transport's own.
+    #[test]
+    fn the_written_form_is_the_form_of_the_file() {
+        let quad9 = EncryptedForwarder::new(
+            Encryption::Tls,
+            host("dns.quad9.net"),
+            None,
+            addresses(&["9.9.9.9", "149.112.112.112"]),
+        )
+        .unwrap();
+        assert_eq!(
+            quad9.to_string(),
+            "tls://dns.quad9.net (9.9.9.9, 149.112.112.112)"
+        );
+        let doh = EncryptedForwarder::new(
+            https("/dns-query"),
+            host("cloudflare-dns.com"),
+            Some(8443),
+            addresses(&["1.1.1.1"]),
+        )
+        .unwrap();
+        assert_eq!(
+            doh.to_string(),
+            "https://cloudflare-dns.com:8443/dns-query (1.1.1.1)"
+        );
+        let v6 = EncryptedForwarder::new(
+            Encryption::Quic,
+            host("2001:db8::1"),
+            Some(8853),
+            addresses(&["2001:db8::1"]),
+        )
+        .unwrap();
+        assert_eq!(v6.to_string(), "quic://[2001:db8::1]:8853 (2001:db8::1)");
+        assert_eq!(
+            Forwarder::Plain("9.9.9.9:53".parse().unwrap()).to_string(),
+            "9.9.9.9:53"
+        );
     }
 }
