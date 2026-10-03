@@ -30,6 +30,8 @@ hyper-util.workspace = true
 http.workspace = true
 http-body-util.workspace = true
 bytes.workspace = true
+# The QUIC client of DNS over QUIC to an upstream (ADR-001 names quinn).
+quinn.workspace = true
 
 # Lets a test elsewhere send the walk's queries to a server on loopback. Only a dev-dependency
 # turns it on, so no build of the server carries the hook.
