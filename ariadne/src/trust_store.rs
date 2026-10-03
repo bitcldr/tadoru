@@ -47,10 +47,6 @@ impl TrustStore {
     }
 
     /// The clients, or `None` where the store gave no root.
-    #[allow(
-        dead_code,
-        reason = "the transports of the encrypted forwarders read it"
-    )]
     pub(crate) fn clients(&self) -> Option<&TlsClients> {
         match self {
             Self::Loaded(clients) => Some(clients),

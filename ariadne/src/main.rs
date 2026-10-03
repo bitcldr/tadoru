@@ -579,8 +579,15 @@ fn start(args: &Args) -> Result<(), Box<dyn std::error::Error>> {
         runtime.handle().clone(),
         roots.runtime.path.clone(),
     );
+    let trust = trust_store::TrustStore::load();
+    // The connections of the encrypted forwarders, for the whole run, so a revision that keeps an
+    // entry keeps its connection. Their idle sweep is a task, so the runtime must be entered.
+    let encrypted = {
+        let _runtime = runtime.enter();
+        trust.clients().map(resolver::Encrypted::new)
+    };
     let reload = Arc::new(Reload {
-        trust: trust_store::TrustStore::load(),
+        trust,
         listeners: Arc::clone(&listeners),
         config_root: roots.config.path.clone(),
         service: service.clone(),
@@ -590,6 +597,7 @@ fn start(args: &Args) -> Result<(), Box<dyn std::error::Error>> {
             clock: Some(Arc::clone(&clock)),
             negative,
             anchors: trust_anchors,
+            encrypted,
             ..Walking::default()
         }),
         metrics: std::sync::OnceLock::new(),
@@ -1049,19 +1057,16 @@ fn report_blocklists(
 fn build_forwarding(
     settings: &config::Server,
     node: &config::Node,
-    marks: &Arc<resolver::CaseMarks>,
+    walking: &Walking,
 ) -> Forwarding {
-    // One upstream per address rather than one holding them all. They are
-    // separate operators as far as this server knows.
-    // The preflight refuses an encrypted entry until the transports of
-    // `08-encrypted-transports/04-encrypted-forwarders.md` land, so every entry here is plain.
+    // One upstream per address rather than one holding them all. Plain entries are separate
+    // operators as far as this server knows. The addresses of one encrypted entry are separate
+    // machines, so the latency choice works on each, and a fast secondary wins the first attempt
+    // (`08-encrypted-transports/04-encrypted-forwarders.md`).
     let upstreams: Vec<Upstream> = settings
         .forwarders()
         .iter()
-        .filter_map(|forwarder| match forwarder {
-            config::Forwarder::Plain(address) => Some(Upstream::udp([*address])),
-            config::Forwarder::Encrypted(_) => None,
-        })
+        .flat_map(upstreams_of)
         .collect();
 
     let policy = RetryPolicy {
@@ -1076,15 +1081,47 @@ fn build_forwarding(
         UpstreamClient::new()
             .with_timeout(settings.upstream_timeout())
             .with_excluded_ports(node.exclude_ports())
-            .with_sources(node.outbound_addresses()),
+            .with_sources(node.outbound_addresses())
+            .with_budget(walking.sockets.clone()),
         settings,
-        marks,
+        &walking.case_marks,
     );
+    // The connections of the run. `Reload::commit` puts the outbound rules of the revision on
+    // them, where the revision goes live.
+    let client = match &walking.encrypted {
+        Some(encrypted) => client.with_encrypted(encrypted.clone()),
+        None => client,
+    };
 
     Forwarding {
         upstreams,
         resolution: Resolution::new(client, policy),
         latency_alpha: settings.latency_alpha(),
+    }
+}
+
+/// The upstreams of one entry of `forwarders`: one per address, of the entry's protocol.
+fn upstreams_of(forwarder: &config::Forwarder) -> Vec<Upstream> {
+    match forwarder {
+        config::Forwarder::Plain(address) => vec![Upstream::udp([*address])],
+        config::Forwarder::Encrypted(entry) => {
+            // `PeerName` holds a host name or an IP address, and both parse. Should one ever not,
+            // the entry is said, rather than left out without a word.
+            let Ok(name) = rustls::pki_types::ServerName::try_from(entry.name().to_string()) else {
+                tracing::error!(%entry, "a forwarder name is not one TLS can check, so it is not asked");
+                return Vec::new();
+            };
+            entry
+                .sockets()
+                .map(|socket| match entry.protocol() {
+                    ariadne_core::Encryption::Tls => Upstream::tls(name.clone(), [socket]),
+                    ariadne_core::Encryption::Https { path } => {
+                        Upstream::https(name.clone(), path.clone(), [socket])
+                    }
+                    ariadne_core::Encryption::Quic => Upstream::quic(name.clone(), [socket]),
+                })
+                .collect()
+        }
     }
 }
 
@@ -1106,7 +1143,8 @@ fn build_recursion(
         UpstreamClient::new()
             .with_timeout(settings.upstream_timeout())
             .with_excluded_ports(node.exclude_ports())
-            .with_sources(node.outbound_addresses()),
+            .with_sources(node.outbound_addresses())
+            .with_budget(walking.sockets.clone()),
         settings,
         &walking.case_marks,
     );
@@ -1179,6 +1217,13 @@ struct Walking {
     /// How far the wall clock is trusted, which one gate answers for the life of the process
     /// (`07-dnssec-validation/05-clock-sanity-gate.md`).
     clock: Option<Arc<ariadne_core::ClockGate>>,
+    /// The connections of the encrypted forwarders, or `None` where the trust store gave no root.
+    /// A revision with an encrypted entry is refused then, so no client needs them.
+    encrypted: Option<resolver::Encrypted>,
+    /// The socket budget of the run, which the clients of every revision share. The connections
+    /// of the encrypted forwarders outlive a revision, so a budget per revision would add a new
+    /// allowance on top of the connections of the one before.
+    sockets: resolver::SocketBudget,
 }
 
 impl Default for Walking {
@@ -1201,6 +1246,8 @@ impl Default for Walking {
             ))),
             negative: Arc::default(),
             clock: None,
+            encrypted: None,
+            sockets: resolver::SocketBudget::default(),
         }
     }
 }
@@ -1381,7 +1428,7 @@ fn build_settings(snapshot: &config::Snapshot, walking: &Walking) -> pipeline::S
         // the whole query, so the second must outlast the first.
         deadline: settings.resolution_deadline() + ANSWER_ALLOWANCE,
         failure_ttl: Ttl::new(settings.failure_ttl()).unwrap_or(Ttl::ZERO),
-        forwarding: build_forwarding(settings, &snapshot.node, &walking.case_marks),
+        forwarding: build_forwarding(settings, &snapshot.node, walking),
         recurse: build_recursion(settings, &snapshot.node, walking),
         // The suffixes that go somewhere of the operator's choosing, checked where the revision
         // was (`04-blocking-and-first-deploy/12-reverse-forwarding.md`). The pipeline builds one
@@ -1470,19 +1517,6 @@ pub(crate) fn node_refusals(
 ) -> Result<(), String> {
     if let Some(address) = node.api_listen() {
         return Err(api::refuse_tcp_without_authentication(address));
-    }
-    // Until the encrypted transports of `08-encrypted-transports/04-encrypted-forwarders.md` land.
-    // An entry the server accepts and does not use is a forwarder that never answers.
-    if let Some((at, entry)) = server
-        .forwarders()
-        .iter()
-        .enumerate()
-        .find(|(_, forwarder)| matches!(forwarder, config::Forwarder::Encrypted(_)))
-    {
-        return Err(format!(
-            "server.toml: forwarders[{at}] is {entry}, and this build does not forward over TLS, \
-             HTTPS or QUIC yet. Name a plain resolver"
-        ));
     }
     not_held(node.outbound_addresses())?;
     config::cross_file::no_forward_points_here(config_root, server, node)
@@ -1623,6 +1657,22 @@ impl Reload {
                 retention(settings),
                 settings.store_names(),
                 settings.store_clients(),
+            );
+        }
+
+        // The outbound rules of the encrypted forwarders before the pipeline, the direction of the
+        // log above: no query of the new revision opens a connection under the old rules. A query
+        // of the old revision that connects in this moment takes the new rules, which are the ones
+        // in force from here on. Rules a connection already open breaks are the drain's, in the
+        // task of `08-encrypted-transports/04-encrypted-forwarders.md`.
+        let encrypted = match self.walking.lock() {
+            Ok(walking) => walking.encrypted.clone(),
+            Err(poisoned) => poisoned.into_inner().encrypted.clone(),
+        };
+        if let Some(encrypted) = encrypted {
+            encrypted.set_rules(
+                snapshot.node.exclude_ports(),
+                snapshot.node.outbound_addresses(),
             );
         }
 
@@ -2022,14 +2072,74 @@ mod tests {
             "api_listen is refused whatever it says"
         );
 
-        // An encrypted forwarder is refused until the transports exist, rather than accepted and
-        // never asked.
+        // An encrypted forwarder passes, because the transports exist. The trust store decides
+        // whether its certificate can be checked.
         let (node, server) = checked(
             "listen = [\"127.0.0.1:5300\"]\n",
             "forwarders = [\"tls://dns.quad9.net (9.9.9.9)\"]\n",
         );
-        let refusal = node_refusals(root, &server, &node).expect_err("an encrypted forwarder");
-        assert!(refusal.contains("forwarders[0]"), "{refusal}");
+        assert!(node_refusals(root, &server, &node).is_ok());
+    }
+
+    /// The forwarding of a revision, built from `forwarders` with the run values of `walking`.
+    fn forwarding_of(forwarders: &str, walking: &Walking) -> Forwarding {
+        let raw: config::raw::Server =
+            toml::from_str(&format!("forwarders = {forwarders}\n")).unwrap();
+        let server = config::Server::validate(raw, std::path::Path::new("server.toml")).unwrap();
+        build_forwarding(&server, &config::Node::default(), walking)
+    }
+
+    /// Each encrypted entry becomes one upstream per address, of its protocol, with its name, its
+    /// port and, for HTTPS, its path. Eight addresses make eight upstreams, so the retry floor of
+    /// one attempt per upstream reaches the eighth.
+    #[test]
+    fn each_address_of_an_encrypted_entry_is_an_upstream() {
+        let eight: Vec<String> = (1..=8).map(|n| format!("192.0.2.{n}")).collect();
+        let forwarding = forwarding_of(
+            &format!(
+                "[\"tls://dns.example.net ({})\", \"https://dns.example.net/q (198.51.100.1)\", \
+                 \"quic://dns.example.net:8853 (198.51.100.2)\"]",
+                eight.join(", ")
+            ),
+            &Walking::default(),
+        );
+        let upstreams = &forwarding.upstreams;
+        assert_eq!(upstreams.len(), 10);
+        for (n, upstream) in upstreams.iter().take(8).enumerate() {
+            assert_eq!(upstream.protocol(), resolver::UpstreamProtocol::Tls);
+            let address = &upstream.addresses()[0];
+            assert_eq!(
+                address.socket(),
+                format!("192.0.2.{}:853", n + 1).parse().unwrap()
+            );
+            assert_eq!(
+                address.server_name().map(|name| name.to_str().into_owned()),
+                Some(String::from("dns.example.net"))
+            );
+        }
+        assert_eq!(upstreams[8].protocol(), resolver::UpstreamProtocol::Https);
+        assert_eq!(upstreams[8].addresses()[0].path(), Some("/q"));
+        assert_eq!(upstreams[8].addresses()[0].socket().port(), 443);
+        assert_eq!(upstreams[9].protocol(), resolver::UpstreamProtocol::Quic);
+        assert_eq!(upstreams[9].addresses()[0].socket().port(), 8853);
+    }
+
+    /// The forwarding of each revision sends on the connections of the run, so a revision that
+    /// keeps an entry keeps its open connection.
+    #[tokio::test]
+    async fn every_revision_shares_the_connections_of_the_run() {
+        let walking = Walking {
+            encrypted: Some(resolver::Encrypted::new(
+                &resolver::TlsClients::new(rustls::RootCertStore::empty()).unwrap(),
+            )),
+            ..Walking::default()
+        };
+        let entry = "[\"tls://dns.example.net (192.0.2.1)\"]";
+        let before = forwarding_of(entry, &walking);
+        let after = forwarding_of(entry, &walking);
+        let shared = |forwarding: &Forwarding| forwarding.resolution.client().encrypted().cloned();
+        let (before, after) = (shared(&before).unwrap(), shared(&after).unwrap());
+        assert!(before.shares_connections_with(&after));
     }
 
     /// A source address this machine does not hold is refused where the generation activates, and
