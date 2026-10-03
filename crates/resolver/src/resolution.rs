@@ -334,14 +334,29 @@ impl Resolution {
                 // did not answer at all look faster than one that did.
                 // A refusal of EDNS is an upstream a validating server cannot use, which counts as
                 // one that did not answer.
-                Err(UpstreamError::TimedOut { .. } | UpstreamError::EdnsRefused { .. }) => health
-                    .record_unanswered(
-                        chosen,
-                        address,
-                        target,
-                        rotated.protocol().label(),
-                        self.client.timeout(),
-                    ),
+                //
+                // So does each error of the peer of an encrypted upstream: a failed handshake, a
+                // refused certificate, a lost connection, a key still down after a failed connect,
+                // a broken DoQ stream and an HTTP failure. Without a sample, an upstream with a bad
+                // certificate keeps none, and `choose` puts it first in every resolution
+                // (`08-encrypted-transports/04-encrypted-forwarders.md`). `Busy` and
+                // `NoSocketsLeft` are shortages on this machine, and they record nothing.
+                Err(
+                    UpstreamError::TimedOut { .. }
+                    | UpstreamError::EdnsRefused { .. }
+                    | UpstreamError::Handshake { .. }
+                    | UpstreamError::Certificate { .. }
+                    | UpstreamError::ConnectionLost { .. }
+                    | UpstreamError::Down { .. }
+                    | UpstreamError::Protocol { .. }
+                    | UpstreamError::Http { .. },
+                ) => health.record_unanswered(
+                    chosen,
+                    address,
+                    target,
+                    rotated.protocol().label(),
+                    self.client.timeout(),
+                ),
                 // Everything else says nothing about how fast this upstream is.
                 Err(_) => {}
             }
@@ -1425,6 +1440,55 @@ mod tests {
             .expect("the eighth answers");
         assert_eq!(answer.answers.len(), 1);
         assert_eq!(eighth.accepted.load(Ordering::SeqCst), 1);
+    }
+
+    /// A primary that fails with `Certificate` records a sample at the timeout value, so a healthy
+    /// secondary goes first after one resolution. Once the primary is fixed and its `Down` ended,
+    /// the explore share brings it samples, and it wins first place back.
+    #[tokio::test]
+    async fn a_refused_certificate_loses_first_place_until_it_is_fixed() {
+        use crate::dot::tests::{answering_after, switching};
+
+        let fixed = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let (broken, primary) = switching(Arc::clone(&fixed), Duration::ZERO).await;
+        let (healthy, secondary) = answering_after(Duration::from_millis(20)).await;
+        let mut roots = broken.roots.clone();
+        roots.roots.extend(healthy.roots.roots.iter().cloned());
+        let resolution = Resolution::new(
+            UpstreamClient::new()
+                .with_timeout(Duration::from_millis(500))
+                .with_encrypted(crate::Encrypted::new(
+                    &crate::TlsClients::new(roots).unwrap(),
+                )),
+            RetryPolicy::default(),
+        );
+        let upstreams = [primary, secondary];
+        let health = UpstreamHealth::new(&upstreams);
+        let request = Request::new(question());
+        resolution
+            .resolve(&request, &upstreams, &health)
+            .await
+            .unwrap();
+        assert!(
+            health.smoothed(0).is_some(),
+            "the refused certificate left no sample"
+        );
+        assert_eq!(health.choose(&upstreams), 1, "the primary still goes first");
+
+        fixed.store(true, Ordering::SeqCst);
+        tokio::time::sleep(crate::connections::DOWN_FOR).await;
+        let mut won = false;
+        for _ in 0..400 {
+            resolution
+                .resolve(&request, &upstreams, &health)
+                .await
+                .unwrap();
+            if health.smoothed(0) < health.smoothed(1) {
+                won = true;
+                break;
+            }
+        }
+        assert!(won, "the fixed primary never won first place back");
     }
 
     #[tokio::test]
