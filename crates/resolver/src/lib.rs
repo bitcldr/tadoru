@@ -10,6 +10,7 @@ mod crypto;
 pub mod delegation;
 pub mod delegations;
 pub mod denial;
+mod dot;
 pub mod error;
 mod evidence;
 pub mod health;

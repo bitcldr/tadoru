@@ -705,14 +705,20 @@ The `protocol` label of the existing upstream metrics now also reads `tls`, `htt
       closes. A test holds that `NoSocketsLeft` never marks a key `Down`. `Pool::sweep` closes an
       idle connection, and the task of the client that calls it on a timer comes with `dot.rs`,
       the first transport. Until then the module allows dead code outside its tests.
-- [ ] `dot.rs`, with a test server from `rcgen` and `tokio-rustls` on loopback. Ten queries on one
+- [x] `dot.rs`, with a test server from `rcgen` and `tokio-rustls` on loopback. Ten queries on one
       connection, the first slow, get ten answers. A second connection resumes, and
       `dns_upstream_handshakes_total` counts `resumed`. A certificate for another name fails with
-      `Certificate`. A server that closes an idle connection costs no failed query.
+      `Certificate`. A server that closes an idle connection costs no failed query. `Dot::ask`
+      takes the bytes of a query and answers the bytes of the answer with the ID it went out
+      with, so the client task reads the answer with the checks of a TCP answer. `Dot::new`
+      starts the task that sweeps the pool every 5 seconds. `UpstreamError` gains `Handshake`,
+      `Certificate`, `ConnectionLost`, `Busy` and `Down` here, because the transport returns them.
+      The written and abandoned entries of the next task came here too, with a test that a
+      written query keeps its ID until its late answer, because a freed ID let a late answer reach
+      a newer query with the same question. The drain at 16 and the write limit stay with it.
 - [ ] `dot.rs` rules for a query that stops waiting, each with a test under
-      `tokio::time::pause`. A timeout frees a queued ID and sends nothing. A written query keeps
-      its ID until its late answer. That answer reaches no newer query with the same question. A
-      drop in the middle of a write leaves the next frame whole. 16 abandoned entries drain the
+      `tokio::time::pause`. A timeout frees a queued ID and sends nothing. A drop in the middle of
+      a write leaves the next frame whole. 16 abandoned entries drain the
       connection. A blocked writer with 99 cancelled queued frames frees their IDs, and a new query
       gets an entry. A write past `upstream_timeout_ms` closes the connection. A test runs the
       client over `tokio::io::duplex` with a small buffer and a peer that stops reading.
@@ -764,7 +770,9 @@ The `protocol` label of the existing upstream metrics now also reads `tls`, `htt
       resolution. The primary wins back first place once it is fixed and `Down` ends.
 - [ ] The resend after `ConnectionLost` counts against `MAX_TRANSMISSIONS`. A test loses pooled
       connections again and again, and the fourth send to one address never leaves.
-- [ ] The errors, the warning rule and the two metrics.
+- [ ] The errors `Protocol` and `Http`, the end of `UnsupportedProtocol`, the warning rule, and
+      `dns_upstream_connections_open`. The other errors and `dns_upstream_handshakes_total` came
+      with `dot.rs`.
 - [ ] The `resolver` description and the crate map of `docs/00-project/01-architecture.md` name the
       encrypted transports.
 - [ ] `manual/configuration.md`: the entry for `forwarders` gives the three forms, the eight
