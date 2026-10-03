@@ -310,7 +310,8 @@ is `gcr.io/distroless/cc-debian12`, which carries the Debian CA bundle, so the s
 there.
 
 A homelab resolver with a private certificate authority works after its root goes into the trust
-store of the host. The manual says how.
+store of the host. The server reads the store once at start, so a root installed later serves after
+a restart. The manual says how.
 
 The server does not check revocation. rustls checks the chain, the dates and the name. A public
 DNS certificate lives 90 days or less.
@@ -684,8 +685,13 @@ The `protocol` label of the existing upstream metrics now also reads `tls`, `htt
       HTTPS address carries its path as an `ariadne_core::UrlPath`, so the path rule holds here too. Until the transports land, the client still answers
       `unsupported_protocol` for an encrypted arm, at its dispatch on the protocol. A test-only
       `Upstream::tcp` replaces the struct literals the tests used.
-- [ ] `ariadne/src/trust_store.rs` loads the trust store and builds `TlsClients`. A test holds the
-      refusal of an empty store, with an empty store passed in.
+- [x] `ariadne/src/trust_store.rs` loads the trust store and builds `TlsClients`. A test holds the
+      refusal of an empty store, with an empty store passed in. `resolver::TlsClients` builds the
+      three clients of the table from the roots, so the TLS choices sit beside the transports, and
+      the binary reads the store once at start. The refusal runs in the preflight of the server and
+      of the command line, beside `node_refusals`. While the preflight refuses every encrypted
+      entry, that refusal comes first, and the one of the store takes over once the transports
+      land.
 - [ ] `connections.rs`: the slots, the shared connect, the 5 second connect limit, `Down` for 5
       seconds, and the idle close at 30 seconds. Tests run under `tokio::time::pause`. A test
       pauses a handshake, changes the outbound rules, then ends the handshake, and the socket

@@ -30,6 +30,8 @@ test-routes = []
 test-signing = []
 
 [dev-dependencies]
+# A certificate for the handshake tests of the TLS clients, made in the test.
+rcgen.workspace = true
 tokio = { workspace = true, features = ["macros", "rt", "rt-multi-thread"] }
 # The cost of one signature check per algorithm, which
 # `docs/07-dnssec-validation/02-signature-validation.md` left open pending a number.
