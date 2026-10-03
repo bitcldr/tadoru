@@ -1,0 +1,736 @@
+//! The pool of connections to the encrypted upstreams: one per key, shared by every query.
+//!
+//! A key is the protocol, the socket address, the name and, for HTTPS, the path. A slot is a
+//! handshake that every query for the key waits on, an open connection, or a key that is down for
+//! a while after a failed connect. The pool holds a `std::sync::Mutex` around a map, and no lock is
+//! held across an `await` (`08-encrypted-transports/04-encrypted-forwarders.md`).
+//!
+//! The pool does not know the transports. A query hands it the function that connects, and the
+//! connection type is the transport's own. So DoT, DoH and DoQ share these rules.
+
+#![cfg_attr(
+    not(test),
+    allow(
+        dead_code,
+        reason = "dot.rs, doh.rs and doq.rs of the next tasks use the pool"
+    )
+)]
+
+use std::collections::HashMap;
+use std::future::Future;
+use std::net::{IpAddr, SocketAddr};
+use std::sync::{Arc, Mutex, MutexGuard};
+use std::time::Duration;
+
+use rustls::pki_types::ServerName;
+use tokio::sync::watch;
+use tokio::time::Instant;
+
+use crate::UpstreamError;
+use crate::ports::PortSet;
+use crate::upstream::UpstreamProtocol;
+
+/// How long a connect can take: the TCP connect, the TLS handshake and the setup of HTTP/2 or QUIC.
+pub(crate) const CONNECT_LIMIT: Duration = Duration::from_secs(5);
+
+/// How long a key stays down after a failed connect. A query for it fails at once in that time,
+/// so a dead upstream costs no handshake per query.
+pub(crate) const DOWN_FOR: Duration = Duration::from_secs(5);
+
+/// How long an open connection can sit with no query before it closes, the idle timeout of the
+/// listeners of feature 01.
+pub(crate) const IDLE_LIMIT: Duration = Duration::from_secs(30);
+
+/// What a connection is for: the protocol, where, the name its certificate holds and, for HTTPS,
+/// the path.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub(crate) struct Key {
+    pub(crate) protocol: UpstreamProtocol,
+    pub(crate) socket: SocketAddr,
+    pub(crate) name: Option<ServerName<'static>>,
+    pub(crate) path: Option<String>,
+}
+
+/// The outbound rules a connection's local socket must fit: the ports `exclude_ports` leaves, and
+/// the source addresses of `outbound_addresses`. A revision writes them under the lock of the pool.
+#[derive(Debug, Clone, Default)]
+pub(crate) struct Outbound {
+    pub(crate) ports: Option<Arc<PortSet>>,
+    pub(crate) sources: Vec<IpAddr>,
+}
+
+impl Outbound {
+    /// Whether a socket bound at `local` fits the rules. A family that names no source address
+    /// fits any address of it, because the kernel picked.
+    pub(crate) fn allows(&self, local: SocketAddr) -> bool {
+        let port = self
+            .ports
+            .as_ref()
+            .is_none_or(|ports| ports.contains(local.port()));
+        let mut family = self
+            .sources
+            .iter()
+            .filter(|source| source.is_ipv4() == local.is_ipv4())
+            .peekable();
+        let source = family.peek().is_none() || family.any(|source| *source == local.ip());
+        port && source
+    }
+}
+
+/// Why a query got no connection from the pool.
+///
+/// A failure is shared, because every query that waits on one handshake gets the same one, and
+/// [`UpstreamError`] holds I/O errors that do not clone.
+#[derive(Debug, Clone)]
+pub(crate) enum PoolError {
+    /// The key is down after a failed connect, until it ends.
+    Down(Arc<UpstreamError>),
+    /// The connect failed for this query.
+    Failed(Arc<UpstreamError>),
+    /// The connect finished on a socket the outbound rules no longer allow, so it closed.
+    ConnectionLost,
+    /// The deadline of the query passed while it waited for the handshake.
+    Timeout,
+}
+
+/// A connection from the pool, with the number of the handshake that made it. A query that finds
+/// the connection broken hands the number back to [`Pool::lost`], so a stale report cannot forget
+/// a newer connection.
+#[derive(Debug, Clone)]
+pub(crate) struct Pooled<C> {
+    pub(crate) connection: C,
+    pub(crate) generation: u64,
+}
+
+/// The result a handshake hands to every query that waits on it.
+type Outcome<C> = Option<Result<Pooled<C>, PoolError>>;
+
+/// One key's state.
+enum Slot<C> {
+    /// A handshake in progress. `id` tells this one apart from a later one for the same key.
+    Connecting {
+        id: u64,
+        done: watch::Receiver<Outcome<C>>,
+    },
+    /// An open connection, the number of its handshake, and when a query last took it.
+    Open {
+        connection: C,
+        generation: u64,
+        used: Instant,
+    },
+    /// The last connect failed. A query fails at once until `until`.
+    Down {
+        until: Instant,
+        reason: Arc<UpstreamError>,
+    },
+}
+
+struct Slots<C> {
+    slots: HashMap<Key, Slot<C>>,
+    rules: Outbound,
+    next: u64,
+}
+
+/// The pool of connections, one per key.
+pub(crate) struct Pool<C> {
+    inner: Arc<Mutex<Slots<C>>>,
+}
+
+impl<C> Clone for Pool<C> {
+    fn clone(&self) -> Self {
+        Self {
+            inner: Arc::clone(&self.inner),
+        }
+    }
+}
+
+impl<C> Default for Pool<C> {
+    fn default() -> Self {
+        Self {
+            inner: Arc::new(Mutex::new(Slots {
+                slots: HashMap::new(),
+                rules: Outbound::default(),
+                next: 0,
+            })),
+        }
+    }
+}
+
+impl<C: Clone + Send + Sync + 'static> Pool<C> {
+    fn lock(&self) -> MutexGuard<'_, Slots<C>> {
+        match self.inner.lock() {
+            Ok(slots) => slots,
+            Err(poisoned) => poisoned.into_inner(),
+        }
+    }
+
+    /// Put new outbound rules in force. A handshake that ends after this is checked against them.
+    pub(crate) fn set_rules(&self, rules: Outbound) {
+        self.lock().rules = rules;
+    }
+
+    /// The open connection for `key`, or the one a handshake makes, under `deadline`.
+    ///
+    /// The first query for a key starts `connect` in a task of its own, under [`CONNECT_LIMIT`].
+    /// Every query for the key waits on that one handshake, each under its own deadline. A
+    /// handshake that ends after the first deadline still serves the next query. `connect` answers
+    /// the connection with the local address of its socket, which the pool checks against the
+    /// outbound rules before the slot opens.
+    pub(crate) async fn get<F, Fut>(
+        &self,
+        key: &Key,
+        deadline: Instant,
+        connect: F,
+    ) -> Result<Pooled<C>, PoolError>
+    where
+        F: FnOnce() -> Fut,
+        Fut: Future<Output = Result<(C, SocketAddr), UpstreamError>> + Send + 'static,
+    {
+        let mut done = {
+            let mut slots = self.lock();
+            let now = Instant::now();
+            match slots.slots.get_mut(key) {
+                Some(Slot::Open {
+                    connection,
+                    generation,
+                    used,
+                }) => {
+                    *used = now;
+                    return Ok(Pooled {
+                        connection: connection.clone(),
+                        generation: *generation,
+                    });
+                }
+                Some(Slot::Down { until, reason }) if *until > now => {
+                    return Err(PoolError::Down(Arc::clone(reason)));
+                }
+                Some(Slot::Connecting { done, .. }) => done.clone(),
+                _ => {
+                    let (sender, done) = watch::channel(None);
+                    let id = slots.next;
+                    slots.next += 1;
+                    slots.slots.insert(
+                        key.clone(),
+                        Slot::Connecting {
+                            id,
+                            done: done.clone(),
+                        },
+                    );
+                    let pool = self.clone();
+                    let key = key.clone();
+                    let running = connect();
+                    tokio::spawn(async move {
+                        let result = tokio::time::timeout(CONNECT_LIMIT, running).await;
+                        let outcome = pool.settle(&key, id, result);
+                        let _ = sender.send(Some(outcome));
+                    });
+                    done
+                }
+            }
+        };
+        let waited = tokio::time::timeout_at(deadline, async {
+            loop {
+                if let Some(outcome) = done.borrow_and_update().clone() {
+                    return outcome;
+                }
+                if done.changed().await.is_err() {
+                    // The connect task ended without a word, which a cancelled runtime does.
+                    return Err(PoolError::ConnectionLost);
+                }
+            }
+        })
+        .await;
+        waited.unwrap_or(Err(PoolError::Timeout))
+    }
+
+    /// Put the result of handshake `id` in the slot of `key`, and answer what its waiters get.
+    fn settle(
+        &self,
+        key: &Key,
+        id: u64,
+        result: Result<Result<(C, SocketAddr), UpstreamError>, tokio::time::error::Elapsed>,
+    ) -> Result<Pooled<C>, PoolError> {
+        let mut slots = self.lock();
+        // A slot that moved on, such as one the pool forgot, keeps its new state. The connection,
+        // if any, drops here and closes.
+        let current =
+            matches!(slots.slots.get(key), Some(Slot::Connecting { id: now, .. }) if *now == id);
+        let now = Instant::now();
+        match result {
+            Ok(Ok((connection, local))) => {
+                // Under the lock, so a revision that wrote new rules a moment ago is seen.
+                if !slots.rules.allows(local) {
+                    if current {
+                        slots.slots.remove(key);
+                    }
+                    return Err(PoolError::ConnectionLost);
+                }
+                if current {
+                    slots.slots.insert(
+                        key.clone(),
+                        Slot::Open {
+                            connection: connection.clone(),
+                            generation: id,
+                            used: now,
+                        },
+                    );
+                }
+                Ok(Pooled {
+                    connection,
+                    generation: id,
+                })
+            }
+            // A shortage of sockets on this machine says nothing about the peer, so the key is not
+            // marked down, and the next query tries again.
+            Ok(Err(error @ UpstreamError::NoSocketsLeft { .. })) => {
+                if current {
+                    slots.slots.remove(key);
+                }
+                Err(PoolError::Failed(Arc::new(error)))
+            }
+            Ok(Err(error)) => Err(down(&mut slots, key, current, now, error)),
+            Err(_elapsed) => {
+                let error = UpstreamError::TimedOut {
+                    address: key.socket,
+                };
+                Err(down(&mut slots, key, current, now, error))
+            }
+        }
+    }
+
+    /// Forget the open connection of `key` made by handshake `generation`, which its transport
+    /// found closed or broken. The next query connects again. A connection that a newer handshake
+    /// replaced stays, so a late report about the old one forgets nothing.
+    pub(crate) fn lost(&self, key: &Key, generation: u64) {
+        let mut slots = self.lock();
+        let open = matches!(
+            slots.slots.get(key),
+            Some(Slot::Open { generation: now, .. }) if *now == generation
+        );
+        if open {
+            slots.slots.remove(key);
+        }
+    }
+
+    /// Close every connection idle for [`IDLE_LIMIT`] or longer, and drop each `Down` that ended.
+    /// A connection closes when the pool drops its last handle.
+    pub(crate) fn sweep(&self) {
+        let now = Instant::now();
+        self.lock().slots.retain(|_, slot| match slot {
+            Slot::Open { used, .. } => now.saturating_duration_since(*used) < IDLE_LIMIT,
+            Slot::Down { until, .. } => *until > now,
+            Slot::Connecting { .. } => true,
+        });
+    }
+}
+
+/// Mark `key` down for [`DOWN_FOR`] where its slot is still this handshake's, and answer the failure
+/// its waiters get.
+fn down<C>(
+    slots: &mut Slots<C>,
+    key: &Key,
+    current: bool,
+    now: Instant,
+    error: UpstreamError,
+) -> PoolError {
+    let reason = Arc::new(error);
+    if current {
+        slots.slots.insert(
+            key.clone(),
+            Slot::Down {
+                until: now + DOWN_FOR,
+                reason: Arc::clone(&reason),
+            },
+        );
+    }
+    PoolError::Failed(reason)
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used, clippy::expect_used)]
+mod tests {
+    use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+
+    use super::*;
+
+    /// A connection that says when its last handle dropped, which is when its socket closes.
+    #[derive(Debug)]
+    struct Probe(Arc<AtomicBool>);
+
+    impl Drop for Probe {
+        fn drop(&mut self) {
+            self.0.store(true, Ordering::SeqCst);
+        }
+    }
+
+    type Fake = Arc<Probe>;
+
+    /// A connect of the tests: what [`Pool::get`] takes.
+    type Connect =
+        std::pin::Pin<Box<dyn Future<Output = Result<(Fake, SocketAddr), UpstreamError>> + Send>>;
+
+    fn key() -> Key {
+        Key {
+            protocol: UpstreamProtocol::Tls,
+            socket: "192.0.2.1:853".parse().unwrap(),
+            name: Some(ServerName::try_from("dns.example.test").unwrap()),
+            path: None,
+        }
+    }
+
+    const LOCAL: &str = "127.0.0.1:40000";
+
+    /// A connect that takes `after`, counts itself, and hands out a probe whose close sets `closed`.
+    fn connecting(
+        after: Duration,
+        count: &Arc<AtomicUsize>,
+        closed: &Arc<AtomicBool>,
+    ) -> impl FnOnce() -> Connect {
+        let count = Arc::clone(count);
+        let closed = Arc::clone(closed);
+        move || {
+            count.fetch_add(1, Ordering::SeqCst);
+            Box::pin(async move {
+                tokio::time::sleep(after).await;
+                Ok((Arc::new(Probe(closed)), LOCAL.parse().unwrap()))
+            })
+        }
+    }
+
+    /// A connect that fails with `error` at once, and counts itself.
+    fn failing(error: fn() -> UpstreamError, count: &Arc<AtomicUsize>) -> impl FnOnce() -> Connect {
+        let count = Arc::clone(count);
+        move || {
+            count.fetch_add(1, Ordering::SeqCst);
+            Box::pin(async move { Err(error()) })
+        }
+    }
+
+    fn in_secs(seconds: u64) -> Instant {
+        Instant::now() + Duration::from_secs(seconds)
+    }
+
+    /// Two queries for one key at once share one handshake and one connection.
+    #[tokio::test(start_paused = true)]
+    async fn queries_share_one_connect() {
+        let pool: Pool<Fake> = Pool::default();
+        let count = Arc::new(AtomicUsize::new(0));
+        let closed = Arc::new(AtomicBool::new(false));
+        let key = key();
+        let (one, two) = tokio::join!(
+            pool.get(
+                &key,
+                in_secs(2),
+                connecting(Duration::from_secs(1), &count, &closed)
+            ),
+            pool.get(
+                &key,
+                in_secs(2),
+                connecting(Duration::from_secs(1), &count, &closed)
+            ),
+        );
+        assert!(Arc::ptr_eq(
+            &one.unwrap().connection,
+            &two.unwrap().connection
+        ));
+        assert_eq!(count.load(Ordering::SeqCst), 1);
+    }
+
+    /// A handshake that ends after the first query's deadline costs that query alone. The next
+    /// query takes the connection it made, with no handshake of its own.
+    #[tokio::test(start_paused = true)]
+    async fn a_slow_handshake_serves_the_next_query() {
+        let pool: Pool<Fake> = Pool::default();
+        let count = Arc::new(AtomicUsize::new(0));
+        let closed = Arc::new(AtomicBool::new(false));
+        let first = pool
+            .get(
+                &key(),
+                in_secs(2),
+                connecting(Duration::from_secs(3), &count, &closed),
+            )
+            .await;
+        assert!(matches!(first, Err(PoolError::Timeout)), "{first:?}");
+        tokio::time::sleep(Duration::from_secs(2)).await;
+        let second = pool
+            .get(
+                &key(),
+                in_secs(2),
+                connecting(Duration::from_secs(3), &count, &closed),
+            )
+            .await;
+        assert!(second.is_ok(), "{second:?}");
+        assert_eq!(count.load(Ordering::SeqCst), 1);
+    }
+
+    /// A handshake past the connect limit fails, and the key is down for five seconds: a query
+    /// in that time fails at once and starts no handshake. After it, a query connects again.
+    #[tokio::test(start_paused = true)]
+    async fn a_failed_connect_marks_the_key_down_for_five_seconds() {
+        let pool: Pool<Fake> = Pool::default();
+        let count = Arc::new(AtomicUsize::new(0));
+        let closed = Arc::new(AtomicBool::new(false));
+        let stalled = pool
+            .get(
+                &key(),
+                in_secs(30),
+                connecting(Duration::from_secs(60), &count, &closed),
+            )
+            .await;
+        assert!(
+            matches!(&stalled, Err(PoolError::Failed(error)) if matches!(**error, UpstreamError::TimedOut { .. })),
+            "{stalled:?}"
+        );
+        let refused = pool
+            .get(
+                &key(),
+                in_secs(2),
+                connecting(Duration::ZERO, &count, &closed),
+            )
+            .await;
+        assert!(
+            matches!(&refused, Err(PoolError::Down(reason)) if matches!(**reason, UpstreamError::TimedOut { .. })),
+            "{refused:?}"
+        );
+        assert_eq!(
+            count.load(Ordering::SeqCst),
+            1,
+            "a query on a down key connected"
+        );
+        tokio::time::sleep(DOWN_FOR).await;
+        let again = pool
+            .get(
+                &key(),
+                in_secs(2),
+                connecting(Duration::ZERO, &count, &closed),
+            )
+            .await;
+        assert!(again.is_ok(), "{again:?}");
+        assert_eq!(count.load(Ordering::SeqCst), 2);
+
+        // A peer that fails the connect marks the key down the same way.
+        let other = Key {
+            socket: "192.0.2.2:853".parse().unwrap(),
+            ..key()
+        };
+        let failed = pool
+            .get(
+                &other,
+                in_secs(2),
+                failing(
+                    || UpstreamError::Referral {
+                        address: "192.0.2.2:853".parse().unwrap(),
+                    },
+                    &count,
+                ),
+            )
+            .await;
+        assert!(matches!(failed, Err(PoolError::Failed(_))), "{failed:?}");
+        let down = pool
+            .get(
+                &other,
+                in_secs(2),
+                connecting(Duration::ZERO, &count, &closed),
+            )
+            .await;
+        assert!(matches!(down, Err(PoolError::Down(_))), "{down:?}");
+    }
+
+    /// `NoSocketsLeft` is a shortage on this machine, so it never marks the key down. The next
+    /// query connects again at once.
+    #[tokio::test(start_paused = true)]
+    async fn no_sockets_left_never_marks_a_key_down() {
+        let pool: Pool<Fake> = Pool::default();
+        let count = Arc::new(AtomicUsize::new(0));
+        let closed = Arc::new(AtomicBool::new(false));
+        let short = pool
+            .get(
+                &key(),
+                in_secs(2),
+                failing(|| UpstreamError::NoSocketsLeft { limit: 1 }, &count),
+            )
+            .await;
+        assert!(
+            matches!(&short, Err(PoolError::Failed(error)) if matches!(**error, UpstreamError::NoSocketsLeft { .. })),
+            "{short:?}"
+        );
+        let next = pool
+            .get(
+                &key(),
+                in_secs(2),
+                connecting(Duration::ZERO, &count, &closed),
+            )
+            .await;
+        assert!(next.is_ok(), "{next:?}");
+        assert_eq!(count.load(Ordering::SeqCst), 2);
+    }
+
+    /// A handshake that ends after a revision changed the outbound rules is checked against the
+    /// new ones. A socket that does not fit closes, its query gets `ConnectionLost`, and the slot
+    /// is empty rather than down, so the next query connects at once.
+    #[tokio::test(start_paused = true)]
+    async fn a_handshake_that_ends_under_new_rules_closes_its_socket() {
+        let pool: Pool<Fake> = Pool::default();
+        let count = Arc::new(AtomicUsize::new(0));
+        let closed = Arc::new(AtomicBool::new(false));
+        let (release, wait) = tokio::sync::oneshot::channel::<()>();
+        let probe = Arc::clone(&closed);
+        let counted = Arc::clone(&count);
+        let key = key();
+        let query = pool.get(&key, in_secs(4), move || {
+            counted.fetch_add(1, Ordering::SeqCst);
+            async move {
+                let _ = wait.await;
+                Ok((Arc::new(Probe(probe)), LOCAL.parse().unwrap()))
+            }
+        });
+        let rules = async {
+            tokio::time::sleep(Duration::from_millis(100)).await;
+            pool.set_rules(Outbound {
+                ports: PortSet::excluding(&[40000..=40000]).map(Arc::new),
+                sources: Vec::new(),
+            });
+            let _ = release.send(());
+        };
+        let (lost, ()) = tokio::join!(query, rules);
+        assert!(matches!(lost, Err(PoolError::ConnectionLost)), "{lost:?}");
+        assert!(closed.load(Ordering::SeqCst), "the socket stayed open");
+        let fresh = Arc::new(AtomicBool::new(false));
+        let next = pool
+            .get(&key, in_secs(2), connecting(Duration::ZERO, &count, &fresh))
+            .await;
+        // The new connect still binds the excluded port in this fake, so it is refused too, but it
+        // was tried: the slot was empty rather than down.
+        assert!(matches!(next, Err(PoolError::ConnectionLost)), "{next:?}");
+        assert_eq!(count.load(Ordering::SeqCst), 2);
+    }
+
+    /// A connection idle for 30 seconds closes at the next sweep, and one used in that time stays.
+    #[tokio::test(start_paused = true)]
+    async fn an_idle_connection_closes_after_thirty_seconds() {
+        let pool: Pool<Fake> = Pool::default();
+        let count = Arc::new(AtomicUsize::new(0));
+        let closed = Arc::new(AtomicBool::new(false));
+        drop(
+            pool.get(
+                &key(),
+                in_secs(2),
+                connecting(Duration::ZERO, &count, &closed),
+            )
+            .await
+            .unwrap(),
+        );
+        tokio::time::sleep(IDLE_LIMIT - Duration::from_secs(1)).await;
+        pool.sweep();
+        assert!(
+            !closed.load(Ordering::SeqCst),
+            "closed before its idle limit"
+        );
+        tokio::time::sleep(Duration::from_secs(1)).await;
+        pool.sweep();
+        assert!(
+            closed.load(Ordering::SeqCst),
+            "an idle connection stayed open"
+        );
+        assert_eq!(count.load(Ordering::SeqCst), 1);
+    }
+
+    /// The outbound rules: a port the exclusions leave, and a source of the family where the rules
+    /// name one.
+    #[test]
+    fn the_outbound_rules_judge_the_local_socket() {
+        let open = Outbound::default();
+        assert!(open.allows("192.0.2.9:1234".parse().unwrap()));
+        let rules = Outbound {
+            ports: PortSet::excluding(&[5000..=5999]).map(Arc::new),
+            sources: vec!["192.0.2.9".parse().unwrap()],
+        };
+        assert!(rules.allows("192.0.2.9:4000".parse().unwrap()));
+        assert!(
+            !rules.allows("192.0.2.9:5500".parse().unwrap()),
+            "an excluded port"
+        );
+        assert!(
+            !rules.allows("192.0.2.10:4000".parse().unwrap()),
+            "another source"
+        );
+        // No IPv6 source is named, so any IPv6 address fits.
+        assert!(rules.allows("[2001:db8::9]:4000".parse().unwrap()));
+    }
+
+    /// A connection its transport found broken is forgotten, and the next query connects again.
+    #[tokio::test(start_paused = true)]
+    async fn a_lost_connection_is_replaced_by_the_next_query() {
+        let pool: Pool<Fake> = Pool::default();
+        let count = Arc::new(AtomicUsize::new(0));
+        let closed = Arc::new(AtomicBool::new(false));
+        let first = pool
+            .get(
+                &key(),
+                in_secs(2),
+                connecting(Duration::ZERO, &count, &closed),
+            )
+            .await
+            .unwrap();
+        pool.lost(&key(), first.generation);
+        drop(first);
+        assert!(
+            closed.load(Ordering::SeqCst),
+            "the pool kept the lost connection"
+        );
+        let fresh = Arc::new(AtomicBool::new(false));
+        assert!(
+            pool.get(
+                &key(),
+                in_secs(2),
+                connecting(Duration::ZERO, &count, &fresh)
+            )
+            .await
+            .is_ok()
+        );
+        assert_eq!(count.load(Ordering::SeqCst), 2);
+    }
+
+    /// A late report about a connection that a newer handshake replaced forgets nothing: the newer
+    /// connection stays open and serves the next query.
+    #[tokio::test(start_paused = true)]
+    async fn a_stale_report_keeps_the_newer_connection() {
+        let pool: Pool<Fake> = Pool::default();
+        let count = Arc::new(AtomicUsize::new(0));
+        let spare = Arc::new(AtomicBool::new(false));
+        let old = pool
+            .get(
+                &key(),
+                in_secs(2),
+                connecting(Duration::ZERO, &count, &spare),
+            )
+            .await
+            .unwrap();
+        pool.lost(&key(), old.generation);
+        let newer_closed = Arc::new(AtomicBool::new(false));
+        let newer = pool
+            .get(
+                &key(),
+                in_secs(2),
+                connecting(Duration::ZERO, &count, &newer_closed),
+            )
+            .await
+            .unwrap();
+        // A second query that held the old connection reports it again.
+        pool.lost(&key(), old.generation);
+        drop(newer);
+        assert!(
+            !newer_closed.load(Ordering::SeqCst),
+            "the stale report closed the newer one"
+        );
+        let again = pool
+            .get(
+                &key(),
+                in_secs(2),
+                connecting(Duration::ZERO, &count, &spare),
+            )
+            .await;
+        assert!(again.is_ok());
+        assert_eq!(count.load(Ordering::SeqCst), 2);
+    }
+}

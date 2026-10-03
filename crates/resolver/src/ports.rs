@@ -70,6 +70,11 @@ impl PortSet {
         self.total == 0
     }
 
+    /// Whether `port` is in the set.
+    pub(crate) fn contains(&self, port: u16) -> bool {
+        self.allowed.iter().any(|range| range.contains(&port))
+    }
+
     /// One port of the set, every one as likely as the others.
     pub(crate) fn pick(&self, rng: &mut impl Rng) -> Option<u16> {
         if self.total == 0 {
