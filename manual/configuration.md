@@ -163,7 +163,8 @@ request that is not HTTP at all gets its answer from the HTTP library and is not
 ### DNS over QUIC
 
 Five settings turn on DNS over QUIC (DoQ) and DNS over HTTPS on HTTP/3 (DoH3). QUIC runs over UDP
-and carries each query on its own stream, so one lost packet delays one answer alone. A listener
+and carries each query on its own stream, so a lost packet does not hold up every query behind it,
+as it does on TCP. A listener
 starts when the revision that names it is applied, and stops when a revision removes it. A
 connection that is open then gets a close at once. No restart is needed.
 
@@ -173,7 +174,7 @@ connection that is open then gets a close at once. No restart is needed.
 | `http3_listen`              | `[]`    | Addresses  | Where to answer DoH3, with the certificate of TLS        |
 | `quic_idle_timeout_seconds` | `30`    | 5 to 300   | How long a quiet QUIC connection stays open              |
 | `quic_max_streams`          | `100`   | 1 to 1000  | How many queries one QUIC connection can have open       |
-| `quic_backlog`              | `256`   | 16 to 4096 | How many connection attempts wait for a QUIC listener    |
+| `quic_backlog`              | `256`   | 16 to 4096 | How many connection attempts can be pending at once      |
 
 An entry of `quic_listen` follows the rules of `listen`, and a port left out defaults to 853. Port
 53 is refused, because it carries plain DNS. An entry of `http3_listen` follows the same rules,
