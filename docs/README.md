@@ -55,7 +55,7 @@ means the phase's exit criteria in its `00-phase.md` are met.
 | `14-authn-authz/`                | Phase 14: RBAC, 2FA, OIDC, audit log                                                               |
 | `15-plugins/`                    | Phase 15: WASM plugin system                                                                       |
 | `16-ops-polish/`                 | Phase 16: packaging polish, benchmarks, Raft experiment                                            |
-| `99-reference/`                  | Glossary, benchmark methodology and results                                                        |
+| `99-reference/`                  | Glossary, benchmark methodology and results, and the public services that test a resolver          |
 
 ## How the levels fit together
 
