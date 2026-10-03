@@ -56,6 +56,18 @@ impl UpstreamProtocol {
         )
     }
 
+    /// Whether the query goes over TLS, HTTPS or QUIC. Such a query carries the name in the case
+    /// the caller wrote, and a case mismatch never moves it to plain TCP: the peer proved its
+    /// name, and plain TCP would send the question in clear text.
+    ///
+    /// A `match` with every arm, so a new protocol has to say which kind it is.
+    pub const fn is_encrypted(self) -> bool {
+        match self {
+            Self::Udp | Self::Tcp => false,
+            Self::Tls | Self::Https | Self::Quic => true,
+        }
+    }
+
     /// A stable label for metrics. Not `Display`: a metric label must not
     /// change when someone improves the wording of an error message.
     pub const fn label(self) -> &'static str {
