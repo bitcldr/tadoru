@@ -68,8 +68,11 @@ impl Dot {
     }
 
     /// Put the outbound rules of a revision in force for the next connect.
+    ///
+    /// A connection that breaks the rules drains: the pool forgets it, so it takes no new query,
+    /// and it closes once the last query on it drops its handle.
     pub(crate) fn set_rules(&self, rules: Outbound) {
-        self.pool.set_rules(rules);
+        drop(self.pool.set_rules(rules));
     }
 
     /// Whether this and `other` share one pool of connections.
@@ -1268,5 +1271,89 @@ pub(crate) mod tests {
         let mut rest = [0u8; 256];
         within(async { while matches!(server_end.read(&mut rest).await, Ok(read) if read > 0) {} })
             .await;
+    }
+
+    /// New rules that leave out the local port of the open connection of `address`.
+    fn without_port_of(dot: &Dot, address: &UpstreamAddress) -> u16 {
+        let old = dot
+            .pool
+            .local_of(&Key::of(UpstreamProtocol::Tls, address))
+            .expect("an open connection");
+        dot.set_rules(crate::connections::Outbound {
+            ports: crate::ports::PortSet::excluding(std::slice::from_ref(
+                &(old.port()..=old.port()),
+            ))
+            .map(Arc::new),
+            sources: Vec::new(),
+        });
+        old.port()
+    }
+
+    /// A rule change drains a connection that breaks it, and the next query opens a connection
+    /// from an allowed port.
+    #[tokio::test]
+    async fn a_rule_change_drains_a_connection_that_breaks_it() {
+        let (peer, upstream) = answering().await;
+        let dot = dot(peer.roots.clone());
+        let address = upstream.addresses()[0].clone();
+        within(dot.ask(&address, &query(1), soon(), LIMIT, &PLENTY))
+            .await
+            .unwrap();
+        let old = without_port_of(&dot, &address);
+        within(dot.ask(&address, &query(2), soon(), LIMIT, &PLENTY))
+            .await
+            .unwrap();
+        assert_eq!(peer.accepted.load(std::sync::atomic::Ordering::SeqCst), 2);
+        let new = dot
+            .pool
+            .local_of(&Key::of(UpstreamProtocol::Tls, &address))
+            .unwrap();
+        assert_ne!(new.port(), old);
+    }
+
+    /// With a budget of one, a rule change during a query drains its connection. The replacement
+    /// gets no place while that query waits, and it connects once the query ended.
+    #[tokio::test]
+    async fn the_replacement_connects_once_the_drained_query_ended() {
+        let mut peer = peer(NAME).await;
+        let dot = dot(peer.roots.clone());
+        let budget = crate::SocketBudget::new(1);
+        let address = peer.address.clone();
+        let first = query(1);
+        let waiting = tokio::spawn({
+            let (dot, address, budget, first) =
+                (dot.clone(), address.clone(), budget.clone(), first.clone());
+            async move { dot.ask(&address, &first, soon(), LIMIT, &budget).await }
+        });
+        let mut stream = within(peer.streams.recv()).await.unwrap();
+        let frame = within(read_frame(&mut stream)).await.unwrap();
+        without_port_of(&dot, &address);
+
+        let refused = dot
+            .ask(&address, &query(2), soon(), LIMIT, &budget)
+            .await
+            .unwrap_err();
+        assert_eq!(refused.label(), "no_sockets_left", "{refused}");
+
+        write_frame(&mut stream, &frame).await;
+        assert_echo(&within(waiting).await.unwrap().unwrap(), &first);
+        within(async {
+            while budget.acquire().is_err() {
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        })
+        .await;
+        let third = query(3);
+        let serving = async {
+            let mut stream = within(peer.streams.recv()).await.unwrap();
+            let frame = within(read_frame(&mut stream)).await.unwrap();
+            write_frame(&mut stream, &frame).await;
+            stream
+        };
+        let (answer, _stream) = within(async {
+            tokio::join!(dot.ask(&address, &third, soon(), LIMIT, &budget), serving)
+        })
+        .await;
+        assert_echo(&answer.unwrap(), &third);
     }
 }
