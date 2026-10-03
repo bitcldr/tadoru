@@ -813,9 +813,11 @@ The `protocol` label of the existing upstream metrics now also reads `tls`, `htt
       upstreams holds that each of the 15 that are not the fastest gets fresh samples. A starved
       upstream that turns fast wins first place.
       Both tests fail under the old rule, where upstreams 11 to 15 never got a turn.
-- [ ] Each peer error records a sample at the timeout value. A test with a primary that fails
+- [x] Each peer error records a sample at the timeout value. A test with a primary that fails
       with `Certificate` and a healthy secondary holds that the secondary goes first after one
       resolution. The primary wins back first place once it is fixed and `Down` ends.
+      The test server switches its certificate from another name to the right one, through a
+      certificate resolver, so the primary is fixed at the same address.
 - [ ] The resend after `ConnectionLost` counts against `MAX_TRANSMISSIONS`. A test loses pooled
       connections again and again, and the fourth send to one address never leaves.
 - [ ] The end of `UnsupportedProtocol`, the warning rule, and `dns_upstream_connections_open`.
