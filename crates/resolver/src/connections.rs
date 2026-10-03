@@ -27,6 +27,7 @@ use tokio::sync::watch;
 use tokio::time::Instant;
 
 use crate::UpstreamError;
+use crate::client::Local;
 use crate::ports::PortSet;
 use crate::upstream::UpstreamProtocol;
 
@@ -40,6 +41,10 @@ pub(crate) const DOWN_FOR: Duration = Duration::from_secs(5);
 /// How long an open connection can sit with no query before it closes, the idle timeout of the
 /// listeners of feature 01.
 pub(crate) const IDLE_LIMIT: Duration = Duration::from_secs(30);
+
+/// How often the task of [`Pool::sweep_every`] looks for idle connections. A connection then
+/// closes between 30 and 35 seconds after its last query.
+pub(crate) const SWEEP_EVERY: Duration = Duration::from_secs(5);
 
 /// What a connection is for: the protocol, where, the name its certificate holds and, for HTTPS,
 /// the path.
@@ -74,6 +79,14 @@ impl Outbound {
             .peekable();
         let source = family.peek().is_none() || family.any(|source| *source == local.ip());
         port && source
+    }
+
+    /// Where a new socket binds under these rules.
+    pub(crate) fn local(&self) -> Local<'_> {
+        Local {
+            ports: self.ports.as_deref(),
+            sources: &self.sources,
+        }
     }
 }
 
@@ -167,6 +180,28 @@ impl<C: Clone + Send + Sync + 'static> Pool<C> {
     /// Put new outbound rules in force. A handshake that ends after this is checked against them.
     pub(crate) fn set_rules(&self, rules: Outbound) {
         self.lock().rules = rules;
+    }
+
+    /// The outbound rules in force, for a connect that is about to bind its socket.
+    pub(crate) fn rules(&self) -> Outbound {
+        self.lock().rules.clone()
+    }
+
+    /// Start a task that calls [`Self::sweep`] once each `period`. The task holds no handle of the
+    /// pool between two sweeps, so it ends once the last handle drops. It needs a tokio runtime.
+    pub(crate) fn sweep_every(&self, period: Duration) {
+        let pool = Arc::downgrade(&self.inner);
+        tokio::spawn(async move {
+            let mut ticks = tokio::time::interval_at(Instant::now() + period, period);
+            ticks.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+            loop {
+                ticks.tick().await;
+                let Some(inner) = pool.upgrade() else {
+                    return;
+                };
+                Self { inner }.sweep();
+            }
+        });
     }
 
     /// The open connection for `key`, or the one a handshake makes, under `deadline`.
@@ -633,6 +668,35 @@ mod tests {
             "an idle connection stayed open"
         );
         assert_eq!(count.load(Ordering::SeqCst), 1);
+    }
+
+    /// The task of `sweep_every` closes an idle connection with no other call, and it holds no
+    /// handle that keeps the pool alive.
+    #[tokio::test(start_paused = true)]
+    async fn the_sweep_task_closes_an_idle_connection() {
+        let pool: Pool<Fake> = Pool::default();
+        pool.sweep_every(SWEEP_EVERY);
+        let count = Arc::new(AtomicUsize::new(0));
+        let closed = Arc::new(AtomicBool::new(false));
+        drop(
+            pool.get(
+                &key(),
+                in_secs(2),
+                connecting(Duration::ZERO, &count, &closed),
+            )
+            .await
+            .unwrap(),
+        );
+        tokio::time::sleep(IDLE_LIMIT + SWEEP_EVERY).await;
+        assert!(
+            closed.load(Ordering::SeqCst),
+            "an idle connection stayed open"
+        );
+        assert_eq!(
+            Arc::strong_count(&pool.inner),
+            1,
+            "the sweep task holds the pool between two sweeps"
+        );
     }
 
     /// The outbound rules: a port the exclusions leave, and a source of the family where the rules

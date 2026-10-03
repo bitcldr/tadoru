@@ -1,6 +1,7 @@
 //! What can go wrong when asking an upstream.
 
 use std::net::SocketAddr;
+use std::sync::Arc;
 
 use crate::upstream::UpstreamProtocol;
 
@@ -76,6 +77,42 @@ pub enum UpstreamError {
     #[error("{address} refused EDNS, which a validating server needs")]
     EdnsRefused { address: SocketAddr },
 
+    /// The TLS handshake with an encrypted upstream failed for a reason other than its
+    /// certificate, such as a version or a cipher that the two sides do not share.
+    #[error("the TLS handshake with {address} failed: {source}")]
+    Handshake {
+        address: SocketAddr,
+        #[source]
+        source: std::io::Error,
+    },
+
+    /// The certificate of an encrypted upstream did not pass: another name, an unknown issuer, or
+    /// a date out of range. No query went out.
+    #[error("the certificate of {address} was refused: {source}")]
+    Certificate {
+        address: SocketAddr,
+        /// Always `rustls::Error::InvalidCertificate`.
+        #[source]
+        source: rustls::Error,
+    },
+
+    /// The connection to an encrypted upstream closed while a query waited on it.
+    #[error("the connection to {address} closed before the answer")]
+    ConnectionLost { address: SocketAddr },
+
+    /// The connection to an encrypted upstream holds as many waiting queries as it takes.
+    /// Refused rather than queued, as the socket budget refuses.
+    #[error("the connection to {address} has no room for another query")]
+    Busy { address: SocketAddr },
+
+    /// The last connect to this upstream failed a short time ago, so this query did not try again.
+    #[error("{address} is down after a failed connect: {reason}")]
+    Down {
+        address: SocketAddr,
+        #[source]
+        reason: Arc<UpstreamError>,
+    },
+
     /// The whole-resolution deadline was spent before any attempt could run.
     /// Distinct from a timeout, which is one attempt running out of time.
     #[error("the {deadline:?} resolution deadline was spent before any attempt")]
@@ -105,6 +142,63 @@ impl UpstreamError {
             Self::NoSocketsLeft { .. } => "no_sockets_left",
             Self::DeadlineSpent { .. } => "deadline_spent",
             Self::EdnsRefused { .. } => "edns_refused",
+            Self::Handshake { .. } => "handshake",
+            Self::Certificate { .. } => "certificate",
+            Self::ConnectionLost { .. } => "connection_lost",
+            Self::Busy { .. } => "busy",
+            Self::Down { .. } => "down",
+        }
+    }
+
+    /// The error itself where nobody else holds it, or a copy of it. Every query that waits on
+    /// one handshake gets its failure, and an I/O error does not clone, so the copy carries the
+    /// kind and the text of one.
+    pub(crate) fn unshared(shared: Arc<Self>) -> Self {
+        Arc::try_unwrap(shared).unwrap_or_else(|shared| shared.copied())
+    }
+
+    fn copied(&self) -> Self {
+        let io = |error: &std::io::Error| std::io::Error::new(error.kind(), error.to_string());
+        match self {
+            Self::TimedOut { address } => Self::TimedOut { address: *address },
+            Self::Socket { address, source } => Self::Socket {
+                address: *address,
+                source: io(source),
+            },
+            Self::Unparsable { address, source } => Self::Unparsable {
+                address: *address,
+                source: source.clone(),
+            },
+            Self::TruncatedOverStream { address } => {
+                Self::TruncatedOverStream { address: *address }
+            }
+            Self::CaseMismatch { address, stream } => Self::CaseMismatch {
+                address: *address,
+                stream: *stream,
+            },
+            Self::SubnetMismatch { address } => Self::SubnetMismatch { address: *address },
+            Self::Referral { address } => Self::Referral { address: *address },
+            Self::UnsupportedProtocol { protocol } => Self::UnsupportedProtocol { protocol },
+            Self::NoAddresses => Self::NoAddresses,
+            Self::NoSocketsLeft { limit } => Self::NoSocketsLeft { limit: *limit },
+            Self::EdnsRefused { address } => Self::EdnsRefused { address: *address },
+            Self::Handshake { address, source } => Self::Handshake {
+                address: *address,
+                source: io(source),
+            },
+            Self::Certificate { address, source } => Self::Certificate {
+                address: *address,
+                source: source.clone(),
+            },
+            Self::ConnectionLost { address } => Self::ConnectionLost { address: *address },
+            Self::Busy { address } => Self::Busy { address: *address },
+            Self::Down { address, reason } => Self::Down {
+                address: *address,
+                reason: Arc::clone(reason),
+            },
+            Self::DeadlineSpent { deadline } => Self::DeadlineSpent {
+                deadline: *deadline,
+            },
         }
     }
 }

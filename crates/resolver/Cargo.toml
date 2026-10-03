@@ -21,6 +21,8 @@ thiserror.workspace = true
 # The name an encrypted upstream's certificate must hold, parsed once, in the form the TLS client
 # takes (`08-encrypted-transports/04-encrypted-forwarders.md`).
 rustls.workspace = true
+# The TLS stream of DNS over TLS to an upstream, on the clients of `TlsClients`.
+tokio-rustls.workspace = true
 
 # Lets a test elsewhere send the walk's queries to a server on loopback. Only a dev-dependency
 # turns it on, so no build of the server carries the hook.

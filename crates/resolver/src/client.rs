@@ -907,9 +907,9 @@ impl UpstreamClient {
 /// of at the matching logic.
 /// Where an outbound socket binds: the ports it may use and the addresses it may send from.
 #[derive(Debug, Clone, Copy)]
-struct Local<'a> {
-    ports: Option<&'a PortSet>,
-    sources: &'a [IpAddr],
+pub(crate) struct Local<'a> {
+    pub(crate) ports: Option<&'a PortSet>,
+    pub(crate) sources: &'a [IpAddr],
 }
 
 /// A datagram socket for `target`, on a port of `local` where an operator excluded some, and from
@@ -949,7 +949,7 @@ async fn bind_ephemeral(target: SocketAddr, local: Local<'_>) -> Result<UdpSocke
 }
 
 /// A stream to `target`, bound the way [`bind_ephemeral`] binds a datagram socket.
-async fn connect(target: SocketAddr, local: Local<'_>) -> std::io::Result<TcpStream> {
+pub(crate) async fn connect(target: SocketAddr, local: Local<'_>) -> std::io::Result<TcpStream> {
     let mut source = pick_source(target, local.sources);
     if local.ports.is_none() && source.is_unspecified() {
         return TcpStream::connect(target).await;
@@ -1032,7 +1032,7 @@ fn unspecified(target: SocketAddr, port: u16) -> SocketAddr {
 /// query: `OsRng` costs a system call per identifier, and its API is fallible,
 /// so using it would put a panic on the path that answers queries. The strength
 /// is the same; the cost and the failure mode are not.
-fn transaction_id() -> u16 {
+pub(crate) fn transaction_id() -> u16 {
     rand::Rng::random(&mut rand::rng())
 }
 
@@ -1130,7 +1130,7 @@ fn refuses_edns(outcome: &Result<Message<'static>, UpstreamError>) -> bool {
     )
 }
 
-fn socket_error(address: SocketAddr, source: std::io::Error) -> UpstreamError {
+pub(crate) fn socket_error(address: SocketAddr, source: std::io::Error) -> UpstreamError {
     UpstreamError::Socket { address, source }
 }
 
