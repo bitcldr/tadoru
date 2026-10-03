@@ -109,7 +109,7 @@ doing.
 
 ### 2026-09-26, the hot load
 
-Measured on work based on commit `5e09f5c`. **Not the target.** The generator
+Measured on work based on commit `d92110c`. **Not the target.** The generator
 and the server shared one machine, so loopback skipped the driver path and the
 two competed for cores.
 
@@ -162,7 +162,7 @@ Statistics:
 
 ### 2026-09-26, the mixed load
 
-Measured on work based on commit `5e09f5c`. **Not the target.** The generator
+Measured on work based on commit `d92110c`. **Not the target.** The generator
 and the server shared one machine, so loopback skipped the driver path and the
 two competed for cores.
 
@@ -215,7 +215,7 @@ Statistics:
 
 ### 2026-09-26, the blocked load
 
-Measured on work based on commit `5e09f5c`. **Not the target.** The generator
+Measured on work based on commit `d92110c`. **Not the target.** The generator
 and the server shared one machine, so loopback skipped the driver path and the
 two competed for cores.
 
@@ -278,7 +278,7 @@ asks. The block for each load below is the median of the three, with the other t
 Three runs: 118954.40, 119470.13, and 119405.03 queries a second, losing 0, 0, and 0. The median is
 119405.03, and its block is below.
 
-Measured on work based on commit `8e974c8`.
+Measured on work based on commit `08723da`.
 
 Server platform: a Proxmox VM, 8 cores, governor not readable, Linux 6.12.74+deb13+1-amd64.
 Generator: 10.0.40.107, which is a Proxmox VM, 2 cores, governor not readable, Linux
@@ -332,7 +332,7 @@ Statistics:
 Three runs: 119306.10, 118847.40, and 119290.74 queries a second, losing 2, 376, and 0. The median is
 119290.74, and its block is below.
 
-Measured on work based on commit `8e974c8`.
+Measured on work based on commit `08723da`.
 
 Server platform: a Proxmox VM, 8 cores, governor not readable, Linux 6.12.74+deb13+1-amd64.
 Generator: 10.0.40.107, which is a Proxmox VM, 2 cores, governor not readable, Linux
@@ -386,7 +386,7 @@ Statistics:
 Three runs: 119531.30, 119497.78, and 119482.40 queries a second, losing 0, 0, and 4. The median is
 119497.78, and its block is below.
 
-Measured on work based on commit `8e974c8`.
+Measured on work based on commit `08723da`.
 
 Server platform: a Proxmox VM, 8 cores, governor not readable, Linux 6.12.74+deb13+1-amd64.
 Generator: 10.0.40.107, which is a Proxmox VM, 2 cores, governor not readable, Linux
@@ -449,7 +449,7 @@ times.
 Three runs: 114728.91, 119976.28, and 119992.35 queries a second, losing 1568, 844, and 456. The
 median is 119976.28, and its block is below.
 
-Measured on work based on commit `8e974c8`, with that tree dirty.
+Measured on work based on commit `08723da`, with that tree dirty.
 
 Server platform: a Proxmox VM, 8 cores, governor not readable, Linux 6.12.74+deb13+1-amd64.
 Generator: 10.0.40.193, which is Apple M1 Pro, 10 cores, clock policy not readable, Darwin 27.0.0.
@@ -480,7 +480,7 @@ for.
 Three runs: 114834.38, 119986.75, and 119990.91 queries a second, losing 1469, 792, and 543. The
 median is 119986.75, and its block is below.
 
-Measured on work based on commit `8e974c8`, with that tree dirty.
+Measured on work based on commit `08723da`, with that tree dirty.
 
 Server platform: a Proxmox VM, 8 cores, governor not readable, Linux 6.12.74+deb13+1-amd64.
 Generator: 10.0.40.193, which is Apple M1 Pro, 10 cores, clock policy not readable, Darwin 27.0.0.
@@ -512,7 +512,7 @@ answer, and that run is not the one recorded here.
 Three runs: 113149.64, 115350.28, and 115375.18 queries a second, losing 3161, 3142, and 3019. The
 median is 115350.28, and its block is below.
 
-Measured on work based on commit `8e974c8`, with that tree dirty.
+Measured on work based on commit `08723da`, with that tree dirty.
 
 Server platform: a Proxmox VM, 8 cores, governor not readable, Linux 6.12.74+deb13+1-amd64.
 Generator: 10.0.40.193, which is Apple M1 Pro, 10 cores, clock policy not readable, Darwin 27.0.0.

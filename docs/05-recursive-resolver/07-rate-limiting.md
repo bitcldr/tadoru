@@ -426,7 +426,7 @@ Testing section names. A million took thirteen seconds in a debug build for the 
       `04-blocking-and-first-deploy/14-benchmark-harness.md` documents, and write the numbers
       down. They are a starting point until then, and this task says so. (needs `dnsperf` and the
       second machine of `14-benchmark-harness.md`. A single-machine run landed 2026-09-26 on
-      commit `5e09f5c`, recorded in `99-reference/benchmarks.md`, but it does not measure this: the
+      commit `d92110c`, recorded in `99-reference/benchmarks.md`, but it does not measure this: the
       task below exempts the generator through `rate_bypass` and turns every limit off upstream, so
       the stock `bench/` load never meets the four defaults. This task needs a separate load that
       leaves them on.)
