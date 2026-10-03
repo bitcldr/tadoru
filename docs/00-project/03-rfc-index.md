@@ -99,6 +99,7 @@ Status values: `planned`, `in-progress`, `done`, `partial`.
 | [9471](https://datatracker.ietf.org/doc/html/rfc9471)                                              | DNS Glue Requirements in Referral Responses            | 05         | partial |
 | [9520](https://datatracker.ietf.org/doc/html/rfc9520)                                              | Negative Caching of DNS Resolution Failures            | 02, 05, 06, 07 | partial |
 | [9609](https://datatracker.ietf.org/doc/html/rfc9609)                                              | Initializing a Resolver with Priming Queries           | 05, 07     | done    |
+| [9715](https://datatracker.ietf.org/doc/html/rfc9715)                                              | IP Fragmentation Avoidance in DNS over UDP             | 01, 02     | partial |
 | [9718](https://datatracker.ietf.org/doc/html/rfc9718)                                              | DNSSEC Trust Anchor Publication for the Root Zone      | 07         | partial |
 | [9904](https://datatracker.ietf.org/doc/html/rfc9904)                                              | DNSSEC Algorithm Recommendation Update Process         | 07         | partial |
 | [9905](https://datatracker.ietf.org/doc/html/rfc9905)                                              | Deprecating the Use of SHA-1 in DNSSEC Signatures      | 07         | done    |
