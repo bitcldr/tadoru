@@ -661,10 +661,14 @@ The `protocol` label of the existing upstream metrics now also reads `tls`, `htt
       private fields: `PeerName::parse` reads a host name in lower case, in its ASCII form, or an
       IP address, and `UrlPath::parse` holds an HTTPS path to `/` first and no query. So no caller
       builds an entry that breaks a rule.
-- [ ] `config` reads the encrypted forms of `forwarders`, with a test for each of the eight
+- [x] `config` reads the encrypted forms of `forwarders`, with a test for each of the eight
       refusals. `tls://dns.example.net:53` and `quic://dns.example.net:53` are refused, and
       `https://dns.example.net:53/dns-query` is not. `Resolving::Forward` holds `Vec<Forwarder>`.
-      A test holds that every plain entry of phase 02 reads as before.
+      A test holds that every plain entry of phase 02 reads as before. An entry writes back in the
+      form of the file, with the port only where it is not the transport's own, so a revision
+      round-trips. The check against this machine covers each address of an encrypted entry, on
+      its own port. No encrypted transport exists yet, so the preflight of the binary refuses an
+      encrypted entry, and the `Upstream` task lifts that refusal.
 - [ ] `[[forward]]` refuses an encrypted entry in `to`, with a test.
 - [ ] The check that no forwarder points at this machine compares against `tls_listen` as well
       (needs `tls_listen` from file 01).

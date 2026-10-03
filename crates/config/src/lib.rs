@@ -35,7 +35,7 @@ pub use command::{
 // Re-exported so a caller that builds a command does not need `ariadne-core`
 // for one enum. There stays one definition of it.
 pub use ariadne_core::Clients;
-pub use ariadne_core::{ChangeOrigin, CommandId};
+pub use ariadne_core::{ChangeOrigin, CommandId, Forwarder};
 pub use blocking::Blocking;
 pub use defaults::ConfigFile;
 pub use error::ConfigError;
