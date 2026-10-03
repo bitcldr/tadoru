@@ -187,7 +187,8 @@ const NODE: &str = r#"#: node.toml - what this machine does.
 # quic_max_streams = 100
 
 #: How many connection attempts wait for a QUIC listener to take them. Past it,
-#: an attempt is refused at once. 16 to 4096.
+#: a new attempt is dropped with no answer, and the client sends it again. 16
+#: to 4096.
 
 # quic_backlog = 256
 

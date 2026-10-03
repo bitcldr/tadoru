@@ -15,7 +15,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::Duration;
 
-use metrics::counter;
+use metrics::{counter, gauge};
 use pipeline::{DnsService, telemetry};
 use quinn::crypto::rustls::{NoInitialCipherSuite, QuicServerConfig};
 use rustls::sign::CertifiedKey;
@@ -316,11 +316,29 @@ pub fn bind(address: SocketAddr) -> io::Result<Bound> {
     Ok(Bound { address, socket })
 }
 
-/// One connection's place in the budget of its endpoint and in its client's cap. Both come back
-/// when it drops, which is when the task of the connection ends or is cancelled.
+/// One connection's place in the budget of its endpoint, in its client's cap, and in the gauge of
+/// open connections. All three come back when it drops, which is when the task of the connection
+/// ends or is cancelled. A decrement written after an await would be skipped by a cancel.
 pub struct Admission {
     _slot: OwnedSemaphorePermit,
     _client: pipeline::rate::Permit,
+    _open: Open,
+}
+
+/// One connection in `dns_quic_connections_open`, under the label of its protocol.
+struct Open(Protocol);
+
+impl Open {
+    fn new(protocol: Protocol) -> Self {
+        gauge!(telemetry::QUIC_CONNECTIONS, "protocol" => protocol.label()).increment(1.0);
+        Self(protocol)
+    }
+}
+
+impl Drop for Open {
+    fn drop(&mut self) {
+        gauge!(telemetry::QUIC_CONNECTIONS, "protocol" => self.0.label()).decrement(1.0);
+    }
 }
 
 /// One handshake in progress. The count goes down when it drops, however the handshake ends.
@@ -445,6 +463,7 @@ pub(crate) async fn accept_loop<F, Fut>(
             let admission = Admission {
                 _slot: slot,
                 _client: permit,
+                _open: Open::new(protocol),
             };
             serve(connection, admission).await;
         });
@@ -828,5 +847,33 @@ mod tests {
             tally.of(telemetry::QUIC_HANDSHAKE_FAILURES, "reason", "protocol"),
             2
         );
+    }
+
+    /// A connection counts in `dns_quic_connections_open` from its handshake to its end.
+    #[test]
+    fn an_open_connection_counts_in_the_gauge() {
+        let tally = testing::Tally::default();
+        counted(&tally, async {
+            let (address, root) = serving(Limits::SERVED, DnsService::new());
+            let open = |tally: &testing::Tally| {
+                tally.gauge(telemetry::QUIC_CONNECTIONS, "protocol", "doq")
+            };
+            let connection = connect(&root, address).await.unwrap();
+            for _ in 0..50 {
+                if open(&tally) == 1.0 {
+                    break;
+                }
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+            assert_eq!(open(&tally), 1.0);
+            connection.close(quinn::VarInt::from_u32(0), b"");
+            for _ in 0..50 {
+                if open(&tally) == 0.0 {
+                    break;
+                }
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+            assert_eq!(open(&tally), 0.0);
+        });
     }
 }

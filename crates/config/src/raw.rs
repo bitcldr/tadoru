@@ -94,8 +94,8 @@ pub struct Node {
     /// How many queries or requests one QUIC connection can have open at once. A client that
     /// wants more waits for one to finish. 1 to 1000, and 100 by default.
     pub quic_max_streams: Option<u32>,
-    /// How many connection attempts wait for a QUIC listener to take them. Past it, an attempt is
-    /// refused at once. 16 to 4096, and 256 by default.
+    /// How many connection attempts wait for a QUIC listener to take them. Past it, a new attempt
+    /// is dropped with no answer, and the client sends it again. 16 to 4096, and 256 by default.
     pub quic_backlog: Option<u32>,
     /// Which clients this server resolves for. An address or a subnet per entry, and a query
     /// from anywhere else is answered REFUSED. The default is loopback and the private ranges.

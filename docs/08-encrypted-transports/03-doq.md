@@ -201,8 +201,10 @@ endpoint configuration that the phase plan asks for.
   phone asks again a few seconds later, and a short timeout makes it pay a new handshake.
 - The streams per connection are 100, which is `MAX_IN_FLIGHT` of `tcp.rs`. QUIC flow control
   holds the client to this number, so a client that wants more waits, and no queue grows.
-- The backlog is the `max_incoming` limit of quinn. Past it, quinn refuses a new attempt before
-  the accept loop sees it.
+- The backlog is the `max_incoming` limit of quinn. Past it, quinn drops a new attempt before the
+  accept loop sees it. It sends no CONNECTION_REFUSED, because deriving the keys of an Initial to
+  refuse it costs work under load, and it counts nothing (quinn-proto 0.11, `endpoint.rs`). The
+  client sends its Initial again.
 
 Rejected: no tuning entries, with fixed numbers as feature 01 chose. The idle timeout of QUIC is
 announced to the client, and clients differ more than TCP clients do. An operator who sees a phone
@@ -413,14 +415,19 @@ endpoints. It uses DDR (Discovery of Designated Resolvers,
 The certificate entry of feature 01 covers the QUIC listeners, because they read the same
 certificate. Four metrics:
 
-- `dns_quic_connections_open`, a gauge, with a `protocol` label: `doq` or `h3`.
-- `dns_quic_connections_refused_total`, a counter, with a `reason` label: `budget`, `client` or
-  `backlog`. A Retry is not a refusal, and `dns_quic_retries_total` counts it.
+- `dns_quic_connections_open`, a gauge, with a `protocol` label: `doq` or `h3`. A connection
+  counts from its admission, after the handshake and the client's permit, to its end. One that
+  step 5 refuses closes at once and never counts.
+- `dns_quic_connections_refused_total`, a counter, with a `reason` label: `budget` or `client`. A
+  Retry is not a refusal, and `dns_quic_retries_total` counts it. The plan had a `backlog` reason
+  too. quinn drops an attempt past the backlog before this server sees it, and counts nothing, so
+  no metric can hold it.
 - `dns_quic_handshake_failures_total`, a counter, with a `reason` label: `timeout` or `protocol`.
 - `dns_quic_protocol_errors_total`, a counter, with a `reason` label: `message_id`, `length` and
   `fin`.
 
-`dns_https_responses_total` of feature 02 gains a `version` label, with the value `3` for DoH3.
+`dns_https_responses_total` of feature 02 gains a `version` label: `1.1`, `2`, or `3` for DoH3.
+The fixed 403 of a proxy listener is an HTTP/1.1 response, so it counts as `1.1`.
 
 ### The descriptor budget
 
@@ -528,10 +535,13 @@ each, the budget allows 100000 queries in flight. The rate limits of
       `https_listen` sends it: a plain listener serves a proxy, and the proxy decides what its
       clients are told. The lifetime is one day (`ma=86400`). One test holds the header case by
       case on both versions, and one holds it through a revision of the listener set.
-- [ ] The four metrics, and the `version` label on `dns_https_responses_total` (needs that metric
+- [x] The four metrics, and the `version` label on `dns_https_responses_total` (needs that metric
       from file 02). The refusals of `budget` and `client`, the Retry count and the handshake
-      failures landed with the accept loop, and the protocol errors with `doq.rs`. The gauge and
-      the `backlog` refusal are left.
+      failures landed with the accept loop, and the protocol errors with `doq.rs`. The gauge
+      landed here, held by `quic::Admission`, so a cancelled connection counts down as well. The
+      `backlog` refusal is gone: quinn drops an attempt past the backlog and counts nothing. The
+      manual said such an attempt is refused at once, and now says it is dropped. Tests hold the
+      gauge up and down, and the version label of HTTP/1.1, HTTP/2 and HTTP/3.
 - [ ] The packaging test counts a QUIC address as one descriptor.
 - [ ] `manual/encrypted-dns.md` gains a DoQ part and a DoH3 part: the five entries, the router
       forward of UDP 853 and UDP 443, and what the three tuning entries change (needs the page

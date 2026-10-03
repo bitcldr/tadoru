@@ -169,7 +169,7 @@ async fn read_body(stream: &mut Stream) -> Option<Vec<u8>> {
 /// RFC 9114 section 4.1 then lets the server stop reading with `H3_NO_ERROR`, so no stream stays
 /// half open. Where the request ended already, the stop changes nothing.
 async fn send(stream: &mut Stream, response: Response<Full<Bytes>>) {
-    count(response.status());
+    count(response.status(), http::Version::HTTP_3);
     let _ = tokio::time::timeout(WRITE_TIMEOUT, write(stream, response)).await;
     stream.stop_sending(h3::error::Code::H3_NO_ERROR);
 }
@@ -410,6 +410,33 @@ mod tests {
                     if close.error_code == Protocol::Http3.excessive_load()
             ),
             "{closed:?}"
+        );
+    }
+
+    /// A response over HTTP/3 counts under `version="3"`.
+    #[test]
+    fn a_response_counts_under_version_three() {
+        let tally = testing::Tally::default();
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        metrics::with_local_recorder(&tally, || {
+            runtime.block_on(async {
+                let (address, root) = serving();
+                let mut send = client(address, root).await;
+                let uri = format!("https://example.test/dns-query?dns={}", encoded(&query()));
+                let (response, _) = ask(&mut send, Request::get(uri).body(()).unwrap(), None).await;
+                assert_eq!(response.status(), StatusCode::OK);
+            });
+        });
+        assert_eq!(
+            tally.of(pipeline::telemetry::HTTPS_RESPONSES, "version", "3"),
+            1
+        );
+        assert_eq!(
+            tally.of(pipeline::telemetry::HTTPS_RESPONSES, "status", "200"),
+            1
         );
     }
 }
