@@ -1,30 +1,27 @@
+# Editors and the operating system.
+.DS_Store
+.idea
+
 # Build output.
 /target
-**/*.rs.bk
 # Each fuzz workspace under crates/*/fuzz/ ignores its own target, corpus and artifacts.
 
 # A development run of the server: its storage roots, when nothing moves them elsewhere, and the
-# archive and passphrase file of a backup made by hand (manual/backup.md).
+# passphrase file of a backup made by hand (manual/backup.md).
 /data
 ariadne/data
-*.tar.gz
 passphrase
 
 # Benchmarks and profiling. Python leaves __pycache__ beside bench/queries.py the first time
-# anything imports it. A profiler drops its output where it was started: bench/profile.sh writes
-# into its scratch directory, and a run by hand from the root does not.
+# anything imports it. flamegraph run by hand writes where it starts: flamegraph.svg, with
+# cargo-flamegraph.trace from xctrace on macOS, or perf.data from perf on Linux. perf renames the
+# file of the run before to perf.data.old. bench/profile.sh writes into its scratch directory.
 __pycache__/
-/cargo-flamegraph.trace
-/perf.data
-/perf.data.old
 /flamegraph.svg
+/cargo-flamegraph.trace
+/perf.data*
 
 # Instructions and settings for coding agents. They stay on the machine that uses them.
 AGENTS.md
-CLAUDE.md
-CLAUDE.local.md
+CLAUDE*.md
 .claude/
-
-# Editors and the operating system.
-.idea
-.DS_Store
