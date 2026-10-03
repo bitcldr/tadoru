@@ -716,14 +716,16 @@ The `protocol` label of the existing upstream metrics now also reads `tls`, `htt
       The written and abandoned entries of the next task came here too, with a test that a
       written query keeps its ID until its late answer, because a freed ID let a late answer reach
       a newer query with the same question. The drain at 16 and the write limit stay with it.
-- [ ] `dot.rs` rules for a query that stops waiting, each with a test under
+- [x] `dot.rs` rules for a query that stops waiting, each with a test under
       `tokio::time::pause`. A timeout frees a queued ID and sends nothing. A drop in the middle of
       a write leaves the next frame whole. 16 abandoned entries drain the
       connection. A blocked writer with 99 cancelled queued frames frees their IDs, and a new query
       gets an entry. A write past `upstream_timeout_ms` closes the connection. A test runs the
       client over `tokio::io::duplex` with a small buffer and a peer that stops reading.
       `write_all` returns, `flush` blocks, no frame follows, and the connection closes at the
-      deadline.
+      deadline. The connection takes any stream, so the tests run it over `tokio::io::duplex`,
+      and `Dot::new` takes the write limit. A query that finds its connection closed or draining
+      sent nothing, so it moves to a new connection once, apart from the one resend.
 - [ ] `client.rs` sends no case-randomized name and no plain TCP escalation to an encrypted
       upstream. A test holds that a case mismatch over TLS sends nothing over plain TCP.
 - [ ] `doh.rs`: POST, ID 0, the headers, the status and type checks, the `Age` adjustment, and the
