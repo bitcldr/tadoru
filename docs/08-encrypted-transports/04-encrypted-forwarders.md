@@ -655,8 +655,12 @@ The `protocol` label of the existing upstream metrics now also reads `tls`, `htt
 
 ## Tasks
 
-- [ ] `ariadne_core::Forwarder` and `EncryptedForwarder`, with tests that each constructor holds
-      its invariants. The constructor refuses port 53 for `Tls` and `Quic`.
+- [x] `ariadne_core::Forwarder` and `EncryptedForwarder`, with tests that each constructor holds
+      its invariants. The constructor refuses port 53 for `Tls` and `Quic`. It also refuses port 0,
+      no address, more than 8, and one address twice. The name and the path are newtypes with
+      private fields: `PeerName::parse` reads a host name in lower case, in its ASCII form, or an
+      IP address, and `UrlPath::parse` holds an HTTPS path to `/` first and no query. So no caller
+      builds an entry that breaks a rule.
 - [ ] `config` reads the encrypted forms of `forwarders`, with a test for each of the eight
       refusals. `tls://dns.example.net:53` and `quic://dns.example.net:53` are refused, and
       `https://dns.example.net:53/dns-query` is not. `Resolving::Forward` holds `Vec<Forwarder>`.
