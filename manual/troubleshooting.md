@@ -371,6 +371,39 @@ curl -s http://127.0.0.1:9153/metrics | grep dns_https_responses_total
 A request that is not HTTP at all gets its answer from the HTTP library, and the counter does not
 count it.
 
+## A QUIC listener the server will not take
+
+`quic_listen` and `http3_listen` are refused for these reasons, and the message names the setting:
+
+```
+node.toml, setting quic_listen: 192.168.1.2:53 is on port 53, which carries plain DNS. DNS over QUIC takes another port, 853 by default
+node.toml, setting quic_listen: 192.168.1.2:5300 is also in listen, and one UDP port serves one protocol
+node.toml, setting http3_listen: 192.168.1.2:853 is also in quic_listen, and one UDP port serves one protocol
+node.toml, setting quic_listen: names an address, and DNS over QUIC needs a certificate. Name tls_certificate_file and tls_private_key_file
+node.toml, setting http3_listen: names an address, and DNS over HTTP/3 needs a certificate. Name tls_certificate_file and tls_private_key_file
+```
+
+- Port 53 is for plain DNS, so move DoQ to another port, 853 by default.
+- `listen` holds UDP on each of its addresses, so a QUIC list cannot share an address and port with
+  it. The two QUIC lists cannot share one either. An address and port in `tls_listen` or
+  `https_listen` is fine, because those are TCP.
+- Both lists need the certificate files of DNS over TLS.
+
+A list that passes these checks can still fail to bind, where another program holds the UDP port:
+
+```
+cannot listen on 192.168.1.2:853 over QUIC: Address already in use (os error 98)
+```
+
+Find the program with `sudo ss -ulpn 'sport = :853'`, or `lsof -iUDP:853` on macOS. The revision is
+refused, and the one before it keeps serving.
+
+The three numbers are refused outside their ranges, as any setting is. For example:
+
+```
+node.toml, setting quic_idle_timeout_seconds: 4 seconds is outside 5 to 300 seconds
+```
+
 ## A forwarded suffix that answers nothing
 
 Every name under one suffix answers SERVFAIL, and the rest of DNS works. The destination of that
