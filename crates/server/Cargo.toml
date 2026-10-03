@@ -37,6 +37,8 @@ dns-proto.workspace = true
 # DNS over QUIC and DNS over HTTP/3: the QUIC endpoint, with the TLS of `rustls` inside its
 # handshake (ADR-001 names quinn).
 quinn.workspace = true
+h3.workspace = true
+h3-quinn.workspace = true
 
 [dev-dependencies]
 # The query log, for the test that a proxy's client reaches its row.

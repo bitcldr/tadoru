@@ -118,6 +118,11 @@ rustls-native-certs = "0.8"
 # QUIC for DNS over QUIC and DNS over HTTP/3 (ADR-001 names quinn). No default features, so
 # `ring` stays the one crypto provider and no platform verifier or logging bridge comes in.
 quinn = { version = "0.11", default-features = false, features = ["runtime-tokio", "rustls-ring"] }
+# HTTP/3 over quinn, for DNS over HTTPS on HTTP/3 (ADR-001 names h3). Both are still at 0.0, where
+# every release can break the API, so a caret already holds each to the one version. The HTTP/3
+# tests hold their behavior.
+h3 = "0.0.8"
+h3-quinn = { version = "0.0.10", default-features = false }
 # The DNSSEC signature check and the DS digest (ADR-046,
 # `07-dnssec-validation/02-signature-validation.md`). The version `rustls` locks, so the build holds
 # one ring. `crates/resolver/src/crypto.rs` is the only file that names it.

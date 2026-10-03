@@ -20,6 +20,7 @@ use pipeline::telemetry;
 use tracing::{debug, warn};
 
 pub mod doq;
+pub mod http3;
 pub mod https;
 pub mod quic;
 pub mod tcp;
