@@ -10,14 +10,6 @@
 //! This module works on the bytes of a message. The caller writes the query and reads the answer,
 //! with the same checks that a TCP answer passes.
 
-#![cfg_attr(
-    not(test),
-    allow(
-        dead_code,
-        reason = "the client of the next task sends its queries here"
-    )
-)]
-
 use std::collections::HashMap;
 use std::net::SocketAddr;
 use std::sync::{Arc, Mutex, MutexGuard};
@@ -58,26 +50,25 @@ pub(crate) struct Answer {
 pub(crate) struct Dot {
     tls: TlsConnector,
     pool: Pool<DotConnection>,
-    /// How long the write of one frame can take, which is `upstream_timeout_ms`.
-    write_limit: Duration,
 }
 
 impl Dot {
-    /// DNS over TLS on `client`, the DoT client of `TlsClients`, where the write of one frame
-    /// can take `write_limit`. This starts the task that closes idle connections, so it needs a
-    /// tokio runtime.
-    pub(crate) fn new(client: Arc<ClientConfig>, write_limit: Duration) -> Self {
+    /// DNS over TLS on `client`, the DoT client of `TlsClients`. This starts the task that
+    /// closes idle connections, so it needs a tokio runtime.
+    pub(crate) fn new(client: Arc<ClientConfig>) -> Self {
         let pool = Pool::default();
         pool.sweep_every(SWEEP_EVERY);
         Self {
             tls: TlsConnector::from(client),
             pool,
-            write_limit,
         }
     }
 
     /// Send `query`, a whole DNS message, to `address`, and wait for its answer until `deadline`.
-    /// The ID of `query` does not matter, because the connection writes its own.
+    /// The ID of `query` does not matter, because the connection writes its own. The write of its
+    /// frame can take `write_limit`, which is `upstream_timeout_ms`. The limit travels with each
+    /// frame rather than with the connection, because the pool outlives a revision that changes
+    /// it.
     ///
     /// The server can close a connection at any time. A query that loses a connection which
     /// answered before goes again once, on a new connection, so a server that closes an idle
@@ -88,6 +79,7 @@ impl Dot {
         address: &UpstreamAddress,
         query: &[u8],
         deadline: Instant,
+        write_limit: Duration,
     ) -> Result<Answer, UpstreamError> {
         let target = address.socket();
         // A message is at least a header, and the length prefix holds 65535 bytes at most.
@@ -129,17 +121,11 @@ impl Dot {
                     // `open` reads the rules of the pool once it runs, in its own task. The pool
                     // calls this function under its lock, so a read here would wait on itself.
                     .get(&key, deadline, || {
-                        open(
-                            self.tls.clone(),
-                            target,
-                            name.clone(),
-                            self.pool.clone(),
-                            self.write_limit,
-                        )
+                        open(self.tls.clone(), target, name.clone(), self.pool.clone())
                     })
                     .await
                     .map_err(|error| refused(target, error))?;
-                match pooled.connection.ask(query, length).await {
+                match pooled.connection.ask(query, length, write_limit).await {
                     Ok(answer) => return Ok(answer),
                     Err(Refusal::Busy) => return Err(UpstreamError::Busy { address: target }),
                     Err(Refusal::Closed) => {
@@ -184,7 +170,6 @@ async fn open(
     target: SocketAddr,
     name: ServerName<'static>,
     pool: Pool<DotConnection>,
-    write_limit: Duration,
 ) -> Result<(DotConnection, SocketAddr), UpstreamError> {
     let rules = pool.rules();
     let stream = connect(target, rules.local())
@@ -206,7 +191,7 @@ async fn open(
         "resumed" => if resumed { "true" } else { "false" },
     )
     .increment(1);
-    Ok((DotConnection::start(stream, write_limit), local))
+    Ok((DotConnection::start(stream), local))
 }
 
 /// The error of a failed handshake: `Certificate` where rustls refused the certificate, and
@@ -240,11 +225,13 @@ enum Refusal {
     Lost { served: bool },
 }
 
-/// One frame for the writer: the length prefix and the message, with the ID of `entry`.
+/// One frame for the writer: the length prefix and the message, with the ID of `entry`, and how
+/// long its write can take.
 struct Frame {
     id: u16,
     entry: u64,
     bytes: Vec<u8>,
+    limit: Duration,
 }
 
 /// A query that waits on the connection.
@@ -325,12 +312,11 @@ struct Handle {
 }
 
 impl DotConnection {
-    /// Start the writer task and the reader task of `stream`, where the write of one frame can
-    /// take `write_limit`.
+    /// Start the writer task and the reader task of `stream`.
     ///
     /// The writer ends once every handle dropped, or once the connection closes, and it stops
     /// the reader then. So the stream closes when the writer ends.
-    fn start<S>(stream: S, write_limit: Duration) -> Self
+    fn start<S>(stream: S) -> Self
     where
         S: AsyncRead + AsyncWrite + Send + 'static,
     {
@@ -339,21 +325,21 @@ impl DotConnection {
         // The channel holds as many frames as the map holds queries.
         let (frames, queued) = mpsc::channel(MOST_PENDING);
         let reader = tokio::spawn(read_answers(read, Arc::clone(&shared))).abort_handle();
-        tokio::spawn(write_frames(
-            write,
-            queued,
-            Arc::clone(&shared),
-            reader,
-            write_limit,
-        ));
+        tokio::spawn(write_frames(write, queued, Arc::clone(&shared), reader));
         Self {
             inner: Arc::new(Handle { frames, shared }),
         }
     }
 
     /// Send `query`, of `length` bytes, on this connection and wait for its answer, with no
-    /// deadline. The caller holds the deadline. A query that stops waiting takes its entry out.
-    async fn ask(&self, query: &[u8], length: u16) -> Result<Answer, Refusal> {
+    /// deadline. The caller holds the deadline. The write of its frame can take `write_limit`. A
+    /// query that stops waiting takes its entry out.
+    async fn ask(
+        &self,
+        query: &[u8],
+        length: u16,
+        write_limit: Duration,
+    ) -> Result<Answer, Refusal> {
         let (answer, waiting) = oneshot::channel();
         let (id, number, served) = {
             let mut waiting = self.inner.shared.lock();
@@ -398,6 +384,7 @@ impl DotConnection {
             id,
             entry: number,
             bytes,
+            limit: write_limit,
         };
         match self.inner.frames.try_send(frame) {
             Ok(()) => {}
@@ -455,7 +442,7 @@ impl Drop for Leaving<'_> {
 /// The writer task: write each frame whose query still waits, until every handle dropped or the
 /// connection closes. Then send close_notify and stop the reader, so the stream closes.
 ///
-/// A write is `write_all` and then `flush`, under one limit of `write_limit`. `write_all` can
+/// A write is `write_all` and then `flush`, under the one limit that its frame carries. `write_all` can
 /// return while the bytes still wait in the TLS layer, so a limit on it alone misses a peer that
 /// stopped reading. A write past the limit closes the connection, and every query on it fails.
 /// That close, a failed write, and a close in the middle of a write send no close_notify, because
@@ -465,7 +452,6 @@ async fn write_frames<S: AsyncWrite>(
     mut frames: mpsc::Receiver<Frame>,
     shared: Arc<Shared>,
     reader: tokio::task::AbortHandle,
-    write_limit: Duration,
 ) {
     loop {
         let frame = tokio::select! {
@@ -497,7 +483,7 @@ async fn write_frames<S: AsyncWrite>(
         let written = tokio::select! {
             biased;
             () = shared.stop.notified() => None,
-            written = tokio::time::timeout(write_limit, written) => Some(written),
+            written = tokio::time::timeout(frame.limit, written) => Some(written),
         };
         if !matches!(written, Some(Ok(Ok(())))) {
             shared.close(&mut shared.lock());
@@ -544,7 +530,7 @@ async fn read_answers<S: AsyncRead>(mut stream: ReadHalf<S>, shared: Arc<Shared>
 
 #[cfg(test)]
 #[allow(clippy::unwrap_used, clippy::expect_used)]
-mod tests {
+pub(crate) mod tests {
     use std::time::Duration;
 
     use rustls::RootCertStore;
@@ -557,22 +543,24 @@ mod tests {
     use crate::TlsClients;
     use crate::upstream::Upstream;
 
-    const NAME: &str = "dns.example.test";
+    pub(crate) const NAME: &str = "dns.example.test";
 
     /// The write limit of the tests, the default of `upstream_timeout_ms`.
     const LIMIT: Duration = Duration::from_secs(2);
 
     /// A DoT server on loopback. Each connection it accepts, after the handshake, arrives on
     /// `streams`, and the test answers on it by hand.
-    struct Peer {
-        address: UpstreamAddress,
-        roots: RootCertStore,
-        streams: mpsc::UnboundedReceiver<ServerStream<TcpStream>>,
+    pub(crate) struct Peer {
+        pub(crate) address: UpstreamAddress,
+        pub(crate) roots: RootCertStore,
+        pub(crate) streams: mpsc::UnboundedReceiver<ServerStream<TcpStream>>,
+        /// Every TCP connection it accepted, with a handshake or without one.
+        pub(crate) accepted: Arc<std::sync::atomic::AtomicUsize>,
     }
 
     /// A server whose certificate holds `holds`. The client asks for [`NAME`] and trusts that
     /// certificate as a root.
-    async fn peer(holds: &str) -> Peer {
+    pub(crate) async fn peer(holds: &str) -> Peer {
         let key = rcgen::KeyPair::generate().unwrap();
         let mut params = rcgen::CertificateParams::new(vec![holds.to_owned()]).unwrap();
         params.distinguished_name = rcgen::DistinguishedName::new();
@@ -593,8 +581,11 @@ mod tests {
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let socket = listener.local_addr().unwrap();
         let (sender, streams) = mpsc::unbounded_channel();
+        let accepted = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let counting = Arc::clone(&accepted);
         tokio::spawn(async move {
             while let Ok((stream, _)) = listener.accept().await {
+                counting.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
                 // A refused handshake ends here, and the next connection is served.
                 if let Ok(stream) = acceptor.accept(stream).await {
                     let _ = sender.send(stream);
@@ -607,6 +598,7 @@ mod tests {
             address: upstream.addresses()[0].clone(),
             roots,
             streams,
+            accepted,
         }
     }
 
@@ -621,7 +613,7 @@ mod tests {
     }
 
     fn dot(roots: RootCertStore) -> Dot {
-        Dot::new(Arc::clone(TlsClients::new(roots).unwrap().dot()), LIMIT)
+        Dot::new(Arc::clone(TlsClients::new(roots).unwrap().dot()))
     }
 
     /// A query for `q<n>.example. A`, with ID 0. The connection writes its own.
@@ -634,7 +626,7 @@ mod tests {
         bytes
     }
 
-    async fn read_frame<S: AsyncRead + Unpin>(stream: &mut S) -> Option<Vec<u8>> {
+    pub(crate) async fn read_frame<S: AsyncRead + Unpin>(stream: &mut S) -> Option<Vec<u8>> {
         let mut prefix = [0u8; 2];
         stream.read_exact(&mut prefix).await.ok()?;
         let mut bytes = vec![0u8; usize::from(u16::from_be_bytes(prefix))];
@@ -643,7 +635,7 @@ mod tests {
     }
 
     /// Send `bytes` back as the answer. The test server echoes each query.
-    async fn write_frame<S: AsyncWrite + Unpin>(stream: &mut S, bytes: &[u8]) {
+    pub(crate) async fn write_frame<S: AsyncWrite + Unpin>(stream: &mut S, bytes: &[u8]) {
         let length = u16::try_from(bytes.len()).unwrap();
         stream.write_all(&length.to_be_bytes()).await.unwrap();
         stream.write_all(bytes).await.unwrap();
@@ -681,7 +673,7 @@ mod tests {
             let address = peer.address.clone();
             asking.spawn(async move {
                 let query = query(n);
-                (dot.ask(&address, &query, soon()).await, query)
+                (dot.ask(&address, &query, soon(), LIMIT).await, query)
             });
         }
         let mut stream = within(peer.streams.recv()).await.unwrap();
@@ -720,12 +712,9 @@ mod tests {
         let mut peer = peer(NAME).await;
         // Two pools on one client: each connects once, and the session cache is the client's.
         let client = Arc::clone(TlsClients::new(peer.roots.clone()).unwrap().dot());
-        for dot in [
-            Dot::new(Arc::clone(&client), LIMIT),
-            Dot::new(client, LIMIT),
-        ] {
+        for dot in [Dot::new(Arc::clone(&client)), Dot::new(client)] {
             let query = query(1);
-            let asking = dot.ask(&peer.address, &query, soon());
+            let asking = dot.ask(&peer.address, &query, soon(), LIMIT);
             let serving = async {
                 let mut stream = peer.streams.recv().await.unwrap();
                 let frame = read_frame(&mut stream).await.unwrap();
@@ -757,9 +746,15 @@ mod tests {
     async fn a_certificate_for_another_name_is_refused() {
         let mut peer = peer("other.example.test").await;
         let dot = dot(peer.roots.clone());
-        let error = dot.ask(&peer.address, &query(1), soon()).await.unwrap_err();
+        let error = dot
+            .ask(&peer.address, &query(1), soon(), LIMIT)
+            .await
+            .unwrap_err();
         assert_eq!(error.label(), "certificate", "{error}");
-        let error = dot.ask(&peer.address, &query(2), soon()).await.unwrap_err();
+        let error = dot
+            .ask(&peer.address, &query(2), soon(), LIMIT)
+            .await
+            .unwrap_err();
         assert_eq!(error.label(), "down", "{error}");
         assert!(
             peer.streams.try_recv().is_err(),
@@ -781,7 +776,8 @@ mod tests {
         };
         let first = query(1);
         let (answer, mut stream) =
-            within(async { tokio::join!(dot.ask(&peer.address, &first, soon()), serving) }).await;
+            within(async { tokio::join!(dot.ask(&peer.address, &first, soon(), LIMIT), serving) })
+                .await;
         assert_echo(&answer.unwrap(), &first);
         stream.shutdown().await.unwrap();
         drop(stream);
@@ -811,7 +807,8 @@ mod tests {
             stream
         };
         let (answer, _stream) =
-            within(async { tokio::join!(dot.ask(&peer.address, &second, soon()), serving) }).await;
+            within(async { tokio::join!(dot.ask(&peer.address, &second, soon(), LIMIT), serving) })
+                .await;
         assert_echo(&answer.unwrap(), &second);
     }
 
@@ -828,7 +825,8 @@ mod tests {
         };
         let first = query(1);
         let (answer, ()) =
-            within(async { tokio::join!(dot.ask(&peer.address, &first, soon()), serving) }).await;
+            within(async { tokio::join!(dot.ask(&peer.address, &first, soon(), LIMIT), serving) })
+                .await;
         // A second send would wait on a connection that nobody answers, and end with `timeout`.
         assert_eq!(answer.unwrap_err().label(), "connection_lost");
     }
@@ -847,7 +845,8 @@ mod tests {
         };
         let shortly = Instant::now() + Duration::from_millis(500);
         let (answer, (mut stream, frame)) =
-            within(async { tokio::join!(dot.ask(&peer.address, &first, shortly), serving) }).await;
+            within(async { tokio::join!(dot.ask(&peer.address, &first, shortly, LIMIT), serving) })
+                .await;
         assert_eq!(answer.unwrap_err().label(), "timeout");
 
         let connection = dot
@@ -886,7 +885,8 @@ mod tests {
             write_frame(&mut stream, &frame).await;
         };
         let (answer, ()) =
-            within(async { tokio::join!(dot.ask(&peer.address, &second, soon()), serving) }).await;
+            within(async { tokio::join!(dot.ask(&peer.address, &second, soon(), LIMIT), serving) })
+                .await;
         assert_echo(&answer.unwrap(), &second);
     }
 
@@ -899,22 +899,28 @@ mod tests {
         for _ in 0..MOST_PENDING {
             let dot = dot.clone();
             let address = peer.address.clone();
-            asking.spawn(async move { dot.ask(&address, &query(1), soon()).await });
+            asking.spawn(async move { dot.ask(&address, &query(1), soon(), LIMIT).await });
         }
         let mut stream = within(peer.streams.recv()).await.unwrap();
         for _ in 0..MOST_PENDING {
             read_frame(&mut stream).await.unwrap();
         }
-        let error = dot.ask(&peer.address, &query(2), soon()).await.unwrap_err();
+        let error = dot
+            .ask(&peer.address, &query(2), soon(), LIMIT)
+            .await
+            .unwrap_err();
         assert_eq!(error.label(), "busy", "{error}");
         asking.abort_all();
     }
 
     /// A connection over an in-memory pipe that holds `buffer` bytes, and the end of the peer.
-    fn piped(buffer: usize, write_limit: Duration) -> (DotConnection, DuplexStream) {
+    fn piped(buffer: usize) -> (DotConnection, DuplexStream) {
         let (client, server) = tokio::io::duplex(buffer);
-        (DotConnection::start(client, write_limit), server)
+        (DotConnection::start(client), server)
     }
+
+    /// A write limit that no test reaches but the one that tests it.
+    const SLOW: Duration = Duration::from_secs(100);
 
     /// A query of `length` bytes. A frame of it fills a small pipe, and the writer then blocks.
     fn padded(n: u8, length: usize) -> Vec<u8> {
@@ -927,10 +933,19 @@ mod tests {
         connection: &DotConnection,
         query: Vec<u8>,
     ) -> tokio::task::JoinHandle<Result<Answer, Refusal>> {
+        send_limited(connection, query, SLOW)
+    }
+
+    /// The same, where the write of the frame can take `limit`.
+    fn send_limited(
+        connection: &DotConnection,
+        query: Vec<u8>,
+        limit: Duration,
+    ) -> tokio::task::JoinHandle<Result<Answer, Refusal>> {
         let connection = connection.clone();
         tokio::spawn(async move {
             let length = u16::try_from(query.len()).unwrap();
-            connection.ask(&query, length).await
+            connection.ask(&query, length, limit).await
         })
     }
 
@@ -943,7 +958,7 @@ mod tests {
         let connection = connection.clone();
         tokio::spawn(async move {
             let length = u16::try_from(query.len()).unwrap();
-            tokio::time::timeout(after, connection.ask(&query, length))
+            tokio::time::timeout(after, connection.ask(&query, length, SLOW))
                 .await
                 .ok()
         })
@@ -969,7 +984,7 @@ mod tests {
     /// and its frame never goes out.
     #[tokio::test(start_paused = true)]
     async fn a_timeout_frees_a_queued_id_and_sends_nothing() {
-        let (connection, mut peer) = piped(64, Duration::from_secs(10));
+        let (connection, mut peer) = piped(64);
         let blocking = padded(1, 300);
         let _first = send(&connection, blocking.clone());
         until(&connection, |waiting| {
@@ -1001,7 +1016,7 @@ mod tests {
     /// frame follows whole.
     #[tokio::test(start_paused = true)]
     async fn a_drop_in_the_middle_of_a_write_leaves_the_next_frame_whole() {
-        let (connection, mut peer) = piped(64, Duration::from_secs(10));
+        let (connection, mut peer) = piped(64);
         let first = padded(1, 300);
         let dropped = send(&connection, first.clone());
         until(&connection, |waiting| {
@@ -1027,7 +1042,7 @@ mod tests {
     /// query, and it closes once the last query that waits on it ends. `answered` says whether
     /// that query ends with its answer or at its deadline.
     async fn drain(answered: bool) {
-        let (connection, mut peer) = piped(64 * 1024, LIMIT);
+        let (connection, mut peer) = piped(64 * 1024);
         let lasting = query(99);
         let last = send_for(&connection, lasting.clone(), Duration::from_secs(5));
         let waits = within(read_frame(&mut peer)).await.unwrap();
@@ -1055,7 +1070,7 @@ mod tests {
             "closed while a query waited"
         );
         let refused = connection
-            .ask(&query(50), u16::try_from(query(50).len()).unwrap())
+            .ask(&query(50), u16::try_from(query(50).len()).unwrap(), SLOW)
             .await;
         assert!(
             matches!(refused, Err(Refusal::Closed)),
@@ -1089,7 +1104,7 @@ mod tests {
     /// frees their IDs. A new query then gets an entry.
     #[tokio::test(start_paused = true)]
     async fn a_blocked_writer_with_cancelled_frames_frees_their_ids() {
-        let (connection, _peer) = piped(64, Duration::from_secs(100));
+        let (connection, _peer) = piped(64);
         let _blocking = send(&connection, padded(1, 300));
         until(&connection, |waiting| {
             waiting.entries.values().any(|entry| entry.written)
@@ -1106,6 +1121,31 @@ mod tests {
         assert_eq!(connection.inner.shared.lock().entries.len(), 1);
         let _new = send(&connection, query(200));
         until(&connection, |waiting| waiting.entries.len() == 2).await;
+    }
+
+    /// The write limit is the one of each frame, not the one of the query that opened the
+    /// connection. So a revision that lowers `upstream_timeout_ms` reaches a pooled connection.
+    #[tokio::test(start_paused = true)]
+    async fn each_frame_carries_its_own_write_limit() {
+        let (connection, mut peer) = piped(64);
+        let first = query(1);
+        let answered = send(&connection, first.clone());
+        let frame = within(read_frame(&mut peer)).await.unwrap();
+        write_frame(&mut peer, &frame).await;
+        assert_echo(&answered.await.unwrap().ok().unwrap(), &first);
+
+        // The peer stops reading, and a frame under the shorter limit fills the pipe.
+        let started = Instant::now();
+        let blocked = send_limited(&connection, padded(2, 300), LIMIT);
+        assert!(matches!(
+            within(blocked).await.unwrap(),
+            Err(Refusal::Lost { .. })
+        ));
+        let elapsed = started.elapsed();
+        assert!(
+            elapsed >= LIMIT && elapsed < LIMIT + Duration::from_millis(50),
+            "the connection closed after {elapsed:?}"
+        );
     }
 
     /// A TLS stream to a peer that stops reading, over a small pipe. `write_all` hands the frame
@@ -1143,10 +1183,10 @@ mod tests {
         .await;
         // The peer holds its end open and never reads again.
         let server_end = server_end.unwrap();
-        let connection = DotConnection::start(client.unwrap(), LIMIT);
+        let connection = DotConnection::start(client.unwrap());
 
         let started = Instant::now();
-        let first = send(&connection, padded(1, 300));
+        let first = send_limited(&connection, padded(1, 300), LIMIT);
         until(&connection, |waiting| {
             waiting.entries.values().any(|entry| entry.written)
         })
