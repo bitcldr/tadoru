@@ -15,23 +15,24 @@
 
 use std::net::SocketAddr;
 
+use rustls::pki_types::ServerName;
+
 /// How to speak to an upstream.
 ///
-/// Only [`UpstreamProtocol::Udp`] and [`UpstreamProtocol::Tcp`] work in phase
-/// 02. The rest are here because the address format follows from the protocol,
-/// so adding one later would mean a new field on every caller rather than a new
-/// arm here. Phase 08 fills them in.
+/// A `Copy` enum, because it is a metric label and a key of the latency table. What an encrypted
+/// protocol needs beyond it, the name and the path, sits on [`UpstreamAddress`]
+/// (`08-encrypted-transports/04-encrypted-forwarders.md`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum UpstreamProtocol {
     /// Plain DNS over UDP, port 53 by default.
     Udp,
     /// Plain DNS over TCP, used when an answer does not fit a datagram.
     Tcp,
-    /// DNS over TLS (RFC 7858). Phase 08.
+    /// DNS over TLS (RFC 7858).
     Tls,
-    /// DNS over HTTPS (RFC 8484). Phase 08.
+    /// DNS over HTTPS (RFC 8484).
     Https,
-    /// DNS over QUIC (RFC 9250). Phase 08.
+    /// DNS over QUIC (RFC 9250).
     Quic,
 }
 
@@ -45,12 +46,14 @@ impl UpstreamProtocol {
         }
     }
 
-    /// Can this server speak it yet?
-    ///
-    /// A configured upstream we cannot reach is a configuration error worth
-    /// reporting, not a query-time surprise.
+    /// Whether this build configures it: every arm, since phase 08 names the encrypted ones. The
+    /// client answers `unsupported_protocol` at its dispatch for an arm whose transport has not
+    /// landed yet, so a query to it fails at once rather than waiting for a timeout.
     pub const fn is_supported(self) -> bool {
-        matches!(self, Self::Udp | Self::Tcp)
+        matches!(
+            self,
+            Self::Udp | Self::Tcp | Self::Tls | Self::Https | Self::Quic
+        )
     }
 
     /// A stable label for metrics. Not `Display`: a metric label must not
@@ -72,12 +75,19 @@ impl UpstreamProtocol {
 /// protocols. `cloudflare-dns.com (1.1.1.1:853)` carries both because
 /// connecting to a resolver by hostname alone needs a resolver, which is the
 /// problem this server exists to solve.
+///
+/// The fields are private, and the constructors of [`Upstream`] are the way to make one for an
+/// encrypted protocol. So a TLS, HTTPS or QUIC address always carries the name its certificate
+/// must hold, and an HTTPS one its path (ADR-011).
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct UpstreamAddress {
-    pub socket: SocketAddr,
-    /// The name to expect on the certificate. `None` for UDP and TCP, which
-    /// authenticate nothing. Unused until phase 08.
-    pub server_name: Option<String>,
+    socket: SocketAddr,
+    /// The name to expect on the certificate. `None` for UDP and TCP, which authenticate nothing.
+    /// An IP address is a name here too: the certificate must list it, and no server name goes in
+    /// the handshake.
+    server_name: Option<ServerName<'static>>,
+    /// The URL path of a DoH upstream, such as `/dns-query`. `None` for every other protocol.
+    path: Option<ariadne_core::UrlPath>,
 }
 
 impl UpstreamAddress {
@@ -86,11 +96,30 @@ impl UpstreamAddress {
         Self {
             socket,
             server_name: None,
+            path: None,
         }
+    }
+
+    /// Where to connect.
+    pub fn socket(&self) -> SocketAddr {
+        self.socket
+    }
+
+    /// The name the certificate must hold, or `None` for a plain address.
+    pub fn server_name(&self) -> Option<&ServerName<'static>> {
+        self.server_name.as_ref()
+    }
+
+    /// The URL path of a DoH upstream, or `None` for every other protocol.
+    pub fn path(&self) -> Option<&str> {
+        self.path.as_ref().map(ariadne_core::UrlPath::as_str)
     }
 }
 
 /// One upstream resolver: how to speak to it, and where it lives.
+///
+/// The fields are private. [`Upstream::udp`], [`Upstream::tls`], [`Upstream::https`] and
+/// [`Upstream::quic`] make one, so an encrypted upstream without its name cannot exist.
 ///
 /// The addresses are alternates for one operator, usually a primary and a
 /// secondary. They are separate machines that fail separately, so
@@ -98,8 +127,8 @@ impl UpstreamAddress {
 /// averaging them together.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct Upstream {
-    pub protocol: UpstreamProtocol,
-    pub addresses: Vec<UpstreamAddress>,
+    protocol: UpstreamProtocol,
+    addresses: Vec<UpstreamAddress>,
 }
 
 impl Upstream {
@@ -128,6 +157,68 @@ impl Upstream {
             addresses: addresses.into_iter().map(UpstreamAddress::plain).collect(),
         }
     }
+
+    /// An upstream reached over plain TCP alone, for a test of the stream path.
+    #[cfg(test)]
+    pub(crate) fn tcp(addresses: impl IntoIterator<Item = SocketAddr>) -> Self {
+        Self {
+            protocol: UpstreamProtocol::Tcp,
+            addresses: addresses.into_iter().map(UpstreamAddress::plain).collect(),
+        }
+    }
+
+    /// An upstream reached over DNS over TLS at these addresses, whose certificate holds `name`.
+    pub fn tls(name: ServerName<'static>, addresses: impl IntoIterator<Item = SocketAddr>) -> Self {
+        Self::encrypted(UpstreamProtocol::Tls, name, None, addresses)
+    }
+
+    /// An upstream reached over DNS over HTTPS at these addresses and `path`, whose certificate
+    /// holds `name`.
+    pub fn https(
+        name: ServerName<'static>,
+        path: ariadne_core::UrlPath,
+        addresses: impl IntoIterator<Item = SocketAddr>,
+    ) -> Self {
+        Self::encrypted(UpstreamProtocol::Https, name, Some(path), addresses)
+    }
+
+    /// An upstream reached over DNS over QUIC at these addresses, whose certificate holds `name`.
+    pub fn quic(
+        name: ServerName<'static>,
+        addresses: impl IntoIterator<Item = SocketAddr>,
+    ) -> Self {
+        Self::encrypted(UpstreamProtocol::Quic, name, None, addresses)
+    }
+
+    fn encrypted(
+        protocol: UpstreamProtocol,
+        name: ServerName<'static>,
+        path: Option<ariadne_core::UrlPath>,
+        addresses: impl IntoIterator<Item = SocketAddr>,
+    ) -> Self {
+        Self {
+            protocol,
+            addresses: addresses
+                .into_iter()
+                .map(|socket| UpstreamAddress {
+                    socket,
+                    server_name: Some(name.clone()),
+                    path: path.clone(),
+                })
+                .collect(),
+        }
+    }
+
+    /// How to speak to it.
+    pub fn protocol(&self) -> UpstreamProtocol {
+        self.protocol
+    }
+
+    /// Its addresses, the primary first. Never empty for an upstream a constructor made from at
+    /// least one address.
+    pub fn addresses(&self) -> &[UpstreamAddress] {
+        &self.addresses
+    }
 }
 
 #[cfg(test)]
@@ -146,23 +237,57 @@ mod tests {
         assert_eq!(UpstreamProtocol::Https.default_port(), 443); // RFC 8484
     }
 
-    /// Phase 02 speaks two protocols. This test fails when phase 08 adds one,
-    /// which is the reminder to widen it deliberately rather than by accident.
+    /// Every arm is supported, the encrypted ones of phase 08 as well.
     #[test]
-    fn only_the_plain_protocols_are_supported_yet() {
-        assert!(UpstreamProtocol::Udp.is_supported());
-        assert!(UpstreamProtocol::Tcp.is_supported());
-        for encrypted in [
+    fn each_protocol_is_supported() {
+        for protocol in [
+            UpstreamProtocol::Udp,
+            UpstreamProtocol::Tcp,
             UpstreamProtocol::Tls,
             UpstreamProtocol::Https,
             UpstreamProtocol::Quic,
         ] {
-            assert!(
-                !encrypted.is_supported(),
-                "{} is phase 08",
-                encrypted.label()
-            );
+            assert!(protocol.is_supported(), "{}", protocol.label());
         }
+    }
+
+    /// Each encrypted constructor puts the name on every address, and the path on an HTTPS one.
+    #[test]
+    fn an_encrypted_upstream_carries_its_name_on_every_address() {
+        let name = ServerName::try_from("dns.quad9.net").unwrap();
+        let sockets: [SocketAddr; 2] = [
+            "9.9.9.9:853".parse().unwrap(),
+            "149.112.112.112:853".parse().unwrap(),
+        ];
+        for upstream in [
+            Upstream::tls(name.clone(), sockets),
+            Upstream::quic(name.clone(), sockets),
+        ] {
+            assert_eq!(upstream.addresses().len(), 2);
+            for address in upstream.addresses() {
+                assert_eq!(address.server_name(), Some(&name));
+                assert_eq!(address.path(), None);
+            }
+        }
+        let doh = Upstream::https(
+            name.clone(),
+            ariadne_core::UrlPath::parse("/dns-query").unwrap(),
+            sockets,
+        );
+        assert_eq!(doh.protocol(), UpstreamProtocol::Https);
+        for address in doh.addresses() {
+            assert_eq!(address.server_name(), Some(&name));
+            assert_eq!(address.path(), Some("/dns-query"));
+        }
+        // An address is a name too, and the certificate must list it.
+        let by_address = Upstream::tls(
+            ServerName::IpAddress("1.1.1.1".parse::<std::net::IpAddr>().unwrap().into()),
+            ["1.1.1.1:853".parse().unwrap()],
+        );
+        assert!(matches!(
+            by_address.addresses()[0].server_name(),
+            Some(ServerName::IpAddress(_))
+        ));
     }
 
     /// A metric label is part of the monitoring contract, so it is asserted
@@ -193,10 +318,10 @@ mod tests {
     #[test]
     fn a_udp_upstream_authenticates_nothing() {
         let upstream = Upstream::udp(["1.1.1.1:53".parse().unwrap()]);
-        assert_eq!(upstream.protocol, UpstreamProtocol::Udp);
-        assert_eq!(upstream.addresses.len(), 1);
+        assert_eq!(upstream.protocol(), UpstreamProtocol::Udp);
+        assert_eq!(upstream.addresses().len(), 1);
         assert!(
-            upstream.addresses[0].server_name.is_none(),
+            upstream.addresses()[0].server_name().is_none(),
             "plain UDP has no certificate to check a name against"
         );
     }
