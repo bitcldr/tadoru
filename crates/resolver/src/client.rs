@@ -555,7 +555,12 @@ impl UpstreamClient {
         // Where this server validates, the refusal is a failed attempt, and the caller asks the
         // next server or upstream. An answer without signatures ends Bogus in a signed zone, and
         // one forged FORMERR from off the path is enough to cause that.
-        if sending.edns && sending.dnssec && refuses_edns(&spent.reply) {
+        //
+        // Never for an encrypted upstream either. A query without EDNS has no OPT record to hold
+        // the padding of the encrypted transports, so the refusal is a failure of that upstream
+        // (`08-encrypted-transports/04-encrypted-forwarders.md`).
+        if sending.edns && (sending.dnssec || protocol.is_encrypted()) && refuses_edns(&spent.reply)
+        {
             return Exchange {
                 queries: spent.queries,
                 reply: refused_by(spent.reply, sending, target),

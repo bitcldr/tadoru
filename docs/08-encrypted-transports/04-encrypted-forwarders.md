@@ -758,9 +758,11 @@ The `protocol` label of the existing upstream metrics now also reads `tls`, `htt
       checks the DoQ client in the form `quinn` takes, so `Encrypted::new` cannot fail on it.
       `quinn` reports a refused certificate as a TLS alert, which becomes `Certificate`.
       `UpstreamError` gains `Protocol` here. Each of the two resend paths has a test.
-- [ ] The EDNS guards for encrypted protocols. With validation off, a FORMERR without an OPT record
+- [x] The EDNS guards for encrypted protocols. With validation off, a FORMERR without an OPT record
       from a DoT upstream gets no retry without EDNS. A later visit to the same address in one
       resolution still carries the OPT record. That attempt charges one transmission, not two.
+      The test makes four attempts possible against one address, and the address gets three
+      queries, each with the OPT record. A mutation of each of the three guards fails it.
 - [ ] The socket budget counts open connections, and it is one value for the run. A test with a
       budget of one refuses the second connect. A second test keeps a connection open across a
       revision and refuses a new connect after it. A test with a budget of one changes the

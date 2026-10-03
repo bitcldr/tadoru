@@ -270,9 +270,13 @@ impl Resolution {
             // address spends a query learning what this one learned, so it is
             // charged here. Over-counting keeps us inside the bound and
             // under-counting does not.
+            //
+            // An encrypted exchange never falls back, so it sent one query and is charged the count
+            // it sent.
+            let encrypted = rotated.protocol().is_encrypted();
             let refused_edns = matches!(
                 &outcome.reply,
-                Ok(reply) if !blind && refuses_edns(reply.rcode())
+                Ok(reply) if !blind && !encrypted && refuses_edns(reply.rcode())
             );
             let cost = match refused_edns {
                 true => outcome.queries.max(2),
@@ -346,11 +350,14 @@ impl Resolution {
                     // downgrade of exactly the request that asked not to be
                     // downgraded (RFC 6891 section 6.2.2), and `UpstreamClient` holds
                     // the same two conditions for its own retry. Found by review.
-                    // Never where this client validates, which sends DO on every query.
+                    // Never where this client validates, which sends DO on every query. Never
+                    // for an encrypted upstream, which keeps the OPT record that holds the
+                    // padding of its transport.
                     if refuses_edns(reply.rcode())
                         && reply.edns.is_none()
                         && !request.dnssec_ok
                         && !self.client.dnssec()
+                        && !encrypted
                     {
                         edns_blind.push(target);
                     }
@@ -1214,6 +1221,66 @@ mod tests {
             asked,
             vec![true, false, false],
             "the EDNS query and its fallback, then plain queries only"
+        );
+    }
+
+    /// A DoT upstream that answers FORMERR with no OPT record gets no query without EDNS, with
+    /// validation off. Each visit carries the OPT record and charges one transmission, so the
+    /// address takes three and not two.
+    #[tokio::test]
+    async fn an_encrypted_upstream_never_loses_its_opt_record() {
+        use crate::dot::tests::{NAME, peer, read_frame, write_frame};
+
+        let mut peer = peer(NAME).await;
+        let seen: Arc<std::sync::Mutex<Vec<bool>>> = Arc::default();
+        let recorder = Arc::clone(&seen);
+        let mut streams =
+            std::mem::replace(&mut peer.streams, tokio::sync::mpsc::unbounded_channel().1);
+        tokio::spawn(async move {
+            while let Some(mut stream) = streams.recv().await {
+                let recorder = Arc::clone(&recorder);
+                tokio::spawn(async move {
+                    while let Some(frame) = read_frame(&mut stream).await {
+                        let query = Message::parse(&frame).unwrap();
+                        recorder.lock().unwrap().push(query.edns.is_some());
+                        let mut reply = Message::response_to(&query, 1232).into_owned();
+                        reply.edns = None;
+                        reply.set_rcode(Rcode::FORMERR);
+                        let mut out = Vec::new();
+                        reply.write(&mut out).unwrap();
+                        write_frame(&mut stream, &out).await;
+                    }
+                });
+            }
+        });
+
+        let client = UpstreamClient::new()
+            .with_timeout(Duration::from_millis(500))
+            .with_encrypted(crate::Encrypted::new(
+                &crate::TlsClients::new(peer.roots.clone()).unwrap(),
+            ));
+        let resolution = Resolution::new(
+            client,
+            RetryPolicy {
+                deadline: Duration::from_secs(5),
+                max_retries: 3,
+                backoff: Duration::from_millis(1),
+            },
+        );
+        let upstream = Upstream::tls(
+            peer.address.server_name().cloned().unwrap(),
+            [peer.address.socket()],
+        );
+        let answer = resolution
+            .resolve(&Request::new(question()), &[upstream], &health())
+            .await
+            .expect("the rejection is the reply");
+
+        assert_eq!(answer.rcode(), Rcode::FORMERR);
+        assert_eq!(
+            seen.lock().unwrap().clone(),
+            vec![true, true, true],
+            "three visits, each with the OPT record and none without it"
         );
     }
 
