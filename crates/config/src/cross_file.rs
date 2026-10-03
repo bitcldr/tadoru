@@ -93,14 +93,38 @@ pub fn no_forward_points_here(
 ) -> Result<(), ConfigError> {
     let mine: Vec<(std::net::IpAddr, u16, u32)> =
         node.listen().iter().copied().map(endpoint).collect();
+    // An encrypted forwarder reaches the listener of its own transport: TLS reaches `tls_listen`,
+    // HTTPS reaches `https_listen` over TCP, and QUIC reaches `quic_listen`. Each also meets
+    // `listen`, which is an address of this machine. `[[forward]]`, the root hints and a plain
+    // forwarder are plain, and an encrypted listener does not answer them, so they meet `listen`
+    // alone.
+    let with = |extra: &[std::net::SocketAddr]| -> Vec<(std::net::IpAddr, u16, u32)> {
+        node.listen()
+            .iter()
+            .chain(extra)
+            .copied()
+            .map(endpoint)
+            .collect()
+    };
+    let tls = with(node.tls_listen());
+    let https = with(node.https_listen());
+    let quic = with(node.quic_listen());
     for (at, forwarder) in server.forwarders().iter().enumerate() {
         let destinations: Vec<std::net::SocketAddr> = match forwarder {
             ariadne_core::Forwarder::Plain(address) => vec![*address],
             ariadne_core::Forwarder::Encrypted(entry) => entry.sockets().collect(),
         };
+        let listeners = match forwarder {
+            ariadne_core::Forwarder::Plain(_) => &mine,
+            ariadne_core::Forwarder::Encrypted(entry) => match entry.protocol() {
+                ariadne_core::Encryption::Tls => &tls,
+                ariadne_core::Encryption::Https { .. } => &https,
+                ariadne_core::Encryption::Quic => &quic,
+            },
+        };
         let Some(destination) = destinations
             .into_iter()
-            .find(|destination| mine.contains(&endpoint(*destination)))
+            .find(|destination| listeners.contains(&endpoint(*destination)))
         else {
             continue;
         };
@@ -564,6 +588,45 @@ mod tests {
         let error = no_forward_points_here(root(), &encrypted, &node)
             .expect_err("the second address of the entry is this server");
         assert!(error.to_string().contains("192.168.1.5:53"), "{error}");
+    }
+
+    /// An encrypted forwarder that names the listener of its own transport on this node is the
+    /// same loop, so it is refused. One that names the listener of another transport gets no
+    /// answer there rather than a loop, so it stays. A plain forwarder on the port of an encrypted
+    /// listener stays for the same reason.
+    #[test]
+    fn an_encrypted_forwarder_pointing_at_its_own_listener_is_refused() {
+        let node = node_from(
+            "listen = [\"127.0.0.1:5300\"]\ntls_listen = [\"192.168.1.5:853\"]\n\
+             https_listen = [\"192.168.1.5:443\"]\nquic_listen = [\"192.168.1.5:8853\"]\n\
+             http3_listen = [\"192.168.1.5:8443\"]\n\
+             tls_certificate_file = \"/c.pem\"\ntls_private_key_file = \"/k.pem\"\n",
+        );
+        for entry in [
+            "tls://dns.example.net (192.168.1.5)",
+            "https://dns.example.net/dns-query (192.168.1.5)",
+            "quic://dns.example.net:8853 (192.168.1.5)",
+            "tls://dns.example.net:5300 (127.0.0.1)",
+        ] {
+            let server = server(&format!("forwarders = [{entry:?}]\n"));
+            let error = no_forward_points_here(root(), &server, &node).expect_err(entry);
+            assert_eq!(error.setting.as_deref(), Some("forwarders[0]"), "{entry}");
+        }
+        // Another transport's listener: TLS at the QUIC port, QUIC at the TLS port, and HTTPS over
+        // TCP at the UDP port of HTTP/3.
+        for entry in [
+            "tls://dns.example.net:8853 (192.168.1.5)",
+            "quic://dns.example.net:853 (192.168.1.5)",
+            "https://dns.example.net:8443/dns-query (192.168.1.5)",
+        ] {
+            let server = server(&format!("forwarders = [{entry:?}]\n"));
+            assert!(
+                no_forward_points_here(root(), &server, &node).is_ok(),
+                "{entry}"
+            );
+        }
+        let plain = server("forwarders = [\"192.168.1.5:853\"]\n");
+        assert!(no_forward_points_here(root(), &plain, &node).is_ok());
     }
 
     /// An IPv4 range written as an IPv6 one matches no client, because a rule of one family
