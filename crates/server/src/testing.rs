@@ -121,31 +121,49 @@ pub(crate) fn server_name() -> rustls::pki_types::ServerName<'static> {
     rustls::pki_types::ServerName::try_from("example.test").expect("a name")
 }
 
-/// A recorder that counts counters, by name and labels, for a test that reads a metric.
+/// A recorder that keeps counters and gauges, by name and labels, for a test that reads a metric.
 ///
 /// Installed with `metrics::with_local_recorder`, so it sees what the code calls on the test's own
 /// thread and nothing else.
 #[derive(Default)]
 pub(crate) struct Tally {
     counts: std::sync::Mutex<std::collections::HashMap<String, Arc<std::sync::atomic::AtomicU64>>>,
+    gauges: std::sync::Mutex<std::collections::HashMap<String, Arc<std::sync::atomic::AtomicU64>>>,
 }
 
 impl Tally {
-    /// The count of `name` with exactly the label `key=value`.
+    /// The count of `name` over every series that carries the label `key=value`, whatever its
+    /// other labels.
     pub(crate) fn of(&self, name: &str, key: &str, value: &str) -> u64 {
-        let counts = match self.counts.lock() {
-            Ok(counts) => counts,
-            Err(poisoned) => poisoned.into_inner(),
-        };
-        counts
-            .get(&format!("{name}{{{key}={value}}}"))
-            .map_or(0, |count| count.load(std::sync::atomic::Ordering::Relaxed))
+        let label = format!("{key}={value}");
+        self.sum(name, |labels| labels.split(',').any(|one| one == label))
     }
-}
 
-impl Tally {
     /// The count of `name` over every set of labels.
     pub(crate) fn total(&self, name: &str) -> u64 {
+        self.sum(name, |_| true)
+    }
+
+    /// The count of `name` with no label.
+    pub(crate) fn unlabelled(&self, name: &str) -> u64 {
+        self.sum(name, str::is_empty)
+    }
+
+    /// The value of the gauge `name` with the label `key=value`.
+    pub(crate) fn gauge(&self, name: &str, key: &str, value: &str) -> f64 {
+        let gauges = match self.gauges.lock() {
+            Ok(gauges) => gauges,
+            Err(poisoned) => poisoned.into_inner(),
+        };
+        gauges
+            .get(&format!("{name}{{{key}={value}}}"))
+            .map_or(0.0, |gauge| {
+                f64::from_bits(gauge.load(std::sync::atomic::Ordering::Relaxed))
+            })
+    }
+
+    /// The counts of `name` whose labels `keep` takes, added up.
+    fn sum(&self, name: &str, keep: impl Fn(&str) -> bool) -> u64 {
         let counts = match self.counts.lock() {
             Ok(counts) => counts,
             Err(poisoned) => poisoned.into_inner(),
@@ -153,20 +171,20 @@ impl Tally {
         let prefix = format!("{name}{{");
         counts
             .iter()
-            .filter(|(key, _)| key.starts_with(&prefix))
-            .map(|(_, count)| count.load(std::sync::atomic::Ordering::Relaxed))
+            .filter_map(|(key, count)| {
+                let labels = key.strip_prefix(&prefix)?.strip_suffix('}')?;
+                keep(labels).then(|| count.load(std::sync::atomic::Ordering::Relaxed))
+            })
             .sum()
     }
 
-    /// The count of `name` with no label.
-    pub(crate) fn unlabelled(&self, name: &str) -> u64 {
-        let counts = match self.counts.lock() {
-            Ok(counts) => counts,
-            Err(poisoned) => poisoned.into_inner(),
-        };
-        counts
-            .get(&format!("{name}{{}}"))
-            .map_or(0, |count| count.load(std::sync::atomic::Ordering::Relaxed))
+    /// The key of a series: its name, then its labels in braces.
+    fn key(key: &metrics::Key) -> String {
+        let labels: Vec<String> = key
+            .labels()
+            .map(|label| format!("{}={}", label.key(), label.value()))
+            .collect();
+        format!("{}{{{}}}", key.name(), labels.join(","))
     }
 }
 
@@ -196,20 +214,19 @@ impl metrics::Recorder for Tally {
     }
 
     fn register_counter(&self, key: &metrics::Key, _: &metrics::Metadata<'_>) -> metrics::Counter {
-        let labels: Vec<String> = key
-            .labels()
-            .map(|label| format!("{}={}", label.key(), label.value()))
-            .collect();
-        let name = format!("{}{{{}}}", key.name(), labels.join(","));
         let mut counts = match self.counts.lock() {
             Ok(counts) => counts,
             Err(poisoned) => poisoned.into_inner(),
         };
-        metrics::Counter::from_arc(Arc::clone(counts.entry(name).or_default()))
+        metrics::Counter::from_arc(Arc::clone(counts.entry(Self::key(key)).or_default()))
     }
 
-    fn register_gauge(&self, _: &metrics::Key, _: &metrics::Metadata<'_>) -> metrics::Gauge {
-        metrics::Gauge::noop()
+    fn register_gauge(&self, key: &metrics::Key, _: &metrics::Metadata<'_>) -> metrics::Gauge {
+        let mut gauges = match self.gauges.lock() {
+            Ok(gauges) => gauges,
+            Err(poisoned) => poisoned.into_inner(),
+        };
+        metrics::Gauge::from_arc(Arc::clone(gauges.entry(Self::key(key)).or_default()))
     }
 
     fn register_histogram(

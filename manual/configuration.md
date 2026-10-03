@@ -151,7 +151,8 @@ not held to the cap of connections per client, because it carries the connection
 `http_path` starts with `/` and holds no `?`, `#` or space. A client asks
 `https://dns.example.net/dns-query` with the default.
 
-The counter `dns_https_responses_total` counts the responses of the three listeners by `status`.
+The counter `dns_https_responses_total` counts the responses of the HTTP listeners by `status`
+and by `version`, which is `1.1`, `2` or `3`.
 A run of 403 or 400 is most often a client or a proxy set up wrong. 403 is a peer outside
 `http_trust`. 400 is a request the server cannot use, for example a trusted proxy that names no
 client, a `dns` parameter that is not base64url, or a body that breaks off. 408 is a POST whose
@@ -187,7 +188,8 @@ The three numbers apply to every QUIC listener, including the ones that run when
 changes them. A connection that is open keeps the numbers it started with. The server announces
 `quic_idle_timeout_seconds` to each client, and the shorter of the two sides applies. If a phone reconnects too often, raise
 it. A client past `quic_max_streams` waits for a query to finish before it sends the next one. A
-connection attempt past `quic_backlog` is refused at once.
+connection attempt past `quic_backlog` is dropped with no answer, and the client sends it again a
+moment later.
 
 ### Which address a query goes out from
 
