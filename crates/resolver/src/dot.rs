@@ -26,7 +26,7 @@ use tokio_rustls::TlsConnector;
 
 use crate::UpstreamError;
 use crate::client::{connect, socket_error};
-use crate::connections::{CONNECT_LIMIT, Key, Pool, PoolError, SWEEP_EVERY};
+use crate::connections::{CONNECT_LIMIT, Key, Pool, SWEEP_EVERY, handshake_error};
 use crate::telemetry::UPSTREAM_HANDSHAKES;
 use crate::upstream::{UpstreamAddress, UpstreamProtocol};
 
@@ -124,7 +124,7 @@ impl Dot {
                         open(self.tls.clone(), target, name.clone(), self.pool.clone())
                     })
                     .await
-                    .map_err(|error| refused(target, error))?;
+                    .map_err(|error| error.upstream(target))?;
                 match pooled.connection.ask(query, length, write_limit).await {
                     Ok(answer) => return Ok(answer),
                     Err(Refusal::Busy) => return Err(UpstreamError::Busy { address: target }),
@@ -150,16 +150,6 @@ impl Dot {
         tokio::time::timeout_at(deadline, asking)
             .await
             .unwrap_or(Err(UpstreamError::TimedOut { address: target }))
-    }
-}
-
-/// The error of a query that got no connection from the pool.
-fn refused(address: SocketAddr, error: PoolError) -> UpstreamError {
-    match error {
-        PoolError::Down(reason) => UpstreamError::Down { address, reason },
-        PoolError::Failed(reason) => UpstreamError::unshared(reason),
-        PoolError::ConnectionLost => UpstreamError::ConnectionLost { address },
-        PoolError::Timeout => UpstreamError::TimedOut { address },
     }
 }
 
@@ -192,25 +182,6 @@ async fn open(
     )
     .increment(1);
     Ok((DotConnection::start(stream), local))
-}
-
-/// The error of a failed handshake: `Certificate` where rustls refused the certificate, and
-/// `Handshake` for the rest.
-fn handshake_error(address: SocketAddr, error: std::io::Error) -> UpstreamError {
-    let certificate = error
-        .get_ref()
-        .and_then(|inner| inner.downcast_ref::<rustls::Error>())
-        .and_then(|inner| match inner {
-            rustls::Error::InvalidCertificate(_) => Some(inner.clone()),
-            _ => None,
-        });
-    match certificate {
-        Some(source) => UpstreamError::Certificate { address, source },
-        None => UpstreamError::Handshake {
-            address,
-            source: error,
-        },
-    }
 }
 
 /// Why a query on an open connection got no answer.
