@@ -475,9 +475,13 @@ each, the budget allows 100000 queries in flight. The rate limits of
       then closes with `DOQ_EXCESSIVE_LOAD`. The close of a broken rule, its counter
       `dns_quic_protocol_errors_total`, and the drop of a query whose stream the client stopped
       landed here too. The next two tasks hold them with tests.
-- [ ] One test per detected protocol error: a non-zero ID, a short message, two messages on one
+- [x] One test per detected protocol error: a non-zero ID, a short message, two messages on one
       stream, and a unidirectional stream each close the connection. A missing FIN resets its
-      stream alone.
+      stream alone. A fourth case closes as well: a stream longer than 65537 octets, which
+      `read_to_end` refuses before the frame check. A quinn client never opens a stream past the
+      limit of zero, so no test sees the connection close for one. The test holds the limit from
+      the client side instead, against an HTTP/3 endpoint as the control. The
+      missing FIN runs with a read deadline of 300 milliseconds, through `serve_within`.
 - [ ] A client that resets its stream cancels the query. A test holds that the pipeline call is
       dropped and that the connection serves the next stream.
 - [ ] A 0-RTT attempt is refused. A test resumes a session, tries 0-RTT, and sees the early data
@@ -521,7 +525,8 @@ They use the PEM fixtures of feature 01 in `ariadne/tests/fixtures/tls/`.
   `0x2`. So does a stream with two messages.
 - A stream with no FIN is reset at 10 seconds, and a second stream on the same connection is
   answered.
-- A unidirectional stream from the client closes the connection.
+- A DoQ endpoint allows no unidirectional stream. A quinn client cannot open one, while the same
+  open against an HTTP/3 endpoint finishes at once.
 - With `quic_max_streams = 2`, a third stream waits until one of the first two finishes.
 - An idle connection closes at `quic_idle_timeout_seconds`.
 - A resumed session that tries 0-RTT gets its early data refused, and the query is answered after
