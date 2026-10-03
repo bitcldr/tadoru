@@ -140,7 +140,9 @@ that allows fewer (`ariadne/tests/packaging.rs`). An address of `tls_listen`
 (`08-encrypted-transports/01-dot.md`) is one of the four, and so are an address of `https_listen`
 or `http_listen` and `doh.sock` (`08-encrypted-transports/02-doh.md`). Each has the same
 connection budget and no UDP worker, so each costs less than a plain address, and the number
-stays.
+stays. An address of `quic_listen` or `http3_listen` is not one of the four. A QUIC endpoint
+serves every connection on its one UDP socket, so it costs one descriptor
+(`08-encrypted-transports/03-doq.md`). The test counts four of them on top.
 
 `AF_NETLINK` joins the address families, and it is the one nothing obvious asks for. A blocklist
 fetch resolves the name of a list server through the system C library. That library reads the local
