@@ -243,7 +243,9 @@ The unit tests have the same hole: all 210 passed with a 256-byte name accepted.
       regressions still pass. `nightly-fuzz.yml` does the searching, an hour
       per target each night, with the corpus cached between runs so a night
       starts where the last one stopped. Either way a crash is uploaded as an
-      artifact, because a crash you cannot reproduce is not a finding.
+      artifact, because a crash you cannot reproduce is not a finding. The
+      schedule of `nightly-fuzz.yml` is paused for now, because the free
+      minutes of GitHub Actions ran out. It runs by hand from the Actions tab.
 - [x] `fuzz/regressions/<target>/` holds every input that ever crashed a
       target, and `tests/regressions.rs` in each crate replays them under
       `cargo test`. Five inputs so far, in two layers. A named test per input

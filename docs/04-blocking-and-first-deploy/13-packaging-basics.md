@@ -371,7 +371,7 @@ The files themselves live in the repository:
 | `packaging/compose.yaml`                 | An example with the capability and the volume  |
 | `ariadne/tests/packaging.rs`             | What the four files must be true of            |
 | `.github/workflows/packaging.yml`        | Running them, on a real systemd and a real Docker |
-| `.github/workflows/nightly-images.yml`   | Both architectures, nightly                    |
+| `.github/workflows/nightly-images.yml`   | Both architectures, by hand while paused       |
 
 They are tested rather than only written, and the testing splits in two, because the two halves
 cost different amounts.
@@ -403,7 +403,8 @@ about.
 
 The arm64 image is the slow half. It builds under emulation, which compiles the whole workspace at
 emulated speed, so it goes in the nightly workflow. That follows what the fuzz and blocklist jobs
-already do: a job that takes an hour does not run on a push.
+already do: a job that takes an hour does not run on a push. Its schedule is paused for now,
+because the free minutes of GitHub Actions ran out, and it runs by hand from the Actions tab.
 
 ## Tasks
 
