@@ -12,6 +12,9 @@ client asks a URL on port 443, such as `https://dns.example.net/dns-query`, rath
 name on port 853. The server can hold the TLS session itself, or sit behind a reverse proxy that
 already serves your other sites. "DNS over HTTPS" below sets up both.
 
+The server answers DNS over QUIC (DoQ) and DNS over HTTPS on HTTP/3 (DoH3) as well. Both run over
+UDP, and a lost packet does not hold up every query behind it, as it does on TCP. "DNS over QUIC and HTTP/3" below sets them up.
+
 This page sets up DoT end to end first: three settings and a choice of clients, a certificate from
 certbot, the forward on your router, and a phone. Each setting has its row in "DNS over TLS" in
 [configuration.md](configuration.md).
@@ -359,6 +362,72 @@ A status other than 200 carries no DNS answer. Add `-i` to curl to see the statu
 [An HTTP error from DNS over HTTPS](troubleshooting.md#an-http-error-from-dns-over-https) says what
 each status means. The counter `dns_https_responses_total` counts the answers by status.
 
+## DNS over QUIC and HTTP/3
+
+DoQ carries each query on its own QUIC stream, on UDP port 853. DoH3 carries the requests of DoH
+on HTTP/3, on UDP port 443. QUIC keeps a connection when a phone moves from Wi-Fi to mobile data,
+and a TCP connection breaks there. Both read the certificate of DoT, from the same two files, and
+`encrypted_allow_recursion` decides who gets answers. Every setting has its row in "DNS over QUIC"
+in [configuration.md](configuration.md).
+
+### The settings
+
+Add one or both lists to the four of DoT. The same address and port can be in `tls_listen` and
+`quic_listen`, because one is TCP and the other UDP. Port 853 on both is the usual setup, and so is
+443 for `https_listen` and `http3_listen`.
+
+```toml
+quic_listen = ["192.168.1.2:853"]
+http3_listen = ["192.168.1.2:443"]
+```
+
+Save the file. The server applies the change at once. A revision that removes an address closes
+its open connections at once, so a client moves on rather than waits for its timeout.
+
+A response of `https_listen` names the `http3_listen` port of the same address in an Alt-Svc header.
+A browser that reaches the server over HTTPS then tries HTTP/3 by itself.
+
+### The router
+
+Forward UDP port 853 to the address in `quic_listen`, and UDP port 443 to the address in
+`http3_listen`. These are UDP rules, beside the TCP rules of DoT and DoH on the same ports.
+
+### The three numbers
+
+Three settings apply to every QUIC listener. The defaults suit a home network.
+
+- `quic_idle_timeout_seconds`, 30 by default, is how long a quiet connection stays open. If a phone
+  reconnects too often, raise it. The shorter of the server's and the client's values applies.
+- `quic_max_streams`, 100 by default, is how many queries one connection can have open at once. A
+  client past it waits for a query to finish.
+- `quic_backlog`, 256 by default, is how many connection attempts can be pending, not yet accepted
+  or refused. Past it, a new attempt is dropped, and the client sends it again a moment later.
+
+### The client
+
+AdGuard apps speak DoQ: give them `quic://dns.example.net`. A browser finds DoH3 by the Alt-Svc
+header, with the DoH URL it already has. The query log names DoQ queries with the transport
+`quic`, and DoH3 queries with `https`, the same as DoH on HTTP/2.
+
+### Check DoQ and DoH3
+
+kdig 3.3 and later speaks DoQ, and the dig of BIND does not. curl speaks HTTP/3 where it was built
+with it.
+
+```bash
+kdig +quic @dns.example.net example.com A
+curl -sS --http3-only -H 'Accept: application/dns-message' \
+  'https://dns.example.net/dns-query?dns=AAABAAABAAAAAAAAB2V4YW1wbGUDY29tAAABAAE' | xxd
+```
+
+`dns_quic_connections_open` counts the open connections by `protocol`, `doq` or `h3`.
+`dns_quic_retries_total` counts the attempts the server asked to prove their address. It asks a
+client that has not proven its address yet, when the server is busy with handshakes or the client
+is at its connection cap. `dns_quic_connections_refused_total` counts refusals by `reason`: `budget` where a
+listener holds 1000 connections, and `client` where one client is at its cap.
+`dns_quic_handshake_failures_total` and `dns_quic_protocol_errors_total` count the attempts and the
+clients that broke the rules.
+
 ## What a stranger gets
 
 With `encrypted_allow_recursion` open to everybody, anybody who finds the address and the name can
@@ -392,3 +461,7 @@ network.
 - The change was refused. The refusal names the setting or the file. [A certificate file the server
   will not take](troubleshooting.md#a-certificate-file-the-server-will-not-take) covers every
   refusal of the two files.
+- A DoQ or DoH3 client cannot connect, while DoT and DoH work. The router has no UDP rule for the
+  port, or the address is missing from `quic_listen` or `http3_listen`. [A QUIC listener the server
+  will not take](troubleshooting.md#a-quic-listener-the-server-will-not-take) covers the refusals of
+  the two lists.
