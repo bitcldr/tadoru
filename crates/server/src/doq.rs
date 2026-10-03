@@ -308,6 +308,15 @@ mod tests {
         };
         let crypto = quic::crypto(certified, Protocol::Doq).unwrap();
         let config = quic::server_config(crypto, tuning, Protocol::Doq);
+        (serving_on(config, service, read_timeout), root)
+    }
+
+    /// A DoQ endpoint on loopback on `config`, serving `service`. Answers its address.
+    fn serving_on(
+        config: quinn::ServerConfig,
+        service: DnsService,
+        read_timeout: Duration,
+    ) -> SocketAddr {
         let bound = quic::bind("127.0.0.1:0".parse().unwrap()).unwrap();
         let address = bound.address();
         let endpoint = bound.endpoint(config).unwrap();
@@ -327,7 +336,7 @@ mod tests {
                 )
             },
         ));
-        (address, root)
+        address
     }
 
     /// A connection to the endpoint at `address` from a client that trusts `root`.
@@ -661,5 +670,207 @@ mod tests {
                 assert_eq!(tally.total(telemetry::RESPONSES), 1);
             });
         });
+    }
+
+    /// A client that keeps its session tickets and asks for early data, trusting `root`.
+    fn resuming_client(root: rustls::pki_types::CertificateDer<'static>) -> quinn::Endpoint {
+        let mut tls = (*testing::client_trusting(root, &[b"doq"])).clone();
+        tls.enable_early_data = true;
+        let quic = quinn::crypto::rustls::QuicClientConfig::try_from(tls).unwrap();
+        let mut client = quinn::Endpoint::client("127.0.0.1:0".parse().unwrap()).unwrap();
+        client.set_default_client_config(quinn::ClientConfig::new(Arc::new(quic)));
+        client
+    }
+
+    /// Connect once, ask one query, close, and connect again with the same client. Answer whether
+    /// the second attempt can send 0-RTT data. `ticketed` answers when the client has its ticket.
+    async fn tries_early_data(
+        client: &quinn::Endpoint,
+        address: SocketAddr,
+        ticketed: impl Fn() -> bool,
+    ) -> bool {
+        let first = client
+            .connect(address, "example.test")
+            .unwrap()
+            .await
+            .unwrap();
+        // A round trip on the connection, which carries the ticket the server sends after the
+        // handshake. An endpoint with no DoQ behind it closes the stream, which is enough.
+        if let Ok((mut send, mut recv)) = first.open_bi().await {
+            let _ = send.write_all(&frame(&query(0)).unwrap()).await;
+            let _ = send.finish();
+            let _ = tokio::time::timeout(Duration::from_secs(1), recv.read_to_end(LARGEST_STREAM))
+                .await;
+        }
+        for _ in 0..100 {
+            if ticketed() {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        assert!(ticketed(), "the server issued no session to resume");
+        // The ticket leaves the server before the client stores it, so give it one round trip.
+        tokio::time::sleep(Duration::from_millis(50)).await;
+        first.close(quinn::VarInt::from_u32(0), b"");
+        let connecting = client.connect(address, "example.test").unwrap();
+        match connecting.into_0rtt() {
+            Ok((connection, accepted)) => {
+                // Finish the handshake before the close, as the other branch does.
+                let _ = tokio::time::timeout(Duration::from_secs(5), accepted).await;
+                connection.close(quinn::VarInt::from_u32(0), b"");
+                true
+            }
+            Err(connecting) => {
+                // Finish the handshake, which is where the server reads the ticket.
+                let _ = tokio::time::timeout(Duration::from_secs(5), connecting).await;
+                false
+            }
+        }
+    }
+
+    /// The ticketer of a DoQ endpoint, with a count of the tickets it issued and read back. A
+    /// ticket read back is a resumed session.
+    #[derive(Debug)]
+    struct Counting {
+        inner: Arc<dyn rustls::server::ProducesTickets>,
+        issued: std::sync::atomic::AtomicUsize,
+        resumed: std::sync::atomic::AtomicUsize,
+    }
+
+    impl rustls::server::ProducesTickets for Counting {
+        fn enabled(&self) -> bool {
+            self.inner.enabled()
+        }
+
+        fn lifetime(&self) -> u32 {
+            self.inner.lifetime()
+        }
+
+        fn encrypt(&self, plain: &[u8]) -> Option<Vec<u8>> {
+            let ticket = self.inner.encrypt(plain);
+            if ticket.is_some() {
+                self.issued
+                    .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            }
+            ticket
+        }
+
+        fn decrypt(&self, cipher: &[u8]) -> Option<Vec<u8>> {
+            let plain = self.inner.decrypt(cipher);
+            if plain.is_some() {
+                self.resumed
+                    .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            }
+            plain
+        }
+    }
+
+    /// A ticketer that issues none, so rustls resumes from its session store.
+    #[derive(Debug)]
+    struct NoTickets;
+
+    impl rustls::server::ProducesTickets for NoTickets {
+        fn enabled(&self) -> bool {
+            false
+        }
+
+        fn lifetime(&self) -> u32 {
+            0
+        }
+
+        fn encrypt(&self, _: &[u8]) -> Option<Vec<u8>> {
+            None
+        }
+
+        fn decrypt(&self, _: &[u8]) -> Option<Vec<u8>> {
+            None
+        }
+    }
+
+    /// A resumed session gets no 0-RTT: a DoQ endpoint allows no early data, so the client sends
+    /// its query after the handshake, and it is answered. Two settings close it: early data is
+    /// off, and the session comes back in a ticket, which rustls never lets carry early data.
+    /// 0-RTT data comes from an address that nothing proved, which is the reflection the
+    /// encrypted access list relies on the handshake to stop (`03-doq.md`).
+    ///
+    /// The ticketer of the endpoint counts the tickets it reads back, so the test knows the second
+    /// connection resumed. The control is an endpoint with early data on and tickets off. A client
+    /// set up the same way sends 0-RTT there, so the refusal comes from the server.
+    #[tokio::test]
+    async fn a_resumed_session_gets_no_early_data() {
+        let (certified, root) = testing::another_certified();
+        let mut tls = quic::tls_config(certified, Protocol::Doq).unwrap();
+        let counting = Arc::new(Counting {
+            inner: Arc::clone(&tls.ticketer),
+            issued: std::sync::atomic::AtomicUsize::new(0),
+            resumed: std::sync::atomic::AtomicUsize::new(0),
+        });
+        tls.ticketer = counting.clone();
+        let tuning = quic::Tuning {
+            idle_timeout: Duration::from_secs(30),
+            max_streams: 100,
+            backlog: 256,
+        };
+        let crypto =
+            Arc::new(quinn::crypto::rustls::QuicServerConfig::try_from(Arc::new(tls)).unwrap());
+        let address = serving_on(
+            quic::server_config(crypto, tuning, Protocol::Doq),
+            service(),
+            READ_TIMEOUT,
+        );
+        let client = resuming_client(root);
+        let issued = || counting.issued.load(std::sync::atomic::Ordering::SeqCst) > 0;
+        assert!(
+            !tries_early_data(&client, address, issued).await,
+            "the endpoint took early data"
+        );
+        assert!(
+            counting.resumed.load(std::sync::atomic::Ordering::SeqCst) > 0,
+            "the second connection did not resume, so the test proves nothing"
+        );
+        let connection = client
+            .connect(address, "example.test")
+            .unwrap()
+            .await
+            .unwrap();
+        let answer = ask(&connection, &frame(&query(0)).unwrap()).await.unwrap();
+        assert!(unframe(&answer).is_ok());
+
+        // The control: the same configuration with early data allowed. rustls offers early data
+        // only from its session store and never in a ticket, so the control turns tickets off too.
+        let (certified, root) = testing::another_certified();
+        let mut tls = quic::tls_config(certified, Protocol::Doq).unwrap();
+        tls.max_early_data_size = u32::MAX;
+        tls.ticketer = Arc::new(NoTickets);
+        let crypto =
+            Arc::new(quinn::crypto::rustls::QuicServerConfig::try_from(Arc::new(tls)).unwrap());
+        let tuning = quic::Tuning {
+            idle_timeout: Duration::from_secs(30),
+            max_streams: 100,
+            backlog: 256,
+        };
+        let open = quinn::Endpoint::server(
+            quic::server_config(crypto, tuning, Protocol::Doq),
+            "127.0.0.1:0".parse().unwrap(),
+        )
+        .unwrap();
+        let accepting = open.clone();
+        tokio::spawn(async move {
+            while let Some(incoming) = accepting.accept().await {
+                tokio::spawn(async move {
+                    if let Ok(connection) = incoming.await {
+                        connection.closed().await;
+                    }
+                });
+            }
+        });
+        // The session store has no hook to count, so the control waits a moment for its session.
+        let client = resuming_client(root);
+        let stored = std::sync::atomic::AtomicBool::new(false);
+        let waited = || stored.swap(true, std::sync::atomic::Ordering::SeqCst);
+        assert!(
+            tries_early_data(&client, open.local_addr().unwrap(), waited).await,
+            "the control took no early data, so the client cannot try it"
+        );
     }
 }
