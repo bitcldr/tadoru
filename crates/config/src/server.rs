@@ -1423,6 +1423,20 @@ fn forwards(
             // Both indexes, because an entry holds up to eight destinations and a
             // refusal that names the entry alone leaves the operator counting.
             let one = format!("{setting}[{which}]");
+            // A destination here is a plain resolver, most often the router of the house. The
+            // encrypted forms belong to `forwarders` for now
+            // (`08-encrypted-transports/04-encrypted-forwarders.md`).
+            if let Some((scheme @ ("tls" | "https" | "quic"), _)) = text.split_once("://") {
+                return Err(ConfigError::invalid(
+                    file,
+                    &one,
+                    format!(
+                        "{text} is a {scheme} destination, and a forward sends to a plain \
+                         resolver alone. Write its address, or move the encrypted entry to \
+                         forwarders"
+                    ),
+                ));
+            }
             to.push(check::destination(file, &one, text, DNS_PORT)?);
         }
         // The first destination on its own, because `Forward::new` takes it that way and an entry
@@ -3465,6 +3479,33 @@ mod tests {
         refused("tls://dns.example.net/dns-query (192.0.2.1)", "has a path");
         refused("tls:// dns.example.net (192.0.2.1)", "where the name goes");
         refused("tls:// (192.0.2.1)", "where the name goes");
+    }
+
+    /// A `[[forward]]` sends to a plain resolver alone, and an encrypted destination is refused
+    /// with a message that says where the encrypted form goes.
+    #[test]
+    fn a_forward_refuses_an_encrypted_destination() {
+        for destination in [
+            "tls://dns.quad9.net (9.9.9.9)",
+            "https://dns.google/dns-query (8.8.8.8)",
+            "quic://dns.adguard-dns.com (94.140.14.14)",
+        ] {
+            let error = parse(&format!(
+                "[[forward]]\nsuffix = \"corp.example\"\nto = [\"192.168.1.1\", {destination:?}]\n"
+            ))
+            .expect_err(destination);
+            let message = error.to_string();
+            assert!(message.contains("forward[0].to[1]"), "{message}");
+            assert!(
+                message.contains("move the encrypted entry to forwarders"),
+                "{message}"
+            );
+        }
+        // Another scheme is no encrypted form, and the address check refuses it as it refuses any
+        // text that is not an address.
+        let other = parse("[[forward]]\nsuffix = \"corp.example\"\nto = [\"ldap://resolver\"]\n")
+            .expect_err("not an address");
+        assert!(!other.to_string().contains("forwarders"), "{other}");
     }
 
     /// Every plain entry of phase 02 reads as before, and a plain list holds no encrypted entry.
