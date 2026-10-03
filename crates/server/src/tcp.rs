@@ -32,7 +32,7 @@ const IDLE_TIMEOUT: Duration = Duration::from_secs(10);
 ///
 /// This is what closes a connection that sends one byte per second to hold a
 /// slot open.
-const READ_TIMEOUT: Duration = Duration::from_secs(10);
+pub(crate) const READ_TIMEOUT: Duration = Duration::from_secs(10);
 
 /// How long one answer can take to reach the peer.
 ///
@@ -40,7 +40,7 @@ const READ_TIMEOUT: Duration = Duration::from_secs(10);
 /// Without this timeout the writer waits there for ever, the channel fills, the
 /// reader stops, and the connection holds its permit until the process ends.
 /// One thousand such peers close the door on everyone else.
-const WRITE_TIMEOUT: Duration = Duration::from_secs(10);
+pub(crate) const WRITE_TIMEOUT: Duration = Duration::from_secs(10);
 
 /// How many connections we serve at once.
 ///
@@ -540,7 +540,7 @@ async fn serve_connection<S, C, F>(
 
 /// One message with its two-octet length in front (RFC 1035 section 4.2.2), ready for one
 /// write. `None` for a message too long for the length field to say.
-fn frame(message: &[u8]) -> Option<Vec<u8>> {
+pub(crate) fn frame(message: &[u8]) -> Option<Vec<u8>> {
     let len = u16::try_from(message.len()).ok()?;
     let mut framed = Vec::with_capacity(2 + message.len());
     framed.extend_from_slice(&len.to_be_bytes());
