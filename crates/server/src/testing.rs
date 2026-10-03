@@ -144,6 +144,20 @@ impl Tally {
 }
 
 impl Tally {
+    /// The count of `name` over every set of labels.
+    pub(crate) fn total(&self, name: &str) -> u64 {
+        let counts = match self.counts.lock() {
+            Ok(counts) => counts,
+            Err(poisoned) => poisoned.into_inner(),
+        };
+        let prefix = format!("{name}{{");
+        counts
+            .iter()
+            .filter(|(key, _)| key.starts_with(&prefix))
+            .map(|(_, count)| count.load(std::sync::atomic::Ordering::Relaxed))
+            .sum()
+    }
+
     /// The count of `name` with no label.
     pub(crate) fn unlabelled(&self, name: &str) -> u64 {
         let counts = match self.counts.lock() {

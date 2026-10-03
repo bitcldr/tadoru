@@ -277,9 +277,15 @@ mod tests {
 
     /// A query for `example.test` A with the ID `id`, as the client writes it, without the length.
     fn query(id: u16) -> Vec<u8> {
-        let mut bytes = id.to_be_bytes().to_vec();
-        bytes.extend_from_slice(&[0x01, 0x00, 0, 1, 0, 0, 0, 0, 0, 0]);
-        bytes.extend_from_slice(b"\x07example\x04test\x00");
+        let mut bytes = query_for(b"\x07example\x04test\x00");
+        bytes[..2].copy_from_slice(&id.to_be_bytes());
+        bytes
+    }
+
+    /// A query with the ID 0 for the name `wire`, type A, written as labels.
+    fn query_for(wire: &[u8]) -> Vec<u8> {
+        let mut bytes = vec![0, 0, 0x01, 0x00, 0, 1, 0, 0, 0, 0, 0, 0];
+        bytes.extend_from_slice(wire);
         bytes.extend_from_slice(&[0, 1, 0, 1]);
         bytes
     }
@@ -608,5 +614,52 @@ mod tests {
             tally.of(telemetry::QUIC_PROTOCOL_ERRORS, "reason", "fin"),
             1
         );
+    }
+
+    /// A client that stops a stream cancels its query: the pipeline call is dropped and answers
+    /// nothing, even after its deadline. The connection serves the next stream.
+    ///
+    /// The upstream is a socket that never answers, so a query waits in the pipeline until the
+    /// deadline of 300 milliseconds and then answers SERVFAIL. The second stream is the control:
+    /// the same query, not stopped, is answered and counted.
+    #[test]
+    fn a_stopped_stream_cancels_its_query() {
+        let tally = testing::Tally::default();
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        metrics::with_local_recorder(&tally, || {
+            runtime.block_on(async {
+                let upstream = tokio::net::UdpSocket::bind("127.0.0.1:0").await.unwrap();
+                let service = DnsService::new()
+                    .with_upstreams(vec![pipeline::Upstream::udp([upstream
+                        .local_addr()
+                        .unwrap()])])
+                    .with_deadline(Duration::from_millis(300));
+                let (address, root) = serving(service);
+                let connection = connect(address, root).await;
+                let slow = frame(&query_for(b"\x04slow\x07example\x03net\x00")).unwrap();
+
+                let (mut send, mut recv) = connection.open_bi().await.unwrap();
+                send.write_all(&slow).await.unwrap();
+                send.finish().unwrap();
+                // The query reached the upstream, so the pipeline runs it.
+                let mut asked = [0; 512];
+                upstream.recv_from(&mut asked).await.unwrap();
+                recv.stop(quinn::VarInt::from_u32(0x3)).unwrap();
+                tokio::time::sleep(Duration::from_millis(700)).await;
+                assert_eq!(
+                    tally.total(telemetry::RESPONSES),
+                    0,
+                    "the stopped query was answered"
+                );
+
+                let answer = ask(&connection, &slow).await.unwrap();
+                let parsed = dns_proto::Message::parse(unframe(&answer).unwrap()).unwrap();
+                assert_eq!(parsed.rcode(), dns_proto::Rcode::SERVFAIL);
+                assert_eq!(tally.total(telemetry::RESPONSES), 1);
+            });
+        });
     }
 }
