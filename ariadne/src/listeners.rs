@@ -29,7 +29,8 @@ use tokio::task::JoinHandle;
 use crate::certificates;
 
 /// What a listener answers: plain DNS on UDP and TCP, DNS over TLS, DNS over HTTPS, plain HTTP
-/// from a proxy, or plain HTTP from a proxy on `doh.sock`.
+/// from a proxy, plain HTTP from a proxy on `doh.sock`, DNS over QUIC, or DNS over HTTPS on
+/// HTTP/3.
 ///
 /// Part of the key of a running listener. The configuration refuses one address and port in
 /// two lists of one revision, but a revision can move an address from one list to another.
@@ -41,6 +42,8 @@ enum Kind {
     Https,
     Http,
     Socket,
+    Quic,
+    Http3,
 }
 
 /// The key of `doh.sock` among the running listeners. A socket has no address, and there is one
@@ -58,6 +61,8 @@ enum Sockets {
     Https(server::tcp::Bound),
     Http(server::tcp::Bound),
     Socket(server::https::SocketBound),
+    Quic(server::quic::Bound),
+    Http3(server::quic::Bound),
 }
 
 /// One address, bound and serving nothing yet.
@@ -74,6 +79,8 @@ impl Prepared {
             Sockets::Https(_) => Kind::Https,
             Sockets::Http(_) => Kind::Http,
             Sockets::Socket(_) => Kind::Socket,
+            Sockets::Quic(_) => Kind::Quic,
+            Sockets::Http3(_) => Kind::Http3,
         }
     }
 }
@@ -195,6 +202,10 @@ struct Running {
     /// because a listener has nothing to say when it is asked to stop and the
     /// sockets close with the task.
     tasks: Vec<JoinHandle<()>>,
+    /// The endpoint of a QUIC listener, closed with the no-error code of its protocol before its
+    /// tasks are aborted. A client then learns at once that the connection ended, rather than at
+    /// its idle timeout (`08-encrypted-transports/03-doq.md`).
+    quic: Option<(quinn::Endpoint, server::quic::Protocol)>,
 }
 
 /// The listeners this server runs.
@@ -351,6 +362,27 @@ impl Listeners {
                 sockets: Sockets::Http(tcp),
             });
         }
+        // UDP, so an address and port here can also be in a TCP list. The configuration refuses one
+        // that `listen` holds, because `listen` binds UDP as well.
+        for (kind, list, name) in [
+            (Kind::Quic, snapshot.node.quic_listen(), "QUIC"),
+            (Kind::Http3, snapshot.node.http3_listen(), "HTTP/3"),
+        ] {
+            for address in list {
+                if served.contains(&(kind, *address)) {
+                    continue;
+                }
+                let udp = server::quic::bind(*address)
+                    .map_err(|error| format!("cannot listen on {address} over {name}: {error}"))?;
+                prepared.push(Prepared {
+                    address: *address,
+                    sockets: match kind {
+                        Kind::Quic => Sockets::Quic(udp),
+                        _ => Sockets::Http3(udp),
+                    },
+                });
+            }
+        }
         if snapshot.node.http_socket() && !served.contains(&(Kind::Socket, SOCKET_KEY)) {
             let path = self.runtime_dir.join(server::https::SOCKET);
             let socket = server::https::bind_socket(&path)
@@ -459,6 +491,13 @@ impl Listeners {
             }
         }
 
+        let tuning = server::quic::Tuning {
+            idle_timeout: snapshot.node.quic_idle_timeout(),
+            max_streams: snapshot.node.quic_max_streams(),
+            backlog: snapshot.node.quic_backlog(),
+        };
+        self.retune(tuning);
+
         let mut running = match self.running.lock() {
             Ok(running) => running,
             Err(poisoned) => poisoned.into_inner(),
@@ -508,8 +547,27 @@ impl Listeners {
                     );
                     vec![self.spawn_socket(socket, service.clone())]
                 }
+                Sockets::Quic(udp) | Sockets::Http3(udp) => {
+                    let protocol = match kind {
+                        Kind::Quic => server::quic::Protocol::Doq,
+                        _ => server::quic::Protocol::Http3,
+                    };
+                    let Some((task, endpoint)) =
+                        self.spawn_quic(address, udp, protocol, tuning, service.clone())
+                    else {
+                        continue;
+                    };
+                    running.insert(
+                        (kind, address),
+                        Running {
+                            tasks: vec![task],
+                            quic: Some((endpoint, protocol)),
+                        },
+                    );
+                    continue;
+                }
             };
-            running.insert((kind, address), Running { tasks });
+            running.insert((kind, address), Running { tasks, quic: None });
         }
 
         // What the new snapshot does not ask for. Aborted after the new
@@ -525,16 +583,56 @@ impl Listeners {
                 Kind::Https => !node.https_listen().contains(address),
                 Kind::Http => !node.http_listen().contains(address),
                 Kind::Socket => !node.http_socket(),
+                Kind::Quic => !node.quic_listen().contains(address),
+                Kind::Http3 => !node.http3_listen().contains(address),
             })
             .collect();
         for key in gone {
-            if let Some(Running { tasks }) = running.remove(&key) {
+            if let Some(Running { tasks, quic }) = running.remove(&key) {
+                if let Some((endpoint, protocol)) = quic {
+                    self.forget_endpoint(&endpoint);
+                    endpoint.close(protocol.no_error(), b"");
+                }
                 for task in tasks {
                     task.abort();
                 }
                 let (kind, address) = key;
                 tracing::info!(%address, ?kind, "stopped listening");
             }
+        }
+    }
+
+    /// Put `tuning` on every QUIC endpoint that runs on another. The three numbers apply to every
+    /// QUIC listener, so a revision that changes them changes the endpoints that stay as well.
+    fn retune(&self, tuning: server::quic::Tuning) {
+        let mut served = match self.certificate.lock() {
+            Ok(served) => served,
+            Err(poisoned) => poisoned.into_inner(),
+        };
+        let Some(served) = served.as_mut() else {
+            return;
+        };
+        let quic = served.quic.clone();
+        for endpoint in served
+            .endpoints
+            .iter_mut()
+            .filter(|endpoint| endpoint.tuning() != tuning)
+        {
+            endpoint.retune(tuning, quic.of(endpoint.protocol()));
+        }
+    }
+
+    /// Stop installing certificates on `endpoint`, which is about to close.
+    fn forget_endpoint(&self, endpoint: &quinn::Endpoint) {
+        let mut served = match self.certificate.lock() {
+            Ok(served) => served,
+            Err(poisoned) => poisoned.into_inner(),
+        };
+        if let Some(served) = served.as_mut() {
+            let address = endpoint.local_addr().ok();
+            served
+                .endpoints
+                .retain(|live| live.endpoint().local_addr().ok() != address);
         }
     }
 
@@ -811,6 +909,91 @@ impl Listeners {
                 Err(error) => format!("the HTTP listener on doh.sock failed: {error}"),
             });
         })
+    }
+
+    /// Start a QUIC endpoint on `bound` and serve it, on the certificate served now. The endpoint
+    /// joins the ones a change of certificate installs on. `None` where no certificate serves,
+    /// which the configuration rules out, because both QUIC lists need the files.
+    fn spawn_quic(
+        &self,
+        address: SocketAddr,
+        bound: server::quic::Bound,
+        protocol: server::quic::Protocol,
+        tuning: server::quic::Tuning,
+        service: DnsService,
+    ) -> Option<(JoinHandle<()>, quinn::Endpoint)> {
+        let mut served = match self.certificate.lock() {
+            Ok(served) => served,
+            Err(poisoned) => poisoned.into_inner(),
+        };
+        let Some(served) = served.as_mut() else {
+            tracing::error!(%address, "no certificate for a QUIC listener");
+            return None;
+        };
+        // quinn starts the task that drives the socket, so this runs inside the runtime.
+        let entered = self.runtime.enter();
+        let live =
+            match server::quic::Live::start(bound, protocol, tuning, served.quic.of(protocol)) {
+                Ok(live) => live,
+                Err(error) => {
+                    tracing::error!(%address, %error, "a QUIC listener did not start");
+                    return None;
+                }
+            };
+        drop(entered);
+        let endpoint = live.endpoint().clone();
+        served.endpoints.push(live);
+        tracing::info!(%address, transport = protocol.label(), "listening");
+
+        let stopped = self.stopped.clone();
+        let max_udp_payload = self.max_udp_payload;
+        let http = Arc::clone(&self.http);
+        let serving = service.clone();
+        let accepting = endpoint.clone();
+        let task = self.runtime.spawn(async move {
+            match protocol {
+                server::quic::Protocol::Doq => {
+                    server::quic::accept(
+                        accepting,
+                        protocol,
+                        service,
+                        move |connection, admission| {
+                            server::doq::serve(
+                                connection,
+                                admission,
+                                address,
+                                serving.clone(),
+                                max_udp_payload,
+                            )
+                        },
+                    )
+                    .await;
+                }
+                server::quic::Protocol::Http3 => {
+                    server::quic::accept(
+                        accepting,
+                        protocol,
+                        service,
+                        move |connection, admission| {
+                            server::http3::serve(
+                                connection,
+                                admission,
+                                address,
+                                serving.clone(),
+                                Arc::clone(&http),
+                                max_udp_payload,
+                            )
+                        },
+                    )
+                    .await;
+                }
+            }
+            let _ = stopped.send(format!(
+                "the {} listener on {address} stopped",
+                protocol.label()
+            ));
+        });
+        Some((task, endpoint))
     }
 
     fn spawn_tls(
@@ -1608,9 +1791,12 @@ mod tests {
             let config = server::quic::server_config(served.quic.of(protocol), tuning, protocol);
             let endpoint =
                 quinn::Endpoint::server(config.clone(), "127.0.0.1:0".parse().unwrap()).unwrap();
-            served
-                .endpoints
-                .push(server::quic::Live::new(endpoint.clone(), protocol, config));
+            served.endpoints.push(server::quic::Live::new(
+                endpoint.clone(),
+                protocol,
+                tuning,
+                config,
+            ));
             endpoint
         };
         let accepting = endpoint.clone();
@@ -1666,6 +1852,177 @@ mod tests {
             .cloned();
         client.close(quinn::VarInt::from_u32(0), b"");
         leaf
+    }
+
+    /// A snapshot that serves plain DNS on `plain`, DoQ on `quic` and DoH3 on `http3`.
+    fn serving_quic(
+        revision: u64,
+        plain: SocketAddr,
+        quic: &[SocketAddr],
+        http3: &[SocketAddr],
+        certificate: &std::path::Path,
+        key: &std::path::Path,
+    ) -> Snapshot {
+        let list = |addresses: &[SocketAddr]| {
+            addresses
+                .iter()
+                .map(|address| format!("\"{address}\""))
+                .collect::<Vec<_>>()
+                .join(", ")
+        };
+        let raw: config::raw::Node = toml::from_str(&format!(
+            "listen = [\"{plain}\"]\nudp_workers = 1\nmetrics_listen = \"\"\n\
+             quic_listen = [{}]\nhttp3_listen = [{}]\n\
+             tls_certificate_file = {:?}\ntls_private_key_file = {:?}\n",
+            list(quic),
+            list(http3),
+            certificate.display().to_string(),
+            key.display().to_string(),
+        ))
+        .unwrap();
+        let node = Node::validate(raw, std::path::Path::new("node.toml")).unwrap();
+        Snapshot::new(
+            revision,
+            node,
+            Server::default(),
+            config::Blocking::default(),
+            config::clients::Checked::default(),
+            std::collections::BTreeMap::new(),
+            std::sync::Arc::default(),
+        )
+    }
+
+    /// A QUIC connection to `address` that offers `alpn`, from a client that trusts both
+    /// certificates of [`made`].
+    async fn quic_connection(address: SocketAddr, alpn: &[u8]) -> quinn::Connection {
+        let mut roots = rustls::RootCertStore::empty();
+        for which in 0..2 {
+            roots.add(made(which).leaf.clone()).unwrap();
+        }
+        let mut tls = rustls::ClientConfig::builder_with_provider(Arc::new(
+            rustls::crypto::ring::default_provider(),
+        ))
+        .with_protocol_versions(&[&rustls::version::TLS13])
+        .unwrap()
+        .with_root_certificates(roots)
+        .with_no_client_auth();
+        tls.alpn_protocols = vec![alpn.to_vec()];
+        let quic = quinn::crypto::rustls::QuicClientConfig::try_from(tls).unwrap();
+        let mut client = quinn::Endpoint::client("127.0.0.1:0".parse().unwrap()).unwrap();
+        client.set_default_client_config(quinn::ClientConfig::new(Arc::new(quic)));
+        tokio::time::timeout(
+            std::time::Duration::from_secs(5),
+            client.connect(address, "dns.example.test").unwrap(),
+        )
+        .await
+        .unwrap()
+        .unwrap()
+    }
+
+    /// Both QUIC lists are bound in the preflight and served after the commit: a DoQ query gets
+    /// its answer. A revision that drops them closes each endpoint with the no-error code of its
+    /// protocol, so an open connection learns of it at once rather than at its idle timeout.
+    #[tokio::test]
+    async fn the_quic_listeners_answer_and_close_with_the_revision() {
+        let (listeners, _stopping) = Listeners::new(
+            1232,
+            tokio::runtime::Handle::current(),
+            std::env::temp_dir(),
+        );
+        let service = DnsService::new();
+        let dir = tempfile::tempdir().unwrap();
+        let (chain, key) = placed_pair(dir.path(), 0);
+        let plain = free_address();
+        let quic = free_address();
+        let http3 = free_address();
+
+        let first = serving_quic(1, plain, &[quic], &[http3], &chain, &key);
+        listeners.bind_for(&first, loaded(&first)).unwrap();
+        listeners.commit(&first, &service);
+        assert_eq!(listeners.serving(), 3, "plain, DoQ and DoH3");
+
+        let doq = quic_connection(quic, b"doq").await;
+        let (mut send, mut recv) = doq.open_bi().await.unwrap();
+        let mut query = vec![0, 30, 0, 0, 1, 0, 0, 1, 0, 0, 0, 0, 0, 0];
+        query.extend_from_slice(b"\x07example\x04test\x00\x00\x01\x00\x01");
+        send.write_all(&query).await.unwrap();
+        send.finish().unwrap();
+        let answer = recv.read_to_end(65_537).await.unwrap();
+        assert_eq!(&answer[2..4], &[0, 0], "the answer carries the ID 0");
+        let h3 = quic_connection(http3, b"h3").await;
+        // The client is connected before the server confirms the handshake. A close before the
+        // confirmation goes out as a transport APPLICATION_ERROR with no code, by RFC 9000 section
+        // 10.2.3, so the test gives the client's last handshake packet a moment to arrive.
+        tokio::time::sleep(std::time::Duration::from_millis(200)).await;
+
+        let second = serving_quic(2, plain, &[], &[], &chain, &key);
+        listeners.bind_for(&second, loaded(&second)).unwrap();
+        listeners.commit(&second, &service);
+        assert_eq!(listeners.addresses(), vec![plain]);
+        for (connection, code) in [(&doq, 0x0), (&h3, 0x0100)] {
+            let closed =
+                tokio::time::timeout(std::time::Duration::from_secs(1), connection.closed())
+                    .await
+                    .expect("the close reaches the client at once");
+            assert!(
+                matches!(
+                    &closed,
+                    quinn::ConnectionError::ApplicationClosed(close)
+                        if close.error_code == quinn::VarInt::from_u32(code)
+                ),
+                "{code:#x}: {closed:?}"
+            );
+        }
+        assert!(answers(plain).await, "the plain address stopped");
+    }
+
+    /// A revision that changes the tuning puts it on the QUIC endpoints that stay.
+    #[tokio::test]
+    async fn a_new_tuning_reaches_the_endpoints_that_stay() {
+        let (listeners, _stopping) = Listeners::new(
+            1232,
+            tokio::runtime::Handle::current(),
+            std::env::temp_dir(),
+        );
+        let service = DnsService::new();
+        let dir = tempfile::tempdir().unwrap();
+        let (chain, key) = placed_pair(dir.path(), 0);
+        let plain = free_address();
+        let quic = free_address();
+        let first = serving_quic(1, plain, &[quic], &[], &chain, &key);
+        listeners.bind_for(&first, loaded(&first)).unwrap();
+        listeners.commit(&first, &service);
+
+        let raw: config::raw::Node = toml::from_str(&format!(
+            "listen = [\"{plain}\"]\nudp_workers = 1\nmetrics_listen = \"\"\n\
+             quic_listen = [\"{quic}\"]\nquic_max_streams = 7\n\
+             tls_certificate_file = {:?}\ntls_private_key_file = {:?}\n",
+            chain.display().to_string(),
+            key.display().to_string(),
+        ))
+        .unwrap();
+        let second = Snapshot::new(
+            2,
+            Node::validate(raw, std::path::Path::new("node.toml")).unwrap(),
+            Server::default(),
+            config::Blocking::default(),
+            config::clients::Checked::default(),
+            std::collections::BTreeMap::new(),
+            std::sync::Arc::default(),
+        );
+        listeners.bind_for(&second, loaded(&second)).unwrap();
+        listeners.commit(&second, &service);
+        let tunings: Vec<u32> = match listeners.certificate.lock() {
+            Ok(served) => served
+                .as_ref()
+                .unwrap()
+                .endpoints
+                .iter()
+                .map(|live| live.tuning().max_streams)
+                .collect(),
+            Err(_) => unreachable!(),
+        };
+        assert_eq!(tunings, vec![7]);
     }
 
     /// An address that moves from `listen` to `tls_listen` in one revision is refused, because
