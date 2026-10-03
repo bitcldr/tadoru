@@ -91,7 +91,7 @@ Status values: `planned`, `in-progress`, `done`, `partial`.
 | [9077](https://datatracker.ietf.org/doc/html/rfc9077)                                              | NSEC and NSEC3: TTLs and Aggressive Use                | 07, 11     | partial |
 | [9103](https://datatracker.ietf.org/doc/html/rfc9103)                                              | Zone Transfer over TLS (XoT)                           | 10         | planned |
 | [9156](https://datatracker.ietf.org/doc/html/rfc9156)                                              | QNAME Minimisation                                     | 05         | partial |
-| [9250](https://datatracker.ietf.org/doc/html/rfc9250)                                              | DNS over Dedicated QUIC (DoQ)                          | 08, 10     | planned |
+| [9250](https://datatracker.ietf.org/doc/html/rfc9250)                                              | DNS over Dedicated QUIC (DoQ)                          | 08, 10     | partial |
 | [9276](https://datatracker.ietf.org/doc/html/rfc9276)                                              | NSEC3 Parameter Guidance                               | 07, 11     | partial |
 | [9432](https://datatracker.ietf.org/doc/html/rfc9432)                                              | DNS Catalog Zones                                      | 10         | planned |
 | [9460](https://datatracker.ietf.org/doc/html/rfc9460)                                              | SVCB and HTTPS Records                                 | 09         | planned |
@@ -133,3 +133,8 @@ Status values: `planned`, `in-progress`, `done`, `partial`.
 | [RFC 9325](https://datatracker.ietf.org/doc/html/rfc9325)                     | Recommendations for Secure Use of TLS and DTLS      | 08     | partial |
 | [RFC 9113](https://datatracker.ietf.org/doc/html/rfc9113)                     | HTTP/2                                              | 08     | partial |
 | [RFC 9111](https://datatracker.ietf.org/doc/html/rfc9111)                     | HTTP Caching                                        | 08     | partial |
+| [RFC 9000](https://datatracker.ietf.org/doc/html/rfc9000)                     | QUIC: A UDP-Based Multiplexed and Secure Transport  | 08     | partial |
+| [RFC 9001](https://datatracker.ietf.org/doc/html/rfc9001)                     | Using TLS to Secure QUIC                            | 08     | partial |
+| [RFC 9114](https://datatracker.ietf.org/doc/html/rfc9114)                     | HTTP/3                                              | 08     | partial |
+| [RFC 7838](https://datatracker.ietf.org/doc/html/rfc7838)                     | HTTP Alternative Services                           | 08     | partial |
+| [RFC 9204](https://datatracker.ietf.org/doc/html/rfc9204)                     | QPACK: Field Compression for HTTP/3                 | 08     | partial |

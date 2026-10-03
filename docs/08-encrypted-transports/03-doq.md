@@ -230,7 +230,7 @@ protocols use different ports by default.
 
 With no unidirectional streams allowed, a DoQ client that opens one gets the QUIC error
 `STREAM_LIMIT_ERROR` (RFC 9000 section 4.6), not `DOQ_PROTOCOL_ERROR`. The connection closes in
-both cases. The RFC index records it as a deviation.
+both cases. "The status of the RFCs" below records it as a deviation.
 
 ### TLS for QUIC
 
@@ -371,7 +371,7 @@ The edns-tcp-keepalive option in a query is not refused. Finding it means a pars
 additional section, which is DNS logic, and the architecture keeps DNS logic out of the adapter.
 The pipeline ignores the option, and it never writes one in an answer. Closing a connection
 with other queries in flight, for an option that changes nothing here, punishes the client and
-protects nothing. The RFC index records it as a deviation from section 4.3.3.
+protects nothing. "The status of the RFCs" below records it as a deviation from section 4.3.3.
 
 What each pipeline result does on a DoQ stream:
 
@@ -439,6 +439,29 @@ number.
 The memory cost is per connection rather than per descriptor. At 1000 connections and 100 streams
 each, the budget allows 100000 queries in flight. The rate limits of
 `05-recursive-resolver/07-rate-limiting.md` bound the queries of each client long before that.
+
+### The status of the RFCs
+
+The RFC index carries the status alone. This part says what each `partial` holds.
+
+- RFC 9250 is `partial`. A DoQ server landed: the port, the token `doq`, one query per stream, the
+  frame check, the error codes of section 4.3, and 0-RTT off. Zone transfers over DoQ (section
+  5.7) wait for phase 10, and padding (section 5.4) for feature 05. The client side is feature 04.
+  Two points deviate from section 4.3.3. A unidirectional stream gets the QUIC error
+  `STREAM_LIMIT_ERROR`, not `DOQ_PROTOCOL_ERROR`, because the limit of zero is in the transport
+  parameters. The edns-tcp-keepalive option is not refused, because finding it is DNS logic that
+  the adapter does not do.
+- RFC 9000 is `partial`. quinn implements QUIC. This server owns the idle timeout, the stream
+  limits, the backlog, and its Retry policy: a Retry goes to an unproven address where the endpoint
+  is busy with handshakes or the client is at its cap.
+- RFC 9001 is `partial`. This server owns TLS 1.3 alone, the one ALPN token and its refusal, and
+  early data off. quinn and rustls do the rest.
+- RFC 9114 is `partial`. h3 implements HTTP/3: the control stream, the frames, and the streams of
+  QPACK. This server answers the DoH requests on it, with the header limit of HTTP/2 and the close
+  codes of section 8.1. It sends no server push.
+- RFC 9204 is `partial`. h3 implements QPACK, and this server sets nothing in it.
+- RFC 7838 is `partial`. A response of `https_listen` carries the Alt-Svc header. The ALTSVC frame
+  of HTTP/2 is not sent.
 
 ## Tasks
 
@@ -550,10 +573,13 @@ each, the budget allows 100000 queries in flight. The rate limits of
       from file 01). `manual/troubleshooting.md` gains each new refusal with its message. The
       messages were printed from the code, so each one in the page is the text the server writes.
       The page also names the clients, Alt-Svc, a check with kdig and curl, and the metrics.
-- [ ] `docs/00-project/03-rfc-index.md`: RFC 9250 moves to `partial` with the first DoQ answer. It
+- [x] `docs/00-project/03-rfc-index.md`: RFC 9250 moves to `partial` with the first DoQ answer. It
       stays `partial` until phase 10 carries zone transfers. This file names the two deviations:
       the keepalive option and the stream limit error. RFC 9000, RFC 9001 and RFC 9114 gain rows
-      where the index does not list them yet.
+      where the index does not list them yet. RFC 7838 gains a row too, because the Alt-Svc header
+      landed, and so does RFC 9204, which HTTP/3 uses. "The status of the RFCs" above says what each
+      `partial` holds. Two sentences of the Design pointed to the index for the deviations. They
+      point to that part now, because the index carries the status alone.
 - [ ] The live check: `kdig +quic` and an HTTP/3 client get answers from outside the LAN. The
       query log shows `quic` and `https` (needs a public host name and its certificate).
 
