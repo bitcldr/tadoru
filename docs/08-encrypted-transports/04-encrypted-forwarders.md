@@ -725,9 +725,8 @@ The `protocol` label of the existing upstream metrics now also reads `tls`, `htt
       `write_all` returns, `flush` blocks, no frame follows, and the connection closes at the
       deadline. The connection takes any stream, so the tests run it over `tokio::io::duplex`.
       Each frame carries the write limit of its query, because the pool outlives a revision that
-      changes it. A
-      query that finds its connection closed or draining sent nothing, so it moves to a new
-      connection once, apart from the one resend.
+      changes it. A query that finds its connection closed or draining sent nothing, so it moves
+      to a new connection once, apart from the one resend.
 - [x] `client.rs` sends no case-randomized name and no plain TCP escalation to an encrypted
       upstream. A test holds that a case mismatch over TLS sends nothing over plain TCP.
       `UpstreamClient::with_encrypted` takes `resolver::Encrypted`, the value of the run that
@@ -735,10 +734,14 @@ The `protocol` label of the existing upstream metrics now also reads `tls`, `htt
       `unsupported_protocol` for an encrypted upstream, until `build_forwarding` hands it one.
       `UpstreamProtocol::is_encrypted` decides the case, and a TCP answer and a TLS answer share
       one reader.
-- [ ] `doh.rs`: POST, ID 0, the headers, the status and type checks, the `Age` adjustment, and the
+- [x] `doh.rs`: POST, ID 0, the headers, the status and type checks, the `Age` adjustment, and the
       body limit. A test server from `hyper` with HTTP/2 answers each case. A 500 fails with
       `Http { status: 500 }`. A TLS test server that selects no ALPN, and one that selects
-      `http/1.1`, fail with `Handshake`, and neither receives an HTTP octet.
+      `http/1.1`, fail with `Handshake`, and neither receives an HTTP octet. A 2xx of another
+      media type fails with `Http` too, and a media type with a parameter counts. A body past
+      65535 octets fails with `Unparsable`. The resend rules of DoT hold for DoH, with a test
+      for a server that closes with a GOAWAY and one that drops the connection at the next
+      request. `Encrypted` carries the DoH transport, and `UpstreamError` gains `Http` here.
 - [ ] `doq.rs` (needs `quinn` in the workspace from file 03): one stream per query, ID 0, FIN after
       the query. A test runs against a `quinn` server on loopback. Tests hold the protocol errors:
       octets after the answer, FIN before a full answer, a nonzero ID, and a stream that the
@@ -779,9 +782,9 @@ The `protocol` label of the existing upstream metrics now also reads `tls`, `htt
       resolution. The primary wins back first place once it is fixed and `Down` ends.
 - [ ] The resend after `ConnectionLost` counts against `MAX_TRANSMISSIONS`. A test loses pooled
       connections again and again, and the fourth send to one address never leaves.
-- [ ] The errors `Protocol` and `Http`, the end of `UnsupportedProtocol`, the warning rule, and
+- [ ] The error `Protocol`, the end of `UnsupportedProtocol`, the warning rule, and
       `dns_upstream_connections_open`. The other errors and `dns_upstream_handshakes_total` came
-      with `dot.rs`.
+      with `dot.rs`, and `Http` came with `doh.rs`.
 - [ ] The `resolver` description and the crate map of `docs/00-project/01-architecture.md` name the
       encrypted transports.
 - [ ] `manual/configuration.md`: the entry for `forwarders` gives the three forms, the eight

@@ -18,6 +18,7 @@ use tokio::net::{TcpStream, UdpSocket};
 use tokio::time::Instant;
 
 use crate::case::{CaseMarks, Read, randomise_case, read_reply};
+use crate::doh::{Doh, aged};
 use crate::dot::Dot;
 use crate::error::UpstreamError;
 use crate::ports::{PortSet, TRIES};
@@ -154,6 +155,7 @@ impl Sends {
 #[derive(Clone)]
 pub struct Encrypted {
     dot: Dot,
+    doh: Doh,
 }
 
 impl Encrypted {
@@ -162,6 +164,7 @@ impl Encrypted {
     pub fn new(clients: &TlsClients) -> Self {
         Self {
             dot: Dot::new(std::sync::Arc::clone(clients.dot())),
+            doh: Doh::new(std::sync::Arc::clone(clients.doh())),
         }
     }
 }
@@ -783,6 +786,23 @@ impl UpstreamClient {
                 }
                 None => Exchange::refused(UpstreamError::unsupported(protocol)),
             },
+            UpstreamProtocol::Https => match &self.encrypted {
+                Some(encrypted) => {
+                    sends.add(1);
+                    Exchange::of(
+                        self.query_https(
+                            &encrypted.doh,
+                            request,
+                            address,
+                            deadline,
+                            sending,
+                            randomise,
+                        )
+                        .await,
+                    )
+                }
+                None => Exchange::refused(UpstreamError::unsupported(protocol)),
+            },
             other => Exchange::refused(UpstreamError::unsupported(other)),
         }
     }
@@ -953,8 +973,38 @@ impl UpstreamClient {
     }
 }
 
+impl UpstreamClient {
+    /// Ask over DNS over HTTPS, on the pooled connection of `address`. The query carries ID 0
+    /// (RFC 8484 section 4.1), and the answer loses the value of its `Age` header from each
+    /// lifetime. `randomise` is false for every encrypted query, which `exchange_counted` decides.
+    async fn query_https(
+        &self,
+        doh: &Doh,
+        request: &Request<'_>,
+        address: &UpstreamAddress,
+        deadline: Instant,
+        sending: Sending,
+        randomise: bool,
+    ) -> Result<Message<'static>, UpstreamError> {
+        let target = address.socket();
+        let outbound = outbound_name(request, randomise);
+        let mut body = Vec::new();
+        with_name(request, &outbound)
+            .to_query(0, sending)
+            .write(&mut body)
+            .map_err(|source| UpstreamError::Unparsable {
+                address: target,
+                source,
+            })?;
+        let answer = doh.ask(address, &body, deadline).await?;
+        let mut reply = stream_reply(answer.bytes, 0, request, &outbound, randomise, target)?;
+        aged(&mut reply, answer.age);
+        Ok(reply)
+    }
+}
+
 /// Read the reply that came over a stream to query `id`: TCP, or a connection of an encrypted
-/// transport.
+/// transport. A DoH answer carries ID 0, as its query did.
 ///
 /// A stream carries one reply from one peer, so a mismatch here is a broken or hostile upstream
 /// rather than an injected packet. There is nothing to keep waiting for, so it is an error rather
@@ -2523,5 +2573,39 @@ mod tests {
         );
         assert!(exact, "the name went out in another case");
         assert_eq!(answer.unwrap().answers[0].rdata, RData::A(REAL.into()));
+    }
+
+    /// A query to a DoH upstream goes out with ID 0 and gets its answer, with the `Age` of the
+    /// HTTP answer taken off each lifetime.
+    #[tokio::test]
+    async fn a_doh_answer_loses_its_age() {
+        use crate::doh::tests::{Close, Reply, Seen, server};
+
+        let aged: Reply = std::sync::Arc::new(|seen: &Seen| {
+            let query = Message::parse(&seen.body).unwrap();
+            assert_eq!(query.id, 0, "the ID went out other than 0");
+            let mut reply = Vec::new();
+            answer_with(&query, REAL).write(&mut reply).unwrap();
+            http::Response::builder()
+                .header(http::header::CONTENT_TYPE, "application/dns-message")
+                .header(http::header::AGE, "100")
+                .body(http_body_util::Full::new(bytes::Bytes::from(reply)))
+                .unwrap()
+        });
+        let server = server(&[b"h2"], aged, Close::Never).await;
+        let client = UpstreamClient::new().with_encrypted(Encrypted::new(
+            &TlsClients::new(server.roots.clone()).unwrap(),
+        ));
+        let upstream = Upstream::https(
+            server.address.server_name().cloned().unwrap(),
+            ariadne_core::UrlPath::parse(server.address.path().unwrap()).unwrap(),
+            [server.address.socket()],
+        );
+        let answer = client
+            .resolve(&Request::new(question()), &upstream)
+            .await
+            .unwrap();
+        assert_eq!(answer.answers[0].rdata, RData::A(REAL.into()));
+        assert_eq!(answer.answers[0].ttl.seconds(), 200);
     }
 }
