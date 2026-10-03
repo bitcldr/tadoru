@@ -73,7 +73,7 @@ impl Encryption {
 ///
 /// The field is private and [`UrlPath::parse`] is the one way to make one, so a path that breaks
 /// the rule cannot reach an [`EncryptedForwarder`].
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct UrlPath(String);
 
 impl UrlPath {
@@ -116,7 +116,7 @@ impl UrlPath {
 /// A host name: 1 to 253 octets of labels of letters, digits and hyphens, in lower case.
 ///
 /// The field is private and [`PeerName::parse`] is the one way to make one.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct HostName(String);
 
 impl HostName {

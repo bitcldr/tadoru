@@ -362,18 +362,15 @@ impl UpstreamClient {
         upstream: &Upstream,
         deadline: Instant,
     ) -> Exchange {
-        if !upstream.protocol.is_supported() {
-            return Exchange::refused(UpstreamError::unsupported(upstream.protocol));
-        }
-        let Some(address) = upstream.addresses.first() else {
+        let Some(address) = upstream.addresses().first() else {
             return Exchange::refused(UpstreamError::NoAddresses);
         };
 
-        let protocol = upstream.protocol.label();
+        let protocol = upstream.protocol().label();
         let mut outcome = self
             .exchange(
                 request,
-                upstream.protocol,
+                upstream.protocol(),
                 address,
                 deadline,
                 Recursion::Desired,
@@ -391,7 +388,7 @@ impl UpstreamClient {
             && is_referral(reply, &request.question)
         {
             outcome.reply = Err(UpstreamError::Referral {
-                address: address.socket,
+                address: address.socket(),
             });
         }
 
@@ -460,7 +457,7 @@ impl UpstreamClient {
             dnssec: self.dnssec,
             recursion,
         };
-        let target = address.socket;
+        let target = address.socket();
         let randomise = self
             .case
             .as_ref()
@@ -628,7 +625,7 @@ impl UpstreamClient {
         proven: bool,
         sends: &Sends,
     ) -> Exchange {
-        let target = address.socket;
+        let target = address.socket();
         // A server marked already is asked in the caller's case at once.
         let mut proven = proven || !marks.randomises(target, std::time::Instant::now());
         let mut spent = Exchange {
@@ -738,7 +735,7 @@ impl UpstreamClient {
         sending: Sending,
         randomise: bool,
     ) -> Result<Message<'static>, UpstreamError> {
-        let target = address.socket;
+        let target = address.socket();
         let _permit = self.sockets.acquire().ok_or(UpstreamError::NoSocketsLeft {
             limit: self.sockets.limit,
         })?;
@@ -815,7 +812,7 @@ impl UpstreamClient {
         sending: Sending,
         randomise: bool,
     ) -> Result<Message<'static>, UpstreamError> {
-        let target = address.socket;
+        let target = address.socket();
         let _permit = self.sockets.acquire().ok_or(UpstreamError::NoSocketsLeft {
             limit: self.sockets.limit,
         })?;
@@ -1432,10 +1429,7 @@ mod tests {
         }
 
         fn upstream(&self) -> Upstream {
-            Upstream {
-                protocol: UpstreamProtocol::Tcp,
-                addresses: vec![UpstreamAddress::plain(self.address)],
-            }
+            Upstream::tcp([self.address])
         }
     }
 
@@ -1520,10 +1514,7 @@ mod tests {
             stream.write_all(&bytes).await.unwrap();
         });
 
-        let upstream = Upstream {
-            protocol: UpstreamProtocol::Tcp,
-            addresses: vec![UpstreamAddress::plain(address)],
-        };
+        let upstream = Upstream::tcp([address]);
         let error = UpstreamClient::new()
             .resolve(&Request::new(question()), &upstream)
             .await
@@ -1557,10 +1548,7 @@ mod tests {
             stream.write_all(&bytes).await.unwrap();
         });
 
-        let upstream = Upstream {
-            protocol: UpstreamProtocol::Tcp,
-            addresses: vec![UpstreamAddress::plain(address)],
-        };
+        let upstream = Upstream::tcp([address]);
         let error = UpstreamClient::new()
             .resolve(&Request::new(question()), &upstream)
             .await
@@ -1707,12 +1695,12 @@ mod tests {
     /// hedge reads for a loser it drops.
     async fn exchanged(upstream: &Upstream, recursion: Recursion) -> Exchange {
         let client = UpstreamClient::new();
-        let address = upstream.addresses.first().expect("the fake bound one");
+        let address = upstream.addresses().first().expect("the fake bound one");
         let sends = Sends::default();
         let exchange = client
             .exchange_counted(
                 &Request::new(question()),
-                upstream.protocol,
+                upstream.protocol(),
                 address,
                 Instant::now() + Duration::from_secs(2),
                 recursion,
@@ -2147,9 +2135,16 @@ mod tests {
             UpstreamProtocol::Https,
             UpstreamProtocol::Quic,
         ] {
-            let upstream = Upstream {
-                protocol,
-                addresses: vec![UpstreamAddress::plain("1.1.1.1:853".parse().unwrap())],
+            let name = rustls::pki_types::ServerName::try_from("one.one.one.one").unwrap();
+            let address: std::net::SocketAddr = "1.1.1.1:853".parse().unwrap();
+            let upstream = match protocol {
+                UpstreamProtocol::Tls => Upstream::tls(name, [address]),
+                UpstreamProtocol::Https => Upstream::https(
+                    name,
+                    ariadne_core::UrlPath::parse("/dns-query").unwrap(),
+                    [address],
+                ),
+                _ => Upstream::quic(name, [address]),
             };
             let error = UpstreamClient::new()
                 .resolve(&Request::new(question()), &upstream)
@@ -2161,10 +2156,7 @@ mod tests {
 
     #[tokio::test]
     async fn an_upstream_with_no_addresses_is_refused() {
-        let upstream = Upstream {
-            protocol: UpstreamProtocol::Udp,
-            addresses: Vec::new(),
-        };
+        let upstream = Upstream::udp([]);
         let error = UpstreamClient::new()
             .resolve(&Request::new(question()), &upstream)
             .await

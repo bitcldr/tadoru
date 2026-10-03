@@ -73,7 +73,7 @@ impl UpstreamHealth {
         let mut total = 0;
         for upstream in upstreams {
             starts.push(total);
-            total += upstream.addresses.len();
+            total += upstream.addresses().len();
         }
         starts.push(total);
 
