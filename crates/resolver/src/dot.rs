@@ -65,6 +65,11 @@ impl Dot {
         }
     }
 
+    /// Whether `address` has an open connection, so a query to it takes no new socket.
+    pub(crate) fn is_open(&self, address: &UpstreamAddress) -> bool {
+        self.pool.is_open(&Key::of(UpstreamProtocol::Tls, address))
+    }
+
     /// Send `query`, a whole DNS message, to `address`, and wait for its answer until `deadline`.
     /// The ID of `query` does not matter, because the connection writes its own. The write of its
     /// frame can take `write_limit`, which is `upstream_timeout_ms`. The limit travels with each
@@ -108,12 +113,7 @@ impl Dot {
             // `Upstream::tls` takes a name, so no TLS address lacks one.
             return Err(UpstreamError::unsupported(UpstreamProtocol::Tls));
         };
-        let key = Key {
-            protocol: UpstreamProtocol::Tls,
-            socket: target,
-            name: Some(name.clone()),
-            path: None,
-        };
+        let key = Key::of(UpstreamProtocol::Tls, address);
         let asking = async {
             let mut resent = false;
             let mut moved = false;
@@ -592,6 +592,38 @@ pub(crate) mod tests {
             name: address.server_name().cloned(),
             path: None,
         }
+    }
+
+    /// A DoT test server that answers every query with one A record, and the upstream that asks
+    /// it.
+    pub(crate) async fn answering() -> (Peer, Upstream) {
+        let mut peer = peer(NAME).await;
+        let mut streams = std::mem::replace(&mut peer.streams, mpsc::unbounded_channel().1);
+        tokio::spawn(async move {
+            while let Some(mut stream) = streams.recv().await {
+                tokio::spawn(async move {
+                    while let Some(frame) = read_frame(&mut stream).await {
+                        let query = dns_proto::Message::parse(&frame).unwrap();
+                        let mut response =
+                            dns_proto::Message::response_to(&query, 1232).into_owned();
+                        response.answers.push(dns_proto::Record::new(
+                            query.questions[0].name.clone().into_owned(),
+                            dns_proto::Class::IN,
+                            dns_proto::Ttl::new(300).unwrap(),
+                            dns_proto::RData::A([192, 0, 2, 1].into()),
+                        ));
+                        let mut reply = Vec::new();
+                        response.write(&mut reply).unwrap();
+                        write_frame(&mut stream, &reply).await;
+                    }
+                });
+            }
+        });
+        let upstream = Upstream::tls(
+            peer.address.server_name().cloned().unwrap(),
+            [peer.address.socket()],
+        );
+        (peer, upstream)
     }
 
     fn dot(roots: RootCertStore) -> Dot {

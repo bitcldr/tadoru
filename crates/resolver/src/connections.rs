@@ -25,7 +25,7 @@ use crate::UpstreamError;
 use crate::budget::Permit;
 use crate::client::Local;
 use crate::ports::PortSet;
-use crate::upstream::UpstreamProtocol;
+use crate::upstream::{UpstreamAddress, UpstreamProtocol};
 
 /// How long a connect can take: the TCP connect, the TLS handshake and the setup of HTTP/2 or QUIC.
 pub(crate) const CONNECT_LIMIT: Duration = Duration::from_secs(5);
@@ -50,6 +50,19 @@ pub(crate) struct Key {
     pub(crate) socket: SocketAddr,
     pub(crate) name: Option<ServerName<'static>>,
     pub(crate) path: Option<String>,
+}
+
+impl Key {
+    /// The key of `address` under `protocol`. Every transport makes its key here, so a query and
+    /// a check for an open connection name the same slot.
+    pub(crate) fn of(protocol: UpstreamProtocol, address: &UpstreamAddress) -> Self {
+        Self {
+            protocol,
+            socket: address.socket(),
+            name: address.server_name().cloned(),
+            path: address.path().map(str::to_owned),
+        }
+    }
 }
 
 /// The outbound rules a connection's local socket must fit: the ports `exclude_ports` leaves, and
@@ -427,6 +440,11 @@ impl<C: Clone + Send + Sync + 'static> Pool<C> {
                 Err(down(&mut slots, key, current, now, error))
             }
         }
+    }
+
+    /// Whether `key` has an open connection, so a query for it takes no new socket.
+    pub(crate) fn is_open(&self, key: &Key) -> bool {
+        matches!(self.lock().slots.get(key), Some(Slot::Open { .. }))
     }
 
     /// Forget the open connection of `key` made by handshake `generation`, which its transport

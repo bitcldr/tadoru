@@ -302,6 +302,21 @@ impl UpstreamClient {
         &self.sockets
     }
 
+    /// Whether the first address of `upstream` has an open pooled connection, so a query to it
+    /// takes no new socket. A plain upstream has none: each of its queries binds a socket.
+    pub(crate) fn is_connected(&self, upstream: &Upstream) -> bool {
+        let (Some(encrypted), Some(address)) = (&self.encrypted, upstream.addresses().first())
+        else {
+            return false;
+        };
+        match upstream.protocol() {
+            UpstreamProtocol::Udp | UpstreamProtocol::Tcp => false,
+            UpstreamProtocol::Tls => encrypted.dot.is_open(address),
+            UpstreamProtocol::Https => encrypted.doh.is_open(address),
+            UpstreamProtocol::Quic => encrypted.doq.is_open(address),
+        }
+    }
+
     /// What to advertise to an upstream. `Edns::DEFAULT_PAYLOAD_SIZE` by
     /// default, which is the size RFC 6891 and common practice settled on for
     /// avoiding fragmentation.
@@ -2652,32 +2667,6 @@ mod tests {
         assert_eq!(answer.unwrap().answers[0].rdata, RData::A(REAL.into()));
     }
 
-    /// A DoT test server that answers every query with [`REAL`], and the upstream that asks it.
-    async fn answering_dot() -> (crate::dot::tests::Peer, Upstream) {
-        use crate::dot::tests::{NAME, peer, read_frame, write_frame};
-
-        let mut peer = peer(NAME).await;
-        let mut streams =
-            std::mem::replace(&mut peer.streams, tokio::sync::mpsc::unbounded_channel().1);
-        tokio::spawn(async move {
-            while let Some(mut stream) = streams.recv().await {
-                tokio::spawn(async move {
-                    while let Some(frame) = read_frame(&mut stream).await {
-                        let query = Message::parse(&frame).unwrap();
-                        let mut reply = Vec::new();
-                        answer_with(&query, REAL).write(&mut reply).unwrap();
-                        write_frame(&mut stream, &reply).await;
-                    }
-                });
-            }
-        });
-        let upstream = Upstream::tls(
-            peer.address.server_name().cloned().unwrap(),
-            [peer.address.socket()],
-        );
-        (peer, upstream)
-    }
-
     /// The roots that trust both test servers.
     fn both(one: &crate::dot::tests::Peer, two: &crate::dot::tests::Peer) -> rustls::RootCertStore {
         let mut roots = one.roots.clone();
@@ -2689,8 +2678,8 @@ mod tests {
     /// and a connect to a second upstream is refused.
     #[tokio::test]
     async fn an_open_connection_holds_its_place_in_the_budget() {
-        let (first, to_first) = answering_dot().await;
-        let (second, to_second) = answering_dot().await;
+        let (first, to_first) = crate::dot::tests::answering().await;
+        let (second, to_second) = crate::dot::tests::answering().await;
         let client = UpstreamClient::new()
             .with_max_sockets(1)
             .with_encrypted(Encrypted::new(
@@ -2710,8 +2699,8 @@ mod tests {
     /// stays open for the client of the next, which reuses it, and its place still counts.
     #[tokio::test]
     async fn the_budget_and_the_connections_outlive_a_revision() {
-        let (first, to_first) = answering_dot().await;
-        let (second, to_second) = answering_dot().await;
+        let (first, to_first) = crate::dot::tests::answering().await;
+        let (second, to_second) = crate::dot::tests::answering().await;
         let encrypted = Encrypted::new(&TlsClients::new(both(&first, &second)).unwrap());
         let budget = crate::SocketBudget::new(1);
         let request = Request::new(question());

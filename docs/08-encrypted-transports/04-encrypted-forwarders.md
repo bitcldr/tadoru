@@ -783,9 +783,13 @@ The `protocol` label of the existing upstream metrics now also reads `tls`, `htt
       test holds it. An endpoint that no longer fits the rules retires at the next connect of its
       family, before that connect asks for a place. The tests confirm the reading of `quinn` on
       0.11.12: a kept `Connection` holds the socket open past `wait_idle`.
-- [ ] `Resolution::resolve` moves past `NoSocketsLeft` to an upstream with an open connection. A
+- [x] `Resolution::resolve` moves past `NoSocketsLeft` to an upstream with an open connection. A
       test with a budget of one holds an open connection to upstream B and chooses upstream A
       first, and B answers.
+      `UpstreamClient::is_connected` asks the pool of the protocol, and every transport makes its
+      pool key with `Key::of`, so the check and the query name the same slot. The move uses the
+      address of the same turn, and it skips the backoff, because the attempt that found no
+      socket asked nobody.
 - [ ] `build_forwarding` turns each `Forwarder` into one `Upstream` per address, and the pool
       survives a revision. A test holds that a revision with the same entry reuses the open
       connection. A test with a slow primary and a fast secondary holds that the secondary gets
