@@ -382,14 +382,21 @@ The pool holds one connection per key. The key is the protocol, the socket addre
 for HTTPS, the path. A slot is in one of three states:
 
 ```rust
-enum Slot {
-    /// A handshake in progress. Every query for this key waits on the same one.
-    Connecting(Shared<Connect>),
-    Open(Connection),
+enum Slot<C> {
+    /// A handshake in progress. Every query for this key waits on the same one, through a
+    /// `tokio::sync::watch` channel that carries its result.
+    Connecting { id: u64, done: watch::Receiver<Option<Result<C, PoolError>>> },
+    Open { connection: C, used: Instant },
     /// The last connect failed. Queries fail at once until `until`.
-    Down { until: Instant, reason: ConnectFailure },
+    Down { until: Instant, reason: Arc<UpstreamError> },
 }
 ```
+
+`Pool<C>` is generic over the connection of each transport, with no trait between them: a query
+hands it the function that connects, and that function answers the connection with the local
+address of its socket. A `watch` channel replaced the `Shared` future of the plan, so `resolver`
+needs no `futures` crate. The failure is an `Arc`, because every waiter gets the same one and
+`UpstreamError` holds I/O errors that do not clone.
 
 The pool is a `std::sync::Mutex` around a map. No lock is held across an `await`.
 
@@ -692,10 +699,12 @@ The `protocol` label of the existing upstream metrics now also reads `tls`, `htt
       of the command line, beside `node_refusals`. While the preflight refuses every encrypted
       entry, that refusal comes first, and the one of the store takes over once the transports
       land.
-- [ ] `connections.rs`: the slots, the shared connect, the 5 second connect limit, `Down` for 5
+- [x] `connections.rs`: the slots, the shared connect, the 5 second connect limit, `Down` for 5
       seconds, and the idle close at 30 seconds. Tests run under `tokio::time::pause`. A test
       pauses a handshake, changes the outbound rules, then ends the handshake, and the socket
-      closes. A test holds that `NoSocketsLeft` never marks a key `Down`.
+      closes. A test holds that `NoSocketsLeft` never marks a key `Down`. `Pool::sweep` closes an
+      idle connection, and the task of the client that calls it on a timer comes with `dot.rs`,
+      the first transport. Until then the module allows dead code outside its tests.
 - [ ] `dot.rs`, with a test server from `rcgen` and `tokio-rustls` on loopback. Ten queries on one
       connection, the first slow, get ten answers. A second connection resumes, and
       `dns_upstream_handshakes_total` counts `resumed`. A certificate for another name fails with
