@@ -482,8 +482,12 @@ each, the budget allows 100000 queries in flight. The rate limits of
       limit of zero, so no test sees the connection close for one. The test holds the limit from
       the client side instead, against an HTTP/3 endpoint as the control. The
       missing FIN runs with a read deadline of 300 milliseconds, through `serve_within`.
-- [ ] A client that resets its stream cancels the query. A test holds that the pipeline call is
-      dropped and that the connection serves the next stream.
+- [x] A client that resets its stream cancels the query. A test holds that the pipeline call is
+      dropped and that the connection serves the next stream. The client cancels with
+      STOP_SENDING and `DOQ_REQUEST_CANCELLED`, which section 4.3.1 names. A reset of its own half
+      after the end changes nothing, because the server already read the query. The test sends a
+      query to an upstream that never answers, stops the stream, and waits past the deadline: no
+      response is counted. The same query on the next stream, not stopped, answers SERVFAIL.
 - [ ] A 0-RTT attempt is refused. A test resumes a session, tries 0-RTT, and sees the early data
       refused and the query answered after the handshake.
 - [ ] `crates/server/src/http3.rs`: h3 over h3-quinn, onto the request reader. A test sends a GET
