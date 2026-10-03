@@ -6,6 +6,7 @@
 
 use std::sync::Arc;
 
+use quinn::crypto::rustls::QuicClientConfig;
 use rustls::{ClientConfig, RootCertStore};
 
 /// One TLS client configuration per encrypted protocol, built from one set of roots.
@@ -19,22 +20,29 @@ use rustls::{ClientConfig, RootCertStore};
 /// Each keeps its own session cache, so a ticket of one protocol never resumes on another. Early
 /// data stays off, which is the rustls default: a replayed query tells an observer that a name was
 /// asked again.
-#[derive(Debug, Clone)]
+#[derive(Clone)]
 pub struct TlsClients {
     dot: Arc<ClientConfig>,
     doh: Arc<ClientConfig>,
     doq: Arc<ClientConfig>,
+    /// The DoQ client in the form quinn takes, checked once here.
+    quic: Arc<QuicClientConfig>,
 }
 
 impl TlsClients {
     /// The three clients, each trusting `roots`. rustls refuses only a provider without the
-    /// versions asked for, and `ring` has both.
+    /// versions asked for, and `ring` has both. quinn refuses a client without the cipher suite
+    /// of the QUIC initial packets, and `ring` has it.
     pub fn new(roots: RootCertStore) -> Result<Self, rustls::Error> {
         let roots = Arc::new(roots);
+        let doq = Arc::new(client(&roots, &[&rustls::version::TLS13], b"doq")?);
+        let quic = QuicClientConfig::try_from(Arc::clone(&doq))
+            .map_err(|error| rustls::Error::General(error.to_string()))?;
         Ok(Self {
             dot: Arc::new(client(&roots, rustls::DEFAULT_VERSIONS, b"dot")?),
             doh: Arc::new(client(&roots, rustls::DEFAULT_VERSIONS, b"h2")?),
-            doq: Arc::new(client(&roots, &[&rustls::version::TLS13], b"doq")?),
+            doq,
+            quic: Arc::new(quic),
         })
     }
 
@@ -51,6 +59,22 @@ impl TlsClients {
     /// The client of DNS over QUIC, on TLS 1.3 alone by RFC 9001 section 4.2.
     pub fn doq(&self) -> &Arc<ClientConfig> {
         &self.doq
+    }
+
+    /// The same client in the form quinn takes.
+    pub(crate) fn quic(&self) -> &Arc<QuicClientConfig> {
+        &self.quic
+    }
+}
+
+impl std::fmt::Debug for TlsClients {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter
+            .debug_struct("TlsClients")
+            .field("dot", &self.dot)
+            .field("doh", &self.doh)
+            .field("doq", &self.doq)
+            .finish_non_exhaustive()
     }
 }
 

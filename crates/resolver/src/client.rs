@@ -19,6 +19,7 @@ use tokio::time::Instant;
 
 use crate::case::{CaseMarks, Read, randomise_case, read_reply};
 use crate::doh::{Doh, aged};
+use crate::doq::Doq;
 use crate::dot::Dot;
 use crate::error::UpstreamError;
 use crate::ports::{PortSet, TRIES};
@@ -156,6 +157,7 @@ impl Sends {
 pub struct Encrypted {
     dot: Dot,
     doh: Doh,
+    doq: Doq,
 }
 
 impl Encrypted {
@@ -165,6 +167,7 @@ impl Encrypted {
         Self {
             dot: Dot::new(std::sync::Arc::clone(clients.dot())),
             doh: Doh::new(std::sync::Arc::clone(clients.doh())),
+            doq: Doq::new(std::sync::Arc::clone(clients.quic())),
         }
     }
 }
@@ -803,7 +806,23 @@ impl UpstreamClient {
                 }
                 None => Exchange::refused(UpstreamError::unsupported(protocol)),
             },
-            other => Exchange::refused(UpstreamError::unsupported(other)),
+            UpstreamProtocol::Quic => match &self.encrypted {
+                Some(encrypted) => {
+                    sends.add(1);
+                    Exchange::of(
+                        self.query_quic(
+                            &encrypted.doq,
+                            request,
+                            address,
+                            deadline,
+                            sending,
+                            randomise,
+                        )
+                        .await,
+                    )
+                }
+                None => Exchange::refused(UpstreamError::unsupported(protocol)),
+            },
         }
     }
 
@@ -1003,6 +1022,34 @@ impl UpstreamClient {
     }
 }
 
+impl UpstreamClient {
+    /// Ask over DNS over QUIC, on a stream of the pooled connection of `address`. The query
+    /// carries ID 0 (RFC 9250 section 4.2.1). `randomise` is false for every encrypted query,
+    /// which `exchange_counted` decides.
+    async fn query_quic(
+        &self,
+        doq: &Doq,
+        request: &Request<'_>,
+        address: &UpstreamAddress,
+        deadline: Instant,
+        sending: Sending,
+        randomise: bool,
+    ) -> Result<Message<'static>, UpstreamError> {
+        let target = address.socket();
+        let outbound = outbound_name(request, randomise);
+        let mut body = Vec::new();
+        with_name(request, &outbound)
+            .to_query(0, sending)
+            .write(&mut body)
+            .map_err(|source| UpstreamError::Unparsable {
+                address: target,
+                source,
+            })?;
+        let answer = doq.ask(address, &body, deadline).await?;
+        stream_reply(answer, 0, request, &outbound, randomise, target)
+    }
+}
+
 /// Read the reply that came over a stream to query `id`: TCP, or a connection of an encrypted
 /// transport. A DoH answer carries ID 0, as its query did.
 ///
@@ -1069,7 +1116,10 @@ pub(crate) struct Local<'a> {
 
 /// A datagram socket for `target`, on a port of `local` where an operator excluded some, and from
 /// one of its source addresses where it names one of the target's family.
-async fn bind_ephemeral(target: SocketAddr, local: Local<'_>) -> Result<UdpSocket, UpstreamError> {
+pub(crate) async fn bind_ephemeral(
+    target: SocketAddr,
+    local: Local<'_>,
+) -> Result<UdpSocket, UpstreamError> {
     let source = pick_source(target, local.sources);
     let Some(ports) = local.ports else {
         return match UdpSocket::bind(SocketAddr::new(source, 0)).await {
@@ -2607,5 +2657,34 @@ mod tests {
             .unwrap();
         assert_eq!(answer.answers[0].rdata, RData::A(REAL.into()));
         assert_eq!(answer.answers[0].ttl.seconds(), 200);
+    }
+
+    /// A query to a DoQ upstream goes out with ID 0 on a stream and gets its answer.
+    #[tokio::test]
+    async fn a_doq_query_gets_its_answer() {
+        use crate::doq::tests::{NAME, framed, serve_with, server};
+
+        let mut server = server(None).await;
+        let client = UpstreamClient::new().with_encrypted(Encrypted::new(
+            &TlsClients::new(server.roots.clone()).unwrap(),
+        ));
+        let upstream = Upstream::quic(
+            rustls::pki_types::ServerName::try_from(NAME).unwrap(),
+            [server.socket],
+        );
+        let serving = async {
+            let connection = server.connections.recv().await.unwrap();
+            serve_with(&connection, |query| {
+                let query = Message::parse(query).unwrap();
+                let mut reply = Vec::new();
+                answer_with(&query, REAL).write(&mut reply).unwrap();
+                framed(&reply)
+            })
+            .await
+        };
+        let request = Request::new(question());
+        let (answer, seen) = tokio::join!(client.resolve(&request, &upstream), serving);
+        assert_eq!(seen[..2], [0, 0], "the ID went out other than 0");
+        assert_eq!(answer.unwrap().answers[0].rdata, RData::A(REAL.into()));
     }
 }

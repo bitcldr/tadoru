@@ -118,6 +118,15 @@ pub enum UpstreamError {
     #[error("{address} answered over HTTPS with status {status} and no DNS message")]
     Http { address: SocketAddr, status: u16 },
 
+    /// A DoQ upstream broke the protocol on a stream: an end before a whole answer, an octet
+    /// after it, or an ID other than 0 (RFC 9250 section 4.3.3). The connection closed with
+    /// `DOQ_PROTOCOL_ERROR`.
+    #[error("{address} broke the DNS over QUIC protocol: {reason}")]
+    Protocol {
+        address: SocketAddr,
+        reason: &'static str,
+    },
+
     /// The whole-resolution deadline was spent before any attempt could run.
     /// Distinct from a timeout, which is one attempt running out of time.
     #[error("the {deadline:?} resolution deadline was spent before any attempt")]
@@ -153,6 +162,7 @@ impl UpstreamError {
             Self::Busy { .. } => "busy",
             Self::Down { .. } => "down",
             Self::Http { .. } => "http",
+            Self::Protocol { .. } => "protocol",
         }
     }
 
@@ -205,6 +215,10 @@ impl UpstreamError {
             Self::Http { address, status } => Self::Http {
                 address: *address,
                 status: *status,
+            },
+            Self::Protocol { address, reason } => Self::Protocol {
+                address: *address,
+                reason,
             },
             Self::DeadlineSpent { deadline } => Self::DeadlineSpent {
                 deadline: *deadline,

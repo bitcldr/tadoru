@@ -1,0 +1,867 @@
+//! DNS over QUIC to an upstream (RFC 9250): one QUIC connection per key, and one stream per query.
+//!
+//! One `quinn` endpoint per address family serves every DoQ upstream. A query opens a
+//! bidirectional stream, writes the length and the message with ID 0, and ends the stream with
+//! FIN. The answer is the whole stream: one length-prefixed message and then FIN, with nothing
+//! after it. Anything else is a protocol error, which closes the connection with
+//! `DOQ_PROTOCOL_ERROR` (RFC 9250 section 4.3.3). A query that stops waiting cancels its stream
+//! with `DOQ_REQUEST_CANCELLED` (section 4.3.1)
+//! (`08-encrypted-transports/04-encrypted-forwarders.md`).
+//!
+//! This module works on the bytes of a message. The caller writes the query and reads the answer,
+//! with the same checks that a TCP answer passes.
+
+use std::net::SocketAddr;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex, MutexGuard};
+
+use dns_proto::ProtoError;
+use metrics::counter;
+use quinn::crypto::rustls::QuicClientConfig;
+use quinn::{
+    ClientConfig, Connection, ConnectionError, Endpoint, EndpointConfig, ReadToEndError,
+    RecvStream, SendStream, TokioRuntime, TransportConfig, VarInt,
+};
+use rustls::pki_types::ServerName;
+use tokio::time::Instant;
+
+use crate::UpstreamError;
+use crate::client::{bind_ephemeral, socket_error};
+use crate::connections::{IDLE_LIMIT, Key, Pool, SWEEP_EVERY};
+use crate::telemetry::UPSTREAM_HANDSHAKES;
+use crate::upstream::{UpstreamAddress, UpstreamProtocol};
+
+/// The code that closes a connection whose peer broke the protocol (RFC 9250 section 4.3).
+const DOQ_PROTOCOL_ERROR: VarInt = VarInt::from_u32(0x2);
+
+/// The code that cancels the stream of a query that stopped waiting (RFC 9250 section 4.3).
+const DOQ_REQUEST_CANCELLED: VarInt = VarInt::from_u32(0x3);
+
+/// The largest stream an answer can be: the length field and the largest DNS message.
+const MOST_STREAM: usize = 2 + 65535;
+
+/// The TLS alerts that a refused certificate raises: bad, unsupported, revoked, expired or unknown
+/// certificate, and unknown CA. quinn reports the alert, not the error of rustls.
+const CERTIFICATE_ALERTS: [u8; 6] = [42, 43, 44, 45, 46, 48];
+
+/// DNS over QUIC to every upstream: the QUIC client, the endpoint of each address family, and the
+/// pool of the connections.
+#[derive(Clone)]
+pub(crate) struct Doq {
+    client: ClientConfig,
+    endpoints: Arc<Mutex<Endpoints>>,
+    pool: Pool<DoqConnection>,
+}
+
+/// The endpoint of each address family, made by the first connection of the family.
+#[derive(Default)]
+struct Endpoints {
+    v4: Option<Endpoint>,
+    v6: Option<Endpoint>,
+}
+
+impl Endpoints {
+    fn of(&mut self, target: SocketAddr) -> &mut Option<Endpoint> {
+        match target {
+            SocketAddr::V4(_) => &mut self.v4,
+            SocketAddr::V6(_) => &mut self.v6,
+        }
+    }
+}
+
+impl Doq {
+    /// DNS over QUIC on `crypto`, the DoQ client of `TlsClients` in the form quinn takes. This
+    /// starts the task that closes idle connections, so it needs a tokio runtime.
+    ///
+    /// The client allows the server to open no stream, of either kind. The idle timeout is the
+    /// one of the pool, and the client sends no keep-alive.
+    pub(crate) fn new(crypto: Arc<QuicClientConfig>) -> Self {
+        let mut transport = TransportConfig::default();
+        let idle = u32::try_from(IDLE_LIMIT.as_millis()).unwrap_or(u32::MAX);
+        transport
+            .max_concurrent_bidi_streams(VarInt::from_u32(0))
+            .max_concurrent_uni_streams(VarInt::from_u32(0))
+            .max_idle_timeout(Some(quinn::IdleTimeout::from(VarInt::from_u32(idle))))
+            .keep_alive_interval(None);
+        let mut client = ClientConfig::new(crypto);
+        client.transport_config(Arc::new(transport));
+        let pool = Pool::default();
+        pool.sweep_every(SWEEP_EVERY);
+        Self {
+            client,
+            endpoints: Arc::default(),
+            pool,
+        }
+    }
+
+    /// Send `query`, a whole DNS message with ID 0, to `address`, and wait for its answer until
+    /// `deadline`. The answer comes without its length field.
+    ///
+    /// The resend rules of DoT hold. A query that finds its connection closed sent nothing, and
+    /// it moves to a new connection once. A query that loses a connection which answered before,
+    /// with no answer of its own, goes again once on a new connection.
+    pub(crate) async fn ask(
+        &self,
+        address: &UpstreamAddress,
+        query: &[u8],
+        deadline: Instant,
+    ) -> Result<Vec<u8>, UpstreamError> {
+        let target = address.socket();
+        let Some(name) = address.server_name() else {
+            // `Upstream::quic` takes a name, so no QUIC address lacks one.
+            return Err(UpstreamError::unsupported(UpstreamProtocol::Quic));
+        };
+        let Ok(length) = u16::try_from(query.len()) else {
+            return Err(UpstreamError::Unparsable {
+                address: target,
+                source: ProtoError::MessageTooLong { len: query.len() },
+            });
+        };
+        let mut frame = Vec::with_capacity(query.len() + 2);
+        frame.extend_from_slice(&length.to_be_bytes());
+        frame.extend_from_slice(query);
+        let key = Key {
+            protocol: UpstreamProtocol::Quic,
+            socket: target,
+            name: Some(name.clone()),
+            path: None,
+        };
+        let asking = async {
+            let mut resent = false;
+            let mut moved = false;
+            loop {
+                let pooled = self
+                    .pool
+                    // `open` reads the rules of the pool once it runs, in its own task. The pool
+                    // calls this function under its lock, so a read here would wait on itself.
+                    .get(&key, deadline, || self.clone().open(target, name.clone()))
+                    .await
+                    .map_err(|error| error.upstream(target))?;
+                match pooled.connection.ask(&frame).await {
+                    Ok(answer) => return Ok(answer),
+                    Err(Refusal::Broken(reason)) => {
+                        self.pool.lost(&key, pooled.generation);
+                        return Err(UpstreamError::Protocol {
+                            address: target,
+                            reason,
+                        });
+                    }
+                    Err(Refusal::Closed) => {
+                        self.pool.lost(&key, pooled.generation);
+                        if !moved {
+                            moved = true;
+                            continue;
+                        }
+                        return Err(UpstreamError::ConnectionLost { address: target });
+                    }
+                    Err(Refusal::Lost { served }) => {
+                        self.pool.lost(&key, pooled.generation);
+                        if served && !resent {
+                            resent = true;
+                            continue;
+                        }
+                        return Err(UpstreamError::ConnectionLost { address: target });
+                    }
+                }
+            }
+        };
+        tokio::time::timeout_at(deadline, asking)
+            .await
+            .unwrap_or(Err(UpstreamError::TimedOut { address: target }))
+    }
+
+    /// Connect to `target` for `name` from the endpoint of its family, which the first connection
+    /// of the family binds under the outbound rules of the pool. The pool checks the local
+    /// address of the endpoint again once this ends.
+    async fn open(
+        self,
+        target: SocketAddr,
+        name: ServerName<'static>,
+    ) -> Result<(DoqConnection, SocketAddr), UpstreamError> {
+        let endpoint = self.endpoint(target).await?;
+        let local = endpoint
+            .local_addr()
+            .map_err(|error| socket_error(target, error))?;
+        let connecting = endpoint
+            .connect_with(self.client.clone(), target, &name.to_str())
+            .map_err(|error| UpstreamError::Handshake {
+                address: target,
+                source: std::io::Error::other(error),
+            })?;
+        let connection = connecting
+            .await
+            .map_err(|error| connect_error(target, error))?;
+        // quinn does not say whether the handshake resumed a session, so the label says so.
+        counter!(
+            UPSTREAM_HANDSHAKES,
+            "protocol" => UpstreamProtocol::Quic.label(),
+            "resumed" => "unknown",
+        )
+        .increment(1);
+        Ok((
+            DoqConnection {
+                connection,
+                served: Arc::new(AtomicBool::new(false)),
+            },
+            local,
+        ))
+    }
+
+    /// The endpoint of the family of `target`, bound now where there is none yet, or where the
+    /// one there no longer fits the outbound rules of the pool. The connections of a replaced
+    /// endpoint keep it until they close. The drain of that endpoint is the task of a revision.
+    async fn endpoint(&self, target: SocketAddr) -> Result<Endpoint, UpstreamError> {
+        let rules = self.pool.rules();
+        let fits =
+            |endpoint: &Endpoint| endpoint.local_addr().is_ok_and(|local| rules.allows(local));
+        if let Some(endpoint) = self
+            .lock()
+            .of(target)
+            .as_ref()
+            .filter(|endpoint| fits(endpoint))
+        {
+            return Ok(endpoint.clone());
+        }
+        let socket = bind_ephemeral(target, rules.local())
+            .await?
+            .into_std()
+            .map_err(|error| socket_error(target, error))?;
+        let made = Endpoint::new(
+            EndpointConfig::default(),
+            None,
+            socket,
+            Arc::new(TokioRuntime),
+        )
+        .map_err(|error| socket_error(target, error))?;
+        // Two connects of one family can bind at once. The first to get here keeps its endpoint,
+        // and the other socket closes.
+        let mut endpoints = self.lock();
+        let slot = endpoints.of(target);
+        match slot.as_ref().filter(|endpoint| fits(endpoint)) {
+            Some(endpoint) => Ok(endpoint.clone()),
+            None => Ok(slot.insert(made).clone()),
+        }
+    }
+
+    fn lock(&self) -> MutexGuard<'_, Endpoints> {
+        match self.endpoints.lock() {
+            Ok(endpoints) => endpoints,
+            Err(poisoned) => poisoned.into_inner(),
+        }
+    }
+}
+
+/// The error of a failed QUIC handshake: `Certificate` where the TLS alert says this client
+/// refused the certificate, and `Handshake` for the rest.
+fn connect_error(address: SocketAddr, error: ConnectionError) -> UpstreamError {
+    if let ConnectionError::TransportError(transport) = &error {
+        let code = u64::from(transport.code);
+        let refused = code & !0xff == 0x100
+            && u8::try_from(code & 0xff).is_ok_and(|alert| CERTIFICATE_ALERTS.contains(&alert));
+        if refused {
+            let reason = rustls::OtherError(Arc::new(error.clone()));
+            return UpstreamError::Certificate {
+                address,
+                source: rustls::Error::InvalidCertificate(rustls::CertificateError::Other(reason)),
+            };
+        }
+    }
+    if matches!(error, ConnectionError::TimedOut) {
+        return UpstreamError::TimedOut { address };
+    }
+    UpstreamError::Handshake {
+        address,
+        source: std::io::Error::other(error),
+    }
+}
+
+/// Why a query on an open connection got no answer.
+#[derive(Debug)]
+enum Refusal {
+    /// The connection closed before the query went out.
+    Closed,
+    /// The connection failed before the answer. `served` says whether it answered a query before
+    /// this one, which makes a send on a new connection worth its cost.
+    Lost { served: bool },
+    /// The server broke the protocol on the stream of the query, and the connection closed.
+    Broken(&'static str),
+}
+
+/// One QUIC connection to one upstream, shared by every query for its key. A clone is another
+/// handle. The connection closes once the last handle drops.
+#[derive(Clone)]
+pub(crate) struct DoqConnection {
+    connection: Connection,
+    /// The connection delivered an answer. As with DoT, a peer that sends a bad answer wins one
+    /// more send of a query at most.
+    served: Arc<AtomicBool>,
+}
+
+impl DoqConnection {
+    /// Send `frame` on a stream of its own and read its answer. A query past the stream limit of
+    /// the server waits for a stream, under the deadline of the caller.
+    async fn ask(&self, frame: &[u8]) -> Result<Vec<u8>, Refusal> {
+        if self.connection.close_reason().is_some() {
+            return Err(Refusal::Closed);
+        }
+        let served = self.served.load(Ordering::Relaxed);
+        let (send, recv) = self
+            .connection
+            .open_bi()
+            .await
+            .map_err(|_| Refusal::Lost { served })?;
+        let mut stream = Stream {
+            send,
+            recv,
+            done: false,
+        };
+        let lost = Refusal::Lost { served };
+        stream.send.write_all(frame).await.map_err(|_| lost)?;
+        // The stream ends once the query is out, which is the FIN of RFC 9250 section 4.2.
+        stream.send.finish().map_err(|_| Refusal::Lost { served })?;
+        let read = stream.recv.read_to_end(MOST_STREAM).await;
+        // The stream ended, one way or another, so a drop now cancels nothing.
+        stream.done = true;
+        let bytes = match read {
+            Ok(bytes) => bytes,
+            Err(ReadToEndError::TooLong) => return Err(self.broken("octets after the answer")),
+            Err(ReadToEndError::Read(_)) => return Err(Refusal::Lost { served }),
+        };
+        let answer = match bytes.split_first_chunk::<2>() {
+            Some((length, rest)) => match usize::from(u16::from_be_bytes(*length)) {
+                length if rest.len() < length => {
+                    return Err(self.broken("the stream ended before the whole answer"));
+                }
+                length if rest.len() > length => {
+                    return Err(self.broken("octets after the answer"));
+                }
+                _ => rest,
+            },
+            None => return Err(self.broken("the stream ended before the whole answer")),
+        };
+        // The ID must be 0 (RFC 9250 section 4.2.1), so an answer too short to hold one breaks
+        // the rule as well.
+        match answer.first_chunk::<2>() {
+            Some([0, 0]) => {}
+            Some(_) => return Err(self.broken("an answer with an ID other than 0")),
+            None => return Err(self.broken("an answer too short for its ID")),
+        }
+        self.served.store(true, Ordering::Relaxed);
+        Ok(answer.to_vec())
+    }
+
+    /// Close the connection with `DOQ_PROTOCOL_ERROR`, and answer why.
+    fn broken(&self, reason: &'static str) -> Refusal {
+        self.connection.close(DOQ_PROTOCOL_ERROR, reason.as_bytes());
+        Refusal::Broken(reason)
+    }
+}
+
+/// The two halves of the stream of one query. A query that stops waiting before the stream ended
+/// drops this, and the drop cancels both halves with `DOQ_REQUEST_CANCELLED`: STOP_SENDING for the
+/// answer, and RESET_STREAM for the query.
+///
+/// The reset matters after `finish` too. Until the peer acknowledges the FIN, the octets of the
+/// query can still wait or go again, and the reset stops them. After the acknowledgment, quinn
+/// has no send half to reset and answers `ClosedStream`, which the drop ignores. The signals come
+/// from this drop, so the drop of the quinn streams after it changes nothing.
+struct Stream {
+    send: SendStream,
+    recv: RecvStream,
+    done: bool,
+}
+
+impl Drop for Stream {
+    fn drop(&mut self) {
+        if self.done {
+            return;
+        }
+        let _ = self.recv.stop(DOQ_REQUEST_CANCELLED);
+        let _ = self.send.reset(DOQ_REQUEST_CANCELLED);
+    }
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used, clippy::expect_used)]
+pub(crate) mod tests {
+    use std::sync::atomic::AtomicUsize;
+    use std::time::Duration;
+
+    use quinn::crypto::rustls::QuicServerConfig;
+    use rustls::RootCertStore;
+    use tokio::net::UdpSocket;
+    use tokio::sync::mpsc;
+
+    use super::*;
+    use crate::TlsClients;
+    use crate::upstream::Upstream;
+
+    pub(crate) const NAME: &str = "doq.example.test";
+
+    /// A DoQ server on loopback. Each connection it accepts arrives on `connections`, and the
+    /// test serves it by hand.
+    pub(crate) struct Server {
+        pub(crate) socket: SocketAddr,
+        pub(crate) roots: RootCertStore,
+        pub(crate) connections: mpsc::UnboundedReceiver<Connection>,
+        pub(crate) accepted: Arc<AtomicUsize>,
+    }
+
+    /// A server whose streams take `window` octets before the client has to wait, or the quinn
+    /// default.
+    pub(crate) async fn server(window: Option<u32>) -> Server {
+        let key = rcgen::KeyPair::generate().unwrap();
+        let mut params = rcgen::CertificateParams::new(vec![NAME.to_owned()]).unwrap();
+        params.distinguished_name = rcgen::DistinguishedName::new();
+        let certificate = params.self_signed(&key).unwrap();
+        let mut roots = RootCertStore::empty();
+        roots.add(certificate.der().clone()).unwrap();
+        let mut tls = rustls::ServerConfig::builder_with_provider(crate::crypto::tls_provider())
+            .with_protocol_versions(&[&rustls::version::TLS13])
+            .unwrap()
+            .with_no_client_auth()
+            .with_single_cert(
+                vec![certificate.der().clone()],
+                rustls::pki_types::PrivateKeyDer::Pkcs8(key.serialize_der().into()),
+            )
+            .unwrap();
+        tls.alpn_protocols = vec![b"doq".to_vec()];
+        let crypto = Arc::new(QuicServerConfig::try_from(Arc::new(tls)).unwrap());
+        let mut transport = TransportConfig::default();
+        transport.max_concurrent_bidi_streams(VarInt::from_u32(100));
+        if let Some(window) = window {
+            transport.stream_receive_window(VarInt::from_u32(window));
+        }
+        let mut config = quinn::ServerConfig::with_crypto(crypto);
+        config.transport_config(Arc::new(transport));
+        let endpoint = Endpoint::server(config, "127.0.0.1:0".parse().unwrap()).unwrap();
+        let socket = endpoint.local_addr().unwrap();
+        let (sender, connections) = mpsc::unbounded_channel();
+        let accepted = Arc::new(AtomicUsize::new(0));
+        let counting = Arc::clone(&accepted);
+        tokio::spawn(async move {
+            while let Some(incoming) = endpoint.accept().await {
+                counting.fetch_add(1, Ordering::SeqCst);
+                if let Ok(connection) = incoming.await {
+                    let _ = sender.send(connection);
+                }
+            }
+        });
+        Server {
+            socket,
+            roots,
+            connections,
+            accepted,
+        }
+    }
+
+    /// The address of a DoQ upstream at `socket` with the name of the test certificate.
+    pub(crate) fn address_of(socket: SocketAddr) -> UpstreamAddress {
+        let upstream = Upstream::quic(ServerName::try_from(NAME).unwrap(), [socket]);
+        upstream.addresses()[0].clone()
+    }
+
+    fn doq(roots: RootCertStore) -> Doq {
+        Doq::new(Arc::clone(TlsClients::new(roots).unwrap().quic()))
+    }
+
+    /// `Doq::ask` on arguments it owns, so a test can join it with the server side.
+    async fn ask(
+        doq: &Doq,
+        address: UpstreamAddress,
+        query: Vec<u8>,
+        deadline: Instant,
+    ) -> Result<Vec<u8>, UpstreamError> {
+        doq.ask(&address, &query, deadline).await
+    }
+
+    /// `running`, under a limit, so a test whose server waits on a client that never comes fails
+    /// rather than hangs.
+    async fn within<F: std::future::Future>(running: F) -> F::Output {
+        tokio::time::timeout(Duration::from_secs(10), running)
+            .await
+            .expect("the test waited past its limit")
+    }
+
+    fn soon() -> Instant {
+        Instant::now() + Duration::from_secs(5)
+    }
+
+    /// A query for `example.com. A` with ID 0, `padding` octets longer.
+    pub(crate) fn query(padding: usize) -> Vec<u8> {
+        let mut bytes = vec![0, 0, 0x01, 0x00, 0, 1, 0, 0, 0, 0, 0, 0];
+        bytes.extend_from_slice(b"\x07example\x03com\x00\x00\x01\x00\x01");
+        bytes.resize(bytes.len() + padding, 0);
+        bytes
+    }
+
+    /// `message` with its length field in front.
+    pub(crate) fn framed(message: &[u8]) -> Vec<u8> {
+        let mut bytes = u16::try_from(message.len()).unwrap().to_be_bytes().to_vec();
+        bytes.extend_from_slice(message);
+        bytes
+    }
+
+    /// Serve one stream of `connection`: read the query to its end, then write `answer` and FIN.
+    /// Answers the query that came, without its length field.
+    pub(crate) async fn serve_with(
+        connection: &Connection,
+        answer: impl FnOnce(&[u8]) -> Vec<u8>,
+    ) -> Vec<u8> {
+        let (mut send, mut recv) = within(connection.accept_bi()).await.unwrap();
+        let bytes = recv.read_to_end(MOST_STREAM).await.unwrap();
+        let query = bytes[2..].to_vec();
+        assert_eq!(
+            usize::from(u16::from_be_bytes([bytes[0], bytes[1]])),
+            query.len()
+        );
+        send.write_all(&answer(&query)).await.unwrap();
+        send.finish().unwrap();
+        // Wait until the client read it all, so the stream is not reset by a drop.
+        let _ = send.stopped().await;
+        query
+    }
+
+    /// Echo the query as the answer.
+    async fn echo(connection: &Connection) -> Vec<u8> {
+        serve_with(connection, framed).await
+    }
+
+    /// Two queries go on two streams of one connection, with ID 0, and each ends its stream with
+    /// FIN: the server reads each to its end.
+    #[tokio::test]
+    async fn queries_go_on_streams_of_one_connection_with_id_0() {
+        let mut server = server(None).await;
+        let doq = doq(server.roots.clone());
+        let address = address_of(server.socket);
+        for _ in 0..2 {
+            let serving = async {
+                let connection = match server.connections.try_recv() {
+                    Ok(connection) => connection,
+                    Err(_) => server.connections.recv().await.unwrap(),
+                };
+                let query = echo(&connection).await;
+                (connection, query)
+            };
+            let (answer, (connection, seen)) =
+                tokio::join!(ask(&doq, address.clone(), query(0), soon()), serving);
+            assert_eq!(answer.unwrap(), query(0));
+            assert_eq!(seen[..2], [0, 0], "the ID went out other than 0");
+            // Keep the connection for the next round.
+            let (sender, connections) = mpsc::unbounded_channel();
+            sender.send(connection).unwrap();
+            server.connections = connections;
+        }
+        assert_eq!(server.accepted.load(Ordering::SeqCst), 1);
+    }
+
+    /// Outbound rules that the endpoint no longer fits make the next connect bind a new endpoint,
+    /// rather than fail on the old one each time.
+    #[tokio::test]
+    async fn an_endpoint_that_breaks_new_rules_is_replaced() {
+        let mut server = server(None).await;
+        let doq = doq(server.roots.clone());
+        let address = address_of(server.socket);
+        let serving = async {
+            let connection = within(server.connections.recv()).await.unwrap();
+            echo(&connection).await;
+            connection
+        };
+        let (answer, first) =
+            within(async { tokio::join!(ask(&doq, address.clone(), query(0), soon()), serving) })
+                .await;
+        assert_eq!(answer.unwrap(), query(0));
+        let old = doq.lock().v4.as_ref().unwrap().local_addr().unwrap();
+        first.close(VarInt::from_u32(0), b"");
+
+        // The new rules leave out the port of the old endpoint.
+        doq.pool.set_rules(crate::connections::Outbound {
+            ports: crate::ports::PortSet::excluding(std::slice::from_ref(
+                &(old.port()..=old.port()),
+            ))
+            .map(Arc::new),
+            sources: Vec::new(),
+        });
+        let serving = async {
+            let connection = within(server.connections.recv()).await.unwrap();
+            echo(&connection).await
+        };
+        let (answer, _) =
+            within(async { tokio::join!(ask(&doq, address.clone(), query(0), soon()), serving) })
+                .await;
+        assert_eq!(answer.unwrap(), query(0));
+        let new = doq.lock().v4.as_ref().unwrap().local_addr().unwrap();
+        assert_ne!(new.port(), old.port());
+    }
+
+    /// What a test server writes on a stream, from the query that came.
+    type Answering = fn(&[u8]) -> Vec<u8>;
+
+    /// Each protocol error of RFC 9250 section 4.3.3 fails with `Protocol` and closes the
+    /// connection with `DOQ_PROTOCOL_ERROR`.
+    #[tokio::test]
+    async fn a_broken_answer_closes_the_connection() {
+        let broken: [(&str, Answering); 4] = [
+            ("octets after the answer", |query| {
+                let mut bytes = framed(query);
+                bytes.push(0);
+                bytes
+            }),
+            ("the end before the whole answer", |query| {
+                let mut bytes = framed(query);
+                bytes.pop();
+                bytes
+            }),
+            ("an answer too short for its ID", |_| framed(&[0])),
+            ("an ID other than 0", |query| {
+                let mut bytes = framed(query);
+                bytes[3] = 1;
+                bytes
+            }),
+        ];
+        for (case, answer) in broken {
+            let mut server = server(None).await;
+            let doq = doq(server.roots.clone());
+            let serving = async {
+                let connection = server.connections.recv().await.unwrap();
+                let (mut send, mut recv) = within(connection.accept_bi()).await.unwrap();
+                let query = recv.read_to_end(MOST_STREAM).await.unwrap();
+                send.write_all(&answer(&query[2..])).await.unwrap();
+                send.finish().unwrap();
+                connection.closed().await
+            };
+            let (error, closed) = tokio::join!(
+                ask(&doq, address_of(server.socket), query(0), soon()),
+                serving
+            );
+            assert_eq!(error.unwrap_err().label(), "protocol", "{case}");
+            assert!(
+                matches!(closed, ConnectionError::ApplicationClosed(ref close) if close.error_code == DOQ_PROTOCOL_ERROR),
+                "{case}: {closed:?}"
+            );
+        }
+    }
+
+    /// The client grants the server no stream, so a stream that the server opens never opens,
+    /// and the connection serves the query as before.
+    #[tokio::test]
+    async fn the_server_can_open_no_stream() {
+        let mut server = server(None).await;
+        let doq = doq(server.roots.clone());
+        let address = address_of(server.socket);
+        let serving = async {
+            let connection = server.connections.recv().await.unwrap();
+            let one_way = tokio::time::timeout(Duration::from_millis(300), connection.open_uni());
+            assert!(one_way.await.is_err(), "the server opened a one-way stream");
+            let two_way = tokio::time::timeout(Duration::from_millis(300), connection.open_bi());
+            assert!(two_way.await.is_err(), "the server opened a two-way stream");
+            echo(&connection).await;
+        };
+        let (answer, ()) = tokio::join!(ask(&doq, address.clone(), query(0), soon()), serving);
+        assert_eq!(answer.unwrap(), query(0));
+    }
+
+    /// What the server saw of a stream that the client cancelled: the code of STOP_SENDING, and
+    /// the code of RESET_STREAM where the query did not arrive whole before it.
+    async fn cancelled(
+        mut send: SendStream,
+        mut recv: RecvStream,
+    ) -> (Option<VarInt>, Option<VarInt>) {
+        let stopped = tokio::time::timeout(Duration::from_secs(5), send.stopped())
+            .await
+            .ok()
+            .and_then(|stopped| stopped.ok())
+            .flatten();
+        let reset =
+            match tokio::time::timeout(Duration::from_secs(5), recv.read_to_end(MOST_STREAM)).await
+            {
+                Ok(Err(ReadToEndError::Read(quinn::ReadError::Reset(code)))) => Some(code),
+                _ => None,
+            };
+        let _ = &mut send;
+        (stopped, reset)
+    }
+
+    /// A query that stops waiting while its write waits on the flow control of the server sends
+    /// STOP_SENDING and RESET_STREAM, both with `DOQ_REQUEST_CANCELLED`.
+    #[tokio::test]
+    async fn a_cancellation_during_the_send_sends_both_signals() {
+        let mut server = server(Some(64)).await;
+        let doq = doq(server.roots.clone());
+        let shortly = Instant::now() + Duration::from_millis(300);
+        let (answer, connection) = tokio::join!(
+            ask(&doq, address_of(server.socket), query(2000), shortly),
+            server.connections.recv()
+        );
+        assert_eq!(answer.unwrap_err().label(), "timeout");
+        let (send, recv) = within(connection.unwrap().accept_bi()).await.unwrap();
+        assert_eq!(
+            cancelled(send, recv).await,
+            (Some(DOQ_REQUEST_CANCELLED), Some(DOQ_REQUEST_CANCELLED))
+        );
+    }
+
+    /// A UDP relay between the client and the server that drops the datagrams of the server
+    /// while `hold` is set, so the client never hears that its FIN arrived.
+    async fn relay(server: SocketAddr, hold: Arc<AtomicBool>) -> SocketAddr {
+        let front = Arc::new(UdpSocket::bind("127.0.0.1:0").await.unwrap());
+        let back = Arc::new(UdpSocket::bind("127.0.0.1:0").await.unwrap());
+        back.connect(server).await.unwrap();
+        let address = front.local_addr().unwrap();
+        let client = Arc::new(Mutex::new(None::<SocketAddr>));
+        let (inbound, outbound) = (Arc::clone(&front), Arc::clone(&back));
+        let seen = Arc::clone(&client);
+        tokio::spawn(async move {
+            let mut buffer = vec![0u8; 65535];
+            while let Ok((read, from)) = inbound.recv_from(&mut buffer).await {
+                *seen.lock().unwrap() = Some(from);
+                let _ = outbound.send(&buffer[..read]).await;
+            }
+        });
+        tokio::spawn(async move {
+            let mut buffer = vec![0u8; 65535];
+            while let Ok(read) = back.recv(&mut buffer).await {
+                let to = *client.lock().unwrap();
+                if let (false, Some(to)) = (hold.load(Ordering::SeqCst), to) {
+                    let _ = front.send_to(&buffer[..read], to).await;
+                }
+            }
+        });
+        address
+    }
+
+    /// A query that stops waiting after `finish`, before the server acknowledges the FIN, still
+    /// sends both signals: the octets of the query could go again, and the reset stops them.
+    #[tokio::test]
+    async fn a_cancellation_before_the_fin_is_acknowledged_sends_both_signals() {
+        let mut server = server(None).await;
+        let hold = Arc::new(AtomicBool::new(false));
+        let address = address_of(relay(server.socket, Arc::clone(&hold)).await);
+        let doq = doq(server.roots.clone());
+        // One answered query opens the connection through the relay.
+        let (answer, connection) =
+            tokio::join!(ask(&doq, address.clone(), query(0), soon()), async {
+                let connection = server.connections.recv().await.unwrap();
+                echo(&connection).await;
+                connection
+            });
+        assert_eq!(answer.unwrap(), query(0));
+
+        hold.store(true, Ordering::SeqCst);
+        let shortly = Instant::now() + Duration::from_millis(300);
+        let (answer, stream) = tokio::join!(
+            ask(&doq, address.clone(), query(0), shortly),
+            within(connection.accept_bi())
+        );
+        assert_eq!(answer.unwrap_err().label(), "timeout");
+        let (send, recv) = stream.unwrap();
+        assert_eq!(
+            cancelled(send, recv).await,
+            (Some(DOQ_REQUEST_CANCELLED), Some(DOQ_REQUEST_CANCELLED))
+        );
+    }
+
+    /// A query that stops waiting after the server read it whole sends STOP_SENDING, the reset
+    /// finds no send half and changes nothing, and the connection serves the next query.
+    #[tokio::test]
+    async fn a_cancellation_after_the_query_arrived_keeps_the_connection() {
+        let mut server = server(None).await;
+        let doq = doq(server.roots.clone());
+        let address = address_of(server.socket);
+        let shortly = Instant::now() + Duration::from_millis(500);
+        let (answer, connection) =
+            tokio::join!(ask(&doq, address.clone(), query(0), shortly), async {
+                let connection = server.connections.recv().await.unwrap();
+                let (send, mut recv) = within(connection.accept_bi()).await.unwrap();
+                recv.read_to_end(MOST_STREAM).await.unwrap();
+                (connection, send)
+            });
+        assert_eq!(answer.unwrap_err().label(), "timeout");
+        let (connection, send) = connection;
+        let stopped = tokio::time::timeout(Duration::from_secs(5), send.stopped())
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(stopped, Some(DOQ_REQUEST_CANCELLED));
+
+        let (answer, _) = tokio::join!(
+            ask(&doq, address.clone(), query(0), soon()),
+            echo(&connection)
+        );
+        assert_eq!(answer.unwrap(), query(0));
+        assert_eq!(server.accepted.load(Ordering::SeqCst), 1);
+    }
+
+    /// A server that closes its connection after an answer costs the next query nothing. The
+    /// client saw the close, so the query sends nothing on the old connection and moves.
+    #[tokio::test]
+    async fn a_server_that_closes_its_connection_costs_no_query() {
+        let mut server = server(None).await;
+        let doq = doq(server.roots.clone());
+        let address = address_of(server.socket);
+        let serving = async {
+            let connection = server.connections.recv().await.unwrap();
+            echo(&connection).await;
+            connection.close(VarInt::from_u32(0), b"");
+        };
+        let (answer, ()) =
+            within(async { tokio::join!(ask(&doq, address.clone(), query(0), soon()), serving) })
+                .await;
+        assert_eq!(answer.unwrap(), query(0));
+        let key = Key {
+            protocol: UpstreamProtocol::Quic,
+            socket: address.socket(),
+            name: address.server_name().cloned(),
+            path: None,
+        };
+        let pooled = doq
+            .pool
+            .get(&key, soon(), || async {
+                unreachable!("the connection is in the pool")
+            })
+            .await
+            .unwrap();
+        within(pooled.connection.connection.closed()).await;
+        drop(pooled);
+
+        let serving = async {
+            let connection = server.connections.recv().await.unwrap();
+            echo(&connection).await
+        };
+        let (answer, _) =
+            within(async { tokio::join!(ask(&doq, address.clone(), query(0), soon()), serving) })
+                .await;
+        assert_eq!(answer.unwrap(), query(0));
+        assert_eq!(server.accepted.load(Ordering::SeqCst), 2);
+    }
+
+    /// A connection that answered and then closes when the next query arrives costs that query
+    /// nothing: it goes again once, on a new connection.
+    #[tokio::test]
+    async fn a_connection_lost_after_an_answer_sends_the_query_again() {
+        let mut server = server(None).await;
+        let doq = doq(server.roots.clone());
+        let address = address_of(server.socket);
+        let serving = async {
+            let connection = server.connections.recv().await.unwrap();
+            echo(&connection).await;
+            connection
+        };
+        let (answer, connection) =
+            within(async { tokio::join!(ask(&doq, address.clone(), query(0), soon()), serving) })
+                .await;
+        assert_eq!(answer.unwrap(), query(0));
+
+        let serving = async {
+            let _stream = within(connection.accept_bi()).await.unwrap();
+            connection.close(VarInt::from_u32(0), b"");
+            let connection = server.connections.recv().await.unwrap();
+            echo(&connection).await;
+        };
+        let (answer, ()) =
+            within(async { tokio::join!(ask(&doq, address.clone(), query(0), soon()), serving) })
+                .await;
+        assert_eq!(answer.unwrap(), query(0));
+        assert_eq!(server.accepted.load(Ordering::SeqCst), 2);
+    }
+}
