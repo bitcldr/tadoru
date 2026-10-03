@@ -652,7 +652,7 @@ mod tests {
         let rules = async {
             tokio::time::sleep(Duration::from_millis(100)).await;
             pool.set_rules(Outbound {
-                ports: PortSet::excluding(&[40000..=40000]).map(Arc::new),
+                ports: PortSet::excluding(std::slice::from_ref(&(40000..=40000))).map(Arc::new),
                 sources: Vec::new(),
             });
             let _ = release.send(());
@@ -736,7 +736,7 @@ mod tests {
         let open = Outbound::default();
         assert!(open.allows("192.0.2.9:1234".parse().unwrap()));
         let rules = Outbound {
-            ports: PortSet::excluding(&[5000..=5999]).map(Arc::new),
+            ports: PortSet::excluding(std::slice::from_ref(&(5000..=5999))).map(Arc::new),
             sources: vec!["192.0.2.9".parse().unwrap()],
         };
         assert!(rules.allows("192.0.2.9:4000".parse().unwrap()));

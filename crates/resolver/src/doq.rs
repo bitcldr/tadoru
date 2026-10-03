@@ -576,7 +576,10 @@ pub(crate) mod tests {
 
         // The new rules leave out the port of the old endpoint.
         doq.pool.set_rules(crate::connections::Outbound {
-            ports: crate::ports::PortSet::excluding(&[old.port()..=old.port()]).map(Arc::new),
+            ports: crate::ports::PortSet::excluding(std::slice::from_ref(
+                &(old.port()..=old.port()),
+            ))
+            .map(Arc::new),
             sources: Vec::new(),
         });
         let serving = async {
