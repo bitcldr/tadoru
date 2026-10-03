@@ -31,7 +31,7 @@ use tokio::time::Instant;
 use crate::UpstreamError;
 use crate::budget::{Permit, SocketBudget};
 use crate::client::{bind_ephemeral, socket_error};
-use crate::connections::{IDLE_LIMIT, Key, Pool, SWEEP_EVERY};
+use crate::connections::{IDLE_LIMIT, Key, Outbound, Pool, SWEEP_EVERY};
 use crate::telemetry::UPSTREAM_HANDSHAKES;
 use crate::upstream::{UpstreamAddress, UpstreamProtocol};
 
@@ -186,6 +186,16 @@ impl Doq {
             endpoints: Arc::default(),
             pool,
         }
+    }
+
+    /// Put the outbound rules of a revision in force for the next connect.
+    pub(crate) fn set_rules(&self, rules: Outbound) {
+        self.pool.set_rules(rules);
+    }
+
+    /// Whether this and `other` share one pool of connections.
+    pub(crate) fn same_as(&self, other: &Self) -> bool {
+        self.pool.same_as(&other.pool)
     }
 
     /// Whether `address` has an open connection, so a query to it takes no new socket.
