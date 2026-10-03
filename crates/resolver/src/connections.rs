@@ -11,14 +11,18 @@
 use std::collections::HashMap;
 use std::future::Future;
 use std::net::{IpAddr, SocketAddr};
+use std::pin::Pin;
 use std::sync::{Arc, Mutex, MutexGuard};
+use std::task::{Context, Poll};
 use std::time::Duration;
 
 use rustls::pki_types::ServerName;
+use tokio::io::{AsyncRead, AsyncWrite, ReadBuf};
 use tokio::sync::watch;
 use tokio::time::Instant;
 
 use crate::UpstreamError;
+use crate::budget::Permit;
 use crate::client::Local;
 use crate::ports::PortSet;
 use crate::upstream::UpstreamProtocol;
@@ -126,6 +130,68 @@ pub(crate) fn handshake_error(address: SocketAddr, error: std::io::Error) -> Ups
             address,
             source: error,
         },
+    }
+}
+
+/// A stream that holds a place in the socket budget for as long as it lives. The stream drops
+/// before the permit, so the place comes back once the socket closed.
+pub(crate) struct Budgeted<S> {
+    stream: S,
+    _permit: Permit,
+}
+
+impl<S> Budgeted<S> {
+    pub(crate) fn new(stream: S, permit: Permit) -> Self {
+        Self {
+            stream,
+            _permit: permit,
+        }
+    }
+}
+
+impl<S: AsyncRead + Unpin> AsyncRead for Budgeted<S> {
+    fn poll_read(
+        mut self: Pin<&mut Self>,
+        context: &mut Context<'_>,
+        buffer: &mut ReadBuf<'_>,
+    ) -> Poll<std::io::Result<()>> {
+        Pin::new(&mut self.stream).poll_read(context, buffer)
+    }
+}
+
+impl<S: AsyncWrite + Unpin> AsyncWrite for Budgeted<S> {
+    fn poll_write(
+        mut self: Pin<&mut Self>,
+        context: &mut Context<'_>,
+        bytes: &[u8],
+    ) -> Poll<std::io::Result<usize>> {
+        Pin::new(&mut self.stream).poll_write(context, bytes)
+    }
+
+    fn poll_flush(
+        mut self: Pin<&mut Self>,
+        context: &mut Context<'_>,
+    ) -> Poll<std::io::Result<()>> {
+        Pin::new(&mut self.stream).poll_flush(context)
+    }
+
+    fn poll_shutdown(
+        mut self: Pin<&mut Self>,
+        context: &mut Context<'_>,
+    ) -> Poll<std::io::Result<()>> {
+        Pin::new(&mut self.stream).poll_shutdown(context)
+    }
+
+    fn poll_write_vectored(
+        mut self: Pin<&mut Self>,
+        context: &mut Context<'_>,
+        buffers: &[std::io::IoSlice<'_>],
+    ) -> Poll<std::io::Result<usize>> {
+        Pin::new(&mut self.stream).poll_write_vectored(context, buffers)
+    }
+
+    fn is_write_vectored(&self) -> bool {
+        self.stream.is_write_vectored()
     }
 }
 
@@ -727,6 +793,17 @@ mod tests {
             1,
             "the sweep task holds the pool between two sweeps"
         );
+    }
+
+    /// A budgeted stream holds its place until it drops, and the place comes back then.
+    #[tokio::test]
+    async fn a_budgeted_stream_gives_its_place_back_on_drop() {
+        let budget = crate::SocketBudget::new(1);
+        let (stream, _peer) = tokio::io::duplex(64);
+        let budgeted = Budgeted::new(stream, budget.acquire().unwrap());
+        assert!(budget.acquire().is_err(), "the stream took no place");
+        drop(budgeted);
+        assert!(budget.acquire().is_ok(), "the place did not come back");
     }
 
     /// The outbound rules: a port the exclusions leave, and a source of the family where the rules
