@@ -1,16 +1,16 @@
-name: Scheduled multi-architecture image
+name: Nightly images for amd64 and arm64
 
-# The image for amd64 and arm64 from one build. `packaging.yml` builds the runner's own architecture
-# on every push and runs the image, which is the fast half. This is the slow half: the arm64 build
-# runs under emulation, so it compiles the whole workspace at emulated speed and takes the best part
-# of an hour.
+# Runs every night at 05:00 UTC, and by hand from the Actions tab.
 #
-# The arm64 image is the one that matters most, because the machine this runs on at home is often a
-# Raspberry Pi. It still runs nightly rather than on a push, so nobody waits an hour for a commit
-# that changed a comment.
+# `packaging.yml` builds the image for the runner's own architecture, amd64, on every push. This
+# job builds the image for amd64 and arm64 from one build. The arm64 half runs under emulation, so
+# it compiles the whole workspace at emulated speed and takes most of an hour. That is too slow for
+# a push.
 #
-# Nothing is pushed anywhere. There is no registry and no release yet, and phase 16 owns both. What
-# this job proves is that both architectures compile and that the arm64 binary starts.
+# arm64 matters, because the machine that runs the server at home is often a Raspberry Pi.
+#
+# Nothing is pushed to a registry. There is no registry and no release yet, and phase 16 owns both.
+# The job proves that both architectures compile and that the arm64 binary starts.
 on:
   schedule:
     - cron: "0 5 * * *"

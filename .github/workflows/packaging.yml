@@ -1,12 +1,16 @@
 name: Packaging
 
-# The unit and the image are files nobody compiles, so nothing else in this repository can tell
-# whether they work. These two jobs run them: the image starts and answers its own health check, and
-# the unit starts a service on a real systemd and survives a kill.
+# Runs on every push to main, and on a pull request that changes the code or `packaging/`.
 #
-# The build here is the native architecture only. The arm64 image runs under emulation, which
-# compiles the whole workspace at emulated speed, so it goes in `packaging-scheduled.yml` rather
-# than on every push.
+# Two jobs check the two ways to install the server. No build or test elsewhere runs them.
+#
+# - `image`: builds the container image and starts it. The container must answer its own health
+#   check and DNS queries.
+# - `unit`: installs the systemd unit on the runner. The service must start, answer, and come back
+#   after a kill.
+#
+# Both build for amd64 alone. `nightly-images.yml` builds arm64 as well, because emulation makes
+# that build too slow for a push.
 
 on:
   push:

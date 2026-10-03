@@ -111,7 +111,7 @@ jobs:
 
       # Sixty seconds is not a search. It checks that the target still builds,
       # that the committed seeds and regressions still pass, and that nothing
-      # obvious broke. The search is the scheduled run in `fuzz-scheduled.yml`.
+      # obvious broke. The search is the nightly run in `nightly-fuzz.yml`.
       - name: Fuzz for a minute
         working-directory: crates/${{ matrix.crate }}
         env:
