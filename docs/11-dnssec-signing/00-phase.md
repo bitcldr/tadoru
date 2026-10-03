@@ -30,6 +30,17 @@ Zones hosted on Ariadne are signed and validate publicly.
 
 ## Key design notes
 
+- The algorithms follow the columns "Use for DNSSEC Signing" and "Implement for DNSSEC Signing"
+  of the IANA registry of
+  [DNSSEC algorithm numbers](https://www.iana.org/assignments/dns-sec-alg-numbers/dns-sec-alg-numbers.xhtml),
+  which [RFC 9904](https://datatracker.ietf.org/doc/html/rfc9904) made the source of these
+  requirements. On the registry of 2026-08-10, the server must implement RSASHA256 (8) and
+  ECDSAP256SHA256 (13) for signing, must not sign with RSASHA1 (5, 7) or with any algorithm that
+  is `MUST NOT`, and treats RSASHA512 (10) as `NOT RECOMMENDED`. The feature file of the signing
+  engine names the algorithms it signs with and checks that table again, because the registry
+  changes without a new RFC. Validation already follows the registry, in
+  `07-dnssec-validation/02-signature-validation.md`.
+
 - Signing policy lives in the zone's `zone.toml`; signed output is a generated
   artifact (`STATE_ROOT/zones/<zone-id>/signed.zone`) and never overwrites the
   unsigned master file. Compiled zone snapshots include precomputed denial chains.
