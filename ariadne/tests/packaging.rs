@@ -181,6 +181,10 @@ fn the_unit_names_no_root_on_the_command_line() {
 /// `doh.sock`. Each has the connection budget of TCP and its own listening socket, and no UDP
 /// worker, so each costs less than a plain address. The four are therefore counted at the cost of a
 /// plain one, whatever the mix (`08-encrypted-transports/01-dot.md`, `02-doh.md`).
+///
+/// An address of `quic_listen` or `http3_listen` is not one of the four. A QUIC endpoint serves
+/// every connection on its one UDP socket, so it costs one descriptor, whatever its connections
+/// (`03-doq.md`). The test counts four of them on top, at one descriptor each.
 #[test]
 fn the_unit_allows_a_descriptor_for_every_socket() {
     /// Listeners the limit has to cover, of `listen`, `tls_listen`, `https_listen`, `http_listen`
@@ -204,10 +208,13 @@ fn the_unit_allows_a_descriptor_for_every_socket() {
     // The guard of the sentence above: a TLS listener that grows a socket of its own fails here,
     // and this test then has to count the two kinds apart.
     assert!(tls <= plain, "a TLS address costs more than a plain one");
-    let sockets = LISTENERS * plain + resolver::client::DEFAULT_MAX_SOCKETS;
+    // QUIC addresses, at one socket each: quinn keeps one UDP socket per endpoint.
+    const QUIC_LISTENERS: usize = 4;
+    let sockets = LISTENERS * plain + QUIC_LISTENERS + resolver::client::DEFAULT_MAX_SOCKETS;
     assert!(
         allowed > sockets,
-        "LimitNOFILE is {allowed}, and {LISTENERS} listeners plus the outbound sockets need {sockets}"
+        "LimitNOFILE is {allowed}, and {LISTENERS} listeners, {QUIC_LISTENERS} QUIC addresses and \
+         the outbound sockets need {sockets}"
     );
 }
 

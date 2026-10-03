@@ -542,7 +542,9 @@ each, the budget allows 100000 queries in flight. The rate limits of
       `backlog` refusal is gone: quinn drops an attempt past the backlog and counts nothing. The
       manual said such an attempt is refused at once, and now says it is dropped. Tests hold the
       gauge up and down, and the version label of HTTP/1.1, HTTP/2 and HTTP/3.
-- [ ] The packaging test counts a QUIC address as one descriptor.
+- [x] The packaging test counts a QUIC address as one descriptor. It counts four QUIC addresses
+      on top of the four TCP listeners, at one descriptor each. The comment of the unit and
+      `13-packaging-basics.md` say the same, and `LimitNOFILE` stays 8192.
 - [ ] `manual/encrypted-dns.md` gains a DoQ part and a DoH3 part: the five entries, the router
       forward of UDP 853 and UDP 443, and what the three tuning entries change (needs the page
       from file 01). `manual/troubleshooting.md` gains each new refusal with its message.
