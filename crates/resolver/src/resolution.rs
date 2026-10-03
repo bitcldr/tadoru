@@ -222,7 +222,7 @@ impl Resolution {
             // Which of this upstream's addresses the rotation lands on, so the
             // measurement goes against the machine that was actually asked.
             let turn = attempt / upstreams.len();
-            let address = turn % upstream.addresses.len().max(1);
+            let address = turn % upstream.addresses().len().max(1);
             let rotated = upstream.rotated(turn);
 
             // Counted here rather than before the wait, so a backoff that
@@ -234,7 +234,7 @@ impl Resolution {
             // An address with its budget spent is skipped rather than asked
             // again. The rotation can come back to it, and RFC 9520 section 3.1
             // counts transmissions to one server, not attempts by us.
-            let target = rotated.addresses[0].socket;
+            let target = rotated.addresses()[0].socket();
             let already = spent.iter().find(|(address, _)| *address == target);
             let sent = already.map_or(0, |(_, count)| *count);
             if sent >= MAX_TRANSMISSIONS {
@@ -289,7 +289,7 @@ impl Resolution {
             // value, because an upstream that never answers must look slow
             // rather than look like one with no history. A reply that failed
             // the RFC 5452 checks is not a sample and never reaches here.
-            let target = rotated.addresses[0].socket;
+            let target = rotated.addresses()[0].socket();
             match &outcome.reply {
                 // A reply carrying a failure code is the upstream saying it cannot
                 // answer, so it is sampled the way a timeout is: at the timeout value
@@ -302,14 +302,14 @@ impl Resolution {
                     chosen,
                     address,
                     target,
-                    rotated.protocol.label(),
+                    rotated.protocol().label(),
                     self.client.timeout(),
                 ),
                 Ok(_) => health.record(
                     chosen,
                     address,
                     target,
-                    rotated.protocol.label(),
+                    rotated.protocol().label(),
                     attempt_started.elapsed(),
                 ),
                 // At the timeout value and not at what the clock says. An
@@ -324,7 +324,7 @@ impl Resolution {
                         chosen,
                         address,
                         target,
-                        rotated.protocol.label(),
+                        rotated.protocol().label(),
                         self.client.timeout(),
                     ),
                 // Everything else says nothing about how fast this upstream is.
@@ -1404,12 +1404,10 @@ mod tests {
     /// not a generic failure.
     #[tokio::test]
     async fn the_last_error_is_reported() {
-        let unsupported = Upstream {
-            protocol: crate::UpstreamProtocol::Tls,
-            addresses: vec![crate::UpstreamAddress::plain(
-                "1.1.1.1:853".parse().unwrap(),
-            )],
-        };
+        let unsupported = Upstream::tls(
+            rustls::pki_types::ServerName::try_from("one.one.one.one").unwrap(),
+            ["1.1.1.1:853".parse().unwrap()],
+        );
         let error = quick()
             .resolve(&Request::new(question()), &[unsupported], &health())
             .await

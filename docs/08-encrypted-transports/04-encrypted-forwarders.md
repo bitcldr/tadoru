@@ -668,7 +668,7 @@ The `protocol` label of the existing upstream metrics now also reads `tls`, `htt
       form of the file, with the port only where it is not the transport's own, so a revision
       round-trips. The check against this machine covers each address of an encrypted entry, on
       its own port. No encrypted transport exists yet, so the preflight of the binary refuses an
-      encrypted entry, and the `Upstream` task lifts that refusal.
+      encrypted entry. The `build_forwarding` task lifts that refusal, once the transports answer.
 - [x] `[[forward]]` refuses an encrypted entry in `to`, with a test. The message names the entry
       and its scheme, and says to write a plain address or move the entry to `forwarders`.
 - [x] The check that no forwarder points at this machine compares against `tls_listen` as well
@@ -677,9 +677,13 @@ The `protocol` label of the existing upstream metrics now also reads `tls`, `htt
       `quic_listen`. Aimed there, it is the same loop. Aimed at the listener of another transport,
       it gets no answer, so it stays. A plain forwarder, `[[forward]]` and the root hints meet
       `listen` alone, because an encrypted listener does not answer them.
-- [ ] `resolver::Upstream` gets private fields, the constructors `tls`, `https` and `quic`, and a
+- [x] `resolver::Upstream` gets private fields, the constructors `tls`, `https` and `quic`, and a
       parsed server name. `is_supported` answers true for all five arms, and
-      `only_the_plain_protocols_are_supported_yet` becomes a test that each arm is supported.
+      `only_the_plain_protocols_are_supported_yet` becomes a test that each arm is supported. The
+      name is a `rustls::pki_types::ServerName<'static>`, on every address of the upstream, and an
+      HTTPS address carries its path as an `ariadne_core::UrlPath`, so the path rule holds here too. Until the transports land, the client still answers
+      `unsupported_protocol` for an encrypted arm, at its dispatch on the protocol. A test-only
+      `Upstream::tcp` replaces the struct literals the tests used.
 - [ ] `ariadne/src/trust_store.rs` loads the trust store and builds `TlsClients`. A test holds the
       refusal of an empty store, with an empty store passed in.
 - [ ] `connections.rs`: the slots, the shared connect, the 5 second connect limit, `Down` for 5
