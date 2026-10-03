@@ -65,6 +65,12 @@ impl Doh {
         }
     }
 
+    /// Whether `address` has an open connection, so a query to it takes no new socket.
+    pub(crate) fn is_open(&self, address: &UpstreamAddress) -> bool {
+        self.pool
+            .is_open(&Key::of(UpstreamProtocol::Https, address))
+    }
+
     /// Send `query`, a whole DNS message with ID 0, to `address`, and wait for its answer until
     /// `deadline`.
     ///
@@ -90,12 +96,7 @@ impl Doh {
                 source: ProtoError::MessageTooLong { len: query.len() },
             });
         }
-        let key = Key {
-            protocol: UpstreamProtocol::Https,
-            socket: target,
-            name: Some(name.clone()),
-            path: Some(path.to_owned()),
-        };
+        let key = Key::of(UpstreamProtocol::Https, address);
         let uri = format!("https://{}{path}", authority(name, target.port()));
         let body = Bytes::copy_from_slice(query);
         let asking = async {

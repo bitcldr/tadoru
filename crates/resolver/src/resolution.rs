@@ -183,6 +183,9 @@ impl Resolution {
         // Doubling carried forward, so no shift can overflow however large the
         // retry count is set.
         let mut backoff = self.policy.backoff;
+        // Where the next attempt goes instead of the turn order, with the turn of its address,
+        // after a connect found no socket left (`08-encrypted-transports/04-encrypted-forwarders.md`).
+        let mut moved: Option<(usize, usize)> = None;
 
         // At least one attempt per upstream, whatever the retry count says. A
         // list of four upstreams and a count of two would otherwise leave the
@@ -193,7 +196,8 @@ impl Resolution {
         let attempts = (self.policy.max_retries + 1).max(upstreams.len());
 
         for attempt in 0..attempts {
-            if attempt > 0 {
+            // A move to an open connection waits for no backoff: the last attempt asked nobody.
+            if attempt > 0 && moved.is_none() {
                 let Some(left) = self.remaining(started) else {
                     break;
                 };
@@ -217,11 +221,13 @@ impl Resolution {
             // one operator's primary and secondary are separate machines, so
             // retrying an upstream without moving to its other address asks the
             // dead machine again.
-            let chosen = (first + attempt) % upstreams.len();
+            let (chosen, turn) = moved.take().unwrap_or((
+                (first + attempt) % upstreams.len(),
+                attempt / upstreams.len(),
+            ));
             let upstream = &upstreams[chosen];
             // Which of this upstream's addresses the rotation lands on, so the
             // measurement goes against the machine that was actually asked.
-            let turn = attempt / upstreams.len();
             let address = turn % upstream.addresses().len().max(1);
             let rotated = upstream.rotated(turn);
 
@@ -364,10 +370,24 @@ impl Resolution {
                     rejected = Some(reply);
                 }
                 Ok(answer) => return Ok(answer),
-                // A full socket budget is ours, not the upstream's. Another
-                // address cannot relieve it, so retrying would spend the
-                // backoff and the deadline to reach the same answer.
-                Err(error @ UpstreamError::NoSocketsLeft { .. }) => return Err(error),
+                // A full socket budget is ours, not the upstream's. A new socket elsewhere would
+                // meet the same refusal, so retrying would spend the backoff and the deadline to
+                // reach the same answer. An upstream with an open pooled connection needs no new
+                // socket, so the next attempt goes to the first such upstream after this one in
+                // the turn order, with no backoff. The move counts as an attempt, so the bound
+                // on attempts stays the same.
+                Err(error @ UpstreamError::NoSocketsLeft { .. }) => {
+                    let next = (1..upstreams.len())
+                        .map(|step| (chosen + step) % upstreams.len())
+                        .find(|&index| self.client.is_connected(&upstreams[index].rotated(turn)));
+                    match next {
+                        Some(index) => {
+                            moved = Some((index, turn));
+                            last = Some(error);
+                        }
+                        None => return Err(error),
+                    }
+                }
                 Err(error) => last = Some(error),
             }
         }
@@ -1284,6 +1304,51 @@ mod tests {
         );
     }
 
+    /// With a budget of one and an open connection to upstream B, the attempt that chooses
+    /// upstream A first finds no socket for its connect. The next attempt goes to B, which needs
+    /// no socket, and B answers.
+    #[tokio::test]
+    async fn no_socket_left_moves_to_an_upstream_with_an_open_connection() {
+        use crate::dot::tests::answering;
+
+        let (a, to_a) = answering().await;
+        let (b, to_b) = answering().await;
+        let mut roots = a.roots.clone();
+        roots.roots.extend(b.roots.roots.iter().cloned());
+        let client = UpstreamClient::new()
+            .with_max_sockets(1)
+            .with_timeout(Duration::from_millis(500))
+            .with_encrypted(crate::Encrypted::new(
+                &crate::TlsClients::new(roots).unwrap(),
+            ));
+        let resolution = Resolution::new(
+            client.clone(),
+            RetryPolicy {
+                deadline: Duration::from_secs(5),
+                max_retries: 2,
+                backoff: Duration::from_millis(1),
+            },
+        );
+        let request = Request::new(question());
+        client
+            .resolve(&request, &to_b)
+            .await
+            .expect("B answers and keeps its connection");
+        // Neither has a sample, so A, the first, goes first.
+        let upstreams = [to_a, to_b];
+        let health = UpstreamHealth::new(&upstreams);
+        assert_eq!(health.choose(&upstreams), 0, "the test needs A first");
+        let answer = resolution
+            .resolve(&request, &upstreams, &health)
+            .await
+            .expect("B answers on its open connection");
+        assert_eq!(answer.answers.len(), 1);
+        assert_eq!(a.accepted.load(Ordering::SeqCst), 0);
+        assert_eq!(b.accepted.load(Ordering::SeqCst), 1);
+    }
+
+    /// The addresses of one encrypted entry are separate upstreams, each with its own samples. A
+    /// fast secondary then gets the first attempt, ahead of a slow primary.
     #[tokio::test]
     async fn an_nxdomain_is_an_answer_and_stops_the_loop() {
         let denying = Counting::bind(Reply::Code(Rcode::NXDOMAIN)).await;
