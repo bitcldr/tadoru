@@ -113,6 +113,11 @@ pub enum UpstreamError {
         reason: Arc<UpstreamError>,
     },
 
+    /// A DoH upstream answered with a status other than 2xx, or with a body that is not a DNS
+    /// message (RFC 8484 section 4.2.1). `status` is the HTTP status of the answer.
+    #[error("{address} answered over HTTPS with status {status} and no DNS message")]
+    Http { address: SocketAddr, status: u16 },
+
     /// The whole-resolution deadline was spent before any attempt could run.
     /// Distinct from a timeout, which is one attempt running out of time.
     #[error("the {deadline:?} resolution deadline was spent before any attempt")]
@@ -147,6 +152,7 @@ impl UpstreamError {
             Self::ConnectionLost { .. } => "connection_lost",
             Self::Busy { .. } => "busy",
             Self::Down { .. } => "down",
+            Self::Http { .. } => "http",
         }
     }
 
@@ -195,6 +201,10 @@ impl UpstreamError {
             Self::Down { address, reason } => Self::Down {
                 address: *address,
                 reason: Arc::clone(reason),
+            },
+            Self::Http { address, status } => Self::Http {
+                address: *address,
+                status: *status,
             },
             Self::DeadlineSpent { deadline } => Self::DeadlineSpent {
                 deadline: *deadline,

@@ -98,6 +98,37 @@ pub(crate) enum PoolError {
     Timeout,
 }
 
+impl PoolError {
+    /// The error of a query to `address` that got no connection from the pool.
+    pub(crate) fn upstream(self, address: SocketAddr) -> UpstreamError {
+        match self {
+            Self::Down(reason) => UpstreamError::Down { address, reason },
+            Self::Failed(reason) => UpstreamError::unshared(reason),
+            Self::ConnectionLost => UpstreamError::ConnectionLost { address },
+            Self::Timeout => UpstreamError::TimedOut { address },
+        }
+    }
+}
+
+/// The error of a failed handshake: `Certificate` where rustls refused the certificate, and
+/// `Handshake` for the rest.
+pub(crate) fn handshake_error(address: SocketAddr, error: std::io::Error) -> UpstreamError {
+    let certificate = error
+        .get_ref()
+        .and_then(|inner| inner.downcast_ref::<rustls::Error>())
+        .and_then(|inner| match inner {
+            rustls::Error::InvalidCertificate(_) => Some(inner.clone()),
+            _ => None,
+        });
+    match certificate {
+        Some(source) => UpstreamError::Certificate { address, source },
+        None => UpstreamError::Handshake {
+            address,
+            source: error,
+        },
+    }
+}
+
 /// A connection from the pool, with the number of the handshake that made it. A query that finds
 /// the connection broken hands the number back to [`Pool::lost`], so a stale report cannot forget
 /// a newer connection.
