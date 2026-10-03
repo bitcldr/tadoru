@@ -790,10 +790,16 @@ The `protocol` label of the existing upstream metrics now also reads `tls`, `htt
       pool key with `Key::of`, so the check and the query name the same slot. The move uses the
       address of the same turn, and it skips the backoff, because the attempt that found no
       socket asked nobody.
-- [ ] `build_forwarding` turns each `Forwarder` into one `Upstream` per address, and the pool
+- [x] `build_forwarding` turns each `Forwarder` into one `Upstream` per address, and the pool
       survives a revision. A test holds that a revision with the same entry reuses the open
       connection. A test with a slow primary and a fast secondary holds that the secondary gets
       the first attempt. A test with 8 addresses holds that the retry reaches the eighth.
+      `Walking` holds the `Encrypted` and the `SocketBudget` of the run, beside the other values
+      that a revision keeps, and the clients of forwarding and of the walk both spend that one
+      budget. Each revision puts its outbound rules on the pools for the next connect. The preflight
+      no longer refuses an encrypted entry, so the refusal of an empty trust store takes over. The
+      binary tests hold the upstreams of an entry and the shared connections. The latency choice
+      and the eighth address are held in `resolution.rs`, against DoT test servers.
 - [ ] A revision that changes `outbound_addresses` or puts the local port of an open connection
       in `exclude_ports` drains that connection. Tests hold it for DoT and for the DoQ
       endpoint, and the next query uses an allowed source. A test with a budget of one changes

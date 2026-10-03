@@ -280,15 +280,13 @@ impl<C: Clone + Send + Sync + 'static> Pool<C> {
     }
 
     /// Put new outbound rules in force. A handshake that ends after this is checked against them.
-    #[cfg_attr(
-        not(test),
-        allow(
-            dead_code,
-            reason = "the revision task that drains connections calls it"
-        )
-    )]
     pub(crate) fn set_rules(&self, rules: Outbound) {
         self.lock().rules = rules;
+    }
+
+    /// Whether this and `other` are handles of one pool.
+    pub(crate) fn same_as(&self, other: &Self) -> bool {
+        Arc::ptr_eq(&self.inner, &other.inner)
     }
 
     /// The outbound rules in force, for a connect that is about to bind its socket.

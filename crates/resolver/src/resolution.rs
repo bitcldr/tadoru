@@ -103,6 +103,11 @@ impl Resolution {
         Self { client, policy }
     }
 
+    /// The client that sends the attempts.
+    pub fn client(&self) -> &UpstreamClient {
+        &self.client
+    }
+
     /// The same, setting DO and CD on every query where `on` says this server validates
     /// ([`UpstreamClient::with_dnssec`]).
     #[must_use]
@@ -1349,6 +1354,79 @@ mod tests {
 
     /// The addresses of one encrypted entry are separate upstreams, each with its own samples. A
     /// fast secondary then gets the first attempt, ahead of a slow primary.
+    #[tokio::test]
+    async fn a_fast_secondary_goes_ahead_of_a_slow_primary() {
+        use crate::dot::tests::answering_after;
+
+        let (slow, primary) = answering_after(Duration::from_millis(200)).await;
+        let (fast, secondary) = answering_after(Duration::ZERO).await;
+        let mut roots = slow.roots.clone();
+        roots.roots.extend(fast.roots.roots.iter().cloned());
+        let resolution = Resolution::new(
+            UpstreamClient::new()
+                .with_timeout(Duration::from_secs(2))
+                .with_encrypted(crate::Encrypted::new(
+                    &crate::TlsClients::new(roots).unwrap(),
+                )),
+            RetryPolicy::default(),
+        );
+        let upstreams = [primary, secondary];
+        let health = UpstreamHealth::new(&upstreams);
+        let request = Request::new(question());
+        // Each has no sample yet, so the first two resolutions measure one each.
+        for _ in 0..2 {
+            resolution
+                .resolve(&request, &upstreams, &health)
+                .await
+                .unwrap();
+        }
+        assert_eq!(health.choose(&upstreams), 1, "the slow primary went first");
+    }
+
+    /// An entry with eight addresses is eight upstreams, so the floor of one attempt per upstream
+    /// reaches the eighth where the first seven refuse the connection.
+    #[tokio::test]
+    async fn the_retry_reaches_the_eighth_address() {
+        use crate::dot::tests::answering;
+
+        let (eighth, answers) = answering().await;
+        let name = answers.addresses()[0].server_name().cloned().unwrap();
+        let mut upstreams = Vec::new();
+        for _ in 0..7 {
+            // A port that refuses: bound once, then closed.
+            let closed = std::net::TcpListener::bind("127.0.0.1:0")
+                .unwrap()
+                .local_addr()
+                .unwrap();
+            upstreams.push(Upstream::tls(name.clone(), [closed]));
+        }
+        upstreams.push(answers);
+        let resolution = Resolution::new(
+            UpstreamClient::new()
+                .with_timeout(Duration::from_millis(500))
+                .with_encrypted(crate::Encrypted::new(
+                    &crate::TlsClients::new(eighth.roots.clone()).unwrap(),
+                )),
+            RetryPolicy {
+                deadline: Duration::from_secs(5),
+                max_retries: 2,
+                backoff: Duration::from_millis(1),
+            },
+        );
+        let health = UpstreamHealth::new(&upstreams);
+        assert_eq!(
+            health.choose(&upstreams),
+            0,
+            "the test needs the first to go first"
+        );
+        let answer = resolution
+            .resolve(&Request::new(question()), &upstreams, &health)
+            .await
+            .expect("the eighth answers");
+        assert_eq!(answer.answers.len(), 1);
+        assert_eq!(eighth.accepted.load(Ordering::SeqCst), 1);
+    }
+
     #[tokio::test]
     async fn an_nxdomain_is_an_answer_and_stops_the_loop() {
         let denying = Counting::bind(Reply::Code(Rcode::NXDOMAIN)).await;
