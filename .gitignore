@@ -3,7 +3,11 @@
 # A development run's storage roots, when nothing moves them elsewhere.
 /data
 **/*.rs.bk
+# Instructions and settings for coding agents. They stay on the machine that uses them.
+AGENTS.md
+CLAUDE.md
 CLAUDE.local.md
+.claude/
 /fuzz/target
 /fuzz/artifacts
 .DS_Store
