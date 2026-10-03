@@ -1,6 +1,7 @@
 name: Nightly images for amd64 and arm64
 
-# Runs every night at 05:00 UTC, and by hand from the Actions tab.
+# Runs by hand from the Actions tab. The nightly schedule is paused, because the free minutes of
+# GitHub Actions ran out. To start it again, put back the `schedule` trigger below.
 #
 # `packaging.yml` builds the image for the runner's own architecture, amd64, on every push. This
 # job builds the image for amd64 and arm64 from one build. The arm64 half runs under emulation, so
@@ -12,8 +13,9 @@ name: Nightly images for amd64 and arm64
 # Nothing is pushed to a registry. There is no registry and no release yet, and phase 16 owns both.
 # The job proves that both architectures compile and that the arm64 binary starts.
 on:
-  schedule:
-    - cron: "0 5 * * *"
+  # Paused: the free minutes ran out.
+  # schedule:
+  #   - cron: "0 5 * * *"
   workflow_dispatch:
 
 jobs:

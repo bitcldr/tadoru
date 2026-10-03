@@ -1,14 +1,17 @@
 name: Nightly fuzzing
 
-# Runs every night at 03:00 UTC, and by hand from the Actions tab.
+# Runs by hand from the Actions tab. The nightly schedule is paused, because an hour per target
+# each night used up the free minutes of GitHub Actions. To start it again, put back the
+# `schedule` trigger below.
 #
 # The smoke fuzz of `ci.yml` runs on every push for one minute per target. It proves that the
 # targets still build and run. This job looks for bugs: an hour per target, which is what the
 # phase 01 exit criterion asked for. The corpus is cached between runs, so each night starts where
 # the last one stopped.
 on:
-  schedule:
-    - cron: "0 3 * * *"
+  # Paused: the free minutes ran out.
+  # schedule:
+  #   - cron: "0 3 * * *"
   workflow_dispatch:
     inputs:
       minutes:
