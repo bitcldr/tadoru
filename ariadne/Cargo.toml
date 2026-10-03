@@ -57,6 +57,9 @@ rustls.workspace = true
 # The QUIC form of a TLS configuration, which a change of certificate installs on each endpoint of
 # DNS over QUIC and DNS over HTTP/3 (`08-encrypted-transports/03-doq.md`).
 quinn.workspace = true
+# The trust store of the machine, which the clients of the encrypted forwarders trust
+# (`08-encrypted-transports/04-encrypted-forwarders.md`).
+rustls-native-certs.workspace = true
 ring.workspace = true
 rustix.workspace = true
 thiserror.workspace = true

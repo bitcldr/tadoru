@@ -4138,10 +4138,12 @@ const RESTORE_WAY_OUT: &str = "Stop the process that holds it, which is usually 
 fn open(roots: &Roots) -> Result<ConfigManager, String> {
     config::make_roots(roots).map_err(|error| error.to_string())?;
     let root = roots.config.path.clone();
+    let trust = crate::trust_store::TrustStore::load();
     Ok(ConfigManager::open(roots)
         .map_err(|error| error.to_string())?
         .with_preflight(Box::new(move |snapshot: &config::Snapshot| {
-            crate::node_refusals(&root, &snapshot.server, &snapshot.node)
+            crate::node_refusals(&root, &snapshot.server, &snapshot.node)?;
+            trust.refusal(&snapshot.server)
         }))
         .with_clock(crate::clock::gate(std::time::Duration::ZERO)))
 }

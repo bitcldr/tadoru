@@ -192,6 +192,13 @@ impl AsRef<[u8]> for Digest {
     }
 }
 
+/// The crypto provider of the TLS clients of the encrypted upstreams: `ring`, which ADR-001 names.
+/// Named here rather than taken from the process, because a provider another crate installed is not
+/// the one ADR-001 names, and this file is the one that names `ring`.
+pub(crate) fn tls_provider() -> std::sync::Arc<rustls::crypto::CryptoProvider> {
+    std::sync::Arc::new(rustls::crypto::ring::default_provider())
+}
+
 /// The digest of `data` by the hash of a DS digest type, or `None` for a type this server does not
 /// compute: SHA-1, SHA-256 and SHA-384 alone.
 pub(crate) fn digest(digest_type: DigestType, data: &[u8]) -> Option<Digest> {

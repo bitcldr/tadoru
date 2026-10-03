@@ -13,6 +13,7 @@ mod listeners;
 mod negative;
 mod snapshots;
 mod socket;
+mod trust_store;
 
 use std::collections::HashSet;
 use std::net::SocketAddr;
@@ -579,6 +580,7 @@ fn start(args: &Args) -> Result<(), Box<dyn std::error::Error>> {
         roots.runtime.path.clone(),
     );
     let reload = Arc::new(Reload {
+        trust: trust_store::TrustStore::load(),
         listeners: Arc::clone(&listeners),
         config_root: roots.config.path.clone(),
         service: service.clone(),
@@ -1505,6 +1507,8 @@ fn not_held(addresses: &[std::net::IpAddr]) -> Result<(), String> {
 }
 
 struct Reload {
+    /// The trust store of this machine, read once at start, for the encrypted forwarders.
+    trust: trust_store::TrustStore,
     listeners: Arc<listeners::Listeners>,
     /// The config root, for a refusal that names the file the mistake is in.
     config_root: std::path::PathBuf,
@@ -1549,6 +1553,7 @@ impl Reload {
         // who sets it gets the message when they apply the change, instead of
         // months later when a restart will not come back up.
         node_refusals(&self.config_root, &snapshot.server, &snapshot.node)?;
+        self.trust.refusal(&snapshot.server)?;
         // Beside the bind rather than in `node_refusals`, because the owner rule asks which account
         // runs the server. The command line runs as whoever typed it, and it binds nothing either.
         // The files are judged whenever they are named, so a bad file is a refused revision rather
@@ -2390,6 +2395,7 @@ mod tests {
             config_root.to_path_buf(),
         );
         Reload {
+            trust: trust_store::TrustStore::load(),
             listeners,
             config_root: config_root.to_path_buf(),
             service: DnsService::new().with_cache(Arc::clone(&cache)),
