@@ -115,6 +115,23 @@ puts OPT last; a parsed one that gained or lost records has its position clamped
 the section can still hold. Phase 10 may still want signing to own message assembly, since
 it signs the bytes including OPT, but the wire format no longer depends on that happening.
 
+### IP fragmentation (RFC 9715)
+
+[RFC 9715](https://datatracker.ietf.org/doc/html/rfc9715) gives seven recommendations to avoid IP
+fragmentation of DNS over UDP. Section 3.1 is for a server that answers (R1 to R4), and section
+3.2 is for a client that asks (R5 to R7). The RFC is Informational. This file owns its row in the
+RFC index, at `partial`.
+
+| Rec | What it asks                                                     | Ariadne                                                   |
+| --- | ---------------------------------------------------------------- | --------------------------------------------------------- |
+| R1  | A server does not use IPv6 fragmentation.                         | Not done. No socket sets a "don't fragment" option.        |
+| R2  | A server stops its kernel from fragmenting a reply, where safe.   | Not done, for the same reason.                            |
+| R3  | A reply fits the smallest of the client size, the MTU, and 1400. | Done. The binary caps a UDP reply at 1232 (`MAX_UDP_PAYLOAD`). |
+| R4  | A server that sees a reply exceed the path MTU writes it again.   | Not done.                                                 |
+| R5  | A client advertises at most the MTU and 1400.                    | Done. The upstream client advertises 1232, and only tests change it. |
+| R6  | A client drops a fragmented reply without reassembly.            | Not done. The kernel reassembles before the server reads the datagram. |
+| R7  | A client tries another transport once replies get lost.          | Partial. A truncated reply goes again over TCP, and a lost reply does not. |
+
 ## Tasks
 
 - [x] OPT parse/write, metadata word bit unpacking, option TLV iterator.
