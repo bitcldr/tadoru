@@ -545,9 +545,11 @@ each, the budget allows 100000 queries in flight. The rate limits of
 - [x] The packaging test counts a QUIC address as one descriptor. It counts four QUIC addresses
       on top of the four TCP listeners, at one descriptor each. The comment of the unit and
       `13-packaging-basics.md` say the same, and `LimitNOFILE` stays 8192.
-- [ ] `manual/encrypted-dns.md` gains a DoQ part and a DoH3 part: the five entries, the router
+- [x] `manual/encrypted-dns.md` gains a DoQ part and a DoH3 part: the five entries, the router
       forward of UDP 853 and UDP 443, and what the three tuning entries change (needs the page
-      from file 01). `manual/troubleshooting.md` gains each new refusal with its message.
+      from file 01). `manual/troubleshooting.md` gains each new refusal with its message. The
+      messages were printed from the code, so each one in the page is the text the server writes.
+      The page also names the clients, Alt-Svc, a check with kdig and curl, and the metrics.
 - [ ] `docs/00-project/03-rfc-index.md`: RFC 9250 moves to `partial` with the first DoQ answer. It
       stays `partial` until phase 10 carries zone transfers. This file names the two deviations:
       the keepalive option and the stream limit error. RFC 9000, RFC 9001 and RFC 9114 gain rows

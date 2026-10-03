@@ -109,7 +109,8 @@ pub const QUIC_CONNECTIONS: &str = "dns_quic_connections_open";
 pub const QUIC_REFUSED: &str = "dns_quic_connections_refused_total";
 
 /// QUIC connection attempts answered with a Retry, which makes the client prove its address. A
-/// Retry is not a refusal: the client comes back with the proof and is served.
+/// Retry is not a refusal: the client comes back with the proof, and the checks that follow serve
+/// it or refuse it.
 pub const QUIC_RETRIES: &str = "dns_quic_retries_total";
 
 /// QUIC handshakes that did not finish, by `reason`: `timeout` for one past its 10 seconds, and
