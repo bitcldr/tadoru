@@ -955,10 +955,7 @@ fn build_suffix_forwarders(
             let upstreams: Vec<Upstream> = forward
                 .to()
                 .into_iter()
-                .map(|socket| Upstream {
-                    protocol: resolver::UpstreamProtocol::Udp,
-                    addresses: vec![resolver::UpstreamAddress::plain(socket)],
-                })
+                .map(|socket| Upstream::udp([socket]))
                 .collect();
             let forwarding = Forwarding {
                 upstreams,
@@ -12133,7 +12130,7 @@ mod tests {
     /// one at this server needs the address.
     async fn fake_router(address: [u8; 4]) -> (std::net::SocketAddr, Upstream) {
         let upstream = fake_upstream(address).await;
-        let socket = upstream.addresses[0].socket;
+        let socket = upstream.addresses()[0].socket();
         (socket, upstream)
     }
 
@@ -12798,7 +12795,7 @@ mod tests {
         let mut table = std::collections::HashMap::new();
         table.insert((".".to_string(), RecordType::DNSKEY), bare(&root));
         let (stripping_router, _asked) = scripted_upstream(table).await;
-        let router = stripping_router.addresses[0].socket;
+        let router = stripping_router.addresses()[0].socket();
         let service = forwarding_suffixes(
             zoned(),
             vec![ariadne_core::Forward::new(
@@ -12842,7 +12839,7 @@ mod tests {
             resolver::Limits::default(),
         )
         .with_hints(vec![hint])
-        .with_route(hint, upstream.addresses[0].socket);
+        .with_route(hint, upstream.addresses()[0].socket());
         let service = DnsService::new().built_with(Settings {
             recurse: Some(walk),
             dnssec: Some(validating(root.anchor())),
@@ -15248,12 +15245,10 @@ mod tests {
     /// without waiting for a timeout.
     #[tokio::test]
     async fn a_resolver_error_is_remembered_too() {
-        let unreachable = Upstream {
-            protocol: resolver::UpstreamProtocol::Tls,
-            addresses: vec![resolver::UpstreamAddress::plain(
-                "127.0.0.1:853".parse().unwrap(),
-            )],
-        };
+        let unreachable = Upstream::tls(
+            rustls::pki_types::ServerName::try_from("dns.example.test").unwrap(),
+            ["127.0.0.1:853".parse().unwrap()],
+        );
         let query = query_for(b"\x07example\x03com\x00", RecordType::A);
         let service = service().with_upstreams(vec![unreachable]);
 
@@ -23048,7 +23043,7 @@ mod tests {
         #[tokio::test]
         async fn an_insecure_forward_is_probed_with_the_ordinary_validator() {
             let (upstream, validator) = probed(tampered).await;
-            let socket = upstream.addresses[0].socket;
+            let socket = upstream.addresses()[0].socket();
             let service = DnsService::new().built_with(Settings {
                 forwarding: Forwarding::to(vec![upstream]),
                 forwards: ariadne_core::Forwards::of(vec![ariadne_core::Forward::new(
