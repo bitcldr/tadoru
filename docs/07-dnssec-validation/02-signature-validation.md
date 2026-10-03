@@ -189,8 +189,8 @@ The middle column is the column "Implement for DNSSEC Validation" of the IANA re
 | 17     | SM2SM3             | `MAY`                    | Unsupported                        |
 | 18     | MLDSA44            | `MAY`                    | Unsupported                        |
 | 23     | ECC-GOST12         | `MAY`                    | Unsupported                        |
-| 253    | PRIVATEDNS         | -                        | Unsupported                        |
-| 254    | PRIVATEOID         | -                        | Unsupported                        |
+| 253    | PRIVATEDNS         | `MAY`                    | Unsupported                        |
+| 254    | PRIVATEOID         | `MAY`                    | Unsupported                        |
 
 The formats of the keys and the signatures:
 
