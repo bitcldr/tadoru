@@ -183,15 +183,15 @@ switch.
 
 | Date       | Version   | Machine                            | Load    | Queries a second | Latency average | Lost | Memory   |
 | ---------- | --------- | ---------------------------------- | ------- | ---------------- | --------------- | ---- | -------- |
-| 2026-09-26 | `5e09f5c` | Apple M1 Pro, 10 cores, loopback   | hot     | 49994.67         | 0.010218 s      | 0    | 39 MB    |
-| 2026-09-26 | `5e09f5c` | Apple M1 Pro, 10 cores, loopback   | mixed   | 53959.20         | 0.009461 s      | 0    | 42 MB    |
-| 2026-09-26 | `5e09f5c` | Apple M1 Pro, 10 cores, loopback   | blocked | 54541.42         | 0.009364 s      | 0    | 43 MB    |
-| 2026-09-26 | `8e974c8` | Proxmox VM, 8 cores, internal net  | hot     | 119405.03        | 0.000477 s      | 0    | not read |
-| 2026-09-26 | `8e974c8` | Proxmox VM, 8 cores, internal net  | mixed   | 119290.74        | 0.000518 s      | 0    | not read |
-| 2026-09-26 | `8e974c8` | Proxmox VM, 8 cores, internal net  | blocked | 119497.78        | 0.000468 s      | 0    | not read |
-| 2026-09-26 | `8e974c8` | Proxmox VM, 8 cores, wired switch  | hot     | 119976.28        | 0.000833 s      | 844  | not read |
-| 2026-09-26 | `8e974c8` | Proxmox VM, 8 cores, wired switch  | mixed   | 119986.75        | 0.000824 s      | 792  | not read |
-| 2026-09-26 | `8e974c8` | Proxmox VM, 8 cores, wired switch  | blocked | 115350.28        | 0.000754 s      | 3142 | not read |
+| 2026-09-26 | `d92110c` | Apple M1 Pro, 10 cores, loopback   | hot     | 49994.67         | 0.010218 s      | 0    | 39 MB    |
+| 2026-09-26 | `d92110c` | Apple M1 Pro, 10 cores, loopback   | mixed   | 53959.20         | 0.009461 s      | 0    | 42 MB    |
+| 2026-09-26 | `d92110c` | Apple M1 Pro, 10 cores, loopback   | blocked | 54541.42         | 0.009364 s      | 0    | 43 MB    |
+| 2026-09-26 | `08723da` | Proxmox VM, 8 cores, internal net  | hot     | 119405.03        | 0.000477 s      | 0    | not read |
+| 2026-09-26 | `08723da` | Proxmox VM, 8 cores, internal net  | mixed   | 119290.74        | 0.000518 s      | 0    | not read |
+| 2026-09-26 | `08723da` | Proxmox VM, 8 cores, internal net  | blocked | 119497.78        | 0.000468 s      | 0    | not read |
+| 2026-09-26 | `08723da` | Proxmox VM, 8 cores, wired switch  | hot     | 119976.28        | 0.000833 s      | 844  | not read |
+| 2026-09-26 | `08723da` | Proxmox VM, 8 cores, wired switch  | mixed   | 119986.75        | 0.000824 s      | 792  | not read |
+| 2026-09-26 | `08723da` | Proxmox VM, 8 cores, wired switch  | blocked | 115350.28        | 0.000754 s      | 3142 | not read |
 
 Add one row a load, with the headline number from the block the run prints. Keep
 the full block you printed on your own machine, because the row alone does not
