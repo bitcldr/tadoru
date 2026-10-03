@@ -26,8 +26,9 @@ RestartSec=2s
 # per listening address, and the outbound budget is 1024 for the process. systemd's own default
 # soft limit is 1024, which one busy listener passes on its own, and a server at the limit fails
 # every accept. This number covers four listeners, of listen, tls_listen, https_listen,
-# http_listen and doh.sock together. A node with more than four needs it raised. A test holds it
-# above the budgets the code sets.
+# http_listen and doh.sock together. A node with more than four needs it raised. An address of
+# quic_listen or http3_listen costs one descriptor, because QUIC serves every connection on one
+# UDP socket. A test holds the number above the budgets the code sets.
 LimitNOFILE=8192
 
 # Port 53 without root. The binary starts unprivileged and never drops privileges: this one
