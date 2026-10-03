@@ -50,7 +50,7 @@ const IDLE_TIMEOUT: Duration = Duration::from_secs(30);
 
 /// How long a client has to send the body of a POST, the 10 seconds a plain TCP client has for a
 /// message.
-const BODY_TIMEOUT: Duration = Duration::from_secs(10);
+pub(crate) const BODY_TIMEOUT: Duration = Duration::from_secs(10);
 
 /// How long a shutdown waits for the peer before the connection is dropped. h2 sends its final
 /// GOAWAY only after the peer acknowledges a PING, so a peer that never does would hold the
@@ -62,13 +62,13 @@ const SHUTDOWN_BOUND: Duration = Duration::from_secs(10);
 const MAX_STREAMS: u32 = 100;
 
 /// The largest header list of an HTTP/2 request. A GET of a query too big for it goes by POST.
-const HEADER_LIST: u32 = 16 * 1024;
+pub(crate) const HEADER_LIST: u32 = 16 * 1024;
 
 /// What the HTTP listeners read from the configuration, which a revision replaces.
 #[derive(Debug, Clone)]
 pub struct Http {
-    path: String,
-    client_header: HeaderName,
+    pub(crate) path: String,
+    pub(crate) client_header: HeaderName,
     trust: Vec<ariadne_core::IpNet>,
 }
 
@@ -89,7 +89,7 @@ impl Http {
         })
     }
 
-    fn trusts(&self, peer: std::net::IpAddr) -> bool {
+    pub(crate) fn trusts(&self, peer: std::net::IpAddr) -> bool {
         self.trust.iter().any(|range| range.contains(peer))
     }
 }
@@ -694,7 +694,7 @@ async fn read_body(mut body: Incoming) -> Option<Vec<u8>> {
 /// listener. A response hyper writes itself, for a request it cannot parse, never reaches the
 /// handler, so it is not counted. The statuses this code answers are a short fixed set, so the
 /// label stays small.
-fn count(status: StatusCode) {
+pub(crate) fn count(status: StatusCode) {
     counter!(telemetry::HTTPS_RESPONSES, "status" => status.as_str().to_owned()).increment(1);
 }
 
@@ -710,7 +710,7 @@ fn counted(response: Response<Full<Bytes>>) -> Response<Full<Bytes>> {
 /// SOA rule for a denial, and zero for neither (RFC 8484 section 5.1). `private` keeps the answer
 /// out of a shared cache, such as one in a reverse proxy, because an answer here depends on who
 /// asked: a group blocks a name for one client and not for another.
-fn message(octets: Vec<u8>) -> Response<Full<Bytes>> {
+pub(crate) fn message(octets: Vec<u8>) -> Response<Full<Bytes>> {
     let lifetime = dns_proto::freshness(&octets).seconds();
     let mut response = Response::new(Full::new(Bytes::from(octets)));
     let headers = response.headers_mut();
@@ -731,14 +731,14 @@ impl From<CacheControl> for HeaderValue {
 }
 
 /// A response with `code` and no body.
-fn status(code: StatusCode) -> Response<Full<Bytes>> {
+pub(crate) fn status(code: StatusCode) -> Response<Full<Bytes>> {
     let mut response = Response::new(Full::new(Bytes::new()));
     *response.status_mut() = code;
     response
 }
 
 /// The response of a refusal: its status, and `Allow` for a method this listener does not serve.
-fn refused(refusal: Refusal) -> Response<Full<Bytes>> {
+pub(crate) fn refused(refusal: Refusal) -> Response<Full<Bytes>> {
     let mut response = status(refusal.status());
     if refusal == Refusal::Method {
         response

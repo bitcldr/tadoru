@@ -398,8 +398,9 @@ type of hyper. So one reader serves HTTP/1.1, HTTP/2 and HTTP/3, and the refusal
 status codes are the same on every version. The code that turns an answer into a response is
 shared the same way.
 
-For `Response::AnsweredThenClose`, the adapter sends the HTTP response first. Then it closes the
-connection with `H3_EXCESSIVE_LOAD`, after the same one-second wait as DoQ.
+For `Response::AnsweredThenClose`, the adapter takes no more requests, and sends the HTTP response
+first. Then it closes the connection with `H3_EXCESSIVE_LOAD`. h3 reports no acknowledgement of a
+response, so the wait before the close is one second, or less where the client closes first.
 
 A client learns of DoH3 in two ways. This file adds an Alt-Svc header to the responses of
 `https_listen`, such as `h3=":443"; ma=86400`. It does so only where `http3_listen` holds an
@@ -496,9 +497,13 @@ each, the budget allows 100000 queries in flight. The rate limits of
       that allows early data, and quinn refuses the attempt on the client side. The test has a
       control, an endpoint with early data on and tickets off, where the same client sends 0-RTT.
       With both settings gone from `tls_config`, the test fails.
-- [ ] `crates/server/src/http3.rs`: h3 over h3-quinn, onto the request reader. A test sends a GET
+- [x] `crates/server/src/http3.rs`: h3 over h3-quinn, onto the request reader. A test sends a GET
       and a POST over HTTP/3 and gets the answers of HTTP/2 (needs `https/request.rs` from file
-      02).
+      02). The response builders and the status counter of `https.rs` serve HTTP/3 too, so the
+      headers, the cache lifetime and the refusals are the same. Two more tests hold a refusal,
+      400 and 405 with `Allow`, and the close with `H3_EXCESSIVE_LOAD` after a refusal for a
+      client over its limit. h3 reports no acknowledgement, so that close waits one second, or
+      less where the client closes first.
 - [ ] The listener set of `ariadne/src/listeners.rs` binds both lists in the preflight and
       serves them after the revision publishes. A retired listener closes with the no-error code
       of its protocol. A test holds that a client sees the close at once.
