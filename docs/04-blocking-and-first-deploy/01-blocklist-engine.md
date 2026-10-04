@@ -1,6 +1,6 @@
 # Blocklist Engine
 
-Tracked in [#32](https://github.com/bitcldr/ariadne/issues/32).
+Tracked in [#32](https://github.com/bitcldr/tadoru/issues/32).
 
 ## What
 
@@ -16,7 +16,7 @@ applies to which client is `06-client-groups.md`.
 
 ## Why
 
-This is the feature Ariadne exists to replace Pi-hole with. A homelab DNS server that
+This is the feature Tadoru exists to replace Pi-hole with. A homelab DNS server that
 does not block advertising is a resolver, and the reason people run one at home is the
 blocking.
 
@@ -402,10 +402,10 @@ a migration.
 
 ```bash
 # Read a plain list of names into the manual entries, as one revision.
-ariadne blocklist import allow ./allowlist.txt
+tadoru blocklist import allow ./allowlist.txt
 
 # Write them back out, one name per line, sorted.
-ariadne blocklist export allow > allowlist.txt
+tadoru blocklist export allow > allowlist.txt
 ```
 
 An import is one command through the write path rather than a file the CLI edits. It reads
@@ -479,7 +479,7 @@ names, and the one the encrypted transports use in phase 08. The rules:
 - One byte past the limit is read, so a body exactly at the limit is accepted, and one over
   it is refused with the difference known.
 - `fetch_timeout_seconds` bounds the whole request. The interval carries jitter of up to a
-  tenth of itself, because every Ariadne fetching one list at midnight is a bill somebody
+  tenth of itself, because every Tadoru fetching one list at midnight is a bill somebody
   else pays.
 
 The interval, the retries and what happens to the bytes afterwards are
@@ -596,7 +596,7 @@ plain name does not say what it covers, so the source's setting is what decides,
 reader is where that decision belongs. Returning "a plain name" and resolving it in the
 caller puts one rule in two places.
 
-`Invalid` carries the reason. The reader turns it into a count, and `ariadne blocklist
+`Invalid` carries the reason. The reader turns it into a count, and `tadoru blocklist
 import` turns it into a message about one line, which needs the reason. It says whether the
 line was too long, held fields nothing can read as one rule, or held a name with something
 wrong in it.
@@ -666,7 +666,7 @@ request allocates only where it prints the rule for the log row.
       list, with the numbers in `docs/99-reference/benchmarks.md`. The hash table lost, and
       the paragraphs above say why a structure that wins every lookup is not the one that
       ships. `crates/blocklist/benches/matcher.rs` reads a real list where
-      `ARIADNE_BENCH_LIST` names one.
+      `TADORU_BENCH_LIST` names one.
 - [x] `blocking.toml` in `config`: sources with `url` or `path`, `subtree`, `exceptions`,
       the manual entries, and the `id` rules. Every setting arrives with its row in
       `manual/configuration.md`, which a test holds it to. The file is optional, so a
@@ -717,7 +717,7 @@ request allocates only where it prints the rule for the log row.
       published list off disk through a whole pass. (The size and the modification time as
       validators in place of the entity tag wait for the artifact in
       `02-atomic-list-compilation.md`, which is where a validator is kept.)
-- [x] `ariadne blocklist import` and `export` for the manual entries, all or nothing,
+- [x] `tadoru blocklist import` and `export` for the manual entries, all or nothing,
       through the write path, with their rows in `manual/cli.md`. Every format the reader takes
       is imported: a plain name, `*.name`, and a hosts line to a null address. A comment and a
       blank line are skipped, and an unsupported rule or an unusable name refuses the file

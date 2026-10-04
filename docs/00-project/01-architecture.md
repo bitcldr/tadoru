@@ -10,7 +10,7 @@ nothing but each other. Review found the sentence here claiming an order the map
 carry.
 
 ```
-ariadne/
+tadoru/
 ├── crates/
 │   ├── dns-proto/    # DNS wire format: parse/serialize, record types, EDNS. No IO. Fuzzable.
 │   ├── dhcp-proto/   # DHCP/BOOTP wire format and options. No IO. Fuzzable.
@@ -27,7 +27,7 @@ ariadne/
 │   ├── cluster/      # Replication: config generations, primary/secondary, gossip purge hints.
 │   ├── dhcpd/        # DHCP engine: scopes, leases. Emits DNS updates through a coordinator, not into zone directly.
 │   └── api/          # HTTP API (axum). Maps DTOs to control-plane commands. Never writes files or databases directly.
-└── ariadne/          # Thin binary crate: read bootstrap.toml, wire crates together, CLI subcommands.
+└── tadoru/          # Thin binary crate: read bootstrap.toml, wire crates together, CLI subcommands.
 ```
 
 Crates are created when their phase starts (phase 01 creates dns-proto, core,
@@ -54,7 +54,7 @@ Dependency rules that prevent cycles (from external review):
   binary crate, not by depending on `zone`.
 - The request pipeline lives in its own crate; `server` only adapts bytes from a
   transport into calls on the pipeline.
-- `server` depends on `ariadne-core` for the ranges of `http_trust`, the proxies whose client
+- `server` depends on `tadoru-core` for the ranges of `http_trust`, the proxies whose client
   header a DNS over HTTPS listener believes (`08-encrypted-transports/02-doh.md`). `core` is the
   pure crate under the pipeline, so this adds no edge the pipeline does not already have.
 - `config` and `state` are separate crates because they are separate technologies with
@@ -77,8 +77,8 @@ Dependency rules that prevent cycles (from external review):
   (ADR-029). One crate for both halves is a cycle, because the task reads a checked source out
   of `config` and `config` reads the checked types out of `blocklist`. "They change together" is not a reason to put a socket in the request path's
   dependencies (`04-blocking-and-first-deploy/01-blocklist-engine.md`).
-- `blocklist` depends on `dns-proto` and on `ariadne-core`, the two pure crates under it.
-  `dns-proto` is the leaf, and `ariadne-core` depends on it, so neither depends on `blocklist`.
+- `blocklist` depends on `dns-proto` and on `tadoru-core`, the two pure crates under it.
+  `dns-proto` is the leaf, and `tadoru-core` depends on it, so neither depends on `blocklist`.
   A pattern rule names the query types it is about and the groups it is about. Those types
   belong to the wire format and to the server rather than to blocking
   (`04-blocking-and-first-deploy/07-regex-rules.md`). `blocklist` re-exports `RecordType`, so
@@ -96,10 +96,10 @@ Dependency rules that prevent cycles (from external review):
   the control database; the database must not need to know the shape of a TOML file.
   What they share, `CommandId`, `ChangeOrigin` and `CommandState`, lives in `core`.
 - The client table is in `core`, and `clients.toml` is in `config`. `pipeline` reads the table
-  once per query and cannot depend on `config`. So `ariadne_core::Clients` holds the lookup and
+  once per query and cannot depend on `config`. So `tadoru_core::Clients` holds the lookup and
   its invariants. `config` holds the keys, the bounds and the refusals, because a refusal names
   a file and two clients (`04-blocking-and-first-deploy/05-client-identity.md`).
-- The recursion access list follows that same split. `ariadne_core::Recursion` answers whether a
+- The recursion access list follows that same split. `tadoru_core::Recursion` answers whether a
   client gets recursion, and `config` reads `allow_recursion` from `node.toml` and refuses what an
   operator cannot have meant (`04-blocking-and-first-deploy/11-first-deploy-safety.md`).
 

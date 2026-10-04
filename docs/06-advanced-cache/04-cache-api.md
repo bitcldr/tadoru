@@ -1,14 +1,14 @@
 # The cache API
 
-Tracked in [#58](https://github.com/bitcldr/ariadne/issues/58).
+Tracked in [#58](https://github.com/bitcldr/tadoru/issues/58).
 
 ## What
 
 Two routes of the management API (application programming interface) read and empty the cache.
 `GET /api/cache` shows what the cache holds at one name, and which names below it hold something.
 `POST /api/cache/flush` removes entries: at one name, at a name and every name below it, or
-everywhere. The command line does the same two things with `ariadne cache show` and
-`ariadne cache flush`.
+everywhere. The command line does the same two things with `tadoru cache show` and
+`tadoru cache flush`.
 
 Here "the cache" is three stores and not one. The answer cache in `cache`, the tailored answers
 of `pipeline::scoped`, and the delegation store of the recursive resolver in
@@ -187,7 +187,7 @@ The answer, for a name the cache holds something at:
 
 The labels below are in the canonical order of RFC 4034 section 6.1. That order is the one part
 of RFC 4034 this file builds. For one label it is the order of the label's bytes in lowercase,
-which `ariadne_core::cached::Label` derives. The records of DNSSEC and the rest of that RFC are
+which `tadoru_core::cached::Label` derives. The records of DNSSEC and the rest of that RFC are
 phase 07's.
 
 `kind`, `validation` and the store names are schema enums, not strings with the words in a comment.
@@ -322,7 +322,7 @@ use. The binary replaces that store where its budget or its hints change (`main.
 `api` must not depend on `pipeline`. `04-blocking-and-first-deploy/04-blocking-responses.md` states
 that rule for the switch. So a request travels over a channel:
 
-- `ariadne_core::cached` holds the plain data both ends need: `Flush`, `Flushed`, and `Survey`
+- `tadoru_core::cached` holds the plain data both ends need: `Flush`, `Flushed`, and `Survey`
   with its parts. No tokio and no serde, which `core` has neither of.
 - `DnsService::flush(&self, &Flush) -> Flushed` and
   `DnsService::survey(&self, &Name, &Page, now) -> Survey` do the work, from one load of the policy.
@@ -331,13 +331,13 @@ that rule for the switch. So a request travels over a channel:
   request and a `oneshot::Sender` for the reply. `ApiState` gains `cache: Option<CacheControl>`.
   `None` answers 503, the same as `blocking` does with no refresh task behind it.
 - The binary makes the channel. A task receives each request and runs it on a blocking thread
-  against its clone of `DnsService`. That task is wiring, in `ariadne/src/cache_routes.rs`.
+  against its clone of `DnsService`. That task is wiring, in `tadoru/src/cache_routes.rs`.
 - The two permits live in `CacheControl` beside the sender, rather than in `ApiState`, because
   nothing else reads them. With no `CacheControl` there is nothing to hold a permit for, and both
   routes answer 503.
 
 ```rust
-// ariadne-core
+// tadoru-core
 pub enum Flush {
     /// The entries at one name, and what answers it from above: a denial, a DNAME, the closest cut.
     Name(Name<'static>),
@@ -416,7 +416,7 @@ the old cut of `example.com` before the flush still asks the old provider. Its a
 the flush, and without a rule it goes into the cache for a whole TTL. The operator then sees a flush
 that did not work.
 
-So every flush moves one counter, `ariadne_core::Flushes`, which `DnsService` holds outside the
+So every flush moves one counter, `tadoru_core::Flushes`, which `DnsService` holds outside the
 policy snapshot. Each resolution reads it at its start. Each write that resolution makes is dropped
 where the counter moved after that read: an answer, a denial and a failure in the answer cache, a
 tailored answer, and a cut or an address in the delegation store. The walk writes the last two, so
@@ -531,12 +531,12 @@ proof (ADR-004). A flush that travels by them can only say which nodes confirmed
 ### The command line
 
 ```
-ariadne cache show [NAME] [--limit N] [--after LABEL] [--json]
-ariadne cache flush NAME [--below]
-ariadne cache flush --all
+tadoru cache show [NAME] [--limit N] [--after LABEL] [--json]
+tadoru cache flush NAME [--below]
+tadoru cache flush --all
 ```
 
-Both go through the socket to a running server, with the peer credential, like `ariadne blocking`.
+Both go through the socket to a running server, with the peer credential, like `tadoru blocking`.
 `show` prints the entries, the cut and the labels below. `--json` prints the route's own answer.
 `flush` prints the three counts.
 
@@ -558,7 +558,7 @@ without a change of their own.
 
 ## Tasks
 
-- [x] `ariadne_core::cached`: `Flush`, `Flushed`, `Survey` and its parts, as plain data.
+- [x] `tadoru_core::cached`: `Flush`, `Flushed`, `Survey` and its parts, as plain data.
 - [x] `RData` text in `dns-proto`: the RFC 1035 section 5.1 form for each known type, and the
       RFC 3597 section 5 form for the rest.
 - [x] A test in `zone` that reads each written record back to the same record.
@@ -566,7 +566,7 @@ without a change of their own.
       generation for a flush and the current one for a survey.
 - [x] A flush of a name, with or without `below`, also removes each name-wide denial and each DNAME
       above it, and the closest cut above it unless that is the root's.
-- [x] `ariadne_core::Flushes`: a flush moves it, each resolution reads it at its start, and each
+- [x] `tadoru_core::Flushes`: a flush moves it, each resolution reads it at its start, and each
       write of that resolution to the three stores is dropped where it moved. `resolver::Iteration`
       gets it for the walk's own writes.
 - [x] `Scoped::flush` and `Scoped::survey`, with the network left out where `store_clients` is off.
@@ -590,11 +590,11 @@ without a change of their own.
 - [x] No flushed entry loaded by a later start, confirmed by the snapshot task before the flush
       answers, and 500 where it cannot confirm.
 - [x] The peer credential for both routes, which ADR-041 decided.
-- [x] `ariadne cache show` and `ariadne cache flush`, through the socket, refused with no server.
-- [x] `ariadne cache flush --all` with no server removes the snapshot under the state root's lock.
+- [x] `tadoru cache show` and `tadoru cache flush`, through the socket, refused with no server.
+- [x] `tadoru cache flush --all` with no server removes the snapshot under the state root's lock.
 - [ ] A flush that reaches every node of a cluster (needs `12-clustering/04-gossip-purge.md`).
 - [x] The paths in `routes::PATHS`, and `manual/api.md` generated again with
-      `ARIADNE_WRITE_API_REFERENCE=1 cargo test -p api reference`.
+      `TADORU_WRITE_API_REFERENCE=1 cargo test -p api reference`.
 - [x] `manual/cli.md`: the `cache` commands, their flags, and their rows in the table of what needs
       the server stopped.
 - [x] `manual/accounts.md`: the role table says a `viewer` reads the cache and an `operator` flushes
@@ -679,8 +679,8 @@ without a change of their own.
 
 **The command line.**
 
-- **`ariadne cache flush NAME` prints the three counts** against a running server.
-- **`ariadne cache show` with no server is refused**, and says why.
+- **`tadoru cache flush NAME` prints the three counts** against a running server.
+- **`tadoru cache show` with no server is refused**, and says why.
 
 ## References
 

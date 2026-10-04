@@ -47,7 +47,7 @@ pub struct Server {
     rate_resolutions_per_minute: u32,
     rate_resolutions_in_flight: u16,
     rate_connections: u16,
-    ecs_send: Option<ariadne_core::SendBits>,
+    ecs_send: Option<tadoru_core::SendBits>,
     ecs_accept: bool,
     ecs_exclude: Vec<dns_proto::Name<'static>>,
     max_concurrent_resolutions: u32,
@@ -67,10 +67,10 @@ pub struct Server {
     stale_max_wait_ms: u32,
     prefetch_trigger_percent: u32,
     prefetch_minimum_ttl: u32,
-    rebinding: ariadne_core::Rebinding,
+    rebinding: tadoru_core::Rebinding,
     local_zones: zone::Served,
-    forwards: ariadne_core::Forwards,
-    negative_anchors: ariadne_core::NegativeAnchors,
+    forwards: tadoru_core::Forwards,
+    negative_anchors: tadoru_core::NegativeAnchors,
     store_names: bool,
     store_clients: bool,
     retention_days: u32,
@@ -85,7 +85,7 @@ pub struct Server {
 pub enum Resolving {
     /// Hand the question to these. Empty means nothing is forwarded, and the server answers only
     /// from its own data.
-    Forward(Vec<ariadne_core::Forwarder>),
+    Forward(Vec<tadoru_core::Forwarder>),
     /// Walk from the root.
     Recurse,
 }
@@ -217,7 +217,7 @@ impl Server {
 
     /// The bits of a client's address queries carry, or `None` where no option is sent
     /// (`05-recursive-resolver/08-ecs.md`).
-    pub fn ecs_send(&self) -> Option<ariadne_core::SendBits> {
+    pub fn ecs_send(&self) -> Option<tadoru_core::SendBits> {
         self.ecs_send
     }
 
@@ -255,7 +255,7 @@ impl Server {
     /// Where to send a question this server cannot answer itself. Empty means
     /// it forwards nothing and answers only from its own data, and it is empty in the recursive
     /// mode.
-    pub fn forwarders(&self) -> &[ariadne_core::Forwarder] {
+    pub fn forwarders(&self) -> &[tadoru_core::Forwarder] {
         match &self.resolving {
             Resolving::Forward(forwarders) => forwarders,
             Resolving::Recurse => &[],
@@ -342,10 +342,10 @@ impl Server {
 
     /// When a hit refreshes a cached answer before it expires, or `None` where prefetch is off
     /// (`06-advanced-cache/02-prefetch.md`).
-    pub fn prefetch(&self) -> Option<ariadne_core::Prefetch> {
+    pub fn prefetch(&self) -> Option<tadoru_core::Prefetch> {
         let percent = u8::try_from(self.prefetch_trigger_percent).unwrap_or(u8::MAX);
         let minimum = dns_proto::Ttl::new(self.prefetch_minimum_ttl)?;
-        ariadne_core::Prefetch::new(percent, minimum)
+        tadoru_core::Prefetch::new(percent, minimum)
     }
 
     /// How long a query with stale data behind it waits for a refresh.
@@ -354,7 +354,7 @@ impl Server {
     }
 
     /// Whether an answer from outside may point at a private address, and which names may.
-    pub fn rebinding(&self) -> &ariadne_core::Rebinding {
+    pub fn rebinding(&self) -> &tadoru_core::Rebinding {
         &self.rebinding
     }
 
@@ -366,14 +366,14 @@ impl Server {
 
     /// The suffixes that go to a resolver the operator chose. Empty means every name this server
     /// does not hold goes to `forwarders`.
-    pub fn forwards(&self) -> &ariadne_core::Forwards {
+    pub fn forwards(&self) -> &tadoru_core::Forwards {
         &self.forwards
     }
 
     /// The suffixes the operator took out of validation until a time, in the order of the file.
     /// Every entry is here, including one past its `until`. Which of them act is a question of the
     /// clock, and the file read does not ask it.
-    pub fn negative_anchors(&self) -> &ariadne_core::NegativeAnchors {
+    pub fn negative_anchors(&self) -> &tadoru_core::NegativeAnchors {
         &self.negative_anchors
     }
 
@@ -667,7 +667,7 @@ impl Server {
                 // path wants (`08-encrypted-transports/04-encrypted-forwarders.md`).
                 let encrypted = forwarders
                     .iter()
-                    .filter(|entry| matches!(entry, ariadne_core::Forwarder::Encrypted(_)))
+                    .filter(|entry| matches!(entry, tadoru_core::Forwarder::Encrypted(_)))
                     .count();
                 if encrypted > 0 && encrypted < forwarders.len() {
                     return Err(ConfigError::invalid(
@@ -725,16 +725,16 @@ impl Server {
         // both.
         let dnssec_sha1 = match raw.dnssec_sha1.as_deref() {
             None => defaults.dnssec_sha1,
-            Some(word) => match ariadne_core::Dnssec::parse(word) {
-                Some(ariadne_core::Dnssec::Insecure { .. }) => Sha1::Insecure,
-                Some(ariadne_core::Dnssec::Validate) => Sha1::Validate,
+            Some(word) => match tadoru_core::Dnssec::parse(word) {
+                Some(tadoru_core::Dnssec::Insecure { .. }) => Sha1::Insecure,
+                Some(tadoru_core::Dnssec::Validate) => Sha1::Validate,
                 None => {
                     return Err(ConfigError::invalid(
                         file,
                         "dnssec_sha1",
                         format!(
                             "is {word:?}, and the words are {}",
-                            ariadne_core::Dnssec::WORDS.join(" or ")
+                            tadoru_core::Dnssec::WORDS.join(" or ")
                         ),
                     ));
                 }
@@ -1025,9 +1025,9 @@ impl Server {
                         ),
                     ));
                 }
-                let mut inside: Vec<ariadne_core::IpNet> = Vec::with_capacity(entries.len());
+                let mut inside: Vec<tadoru_core::IpNet> = Vec::with_capacity(entries.len());
                 for entry in &entries {
-                    let range = ariadne_core::IpNet::parse(entry).ok_or_else(|| {
+                    let range = tadoru_core::IpNet::parse(entry).ok_or_else(|| {
                         ConfigError::invalid(
                             file,
                             "rebind_inside",
@@ -1102,9 +1102,9 @@ impl Server {
                         ),
                     ));
                 }
-                let mut nat64: Vec<ariadne_core::IpNet> = Vec::with_capacity(entries.len());
+                let mut nat64: Vec<tadoru_core::IpNet> = Vec::with_capacity(entries.len());
                 for entry in &entries {
-                    let range = ariadne_core::IpNet::parse(entry).ok_or_else(|| {
+                    let range = tadoru_core::IpNet::parse(entry).ok_or_else(|| {
                         ConfigError::invalid(
                             file,
                             "rebind_nat64",
@@ -1139,7 +1139,7 @@ impl Server {
                     // it at another length is a prefix no translator uses. The local-use prefixes
                     // of RFC 8215 do not reach it, so this refuses none of those.
                     let well_known =
-                        ariadne_core::IpNet::parse(WELL_KNOWN_NAT64).ok_or_else(|| {
+                        tadoru_core::IpNet::parse(WELL_KNOWN_NAT64).ok_or_else(|| {
                             ConfigError::invalid(
                                 file,
                                 "rebind_nat64",
@@ -1320,7 +1320,7 @@ impl Server {
             stale_max_wait_ms,
             prefetch_trigger_percent,
             prefetch_minimum_ttl,
-            rebinding: ariadne_core::Rebinding::new(
+            rebinding: tadoru_core::Rebinding::new(
                 raw.rebind_protection
                     .unwrap_or_else(|| defaults.rebinding.is_on()),
                 allowed,
@@ -1356,9 +1356,9 @@ impl Server {
 fn forwards(
     raw: Option<Vec<raw::Forward>>,
     file: &Path,
-) -> Result<ariadne_core::Forwards, ConfigError> {
+) -> Result<tadoru_core::Forwards, ConfigError> {
     let Some(entries) = raw else {
-        return Ok(ariadne_core::Forwards::default());
+        return Ok(tadoru_core::Forwards::default());
     };
     if entries.len() > Server::MAX_FORWARDS {
         return Err(ConfigError::invalid(
@@ -1372,7 +1372,7 @@ fn forwards(
         ));
     }
 
-    let mut forwards: Vec<ariadne_core::Forward> = Vec::with_capacity(entries.len());
+    let mut forwards: Vec<tadoru_core::Forward> = Vec::with_capacity(entries.len());
     for (at, entry) in entries.iter().enumerate() {
         let suffix = suffix_of(entry, at, file)?;
         // Two entries for one suffix are two answers for one name, which is a mistake somebody
@@ -1452,14 +1452,14 @@ fn forwards(
         let rest: Vec<std::net::SocketAddr> = to.collect();
 
         let dnssec = match entry.dnssec.as_deref() {
-            None => ariadne_core::Dnssec::default(),
-            Some(word) => ariadne_core::Dnssec::parse(word).ok_or_else(|| {
+            None => tadoru_core::Dnssec::default(),
+            Some(word) => tadoru_core::Dnssec::parse(word).ok_or_else(|| {
                 ConfigError::invalid(
                     file,
                     &format!("forward[{at}].dnssec"),
                     format!(
                         "is {word:?}, and the words are {}",
-                        ariadne_core::Dnssec::WORDS.join(" or ")
+                        tadoru_core::Dnssec::WORDS.join(" or ")
                     ),
                 )
             })?,
@@ -1469,7 +1469,7 @@ fn forwards(
         // On unless the entry says otherwise, so a forward is as guarded as the ordinary upstream
         // list until an operator turns it off for one suffix.
         let rebind_protection = entry.rebind_protection.unwrap_or(true);
-        forwards.push(ariadne_core::Forward::new(
+        forwards.push(tadoru_core::Forward::new(
             suffix,
             first,
             rest,
@@ -1477,7 +1477,7 @@ fn forwards(
             rebind_protection,
         ));
     }
-    Ok(ariadne_core::Forwards::of(forwards))
+    Ok(tadoru_core::Forwards::of(forwards))
 }
 
 /// The DNSSEC policy of one entry, carrying the note the entry wrote.
@@ -1492,8 +1492,8 @@ fn with_note(
     entry: &raw::Forward,
     at: usize,
     file: &Path,
-    dnssec: ariadne_core::Dnssec,
-) -> Result<ariadne_core::Dnssec, ConfigError> {
+    dnssec: tadoru_core::Dnssec,
+) -> Result<tadoru_core::Dnssec, ConfigError> {
     let Some(note) = entry.note.as_deref() else {
         return Ok(dnssec);
     };
@@ -1550,9 +1550,9 @@ fn check_note(file: &Path, setting: &str, note: &str) -> Result<(), ConfigError>
 fn negative_anchors(
     raw: Option<Vec<raw::NegativeTrustAnchor>>,
     file: &Path,
-) -> Result<ariadne_core::NegativeAnchors, ConfigError> {
+) -> Result<tadoru_core::NegativeAnchors, ConfigError> {
     let Some(entries) = raw else {
-        return Ok(ariadne_core::NegativeAnchors::default());
+        return Ok(tadoru_core::NegativeAnchors::default());
     };
     if entries.len() > Server::MAX_NEGATIVE_ANCHORS {
         return Err(ConfigError::invalid(
@@ -1566,7 +1566,7 @@ fn negative_anchors(
         ));
     }
 
-    let mut anchors: Vec<ariadne_core::NegativeAnchor> = Vec::with_capacity(entries.len());
+    let mut anchors: Vec<tadoru_core::NegativeAnchor> = Vec::with_capacity(entries.len());
     for (at, entry) in entries.iter().enumerate() {
         let setting = format!("negative_trust_anchor[{at}].suffix");
         let Some(text) = entry.suffix.as_deref() else {
@@ -1619,14 +1619,14 @@ fn negative_anchors(
         }
         // On unless the entry says otherwise, so an entry ends as soon as its names validate again.
         let probe = entry.probe.unwrap_or(true);
-        anchors.push(ariadne_core::NegativeAnchor::new(
+        anchors.push(tadoru_core::NegativeAnchor::new(
             suffix,
             until,
             entry.note.clone(),
             probe,
         ));
     }
-    Ok(ariadne_core::NegativeAnchors::new(anchors))
+    Ok(tadoru_core::NegativeAnchors::new(anchors))
 }
 
 /// The refusals of the write path for `[[negative_trust_anchor]]`: the tests that read the clock.
@@ -1641,10 +1641,10 @@ fn negative_anchors(
 /// A start never runs this, because a start that refused the active generation takes DNS down. So
 /// the file read above takes any `until`.
 pub(crate) fn check_written_anchors(
-    running: &ariadne_core::NegativeAnchors,
-    written: &ariadne_core::NegativeAnchors,
+    running: &tadoru_core::NegativeAnchors,
+    written: &tadoru_core::NegativeAnchors,
     now: SystemTime,
-    clock: Option<ariadne_core::Clock>,
+    clock: Option<tadoru_core::Clock>,
     file: &Path,
 ) -> Result<(), ConfigError> {
     for (at, entry) in written.iter().enumerate() {
@@ -1797,17 +1797,17 @@ const GLOBAL_UNICAST: &str = "2000::/3";
 /// Written as what is allowed. The other way round is a list of what IPv6 keeps for something else,
 /// and a range left off that list becomes a way to serve an address the rebinding check refuses,
 /// because the NAT64 rule is read first.
-fn nat64_space(range: &ariadne_core::IpNet) -> bool {
+fn nat64_space(range: &tadoru_core::IpNet) -> bool {
     [WELL_KNOWN_NAT64, LOCAL_USE_NAT64, GLOBAL_UNICAST]
         .iter()
-        .filter_map(|text| ariadne_core::IpNet::parse(text))
+        .filter_map(|text| tadoru_core::IpNet::parse(text))
         .any(|space| space.contains(range.address()) && space.prefix() <= range.prefix())
 }
 
 /// The octet an entry holds at bits 64 to 71, which RFC 6052 section 2.2 reserves.
 ///
 /// Only meaningful for a prefix that reaches those bits, which of the six lengths is 96 alone.
-fn reserved_octet_of(range: &ariadne_core::IpNet) -> u8 {
+fn reserved_octet_of(range: &tadoru_core::IpNet) -> u8 {
     match range.address() {
         std::net::IpAddr::V4(_) => 0,
         std::net::IpAddr::V6(six) => six.octets()[8],
@@ -1818,34 +1818,34 @@ fn reserved_octet_of(range: &ariadne_core::IpNet) -> u8 {
 ///
 /// Two prefixes either nest or stay apart, so one holds the other's first address wherever they
 /// meet at all. That makes the test two containment questions rather than any arithmetic.
-fn overlapping(one: &ariadne_core::IpNet, other: &ariadne_core::IpNet) -> bool {
+fn overlapping(one: &tadoru_core::IpNet, other: &tadoru_core::IpNet) -> bool {
     one.contains(other.address()) || other.contains(one.address())
 }
 
 /// The prefix lengths a NAT64 prefix can have.
 ///
 /// RFC 6052 section 2.2 gives the layout of the embedded IPv4 address for each of these and for no
-/// others. `ariadne_core::Rebinding` reads the four octets by the same table, so a length this list
+/// others. `tadoru_core::Rebinding` reads the four octets by the same table, so a length this list
 /// does not hold is a prefix the check cannot read an address out of.
 const NAT64_PREFIX_LENGTHS: [u8; 6] = [32, 40, 48, 56, 64, 96];
 
 /// Whether an IPv6 range reaches into the part of IPv6 that holds an IPv4 address.
 ///
 /// Two spaces: `::ffff:0:0/96` is the mapped form, and `::/96` is the deprecated compatible one.
-/// `ariadne_core::Rebinding::points_inside` reads the IPv4 address out of an answer written either
+/// `tadoru_core::Rebinding::points_inside` reads the IPv4 address out of an answer written either
 /// way, so a `rebind_inside` entry that reaches one of these spaces answers one spelling of an
 /// address and not the other.
 ///
 /// Two prefixes overlap where either one holds the other's first address, which is what this asks.
 /// Reading the entry's own address instead let `::fffe:0:0/95` through, and that range holds every
 /// mapped IPv4 address. Review found it.
-fn embeds_ipv4(range: &ariadne_core::IpNet) -> bool {
+fn embeds_ipv4(range: &tadoru_core::IpNet) -> bool {
     if matches!(range.address(), std::net::IpAddr::V4(_)) {
         return false;
     }
     ["::ffff:0:0/96", "::/96"]
         .iter()
-        .filter_map(|text| ariadne_core::IpNet::parse(text))
+        .filter_map(|text| tadoru_core::IpNet::parse(text))
         .any(|space| space.contains(range.address()) || range.contains(space.address()))
 }
 
@@ -1869,10 +1869,10 @@ impl Default for Server {
             aggressive_nsec: true,
             lame_interval: Duration::from_secs(30 * 60),
             hedge: true,
-            rate_queries_per_minute: ariadne_core::RateLimits::DEFAULT_QUERIES_PER_MINUTE,
-            rate_resolutions_per_minute: ariadne_core::RateLimits::DEFAULT_RESOLUTIONS_PER_MINUTE,
-            rate_resolutions_in_flight: ariadne_core::RateLimits::DEFAULT_RESOLUTIONS_IN_FLIGHT,
-            rate_connections: ariadne_core::RateLimits::DEFAULT_CONNECTIONS,
+            rate_queries_per_minute: tadoru_core::RateLimits::DEFAULT_QUERIES_PER_MINUTE,
+            rate_resolutions_per_minute: tadoru_core::RateLimits::DEFAULT_RESOLUTIONS_PER_MINUTE,
+            rate_resolutions_in_flight: tadoru_core::RateLimits::DEFAULT_RESOLUTIONS_IN_FLIGHT,
+            rate_connections: tadoru_core::RateLimits::DEFAULT_CONNECTIONS,
             ecs_send: None,
             ecs_accept: false,
             ecs_exclude: Vec::new(),
@@ -1896,10 +1896,10 @@ impl Default for Server {
             // (`06-advanced-cache/02-prefetch.md`). The budget rules of ADR-039 bound its cost.
             prefetch_trigger_percent: 10,
             prefetch_minimum_ttl: 10,
-            rebinding: ariadne_core::Rebinding::default(),
+            rebinding: tadoru_core::Rebinding::default(),
             local_zones: zone::Served::Locally,
-            forwards: ariadne_core::Forwards::default(),
-            negative_anchors: ariadne_core::NegativeAnchors::default(),
+            forwards: tadoru_core::Forwards::default(),
+            negative_anchors: tadoru_core::NegativeAnchors::default(),
             store_names: true,
             store_clients: true,
             retention_days: 30,
@@ -1943,7 +1943,7 @@ fn root_hints(file: &Path, entries: &[String]) -> Result<Vec<IpAddr>, ConfigErro
                 format!("{entry} is not an IP address. Write one address, with no port"),
             )
         })?;
-        if !ariadne_core::destination::sendable(address) {
+        if !tadoru_core::destination::sendable(address) {
             return Err(ConfigError::invalid(
                 file,
                 &setting,
@@ -1970,7 +1970,7 @@ fn root_hints(file: &Path, entries: &[String]) -> Result<Vec<IpAddr>, ConfigErro
 /// added here and not documented there shows up as a missing key.
 /// `ecs_send` as `IPV4/IPV6`: the bits of each family, 1 to 32 and 1 to 128. Zero is refused,
 /// because an option of no bits sends nothing, which `"off"` says.
-fn send_bits(file: &Path, text: &str) -> Result<ariadne_core::SendBits, ConfigError> {
+fn send_bits(file: &Path, text: &str) -> Result<tadoru_core::SendBits, ConfigError> {
     let refuse = || {
         ConfigError::invalid(
             file,
@@ -1987,7 +1987,7 @@ fn send_bits(file: &Path, text: &str) -> Result<ariadne_core::SendBits, ConfigEr
     if !(1..=32).contains(&v4) || !(1..=128).contains(&v6) {
         return Err(refuse());
     }
-    Ok(ariadne_core::SendBits { v4, v6 })
+    Ok(tadoru_core::SendBits { v4, v6 })
 }
 
 /// One entry of `forwarders`: a plain address, or an encrypted entry that starts with a scheme.
@@ -1995,13 +1995,13 @@ fn forwarder(
     file: &Path,
     setting: &str,
     text: &str,
-) -> Result<ariadne_core::Forwarder, ConfigError> {
+) -> Result<tadoru_core::Forwarder, ConfigError> {
     match text.split_once("://") {
-        None => Ok(ariadne_core::Forwarder::Plain(check::destination(
+        None => Ok(tadoru_core::Forwarder::Plain(check::destination(
             file, setting, text, DNS_PORT,
         )?)),
         Some((scheme, rest)) => encrypted_forwarder(file, setting, text, scheme, rest)
-            .map(ariadne_core::Forwarder::Encrypted),
+            .map(tadoru_core::Forwarder::Encrypted),
     }
 }
 
@@ -2013,8 +2013,8 @@ fn encrypted_forwarder(
     text: &str,
     scheme: &str,
     rest: &str,
-) -> Result<ariadne_core::EncryptedForwarder, ConfigError> {
-    use ariadne_core::{EncryptedForwarder, Encryption, PeerName};
+) -> Result<tadoru_core::EncryptedForwarder, ConfigError> {
+    use tadoru_core::{EncryptedForwarder, Encryption, PeerName};
     let refuse = |problem: String| ConfigError::invalid(file, setting, format!("{text} {problem}"));
     let https = match scheme {
         "tls" | "quic" => false,
@@ -2219,7 +2219,7 @@ impl From<&Server> for raw::Server {
             // Always written, the same as every other setting of this file. An empty list writes
             // `forward = []`, which is TOML an operator can read back. Review found the earlier
             // `None`: it made `GET /api/server` answer without a field the schema names, and
-            // `ariadne config show server.forward` say there is no such setting.
+            // `tadoru config show server.forward` say there is no such setting.
             forward: Some(server.forwards.iter().map(raw::Forward::from).collect()),
             // Always written, for the reason `forward` is.
             negative_trust_anchor: Some(
@@ -2242,8 +2242,8 @@ impl From<&Server> for raw::Server {
 /// Writing it only where it is `insecure` would make a round trip of a validated forward lose the
 /// word an operator can read. The note is written only where there is one, because a forward
 /// without a note has nothing to say rather than an empty thing to say.
-impl From<&ariadne_core::Forward> for raw::Forward {
-    fn from(forward: &ariadne_core::Forward) -> Self {
+impl From<&tadoru_core::Forward> for raw::Forward {
+    fn from(forward: &tadoru_core::Forward) -> Self {
         Self {
             suffix: Some(forward.suffix().to_string()),
             to: Some(forward.to().iter().map(ToString::to_string).collect()),
@@ -2258,8 +2258,8 @@ impl From<&ariadne_core::Forward> for raw::Forward {
 ///
 /// Every key is written, `probe` too, so a reader sees what the entry does without knowing the
 /// default. `until` is written in UTC, which [`moment_text`] explains.
-impl From<&ariadne_core::NegativeAnchor> for raw::NegativeTrustAnchor {
-    fn from(anchor: &ariadne_core::NegativeAnchor) -> Self {
+impl From<&tadoru_core::NegativeAnchor> for raw::NegativeTrustAnchor {
+    fn from(anchor: &tadoru_core::NegativeAnchor) -> Self {
         Self {
             suffix: Some(anchor.suffix().to_string()),
             until: Some(raw::Moment(moment_text(anchor.until()))),
@@ -2290,7 +2290,7 @@ mod tests {
         let on = parse("ecs_send = \"24/56\"\necs_accept = \"trusted\"").unwrap();
         assert_eq!(
             on.ecs_send(),
-            Some(ariadne_core::SendBits { v4: 24, v6: 56 })
+            Some(tadoru_core::SendBits { v4: 24, v6: 56 })
         );
         assert!(on.ecs_accept());
         for bad in ["0/56", "33/56", "24/129", "24", "24/x", "on"] {
@@ -2330,7 +2330,7 @@ mod tests {
         assert!(error.to_string().contains("forward or recurse"), "{error}");
         assert_eq!(
             parse("forwarders = [\"9.9.9.9\"]").unwrap().resolving(),
-            &Resolving::Forward(vec![ariadne_core::Forwarder::Plain(
+            &Resolving::Forward(vec![tadoru_core::Forwarder::Plain(
                 "9.9.9.9:53".parse().unwrap()
             )]),
             "forward is the default"
@@ -2435,11 +2435,11 @@ mod tests {
 
         assert_eq!(
             server.forwarders()[0],
-            ariadne_core::Forwarder::Plain("1.1.1.1:53".parse().unwrap())
+            tadoru_core::Forwarder::Plain("1.1.1.1:53".parse().unwrap())
         );
         assert_eq!(
             server.forwarders()[1],
-            ariadne_core::Forwarder::Plain("9.9.9.9:5353".parse().unwrap())
+            tadoru_core::Forwarder::Plain("9.9.9.9:5353".parse().unwrap())
         );
         assert_eq!(server.resolution_deadline, Duration::from_millis(5000));
         assert_eq!(server.upstream_timeout, Duration::from_millis(1500));
@@ -2864,13 +2864,13 @@ mod tests {
         )
         .unwrap();
 
-        let forwards: Vec<&ariadne_core::Forward> = server.forwards().iter().collect();
+        let forwards: Vec<&tadoru_core::Forward> = server.forwards().iter().collect();
         assert_eq!(forwards.len(), 2);
         assert_eq!(forwards[0].suffix(), &name("lan"), "the file order");
         assert_eq!(forwards[0].note(), None, "an entry with no note has none");
         assert_eq!(
             forwards[0].dnssec(),
-            &ariadne_core::Dnssec::Validate,
+            &tadoru_core::Dnssec::Validate,
             "the default where the entry names no word"
         );
         assert_eq!(forwards[1].suffix(), &name("home.lan"));
@@ -3256,7 +3256,7 @@ mod tests {
     /// new or changed entry is refused, and an unchanged one is not.
     #[test]
     fn the_write_path_holds_until_to_a_week_ahead() {
-        use ariadne_core::{Clock, NegativeAnchor, NegativeAnchors};
+        use tadoru_core::{Clock, NegativeAnchor, NegativeAnchors};
         let file = Path::new("server.toml");
         let now = UNIX_EPOCH + Duration::from_secs(1_790_877_600);
         let week = Server::LONGEST_NEGATIVE_ANCHOR;
@@ -3516,9 +3516,9 @@ mod tests {
         assert_eq!(
             server.forwarders(),
             [
-                ariadne_core::Forwarder::Plain("1.1.1.1:53".parse().unwrap()),
-                ariadne_core::Forwarder::Plain("9.9.9.9:5353".parse().unwrap()),
-                ariadne_core::Forwarder::Plain("[2620:fe::fe]:53".parse().unwrap()),
+                tadoru_core::Forwarder::Plain("1.1.1.1:53".parse().unwrap()),
+                tadoru_core::Forwarder::Plain("9.9.9.9:5353".parse().unwrap()),
+                tadoru_core::Forwarder::Plain("[2620:fe::fe]:53".parse().unwrap()),
             ]
         );
     }

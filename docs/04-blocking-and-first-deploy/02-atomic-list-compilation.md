@@ -1,6 +1,6 @@
 # Atomic List Compilation
 
-Tracked in [#33](https://github.com/bitcldr/ariadne/issues/33).
+Tracked in [#33](https://github.com/bitcldr/tadoru/issues/33).
 
 ## What
 
@@ -149,7 +149,7 @@ is a way past it:
 
 ```bash
 # Take the content this gate refused, named by its checksum.
-ariadne blocklist accept oisd-small --checksum 8f14e45fceea167a...
+tadoru blocklist accept oisd-small --checksum 8f14e45fceea167a...
 ```
 
 The checksum is required rather than convenient. It is the one the record shows for the
@@ -444,7 +444,7 @@ which is `ok`, `refused` or `empty`. And it holds the problem where there is one
 the six counts.
 
 The command line reaches those routes through the socket while a server is running, which
-is how `ariadne config apply` already works. With no server running, `ariadne blocklist
+is how `tadoru config apply` already works. With no server running, `tadoru blocklist
 refresh` takes the state root's lock and runs the pass itself. The refresh task is the
 only writer of `blocklists/`. A command reaching those files while a server runs is a
 second writer.
@@ -458,7 +458,7 @@ decision rather than a quiet extension of an old one.
 
 ### Metrics
 
-The names below were written `ariadne_*`, and what was built is `dns_*`. The prefix names the
+The names below were written `tadoru_*`, and what was built is `dns_*`. The prefix names the
 domain rather than this program (`01-wire-format-and-transports/09-observability-skeleton.md`), and
 every other metric in the server follows that. The outcome label is the record's own word rather than
 the four listed here, because `blocklist::record::State` gained `recompiled` and `failed` after this
@@ -944,7 +944,7 @@ with no filesystem and no server.
       do both offline: they own the state root, so they can delete an artifact and restart to force a
       refetch, and they can write a body into `blocklists/` by hand. What the routes add is not
       having to stop the server.
-- [x] `ariadne blocklist status`, `refresh` and `accept`, through the socket where a server is
+- [x] `tadoru blocklist status`, `refresh` and `accept`, through the socket where a server is
       running and under the lock where none is, with their rows in `manual/cli.md`.
       `status` prints a block per source rather than a row of columns: a row would need the widest URL
       and the longest refusal in it, and a refusal is a sentence. A refused body is printed with the
@@ -976,7 +976,7 @@ with no filesystem and no server.
       server over its socket.
 - [x] The five metrics, as `blocklist::telemetry`. The names are `dns_blocklist_rules`,
       `dns_blocklist_bytes`, `dns_blocklist_check_age_seconds`, `dns_blocklist_passes_total` and
-      `dns_blocked_total`. The `ariadne_` prefix this file wrote is not the convention
+      `dns_blocked_total`. The `tadoru_` prefix this file wrote is not the convention
       `01-wire-format-and-transports/09-observability-skeleton.md` set: the prefix names the domain
       rather than this program, the same way `http_requests_total` does, and every other metric here
       is `dns_`. The outcome label of a pass is the record's own word for what happened, which is six
@@ -1002,7 +1002,7 @@ with no filesystem and no server.
       fuzzer never reaches a length field. It also holds a set that loaded to what the matcher
       needs, and holds the encoder and the decoder to each other. 30.8 million runs found no
       crash, and it is in both CI fuzz matrices. Its seeds are written by the encoder:
-      `ARIADNE_WRITE_FUZZ_SEEDS=1 cargo test -p blocklist seeds`.
+      `TADORU_WRITE_FUZZ_SEEDS=1 cargo test -p blocklist seeds`.
 - [x] `manual/blocking.md` gains the refusals: a table of the six gates with the setting behind
       each, what a refusal keeps, and the two ways past the continuity gate, which are
       `min_share_percent = 0` for a publisher who rewrites their list and `blocklist accept` for one

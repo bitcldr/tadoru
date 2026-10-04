@@ -23,7 +23,7 @@ path = ".."
 [dependencies.dns-proto]
 path = "../../dns-proto"
 
-[dependencies.ariadne-core]
+[dependencies.tadoru-core]
 path = "../../core"
 
 [[bin]]

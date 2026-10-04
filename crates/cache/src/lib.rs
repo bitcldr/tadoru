@@ -25,11 +25,11 @@ use std::sync::RwLock;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
-use ariadne_core::{
+use dns_proto::{Class, Name, RecordType};
+use tadoru_core::{
     BadAnswer, CacheKey, Denial, Fault, Generation, Kept, NegativeAnswer, RecordSet, Validation,
     Value,
 };
-use dns_proto::{Class, Name, RecordType};
 
 use shard::{Denied, Failure, Incoming, Moment, Shard};
 
@@ -700,10 +700,10 @@ impl NameEntry {
         now: Instant,
         stale: StaleLimits,
     ) -> (
-        Vec<ariadne_core::cached::Entry>,
-        Option<ariadne_core::cached::NameDenied>,
+        Vec<tadoru_core::cached::Entry>,
+        Option<tadoru_core::cached::NameDenied>,
     ) {
-        use ariadne_core::cached::{Entry, Kind, NameDenied};
+        use tadoru_core::cached::{Entry, Kind, NameDenied};
         // The time to live a client is told, and whether it is stale, or `None` where a browse
         // does not show the value. A stale value goes out with the stale answer time to live.
         let shown = |entry: &Cached| match entry.is_live(now) {
@@ -1132,7 +1132,7 @@ impl Cache {
                         entry.validation,
                         Validation::Bogus(_)
                             | Validation::Indeterminate(_)
-                            | Validation::Insecure(ariadne_core::Unsigned::Operator)
+                            | Validation::Insecure(tadoru_core::Unsigned::Operator)
                     ) {
                         return None;
                     }
@@ -1773,7 +1773,7 @@ impl Cache {
     /// does not move.
     ///
     /// The spans go too: the zones at the name and above it, and for `Below` the zones below it.
-    pub fn flush(&self, flush: &ariadne_core::cached::Flush) -> Removed {
+    pub fn flush(&self, flush: &tadoru_core::cached::Flush) -> Removed {
         // The spans go first. A query between the two steps then finds the old answer or asks
         // upstream. It never builds an answer from a span that this flush is about to drop.
         let spans = self.spans.flush(flush);
@@ -1784,8 +1784,8 @@ impl Cache {
     }
 
     /// The names part of [`Cache::flush`]: how many names lost something.
-    fn flush_names(&self, flush: &ariadne_core::cached::Flush) -> usize {
-        use ariadne_core::cached::Flush;
+    fn flush_names(&self, flush: &tadoru_core::cached::Flush) -> usize {
+        use tadoru_core::cached::Flush;
         let name = match flush {
             Flush::All => {
                 return self
@@ -1827,11 +1827,11 @@ impl Cache {
         name: &Name<'_>,
         generation: Generation,
         now: Instant,
-        mut below: Option<&mut ariadne_core::cached::BelowNames>,
-    ) -> ariadne_core::cached::Answers {
+        mut below: Option<&mut tadoru_core::cached::BelowNames>,
+    ) -> tadoru_core::cached::Answers {
         let stale = self.stale_limits();
         let window = stale.span();
-        let mut answers = ariadne_core::cached::Answers::default();
+        let mut answers = tadoru_core::cached::Answers::default();
         let key = CacheKey::new(name.clone().into_owned(), Class::IN, generation);
         if let Some(entry) = reading(self.shard_for(&key)).entry(&key) {
             (answers.entries, answers.does_not_exist) = entry.surveyed(now, stale);
@@ -1881,7 +1881,7 @@ impl Cache {
     pub fn read_spans<R>(
         &self,
         apex: &Name<'static>,
-        via: &ariadne_core::Via,
+        via: &tadoru_core::Via,
         generation: Generation,
         now: Instant,
         wall: u32,
@@ -1904,7 +1904,7 @@ impl Cache {
     /// Drop every zone of the span store. A reload that turns `aggressive_nsec` off calls it,
     /// because that setting moves no generation.
     pub fn clear_spans(&self) {
-        self.spans.flush(&ariadne_core::cached::Flush::All);
+        self.spans.flush(&tadoru_core::cached::Flush::All);
     }
 
     /// How many zones the span store holds, of every generation.
@@ -1914,7 +1914,7 @@ impl Cache {
 
     /// How much the span store holds: the zones of `current`, the zones of the older generations,
     /// and the bytes of both.
-    pub fn span_totals(&self, current: Generation) -> ariadne_core::cached::SpanTotals {
+    pub fn span_totals(&self, current: Generation) -> tadoru_core::cached::SpanTotals {
         self.spans.totals(current)
     }
 
@@ -2001,9 +2001,9 @@ impl Cache {
 mod tests {
     use super::*;
     use crate::snapshot;
-    use ariadne_core::{Denial, Generation, NegativeAnswer};
     use dns_proto::{Class, Name, RData, Record};
     use std::net::Ipv4Addr;
+    use tadoru_core::{Denial, Generation, NegativeAnswer};
 
     fn name(wire: &[u8]) -> Name<'static> {
         Name::parse(wire, 0).unwrap().0.into_owned()
@@ -2118,7 +2118,7 @@ mod tests {
         let set = signed(RecordSet::new(vec![record]).unwrap());
         let fill = Fill {
             apex: &apex,
-            via: &ariadne_core::Via::Upstream,
+            via: &tadoru_core::Via::Upstream,
             sets: std::slice::from_ref(&set),
             soa: None,
             ttl: Ttl::new(3600).unwrap(),
@@ -2128,7 +2128,7 @@ mod tests {
             cache
                 .read_spans(
                     &apex,
-                    &ariadne_core::Via::Upstream,
+                    &tadoru_core::Via::Upstream,
                     generation,
                     now,
                     WALL,
@@ -2165,7 +2165,7 @@ mod tests {
             found(&cache, Generation::INITIAL),
             "a reload keeps the spans"
         );
-        let flushed = cache.flush(&ariadne_core::cached::Flush::All);
+        let flushed = cache.flush(&tadoru_core::cached::Flush::All);
         assert_eq!(
             (flushed.answers, flushed.spans),
             (0, 1),
@@ -2270,7 +2270,7 @@ mod tests {
     /// signature ended and caps the rest by what is left of it.
     #[test]
     fn the_snapshot_holds_the_states_a_load_can_keep() {
-        use ariadne_core::{Fault, Undecided, Unsigned};
+        use tadoru_core::{Fault, Undecided, Unsigned};
         let now = Instant::now();
         let cache = cache();
         let wall = std::time::SystemTime::now()
@@ -2490,7 +2490,7 @@ mod tests {
         assert!(cache.insert(Generation::INITIAL, alias(www, 300), synthesized, now));
 
         let mail = b"\x04mail\x07example\x03com\x00";
-        let undecided = Validation::Indeterminate(ariadne_core::Undecided::Clock)
+        let undecided = Validation::Indeterminate(tadoru_core::Undecided::Clock)
             .kept()
             .unwrap();
         assert!(cache.insert(Generation::INITIAL, addresses(mail, 300, 1), undecided, now));
@@ -2501,7 +2501,7 @@ mod tests {
             "30 seconds at most, after the minimum"
         );
         assert!(
-            Validation::Bogus(ariadne_core::Fault::Signature)
+            Validation::Bogus(tadoru_core::Fault::Signature)
                 .kept()
                 .is_none(),
             "no ordinary write stores Bogus"
@@ -3410,7 +3410,7 @@ mod tests {
 
         let hit = cache.get(&key(EXAMPLE), RecordType::A, now).expect("a hit");
         assert_eq!(
-            hit.set().map_or(0, ariadne_core::RecordSet::count),
+            hit.set().map_or(0, tadoru_core::RecordSet::count),
             3,
             "a set must not be split"
         );
@@ -3626,7 +3626,7 @@ mod tests {
 
         let hit = cache.get(&key(EXAMPLE), RecordType::A, now).expect("a hit");
         assert_eq!(
-            hit.set().map_or(0, ariadne_core::RecordSet::count),
+            hit.set().map_or(0, tadoru_core::RecordSet::count),
             1,
             "the old set survived the new one"
         );
@@ -3880,7 +3880,7 @@ mod tests {
         let now = Instant::now();
         for validation in [
             Validation::Secure,
-            Validation::Insecure(ariadne_core::Unsigned::OptOut),
+            Validation::Insecure(tadoru_core::Unsigned::OptOut),
         ] {
             let cache = cache();
             let kept = validation.kept().unwrap().with_ttl(Ttl::new(60).unwrap());
@@ -4605,7 +4605,7 @@ mod tests {
             }),
         )])
         .unwrap();
-        let evidence = ariadne_core::Evidence::new(vec![nsec], vec![]).unwrap();
+        let evidence = tadoru_core::Evidence::new(vec![nsec], vec![]).unwrap();
         let mut proved = negative(EXAMPLE, Some(RecordType::MX), 120);
         proved.denial = proved.denial.with_evidence(evidence).unwrap();
         cache.record(&key(EXAMPLE));
@@ -4636,7 +4636,7 @@ mod tests {
             }),
         )])
         .unwrap();
-        let proof = ariadne_core::Evidence::new(vec![nsec], vec![]).unwrap();
+        let proof = tadoru_core::Evidence::new(vec![nsec], vec![]).unwrap();
         let proved = addresses(EXAMPLE, 300, 1).with_proof(proof.clone());
         assert!(miss_then_insert(&cache, proved, now));
         cache.record(&key(EXAMPLE));
@@ -5017,7 +5017,7 @@ mod tests {
         let parent = name(b"\x07example\x03com\x00");
         let window = cache.stale_limits().span();
         // The whole body `Cache::survey` runs under one shard's read lock.
-        let mut below = ariadne_core::cached::BelowNames::new();
+        let mut below = tadoru_core::cached::BelowNames::new();
         let longest_browse = cache
             .shards
             .iter()
@@ -5033,7 +5033,7 @@ mod tests {
             .max()
             .unwrap_or_default();
         let started = Instant::now();
-        let mut below = ariadne_core::cached::BelowNames::new();
+        let mut below = tadoru_core::cached::BelowNames::new();
         cache.survey(&parent, Generation::INITIAL, now, Some(&mut below));
         let whole_browse = started.elapsed();
         let names = cache.len();
@@ -5055,7 +5055,7 @@ mod tests {
         // And the whole flush through `Cache::flush` itself, on the cache filled again.
         fill(&cache);
         let started = Instant::now();
-        let flushed = cache.flush(&ariadne_core::cached::Flush::All).answers;
+        let flushed = cache.flush(&tadoru_core::cached::Flush::All).answers;
         let whole_flush = started.elapsed();
         assert_eq!(flushed, names, "the refill held what the first fill did");
         println!(
@@ -5204,7 +5204,7 @@ mod tests {
             .get(&key(EXAMPLE), RecordType::A, later)
             .expect("live");
         assert_eq!(
-            hit.set().map_or(0, ariadne_core::RecordSet::count),
+            hit.set().map_or(0, tadoru_core::RecordSet::count),
             1,
             "the expired set was merged with the new one"
         );
@@ -5379,7 +5379,7 @@ mod tests {
 
     mod flush_and_survey {
         use super::*;
-        use ariadne_core::cached::{Flush, Kind, Label};
+        use tadoru_core::cached::{Flush, Kind, Label};
 
         fn wire(text: &str) -> Vec<u8> {
             Name::from_text(text).unwrap().wire().to_vec()
@@ -5506,7 +5506,7 @@ mod tests {
             ] {
                 store(&cache, text, now);
             }
-            let mut counted = ariadne_core::cached::BelowNames::new();
+            let mut counted = tadoru_core::cached::BelowNames::new();
             let answers =
                 cache.survey(&at("example"), Generation::INITIAL, now, Some(&mut counted));
             let label = |text: &[u8]| Label::new(text).unwrap();

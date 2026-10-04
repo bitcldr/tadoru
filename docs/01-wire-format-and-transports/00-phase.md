@@ -1,6 +1,6 @@
 # Phase 01: Wire Format and Basic Transports
 
-Milestone: [01 Wire format and basic transports](https://github.com/bitcldr/ariadne/milestone/1). Its checklist is tracked in [#1](https://github.com/bitcldr/ariadne/issues/1).
+Milestone: [01 Wire format and basic transports](https://github.com/bitcldr/tadoru/milestone/1). Its checklist is tracked in [#1](https://github.com/bitcldr/tadoru/issues/1).
 
 ## Goal
 

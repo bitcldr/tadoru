@@ -256,7 +256,7 @@ A group has refusals of its own. One group name twice, `default` counted. A `[[g
 `sources` key, or a `sources` word that is not `all`. One source id twice in one group. More than
 64 groups, counting `default`. A `group` key on a client that no `[[group]]` in the file declares.
 One refusal reads both files, which is a group naming a source `blocking.toml` does not define,
-and `ariadne config validate clients.toml` cannot see that one.
+and `tadoru config validate clients.toml` cannot see that one.
 
 A selector that cannot mean what it says is refused as well. A `/0` subnet is one, because
 that is what `default` already means. A link-local IPv6 address is another, and so is a subnet
@@ -268,7 +268,7 @@ refused, because no query can ever be it.
 Read the file before the server does:
 
 ```bash
-ariadne config validate clients.toml
+tadoru config validate clients.toml
 ```
 
 [configuration.md](configuration.md) has each key with its bounds, and

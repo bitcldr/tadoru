@@ -1,6 +1,6 @@
 # Core Record Types
 
-Tracked in [#4](https://github.com/bitcldr/ariadne/issues/4).
+Tracked in [#4](https://github.com/bitcldr/tadoru/issues/4).
 
 ## What
 
@@ -13,7 +13,7 @@ not know yet.
 The message parser (file 01) treats RDATA as raw bytes. The server needs typed
 access: the cache indexes by type, the forwarder rewrites TTLs, phase 04 serves
 A/AAAA/CNAME from local zones. Unknown-type pass-through (RFC 3597) is what
-keeps Ariadne from breaking when the world deploys a record type we never heard
+keeps Tadoru from breaking when the world deploys a record type we never heard
 of.
 
 ## Spec

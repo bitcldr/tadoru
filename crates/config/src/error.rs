@@ -102,12 +102,12 @@ mod tests {
     #[test]
     fn the_message_names_the_file_and_the_setting() {
         let error = ConfigError::invalid(
-            Path::new("/etc/ariadne/server.toml"),
+            Path::new("/etc/tadoru/server.toml"),
             "cache.bytes",
             "must be at least 32768",
         );
         let text = error.to_string();
-        assert!(text.contains("/etc/ariadne/server.toml"), "{text}");
+        assert!(text.contains("/etc/tadoru/server.toml"), "{text}");
         assert!(text.contains("cache.bytes"), "{text}");
         assert!(text.contains("at least 32768"), "{text}");
     }

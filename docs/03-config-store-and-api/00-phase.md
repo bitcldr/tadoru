@@ -1,6 +1,6 @@
 # Phase 03: Configuration Files, State Stores, and HTTP API
 
-Milestone: [03 Configuration files, state stores, and HTTP API](https://github.com/bitcldr/ariadne/milestone/3). Its checklist is tracked in [#17](https://github.com/bitcldr/ariadne/issues/17).
+Milestone: [03 Configuration files, state stores, and HTTP API](https://github.com/bitcldr/tadoru/milestone/3). Its checklist is tracked in [#17](https://github.com/bitcldr/tadoru/issues/17).
 
 ## Goal
 
@@ -21,7 +21,7 @@ persistence hacks.
       2026-09-08: a first boot under `--data-dir` writes `node.toml` and
       `server.toml` and serves on the defaults in them, and a second boot
       changes nothing.
-- [x] `ariadne config edit server.toml` opens an editor, validates on save, and
+- [x] `tadoru config edit server.toml` opens an editor, validates on save, and
       applies without a restart. Met 2026-09-13, after one earlier tick that was wrong.
       Against a running server the command reads the file's text over the socket and opens
       `$EDITOR` on a copy. It validates what is saved and sends it back, with the
@@ -51,7 +51,7 @@ persistence hacks.
       2026-09-09. A first boot with no account writes the token to a mode-0600 file,
       and prints it only from a terminal. One call to `/api/setup` makes the first
       administrator and spends it.
-- [x] `ariadne backup` and `ariadne restore` round-trip a full configuration. Met
+- [x] `tadoru backup` and `tadoru restore` round-trip a full configuration. Met
       2026-09-09. Back up a configured server, wipe both roots, and restore. The
       configuration, the credentials and the audit history come back, and the server
       starts on them.
@@ -75,7 +75,7 @@ persistence hacks.
 5. `05-file-watcher.md` - `notify` with debouncing and rename awareness; events are
    hints, content hashes are truth; periodic reconcile; never substitute defaults for
    a damaged existing file.
-6. `06-config-cli.md` - `ariadne config edit|apply|show|validate|rollback`. With no
+6. `06-config-cli.md` - `tadoru config edit|apply|show|validate|rollback`. With no
    server running it takes the config manager lock, so hand editing has a conflict-free
    path (ADR-014). With one running it sends the change over the socket, and the kernel
    says which uid asked (ADR-025).
@@ -137,7 +137,7 @@ reasoning and the open tasks.
 5. **The file watcher.** An edit made with an editor becomes a command. Events are
    hints and content hashes are the truth, and a file that will not parse is left
    alone rather than replaced with a default.
-6. **The command line.** `ariadne config validate|show|apply|edit|rollback`, two ways
+6. **The command line.** `tadoru config validate|show|apply|edit|rollback`, two ways
    round. With no server running it takes the state root's lock and does the work
    itself. With one running it asks that server over the socket, and the kernel's peer
    credential is what proves it (ADR-025).

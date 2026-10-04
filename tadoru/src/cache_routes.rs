@@ -6,7 +6,7 @@
 //! removed. The permit each request carries is dropped when its work ends, and not before.
 
 use api::cache::{CacheAsk, FlushAsk, FlushOutcome, OnDisk, SurveyAsk};
-use ariadne_core::cached::Flush;
+use tadoru_core::cached::Flush;
 use tokio::sync::mpsc;
 
 use crate::snapshots::Deleter;

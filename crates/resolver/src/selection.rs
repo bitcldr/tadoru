@@ -725,9 +725,9 @@ pub(crate) fn servers_of(zone: &Delegation) -> Vec<Server<'_>> {
 mod tests {
     use super::*;
     use crate::delegation::{Known, Source};
-    use ariadne_core::RecordSet;
     use dns_proto::{Class, RData, Record, Ttl};
     use std::net::Ipv4Addr;
+    use tadoru_core::RecordSet;
 
     const HOUR: Duration = Duration::from_secs(3600);
     const TIMEOUT: Duration = Duration::from_secs(2);

@@ -1,6 +1,6 @@
 # Phase 13: DHCP Server
 
-Milestone: [13 DHCP server](https://github.com/bitcldr/ariadne/milestone/13).
+Milestone: [13 DHCP server](https://github.com/bitcldr/tadoru/milestone/13).
 
 ## Skipped for now
 
@@ -31,12 +31,12 @@ To start this phase, delete this section and read the rest as written.
 
 ## Goal
 
-Ariadne hands out IPv4 addresses for multiple networks and registers client names in
+Tadoru hands out IPv4 addresses for multiple networks and registers client names in
 DNS automatically - the main payoff of running DNS and DHCP together.
 
 ## Exit criteria
 
-- Router DHCP turned off; Ariadne serves leases on the LAN.
+- Router DHCP turned off; Tadoru serves leases on the LAN.
 - A new device appears as `hostname.lan` (A and PTR) within seconds of its lease.
 - Leases survive restart (durable lease store, own write path).
 - Reserved leases, exclusions, and multiple scopes work.

@@ -1,6 +1,6 @@
 # DNS over QUIC and DNS over HTTP/3
 
-Tracked in [#67](https://github.com/bitcldr/ariadne/issues/67).
+Tracked in [#67](https://github.com/bitcldr/tadoru/issues/67).
 
 ## What
 
@@ -235,7 +235,7 @@ both cases. "The status of the RFCs" below records it as a deviation.
 ### TLS for QUIC
 
 `server::quic::tls_config` builds the TLS configuration, as `server::tls::server_config` does for
-DoT. The binary passes it the certificate from `ariadne/src/certificates.rs`. For QUIC it builds
+DoT. The binary passes it the certificate from `tadoru/src/certificates.rs`. For QUIC it builds
 a `rustls::ServerConfig` with three differences from the DoT one:
 
 1. TLS 1.3 alone, by RFC 9001 section 4.2.
@@ -245,7 +245,7 @@ a `rustls::ServerConfig` with three differences from the DoT one:
 
 A certificate change of feature 01 rebuilds every TLS configuration from the one key: DoT, DoH,
 DoQ and DoH3. Each gets new ticket keys and an empty session cache. quinn holds its configuration
-inside the endpoint and reads no `ArcSwap`. So `Served` in `ariadne/src/listeners.rs` holds a
+inside the endpoint and reads no `ArcSwap`. So `Served` in `tadoru/src/listeners.rs` holds a
 `server::quic::Live` for each QUIC endpoint, beside the DoT and DoH slots. A `Live` is the
 endpoint with its protocol and the quinn configuration it started on. An install replaces the TLS
 part of that configuration alone. So the limits stay, and so does the key of the address token
@@ -475,9 +475,9 @@ The RFC index carries the status alone. This part says what each `partial` holds
 - [x] `server::quic::tls_config` builds the QUIC TLS configuration: TLS 1.3 alone, one ALPN
       token, early data off. `quic.rs` installs a rebuilt configuration on each endpoint after a
       certificate change. A test holds each of the three values and the install (needs the
-      certificate rebuild from file 01). The plan named `ariadne/src/certificates.rs`. The
+      certificate rebuild from file 01). The plan named `tadoru/src/certificates.rs`. The
       configuration is built beside the DoT one in `tls.rs` instead, and the rebuild runs in
-      `ariadne/src/listeners.rs`, where the DoT and DoH rebuild already was. The install needs the quinn configuration, so `Tuning`,
+      `tadoru/src/listeners.rs`, where the DoT and DoH rebuild already was. The install needs the quinn configuration, so `Tuning`,
       `Protocol` and `server_config` of the next `quic.rs` task landed here. Two tests hold the
       install: one on an endpoint alone, one through a certificate change of the listener set.
       The listener set task registers each endpoint it binds in `Served::endpoints`.
@@ -534,7 +534,7 @@ The RFC index carries the status alone. This part says what each `partial` holds
       400 and 405 with `Allow`, and the close with `H3_EXCESSIVE_LOAD` after a refusal for a
       client over its limit. h3 reports no acknowledgement, so that close waits one second, or
       less where the client closes first.
-- [x] The listener set of `ariadne/src/listeners.rs` binds both lists in the preflight and
+- [x] The listener set of `tadoru/src/listeners.rs` binds both lists in the preflight and
       serves them after the revision publishes. A retired listener closes with the no-error code
       of its protocol. A test holds that a client sees the close at once. The preflight binds a
       UDP socket per address, and the commit starts each endpoint inside the runtime and adds it
@@ -586,7 +586,7 @@ The RFC index carries the status alone. This part says what each `partial` holds
 ## Testing
 
 **Unit and integration, in `cargo test`.** The tests run a quinn client in the same process.
-They use the PEM fixtures of feature 01 in `ariadne/tests/fixtures/tls/`.
+They use the PEM fixtures of feature 01 in `tadoru/tests/fixtures/tls/`.
 
 - A DoQ query gets the same answer as over TCP, with ID 0 and `transport = "quic"` in the query
   log.

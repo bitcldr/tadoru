@@ -265,7 +265,7 @@ impl Fetcher {
             .with_no_client_auth();
         Self {
             tls: TlsConnector::from(Arc::new(config)),
-            agent: format!("ariadne/{version}"),
+            agent: format!("tadoru/{version}"),
             redirects,
         }
     }
@@ -1029,7 +1029,7 @@ mod tests {
         assert!(
             headers
                 .get("user-agent")
-                .is_some_and(|agent| agent.starts_with("ariadne/")),
+                .is_some_and(|agent| agent.starts_with("tadoru/")),
             "{headers:?}"
         );
         assert_eq!(seen[0].target, "/list.txt");

@@ -1,6 +1,6 @@
 # Root priming
 
-Tracked in [#47](https://github.com/bitcldr/ariadne/issues/47).
+Tracked in [#47](https://github.com/bitcldr/tadoru/issues/47).
 
 ## What
 
@@ -149,11 +149,11 @@ answers nothing. An empty list is a mistake rather than a choice.
 
 What was built holds a hint to more than the plan did. It is one IP address with no port, at most
 64 of them, none named twice, and each a host on a network. That last rule is the one the walk
-holds, in `ariadne_core::destination`, so a hint the reader takes is one the walk asks. The
+holds, in `tadoru_core::destination`, so a hint the reader takes is one the walk asks. The
 built-in list stays in `resolver`, and the configuration records only whether a list was
 written. So `server.toml` has no line to uncomment for it. The built-in list has no spelling
 there, and writing the 26 addresses back pins a list the server means to follow. For the same
-reason, `ariadne config show server.root_hints` answers with a comment saying the built-in list
+reason, `tadoru config show server.root_hints` answers with a comment saying the built-in list
 is in use. A hint that is one of this node's own listeners on port 53 is refused as the change is
 applied. A forwarder that is one is refused the same way. Priming then asks this server for the
 root, and this server asks itself.
@@ -482,7 +482,7 @@ log line naming the addresses tried.
 ```bash
 # With resolution = "recurse".
 dig @127.0.0.1 -p 5300 . NS              # the primed set, from the answer cache
-ariadne metrics | grep priming            # one attempt, no failures
+tadoru metrics | grep priming            # one attempt, no failures
 ```
 
 ## References

@@ -1,6 +1,6 @@
 # EDNS Client Subnet
 
-Tracked in [#53](https://github.com/bitcldr/ariadne/issues/53).
+Tracked in [#53](https://github.com/bitcldr/tadoru/issues/53).
 
 ## What
 
@@ -380,7 +380,7 @@ The option is `ClientSubnet` in `dns-proto`, with `Edns::client_subnet` to read 
 address, too few or too many octets, and a bit set past SOURCE. A fuzz target holds it to a
 round trip. The pipeline answers FORMERR for any of those and for a query whose SCOPE is not 0.
 
-The policy is `ariadne_core::SubnetPolicy`, built from `ecs_send` and `ecs_accept` in
+The policy is `tadoru_core::SubnetPolicy`, built from `ecs_send` and `ecs_accept` in
 `server.toml` and `ecs_trust` in `node.toml`. `inbound_subnet` in the pipeline reads a query's
 option as absent, ignored or honoured. An honoured option fills `Delegated::claiming`, and
 `Clients::of_identity` picks the client by the claimed subnet before the socket's address. A

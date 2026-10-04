@@ -89,7 +89,7 @@ pub struct UpstreamAddress {
     /// the handshake.
     server_name: Option<ServerName<'static>>,
     /// The URL path of a DoH upstream, such as `/dns-query`. `None` for every other protocol.
-    path: Option<ariadne_core::UrlPath>,
+    path: Option<tadoru_core::UrlPath>,
 }
 
 impl UpstreamAddress {
@@ -114,7 +114,7 @@ impl UpstreamAddress {
 
     /// The URL path of a DoH upstream, or `None` for every other protocol.
     pub fn path(&self) -> Option<&str> {
-        self.path.as_ref().map(ariadne_core::UrlPath::as_str)
+        self.path.as_ref().map(tadoru_core::UrlPath::as_str)
     }
 }
 
@@ -178,7 +178,7 @@ impl Upstream {
     /// holds `name`.
     pub fn https(
         name: ServerName<'static>,
-        path: ariadne_core::UrlPath,
+        path: tadoru_core::UrlPath,
         addresses: impl IntoIterator<Item = SocketAddr>,
     ) -> Self {
         Self::encrypted(UpstreamProtocol::Https, name, Some(path), addresses)
@@ -195,7 +195,7 @@ impl Upstream {
     fn encrypted(
         protocol: UpstreamProtocol,
         name: ServerName<'static>,
-        path: Option<ariadne_core::UrlPath>,
+        path: Option<tadoru_core::UrlPath>,
         addresses: impl IntoIterator<Item = SocketAddr>,
     ) -> Self {
         Self {
@@ -259,7 +259,7 @@ mod tests {
         }
         let doh = Upstream::https(
             name.clone(),
-            ariadne_core::UrlPath::parse("/dns-query").unwrap(),
+            tadoru_core::UrlPath::parse("/dns-query").unwrap(),
             sockets,
         );
         assert_eq!(doh.protocol(), UpstreamProtocol::Https);

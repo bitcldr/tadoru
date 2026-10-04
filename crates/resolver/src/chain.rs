@@ -15,8 +15,8 @@ use std::sync::atomic::{AtomicU32, AtomicU64, Ordering};
 use std::sync::{Arc, RwLock, RwLockReadGuard, RwLockWriteGuard};
 use std::time::{Duration, Instant};
 
-use ariadne_core::{Fault, RecordSet, Unsigned};
 use dns_proto::{Message, Name, Question, RecordType};
+use tadoru_core::{Fault, RecordSet, Unsigned};
 
 use crate::inflight::{InFlight, Joined};
 use crate::request::Request;
@@ -283,8 +283,8 @@ impl Chain {
     /// `Flush::Name` reaches the names below it too, unlike the answer cache, where a name is one
     /// answer. A link below this one rests on it. Leaving it lets a later answer trust a child
     /// whose parent nobody proved again.
-    pub fn flush(&self, flush: &ariadne_core::cached::Flush) -> usize {
-        use ariadne_core::cached::Flush;
+    pub fn flush(&self, flush: &tadoru_core::cached::Flush) -> usize {
+        use tadoru_core::cached::Flush;
         let name = match flush {
             Flush::All => {
                 return self
@@ -692,7 +692,7 @@ mod tests {
     /// A link above the name stays: it is another zone's, and a chase asks for it again on its own.
     #[test]
     fn a_flush_removes_the_links_it_names() {
-        use ariadne_core::cached::Flush;
+        use tadoru_core::cached::Flush;
         let now = Instant::now();
         let filled = || {
             let chain = Chain::with_shards(1, Chain::DEFAULT_BYTES);

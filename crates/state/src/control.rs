@@ -14,8 +14,8 @@
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 
-use ariadne_core::{ChangeOrigin, CommandId, CommandState};
 use rusqlite::{Connection, OptionalExtension, params};
+use tadoru_core::{ChangeOrigin, CommandId, CommandState};
 
 use crate::error::StoreError;
 use crate::open::{Durability, Migration, open};

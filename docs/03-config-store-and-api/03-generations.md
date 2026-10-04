@@ -1,6 +1,6 @@
 # Configuration Generations
 
-Tracked in [#20](https://github.com/bitcldr/ariadne/issues/20).
+Tracked in [#20](https://github.com/bitcldr/tadoru/issues/20).
 
 ## What
 
@@ -284,7 +284,7 @@ A stale copy is written in both cases, because nobody wrote it.
 What this does not do is win a race with an editor. A save that lands between
 the projection reading a file and renaming over it is neither seen nor kept.
 Nothing outside the filesystem can close that window, and the conflict-free path
-is `ariadne config edit`, which takes the lock (`06-config-cli.md`).
+is `tadoru config edit`, which takes the lock (`06-config-cli.md`).
 
 That is why the watcher compares against the running generation's manifest
 rather than against what it read last: the manifest is the truth, and the file
@@ -400,10 +400,10 @@ own. Both found by review.
 
 So the state to be in is stopped, and the ways out are these:
 
-- `ariadne config rollback <revision>` runs an older revision's content again, as a new
+- `tadoru config rollback <revision>` runs an older revision's content again, as a new
   revision. Its content comes from a generation that verifies, so it does not read the
   damaged one. It works with the server stopped, which is the point (`06-config-cli.md`).
-- `ariadne restore <archive>` puts back a whole state root (`14-backup-restore.md`).
+- `tadoru restore <archive>` puts back a whole state root (`14-backup-restore.md`).
 - Moving the state root aside starts fresh, with the configuration files in the config
   root as the first generation.
 

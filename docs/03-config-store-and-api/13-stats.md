@@ -1,6 +1,6 @@
 # Statistics
 
-Tracked in [#30](https://github.com/bitcldr/ariadne/issues/30).
+Tracked in [#30](https://github.com/bitcldr/tadoru/issues/30).
 
 ## What
 

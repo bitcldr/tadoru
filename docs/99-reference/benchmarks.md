@@ -70,7 +70,7 @@ that number is not the target.
 ## Results
 
 One block per run, in the shape `bench/run.sh` prints. Recording a run is a copy
-rather than a formatting job, and `ariadne/tests/bench.rs` holds the script and
+rather than a formatting job, and `tadoru/tests/bench.rs` holds the script and
 this shape to each other.
 
 Each block opens with a heading naming the date and the load. Then the commit,
@@ -139,7 +139,7 @@ Raw output:
 DNS Performance Testing Tool
 Version 2.16.0
 
-[Status] Command line: dnsperf -s 127.0.0.1 -p 5300 -d /var/folders/k1/x2543lgd5td6n78ccqqd9www0000gn/T//ariadne-bench/hot.txt -c 8 -T 8 -Q 120000 -q 512 -l 60 -S 1 -e -a 127.0.0.1
+[Status] Command line: dnsperf -s 127.0.0.1 -p 5300 -d /var/folders/k1/x2543lgd5td6n78ccqqd9www0000gn/T//tadoru-bench/hot.txt -c 8 -T 8 -Q 120000 -q 512 -l 60 -S 1 -e -a 127.0.0.1
 [Status] Sending queries (to 127.0.0.1:5300)
 [Status] Started at: Fri Sep 25 23:05:26 2026
 [Status] Stopping after 60.000000 seconds
@@ -192,7 +192,7 @@ Raw output:
 DNS Performance Testing Tool
 Version 2.16.0
 
-[Status] Command line: dnsperf -s 127.0.0.1 -p 5300 -d /var/folders/k1/x2543lgd5td6n78ccqqd9www0000gn/T//ariadne-bench/mixed.txt -c 8 -T 8 -Q 120000 -q 512 -l 60 -S 1 -e -a 127.0.0.1
+[Status] Command line: dnsperf -s 127.0.0.1 -p 5300 -d /var/folders/k1/x2543lgd5td6n78ccqqd9www0000gn/T//tadoru-bench/mixed.txt -c 8 -T 8 -Q 120000 -q 512 -l 60 -S 1 -e -a 127.0.0.1
 [Status] Sending queries (to 127.0.0.1:5300)
 [Status] Started at: Fri Sep 25 23:06:57 2026
 [Status] Stopping after 60.000000 seconds
@@ -245,7 +245,7 @@ Raw output:
 DNS Performance Testing Tool
 Version 2.16.0
 
-[Status] Command line: dnsperf -s 127.0.0.1 -p 5300 -d /var/folders/k1/x2543lgd5td6n78ccqqd9www0000gn/T//ariadne-bench/blocked.txt -c 8 -T 8 -Q 120000 -q 512 -l 60 -S 1 -e -a 127.0.0.1
+[Status] Command line: dnsperf -s 127.0.0.1 -p 5300 -d /var/folders/k1/x2543lgd5td6n78ccqqd9www0000gn/T//tadoru-bench/blocked.txt -c 8 -T 8 -Q 120000 -q 512 -l 60 -S 1 -e -a 127.0.0.1
 [Status] Sending queries (to 127.0.0.1:5300)
 [Status] Started at: Fri Sep 25 23:08:28 2026
 [Status] Stopping after 60.000000 seconds
@@ -306,7 +306,7 @@ Raw output:
 DNS Performance Testing Tool
 Version 2.14.0
 
-[Status] Command line: dnsperf -s 10.0.40.110 -p 5300 -d /tmp/ariadne-bench/hot.txt -c 8 -T 8 -Q 120000 -q 512 -l 60 -S 1 -e -a 10.0.40.107
+[Status] Command line: dnsperf -s 10.0.40.110 -p 5300 -d /tmp/tadoru-bench/hot.txt -c 8 -T 8 -Q 120000 -q 512 -l 60 -S 1 -e -a 10.0.40.107
 [Status] Sending queries (to 10.0.40.110:5300)
 [Status] Started at: Sat Sep 26 19:07:51 2026
 [Status] Stopping after 60.000000 seconds
@@ -360,7 +360,7 @@ Raw output:
 DNS Performance Testing Tool
 Version 2.14.0
 
-[Status] Command line: dnsperf -s 10.0.40.110 -p 5300 -d /tmp/ariadne-bench/mixed.txt -c 8 -T 8 -Q 120000 -q 512 -l 60 -S 1 -e -a 10.0.40.107
+[Status] Command line: dnsperf -s 10.0.40.110 -p 5300 -d /tmp/tadoru-bench/mixed.txt -c 8 -T 8 -Q 120000 -q 512 -l 60 -S 1 -e -a 10.0.40.107
 [Status] Sending queries (to 10.0.40.110:5300)
 [Status] Started at: Sat Sep 26 19:09:25 2026
 [Status] Stopping after 60.000000 seconds
@@ -414,7 +414,7 @@ Raw output:
 DNS Performance Testing Tool
 Version 2.14.0
 
-[Status] Command line: dnsperf -s 10.0.40.110 -p 5300 -d /tmp/ariadne-bench/blocked.txt -c 8 -T 8 -Q 120000 -q 512 -l 60 -S 1 -e -a 10.0.40.107
+[Status] Command line: dnsperf -s 10.0.40.110 -p 5300 -d /tmp/tadoru-bench/blocked.txt -c 8 -T 8 -Q 120000 -q 512 -l 60 -S 1 -e -a 10.0.40.107
 [Status] Sending queries (to 10.0.40.110:5300)
 [Status] Started at: Sat Sep 26 19:06:13 2026
 [Status] Stopping after 60.000000 seconds

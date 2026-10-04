@@ -1,6 +1,6 @@
 # Fuzzing
 
-Tracked in [#9](https://github.com/bitcldr/ariadne/issues/9).
+Tracked in [#9](https://github.com/bitcldr/tadoru/issues/9).
 
 ## What
 

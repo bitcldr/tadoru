@@ -1,6 +1,6 @@
 # Who gets recursion
 
-Tracked in [#51](https://github.com/bitcldr/ariadne/issues/51).
+Tracked in [#51](https://github.com/bitcldr/tadoru/issues/51).
 
 ## What
 
@@ -74,7 +74,7 @@ Four things, and this file adds nothing to any of them:
 - `allow_recursion` in `node.toml`, a list of addresses and subnets, with loopback and the
   private ranges as the default. At most 64 entries, because every query that needs recursion
   reads the whole list.
-- `Recursion::allows` in `ariadne-core`, which is one pass over those prefixes.
+- `Recursion::allows` in `tadoru-core`, which is one pass over those prefixes.
 - A REFUSED answer with the RA bit clear for a client outside the list.
 - The rule that a cached answer needs the list as much as an upstream one does, and that a
   local zone is answered anyway.

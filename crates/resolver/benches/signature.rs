@@ -35,12 +35,12 @@
 use std::hint::black_box;
 use std::sync::Arc;
 
-use ariadne_core::{CryptoLimit, RecordSet};
 use criterion::{Criterion, criterion_group, criterion_main};
 use dns_proto::{Algorithm, Class, Dnskey, DnskeyFlags, Name, RData, Record, Rrsig, Ttl};
 use resolver::{
     CandidateKeys, CryptoBudget, DsMatch, SerialTime, Sha1, Support, Unverified, ZoneKeys,
 };
+use tadoru_core::{CryptoLimit, RecordSet};
 
 /// The values `signature.py` signed. A change to one is a change to both.
 const ZONE: &str = "example.";

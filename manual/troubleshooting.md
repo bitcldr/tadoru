@@ -1,6 +1,6 @@
 # When something is refused
 
-Ariadne refuses rather than guesses, and every refusal names what is wrong. This page has
+Tadoru refuses rather than guesses, and every refusal names what is wrong. This page has
 the refusals you meet, and what to do about each one.
 
 ## A setting the server cannot use
@@ -9,7 +9,7 @@ A value outside its range is refused, and the message names the file, the settin
 problem:
 
 ```
-ariadne: ./data/config/server.toml, setting latency_alpha: 500 hundredths is outside 1 to 100 hundredths
+tadoru: ./data/config/server.toml, setting latency_alpha: 500 hundredths is outside 1 to 100 hundredths
 ```
 
 On a first start that stops the server, which is the right answer before anything is
@@ -19,7 +19,7 @@ repeats the refusal every half minute until the file is fixed. A bad hand edit n
 DNS down.
 
 Over the API the same refusal is a 422 with a problem document, and the document names the
-file, the setting and the line. `ariadne config validate <file>` gives you the same answer
+file, the setting and the line. `tadoru config validate <file>` gives you the same answer
 before the server sees the file.
 
 ## A blocklist this server will not take
@@ -28,7 +28,7 @@ before the server sees the file.
 entry rather than a setting and a line:
 
 ```
-ariadne: ./data/config/blocking.toml, setting id: ../../etc is not an id: it holds the byte 0x2e, and an id holds lower case letters, digits and -
+tadoru: ./data/config/blocking.toml, setting id: ../../etc is not an id: it holds the byte 0x2e, and an id holds lower case letters, digits and -
 ```
 
 The refusals you meet:
@@ -50,7 +50,7 @@ comparison, not one file: a symbolic link, a socket, a pipe. The message names t
 it out of the root, or move it somewhere else, and the next pass reads the rest.
 
 A refused hand edit leaves the last good configuration serving. The watcher repeats the
-refusal every half minute until the file is fixed. `ariadne config validate blocking.toml`
+refusal every half minute until the file is fixed. `tadoru config validate blocking.toml`
 gives the same answer before the server sees it.
 
 A fetch that is refused is a different thing. The file is fine, so the configuration keeps
@@ -94,7 +94,7 @@ query matches an address, a subnet and an `arrived_on` address at once, and the 
 settles that. The refusal an operator meets most is one selector given to two clients:
 
 ```
-ariadne: ./data/config/clients.toml, setting addresses: gives the address 192.168.1.42 to the client kids-tablet and to the client office, and one query is one client
+tadoru: ./data/config/clients.toml, setting addresses: gives the address 192.168.1.42 to the client kids-tablet and to the client office, and one query is one client
 ```
 
 The whole list:
@@ -117,7 +117,7 @@ The whole list:
 | More than 256 clients, or 64 selectors on one           | The counts are bounded, and the message names both numbers                   |
 
 A refused hand edit leaves the last good configuration serving, the same as every other file.
-`ariadne config validate clients.toml` gives the same answer before the server sees it.
+`tadoru config validate clients.toml` gives the same answer before the server sees it.
 
 ## A group naming a source that is not there
 
@@ -126,7 +126,7 @@ One refusal reads two files. A `[[group]]` in `clients.toml` names source ids, a
 the group, the id you wrote and the ids that file defines:
 
 ```
-ariadne: ./data/config/clients.toml, setting group.kids.sources: names the source add, and no [[source]] in blocking.toml defines it. The sources it defines are ads
+tadoru: ./data/config/clients.toml, setting group.kids.sources: names the source add, and no [[source]] in blocking.toml defines it. The sources it defines are ads
 ```
 
 A file with many sources gets a short list and a count, so one refusal is not a page of ids.
@@ -139,7 +139,7 @@ To rename a source, take these three steps in this order:
 3. Delete the old id from `blocking.toml`.
 
 Delete the old id first and you get a revision where a group names an id that is gone. That
-revision is refused. `ariadne config validate` reads one file, so it cannot see this refusal.
+revision is refused. `tadoru config validate` reads one file, so it cannot see this refusal.
 The server and the API see it, and the last good configuration keeps serving. A restore sees it
 in the archive it staged, and it replaces nothing.
 
@@ -159,10 +159,10 @@ The rest of the group refusals read `clients.toml` alone:
 
 `localhost` is the one name your own zone cannot take over. A zone whose name is `localhost`, or any
 name under it, is refused whatever the records hold. The name in `zone.toml` is what is refused, so
-`ariadne config validate` reports it before you apply anything:
+`tadoru config validate` reports it before you apply anything:
 
 ```
-ariadne: ./data/config/zones/localhost/zone.toml, setting name: is localhost or a name under it, and this server answers those itself. Every name under localhost has to answer the loopback address, so the whole subtree stays here. Use another name for the machine
+tadoru: ./data/config/zones/localhost/zone.toml, setting name: is localhost or a name under it, and this server answers those itself. Every name under localhost has to answer the loopback address, so the whole subtree stays here. Use another name for the machine
 ```
 
 Loopback addresses in the file do not make it allowed. Every name under `localhost` has to answer
@@ -186,10 +186,10 @@ Each refusal names the entry by its place in the file, counting from zero, and t
 An entry has no name of its own, so `forward[1]` is the second `[[forward]]` in `server.toml`.
 
 ```
-ariadne: ./data/config/server.toml, setting forward[0].suffix: is localhost or a name under it, and this server answers those itself. Every name there answers a loopback address, because a program that connects to one connects to this machine
+tadoru: ./data/config/server.toml, setting forward[0].suffix: is localhost or a name under it, and this server answers those itself. Every name there answers a loopback address, because a program that connects to one connects to this machine
 ```
 
-Seven refusals come from `server.toml` alone, so `ariadne config validate` reports them:
+Seven refusals come from `server.toml` alone, so `tadoru config validate` reports them:
 
 | The refusal says                      | What to change                                                         |
 | ------------------------------------- | ---------------------------------------------------------------------- |
@@ -201,11 +201,11 @@ Seven refusals come from `server.toml` alone, so `ariadne config validate` repor
 | `holds no address`                    | Write an address in `to`, or delete the entry                          |
 | `holds a control character`           | The note. Write one line of plain text                                 |
 
-Two more need the zones beside the file, so they come from `ariadne config validate` with no
+Two more need the zones beside the file, so they come from `tadoru config validate` with no
 file named, and from any change you apply:
 
 ```
-ariadne: ./data/config/server.toml, setting forward[0].suffix: is inside the zone home, whose name is home.arpa. A zone holds every name below its own name, and this build cannot hand part of one to somebody else
+tadoru: ./data/config/server.toml, setting forward[0].suffix: is inside the zone home, whose name is home.arpa. A zone holds every name below its own name, and this build cannot hand part of one to somebody else
 ```
 
 A zone of yours answers every name below its own name, so a forward for one of those names has
@@ -219,7 +219,7 @@ is off. Write `dnssec = "insecure"` beside it, or write the text as a `#` commen
 One more refusal comes from the machine rather than from the files:
 
 ```
-ariadne: ./data/config, setting configuration: ./data/config/server.toml, setting forward[0].to: names 127.0.0.1:5300, which is this server's own listener. A query for home.lan. comes back here and waits for itself. Name the resolver that holds those names, or delete the entry
+tadoru: ./data/config, setting configuration: ./data/config/server.toml, setting forward[0].to: names 127.0.0.1:5300, which is this server's own listener. A query for home.lan. comes back here and waits for itself. Name the resolver that holds those names, or delete the entry
 ```
 
 The line names two settings, and the second one is yours. Every refusal from this stage reads that
@@ -250,10 +250,10 @@ Each refusal names the entry by its place in `server.toml`, counting from zero, 
 it. So `negative_trust_anchor[0].until` is the `until` of the first entry.
 
 ```
-ariadne: ./data/config/server.toml, setting negative_trust_anchor[0].until: is "2026-10-01T18:00:00", and it has no offset, so it names a different moment in every time zone. Write a date, a time and an offset, such as 2026-10-01T18:00:00Z
+tadoru: ./data/config/server.toml, setting negative_trust_anchor[0].until: is "2026-10-01T18:00:00", and it has no offset, so it names a different moment in every time zone. Write a date, a time and an offset, such as 2026-10-01T18:00:00Z
 ```
 
-These refusals come from `server.toml` alone, so `ariadne config validate` reports them:
+These refusals come from `server.toml` alone, so `tadoru config validate` reports them:
 
 | The refusal says                           | What to change                                              |
 | ------------------------------------------ | ----------------------------------------------------------- |
@@ -271,7 +271,7 @@ These refusals come from `server.toml` alone, so `ariadne config validate` repor
 A note over 255 bytes is refused with a message that gives its size. Write one sentence, and put
 the rest in a `#` comment.
 
-Three more refusals come from a change you apply, and not from `ariadne config validate`. Each is
+Three more refusals come from a change you apply, and not from `tadoru config validate`. Each is
 about a new or changed entry. An entry that the running file already holds is not checked again.
 
 | The refusal says                                       | What to change                                   |
@@ -283,11 +283,11 @@ about a new or changed entry. An entry that the running file already holds is no
 While the clock is not trusted, you can still delete an entry. A shorter `until` is a changed entry,
 so it waits for the clock.
 
-One more refusal needs the zones beside the file. It comes from `ariadne config validate` with no
+One more refusal needs the zones beside the file. It comes from `tadoru config validate` with no
 file named, and from any change you apply:
 
 ```
-ariadne: ./data/config/server.toml, setting negative_trust_anchor[0].suffix: is inside the zone home, whose name is home.arpa., and this server validates none of those answers. So the entry never acts
+tadoru: ./data/config/server.toml, setting negative_trust_anchor[0].suffix: is inside the zone home, whose name is home.arpa., and this server validates none of those answers. So the entry never acts
 ```
 
 The entry is refused because no answer under it goes through validation, so it changes
@@ -305,7 +305,7 @@ the next start reads them, and a wrong file stops that start with the same line.
 setting and the file:
 
 ```
-ariadne: ./data/config, setting configuration: node.toml: tls_private_key_file names /etc/letsencrypt/live/dns.example.net/privkey.pem, with mode 0644. Remove the bits 0004
+tadoru: ./data/config, setting configuration: node.toml: tls_private_key_file names /etc/letsencrypt/live/dns.example.net/privkey.pem, with mode 0644. Remove the bits 0004
 ```
 
 The server also reads both files every hour. A file that is wrong then leaves the old certificate
@@ -473,7 +473,7 @@ ls ./data/state/generations
 
 # Run revision 4's content again, as a new revision. It works either way: through the
 # server when one is running, and under the lock when none is.
-ariadne config rollback 4
+tadoru config rollback 4
 ```
 
 The rollback reads revision 4 and checks it against its own record, so it never reads the
@@ -519,7 +519,7 @@ The blocking routes have six of their own. The `type` in the document says which
 | `unusable-switch`      | The body read fine, and it is not a switch this server can set   | Read the `detail`. It names the field and the bound |
 
 `202` from a refresh or an accept means the pass is taking longer than the request waits. It
-carries on, and `ariadne blocklist status` says what it did.
+carries on, and `tadoru blocklist status` says what it did.
 
 Every failure a handler raises is a problem document, as `application/problem+json`. It
 carries a stable `type`, a `title` that is the same for every failure of that kind, and a
@@ -540,7 +540,7 @@ the server is reading, so it takes the state root's own lock. The message is two
 the second one is the way out. It is quoted here as the binary prints it, one line each:
 
 ```
-ariadne: ./data/state/owner.sqlite: is locked by another process. One Ariadne process at a time holds this lock, and it holds it while it writes configuration generations, backs up or restores. Stop the one that is running, or use another --data-dir
+tadoru: ./data/state/owner.sqlite: is locked by another process. One Tadoru process at a time holds this lock, and it holds it while it writes configuration generations, backs up or restores. Stop the one that is running, or use another --data-dir
 this needs the state root to itself. Stop the process that holds it, which is usually the server. Run this again, and start the server afterwards
 ```
 
@@ -875,13 +875,13 @@ again. Flush the name. A flush also removes the zone cut above the name, so the 
 the new name servers:
 
 ```bash
-ariadne cache flush example.com --below
+tadoru cache flush example.com --below
 ```
 
 On the machine itself, as the user the server runs as, the command needs no token. `--below`
 flushes every name under `example.com` too. Leave it out to flush the one name. A flush does not
 follow an alias: where `www.example.com` is a CNAME to a name at a content network, flush that
-target as well. `ariadne cache show www.example.com` shows the alias and its target.
+target as well. `tadoru cache show www.example.com` shows the alias and its target.
 
 ## A new name that answers NXDOMAIN
 
@@ -894,7 +894,7 @@ The query log shows such an answer with the source `synthesized`, and the counte
 `dns_cache_synthesized_total` counts it. To end the wait for one name, flush it:
 
 ```bash
-ariadne cache flush new.example.com
+tadoru cache flush new.example.com
 ```
 
 The flush drops the ranges of the zone that holds the name, and the ranges of every zone above it.
@@ -930,7 +930,7 @@ expected, and nothing needs to change.
 An upstream that removes the DNSSEC signatures breaks every signed name. Some home routers do it.
 Each signed name then answers SERVFAIL with code 10. At each start and each reload, the server asks
 each forwarding route that checks answers for the root's keys, with their signatures.
-`ariadne health --json` names each route that answered without the signatures:
+`tadoru health --json` names each route that answered without the signatures:
 
 ```
 "dnssec": {"ok": false, "signatures_stripped": ["upstreams"]}
@@ -1047,7 +1047,7 @@ more than 5 minutes. The good keys of a zone stay for their TTL, and that can be
 that changed its keys can fail until the old keys expire. To end the wait at once, flush the zone:
 
 ```
-ariadne cache flush example.com --below
+tadoru cache flush example.com --below
 ```
 
 The flush removes the answers at and below the name, and what the check proved about each zone at
@@ -1189,13 +1189,13 @@ once a time client set it. Until then, a signature time that fails gives SERVFAI
 and the names of the time servers answer with code 5. [install.md](install.md) says how the server
 learns that a time client set the clock.
 
-`ariadne health` names the clock while the server does not trust it:
+`tadoru health` names the clock while the server does not trust it:
 
 ```
 ok, revision 12, 3 of 3 blocklists serving, clock unconfirmed: time servers answer unvalidated
 ```
 
-The `clock` object of `ariadne health --json` holds the whole report:
+The `clock` object of `tadoru health --json` holds the whole report:
 
 | Field        | What it says                                                              |
 | ------------ | ------------------------------------------------------------------------- |
@@ -1245,7 +1245,7 @@ with a correct clock.
 Validation starts at the keys of the root zone. The server needs a root key that it trusts, and
 that key must sign the root's key set. Without one, every name that the server checks answers
 SERVFAIL with code 9. The unsigned names fail too, because the proof that a name is unsigned also
-starts at the root. `ariadne health --json` shows the root keys under `dnssec.anchors`:
+starts at the root. `tadoru health --json` shows the root keys under `dnssec.anchors`:
 
 ```
 "anchors": {"ok": true, "trusted": [20326], "problem": "no trusted key signed the root's key set"}
@@ -1297,7 +1297,7 @@ the next start.
 
 The root publishes a new key months before it signs with it. The server trusts a new key only
 after it sees the key for 30 days, which RFC 5011 calls the hold-down. Until then, the key waits,
-and nothing is wrong. `ariadne health --json` lists it under `dnssec.anchors.pending`:
+and nothing is wrong. `tadoru health --json` lists it under `dnssec.anchors.pending`:
 
 ```
 "pending": [{"tag": 38696, "trusted_from": 1792000000}]
@@ -1328,7 +1328,7 @@ the entry and its settings. The counter `dns_nta_answers_total` counts each answ
 
 With `probe` on, the server asks for the SOA record of the suffix every 5 minutes, and that probe
 ignores the entry. When every answer passes the check, the entry stops acting before its `until`.
-`ariadne health --json` then shows the entry as `lifted` under `dnssec.negative_trust_anchors`.
+`tadoru health --json` then shows the entry as `lifted` under `dnssec.negative_trust_anchors`.
 The log says
 `a probe found that the names under a negative trust anchor validate again, so it is lifted`. The
 names under the suffix are checked again, and their answers carry no code 33.

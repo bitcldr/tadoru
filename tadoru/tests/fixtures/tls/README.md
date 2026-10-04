@@ -24,5 +24,5 @@ for the prime, before the floor of the server is reached.
 To look at the files, run the script in an empty directory:
 
 ```sh
-mkdir /tmp/tls && cd /tmp/tls && sh /path/to/ariadne/tests/fixtures/tls/make.sh
+mkdir /tmp/tls && cd /tmp/tls && sh /path/to/tadoru/tests/fixtures/tls/make.sh
 ```

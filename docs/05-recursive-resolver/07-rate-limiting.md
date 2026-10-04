@@ -1,6 +1,6 @@
 # Rate limiting
 
-Tracked in [#52](https://github.com/bitcldr/ariadne/issues/52).
+Tracked in [#52](https://github.com/bitcldr/tadoru/issues/52).
 
 ## What
 
@@ -301,7 +301,7 @@ one-second suppression, and the connection caps. The measurement of the defaults
 The table is `RateTable` in `pipeline/src/rate.rs`, and `DnsService` holds one, shared by every
 clone and kept across a reload. It is split into 16 shards by a hash seeded per table. Each shard holds
 its share of the bound and a shared bucket of its own. Every datagram takes a lock here, and one
-lock for the table let one client's flood queue every other client behind it. Review found it. The limits come from `ariadne_core::RateLimits`, which `config`
+lock for the table let one client's flood queue every other client behind it. Review found it. The limits come from `tadoru_core::RateLimits`, which `config`
 builds from `server.toml` and the bypass list of `node.toml`. `Spend` holds the five counts and the
 window.
 

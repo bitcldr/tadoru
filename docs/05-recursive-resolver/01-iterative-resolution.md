@@ -1,6 +1,6 @@
 # Iterative resolution
 
-Tracked in [#46](https://github.com/bitcldr/ariadne/issues/46).
+Tracked in [#46](https://github.com/bitcldr/tadoru/issues/46).
 
 ## What
 
@@ -995,7 +995,7 @@ apex, one for the NS set, and one per glue set that survives the rules.
       stops being only a forwarder.
 - [x] A fuzz target for `Step::read`, since it reads a message from a server nobody here
       controls. It is `step_read` in `crates/resolver/fuzz`, a cargo workspace of its own, and
-      its seeds come from `ARIADNE_WRITE_FUZZ_SEEDS=1 cargo test -p resolver seeds`.
+      its seeds come from `TADORU_WRITE_FUZZ_SEEDS=1 cargo test -p resolver seeds`.
 - [x] `docs/00-project/03-rfc-index.md` rows for every document this file implements, with
       the status the code earns. RFC 8020 is `partial`: the reach stops at a cut the store
       knows, and a cut it evicted no longer stops it.

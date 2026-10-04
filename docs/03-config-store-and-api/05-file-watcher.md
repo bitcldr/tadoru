@@ -1,6 +1,6 @@
 # The File Watcher
 
-Tracked in [#22](https://github.com/bitcldr/ariadne/issues/22).
+Tracked in [#22](https://github.com/bitcldr/tadoru/issues/22).
 
 ## What
 
@@ -191,7 +191,7 @@ to ten of them, because a refusal nobody can act on helps nobody.
 
 There is a limit worth stating. Nothing but this pass writes configuration today,
 so a refusal lasts until somebody makes the two agree by hand. The command that
-ends it is `ariadne config apply` in `06-config-cli.md`, and that file is not
+ends it is `tadoru config apply` in `06-config-cli.md`, and that file is not
 built yet.
 
 A refusal repeats every thirty seconds for as long as it lasts. That is
@@ -289,7 +289,7 @@ from what it is replacing, and an overwritten edit leaves a copy in the runtime
 directory with a line in the log saying where. Somebody who lost a save can get
 it back.
 
-The conflict-free path remains `ariadne config edit` (`06-config-cli.md`), which
+The conflict-free path remains `tadoru config edit` (`06-config-cli.md`), which
 takes the lock.
 
 ### What is not watched

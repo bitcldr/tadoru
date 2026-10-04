@@ -1,16 +1,17 @@
-# Ariadne: a DNS and DHCP server written in Rust from scratch
+# Tadoru: a DNS and DHCP server written in Rust from scratch
 
-[![CI](https://github.com/bitcldr/ariadne/actions/workflows/ci.yml/badge.svg)](https://github.com/bitcldr/ariadne/actions/workflows/ci.yml)
+[![CI](https://github.com/bitcldr/tadoru/actions/workflows/ci.yml/badge.svg)](https://github.com/bitcldr/tadoru/actions/workflows/ci.yml)
 
-Ariadne is a DNS (Domain Name System) server for a homelab, written in Rust with no
-protocol libraries. Every byte of the wire format is parsed and built by hand. DHCP
+Tadoru is a DNS (Domain Name System) server for a homelab, written in Rust with no
+protocol libraries. 辿る (tadoru) is Japanese for following a path step by step, which is what
+a recursive resolver does from the root down to the answer. Every byte of the wire format is parsed and built by hand. DHCP
 (Dynamic Host Configuration Protocol) joins it later.
 
 What it is built to be: one static binary, TOML configuration you can edit over SSH,
 a management API on a local socket, and a Prometheus endpoint built in. It is small
 enough to read and to hold in your head, which is the other reason it exists.
 
-**Ariadne is early.** It answers real queries by forwarding them, it keeps them in a
+**Tadoru is early.** It answers real queries by forwarding them, it keeps them in a
 cache, and it can be configured while it runs. Read [Status](#status) before you use
 it for anything.
 
@@ -39,7 +40,7 @@ What works today:
 - Recursion from the root, as an alternative to forwarding.
 - DNSSEC validation of every forwarded and walked answer, with the root keys kept up to date
   (RFC 5011), negative trust anchors, and extended DNS errors (RFC 8914).
-- `ariadne backup` and `ariadne restore`, with a checksum for every file and the
+- `tadoru backup` and `tadoru restore`, with a checksum for every file and the
   secrets encrypted under a passphrase.
 - A Prometheus metrics endpoint.
 - Blocking: published lists, allow entries, pattern rules, per-client groups, a choice
@@ -52,16 +53,16 @@ and a management API on a network address. There is no release binary and no pac
 
 ## Quick start
 
-Ariadne needs a recent stable Rust. The workspace uses edition 2024, which needs 1.85 or
+Tadoru needs a recent stable Rust. The workspace uses edition 2024, which needs 1.85 or
 newer.
 
 ```bash
-git clone https://github.com/bitcldr/ariadne.git
-cd ariadne
+git clone https://github.com/bitcldr/tadoru.git
+cd tadoru
 cargo build --release
 
 # The first start writes the configuration files, adopts them, and serves.
-./target/release/ariadne --data-dir ./data --runtime-dir ./data/run
+./target/release/tadoru --data-dir ./data --runtime-dir ./data/run
 ```
 
 Out of the box the server answers on `127.0.0.1:5300`, holds no name and forwards nothing, so
@@ -141,7 +142,7 @@ habit. The rules are in the architecture page, and no rule of theirs makes a cyc
 | `crates/pipeline`   | The transport-neutral request pipeline                          |
 | `crates/server`     | Transport adapters only: UDP and TCP today                      |
 | `crates/api`        | The management API. It turns requests into commands and writes nothing itself |
-| `ariadne`           | The binary. It wires the crates together, runs, and carries the command line |
+| `tadoru`           | The binary. It wires the crates together, runs, and carries the command line |
 
 More crates arrive with the features that need them. The target shape is in
 [01-architecture.md](docs/00-project/01-architecture.md).
@@ -167,7 +168,7 @@ Code follows the documentation, not the other way around.
 
 - [docs/README.md](docs/README.md): the map of the design tree, and where the work
   stands.
-- [docs/00-project/00-vision.md](docs/00-project/00-vision.md): what Ariadne is for,
+- [docs/00-project/00-vision.md](docs/00-project/00-vision.md): what Tadoru is for,
   and what it refuses to be.
 - [docs/00-project/01-architecture.md](docs/00-project/01-architecture.md): the crate
   map and the dependency rules between crates.

@@ -1,6 +1,6 @@
 # Storage Roots
 
-Tracked in [#18](https://github.com/bitcldr/ariadne/issues/18).
+Tracked in [#18](https://github.com/bitcldr/tadoru/issues/18).
 
 ## What
 
@@ -35,9 +35,9 @@ which this file implements, and from the failure modes its review found.
 
 | Root        | Native Linux       | Docker         | Holds                                  |
 | ----------- | ------------------ | -------------- | -------------------------------------- |
-| Config root | `/etc/ariadne`     | `/data/config` | Human intent. Text files you can edit. |
-| State root  | `/var/lib/ariadne` | `/data/state`  | Machine-managed data.                  |
-| Runtime     | `/run/ariadne`     | `/run/ariadne` | Unix domain sockets, the PID file.     |
+| Config root | `/etc/tadoru`     | `/data/config` | Human intent. Text files you can edit. |
+| State root  | `/var/lib/tadoru` | `/data/state`  | Machine-managed data.                  |
+| Runtime     | `/run/tadoru`     | `/run/tadoru` | Unix domain sockets, the PID file.     |
 
 `--data-dir=/data` sets both roots underneath one directory, which is what the
 Docker image uses: one volume, two subdirectories. Development on macOS defaults
@@ -63,8 +63,8 @@ the config root, and a `config_dir` key in it is a parse error rather than a
 setting that works.
 
 The plan let it set all three, and a review found what that means. The file
-lives in the config root. A file at `/etc/ariadne/bootstrap.toml` saying
-`config_dir = "/opt/ariadne"` still controls startup from `/etc`, while the
+lives in the config root. A file at `/etc/tadoru/bootstrap.toml` saying
+`config_dir = "/opt/tadoru"` still controls startup from `/etc`, while the
 resolved config root at `/opt` holds no bootstrap file at all. Somebody
 debugging then edits the file in the root the log named and nothing changes.
 
@@ -209,7 +209,7 @@ pub struct Bootstrap {
 
 `Roots::resolve(args, bootstrap)` applies the order above and returns what it
 decided along with how it decided it, so the startup log can say "config root
-/etc/ariadne, from bootstrap.toml" rather than only naming the path.
+/etc/tadoru, from bootstrap.toml" rather than only naming the path.
 
 ### We make what we chose, and refuse to invent what you named
 
@@ -224,7 +224,7 @@ of the built server wrote nothing.
 
 A path an operator named, in a flag or in `bootstrap.toml`, is created only when
 its parent is already there. A missing parent means the path is wrong rather
-than unmade, and quietly building `/srv/ariadne/config` under a `/srv` that does
+than unmade, and quietly building `/srv/tadoru/config` under a `/srv` that does
 not exist helps nobody.
 
 That is also the honest limit of the check. It catches a wrong path one level

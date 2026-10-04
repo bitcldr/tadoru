@@ -471,7 +471,7 @@ impl Checksum {
 
     /// One from the hexadecimal a record shows, or `None` where the text is not that.
     ///
-    /// What a caller naming a body sends: `ariadne blocklist accept` and the route behind it. It is
+    /// What a caller naming a body sends: `tadoru blocklist accept` and the route behind it. It is
     /// here rather than in either of them, because the spelling belongs to the type.
     #[must_use]
     pub fn parse(text: &str) -> Option<Self> {
@@ -488,7 +488,7 @@ impl Checksum {
 
 impl serde::Serialize for Checksum {
     /// Hexadecimal, which is what a record on disk carries and what an operator copies into
-    /// `ariadne blocklist accept`.
+    /// `tadoru blocklist accept`.
     fn serialize<S: serde::Serializer>(&self, out: S) -> Result<S::Ok, S::Error> {
         out.serialize_str(&self.to_string())
     }

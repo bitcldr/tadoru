@@ -52,10 +52,10 @@ jobs:
       # that was not there.
       - name: Read them
         env:
-          ARIADNE_REAL_LISTS: ${{ github.workspace }}/lists
+          TADORU_REAL_LISTS: ${{ github.workspace }}/lists
         run: cargo test -p blocklist --test real_lists -- --ignored --nocapture
 
       - name: Read the Adblock lists
         env:
-          ARIADNE_REAL_LISTS: ${{ github.workspace }}/lists
+          TADORU_REAL_LISTS: ${{ github.workspace }}/lists
         run: cargo test -p blocklist --test adblock_lists -- --ignored --nocapture

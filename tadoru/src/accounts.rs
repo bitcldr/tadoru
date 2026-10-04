@@ -1,8 +1,8 @@
-//! `ariadne accounts`, and the one-time move off `users.toml`.
+//! `tadoru accounts`, and the one-time move off `users.toml`.
 //!
 //! An account is one row in `auth.sqlite` (ADR-021), so changing one is a store
 //! operation and not a configuration change. That is why this does not go through
-//! the config write path the way `ariadne config` does.
+//! the config write path the way `tadoru config` does.
 //!
 //! These subcommands take no lock, so they run while the server runs (ADR-026).
 //! SQLite orders their statements against the server's own. They are the way back
@@ -12,11 +12,11 @@
 
 use std::path::Path;
 
-use ariadne_core::Role;
 use config::Roots;
 use state::{AccountChange, AuthStore};
+use tadoru_core::Role;
 
-/// What `ariadne accounts` can do.
+/// What `tadoru accounts` can do.
 #[derive(Debug, Clone, clap::Subcommand)]
 pub enum AccountCommand {
     /// List who has an account, and what they may do.
@@ -65,7 +65,7 @@ pub fn run(command: AccountCommand, roots: &Roots, now: i64) -> std::process::Ex
     match with_store(command, roots, now) {
         Ok(()) => std::process::ExitCode::SUCCESS,
         Err(problem) => {
-            eprintln!("ariadne accounts: {problem}");
+            eprintln!("tadoru accounts: {problem}");
             std::process::ExitCode::FAILURE
         }
     }
@@ -155,9 +155,9 @@ fn add(
     now: i64,
 ) -> Result<(), String> {
     let role = role_named(role)?;
-    ariadne_core::check_name(name).map_err(|error| error.to_string())?;
+    tadoru_core::check_name(name).map_err(|error| error.to_string())?;
     if let Some(display) = display {
-        ariadne_core::check_display(display).map_err(|error| error.to_string())?;
+        tadoru_core::check_display(display).map_err(|error| error.to_string())?;
     }
     // Hashed before anything is written, so a password this build cannot hash does not
     // leave an account behind.
@@ -165,7 +165,7 @@ fn add(
         Some(file) => {
             let password = read_password(file)?;
             Some(
-                ariadne_core::hash_password(&password)
+                tadoru_core::hash_password(&password)
                     .map_err(|error| format!("that password could not be hashed: {error}"))?,
             )
         }
@@ -188,7 +188,7 @@ fn add(
         Some(_) => println!("{name} can log in with the {} role", role.label()),
         None => println!(
             "{name} has the {} role and no password yet. Set one with \
-             `ariadne accounts password {name} --password-file FILE`",
+             `tadoru accounts password {name} --password-file FILE`",
             role.label()
         ),
     }
@@ -217,7 +217,7 @@ fn settle_setup_token(store: &AuthStore, roots: &Roots) {
     if let Err(error) = api::setup::forget(&roots.state.path, store) {
         // Said rather than returned: the account is made, and a token that outlives it is
         // worth an operator's attention rather than a failed command.
-        eprintln!("ariadne accounts: the setup token could not be removed: {error}");
+        eprintln!("tadoru accounts: the setup token could not be removed: {error}");
     }
 }
 
@@ -266,7 +266,7 @@ fn change_role(store: &AuthStore, name: &str, role: &str, now: i64) -> Result<()
 fn set_password(store: &AuthStore, name: &str, file: &Path, now: i64) -> Result<(), String> {
     let account = found(store, name)?;
     let password = read_password(file)?;
-    let verifier = ariadne_core::hash_password(&password)
+    let verifier = tadoru_core::hash_password(&password)
         .map_err(|error| format!("that password could not be hashed: {error}"))?;
 
     // The verifier this read, so a password the API replaced in between is not written
@@ -360,7 +360,7 @@ fn found(store: &AuthStore, name: &str) -> Result<state::Account, String> {
 }
 
 /// The password from a file, with the whitespace at the ends taken off.
-fn read_password(file: &Path) -> Result<ariadne_core::Secret, String> {
+fn read_password(file: &Path) -> Result<tadoru_core::Secret, String> {
     let text =
         std::fs::read_to_string(file).map_err(|error| format!("{}: {error}", file.display()))?;
     let password = text.trim();
@@ -377,7 +377,7 @@ fn read_password(file: &Path) -> Result<ariadne_core::Secret, String> {
              accepts is {PASSWORD_LENGTH}"
         ));
     }
-    Ok(ariadne_core::Secret::new(password))
+    Ok(tadoru_core::Secret::new(password))
 }
 
 /// The shortest password, which is the API's rule as well.

@@ -1,6 +1,6 @@
 # EDNS Padding
 
-Tracked in [#69](https://github.com/bitcldr/ariadne/issues/69).
+Tracked in [#69](https://github.com/bitcldr/tadoru/issues/69).
 
 ## What
 

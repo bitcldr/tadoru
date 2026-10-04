@@ -1,6 +1,6 @@
 # The Query Log
 
-Tracked in [#28](https://github.com/bitcldr/ariadne/issues/28).
+Tracked in [#28](https://github.com/bitcldr/tadoru/issues/28).
 
 ## What
 

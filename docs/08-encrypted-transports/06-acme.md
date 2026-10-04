@@ -1,6 +1,6 @@
 # ACME Certificates
 
-Tracked in [#70](https://github.com/bitcldr/ariadne/issues/70).
+Tracked in [#70](https://github.com/bitcldr/tadoru/issues/70).
 
 ## What
 
@@ -162,7 +162,7 @@ A new crate, `crates/acme/`. It holds the ACME client and nothing else. It speak
 authority, answers the challenges, and writes `pki/acme/`. Nothing on the query path depends on it.
 Its `Cargo.toml` description says this in those words.
 
-The crate depends on `config`, for the checked node configuration, and on `ariadne-core`, for the
+The crate depends on `config`, for the checked node configuration, and on `tadoru-core`, for the
 clock gate. It uses `hyper`, `tokio-rustls`, `rustls-native-certs`, `ring`, `serde_json` and
 `arc-swap`, which the workspace already holds. It does not depend on `server`, and `server` does not
 depend on it. The binary wires the two together.
@@ -292,7 +292,7 @@ The storage layout marks `pki/acme/` secret and carries it in a backup, encrypte
 (`03-config-store-and-api/14-backup-restore.md`). This file keeps that. A restore then serves the
 certificate it carried and keeps the account. Without the archive copy, a restore orders a new
 certificate for the same names. Five restores in a week then reach the limit for one set of names.
-One consequence is new: `ariadne backup` refuses to run without a passphrase once `pki/acme/`
+One consequence is new: `tadoru backup` refuses to run without a passphrase once `pki/acme/`
 exists, because `crates/state/src/backup.rs` refuses keys in the clear. The manual says so.
 
 ### The certificate reaches the listeners
@@ -328,7 +328,7 @@ Rejected: a barrier that stops new handshakes on all four transports during the 
 direct calls give the same result after the return. A barrier adds a lock on the accept path of
 every transport, for a gap of a few stores.
 
-Every writer of the four slots goes through one publisher in `ariadne/src/certificates.rs`. The
+Every writer of the four slots goes through one publisher in `tadoru/src/certificates.rs`. The
 writers are the revision, the file reload of `01-dot.md` and the ACME task. The publisher holds a
 `tokio::sync::Mutex` over a source generation, a `u64`. A revision that changes the
 `CertificateSource` or its entries takes the lock, adds one to the generation, and publishes the
@@ -376,7 +376,7 @@ authorization settles. A path whose token holds a character outside the base64ur
 404 without a lookup.
 
 The listener is bound for the life of the revision, through the preflight of
-`ariadne/src/listeners.rs`, as every other listener is. A port that another program holds is then a
+`tadoru/src/listeners.rs`, as every other listener is. A port that another program holds is then a
 refused revision, at once, rather than a failed renewal two months later.
 
 Bounds: 64 connections at once, a 10 second deadline to read the request, and no keep-alive. A
@@ -558,7 +558,7 @@ after. It brings wildcard names and the client name of `01-dot.md`.
       A test holds that `DNS.Example.` and `dns.example` are duplicates, and a test refuses
       `tls-alpn-01` on a node with only `quic_listen` and `http3_listen`.
       `manual/configuration.md` gains all six in the same commit.
-- [ ] `ariadne/src/certificates.rs`, `tls.rs`, `https.rs` and `quic.rs` take an empty slot, and
+- [ ] `tadoru/src/certificates.rs`, `tls.rs`, `https.rs` and `quic.rs` take an empty slot, and
       `tls.rs` and `https.rs` take the challenge table. For each of DoT, DoH, DoQ and DoH3, a
       test holds that a connection to an empty slot fails. It then holds that the next handshake
       after a store succeeds. A test changes the source from files to ACME and holds that no
@@ -585,7 +585,7 @@ after. It brings wildcard names and the client name of `01-dot.md`.
 - [ ] `task.rs`: the renewal time, ARI, the backoff and the clock gate. Tests run on a paused tokio
       clock with a canned authority.
 - [ ] The health states and the two metrics.
-- [ ] A test against Pebble, the test authority of Let's Encrypt, ignored unless `ARIADNE_PEBBLE`
+- [ ] A test against Pebble, the test authority of Let's Encrypt, ignored unless `TADORU_PEBBLE`
       names its directory. It issues with both challenges.
 - [ ] `manual/encrypted-dns.md` gains an ACME section: the entries, staging first, the router
       forwards of port 80 and 443, the limits link, and the cluster note. `manual/backup.md` says
@@ -598,7 +598,7 @@ after. It brings wildcard names and the client name of `01-dot.md`.
 - [ ] The live check: the server issues from the Let's Encrypt staging directory, then from
       production, and a phone on mobile data uses DoT with it (needs a public host name and the
       router forwards).
-- [ ] `ariadne acme rotate-account-key`, through `keyChange`. `manual/cli.md` gains it. A test runs
+- [ ] `tadoru acme rotate-account-key`, through `keyChange`. `manual/cli.md` gains it. A test runs
       it against the canned authority.
 
 ## Testing
@@ -629,7 +629,7 @@ cargo +nightly fuzz run order_step fuzz/corpus/order_step fuzz/seeds/order_step
 
 ```bash
 docker run -p 14000:14000 ghcr.io/letsencrypt/pebble
-ARIADNE_PEBBLE=https://localhost:14000/dir cargo test -p acme -- --ignored pebble
+TADORU_PEBBLE=https://localhost:14000/dir cargo test -p acme -- --ignored pebble
 ```
 
 **Live.** With `acme_directory = "letsencrypt-staging"`, the health report reads `ok` after the

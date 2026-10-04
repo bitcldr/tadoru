@@ -2439,7 +2439,7 @@ mod tests {
                 UpstreamProtocol::Tls => Upstream::tls(name, [address]),
                 UpstreamProtocol::Https => Upstream::https(
                     name,
-                    ariadne_core::UrlPath::parse("/dns-query").unwrap(),
+                    tadoru_core::UrlPath::parse("/dns-query").unwrap(),
                     [address],
                 ),
                 _ => Upstream::quic(name, [address]),
@@ -2741,7 +2741,7 @@ mod tests {
         ));
         let upstream = Upstream::https(
             server.address.server_name().cloned().unwrap(),
-            ariadne_core::UrlPath::parse(server.address.path().unwrap()).unwrap(),
+            tadoru_core::UrlPath::parse(server.address.path().unwrap()).unwrap(),
             [server.address.socket()],
         );
         let answer = client

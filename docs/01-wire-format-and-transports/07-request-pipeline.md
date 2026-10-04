@@ -1,6 +1,6 @@
 # Request Pipeline
 
-Tracked in [#8](https://github.com/bitcldr/ariadne/issues/8).
+Tracked in [#8](https://github.com/bitcldr/tadoru/issues/8).
 
 ## What
 

@@ -12,10 +12,10 @@ use std::sync::Arc;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use arc_swap::ArcSwap;
-use ariadne_core::cached::Flush;
-use ariadne_core::{Clock, ClockGate, NegativeAnchor, NegativeAnchors};
 use metrics::gauge;
 use pipeline::{DnsService, Probed, telemetry};
+use tadoru_core::cached::Flush;
+use tadoru_core::{Clock, ClockGate, NegativeAnchor, NegativeAnchors};
 use tokio::task::{JoinError, JoinHandle};
 
 /// The longest the task sleeps while the clock is trusted. A wall clock that jumps forward past an
@@ -252,7 +252,7 @@ fn same_effect(one: &NegativeAnchor, other: &NegativeAnchor) -> bool {
 /// failures from before. The list is published first and the tree is flushed after, so a query
 /// between the two gets the failure it got a moment before. Each flush moves `Flushes`, so a
 /// resolution in flight across the change stores nothing, apart from the short window each flush
-/// has of its own (`ariadne_core::cached`).
+/// has of its own (`tadoru_core::cached`).
 ///
 /// Nothing is published where nothing changed. An entry written in another order in the file is
 /// the same entry, and the longest match does not read the order. A list that differs only in a
@@ -344,7 +344,7 @@ mod tests {
     fn filled(names: &[&str]) -> DnsService {
         let service = DnsService::new();
         for name in names {
-            let set = ariadne_core::RecordSet::new(vec![Record {
+            let set = tadoru_core::RecordSet::new(vec![Record {
                 name: Name::from_text(name).unwrap(),
                 class: Class::IN,
                 ttl: Ttl::new(300).unwrap(),
@@ -354,7 +354,7 @@ mod tests {
             service.cache().insert(
                 service.cache_generation(),
                 set,
-                ariadne_core::Kept::UNCHECKED,
+                tadoru_core::Kept::UNCHECKED,
                 Instant::now(),
             );
         }
@@ -362,7 +362,7 @@ mod tests {
     }
 
     fn cached(service: &DnsService, name: &str) -> bool {
-        let key = ariadne_core::CacheKey::new(
+        let key = tadoru_core::CacheKey::new(
             Name::from_text(name).unwrap(),
             Class::IN,
             service.cache_generation(),

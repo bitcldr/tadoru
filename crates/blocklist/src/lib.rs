@@ -108,7 +108,7 @@ impl BlocklistError {
     ///
     /// The reader counts a bad line rather than reporting it, so this is for the paths where
     /// somebody is waiting for an answer: a configuration file and
-    /// `ariadne blocklist import`.
+    /// `tadoru blocklist import`.
     pub fn name(text: &[u8]) -> Result<Name, Self> {
         Name::new(text).map_err(|problem| Self::Name {
             text: String::from_utf8_lossy(text).into_owned(),

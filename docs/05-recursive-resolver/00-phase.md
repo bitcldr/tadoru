@@ -1,6 +1,6 @@
 # Phase 05: Recursive Resolver
 
-Milestone: [05 Recursive resolver](https://github.com/bitcldr/ariadne/milestone/5).
+Milestone: [05 Recursive resolver](https://github.com/bitcldr/tadoru/milestone/5).
 
 ## Goal
 
@@ -9,7 +9,7 @@ are DNSSEC-aware from the start (ADR-009), even though validation lands in phase
 
 ## Exit criteria
 
-- With forwarders removed, Ariadne resolves arbitrary public names by walking from the
+- With forwarders removed, Tadoru resolves arbitrary public names by walking from the
   root.
 - QNAME minimization and 0x20 case randomization observable in packet captures.
 - Recursion ACL denies by default; only allowed networks can recurse.

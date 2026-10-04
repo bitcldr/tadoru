@@ -10,10 +10,10 @@ use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
-use ariadne_core::{RecordSet, Validation};
 use dns_proto::{Class, Message, Name, Question, RData, Rcode, Record, RecordType, Ttl};
 use metrics::counter;
 use rand::seq::SliceRandom;
+use tadoru_core::{RecordSet, Validation};
 use tokio::time::Instant as Deadline;
 
 use crate::chain::Chain;

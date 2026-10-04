@@ -82,7 +82,7 @@ pub struct ApiState {
     /// build with no task behind it, and the switch exists whether or not anything is keeping a
     /// list current. `pipeline` holds the other end of the same pointer
     /// (`04-blocking-responses.md`).
-    pub switch: Arc<arc_swap::ArcSwap<ariadne_core::Switch>>,
+    pub switch: Arc<arc_swap::ArcSwap<tadoru_core::Switch>>,
     /// The channel to the task that browses and flushes the cache (`06-advanced-cache/04-cache-api.md`).
     ///
     /// `None` where nothing answers it, which is a build of the API without the query path behind
@@ -92,22 +92,22 @@ pub struct ApiState {
     /// Which routes answer without the DNSSEC signatures, from the probe of the last reload
     /// (`07-dnssec-validation/01-chain-of-trust.md`). `None` where nothing probes at all, which is
     /// every test that builds this state by hand.
-    pub signatures: Option<Arc<ariadne_core::Signatures>>,
+    pub signatures: Option<Arc<tadoru_core::Signatures>>,
     /// How far the wall clock is trusted, for the `clock` object of the health report
     /// (`07-dnssec-validation/05-clock-sanity-gate.md`). The report reads atomics and no file, so
     /// the object adds no file read to a route that needs no credential. `None` where the state is
     /// built by hand.
-    pub clock: Option<Arc<ariadne_core::ClockGate>>,
+    pub clock: Option<Arc<tadoru_core::ClockGate>>,
     /// The negative trust anchors that a probe lifted, which the NTA task publishes. Empty where
     /// nothing probes, and then an entry reads as `active` or `waiting` on its clock.
-    pub lifted: Arc<arc_swap::ArcSwap<std::collections::HashSet<ariadne_core::NegativeAnchor>>>,
+    pub lifted: Arc<arc_swap::ArcSwap<std::collections::HashSet<tadoru_core::NegativeAnchor>>>,
     /// What the anchor task last knew about the root keys, which it publishes after each refresh.
     /// `None` where the state is built by hand, and then the `anchors` object is absent.
-    pub anchors: Option<Arc<arc_swap::ArcSwap<ariadne_core::AnchorReport>>>,
+    pub anchors: Option<Arc<arc_swap::ArcSwap<tadoru_core::AnchorReport>>>,
     /// What the listener set knows about each certificate of the TLS listeners, which it writes at
     /// each revision and each hourly read (`08-encrypted-transports/01-dot.md`). `None` where the
     /// state is built by hand, and then the `certificates` list is absent.
-    pub certificates: Option<Arc<arc_swap::ArcSwap<Vec<ariadne_core::CertificateReport>>>>,
+    pub certificates: Option<Arc<arc_swap::ArcSwap<Vec<tadoru_core::CertificateReport>>>>,
 }
 
 /// The two things a report about blocking reads, both without a lock.
@@ -215,7 +215,7 @@ pub const WRITE_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(20
 /// reaches it. The extension only exists on a connection whose uid the accept loop
 /// already accepted, so a handler that finds one is holding a decision and not a claim.
 ///
-/// What it is for is the command line. `ariadne config apply` cannot take the state
+/// What it is for is the command line. `tadoru config apply` cannot take the state
 /// root's lock while a server holds it, so it asks the server instead, and the uid the
 /// server runs as is the one uid that could already do the same thing offline
 /// (`06-config-cli.md`).
@@ -291,7 +291,7 @@ pub async fn serve(runtime_dir: &std::path::Path, state: ApiState) -> std::io::R
 /// A socket that is bound and not yet serving.
 ///
 /// Two steps rather than one, so a caller can bind before it says the server is
-/// ready. Binding inside `serve` meant the start logged "ariadne started" and then
+/// ready. Binding inside `serve` meant the start logged "tadoru started" and then
 /// found the socket taken, which is a readiness message for a server that is about
 /// to stop. Found by review.
 #[derive(Debug)]
@@ -566,7 +566,7 @@ pub fn refuse_tcp_without_authentication(address: std::net::SocketAddr) -> Strin
 #[cfg(test)]
 #[allow(clippy::unwrap_used, clippy::expect_used)]
 pub(crate) mod testing {
-    use ariadne_core::Secret;
+    use tadoru_core::Secret;
 
     use super::*;
 
@@ -583,7 +583,7 @@ pub(crate) mod testing {
     /// a tenth of a second, so it happens once here rather than per test.
     pub(crate) fn verifier() -> &'static str {
         static REAL: std::sync::LazyLock<String> = std::sync::LazyLock::new(|| {
-            ariadne_core::hash_password(&Secret::new("a long enough passphrase"))
+            tadoru_core::hash_password(&Secret::new("a long enough passphrase"))
                 .expect("this build can hash a password")
         });
         &REAL
@@ -638,7 +638,7 @@ pub(crate) mod testing {
             queries: None,
             query_log: None,
             blocking: None,
-            switch: Arc::new(arc_swap::ArcSwap::from_pointee(ariadne_core::Switch::On)),
+            switch: Arc::new(arc_swap::ArcSwap::from_pointee(tadoru_core::Switch::On)),
             cache: None,
             signatures: None,
             clock: None,
@@ -653,13 +653,13 @@ pub(crate) mod testing {
     /// acts as them. The directory is returned because dropping it deletes
     /// everything.
     pub(crate) fn served() -> (tempfile::TempDir, ApiState, Arc<ConfigManager>, String) {
-        served_as(ariadne_core::Role::Admin)
+        served_as(tadoru_core::Role::Admin)
     }
 
     /// The same, with a caller of the role given. The query log's writer is
     /// stopped, which flushes the rows it was given.
     pub(crate) fn served_as(
-        role: ariadne_core::Role,
+        role: tadoru_core::Role,
     ) -> (tempfile::TempDir, ApiState, Arc<ConfigManager>, String) {
         let (dir, state, manager, token, writer) = served_with_writer(role);
         drop(writer);
@@ -671,7 +671,7 @@ pub(crate) mod testing {
     /// For a test about a redaction, which goes **through** the writer thread and
     /// needs it running.
     pub(crate) fn served_with_writer(
-        role: ariadne_core::Role,
+        role: tadoru_core::Role,
     ) -> (
         tempfile::TempDir,
         ApiState,
@@ -706,7 +706,7 @@ pub(crate) mod testing {
         store
             .create_account(
                 "keeper",
-                ariadne_core::Role::Admin,
+                tadoru_core::Role::Admin,
                 None,
                 Some(verifier()),
                 &by,
@@ -720,13 +720,13 @@ pub(crate) mod testing {
         // A known token, so a test can send one without being handed it. Its
         // secret is written here and its hash is what the store keeps, which is
         // the same path a real token takes.
-        let presented = ariadne_core::Presented::parse(TOKEN).expect("a token");
-        let whole = ariadne_core::Secret::new(TOKEN);
+        let presented = tadoru_core::Presented::parse(TOKEN).expect("a token");
+        let whole = tadoru_core::Secret::new(TOKEN);
         store
             .put_token(
                 &state::Token {
                     id: presented.id,
-                    verifier: ariadne_core::hash_token(&presented.secret),
+                    verifier: tadoru_core::hash_token(&presented.secret),
                     kind: state::TokenKind::Api,
                     label: Some(String::from("the test's own")),
                     account: Some(tester.id.clone()),
@@ -791,7 +791,7 @@ pub(crate) mod testing {
             query_log: Some(telemetry.log.clone()),
             blocking: None,
             queries: Some(Arc::new(telemetry.store)),
-            switch: Arc::new(arc_swap::ArcSwap::from_pointee(ariadne_core::Switch::On)),
+            switch: Arc::new(arc_swap::ArcSwap::from_pointee(tadoru_core::Switch::On)),
             cache: None,
             signatures: None,
             clock: None,
@@ -839,7 +839,7 @@ mod tests {
 
     /// A local caller reaches the configuration and gets nowhere near the accounts.
     ///
-    /// The whole point of the uid path is `ariadne config apply` against a running
+    /// The whole point of the uid path is `tadoru config apply` against a running
     /// server. Making it an administrator would hand every process in the service uid
     /// the account routes for a workflow that does not need them.
     #[tokio::test]

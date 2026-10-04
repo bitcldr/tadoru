@@ -1,6 +1,6 @@
 # The outbound network
 
-Tracked in [#54](https://github.com/bitcldr/ariadne/issues/54).
+Tracked in [#54](https://github.com/bitcldr/tadoru/issues/54).
 
 ## What
 

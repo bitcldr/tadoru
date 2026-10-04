@@ -21,7 +21,7 @@ RATE=120000
 CLIENTS=8
 THREADS=8
 OUTSTANDING=512
-SCRATCH="${TMPDIR:-/tmp}/ariadne-bench"
+SCRATCH="${TMPDIR:-/tmp}/tadoru-bench"
 OUT="$SCRATCH/flamegraph.svg"
 PID=""
 
@@ -34,7 +34,7 @@ Usage: profile.sh [options]
   --load NAME         hot, mixed or blocked. Default hot
   --duration N        Seconds to profile, which is also the load length. Default 60
   --rate N            Queries a second to offer. Default 120000
-  --scratch DIR       Where the query files are. Default $TMPDIR/ariadne-bench
+  --scratch DIR       Where the query files are. Default $TMPDIR/tadoru-bench
   --out PATH          Where the flame graph goes. Default $SCRATCH/flamegraph.svg
 EOF
 }
@@ -98,7 +98,7 @@ if [ -z "$PID" ]; then
 	if [ -f "$SCRATCH/under-test.pid" ]; then
 		PID=$(cat "$SCRATCH/under-test.pid")
 	else
-		PID=$(pgrep -f 'ariadne' | head -1) || true
+		PID=$(pgrep -f 'tadoru' | head -1) || true
 	fi
 fi
 [ -n "$PID" ] || die "no server process found. Pass --pid"

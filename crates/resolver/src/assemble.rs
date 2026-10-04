@@ -10,11 +10,11 @@
 
 use std::time::{Instant, SystemTime};
 
-use ariadne_core::{
-    CacheKey, Generation, NegativeAnchors, Prefetch, RecordSet, Validation, Value, Via,
-};
 use cache::{Cache, Freshness};
 use dns_proto::{Class, Name, Question, RData, Rcode, Record, RecordType, Ttl};
+use tadoru_core::{
+    CacheKey, Generation, NegativeAnchors, Prefetch, RecordSet, Validation, Value, Via,
+};
 
 use crate::delegations::Delegations;
 use crate::synthesis::{self, Synthesis, Wildcard};
@@ -41,7 +41,7 @@ pub struct CachedAnswer {
     /// The answer that failed validation, where the entry read is the failure entry of one. Every
     /// reader takes this answer as a failure, and a client with CD set reads what it holds
     /// (RFC 4035 section 3.2.2, `07-dnssec-validation/01-chain-of-trust.md`).
-    pub held: Option<Box<ariadne_core::BadAnswer>>,
+    pub held: Option<Box<tadoru_core::BadAnswer>>,
     /// Whether this read claimed the one prefetch of a link's life, so the caller refreshes the
     /// question (`06-advanced-cache/02-prefetch.md`). Only a read given a rule claims.
     pub claimed: bool,
@@ -405,7 +405,7 @@ fn lookup(
                     records: Vec::new(),
                     authorities: Vec::new(),
                     freshness,
-                    held: Some(Box::new(ariadne_core::BadAnswer {
+                    held: Some(Box::new(tadoru_core::BadAnswer {
                         rcode: bad.rcode,
                         answers: bad
                             .answers
@@ -674,7 +674,7 @@ fn from_spans(
 /// The authority section of a cached denial: its SOA, and the proof it arrived with. Every record
 /// carries the lifetime left of the entry, so a downstream cache keeps none of it longer than this
 /// one (`07-dnssec-validation/01-chain-of-trust.md`).
-fn proof_of(denial: &ariadne_core::Denial, ttl: Ttl) -> Vec<Record<'static>> {
+fn proof_of(denial: &tadoru_core::Denial, ttl: Ttl) -> Vec<Record<'static>> {
     let mut records = vec![with_ttl(denial.soa.clone(), ttl)];
     records.extend(
         denial
@@ -696,11 +696,11 @@ fn with_ttl(mut record: Record<'static>, ttl: Ttl) -> Record<'static> {
 #[allow(clippy::unwrap_used, clippy::expect_used)]
 mod tests {
     use super::*;
-    use ariadne_core::{Kept, RecordSet};
     use cache::TtlLimits;
     use dns_proto::{Class, Name, Ttl};
     use std::net::Ipv4Addr;
     use std::time::Duration;
+    use tadoru_core::{Kept, RecordSet};
 
     /// The wall clock a stale read judges a signature against.
     const WALL: u32 = 1_790_000_000;
@@ -781,11 +781,11 @@ mod tests {
     fn deny(cache: &Cache, wire: &[u8], rtype: Option<RecordType>, ttl: u32, now: Instant) {
         assert!(cache.deny(
             Generation::INITIAL,
-            &ariadne_core::NegativeAnswer {
+            &tadoru_core::NegativeAnswer {
                 name: name(wire),
                 class: Class::IN,
                 rtype,
-                denial: ariadne_core::Denial::new(soa_record(3_600)),
+                denial: tadoru_core::Denial::new(soa_record(3_600)),
                 ttl: Ttl::new(ttl).unwrap(),
             },
             Kept::UNCHECKED,
@@ -799,7 +799,7 @@ mod tests {
     fn a_cached_answer_carries_the_weakest_state_of_its_links() {
         let now = Instant::now();
         let cache = cache();
-        let insecure = ariadne_core::Validation::Insecure(ariadne_core::Unsigned::Proved);
+        let insecure = tadoru_core::Validation::Insecure(tadoru_core::Unsigned::Proved);
         let alias_set = RecordSet::new(vec![alias(WWW, CDN, 300)]).unwrap();
         assert!(cache.insert(
             Generation::INITIAL,
@@ -826,7 +826,7 @@ mod tests {
             RData::Rrsig(rrsig),
         );
         let signed = target.with_signatures(vec![signature]).unwrap();
-        let secure = ariadne_core::Validation::Secure.kept().unwrap();
+        let secure = tadoru_core::Validation::Secure.kept().unwrap();
         assert!(cache.insert(Generation::INITIAL, signed, secure, now));
 
         let through = assemble(
@@ -848,7 +848,7 @@ mod tests {
             now,
         )
         .expect("the address");
-        assert_eq!(direct.validation, ariadne_core::Validation::Secure);
+        assert_eq!(direct.validation, tadoru_core::Validation::Secure);
     }
 
     /// The late counter's walk: a positive, eligible link past its time to live, asked for in its
@@ -1631,10 +1631,10 @@ mod tests {
     /// `07-dnssec-validation/03-denial-of-existence.md`).
     mod aggressive {
         use super::*;
-        use ariadne_core::{NegativeAnchor, NegativeAnchors, Via};
         use cache::Fill;
         use dns_proto::{Algorithm, Nsec, Rrsig, Soa, TypeBitmap};
         use std::time::SystemTime;
+        use tadoru_core::{NegativeAnchor, NegativeAnchors, Via};
 
         const DAY: u32 = 86_400;
 
@@ -2166,14 +2166,14 @@ mod tests {
                 "z.example.com",
                 &[RecordType::SOA, RecordType::NS],
             );
-            let evidence = ariadne_core::Evidence::new(vec![gap], signatures).unwrap();
-            let denial = ariadne_core::Denial::new(record)
+            let evidence = tadoru_core::Evidence::new(vec![gap], signatures).unwrap();
+            let denial = tadoru_core::Denial::new(record)
                 .with_evidence(evidence)
                 .unwrap();
             let kept = Validation::Secure.kept().unwrap();
             assert!(cache.deny(
                 Generation::INITIAL,
-                &ariadne_core::NegativeAnswer {
+                &tadoru_core::NegativeAnswer {
                     name: text("foo.example.com"),
                     class: Class::IN,
                     rtype: None,
@@ -2230,7 +2230,7 @@ mod tests {
                     .collect(),
             )
             .unwrap();
-            let sent = ariadne_core::Evidence::new(vec![span], vec![]).unwrap();
+            let sent = tadoru_core::Evidence::new(vec![span], vec![]).unwrap();
             let longer = text("a.b.foo.example.com");
             assert!(
                 crate::denial::plan(

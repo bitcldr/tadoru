@@ -1,6 +1,6 @@
 # TCP Transport
 
-Tracked in [#7](https://github.com/bitcldr/ariadne/issues/7).
+Tracked in [#7](https://github.com/bitcldr/tadoru/issues/7).
 
 ## What
 

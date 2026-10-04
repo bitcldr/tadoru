@@ -1,6 +1,6 @@
 # Reverse and Suffix Forwarding
 
-Tracked in [#43](https://github.com/bitcldr/ariadne/issues/43).
+Tracked in [#43](https://github.com/bitcldr/tadoru/issues/43).
 
 ## What
 
@@ -21,7 +21,7 @@ house whose devices have names and a house where they have addresses.
 
 The reverse direction is the one people notice. Every tool that prints a name for an
 address asks a PTR question. A network where those all fail is harder to read than it was
-before Ariadne arrived.
+before Tadoru arrived.
 
 ## Spec
 
@@ -112,7 +112,7 @@ it, through request coalescing. So it waits out the deadline rather than multipl
 review.
 
 What no check catches is a loop with one end elsewhere: a router that forwards `home.lan` back to
-Ariadne, or a NAT rule that sends this server's own query back to it. The log says a forwarder timed
+Tadoru, or a NAT rule that sends this server's own query back to it. The log says a forwarder timed
 out, and the manual page says to look at the router.
 
 Two spellings of one endpoint are one endpoint. `SocketAddr` equality reads a scope id and a flow

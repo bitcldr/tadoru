@@ -3,21 +3,21 @@
 One archive holds the state root: the generation store, the databases, the secrets, and a
 manifest with a checksum for every file.
 
-`ariadne backup` works whether or not the server is running. A restore needs it stopped,
+`tadoru backup` works whether or not the server is running. A restore needs it stopped,
 because a restore replaces the files the server is reading.
 
 ```bash
 # Write an archive. The passphrase encrypts the secrets and is not stored.
-ariadne backup --data-dir ./data --output ariadne-backup.tar.gz \
+tadoru backup --data-dir ./data --output tadoru-backup.tar.gz \
   --passphrase-file ./passphrase
 
 # Say what a restore will replace and what it will delete, and replace nothing.
 # The same passphrase as the real one, or the two see different files.
-ariadne restore ariadne-backup.tar.gz --data-dir ./data \
+tadoru restore tadoru-backup.tar.gz --data-dir ./data \
   --passphrase-file ./passphrase
 
 # Do it.
-ariadne restore ariadne-backup.tar.gz --data-dir ./data \
+tadoru restore tadoru-backup.tar.gz --data-dir ./data \
   --passphrase-file ./passphrase --yes
 ```
 

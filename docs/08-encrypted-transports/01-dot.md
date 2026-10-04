@@ -1,6 +1,6 @@
 # DNS over TLS
 
-Tracked in [#65](https://github.com/bitcldr/ariadne/issues/65).
+Tracked in [#65](https://github.com/bitcldr/tadoru/issues/65).
 
 ## What
 
@@ -95,7 +95,7 @@ already has that variant.
 `server` gains `tokio-rustls` as a dependency, with `ring` as its crypto provider (ADR-001). The
 workspace already holds both for the blocklist fetch, so the build gains no new crate.
 
-The binary reads the certificate files (`ariadne/src/certificates.rs`) and `server::tls` turns the
+The binary reads the certificate files (`tadoru/src/certificates.rs`) and `server::tls` turns the
 key it loaded into the configuration, with `server_config`. The split follows who owns the choice.
 The paths are the operator's, and so is the judgement of a file. The versions, the ALPN name, the
 ticketer and the early data are this transport's, and an operator sets none of them. `server`
@@ -221,7 +221,7 @@ entry also names the certificate file, the expiry time, and the refusal of a fai
 The expiry time is the `notAfter` field of the leaf. `x509-parser` reads it (ADR-061), because
 rustls reads the field only to verify a chain and gives it to nobody. `certificates::load` reads it
 beside the other checks, and a leaf it cannot read is refused. The report is
-`ariadne_core::CertificateReport`, in `core` because the binary writes it and the API reads it.
+`tadoru_core::CertificateReport`, in `core` because the binary writes it and the API reads it.
 The listener set writes it at each commit and each hourly read.
 
 Three metrics:
@@ -369,9 +369,9 @@ packaging test, which holds `LimitNOFILE` to four listening addresses, now count
       schema, so `manual/api.md` is regenerated in that commit too. Until the listener task lands, the preflight of the
       binary refuses a non-empty `tls_listen`. A setting the server accepts is never one it
       ignores. The listener task removes that refusal.
-- [x] `ariadne/src/certificates.rs` loads and checks the files, with a test for each of the five
+- [x] `tadoru/src/certificates.rs` loads and checks the files, with a test for each of the five
       refusals. Fixtures with a 2047-bit and a 2048-bit RSA key hold the boundary of the fifth.
-      The test certificates come from `ariadne/tests/fixtures/tls/make.sh`, which the tests run
+      The test certificates come from `tadoru/tests/fixtures/tls/make.sh`, which the tests run
       once per test run into a temporary directory. The plan was PEM files made once and
       committed, but a committed private key trips the secret scanner, so no key is in the
       repository. The tests need OpenSSL 3 and python3.  The
@@ -387,10 +387,10 @@ packaging test, which holds `LimitNOFILE` to four listening addresses, now count
       and one listener slot. Five more hold the ALPN refusal and the resumption. They
       also hold the close that waits for the client, the drop at the end of the second, and the
       flush of the writer. The certificate of these tests comes
-      from rcgen in the test rather than from a file. The fixture files of `ariadne/tests/` are
+      from rcgen in the test rather than from a file. The fixture files of `tadoru/tests/` are
       not in this crate, and a transport test wants a handshake rather than a file. `tcp::accept_loop` is the shared accept loop that this task took out of
       `tcp::serve_bound`.
-- [x] The listener set of `ariadne/src/listeners.rs` binds `tls_listen` in the preflight and
+- [x] The listener set of `tadoru/src/listeners.rs` binds `tls_listen` in the preflight and
       serves it after the revision publishes. The interim refusal of `tls_listen` is gone. The
       preflight builds the TLS configuration where the files changed, and the commit stores it in
       the one pointer that every TLS listener reads. A revision with the same files builds
@@ -414,7 +414,7 @@ packaging test, which holds `LimitNOFILE` to four listening addresses, now count
       running one. A second test holds that a reload of a revision that left stores nothing. A
       failed reload is a warning for now. The health entry of the next task reports it.
 - [x] The health entry and the three metrics. Tests hold each state at its boundary
-      (`ariadne_core::certificate`), the JSON of an entry (`api`), the report through a commit, a
+      (`tadoru_core::certificate`), the JSON of an entry (`api`), the report through a commit, a
       refused reload and a revision without files (`listeners.rs`), the expiry read of the leaf
       (`certificates.rs`), and each reason of a failed handshake (`tls.rs`).
 - [x] The packaging test counts a TLS address among its four. It computes the cost of a TLS
@@ -423,7 +423,7 @@ packaging test, which holds `LimitNOFILE` to four listening addresses, now count
 - [x] A new manual page, `manual/encrypted-dns.md`. It holds the four entries, a certbot example and
       the router forward of port 853. It also says what an open encrypted listener answers to a
       stranger. The page goes in both tables that list manual pages. certbot leaves its key at
-      0600 for root, under directories at 0700, so the page grants the `ariadne` group read of the
+      0600 for root, under directories at 0700, so the page grants the `tadoru` group read of the
       key and a way through the two directories. A container mounts the directory read-only and
       gets that group with `--group-add`.
 - [x] `docs/00-project/03-rfc-index.md`: RFC 7858 moved to `partial` with the first answer a

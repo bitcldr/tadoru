@@ -1,6 +1,6 @@
 # DNS over HTTPS
 
-Tracked in [#66](https://github.com/bitcldr/ariadne/issues/66).
+Tracked in [#66](https://github.com/bitcldr/tadoru/issues/66).
 
 ## What
 
@@ -148,7 +148,7 @@ can connect, so whoever connects is the proxy.
 A Unix domain socket needs no port and no firewall rule. The proxy and the server sit on one
 machine in most homelabs. The kernel then decides who connects, through the file mode.
 
-The socket is `doh.sock` in the runtime root (`/run/ariadne` on Linux and in Docker), beside
+The socket is `doh.sock` in the runtime root (`/run/tadoru` on Linux and in Docker), beside
 `api.sock`. A fixed name in a fixed place keeps a path out of the configuration. It is a
 different file from `api.sock`, so a proxy that reaches DNS does not reach the management API.
 
@@ -468,7 +468,7 @@ packaging test counts an address of `https_listen` and `http_listen` among its f
       queue of connections cannot hang the preflight. `serve_socket_bound` holds the cap of 1000
       connections and counts no client, because every peer is the proxy. Review found the window
       before the mode, the blocking probe and a removal of whatever stood at the private name.
-- [x] The listener set of `ariadne/src/listeners.rs` binds every HTTP listener in the preflight
+- [x] The listener set of `tadoru/src/listeners.rs` binds every HTTP listener in the preflight
       and serves it after the revision publishes. The interim refusal of the three settings is
       gone. A certificate builds two configurations, one per transport, which differ in ALPN and
       keep their own ticket keys, and a change of files stores both, at a revision and at the
@@ -491,9 +491,9 @@ packaging test counts an address of `https_listen` and `http_listen` among its f
       does in `01-dot.md`. Every rule of the Spec section binds a server, and every one of them
       landed, but the rules for a client did not. Feature 04 builds that client and moves the row
       to `done`. RFC 9113 and RFC 9111 gained rows at `partial`, and this file owns them. Of RFC
-      9113, Ariadne owns the HTTP/2 limits of "The connection" above, and hyper implements the
+      9113, Tadoru owns the HTTP/2 limits of "The connection" above, and hyper implements the
       protocol.
-      Of RFC 9111, Ariadne sends an explicit freshness lifetime (section 4.2) with `private`
+      Of RFC 9111, Tadoru sends an explicit freshness lifetime (section 4.2) with `private`
       (section 5.2.2.7), and holds no HTTP cache. The RFC 4648 row of phase 07 adds phase 08,
       for the strict base64url decoder of section 5 in `request.rs`. It stays at `partial`,
       because the code implements the encodings it needs, and not every part of the RFC.
@@ -532,7 +532,7 @@ dig +https @dns.example.net example.com A
 kdig +https=/dns-query @192.168.1.2 example.com A
 ```
 
-**Behind a proxy.** Caddy with `reverse_proxy unix//run/ariadne/doh.sock` serves the URL. The
+**Behind a proxy.** Caddy with `reverse_proxy unix//run/tadoru/doh.sock` serves the URL. The
 query log shows the address of the client, not the address of Caddy.
 
 ## References
