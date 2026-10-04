@@ -15,6 +15,9 @@ path = "src/main.rs"
 
 [dependencies]
 server.workspace = true
+# The ACME client: the HTTP-01 responder that the listeners bind, and later the order task that the
+# binary spawns (`08-encrypted-transports/06-acme.md`).
+acme.workspace = true
 pipeline.workspace = true
 cache.workspace = true
 clap.workspace = true
