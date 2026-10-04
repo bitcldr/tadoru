@@ -24,6 +24,7 @@ tadoru/
 │   ├── state/        # SQLite stores: control, auth, leases, telemetry. Concrete types, one per concern.
 │   ├── pipeline/     # Transport-neutral request pipeline (the DnsService). Policy, blocking, routing.
 │   ├── server/       # Transport adapters only: UDP/TCP/DoT/DoH/DoQ + PROXY protocol -> DnsService.
+│   ├── acme/         # ACME client: gets and renews the listeners' certificate. Off the query path.
 │   ├── cluster/      # Replication: config generations, primary/secondary, gossip purge hints.
 │   ├── dhcpd/        # DHCP engine: scopes, leases. Emits DNS updates through a coordinator, not into zone directly.
 │   └── api/          # HTTP API (axum). Maps DTOs to control-plane commands. Never writes files or databases directly.
@@ -75,6 +76,12 @@ Dependency rules that prevent cycles (from external review):
   on `blocklist-sources`, which was written for the reporting route and claimed too much: review found
   it one slice later. The rule that matters is ADR-029's, and it is unchanged. Nothing on the query
   path depends on `blocklist-sources`: `pipeline` depends on `blocklist` and never on `api`.
+- `acme` gets and renews the certificate of the encrypted listeners (RFC 8555). It depends on
+  `config`, for the checked node configuration, and on `tadoru-core`, for the clock gate. It does
+  not depend on `server`, and `server` does not depend on it: the binary hands the certificate
+  that `acme` writes to the listeners. Nothing on the query path depends on it. Its protocol part
+  (`jws.rs`, `der.rs`, `order.rs`) has no IO, in the shape of ADR-044
+  (`08-encrypted-transports/06-acme.md`).
 - `blocklist-sources` is the impure half: the HTTPS client, the file reader and the refresh
   timer. It depends on `blocklist` and on `config`, and nothing on the query path depends on
   it. The binary spawns its task and hands the query path the pointer that task writes to

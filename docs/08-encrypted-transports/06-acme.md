@@ -542,7 +542,7 @@ after. It brings wildcard names and the client name of `01-dot.md`.
 
 ## Tasks
 
-- [ ] Create `crates/acme/` with its description, and add it to the crate map and rules of
+- [x] Create `crates/acme/` with its description, and add it to the crate map and rules of
       `docs/00-project/01-architecture.md`. A build of the workspace proves the crate graph.
 - [ ] `jws.rs`: base64url, the JWK of a P-256 key, the RFC 7638 thumbprint, and the flattened JWS.
       A test holds the thumbprint of a fixed key against a literal that `openssl` and `jq` made.
