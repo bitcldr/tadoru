@@ -505,6 +505,40 @@ The `protocol` label reads `tls`, `https` or `quic` for the encrypted upstreams.
 `dns_upstream_handshakes_total` counts each handshake. A DoT or DoH handshake that resumed an
 earlier session counts with `resumed="true"`, and a DoQ handshake counts with `resumed="unknown"`.
 
+## Padding
+
+Encryption hides the bytes of a message, but not their number. A long name makes a long query, and
+a large answer makes a long reply, so the length alone tells an observer much about the name. The
+server pads its messages to a few fixed sizes, so many names share one size. There is no setting
+for it.
+
+- An answer over DoT, DoH or DoQ grows to a multiple of 468 octets, when the query carries an
+  OPT record, which most clients send. DoT has one exception, in the next item. The refusal a
+  client gets when it passes its rate limit grows the same way.
+- Over DoT, the answer grows only up to the size the client said it can take, such as 1232
+  octets. A larger answer goes out whole and unpadded.
+- Over DoQ, the packets that the server sends after the handshake grow to the largest size the
+  path takes, at least about 1200 octets. So an answer to a query without an OPT record is padded
+  too. An acknowledgement alone grows as well. A packet that only probes for a lost packet stays
+  short.
+- A query that the server sends to an encrypted forwarder grows to a multiple of 128 octets.
+- Plain DNS on port 53, over UDP or TCP, is never padded. Padding there hides nothing, because
+  anybody on the path reads the whole message.
+
+`dns_padded_responses_total` counts the answers that carry the padding option, by `transport`.
+Compare it with `dns_responses_total` for `tls` and `https`. A large gap means, most often, that
+some clients send no OPT record, and their answers go out unpadded. Over DoT, an answer larger
+than the size the client can take adds to the gap too. For `quic` the gap means less, because the
+packets of those answers are padded anyway.
+
+To see the padding, ask over DoT with dig 9.18 or later:
+
+```console
+$ dig +tls +padding=128 @192.168.1.2 example.com A
+```
+
+The OPT pseudosection of the answer shows the padding option and its length.
+
 ## What a stranger gets
 
 With `encrypted_allow_recursion` open to everybody, anybody who finds the address and the name can
