@@ -9,6 +9,7 @@ description = "Gets and renews the certificate of the encrypted listeners from a
 # ECDSA P-256 keys, the ES256 signature and SHA-256 (ADR-001 names ring for crypto primitives).
 ring.workspace = true
 # The bodies of the requests and of the answers are JSON (RFC 8555 section 6.2).
+serde.workspace = true
 serde_json.workspace = true
 thiserror.workspace = true
 

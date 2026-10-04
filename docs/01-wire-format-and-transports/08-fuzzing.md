@@ -68,6 +68,7 @@ poisons whatever caches the value downstream.
 | `step_read`     | `Step::read` on a reply, with the kind of query and the zone asked chosen by the first byte. A referral goes strictly deeper with in-bailiwick glue alone. Every other outcome holds records inside the zone asked, and the alias count stays inside the bound | done |
 | `signature_check` | The DNSSEC check on a reply, at a time from the first four bytes. It never panics. No set passes `per_set` crypto calls, and no resolution passes `calls` or `failures` (`07-dnssec-validation/02-signature-validation.md`) | done |
 | `plan_denial` | The planner of NSEC and NSEC3 proofs, with the claim from the first byte and the evidence from a reply. It never panics, names three sets at most, and never passes the hash bound (`07-dnssec-validation/03-denial-of-existence.md`) | done |
+| `order_step` | The ACME order machine, fed any list of answers: status, nonce, location, `Retry-After` and body. It never panics, never waits past a minute, asks to serve only a base64url token for a name of the order, and fails every step after it ended (`08-encrypted-transports/06-acme.md`) | done |
 | `certificate_read` | The reader of an issued certificate in `acme`: the serial number, the two dates and the Authority Key Identifier. It never panics, a date it reads lies between 1950 and 9999, and a field it reads is a slice of the input (`08-encrypted-transports/06-acme.md`) | done |
 
 The targets live with the crate they fuzz: `crates/dns-proto/fuzz/` for the
