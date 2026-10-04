@@ -19,7 +19,7 @@ tadoru/
 │   ├── blocklist/    # Compiles lists, entries and pattern rules into what a query is tested against. Pure. Fuzzable.
 │   ├── blocklist-sources/ # Fetches a source and keeps the sets current: HTTPS, files, the timer.
 │   ├── zone/         # Authoritative engine: compiles a master file, then answers from it. Pure. Fuzzable.
-│   ├── resolver/     # Recursive iteration, forwarders, DNSSEC validation. Depends on cache, never the reverse.
+│   ├── resolver/     # Recursive iteration, forwarders over UDP/TCP/DoT/DoH/DoQ, DNSSEC validation. Depends on cache, never the reverse.
 │   ├── config/       # Config manager: TOML files, watcher, generations, snapshot builder. Sole writer of config.
 │   ├── state/        # SQLite stores: control, auth, leases, telemetry. Concrete types, one per concern.
 │   ├── pipeline/     # Transport-neutral request pipeline (the DnsService). Policy, blocking, routing.
@@ -27,7 +27,7 @@ tadoru/
 │   ├── cluster/      # Replication: config generations, primary/secondary, gossip purge hints.
 │   ├── dhcpd/        # DHCP engine: scopes, leases. Emits DNS updates through a coordinator, not into zone directly.
 │   └── api/          # HTTP API (axum). Maps DTOs to control-plane commands. Never writes files or databases directly.
-└── tadoru/          # Thin binary crate: read bootstrap.toml, wire crates together, CLI subcommands.
+└── tadoru/           # Thin binary crate: read bootstrap.toml, wire crates together, CLI subcommands.
 ```
 
 Crates are created when their phase starts (phase 01 creates dns-proto, core,
@@ -38,6 +38,10 @@ Dependency rules that prevent cycles (from external review):
 
 - Cache keys and results live in `core`, so `resolver` depends on `cache` and never the
   reverse.
+- `resolver` holds the client side of the encrypted transports, and `server` the listener side.
+  Neither depends on the other. `resolver` reads no file: the binary reads the trust store of the
+  machine and hands the roots to `resolver::TlsClients`
+  (`08-encrypted-transports/04-encrypted-forwarders.md`).
 - `zone` takes master file text and answers from what it compiled. It never opens a file
   or a database. `config` reads the two files of a zone and compiles them while it checks a
   generation. The query path then holds zones that already parsed
