@@ -1,6 +1,6 @@
 # Phase 16: Ops Polish and Stretch Goals
 
-Milestone: [16 Ops polish and stretch goals](https://github.com/bitcldr/tadoru/milestone/16).
+Milestone: [16 Ops polish and stretch goals](https://github.com/bitcldr/tadoru/milestone/16). Its checklist is tracked in [#145](https://github.com/bitcldr/tadoru/issues/145).
 
 ## Goal
 
@@ -8,10 +8,10 @@ Round out operational features and take on the deferred learning projects.
 
 ## Exit criteria
 
-- One-line install works on a fresh Raspberry Pi and a fresh macOS machine.
-- Published multi-arch Docker images with health checks.
-- Benchmark results published against the reference server on identical hardware.
-- Raft experiment replicates cluster config behind the existing replication trait.
+- [ ] One-line install works on a fresh Raspberry Pi and a fresh macOS machine.
+- [ ] Published multi-arch Docker images with health checks.
+- [ ] Benchmark results published against the reference server on identical hardware.
+- [ ] Raft experiment replicates cluster config behind the existing replication trait.
 
 ## Features
 

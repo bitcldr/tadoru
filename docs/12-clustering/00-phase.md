@@ -1,6 +1,6 @@
 # Phase 12: Clustering
 
-Milestone: [12 Clustering](https://github.com/bitcldr/tadoru/milestone/12).
+Milestone: [12 Clustering](https://github.com/bitcldr/tadoru/milestone/12). Its checklist is tracked in [#141](https://github.com/bitcldr/tadoru/issues/141).
 
 ## Goal
 
@@ -9,13 +9,13 @@ caches, fast purge propagation.
 
 ## Exit criteria
 
-- Initialize cluster on node A, join node B; cluster-scope settings converge.
-- Node B answers no management request until it holds A's accounts. An API token made
-  on A then works on B, and a browser session from A does not.
-- API write on B transparently proxies to primary A and both nodes reflect it.
-- Promote B to primary while A is down; A rejoins as secondary cleanly.
-- A blocklist change purges relevant cache entries on all nodes within seconds
-  (gossip), and would still converge correctly with gossip disabled (generations).
+- [ ] Initialize cluster on node A, join node B; cluster-scope settings converge.
+- [ ] Node B answers no management request until it holds A's accounts. An API token made
+      on A then works on B, and a browser session from A does not.
+- [ ] API write on B transparently proxies to primary A and both nodes reflect it.
+- [ ] Promote B to primary while A is down; A rejoins as secondary cleanly.
+- [ ] A blocklist change purges relevant cache entries on all nodes within seconds
+      (gossip), and would still converge correctly with gossip disabled (generations).
 
 ## Features
 

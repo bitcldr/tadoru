@@ -1,6 +1,6 @@
 # Phase 15: WASM Plugin System
 
-Milestone: [15 WASM plugin system](https://github.com/bitcldr/tadoru/milestone/15).
+Milestone: [15 WASM plugin system](https://github.com/bitcldr/tadoru/milestone/15). Its checklist is tracked in [#144](https://github.com/bitcldr/tadoru/issues/144).
 
 ## Goal
 
@@ -13,10 +13,10 @@ covers only behavior that configuration genuinely cannot express.
 
 ## Exit criteria
 
-- A plugin written in Rust, compiled to WASM, answers APP record requests.
-- Split horizon plugin: different answers for LAN vs WAN clients.
-- Plugin crash cannot take down the server; CPU/memory limits enforced.
-- Plugins install/update/configure via API.
+- [ ] A plugin written in Rust, compiled to WASM, answers APP record requests.
+- [ ] Split horizon plugin: different answers for LAN vs WAN clients.
+- [ ] Plugin crash cannot take down the server; CPU/memory limits enforced.
+- [ ] Plugins install/update/configure via API.
 
 ## Features
 
