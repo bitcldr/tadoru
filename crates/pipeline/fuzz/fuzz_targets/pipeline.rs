@@ -15,6 +15,10 @@
 //! - A reply on a datagram transport fits the budget the query negotiated.
 //! - A response is never answered, whatever it contains, because answering one
 //!   starts a loop between two servers.
+//! - Only an answer over DoT, DoH or DoQ to a query with an OPT record carries
+//!   padding: one option, last, and to a block of 468 or the ceiling. Where it
+//!   carries none, it had no room for the option, or it took an exit of step 5
+//!   of the padded writer (`08-encrypted-transports/05-padding.md`).
 
 #![no_main]
 
@@ -22,7 +26,7 @@ use std::net::SocketAddr;
 use std::sync::OnceLock;
 use std::time::Instant;
 
-use dns_proto::{Message, MessageKind};
+use dns_proto::{MAX_MESSAGE_LEN, Message, MessageKind, PADDING, Padding};
 use libfuzzer_sys::fuzz_target;
 use pipeline::{DnsService, QueryContext, Response, Transport};
 use tokio::runtime::Runtime;
@@ -41,15 +45,19 @@ fn runtime() -> &'static Runtime {
 
 fuzz_target!(|data: &[u8]| {
     // Three control bytes, then the query. The transport decides whether a
-    // budget applies at all, and the payload size is half of what the budget is
-    // made from, so both come from the input.
+    // budget applies at all and whether the answer is padded, and the payload
+    // size is half of what the budget is made from, so both come from the input.
+    // The first byte modulo 5 picks the transport, so the seeds of 0 and 1 kept
+    // UDP and TCP when the encrypted transports joined.
     if data.len() < 3 {
         return;
     }
-    let transport = if data[0] & 1 == 0 {
-        Transport::Udp
-    } else {
-        Transport::Tcp
+    let transport = match data[0] % 5 {
+        0 => Transport::Udp,
+        1 => Transport::Tcp,
+        2 => Transport::Tls,
+        3 => Transport::Https,
+        _ => Transport::Quic,
     };
     let server_limit = u16::from_be_bytes([data[1], data[2]]);
     let query = &data[3..];
@@ -108,4 +116,51 @@ fuzz_target!(|data: &[u8]| {
             out.len()
         );
     }
+
+    check_padding(&answer, &request, transport, out.len());
 });
+
+/// The padding rules of the module documentation.
+fn check_padding(answer: &Message<'_>, request: &Message<'_>, transport: Transport, len: usize) {
+    let options: Vec<u16> = answer
+        .edns
+        .iter()
+        .flat_map(|edns| edns.options())
+        .map(|(code, _)| code)
+        .collect();
+    let paddings: Vec<usize> = options
+        .iter()
+        .enumerate()
+        .filter(|(_, code)| **code == PADDING)
+        .map(|(index, _)| index)
+        .collect();
+    assert!(paddings.len() <= 1, "two padding options");
+    if let Some(&index) = paddings.first() {
+        assert_eq!(index + 1, options.len(), "the padding option is not last");
+    }
+    let padded = !paddings.is_empty();
+    let ceiling = match (transport, &request.edns) {
+        (Transport::Udp | Transport::Tcp, _) | (_, None) => {
+            assert!(!padded, "padding over {transport:?} or without an OPT record");
+            return;
+        }
+        (Transport::Tls, Some(edns)) => usize::from(edns.effective_payload_size(u16::MAX)),
+        (Transport::Https | Transport::Quic, Some(_)) => MAX_MESSAGE_LEN,
+    };
+    let block = usize::from(Padding::RESPONSE_BLOCK);
+    if padded {
+        assert!(len <= ceiling, "padded to {len} past a ceiling of {ceiling}");
+        assert!(
+            len % block == 0 || len == ceiling,
+            "padded to {len}, neither a block nor the ceiling of {ceiling}"
+        );
+    } else {
+        // No room for the option, or an exit of step 5, which needs a padded
+        // length past offset 16383.
+        let target = (len + 4).div_ceil(block).saturating_mul(block).min(ceiling);
+        assert!(
+            len + 4 > ceiling || target > 16383,
+            "an answer of {len} over {transport:?} went out unpadded under a ceiling of {ceiling}"
+        );
+    }
+}
