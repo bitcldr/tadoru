@@ -444,37 +444,39 @@ one branch more.
 
 ## Tasks
 
-- [ ] `Edns::with_padding(len)`, `pub(crate)`, removes every option of code 12 and appends one with
+- [x] `Edns::with_padding(len)`, `pub(crate)`, removes every option of code 12 and appends one with
       `len` zero octets. A unit test holds the bytes by hand: code 12, the length, the zeros, last
       after an ECS and an EDE option.
-- [ ] `Padding` with `new`, `query`, `response_to` and the two block constants, and `Ceiling`.
+- [x] `Padding` with `new`, `query`, `response_to` and the two block constants, and `Ceiling`.
       A unit test holds the `Ceiling::Advertised` ceiling for an advertised size of 400, of 1232
       and of 4096 octets. It holds 65535 for `Ceiling::MessageLimit`, and `None` for a query with
       no OPT record.
-- [ ] `Message::write_within_padded`, `Padded` and `Written::padded`. Unit tests hold these
+- [x] `Message::write_within_padded`, `Padded` and `Written::padded`. Unit tests hold these
 cases. A short answer goes out at 468. An answer of 466 octets goes out at 936, because the option
 needs 4. An answer between the last block and the ceiling goes out at the ceiling. An answer within
 3 octets of the ceiling goes out with `NoRoom`. A message with no OPT record goes out as
 `write_within` writes it, with `NoOptRecord`.
-- [ ] Unit tests hold that a truncated answer is padded and keeps its records and TC. One case
+- [x] Unit tests hold that a truncated answer is padded and keeps its records and TC. One case
       arrives with TC already set. One case gets TC because step 3 of ADR-055 dropped the EDE
       options. Each pads where 4 octets remain under the ceiling. Each asserts `Padded::Yes`,
       the `Kept` value that the writer returns, and the TC bit.
-- [ ] A unit test holds that an answer whose EDE text step 2 of ADR-055 cut keeps that cut when
+- [x] A unit test holds that an answer whose EDE text step 2 of ADR-055 cut keeps that cut when
       padded, and that its EDE codes stay. It asserts `Padded::Yes` and `Kept::Codes`, with TC
-      set.
-- [ ] Step 5 of the writer, and a regression test of the case it covers. A parsed message of
+      clear, because step 2 of ADR-055 cuts a text and keeps TC clear.
+- [x] Step 5 of the writer, and a regression test of the case it covers. A parsed message of
       16416 octets keeps its OPT record before two additional records, with a compression target
       at offset 16371, under a limit of 16848. The first padding moves that target past offset
       16383. The test holds that the answer goes out padded at 16848 octets, with both records and
       without TC. The case goes into `fuzz/regressions/write_within/` too.
-- [ ] Regression tests of the two other exits of step 5, also in `fuzz/regressions/write_within/`.
+- [x] Regression tests of the two other exits of step 5, also in `fuzz/regressions/write_within/`.
       A message of 16427 octets with a target at offset 16382, under a ceiling of 16431, returns
       `BelowZero`. A message of 65518 octets has its OPT record before two additional records,
       and a target at offset 16371. With a block of 468 and a ceiling of 65535, it returns
-      `Overflow`. A message of 16379 octets has its OPT record before two additional records,
-      and a target at offset 16364. With a block of 468 and a ceiling of 16399, it returns
-      `Missed`. Its bytes, records and TC bit are the ones of the baseline.
+      `Overflow`. A message of 16395 octets has its OPT record before two additional records,
+      and a target at offset 16364. With a block of 468 and a limit of 16415, it returns
+      `Missed`. A probe of it showed three writes with 16, 9 and 16 octets of padding. The input
+      has the shape of the other three inputs, so its numbers differ from the review probe of the
+      Design section.
       Each returns the baseline with every record, and its TC bit.
 - [ ] The `write_within` fuzz target in `crates/dns-proto/fuzz/` also calls
       `write_within_padded`, with a block and a ceiling from two more control bytes. It asserts

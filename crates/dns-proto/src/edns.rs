@@ -34,7 +34,10 @@ mod wire {
 }
 
 /// Bytes of an option header: code and length.
-const OPTION_HEADER_LEN: usize = 4;
+pub(crate) const OPTION_HEADER_LEN: usize = 4;
+
+/// The option code of EDNS Padding (RFC 7830 section 3).
+pub const PADDING: u16 = 12;
 
 /// The EDNS state of one message.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -331,6 +334,41 @@ impl<'a> Edns<'a> {
         })
     }
 
+    /// The same record with no padding option, and every other option in its order. A record
+    /// carries at most one padding option (RFC 7830 section 3), so the writer removes the ones a
+    /// message arrived with before it pads. Public, because a removal cannot give a wrong length.
+    pub fn without_padding(&self) -> Edns<'static> {
+        self.with_padding_of(None)
+    }
+
+    /// The same record with one padding option of `len` zero octets, last, and every other option
+    /// in its order (RFC 7830 section 3, RFC 8467 section 3). `pub(crate)`, so only the writer,
+    /// which knows the final length of the message, can put one in.
+    pub(crate) fn with_padding(&self, len: usize) -> Edns<'static> {
+        self.with_padding_of(Some(len))
+    }
+
+    fn with_padding_of(&self, len: Option<usize>) -> Edns<'static> {
+        let added = len.map_or(0, |len| OPTION_HEADER_LEN + len);
+        let mut options = Vec::with_capacity(self.options.len() + added);
+        for (code, value) in self.options() {
+            if code == PADDING {
+                continue;
+            }
+            push_option(&mut options, code, value);
+        }
+        if let Some(len) = len {
+            push_option(&mut options, PADDING, &vec![0u8; len]);
+        }
+        Edns {
+            payload_size: self.payload_size,
+            version: self.version,
+            dnssec_ok: self.dnssec_ok,
+            options: Cow::Owned(options),
+            kept: self.kept.clone(),
+        }
+    }
+
     /// Take ownership, so the record can outlive the packet it was read from.
     pub fn into_owned(self) -> Edns<'static> {
         Edns {
@@ -413,6 +451,27 @@ mod tests {
         assert_eq!(replaced.client_subnet(), Some(Ok(wider)));
         assert_eq!(replaced.options().count(), 1);
         assert_eq!(replaced.with_client_subnet(None).client_subnet(), None);
+    }
+
+    /// The padding option goes last, after an ECS and an EDE option, as code 12, its length and that
+    /// many zero octets. A second call replaces the first option rather than adding one.
+    #[test]
+    fn a_padding_option_is_written_last_as_the_rfc_draws_it() {
+        let subnet = ClientSubnet::new("192.0.2.77".parse().unwrap(), 24);
+        let edns = Edns::new(1232)
+            .with_client_subnet(Some(&subnet))
+            .with_extended_errors(&[ExtendedError::new(InfoCode::new(6))]);
+        let before = option_bytes(&edns);
+        let padded = edns.with_padding(3).with_padding(5);
+        let mut expected = before.clone();
+        expected.extend_from_slice(&[0x00, 0x0c, 0x00, 0x05, 0, 0, 0, 0, 0]);
+        assert_eq!(option_bytes(&padded), expected);
+        assert_eq!(option_bytes(&padded.without_padding()), before);
+        assert_eq!(
+            padded.extended_errors().count(),
+            1,
+            "the error lost its place"
+        );
     }
 
     /// The options on the wire, as the writer puts them in RDATA.
