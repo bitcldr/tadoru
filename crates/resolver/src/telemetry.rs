@@ -21,6 +21,9 @@ pub const UPSTREAM_QUERIES: &str = "dns_upstream_queries_total";
 /// `resumed`, which says whether the handshake resumed an earlier session.
 pub const UPSTREAM_HANDSHAKES: &str = "dns_upstream_handshakes_total";
 
+/// Connections to encrypted upstreams that are open now. A gauge, labelled by protocol.
+pub const UPSTREAM_CONNECTIONS_OPEN: &str = "dns_upstream_connections_open";
+
 /// Answers accepted from an upstream. Labelled by protocol.
 pub const UPSTREAM_ANSWERS: &str = "dns_upstream_answers_total";
 
