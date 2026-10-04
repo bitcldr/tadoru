@@ -541,7 +541,7 @@ needs 4. An answer between the last block and the ceiling goes out at the ceilin
 - [x] The encrypted forwarders write their queries with `Padding::query()`. A test captures the
       bytes a forwarder sends, and their length is a multiple of 128 (needs the encrypted client
       from file 04).
-- [ ] An encrypted forwarder that gets FORMERR or NOTIMP does not retry without EDNS. A test holds
+- [x] An encrypted forwarder that gets FORMERR or NOTIMP does not retry without EDNS. A test holds
       that the next query goes to the next upstream, with an OPT record (needs the encrypted client
       from file 04).
 - [ ] `manual/encrypted-dns.md` gains a short section on padding. It says which answers are
