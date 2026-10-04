@@ -375,10 +375,20 @@ there. RFC 6891 section 7 forbids an OPT record in the answer to such a query. O
 breaks no rule. On DoQ it is a gap against RFC 9250 section 5.4, which asks for padding on every
 answer. Only padding of the QUIC packets can close it.
 
-This file owns that gap. The quinn version of feature 03 is not in the local registry. So this
-file names no padding control in its API, and it does not claim that one exists. The task reads
-the quinn version that the build pins. If quinn has no such control, the task stays open and
-blocked. Until then, the gap is a deviation that the RFC index row of RFC 9250 names.
+This file owns that gap. The plan was to read the quinn version that the build pins, and to
+leave the task blocked if quinn had no padding control. quinn 0.11 has one:
+`TransportConfig::pad_to_mtu`. It pads each datagram that carries a 1-RTT packet to the current
+maximum UDP payload, and it exempts loss probes. It has no control per stream, so it pads every
+datagram of the connection, an ACK alone too.
+
+The DoQ endpoint sets it, through `Protocol::pads_datagrams` in `crates/server/src/quic.rs`, and
+ADR-064 records the decision. The HTTP/3 endpoint does not. RFC 8484 does not ask for padding
+of every answer, so DoH pads with the EDNS option alone, on HTTP/2 and on HTTP/3.
+So every DoQ answer is padded: by the EDNS option where the query carried an OPT record, and by
+the datagram in every case. The cost is about 1200 octets for each datagram after the handshake.
+Under a flood, the padded datagrams fill the congestion window, and quinn then holds a
+CONNECTION_CLOSE until its close timer ends. The client gets a stateless reset in place of the
+code of the close.
 
 ### The query that arrives padded
 
@@ -427,9 +437,9 @@ RFC 7830 section 6 asks for TLS compression to be off. rustls has no TLS compres
 records it. HTTP/2 compresses headers only, so the DNS message of DoH stays at its padded length.
 
 This file pads at the DNS layer. TLS 1.3 can pad its own records (RFC 8446 section 5.4), and
-QUIC can pad its packets. This file uses neither for an answer that carries an OPT record. One
-mechanism in `dns-proto` covers the three transports the same way, and a test reads its result in
-the message. Padding of QUIC packets is only for the DoQ gap above.
+QUIC can pad its packets. The padding option of `dns-proto` covers the three transports the same
+way, and a test reads its result in the message. TLS 1.3 record padding is not used. The DoQ
+endpoint pads its datagrams too, for the gap above, and the option stays in its answers.
 
 ### Telemetry
 
@@ -524,9 +534,10 @@ needs 4. An answer between the last block and the ceiling goes out at the ceilin
 - [x] A DoT test in `crates/server/` sends a query over a tokio-rustls client and reads a padded
       answer (needs the TLS listener from file 01).
 - [x] The DoH and DoQ tests read a padded answer (needs the listeners from files 02 and 03).
-- [ ] Padding of the QUIC packets of a DoQ answer to a query with no OPT record. A test holds
-      the packet length of that answer (needs a padding control in quinn, see "The DoQ answer to a
-      query without EDNS"). Until then, a DoQ test holds that the answer carries no OPT record.
+- [x] Padding of the QUIC packets of a DoQ answer to a query with no OPT record, with
+      `pad_to_mtu` of quinn 0.11 (ADR-064). A test sends the query through a UDP relay. It holds
+      that the answer carries no OPT record, and that each datagram of the server that starts
+      with a short header is at least 1200 octets.
 - [ ] The encrypted forwarders write their queries with `Padding::query()`. A test captures the
       bytes a forwarder sends, and their length is a multiple of 128 (needs the encrypted client
       from file 04).
