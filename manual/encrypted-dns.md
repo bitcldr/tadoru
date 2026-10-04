@@ -15,6 +15,9 @@ already serves your other sites. "DNS over HTTPS" below sets up both.
 The server answers DNS over QUIC (DoQ) and DNS over HTTPS on HTTP/3 (DoH3) as well. Both run over
 UDP, and a lost packet does not hold up every query behind it, as it does on TCP. "DNS over QUIC and HTTP/3" below sets them up.
 
+The server can also ask its own upstreams over TLS, HTTPS or QUIC, so the names your house asks
+leave it encrypted. "Encrypted forwarders" below sets that up.
+
 This page sets up DoT end to end first: three settings and a choice of clients, a certificate from
 certbot, the forward on your router, and a phone. Each setting has its row in "DNS over TLS" in
 [configuration.md](configuration.md).
@@ -428,6 +431,80 @@ listener holds 1000 connections, and `client` where one client is at its cap.
 `dns_quic_handshake_failures_total` and `dns_quic_protocol_errors_total` count the attempts and the
 clients that broke the rules.
 
+## Encrypted forwarders
+
+The server sends each question it cannot answer to the upstreams in `forwarders`. Over plain DNS,
+anybody on the path to them reads each name. An encrypted entry asks over TLS, HTTPS or QUIC
+instead:
+
+```toml
+forwarders = [
+  "tls://dns.quad9.net (9.9.9.9, 149.112.112.112)",
+  "tls://one.one.one.one (1.1.1.1, 1.0.0.1)",
+]
+```
+
+The part before the parentheses is the name on the upstream's certificate. The parentheses hold
+the addresses the server connects to, because it never looks the name up. "Encrypted forwarders"
+in [configuration.md](configuration.md) gives every form and every refusal.
+
+### The four large services
+
+Each cell is an entry as the service publishes it.
+
+| Service    | DNS over TLS                                             | DNS over HTTPS                                                       | DNS over QUIC                                             |
+| ---------- | -------------------------------------------------------- | -------------------------------------------------------------------- | --------------------------------------------------------- |
+| Cloudflare | `tls://one.one.one.one (1.1.1.1, 1.0.0.1)`               | `https://cloudflare-dns.com/dns-query (1.1.1.1, 1.0.0.1)`            | none                                                      |
+| Google     | `tls://dns.google (8.8.8.8, 8.8.4.4)`                    | `https://dns.google/dns-query (8.8.8.8, 8.8.4.4)`                    | none                                                      |
+| Quad9      | `tls://dns.quad9.net (9.9.9.9, 149.112.112.112)`         | `https://dns.quad9.net/dns-query (9.9.9.9, 149.112.112.112)`         | none                                                      |
+| AdGuard    | `tls://dns.adguard-dns.com (94.140.14.14, 94.140.15.15)` | `https://dns.adguard-dns.com/dns-query (94.140.14.14, 94.140.15.15)` | `quic://dns.adguard-dns.com (94.140.14.14, 94.140.15.15)` |
+
+A list holds encrypted entries alone, or plain entries alone. Name two services, so a bad day at
+either still answers. The server prefers the fastest address and keeps a small share going to the
+others.
+
+### No plain fallback
+
+An encrypted query never goes out in plain text. If every encrypted upstream fails, the query
+answers SERVFAIL. A list that mixed plain and encrypted entries would answer from the plain one
+whenever the encrypted ones fail, and anybody who can block port 853 could then read every name.
+So the server refuses such a list.
+
+A `[[forward]]` stays plain. It sends a suffix, such as `home.lan`, to a resolver on your own
+network, most often the router, which speaks plain DNS on port 53. An encrypted entry in its `to`
+is refused, with a message that says to move it to `forwarders`.
+
+### A resolver with a private certificate
+
+The server checks each certificate against the trust store of the machine, the store that the
+system's own tools use. A browser can keep a store of its own, so a root added there alone does not
+count. A resolver on your network with a certificate from your own certificate authority works once
+that authority is in the store:
+
+1. Copy the root certificate of your authority, in PEM, to `/usr/local/share/ca-certificates/`,
+   with a name that ends in `.crt`.
+2. Run `sudo update-ca-certificates`.
+3. Restart the server. It reads the store once, at start.
+
+That is the Debian and Ubuntu path. Other systems have their own tool, such as
+`update-ca-trust` on Fedora. The container image carries the CA bundle of Debian, so a public
+upstream works there with no step. For a private root in a container, mount a CA bundle that holds
+it over `/etc/ssl/certs/ca-certificates.crt`.
+
+### Check it
+
+Send a query, then read the metrics of the server:
+
+```console
+$ dig @127.0.0.1 example.com A
+$ curl -s http://127.0.0.1:9153/metrics | grep 'dns_upstream_queries_total'
+```
+
+The `protocol` label reads `tls`, `https` or `quic` for the encrypted upstreams.
+`dns_upstream_connections_open` shows the connections that are open now, and
+`dns_upstream_handshakes_total` counts each handshake. A DoT or DoH handshake that resumed an
+earlier session counts with `resumed="true"`, and a DoQ handshake counts with `resumed="unknown"`.
+
 ## What a stranger gets
 
 With `encrypted_allow_recursion` open to everybody, anybody who finds the address and the name can
@@ -461,6 +538,9 @@ network.
 - The change was refused. The refusal names the setting or the file. [A certificate file the server
   will not take](troubleshooting.md#a-certificate-file-the-server-will-not-take) covers every
   refusal of the two files.
+- An encrypted forwarder fails, and the log warns that its certificate was refused. [A certificate
+  of a forwarder that is refused](troubleshooting.md#a-certificate-of-a-forwarder-that-is-refused)
+  gives the causes.
 - A DoQ or DoH3 client cannot connect, while DoT and DoH work. The router has no UDP rule for the
   port, or the address is missing from `quic_listen` or `http3_listen`. [A QUIC listener the server
   will not take](troubleshooting.md#a-quic-listener-the-server-will-not-take) covers the refusals of
