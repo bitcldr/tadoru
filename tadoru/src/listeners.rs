@@ -876,8 +876,8 @@ impl Listeners {
     /// them stores what it read at its commit, after this store. If certbot wrote between the
     /// two reads, the older content serves until the next hour.
     pub fn reload_certificate(&self, live: &config::Live) -> Result<bool, String> {
-        match read_certificate(live) {
-            Some((revision, read)) => self.store_certificate(live, revision, read),
+        match self.read_certificate(live) {
+            Some(read) => self.store_certificate(live, read),
             None => Ok(false),
         }
     }
@@ -885,17 +885,22 @@ impl Listeners {
     /// The second half of [`Listeners::reload_certificate`]: store what the files of `revision`
     /// hold, if that revision still runs and the content changed. A read that failed is stored
     /// as the problem of the certificate that keeps serving.
-    fn store_certificate(
-        &self,
-        live: &config::Live,
-        revision: u64,
-        read: Result<certificates::Loaded, String>,
-    ) -> Result<bool, String> {
+    fn store_certificate(&self, live: &config::Live, read: Reading) -> Result<bool, String> {
+        let Reading {
+            revision,
+            generation,
+            read,
+        } = read;
         live.while_current(|current| {
             if current.revision != revision {
                 return Ok(false);
             }
             let mut slots = self.slots();
+            // A revision changed the source after the read, so what the read holds belongs to a
+            // source that no longer serves. It could fill a slot that waits for ACME.
+            if slots.generation != generation {
+                return Ok(false);
+            }
             let served = &mut slots.served;
             // No certificate is served before the first commit, and that commit reads the files
             // itself. A certificate from ACME is not read from the files of the revision.
@@ -951,13 +956,6 @@ impl Listeners {
     }
 
     /// The generation of the source of the certificate, which an ACME order reads when it starts.
-    #[cfg_attr(
-        not(test),
-        expect(
-            dead_code,
-            reason = "the renewal task of 06-acme.md is its caller, and it comes later"
-        )
-    )]
     pub fn source_generation(&self) -> u64 {
         self.slots().generation
     }
@@ -1222,13 +1220,28 @@ impl Listeners {
     }
 }
 
-/// The first half of [`Listeners::reload_certificate`]: the files the running revision names,
-/// loaded and judged, with that revision. `None` where it names no files.
-fn read_certificate(live: &config::Live) -> Option<(u64, Result<certificates::Loaded, String>)> {
-    let snapshot = live.snapshot();
-    let files = snapshot.node.tls_files()?;
-    let read = certificates::load(files).map_err(|refused| refused.to_string());
-    Some((snapshot.revision, read))
+/// What one hourly read of the files found, with the revision and the generation it read under.
+struct Reading {
+    revision: u64,
+    generation: u64,
+    read: Result<certificates::Loaded, String>,
+}
+
+impl Listeners {
+    /// The first half of [`Listeners::reload_certificate`]: the files the running revision names,
+    /// loaded and judged. The generation is read before the files, so a change of source while
+    /// they are read makes the result stale. `None` where the revision names no files.
+    fn read_certificate(&self, live: &config::Live) -> Option<Reading> {
+        let generation = self.source_generation();
+        let snapshot = live.snapshot();
+        let files = snapshot.node.tls_files()?;
+        let read = certificates::load(files).map_err(|refused| refused.to_string());
+        Some(Reading {
+            revision: snapshot.revision,
+            generation,
+            read,
+        })
+    }
 }
 
 #[cfg(test)]
@@ -1745,7 +1758,7 @@ mod tests {
             &second_chain,
             &second_key,
         ));
-        let (revision, read) = read_certificate(&live).unwrap();
+        let read = listeners.read_certificate(&live).unwrap();
         live.publish(serving_tls(
             2,
             plain,
@@ -1754,14 +1767,74 @@ mod tests {
             &first_key,
         ));
 
-        assert_eq!(
-            listeners.store_certificate(&live, revision, read),
-            Ok(false)
-        );
+        assert_eq!(listeners.store_certificate(&live, read), Ok(false));
         assert!(
             Arc::ptr_eq(&before, &listeners.served_configuration().unwrap()),
             "a reload of a revision that left replaced the certificate"
         );
+    }
+
+    /// A reload that read the files before a revision changed the source to ACME stores nothing.
+    /// Where an ACME certificate serves, every transport keeps it. Where none does yet, every
+    /// transport still refuses the handshake, because the reload never fills a slot that waits
+    /// for ACME.
+    #[tokio::test]
+    async fn a_reload_from_before_a_change_to_acme_stores_nothing() {
+        for issued in [true, false] {
+            let (listeners, _stopping) = Listeners::new(
+                1232,
+                tokio::runtime::Handle::current(),
+                std::env::temp_dir(),
+            );
+            let service = DnsService::new();
+            let dir = tempfile::tempdir().unwrap();
+            let (file_chain, file_key) = placed_pair(dir.path(), 0);
+            let (acme_chain, acme_key) = placed_pair(dir.path(), 1);
+            let encrypted = Encrypted::free();
+            let plain = free_address();
+            let from_files = serving_all(1, plain, &encrypted, &files(&file_chain, &file_key));
+            listeners
+                .bind_for(&from_files, loaded(&from_files))
+                .unwrap();
+            listeners.commit(&from_files, &service);
+
+            // The reload reads the files and builds what it read. The revision that changes the
+            // source to ACME lands before the store.
+            let live = config::Live::new(serving_all(
+                1,
+                plain,
+                &encrypted,
+                &files(&file_chain, &file_key),
+            ));
+            let read = listeners.read_certificate(&live).unwrap();
+            let to_acme = serving_all(2, plain, &encrypted, ACME);
+            listeners.bind_for(&to_acme, None).unwrap();
+            listeners.commit(&to_acme, &service);
+            if issued {
+                listeners.store_issued(
+                    loaded(&serving_tls(9, free_address(), &[], &acme_chain, &acme_key)).unwrap(),
+                );
+            }
+
+            assert_eq!(listeners.store_certificate(&live, read), Ok(false));
+            if issued {
+                assert_eq!(
+                    leaf_over_tls(encrypted.tls).await,
+                    Some(made(1).leaf.clone())
+                );
+                assert_eq!(
+                    leaf_over_quic_offering(encrypted.quic, b"doq").await,
+                    Some(made(1).leaf.clone())
+                );
+                assert_eq!(encrypted.served().await, [true; 4]);
+            } else {
+                assert_eq!(
+                    encrypted.served().await,
+                    [false; 4],
+                    "the reload filled a slot"
+                );
+            }
+        }
     }
 
     /// A snapshot with one plain address and the three HTTP listeners: `https`, `http` from a
