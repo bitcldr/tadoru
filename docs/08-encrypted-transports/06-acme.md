@@ -617,10 +617,13 @@ after. It brings wildcard names and the client name of `01-dot.md`.
       The generation lives in `listeners.rs`, beside the slots. The renewal task that drives a real
       order comes later, so the test reads the generation as an order does at its start, and hands
       `publish_issued` a write of `current` that records whether it ran.
-- [ ] The generation check of the file reload. A test holds a reload after it builds its
+- [x] The generation check of the file reload. A test holds a reload after it builds its
       configurations and changes the source to ACME. It then lets the reload finish. The test
       holds that every transport serves the ACME certificate. Where no ACME certificate exists
       yet, the test holds that every transport closes the connection after the ClientHello.
+      The reload had two guards before this one: the revision it read must still run, and a slot
+      in ACME mode is never written from files. The generation is the one rule the design gives
+      every writer, and it holds where those two would not.
 - [ ] `responder.rs` and its bind in the preflight of `listeners.rs`. A test gets the key
       authorization for a pending token and 404 for any other path.
 - [ ] TLS-ALPN-01 in the accept loop and the close in `tls.rs`. `tls.rs` and `https.rs` take the
