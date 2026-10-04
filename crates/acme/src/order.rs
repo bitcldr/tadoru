@@ -189,13 +189,17 @@ pub enum OrderStatus {
 impl OrderStatus {
     /// Whether an order can move from `self` to `next`. A status can stay as it is while the
     /// client polls (RFC 8555 section 7.1.6, figure 3).
+    ///
+    /// The client reads the status, it does not watch it. So an order that was `ready` before the
+    /// finalize call can read `valid` in the answer to that call, because the authority went
+    /// through `processing` while it answered. Let's Encrypt does this when it issues at once.
     pub fn may_become(self, next: Self) -> bool {
         use OrderStatus::*;
         self == next
             || matches!(
                 (self, next),
                 (Pending, Ready | Invalid)
-                    | (Ready, Processing | Invalid)
+                    | (Ready, Processing | Valid | Invalid)
                     | (Processing, Valid | Invalid)
             )
     }
@@ -1114,6 +1118,7 @@ mod tests {
             (O::Pending, O::Ready),
             (O::Pending, O::Invalid),
             (O::Ready, O::Processing),
+            (O::Ready, O::Valid),
             (O::Ready, O::Invalid),
             (O::Processing, O::Valid),
             (O::Processing, O::Invalid),
