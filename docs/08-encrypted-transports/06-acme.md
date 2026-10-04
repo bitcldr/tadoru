@@ -550,7 +550,7 @@ after. It brings wildcard names and the client name of `01-dot.md`.
       `openssl x509` output fixed as literals. A test reads the four fields of a fixture leaf.
       The two `openssl` tests check nothing on a machine without `openssl`, and say so. Two more
       tests verify each signature with ring, so the check does not rest on `openssl` alone.
-- [ ] A fuzz target, `certificate_read`, over the DER reader of `der.rs`, with seeds from real
+- [x] A fuzz target, `certificate_read`, over the DER reader of `der.rs`, with seeds from real
       leaves. The fuzz workflow and `AGENTS.md` list it.
 - [ ] `order.rs`: the machine, with a test per status move of RFC 8555 section 7.1.6, and a test
       that a forbidden move ends the order. A fuzz target, `order_step`, feeds it any answer.
