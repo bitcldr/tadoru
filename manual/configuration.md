@@ -115,6 +115,46 @@ rate limits still apply. Nobody can forge a source address through it, because T
 handshake first. So the same value is much less dangerous here than in `allow_recursion`, where it
 makes an open resolver on UDP.
 
+### A certificate from ACME
+
+Six settings read a certificate from an ACME authority, such as Let's Encrypt, in place of the two
+files above. The certificate serves every encrypted listener.
+
+This build reads and checks the six settings, but it does not order a certificate yet. A revision
+that names a name in `acme_names` is refused when the server applies it. Until then, use
+`tls_certificate_file` and `tls_private_key_file`.
+
+| Setting             | Default         | Range                                          | What it does                                          |
+| ------------------- | --------------- | ---------------------------------------------- | ----------------------------------------------------- |
+| `acme_names`        | `[]`            | Up to 100 host names                           | The names on the certificate. Empty turns ACME off    |
+| `acme_directory`    | `"letsencrypt"` | `"letsencrypt"`, `"letsencrypt-staging"`, a URL | The authority                                         |
+| `acme_terms_agreed` | `false`         | `true`, `false`                                | Whether you read the terms of the authority and agree |
+| `acme_contact`      | `[]`            | `mailto:` addresses                            | The addresses of the account at the authority         |
+| `acme_challenge`    | `"http-01"`     | `"http-01"`, `"tls-alpn-01"`                   | How the authority checks that the names are yours     |
+| `acme_http_listen`  | `[]`            | Addresses                                      | Where to answer the `http-01` challenge               |
+
+The server refuses these values:
+
+- A name that is not a host name, an IP address, a wildcard, or a name written twice. The server
+  compares names in lower case and without a final dot, so `DNS.Example.net.` and
+  `dns.example.net` are the same name. A wildcard needs the DNS-01 challenge, which the server does
+  not answer.
+- More than 100 names. One certificate holds 100 at most.
+- `acme_names` together with `tls_certificate_file` or `tls_private_key_file`. One certificate
+  serves every name, so it comes from the files or from ACME, not both.
+- `acme_names` with `acme_terms_agreed = false`. Only you can agree to the terms.
+- `acme_names` with no address in `tls_listen`, `https_listen`, `quic_listen` or `http3_listen`.
+  A certificate that nothing serves spends a limit of the authority for nothing.
+- `acme_challenge = "http-01"` with an empty `acme_http_listen`.
+- `acme_challenge = "tls-alpn-01"` with an empty `tls_listen` and an empty `https_listen`. The
+  authority checks over TCP, and `quic_listen` and `http3_listen` use UDP.
+- An entry of `acme_http_listen` that breaks a rule of `tls_listen`, or that another TCP listener,
+  `metrics_listen` or `api_listen` names. A port left out defaults to 80.
+- An `acme_directory` that is not one of the two names and not an `https://` URL.
+- An entry of `acme_contact` that is not a `mailto:` address.
+
+The server checks every entry even while `acme_names` is empty, so a typo shows at once.
+
 ### DNS over HTTPS
 
 Six settings turn on DNS over HTTPS, which browsers and the Apple platforms speak. They ask for a

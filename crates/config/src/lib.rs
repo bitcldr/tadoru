@@ -8,6 +8,7 @@
 
 pub mod atomic;
 pub mod blocking;
+pub mod certificate;
 pub mod check;
 pub mod clients;
 pub mod command;
@@ -35,6 +36,7 @@ pub use command::{
 // Re-exported so a caller that builds a command does not need `tadoru-core`
 // for one enum. There stays one definition of it.
 pub use blocking::Blocking;
+pub use certificate::{Acme, AcmeChallenge, AcmeSettings, CertificateSource, ChallengeKind};
 pub use defaults::ConfigFile;
 pub use error::ConfigError;
 pub use generation::{ConfigGeneration, FileEntry, Generations, Ownership, Scope, Staged};

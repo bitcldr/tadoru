@@ -209,7 +209,8 @@ and the account and the keys belong to this machine (`pki/acme/` is node scope).
 
 The refusals:
 
-- A name in `acme_names` that is not a valid host name, an IP address, a wildcard, or a duplicate.
+- A name in `acme_names` that is not a valid host name of two labels or more, an IP address, a
+  wildcard, or a duplicate.
   More than 100 names is refused too. The check stores each name in lower case, without a final
   dot, and compares duplicates in that form.
 - A non-empty `acme_names` together with `tls_certificate_file` or `tls_private_key_file`. One
@@ -236,7 +237,19 @@ pub enum CertificateSource {
 
 `Acme` holds the names, the directory URL, the contact list and the challenge. The challenge is an
 enum, `Http01 { listen: Vec<SocketAddr> }` or `TlsAlpn01`, so an HTTP-01 challenge with no address
-cannot exist. `01-dot.md` refuses `tls_listen` without the files. `02-doh.md` has the same rule for
+cannot exist.
+
+The code differs from the sketch above in two ways. `Node` keeps the files and `Acme` as two
+fields, and `Node::certificate_source` returns a `CertificateSource` that borrows one of them, so
+the check that refuses both is the one place that knows the rule. `Node` also keeps every ACME entry,
+checked, in `AcmeSettings`, while `acme_names` is empty. `tadoru config get` and the API print a
+setting from the checked `Node`, and an entry dropped while ACME is off printed the default rather
+than the value of the file. A name prints in the form the server uses: lower case, with no final
+dot. `config/src/certificate.rs` holds these types.
+
+Until the task of the empty slot lands, `node_refusals` in the binary refuses a revision with a
+non-empty `acme_names`. A TLS listener with no certificate to serve fails every handshake. The
+manual says so beside the six entries. `01-dot.md` refuses `tls_listen` without the files. `02-doh.md` has the same rule for
 `https_listen`. Both rules now read: refused without a `CertificateSource`.
 
 Rejected: `letsencrypt-staging` as the default. A phone refuses a staging certificate. So that
@@ -565,12 +578,13 @@ after. It brings wildcard names and the client name of `01-dot.md`.
       that a forbidden move ends the order. A fuzz target, `order_step`, feeds it any answer.
 - [x] `client.rs`: the HTTPS request, the nonce, the `badNonce` retry and the `User-Agent`. A test
       runs it against a canned authority in the test process, as `fetch.rs` tests do.
-- [ ] `node.toml` reads the six entries of the Configuration section, with a test per refusal.
+- [x] `node.toml` reads the six entries of the Configuration section, with a test per refusal.
       A test holds that `DNS.Example.` and `dns.example` are duplicates, and a test refuses
       `tls-alpn-01` on a node with only `quic_listen` and `http3_listen`.
       `manual/configuration.md` gains all six in the same commit.
 - [ ] `tadoru/src/certificates.rs`, `tls.rs`, `https.rs` and `quic.rs` take an empty slot, and
-      `tls.rs` and `https.rs` take the challenge table. For each of DoT, DoH, DoQ and DoH3, a
+      the refusal of a non-empty `acme_names` in `node_refusals` goes, with its sentence in
+      `manual/configuration.md`. The files `tls.rs` and `https.rs` take the challenge table. For each of DoT, DoH, DoQ and DoH3, a
       test holds that a connection to an empty slot fails. It then holds that the next handshake
       after a store succeeds. A test changes the source from files to ACME and holds that no
       transport then serves the file certificate (needs `certificates.rs` from file 01). A gate
