@@ -1,0 +1,11 @@
+[package]
+name = "acme"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "Gets and renews the certificate of the encrypted listeners from an ACME authority, such as Let's Encrypt. It speaks HTTPS to the authority, answers the challenges, and writes pki/acme/. Nothing on the query path depends on it."
+
+[dependencies]
+
+[lints]
+workspace = true
