@@ -1306,8 +1306,8 @@ impl DnsService {
     /// The answer for a query a rate limit refuses, or `None` where it may go on.
     ///
     /// Over UDP the query is dropped: REFUSED is an answer, and an answer is what an attacker
-    /// using this server as a reflector wants. Over a stream it is a bare REFUSED and the
-    /// connection closes. The first refusal of a key's window logs a line, and every refusal
+    /// using this server as a reflector wants. Over a stream it is a REFUSED and the connection
+    /// closes. [`limited_response`] says which REFUSED. The first refusal of a key's window logs a line, and every refusal
     /// moves a counter, so a flood makes one line a minute rather than one per query.
     fn limited(
         &self,
@@ -5596,17 +5596,36 @@ fn padding_for(query: &Message<'_>, transport: Transport) -> Option<Padding> {
     Padding::response_to(query, ceiling)
 }
 
-/// What a query a rate limit refused gets: nothing over UDP, and a bare REFUSED with the
-/// connection closed after it over a stream.
+/// What a query a rate limit refused gets: nothing over UDP, and a REFUSED with the connection
+/// closed after it over a stream.
 ///
 /// Over UDP the query is dropped: REFUSED is an answer, and an answer is what an attacker using
 /// this server as a reflector wants. Over a stream, silence protects nothing, because the
 /// connection already cost this server its state.
+///
+/// Over an encrypted transport the REFUSED carries the question and an OPT record, so it is padded
+/// as any answer is (RFC 7830 section 4). `Message::refusal_to` reads the bytes with a bound on the
+/// work, so a refused client gets no parse. A query outside that bound, and every query over plain
+/// TCP, get a bare header (`08-encrypted-transports/05-padding.md`).
 fn limited_response(query: &[u8], ctx: &QueryContext, out: &mut Vec<u8>) -> Response {
     out.clear();
     if ctx.transport.is_datagram() {
         return Response::Drop;
     }
+    if ctx.transport.is_encrypted()
+        && let Some(refusal) = Message::refusal_to(query, ctx.max_udp_payload)
+        && write_answer(
+            &refusal.response,
+            &refusal.query,
+            ctx.transport,
+            out,
+            MAX_MESSAGE_LEN,
+        )
+        .is_ok()
+    {
+        return Response::AnsweredThenClose;
+    }
+    out.clear();
     out.extend_from_slice(&refused_header(query));
     Response::AnsweredThenClose
 }
@@ -18893,6 +18912,56 @@ mod tests {
             assert!(reply.questions.is_empty());
         }
 
+        /// `limited`, with every client allowed to recurse over the encrypted transports too, so
+        /// the limit counts a query over DoT.
+        fn limited_everywhere(limit: u32) -> DnsService {
+            DnsService::new().built_with(Settings {
+                rates: tadoru_core::RateLimits::new(limit, Vec::new()),
+                encrypted_recursion: everybody(),
+                ..zoned_settings()
+            })
+        }
+
+        /// Over DoT a query past the limit gets a REFUSED with its question and an OPT record,
+        /// padded to 468, where the query carried an OPT record. Over plain TCP the same query gets
+        /// the bare header. A query that does not parse, and a query of 8160 questions, get the bare
+        /// header over DoT too (`08-encrypted-transports/05-padding.md`).
+        #[tokio::test]
+        async fn a_query_past_the_limit_gets_a_padded_refused_over_dot() {
+            let query = query_with_edns(b"\x03nas\x07example\x04test\x00", RecordType::A, 1232);
+            let service = limited_everywhere(1);
+            ask(&service, &query, Transport::Tls).await;
+            let (response, out) = ask(&service, &query, Transport::Tls).await;
+            assert_eq!(response, Response::AnsweredThenClose);
+            assert_eq!(out.len(), 468);
+            let reply = Message::parse(&out).expect("the refusal parses");
+            assert_eq!(reply.rcode(), Rcode::REFUSED);
+            assert_eq!(reply.id, 0x1234);
+            assert_eq!(reply.questions, Message::parse(&query).unwrap().questions);
+            assert_eq!(options_of(&out).len(), 1);
+
+            let service = limited_everywhere(1);
+            ask(&service, &query, Transport::Tcp).await;
+            let (response, out) = ask(&service, &query, Transport::Tcp).await;
+            assert_eq!(response, Response::AnsweredThenClose);
+            assert_eq!(out, refused_header(&query));
+
+            let mut many = query_for(b"\x00", RecordType::A);
+            many[4..6].copy_from_slice(&8160u16.to_be_bytes());
+            for _ in 1..8160 {
+                many.extend_from_slice(&[0, 0, 1, 0, 1]);
+            }
+            assert_eq!(Message::parse(&many).unwrap().questions.len(), 8160);
+            let rubbish = vec![0x12, 0x34, 0x01, 0x00, 0xff];
+            for bytes in [many, rubbish] {
+                let service = limited_everywhere(1);
+                ask(&service, &bytes, Transport::Tls).await;
+                let (response, out) = ask(&service, &bytes, Transport::Tls).await;
+                assert_eq!(response, Response::AnsweredThenClose);
+                assert_eq!(out, refused_header(&bytes));
+            }
+        }
+
         /// A malformed datagram spends the budget before it is parsed, so a flood of rubbish costs
         /// what a flood of queries costs.
         #[tokio::test]
@@ -19014,6 +19083,42 @@ mod tests {
             let (response, _) = ask(&service, &named("a.example.com"), Transport::Udp).await;
             assert_eq!(response, Response::Answered, "the cache still answers");
             assert_eq!(asked.load(Ordering::SeqCst), 3);
+        }
+
+        /// A resolution that the resolution budget refused gets a padded REFUSED over DoT, with the
+        /// question, where the query carried an OPT record. Over plain TCP it gets the bare header
+        /// (`08-encrypted-transports/05-padding.md`).
+        #[tokio::test]
+        async fn a_refused_resolution_gets_a_padded_refused_over_dot() {
+            let edns = |text: &str| {
+                let mut wire = Vec::new();
+                Name::from_text(text).expect("a name").write(&mut wire);
+                query_with_edns(&wire, RecordType::A, 1232)
+            };
+            for (transport, padded) in [(Transport::Tls, true), (Transport::Tcp, false)] {
+                let (upstream, _) = counting_upstream([203, 0, 113, 5]).await;
+                let service = service().with_upstreams(vec![upstream]);
+                let running = settings_of(&service);
+                let service = service.built_with(Settings {
+                    rates: resolutions(1, 10),
+                    encrypted_recursion: everybody(),
+                    ..running
+                });
+                let (first, _) = ask(&service, &edns("a.example.com"), transport).await;
+                assert_eq!(first, Response::Answered, "{transport:?}");
+                let query = edns("b.example.com");
+                let (response, out) = ask(&service, &query, transport).await;
+                assert_eq!(response, Response::AnsweredThenClose, "{transport:?}");
+                match padded {
+                    true => {
+                        assert_eq!(out.len(), 468);
+                        let reply = Message::parse(&out).expect("the refusal parses");
+                        assert_eq!(reply.rcode(), Rcode::REFUSED);
+                        assert_eq!(reply.questions, Message::parse(&query).unwrap().questions);
+                    }
+                    false => assert_eq!(out, refused_header(&query)),
+                }
+            }
         }
 
         /// Three resolutions at once, with room for two, is two. The third is dropped although the
