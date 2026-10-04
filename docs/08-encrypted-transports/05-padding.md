@@ -544,7 +544,7 @@ needs 4. An answer between the last block and the ceiling goes out at the ceilin
 - [x] An encrypted forwarder that gets FORMERR or NOTIMP does not retry without EDNS. A test holds
       that the next query goes to the next upstream, with an OPT record (needs the encrypted client
       from file 04).
-- [ ] `manual/encrypted-dns.md` gains a short section on padding. It says which answers are
+- [x] `manual/encrypted-dns.md` gains a short section on padding. It says which answers are
       padded, the sizes, and the counter, and that plain listeners never pad (needs the page from
       file 01).
 - [ ] `docs/00-project/03-rfc-index.md`: RFC 7830 moves to `partial` with the pipeline task. It
