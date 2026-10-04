@@ -1,6 +1,6 @@
 # Phase 07: DNSSEC Validation
 
-Milestone: [07 DNSSEC validation](https://github.com/bitcldr/tadoru/milestone/7).
+Milestone: [07 DNSSEC validation](https://github.com/bitcldr/tadoru/milestone/7). Its checklist is tracked in [#136](https://github.com/bitcldr/tadoru/issues/136).
 
 ## Goal
 
@@ -9,15 +9,17 @@ Data) bit is honest. This completes the resolver started in phase 05.
 
 ## Exit criteria
 
-- `dig +ad` returns AD=1 for signed zones; known-bad test zones
-  (dnssec-failed.org and similar) return SERVFAIL with an Extended DNS Error.
-- Validation works for RSA, ECDSA, and EdDSA signed zones, with both NSEC and NSEC3
-  denial proofs.
-- Root trust anchor rollover simulation (RFC 5011) passes.
-- Validation also applies to forwarders and conditional forwarders, over every
-  transport.
-- A name under a negative trust anchor answers without validation, and the answer carries
-  Extended DNS Error 33 naming that name.
+- [x] `dig +ad` returns AD=1 for signed zones; known-bad test zones
+      (dnssec-failed.org and similar) return SERVFAIL with an Extended DNS Error.
+- [ ] Validation works for RSA, ECDSA, and EdDSA signed zones, with both NSEC and NSEC3
+      denial proofs. RSA, ECDSA and Ed25519 are done. This waits on Ed448, which waits on a
+      stable crate.
+- [x] Root trust anchor rollover simulation (RFC 5011) passes.
+- [ ] Validation also applies to forwarders and conditional forwarders, over every
+      transport. The forwarders validate over every transport. This waits on encrypted
+      destinations in `[[forward]]`, which phase 08 keeps open.
+- [x] A name under a negative trust anchor answers without validation, and the answer carries
+      Extended DNS Error 33 naming that name.
 
 ## Features
 

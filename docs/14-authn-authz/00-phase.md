@@ -1,6 +1,6 @@
 # Phase 14: Authentication and Authorization
 
-Milestone: [14 Authentication and authorization](https://github.com/bitcldr/tadoru/milestone/14).
+Milestone: [14 Authentication and authorization](https://github.com/bitcldr/tadoru/milestone/14). Its checklist is tracked in [#143](https://github.com/bitcldr/tadoru/issues/143).
 
 ## Goal
 
@@ -9,11 +9,11 @@ sign-on.
 
 ## Exit criteria
 
-- A restricted user can modify only the zones they are granted.
-- TOTP (Time-based One-Time Password) 2FA enrollment and login work.
-- OIDC (OpenID Connect) login works against a real provider (for example Authentik or
-  Keycloak in the homelab).
-- Every config change appears in the audit log with who/what/when.
+- [ ] A restricted user can modify only the zones they are granted.
+- [ ] TOTP (Time-based One-Time Password) 2FA enrollment and login work.
+- [ ] OIDC (OpenID Connect) login works against a real provider (for example Authentik or
+      Keycloak in the homelab).
+- [ ] Every config change appears in the audit log with who/what/when.
 
 ## Features
 

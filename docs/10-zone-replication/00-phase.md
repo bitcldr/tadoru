@@ -1,6 +1,6 @@
 # Phase 10: Zone Replication
 
-Milestone: [10 Zone replication](https://github.com/bitcldr/tadoru/milestone/10).
+Milestone: [10 Zone replication](https://github.com/bitcldr/tadoru/milestone/10). Its checklist is tracked in [#139](https://github.com/bitcldr/tadoru/issues/139).
 
 ## Goal
 
@@ -10,14 +10,14 @@ external servers (ADR-007).
 
 ## Exit criteria
 
-- Tadoru as primary: BIND secondary stays in sync via AXFR/IXFR + NOTIFY.
-- Tadoru as secondary: syncs a zone from BIND, honors refresh/retry/expire, validates
-  with ZONEMD when present.
-- Transfers authenticate with TSIG and run over TLS (XoT).
-- A TSIG key signs and authenticates against BIND and against Technitium, with every
-  algorithm this build offers. A wrong key, a stale time and a replayed message each get
-  the RCODE and the TSIG error the RFC asks for.
-- A catalog zone provisions member zones automatically.
+- [ ] Tadoru as primary: BIND secondary stays in sync via AXFR/IXFR + NOTIFY.
+- [ ] Tadoru as secondary: syncs a zone from BIND, honors refresh/retry/expire, validates
+      with ZONEMD when present.
+- [ ] Transfers authenticate with TSIG and run over TLS (XoT).
+- [ ] A TSIG key signs and authenticates against BIND and against Technitium, with every
+      algorithm this build offers. A wrong key, a stale time and a replayed message each get
+      the RCODE and the TSIG error the RFC asks for.
+- [ ] A catalog zone provisions member zones automatically.
 
 ## Features
 

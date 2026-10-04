@@ -1,6 +1,6 @@
 # Phase 08: Encrypted Transports and ACME
 
-Milestone: [08 Encrypted transports and ACME](https://github.com/bitcldr/tadoru/milestone/8).
+Milestone: [08 Encrypted transports and ACME](https://github.com/bitcldr/tadoru/milestone/8). Its checklist is tracked in [#137](https://github.com/bitcldr/tadoru/issues/137).
 
 ## Goal
 
@@ -14,10 +14,12 @@ Stable first: DoT and DoH over HTTP/1.1 and HTTP/2. Then DoQ and DoH over HTTP/3
 
 ## Exit criteria
 
-- A phone uses Tadoru DoH/DoT as private DNS from outside the LAN.
-- Forwarders work over Tls/Https/Quic protocols upstream.
-- Certificates issue and renew automatically via ACME HTTP-01 or TLS-ALPN-01.
-- PROXY protocol v1/v2 works for UDP and TCP behind a load balancer.
+- [ ] A phone uses Tadoru DoH/DoT as private DNS from outside the LAN (waits on the live check,
+      which needs a public host name and a phone).
+- [x] Forwarders work over Tls/Https/Quic protocols upstream. The live check of
+      `04-encrypted-forwarders.md` asked the four large services over each protocol.
+- [ ] Certificates issue and renew automatically via ACME HTTP-01 or TLS-ALPN-01.
+- [ ] PROXY protocol v1/v2 works for UDP and TCP behind a load balancer.
 
 ## Features
 

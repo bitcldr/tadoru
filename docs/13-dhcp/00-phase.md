@@ -1,6 +1,6 @@
 # Phase 13: DHCP Server
 
-Milestone: [13 DHCP server](https://github.com/bitcldr/tadoru/milestone/13).
+Milestone: [13 DHCP server](https://github.com/bitcldr/tadoru/milestone/13). Its checklist is tracked in [#142](https://github.com/bitcldr/tadoru/issues/142).
 
 ## Skipped for now
 
@@ -36,12 +36,12 @@ DNS automatically - the main payoff of running DNS and DHCP together.
 
 ## Exit criteria
 
-- Router DHCP turned off; Tadoru serves leases on the LAN.
-- A new device appears as `hostname.lan` (A and PTR) within seconds of its lease.
-- Leases survive restart (durable lease store, own write path).
-- Reserved leases, exclusions, and multiple scopes work.
-- Documented clearly: DHCP is not highly available until lease replication exists
-  (review finding).
+- [ ] Router DHCP turned off; Tadoru serves leases on the LAN.
+- [ ] A new device appears as `hostname.lan` (A and PTR) within seconds of its lease.
+- [ ] Leases survive restart (durable lease store, own write path).
+- [ ] Reserved leases, exclusions, and multiple scopes work.
+- [ ] Documented clearly: DHCP is not highly available until lease replication exists
+      (review finding).
 
 ## Features
 
