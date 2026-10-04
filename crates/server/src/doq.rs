@@ -398,6 +398,29 @@ mod tests {
         assert!(first.is_ok() && second.is_ok());
     }
 
+    /// An answer over DoQ to a query with an OPT record is padded to a block of 468 octets, with
+    /// the padding option last in its OPT record (`08-encrypted-transports/05-padding.md`).
+    #[tokio::test]
+    async fn an_answer_over_doq_is_padded() {
+        let (address, root) = serving(service());
+        let connection = connect(address, root).await;
+        let mut query = query(0);
+        query[10..12].copy_from_slice(&1u16.to_be_bytes());
+        query.extend_from_slice(&[0, 0, 41, 0x04, 0xd0, 0, 0, 0, 0, 0, 0]);
+        let answer = ask(&connection, &frame(&query).unwrap()).await.unwrap();
+        let message = unframe(&answer).expect("one framed message with the ID 0");
+        assert_eq!(message.len(), 468);
+        let parsed = dns_proto::Message::parse(message).unwrap();
+        assert_eq!(parsed.answers.len(), 1);
+        let codes: Vec<u16> = parsed
+            .edns
+            .iter()
+            .flat_map(|edns| edns.options())
+            .map(|(code, _)| code)
+            .collect();
+        assert_eq!(codes, [dns_proto::PADDING]);
+    }
+
     /// A query the pipeline drops resets its stream with `DOQ_UNSPECIFIED_ERROR`, so the client
     /// does not wait for its own timeout. The connection serves the next stream.
     #[tokio::test]
