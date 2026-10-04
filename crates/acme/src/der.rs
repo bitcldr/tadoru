@@ -1,0 +1,829 @@
+//! The DER that the ACME client writes and reads (X.690).
+//!
+//! It writes two structures: the certificate signing request of an order (RFC 2986), and the
+//! self-signed certificate of a TLS-ALPN-01 challenge (RFC 8737 section 3). It reads four fields of
+//! an issued certificate: the serial number, `notBefore`, `notAfter` and the key identifier of the
+//! Authority Key Identifier extension (RFC 5280 section 4.2.1.1). Renewal needs the dates, and the
+//! certificate ID of RFC 9773 needs the serial number and the key identifier.
+//!
+//! The reader takes bytes from an authority, so it never panics, and a length past the input is an
+//! error.
+
+use ring::rand::{SecureRandom, SystemRandom};
+use ring::signature::{ECDSA_P256_SHA256_ASN1_SIGNING, EcdsaKeyPair, KeyPair};
+
+/// Why a structure could not be written or read.
+#[derive(Debug, thiserror::Error, PartialEq, Eq)]
+pub enum DerError {
+    /// The input ended inside an element.
+    #[error("the DER ends inside an element at octet {at}")]
+    Truncated { at: usize },
+    /// An element has another tag than the structure has at that place.
+    #[error("the DER holds tag {found:#04x} at octet {at}, where {expected:#04x} belongs")]
+    UnexpectedTag { at: usize, expected: u8, found: u8 },
+    /// A length in the indefinite form, longer than four octets, or not in its shortest form.
+    #[error("the DER holds a length that is not definite, short and minimal at octet {at}")]
+    BadLength { at: usize },
+    /// Octets follow the last element of a structure.
+    #[error("the DER holds octets past the end of a structure at octet {at}")]
+    Trailing { at: usize },
+    /// A time that is not `YYMMDDHHMMSSZ` or `YYYYMMDDHHMMSSZ`, or that names no real moment.
+    #[error("the certificate holds a time that does not read")]
+    BadTime,
+    /// The key is not a P-256 key in PKCS #8.
+    #[error("the certificate key is not a P-256 key in PKCS #8")]
+    KeyRejected,
+    /// A name that is not a host name of letters, digits and hyphens, in labels of 1 to 63
+    /// octets, 253 octets at most.
+    #[error("the name {0:?} cannot go in a certificate")]
+    BadName(String),
+    /// ring could not make a key, a serial number or a signature.
+    #[error("the system random source failed")]
+    Unspecified,
+}
+
+/// The tags this file writes and reads.
+mod tag {
+    pub const BOOLEAN: u8 = 0x01;
+    pub const INTEGER: u8 = 0x02;
+    pub const BIT_STRING: u8 = 0x03;
+    pub const OCTET_STRING: u8 = 0x04;
+    pub const OID: u8 = 0x06;
+    pub const UTF8_STRING: u8 = 0x0c;
+    pub const UTC_TIME: u8 = 0x17;
+    pub const GENERALIZED_TIME: u8 = 0x18;
+    pub const SEQUENCE: u8 = 0x30;
+    pub const SET: u8 = 0x31;
+    /// `[0]`, constructed: the version of a certificate, and the attributes of a request.
+    pub const CONTEXT_0: u8 = 0xa0;
+    /// `[3]`, constructed: the extensions of a certificate.
+    pub const CONTEXT_3: u8 = 0xa3;
+    /// `[0]`, primitive: the key identifier of the Authority Key Identifier.
+    pub const KEY_IDENTIFIER: u8 = 0x80;
+    /// `[2]`, primitive: a `dNSName` of a GeneralName.
+    pub const DNS_NAME: u8 = 0x82;
+}
+
+/// The object identifiers this file writes and reads, as the content of their OID element.
+mod oid {
+    /// 1.2.840.10045.2.1, an elliptic curve public key.
+    pub const EC_PUBLIC_KEY: &[u8] = &[0x2a, 0x86, 0x48, 0xce, 0x3d, 0x02, 0x01];
+    /// 1.2.840.10045.3.1.7, the P-256 curve.
+    pub const PRIME256V1: &[u8] = &[0x2a, 0x86, 0x48, 0xce, 0x3d, 0x03, 0x01, 0x07];
+    /// 1.2.840.10045.4.3.2, ECDSA with SHA-256.
+    pub const ECDSA_WITH_SHA256: &[u8] = &[0x2a, 0x86, 0x48, 0xce, 0x3d, 0x04, 0x03, 0x02];
+    /// 1.2.840.113549.1.9.14, the extension request of PKCS #9.
+    pub const EXTENSION_REQUEST: &[u8] = &[0x2a, 0x86, 0x48, 0x86, 0xf7, 0x0d, 0x01, 0x09, 0x0e];
+    /// 2.5.29.17, the subject alternative name.
+    pub const SUBJECT_ALT_NAME: &[u8] = &[0x55, 0x1d, 0x11];
+    /// 2.5.29.35, the Authority Key Identifier.
+    pub const AUTHORITY_KEY_ID: &[u8] = &[0x55, 0x1d, 0x23];
+    /// 1.3.6.1.5.5.7.1.31, the `acmeIdentifier` of RFC 8737 section 6.1.
+    pub const ACME_IDENTIFIER: &[u8] = &[0x2b, 0x06, 0x01, 0x05, 0x05, 0x07, 0x01, 0x1f];
+    /// 2.5.4.3, the common name.
+    pub const COMMON_NAME: &[u8] = &[0x55, 0x04, 0x03];
+}
+
+/// The longest DNS name, in its text form (RFC 1035 section 2.3.4).
+const MAX_NAME: usize = 253;
+
+/// How long a challenge certificate is valid. The authority does not read it, so a week is only a
+/// bound on a certificate that a test or a slow order keeps.
+const CHALLENGE_VALIDITY: i64 = 7 * 24 * 60 * 60;
+
+/// The key of one certificate: ECDSA on P-256. A certificate signing request is signed with it in
+/// the ASN.1 form that X.509 uses (RFC 5758 section 3.2).
+#[derive(Debug)]
+pub struct CertificateKey {
+    pair: EcdsaKeyPair,
+    rng: SystemRandom,
+}
+
+impl CertificateKey {
+    /// A new key, and its PKCS #8 document, which is what the store writes and rustls reads.
+    pub fn generate() -> Result<(Self, Vec<u8>), DerError> {
+        let rng = SystemRandom::new();
+        let document = EcdsaKeyPair::generate_pkcs8(&ECDSA_P256_SHA256_ASN1_SIGNING, &rng)
+            .map_err(|_| DerError::Unspecified)?;
+        let pkcs8 = document.as_ref().to_vec();
+        Ok((Self::from_pkcs8(&pkcs8)?, pkcs8))
+    }
+
+    /// The key of a PKCS #8 document.
+    pub fn from_pkcs8(pkcs8: &[u8]) -> Result<Self, DerError> {
+        let rng = SystemRandom::new();
+        let pair = EcdsaKeyPair::from_pkcs8(&ECDSA_P256_SHA256_ASN1_SIGNING, pkcs8, &rng)
+            .map_err(|_| DerError::KeyRejected)?;
+        Ok(Self { pair, rng })
+    }
+
+    /// The SubjectPublicKeyInfo of this key (RFC 5480 section 2).
+    fn public_key_info(&self) -> Vec<u8> {
+        let algorithm = sequence(&[
+            &element(tag::OID, oid::EC_PUBLIC_KEY),
+            &element(tag::OID, oid::PRIME256V1),
+        ]);
+        sequence(&[&algorithm, &bit_string(self.pair.public_key().as_ref())])
+    }
+
+    /// `content` signed by this key, as the signature algorithm and the BIT STRING that follow it.
+    fn signed(&self, content: &[u8]) -> Result<Vec<u8>, DerError> {
+        let signature = self
+            .pair
+            .sign(&self.rng, content)
+            .map_err(|_| DerError::Unspecified)?;
+        Ok(sequence(&[
+            content,
+            &signature_algorithm(),
+            &bit_string(signature.as_ref()),
+        ]))
+    }
+}
+
+/// The certificate signing request of an order: no subject, the key, and one subject alternative
+/// name per name of `names` (RFC 2986 section 4, RFC 8555 section 7.4). The authority reads the
+/// names from the extension, so the subject stays empty.
+pub fn csr(key: &CertificateKey, names: &[String]) -> Result<Vec<u8>, DerError> {
+    let extensions = sequence(&[&extension(oid::SUBJECT_ALT_NAME, false, &dns_names(names)?)]);
+    let request = sequence(&[
+        &element(tag::OID, oid::EXTENSION_REQUEST),
+        &element(tag::SET, &extensions),
+    ]);
+    let info = sequence(&[
+        &integer(&[0]),
+        &sequence(&[]),
+        &key.public_key_info(),
+        &element(tag::CONTEXT_0, &request),
+    ]);
+    key.signed(&info)
+}
+
+/// A self-signed certificate for the TLS-ALPN-01 challenge of `name`, valid for a week from `now`
+/// (seconds since 1970), and the PKCS #8 document of its new key (RFC 8737 section 3). It holds one
+/// `dNSName`, `name`, and the critical `acmeIdentifier` extension with the SHA-256 of
+/// `key_authorization`.
+pub fn challenge_certificate(
+    name: &str,
+    key_authorization: &str,
+    now: i64,
+) -> Result<(Vec<u8>, Vec<u8>), DerError> {
+    let (key, pkcs8) = CertificateKey::generate()?;
+    let digest = ring::digest::digest(&ring::digest::SHA256, key_authorization.as_bytes());
+    let names = dns_names(&[name.to_owned()])?;
+    let extensions = sequence(&[
+        &extension(oid::SUBJECT_ALT_NAME, false, &names),
+        &extension(
+            oid::ACME_IDENTIFIER,
+            true,
+            &element(tag::OCTET_STRING, digest.as_ref()),
+        ),
+    ]);
+    // A serial number of 16 random octets, positive (RFC 5280 section 4.1.2.2).
+    let mut serial = [0u8; 16];
+    key.rng
+        .fill(&mut serial)
+        .map_err(|_| DerError::Unspecified)?;
+    serial[0] = (serial[0] & 0x7f) | 0x01;
+    // A self-signed certificate names itself as the issuer, and RFC 5280 section 4.1.2.4 asks for
+    // a name that is not empty.
+    let issuer = sequence(&[&element(
+        tag::SET,
+        &sequence(&[
+            &element(tag::OID, oid::COMMON_NAME),
+            &element(tag::UTF8_STRING, b"ACME TLS-ALPN-01 challenge"),
+        ]),
+    )]);
+    let until = now
+        .checked_add(CHALLENGE_VALIDITY)
+        .ok_or(DerError::BadTime)?;
+    let validity = sequence(&[&time(now)?, &time(until)?]);
+    let certificate = sequence(&[
+        &element(tag::CONTEXT_0, &integer(&[2])),
+        &integer(&serial),
+        &signature_algorithm(),
+        &issuer,
+        &validity,
+        &issuer,
+        &key.public_key_info(),
+        &element(tag::CONTEXT_3, &extensions),
+    ]);
+    Ok((key.signed(&certificate)?, pkcs8))
+}
+
+/// The four fields the client reads from an issued certificate.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Leaf {
+    /// The content of the serial number, as the certificate encodes it, a leading zero included.
+    pub serial: Vec<u8>,
+    /// `notBefore`, in seconds since 1970.
+    pub not_before: i64,
+    /// `notAfter`, in seconds since 1970.
+    pub not_after: i64,
+    /// The key identifier of the Authority Key Identifier, where the certificate carries one.
+    pub authority_key_id: Option<Vec<u8>>,
+}
+
+/// Read the four fields of a certificate (RFC 5280 section 4.1).
+pub fn read_leaf(certificate: &[u8]) -> Result<Leaf, DerError> {
+    let mut outer = Reader::new(certificate);
+    let mut whole = outer.enter(tag::SEQUENCE)?;
+    outer.finish()?;
+    let mut tbs = whole.enter(tag::SEQUENCE)?;
+    if tbs.peek() == Some(tag::CONTEXT_0) {
+        tbs.read(tag::CONTEXT_0)?;
+    }
+    let serial = tbs.read(tag::INTEGER)?.to_vec();
+    tbs.read(tag::SEQUENCE)?; // signature
+    tbs.read(tag::SEQUENCE)?; // issuer
+    let mut validity = tbs.enter(tag::SEQUENCE)?;
+    let not_before = validity.time()?;
+    let not_after = validity.time()?;
+    validity.finish()?;
+    tbs.read(tag::SEQUENCE)?; // subject
+    tbs.read(tag::SEQUENCE)?; // subjectPublicKeyInfo
+    let mut authority_key_id = None;
+    while let Some(next) = tbs.peek() {
+        let content = tbs.read(next)?;
+        if next != tag::CONTEXT_3 {
+            continue; // issuerUniqueID or subjectUniqueID
+        }
+        let mut wrapper = Reader::new(content);
+        let mut extensions = wrapper.enter(tag::SEQUENCE)?;
+        wrapper.finish()?;
+        while extensions.peek().is_some() {
+            let mut extension = extensions.enter(tag::SEQUENCE)?;
+            let id = extension.read(tag::OID)?;
+            if extension.peek() == Some(tag::BOOLEAN) {
+                extension.read(tag::BOOLEAN)?;
+            }
+            let value = extension.read(tag::OCTET_STRING)?;
+            extension.finish()?;
+            if id == oid::AUTHORITY_KEY_ID {
+                let mut fields = Reader::new(value).enter(tag::SEQUENCE)?;
+                while let Some(field) = fields.peek() {
+                    let content = fields.read(field)?;
+                    if field == tag::KEY_IDENTIFIER {
+                        authority_key_id = Some(content.to_vec());
+                    }
+                }
+            }
+        }
+    }
+    // The signature algorithm and the signature close the certificate. The reader checks no
+    // signature, and rustls is what judges a chain (ADR-061).
+    whole.read(tag::SEQUENCE)?;
+    whole.read(tag::BIT_STRING)?;
+    whole.finish()?;
+    Ok(Leaf {
+        serial,
+        not_before,
+        not_after,
+        authority_key_id,
+    })
+}
+
+/// A reader of DER elements, one after the other, inside `bytes`. `base` is where `bytes` starts in
+/// the whole input, so an error names the octet of the input.
+struct Reader<'a> {
+    bytes: &'a [u8],
+    pos: usize,
+    base: usize,
+}
+
+impl<'a> Reader<'a> {
+    fn new(bytes: &'a [u8]) -> Self {
+        Self {
+            bytes,
+            pos: 0,
+            base: 0,
+        }
+    }
+
+    /// The tag of the next element, if one is left.
+    fn peek(&self) -> Option<u8> {
+        self.bytes.get(self.pos).copied()
+    }
+
+    /// The content of the next element, which must have `expected` as its tag.
+    fn read(&mut self, expected: u8) -> Result<&'a [u8], DerError> {
+        let at = self.base + self.pos;
+        let found = self.peek().ok_or(DerError::Truncated { at })?;
+        if found != expected {
+            return Err(DerError::UnexpectedTag {
+                at,
+                expected,
+                found,
+            });
+        }
+        let first = *self
+            .bytes
+            .get(self.pos + 1)
+            .ok_or(DerError::Truncated { at: at + 1 })?;
+        let (len, header) = match first {
+            0..=0x7f => (usize::from(first), 2),
+            0x81..=0x84 => {
+                let count = usize::from(first & 0x7f);
+                let octets = self
+                    .bytes
+                    .get(self.pos + 2..self.pos + 2 + count)
+                    .ok_or(DerError::Truncated { at: at + 2 })?;
+                let len = octets
+                    .iter()
+                    .fold(0usize, |len, octet| (len << 8) | usize::from(*octet));
+                // DER asks for the shortest form: no leading zero octet, and the long form only
+                // for a length of 128 or more (X.690 section 10.1).
+                if octets[0] == 0 || len < 0x80 {
+                    return Err(DerError::BadLength { at: at + 1 });
+                }
+                (len, 2 + count)
+            }
+            _ => return Err(DerError::BadLength { at: at + 1 }),
+        };
+        let start = self.pos + header;
+        let end = start.checked_add(len).ok_or(DerError::BadLength { at })?;
+        let content = self.bytes.get(start..end).ok_or(DerError::Truncated {
+            at: self.base + start,
+        })?;
+        self.pos = end;
+        Ok(content)
+    }
+
+    /// An error where octets are left after the last element read.
+    fn finish(&self) -> Result<(), DerError> {
+        match self.pos == self.bytes.len() {
+            true => Ok(()),
+            false => Err(DerError::Trailing {
+                at: self.base + self.pos,
+            }),
+        }
+    }
+
+    /// A reader of the content of the next element, which must have `expected` as its tag.
+    fn enter(&mut self, expected: u8) -> Result<Reader<'a>, DerError> {
+        let before = self.pos;
+        let content = self.read(expected)?;
+        // The element ends at `pos`, and its content is its last octets.
+        let header = self.pos - before - content.len();
+        Ok(Reader {
+            bytes: content,
+            pos: 0,
+            base: self.base + before + header,
+        })
+    }
+
+    /// The next element as a time: UTCTime or GeneralizedTime, in seconds since 1970.
+    fn time(&mut self) -> Result<i64, DerError> {
+        match self.peek() {
+            Some(tag::UTC_TIME) => {
+                let text = self.read(tag::UTC_TIME)?;
+                let [y1, y2, rest @ ..] = text else {
+                    return Err(DerError::BadTime);
+                };
+                // RFC 5280 section 4.1.2.5.1: 50 to 99 are 19xx, and 00 to 49 are 20xx.
+                let short = digits(&[*y1, *y2])?;
+                let year = if short >= 50 {
+                    1900 + short
+                } else {
+                    2000 + short
+                };
+                instant(year, rest)
+            }
+            Some(tag::GENERALIZED_TIME) => {
+                let text = self.read(tag::GENERALIZED_TIME)?;
+                let year = digits(text.get(..4).ok_or(DerError::BadTime)?)?;
+                // A certificate writes a year before 2050 as UTCTime (RFC 5280 section
+                // 4.1.2.5). A GeneralizedTime from 1950 on still reads, and an earlier one is not
+                // a time that a certificate of today names.
+                if year < 1950 {
+                    return Err(DerError::BadTime);
+                }
+                instant(year, &text[4..])
+            }
+            Some(found) => Err(DerError::UnexpectedTag {
+                at: self.base + self.pos,
+                expected: tag::UTC_TIME,
+                found,
+            }),
+            None => Err(DerError::Truncated {
+                at: self.base + self.pos,
+            }),
+        }
+    }
+}
+
+/// `MMDDHHMMSSZ` of `year`, in seconds since 1970.
+fn instant(year: i64, rest: &[u8]) -> Result<i64, DerError> {
+    let [m1, m2, d1, d2, h1, h2, n1, n2, s1, s2, b'Z'] = rest else {
+        return Err(DerError::BadTime);
+    };
+    let month = digits(&[*m1, *m2])?;
+    let day = digits(&[*d1, *d2])?;
+    let hour = digits(&[*h1, *h2])?;
+    let minute = digits(&[*n1, *n2])?;
+    let second = digits(&[*s1, *s2])?;
+    if !(1..=12).contains(&month)
+        || !(1..=days_in_month(year, month)).contains(&day)
+        || hour > 23
+        || minute > 59
+        || second > 59
+    {
+        return Err(DerError::BadTime);
+    }
+    Ok(days_from_civil(year, month, day) * 86_400 + hour * 3600 + minute * 60 + second)
+}
+
+/// ASCII digits as a number.
+fn digits(text: &[u8]) -> Result<i64, DerError> {
+    text.iter().try_fold(0i64, |value, octet| match octet {
+        b'0'..=b'9' => Ok(value * 10 + i64::from(octet - b'0')),
+        _ => Err(DerError::BadTime),
+    })
+}
+
+fn days_in_month(year: i64, month: i64) -> i64 {
+    match month {
+        2 if year % 4 == 0 && (year % 100 != 0 || year % 400 == 0) => 29,
+        2 => 28,
+        4 | 6 | 9 | 11 => 30,
+        _ => 31,
+    }
+}
+
+/// Days since 1970-01-01 of a date of the proleptic Gregorian calendar, by the algorithm of Howard
+/// Hinnant's `days_from_civil`.
+fn days_from_civil(year: i64, month: i64, day: i64) -> i64 {
+    let year = if month <= 2 { year - 1 } else { year };
+    let era = year.div_euclid(400);
+    let year_of_era = year - era * 400;
+    let month_index = (month + 9) % 12;
+    let day_of_year = (153 * month_index + 2) / 5 + day - 1;
+    let day_of_era = year_of_era * 365 + year_of_era / 4 - year_of_era / 100 + day_of_year;
+    era * 146_097 + day_of_era - 719_468
+}
+
+/// The date of a day since 1970-01-01, the inverse of [`days_from_civil`].
+fn civil_from_days(days: i64) -> (i64, i64, i64) {
+    let days = days + 719_468;
+    let era = days.div_euclid(146_097);
+    let day_of_era = days - era * 146_097;
+    let year_of_era =
+        (day_of_era - day_of_era / 1460 + day_of_era / 36_524 - day_of_era / 146_096) / 365;
+    let day_of_year = day_of_era - (365 * year_of_era + year_of_era / 4 - year_of_era / 100);
+    let month_index = (5 * day_of_year + 2) / 153;
+    let day = day_of_year - (153 * month_index + 2) / 5 + 1;
+    let month = if month_index < 10 {
+        month_index + 3
+    } else {
+        month_index - 9
+    };
+    let year = year_of_era + era * 400 + i64::from(month <= 2);
+    (year, month, day)
+}
+
+/// A time element of `seconds` since 1970: UTCTime through 2049, and GeneralizedTime from 2050 on
+/// (RFC 5280 section 4.1.2.5).
+fn time(seconds: i64) -> Result<Vec<u8>, DerError> {
+    let (year, month, day) = civil_from_days(seconds.div_euclid(86_400));
+    let of_day = seconds.rem_euclid(86_400);
+    let clock = format!(
+        "{month:02}{day:02}{:02}{:02}{:02}Z",
+        of_day / 3600,
+        of_day % 3600 / 60,
+        of_day % 60
+    );
+    match year {
+        1950..=2049 => Ok(element(
+            tag::UTC_TIME,
+            format!("{:02}{clock}", year % 100).as_bytes(),
+        )),
+        2050..=9999 => Ok(element(
+            tag::GENERALIZED_TIME,
+            format!("{year:04}{clock}").as_bytes(),
+        )),
+        _ => Err(DerError::BadTime),
+    }
+}
+
+/// The GeneralNames of a subject alternative name, one `dNSName` per name.
+fn dns_names(names: &[String]) -> Result<Vec<u8>, DerError> {
+    let mut parts = Vec::with_capacity(names.len());
+    for name in names {
+        if !is_host_name(name) {
+            return Err(DerError::BadName(name.clone()));
+        }
+        parts.push(element(tag::DNS_NAME, name.as_bytes()));
+    }
+    let parts: Vec<&[u8]> = parts.iter().map(Vec::as_slice).collect();
+    Ok(sequence(&parts))
+}
+
+/// Whether `name` is a host name: labels of letters, digits and hyphens, 1 to 63 octets each, no
+/// hyphen at either end of a label, and 253 octets in all (RFC 1123 section 2.1). The checked
+/// configuration refuses a wildcard and an address before a name gets here.
+fn is_host_name(name: &str) -> bool {
+    !name.is_empty()
+        && name.len() <= MAX_NAME
+        && name.split('.').all(|label| {
+            (1..=63).contains(&label.len())
+                && !label.starts_with('-')
+                && !label.ends_with('-')
+                && label
+                    .bytes()
+                    .all(|octet| octet.is_ascii_alphanumeric() || octet == b'-')
+        })
+}
+
+/// One extension: its OID, the critical flag where it is set, and its value in an OCTET STRING.
+fn extension(id: &[u8], critical: bool, value: &[u8]) -> Vec<u8> {
+    let id = element(tag::OID, id);
+    let value = element(tag::OCTET_STRING, value);
+    match critical {
+        true => sequence(&[&id, &element(tag::BOOLEAN, &[0xff]), &value]),
+        false => sequence(&[&id, &value]),
+    }
+}
+
+/// The AlgorithmIdentifier of ECDSA with SHA-256, which has no parameters (RFC 5758 section 3.2).
+fn signature_algorithm() -> Vec<u8> {
+    sequence(&[&element(tag::OID, oid::ECDSA_WITH_SHA256)])
+}
+
+/// An INTEGER of the unsigned big-endian `value`.
+fn integer(value: &[u8]) -> Vec<u8> {
+    let start = value
+        .iter()
+        .position(|octet| *octet != 0)
+        .unwrap_or(value.len().saturating_sub(1));
+    let value = &value[start..];
+    match value.first() {
+        Some(first) if first & 0x80 != 0 => element(tag::INTEGER, &[&[0], value].concat()),
+        Some(_) => element(tag::INTEGER, value),
+        None => element(tag::INTEGER, &[0]),
+    }
+}
+
+/// A BIT STRING of whole octets.
+fn bit_string(octets: &[u8]) -> Vec<u8> {
+    element(tag::BIT_STRING, &[&[0], octets].concat())
+}
+
+fn sequence(parts: &[&[u8]]) -> Vec<u8> {
+    element(tag::SEQUENCE, &parts.concat())
+}
+
+/// One element: the tag, the length in its shortest form, and the content (X.690 section 10.1).
+fn element(tag: u8, content: &[u8]) -> Vec<u8> {
+    let len = content.len();
+    let mut out = Vec::with_capacity(len + 6);
+    out.push(tag);
+    if len < 0x80 {
+        out.push(len as u8);
+    } else {
+        let octets = len.to_be_bytes();
+        let skip = octets.iter().take_while(|octet| **octet == 0).count();
+        out.push(0x80 | (octets.len() - skip) as u8);
+        out.extend_from_slice(&octets[skip..]);
+    }
+    out.extend_from_slice(content);
+    out
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used, clippy::expect_used)]
+mod tests {
+    use super::*;
+    use ring::signature::{ECDSA_P256_SHA256_ASN1, UnparsedPublicKey};
+
+    /// The leaf of `letsencrypt.org` on 2026-10-04, as `openssl s_client` received it.
+    const LEAF: &[u8] = include_bytes!("../tests/leaves/letsencrypt-org.der");
+
+    fn hex(text: &str) -> Vec<u8> {
+        (0..text.len())
+            .step_by(2)
+            .map(|at| u8::from_str_radix(&text[at..at + 2], 16).unwrap())
+            .collect()
+    }
+
+    /// The four fields of the fixture, against what `openssl x509 -serial -startdate -enddate -ext
+    /// authorityKeyIdentifier` printed for it.
+    #[test]
+    fn the_four_fields_of_a_real_leaf() {
+        let leaf = read_leaf(LEAF).unwrap();
+        assert_eq!(leaf.serial, hex("0543933be386b3a2b3add534f2103bc8b65f"));
+        // Sep  4 14:34:32 2026 GMT and Dec  3 14:34:31 2026 GMT.
+        assert_eq!(leaf.not_before, 1_788_532_472);
+        assert_eq!(leaf.not_after, 1_796_308_471);
+        assert_eq!(
+            leaf.authority_key_id,
+            Some(hex("b959f28ecf22f086d33748ff761418ba82d85587"))
+        );
+    }
+
+    /// A length in a long form that DER does not allow, and octets past the certificate, fail.
+    #[test]
+    fn a_length_that_is_not_der_and_trailing_octets_fail() {
+        assert_eq!(
+            Reader::new(&[tag::INTEGER, 0x81, 0x01, 0x05]).read(tag::INTEGER),
+            Err(DerError::BadLength { at: 1 })
+        );
+        let mut padded = vec![tag::INTEGER, 0x82, 0x00, 0x80];
+        padded.extend([0; 0x80]);
+        assert_eq!(
+            Reader::new(&padded).read(tag::INTEGER),
+            Err(DerError::BadLength { at: 1 })
+        );
+        let mut trailing = LEAF.to_vec();
+        trailing.push(0);
+        assert_eq!(
+            read_leaf(&trailing),
+            Err(DerError::Trailing { at: LEAF.len() })
+        );
+        assert_eq!(
+            challenge_certificate("dns.example.net", "a.b", i64::MAX).unwrap_err(),
+            DerError::BadTime
+        );
+    }
+
+    /// Every cut of the fixture fails, and none panics.
+    #[test]
+    fn a_cut_leaf_fails() {
+        for len in 0..LEAF.len() {
+            assert!(read_leaf(&LEAF[..len]).is_err(), "a cut at {len}");
+        }
+    }
+
+    /// Both forms of time read, and a date that does not exist does not.
+    #[test]
+    fn times_read_in_both_forms() {
+        let read = |element: &[u8]| Reader::new(element).time();
+        assert_eq!(read(&element(tag::UTC_TIME, b"700101000000Z")), Ok(0));
+        assert_eq!(
+            read(&element(tag::UTC_TIME, b"491231235959Z")),
+            Ok(2_524_607_999)
+        );
+        assert_eq!(
+            read(&element(tag::UTC_TIME, b"500101000000Z")),
+            Ok(-631_152_000)
+        );
+        assert_eq!(
+            read(&element(tag::GENERALIZED_TIME, b"20500101000000Z")),
+            Ok(2_524_608_000)
+        );
+        for bad in [
+            &b"260230000000Z"[..],
+            b"261301000000Z",
+            b"2601010000Z",
+            b"26010100000aZ",
+        ] {
+            assert_eq!(read(&element(tag::UTC_TIME, bad)), Err(DerError::BadTime));
+        }
+        assert_eq!(
+            read(&element(tag::GENERALIZED_TIME, b"19491231235959Z")),
+            Err(DerError::BadTime)
+        );
+        for seconds in [
+            0,
+            1_788_532_472,
+            2_524_607_999,
+            2_524_608_000,
+            4_102_444_800,
+        ] {
+            assert_eq!(read(&time(seconds).unwrap()), Ok(seconds), "{seconds}");
+        }
+    }
+
+    /// The parts of a signed structure: the signed content and the signature.
+    fn signed_parts(der: &[u8]) -> (Vec<u8>, Vec<u8>) {
+        let mut outer = Reader::new(der);
+        let mut whole = outer.enter(tag::SEQUENCE).unwrap();
+        let before = whole.pos;
+        whole.read(tag::SEQUENCE).unwrap();
+        let content = whole.bytes[before..whole.pos].to_vec();
+        whole.read(tag::SEQUENCE).unwrap();
+        let signature = whole.read(tag::BIT_STRING).unwrap()[1..].to_vec();
+        (content, signature)
+    }
+
+    /// A CSR is signed by its own key, and the signature verifies over its content.
+    #[test]
+    fn a_csr_is_signed_by_its_key() {
+        let (key, _) = CertificateKey::generate().unwrap();
+        let names = ["dns.example.net".to_owned(), "doh.example.net".to_owned()];
+        let request = csr(&key, &names).unwrap();
+        let (content, signature) = signed_parts(&request);
+        UnparsedPublicKey::new(&ECDSA_P256_SHA256_ASN1, key.pair.public_key().as_ref())
+            .verify(&content, &signature)
+            .expect("the CSR verifies");
+        let long = format!("{}.example", "a".repeat(64));
+        let bad = [
+            "",
+            "a..b",
+            "-a.example",
+            "a-.example",
+            "a b.example",
+            "a_b.example",
+            "*.example",
+        ];
+        for bad in bad.iter().copied().chain([long.as_str()]) {
+            assert_eq!(
+                csr(&key, &[bad.to_owned()]).unwrap_err(),
+                DerError::BadName(bad.to_owned()),
+                "{bad}"
+            );
+        }
+    }
+
+    /// A challenge certificate is self-signed, valid for a week from `now`, and reads back.
+    #[test]
+    fn a_challenge_certificate_is_self_signed_for_a_week() {
+        let now = 1_788_532_472;
+        let (certificate, pkcs8) =
+            challenge_certificate("dns.example.net", "token.thumbprint", now).unwrap();
+        let key = CertificateKey::from_pkcs8(&pkcs8).unwrap();
+        let (content, signature) = signed_parts(&certificate);
+        UnparsedPublicKey::new(&ECDSA_P256_SHA256_ASN1, key.pair.public_key().as_ref())
+            .verify(&content, &signature)
+            .expect("the certificate verifies with its own key");
+        let leaf = read_leaf(&certificate).unwrap();
+        assert_eq!(leaf.not_before, now);
+        assert_eq!(leaf.not_after, now + CHALLENGE_VALIDITY);
+        assert_eq!(leaf.serial.len(), 16);
+        assert_eq!(leaf.authority_key_id, None);
+    }
+
+    /// Runs `openssl` with `args` on `der`, and answers what it printed, or `None` where the
+    /// machine has no `openssl`.
+    fn openssl(args: &[&str], der: &[u8]) -> Option<String> {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("input.der");
+        std::fs::write(&path, der).unwrap();
+        let output = std::process::Command::new("openssl")
+            .args(args)
+            .arg("-in")
+            .arg(&path)
+            .output()
+            .ok()?;
+        assert!(
+            output.status.success(),
+            "openssl {args:?}: {}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        Some(format!(
+            "{}{}",
+            String::from_utf8_lossy(&output.stdout),
+            String::from_utf8_lossy(&output.stderr)
+        ))
+    }
+
+    /// `openssl req` verifies the self-signature of a CSR and reads its two names.
+    #[test]
+    fn openssl_reads_the_csr() {
+        let (key, _) = CertificateKey::generate().unwrap();
+        let names = ["dns.example.net".to_owned(), "doh.example.net".to_owned()];
+        let request = csr(&key, &names).unwrap();
+        let Some(text) = openssl(
+            &["req", "-inform", "DER", "-verify", "-noout", "-text"],
+            &request,
+        ) else {
+            eprintln!("no openssl on this machine, so this test checked nothing");
+            return;
+        };
+        assert!(text.contains("verify OK"), "{text}");
+        assert!(
+            text.contains("DNS:dns.example.net, DNS:doh.example.net"),
+            "{text}"
+        );
+        assert!(text.contains("ASN1 OID: prime256v1"), "{text}");
+    }
+
+    /// `openssl x509` reads the challenge certificate: one `dNSName`, and the critical
+    /// `acmeIdentifier` whose value is the OCTET STRING of the SHA-256 of the key authorization.
+    #[test]
+    fn openssl_reads_the_challenge_certificate() {
+        let (certificate, _) =
+            challenge_certificate("dns.example.net", "token.thumbprint", 1_788_532_472).unwrap();
+        let Some(text) = openssl(&["x509", "-inform", "DER", "-noout", "-text"], &certificate)
+        else {
+            eprintln!("no openssl on this machine, so this test checked nothing");
+            return;
+        };
+        assert!(text.contains("DNS:dns.example.net\n"), "{text}");
+        assert!(text.contains("1.3.6.1.5.5.7.1.31: critical"), "{text}");
+        assert!(
+            text.contains("Not Before: Sep  4 14:34:32 2026 GMT"),
+            "{text}"
+        );
+        assert!(
+            text.contains("Not After : Sep 11 14:34:32 2026 GMT"),
+            "{text}"
+        );
+        // The value: 04 20, then the digest.
+        let digest = ring::digest::digest(&ring::digest::SHA256, b"token.thumbprint");
+        let mut value = vec![0x04, 0x20];
+        value.extend_from_slice(digest.as_ref());
+        let start = certificate
+            .windows(value.len())
+            .position(|window| window == value.as_slice());
+        assert!(start.is_some(), "the extension holds the digest");
+    }
+}
