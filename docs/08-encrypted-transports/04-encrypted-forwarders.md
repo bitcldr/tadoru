@@ -439,10 +439,9 @@ The server end can close a connection at any time. A query in flight at the clos
 `ConnectionLost`. Assume that the connection served an answer before, and this query got no reply
 bytes. Then the query goes again once, on a new connection, inside the same attempt. That second
 send counts against `MAX_TRANSMISSIONS` of the address. `Resolution::resolve` gives the attempt the
-number of sends that the address has left. If one is left, the client sends again.
-`Exchange::queries` counts both sends. A server that
-closes an idle connection then costs no failed query. A query on a new connection that loses it
-fails, and the retry moves on.
+number of sends that the address has left. If a send is left after the first one, the client
+sends again. `Exchange::queries` counts both sends. A server that closes an idle connection then
+costs no failed query. A query on a new connection that loses it fails, and the retry moves on.
 
 ### A DoT query that stops waiting
 
@@ -818,8 +817,11 @@ The `protocol` label of the existing upstream metrics now also reads `tls`, `htt
       resolution. The primary wins back first place once it is fixed and `Down` ends.
       The test server switches its certificate from another name to the right one, through a
       certificate resolver, so the primary is fixed at the same address.
-- [ ] The resend after `ConnectionLost` counts against `MAX_TRANSMISSIONS`. A test loses pooled
+- [x] The resend after `ConnectionLost` counts against `MAX_TRANSMISSIONS`. A test loses pooled
       connections again and again, and the fourth send to one address never leaves.
+      Each transport counts a query in `Sends` when it leaves, so `Exchange::queries` counts the
+      resend, and an attempt that sent nothing still charges one. `Resolution` allows the resend
+      only where the address has two sends left. Two scripted tests hold the two rules.
 - [ ] The end of `UnsupportedProtocol`, the warning rule, and `dns_upstream_connections_open`.
       The other errors and `dns_upstream_handshakes_total` came with `dot.rs`, `Http` with
       `doh.rs`, and `Protocol` with `doq.rs`.

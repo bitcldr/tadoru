@@ -69,6 +69,21 @@ impl Exchange {
         Self { queries: 1, reply }
     }
 
+    /// What an encrypted exchange came back with, charged the queries that left since `before`.
+    /// A connection can send a query twice, once more after a lost connection. An attempt that
+    /// failed before its query left still charges one, as every attempt does, and `sends` counts
+    /// it, so the two counts stay equal.
+    fn sent(reply: Result<Message<'static>, UpstreamError>, sends: &Sends, before: u32) -> Self {
+        let sent = sends.count().saturating_sub(before);
+        if sent == 0 {
+            sends.add(1);
+        }
+        Self {
+            queries: sent.max(1),
+            reply,
+        }
+    }
+
     /// A failure that cost nothing, because nothing was asked.
     fn refused(error: UpstreamError) -> Self {
         Self {
@@ -91,8 +106,14 @@ impl Exchange {
 pub struct Sends(AtomicU32);
 
 impl Sends {
-    fn add(&self, queries: u32) {
+    pub(crate) fn add(&self, queries: u32) {
         self.0.fetch_add(queries, Ordering::Relaxed);
+    }
+
+    /// Take back one query counted before it left, where the connection turned out closed or
+    /// busy and sent nothing.
+    pub(crate) fn take_back(&self) {
+        self.0.fetch_sub(1, Ordering::Relaxed);
     }
 
     /// The queries counted so far. Where the exchange finished, this is its [`Exchange::queries`].
@@ -184,6 +205,9 @@ pub struct UpstreamClient {
     /// The encrypted transports, or `None` where this client speaks plain DNS alone. A query to
     /// an encrypted upstream then fails with `unsupported_protocol`.
     encrypted: Option<Encrypted>,
+    /// Whether a query that loses a connection which answered before can go again on a new one.
+    /// `Resolution` turns it off where the address has one send left.
+    resends: bool,
 }
 
 /// What an exchange does when a server's reply comes back with the case of the question changed.
@@ -227,6 +251,7 @@ impl UpstreamClient {
             ports: None,
             sources: std::sync::Arc::from([]),
             encrypted: None,
+            resends: true,
         }
     }
 
@@ -314,6 +339,15 @@ impl UpstreamClient {
     #[must_use]
     pub fn with_budget(mut self, budget: SocketBudget) -> Self {
         self.sockets = budget;
+        self
+    }
+
+    /// Allow, or forbid, the second send of a query that lost a connection which answered before.
+    /// The second send counts against the bound on sends to one address, so `Resolution` forbids
+    /// it where the address has one send left.
+    #[must_use]
+    pub(crate) fn with_resend(mut self, on: bool) -> Self {
+        self.resends = on;
         self
     }
 
@@ -780,52 +814,55 @@ impl UpstreamClient {
             }
             UpstreamProtocol::Tls => match &self.encrypted {
                 Some(encrypted) => {
-                    sends.add(1);
-                    Exchange::of(
-                        self.query_tls(
+                    let before = sends.count();
+                    let reply = self
+                        .query_tls(
                             &encrypted.dot,
                             request,
                             address,
                             deadline,
                             sending,
                             randomise,
+                            sends,
                         )
-                        .await,
-                    )
+                        .await;
+                    Exchange::sent(reply, sends, before)
                 }
                 None => Exchange::refused(UpstreamError::unsupported(protocol)),
             },
             UpstreamProtocol::Https => match &self.encrypted {
                 Some(encrypted) => {
-                    sends.add(1);
-                    Exchange::of(
-                        self.query_https(
+                    let before = sends.count();
+                    let reply = self
+                        .query_https(
                             &encrypted.doh,
                             request,
                             address,
                             deadline,
                             sending,
                             randomise,
+                            sends,
                         )
-                        .await,
-                    )
+                        .await;
+                    Exchange::sent(reply, sends, before)
                 }
                 None => Exchange::refused(UpstreamError::unsupported(protocol)),
             },
             UpstreamProtocol::Quic => match &self.encrypted {
                 Some(encrypted) => {
-                    sends.add(1);
-                    Exchange::of(
-                        self.query_quic(
+                    let before = sends.count();
+                    let reply = self
+                        .query_quic(
                             &encrypted.doq,
                             request,
                             address,
                             deadline,
                             sending,
                             randomise,
+                            sends,
                         )
-                        .await,
-                    )
+                        .await;
+                    Exchange::sent(reply, sends, before)
                 }
                 None => Exchange::refused(UpstreamError::unsupported(protocol)),
             },
@@ -963,6 +1000,7 @@ impl UpstreamClient {
 
     /// Ask over DNS over TLS, on the pooled connection of `address`. The connection writes its
     /// own ID. `randomise` is false for every encrypted query, which `exchange_counted` decides.
+    #[allow(clippy::too_many_arguments)]
     async fn query_tls(
         &self,
         dot: &Dot,
@@ -971,6 +1009,7 @@ impl UpstreamClient {
         deadline: Instant,
         sending: Sending,
         randomise: bool,
+        sends: &Sends,
     ) -> Result<Message<'static>, UpstreamError> {
         let target = address.socket();
         let outbound = outbound_name(request, randomise);
@@ -983,7 +1022,15 @@ impl UpstreamClient {
                 source,
             })?;
         let answer = dot
-            .ask(address, &body, deadline, self.timeout, &self.sockets)
+            .ask(
+                address,
+                &body,
+                deadline,
+                self.timeout,
+                &self.sockets,
+                sends,
+                self.resends,
+            )
             .await?;
         stream_reply(
             answer.bytes,
@@ -1000,6 +1047,7 @@ impl UpstreamClient {
     /// Ask over DNS over HTTPS, on the pooled connection of `address`. The query carries ID 0
     /// (RFC 8484 section 4.1), and the answer loses the value of its `Age` header from each
     /// lifetime. `randomise` is false for every encrypted query, which `exchange_counted` decides.
+    #[allow(clippy::too_many_arguments)]
     async fn query_https(
         &self,
         doh: &Doh,
@@ -1008,6 +1056,7 @@ impl UpstreamClient {
         deadline: Instant,
         sending: Sending,
         randomise: bool,
+        sends: &Sends,
     ) -> Result<Message<'static>, UpstreamError> {
         let target = address.socket();
         let outbound = outbound_name(request, randomise);
@@ -1019,7 +1068,9 @@ impl UpstreamClient {
                 address: target,
                 source,
             })?;
-        let answer = doh.ask(address, &body, deadline, &self.sockets).await?;
+        let answer = doh
+            .ask(address, &body, deadline, &self.sockets, sends, self.resends)
+            .await?;
         let mut reply = stream_reply(answer.bytes, 0, request, &outbound, randomise, target)?;
         aged(&mut reply, answer.age);
         Ok(reply)
@@ -1030,6 +1081,7 @@ impl UpstreamClient {
     /// Ask over DNS over QUIC, on a stream of the pooled connection of `address`. The query
     /// carries ID 0 (RFC 9250 section 4.2.1). `randomise` is false for every encrypted query,
     /// which `exchange_counted` decides.
+    #[allow(clippy::too_many_arguments)]
     async fn query_quic(
         &self,
         doq: &Doq,
@@ -1038,6 +1090,7 @@ impl UpstreamClient {
         deadline: Instant,
         sending: Sending,
         randomise: bool,
+        sends: &Sends,
     ) -> Result<Message<'static>, UpstreamError> {
         let target = address.socket();
         let outbound = outbound_name(request, randomise);
@@ -1049,7 +1102,9 @@ impl UpstreamClient {
                 address: target,
                 source,
             })?;
-        let answer = doq.ask(address, &body, deadline, &self.sockets).await?;
+        let answer = doq
+            .ask(address, &body, deadline, &self.sockets, sends, self.resends)
+            .await?;
         stream_reply(answer, 0, request, &outbound, randomise, target)
     }
 }
@@ -1947,6 +2002,40 @@ mod tests {
         )
         .await;
         assert!(waited.is_err(), "the fake never answers");
+        assert_eq!(sends.count(), 1);
+    }
+
+    /// An encrypted exchange dropped while it waits for its answer counted the query it sent, as a
+    /// datagram exchange does, so a hedge charges its loser for it.
+    #[tokio::test]
+    async fn a_dropped_encrypted_exchange_counted_what_it_sent() {
+        use crate::dot::tests::{NAME, peer, read_frame};
+
+        let mut peer = peer(NAME).await;
+        let client = UpstreamClient::new().with_encrypted(Encrypted::new(
+            &TlsClients::new(peer.roots.clone()).unwrap(),
+        ));
+        let sends = Sends::default();
+        let request = Request::new(question());
+        let exchange = client.exchange_counted(
+            &request,
+            UpstreamProtocol::Tls,
+            &peer.address,
+            Instant::now() + Duration::from_secs(5),
+            Recursion::Desired,
+            OnMismatch::Escalate,
+            &sends,
+        );
+        let heard = async {
+            let mut stream = peer.streams.recv().await.unwrap();
+            read_frame(&mut stream).await.unwrap();
+            stream
+        };
+        // The server reads the query and never answers, and the exchange drops after that.
+        tokio::select! {
+            _ = exchange => panic!("the server never answers"),
+            _stream = heard => {}
+        }
         assert_eq!(sends.count(), 1);
     }
 
