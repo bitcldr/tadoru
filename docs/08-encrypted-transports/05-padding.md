@@ -521,7 +521,7 @@ needs 4. An answer between the last block and the ceiling goes out at the ceilin
       the control byte that picks the transport today. On an encrypted transport, an answer to a
       query with an OPT record carries one padding option. Otherwise it is an unpadded case of the
       Testing section.
-- [ ] A DoT test in `crates/server/` sends a query over a tokio-rustls client and reads a padded
+- [x] A DoT test in `crates/server/` sends a query over a tokio-rustls client and reads a padded
       answer (needs the TLS listener from file 01).
 - [ ] The DoH and DoQ tests read a padded answer (needs the listeners from files 02 and 03).
 - [ ] Padding of the QUIC packets of a DoQ answer to a query with no OPT record. A test holds
