@@ -523,7 +523,7 @@ needs 4. An answer between the last block and the ceiling goes out at the ceilin
       Testing section.
 - [x] A DoT test in `crates/server/` sends a query over a tokio-rustls client and reads a padded
       answer (needs the TLS listener from file 01).
-- [ ] The DoH and DoQ tests read a padded answer (needs the listeners from files 02 and 03).
+- [x] The DoH and DoQ tests read a padded answer (needs the listeners from files 02 and 03).
 - [ ] Padding of the QUIC packets of a DoQ answer to a query with no OPT record. A test holds
       the packet length of that answer (needs a padding control in quinn, see "The DoQ answer to a
       query without EDNS"). Until then, a DoQ test holds that the answer carries no OPT record.

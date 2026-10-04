@@ -974,6 +974,39 @@ mod tests {
         );
     }
 
+    /// An answer over DoH to a query with an OPT record is padded to a block of 468 octets, with
+    /// the padding option last in its OPT record (`08-encrypted-transports/05-padding.md`).
+    #[tokio::test]
+    async fn an_answer_over_https_is_padded() {
+        let address = listening();
+        let (mut sender, connection) = hyper::client::conn::http2::handshake(
+            TokioExecutor::new(),
+            TokioIo::new(tls(address, &[b"h2"]).await),
+        )
+        .await
+        .unwrap();
+        tokio::spawn(connection);
+        let mut query = query();
+        query[10..12].copy_from_slice(&1u16.to_be_bytes());
+        query.extend_from_slice(&[0, 0, 41, 0x04, 0xd0, 0, 0, 0, 0, 0, 0]);
+        let request = Request::post("https://example.test/dns-query")
+            .header("content-type", MEDIA_TYPE)
+            .body(Full::new(Bytes::from(query)))
+            .unwrap();
+        let (status, _, body) = read(sender.send_request(request).await.unwrap()).await;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(body.len(), 468);
+        let answer = Message::parse(&body).unwrap();
+        assert_eq!(answer.answers.len(), 1, "the zone answered");
+        let codes: Vec<u16> = answer
+            .edns
+            .iter()
+            .flat_map(|edns| edns.options())
+            .map(|(code, _)| code)
+            .collect();
+        assert_eq!(codes, [dns_proto::PADDING]);
+    }
+
     /// A GET and a POST over HTTP/1.1 get the answer plain TCP gets, and a client that offers no
     /// application protocol gets HTTP/1.1.
     #[tokio::test]
