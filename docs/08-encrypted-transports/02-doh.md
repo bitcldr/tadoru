@@ -490,7 +490,9 @@ packaging test counts an address of `https_listen` and `http_listen` among its f
       plan moved it to `done` with the last task above. It stays at `partial` instead, as RFC 7858
       does in `01-dot.md`. Every rule of the Spec section binds a server, and every one of them
       landed, but the rules for a client did not. Feature 04 builds that client and moves the row
-      to `done`. RFC 9113 and RFC 9111 gained rows at `partial`, and this file owns them. Of RFC
+      to `done`. Feature 04 built the client, with a POST and ID 0, the status and type checks,
+      the `Age` adjustment and the body limit, and the row is `done` since then. RFC 9113 and RFC
+      9111 gained rows at `partial`, and this file owns them. Of RFC
       9113, Tadoru owns the HTTP/2 limits of "The connection" above, and hyper implements the
       protocol.
       Of RFC 9111, Tadoru sends an explicit freshness lifetime (section 4.2) with `private`
