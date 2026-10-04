@@ -11,7 +11,7 @@ use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
 use std::sync::atomic::{AtomicU32, Ordering};
 use std::time::Duration;
 
-use dns_proto::{Edns, Message, Name, Question, Rcode, RecordType};
+use dns_proto::{Edns, MAX_MESSAGE_LEN, Message, Name, Padding, Question, Rcode, RecordType};
 use metrics::counter;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::{TcpStream, UdpSocket};
@@ -1013,14 +1013,7 @@ impl UpstreamClient {
     ) -> Result<Message<'static>, UpstreamError> {
         let target = address.socket();
         let outbound = outbound_name(request, randomise);
-        let mut body = Vec::new();
-        with_name(request, &outbound)
-            .to_query(0, sending)
-            .write(&mut body)
-            .map_err(|source| UpstreamError::Unparsable {
-                address: target,
-                source,
-            })?;
+        let body = padded_query(&with_name(request, &outbound).to_query(0, sending), target)?;
         let answer = dot
             .ask(
                 address,
@@ -1060,14 +1053,7 @@ impl UpstreamClient {
     ) -> Result<Message<'static>, UpstreamError> {
         let target = address.socket();
         let outbound = outbound_name(request, randomise);
-        let mut body = Vec::new();
-        with_name(request, &outbound)
-            .to_query(0, sending)
-            .write(&mut body)
-            .map_err(|source| UpstreamError::Unparsable {
-                address: target,
-                source,
-            })?;
+        let body = padded_query(&with_name(request, &outbound).to_query(0, sending), target)?;
         let answer = doh
             .ask(address, &body, deadline, &self.sockets, sends, self.resends)
             .await?;
@@ -1094,14 +1080,7 @@ impl UpstreamClient {
     ) -> Result<Message<'static>, UpstreamError> {
         let target = address.socket();
         let outbound = outbound_name(request, randomise);
-        let mut body = Vec::new();
-        with_name(request, &outbound)
-            .to_query(0, sending)
-            .write(&mut body)
-            .map_err(|source| UpstreamError::Unparsable {
-                address: target,
-                source,
-            })?;
+        let body = padded_query(&with_name(request, &outbound).to_query(0, sending), target)?;
         let answer = doq
             .ask(address, &body, deadline, &self.sockets, sends, self.resends)
             .await?;
@@ -1321,6 +1300,21 @@ fn with_name<'r>(request: &Request<'_>, name: &Name<'r>) -> Request<'r> {
         checking_disabled: request.checking_disabled,
         client_subnet: request.client_subnet,
     }
+}
+
+/// The bytes of `query` for an encrypted upstream, padded to a block of 128 octets (RFC 8467
+/// section 4.1). A query on DoT, DoH or DoQ always carries an OPT record, because an encrypted
+/// exchange never falls back without one, so the padding option always has a record to go in
+/// (`08-encrypted-transports/05-padding.md`).
+fn padded_query(query: &Message<'_>, target: SocketAddr) -> Result<Vec<u8>, UpstreamError> {
+    let mut body = Vec::new();
+    query
+        .write_within_padded(&mut body, MAX_MESSAGE_LEN, Padding::query())
+        .map_err(|source| UpstreamError::Unparsable {
+            address: target,
+            source,
+        })?;
+    Ok(body)
 }
 
 /// Did the upstream reject the query in the way an EDNS-blind resolver does?
@@ -2003,6 +1997,43 @@ mod tests {
         .await;
         assert!(waited.is_err(), "the fake never answers");
         assert_eq!(sends.count(), 1);
+    }
+
+    /// A query to an encrypted upstream is padded to a block of 128 octets, with the padding option
+    /// last in its OPT record (`08-encrypted-transports/05-padding.md`).
+    #[tokio::test]
+    async fn a_query_to_an_encrypted_upstream_is_padded() {
+        use crate::dot::tests::{NAME, peer, read_frame, write_frame};
+
+        let mut peer = peer(NAME).await;
+        let client = UpstreamClient::new().with_encrypted(Encrypted::new(
+            &TlsClients::new(peer.roots.clone()).unwrap(),
+        ));
+        let upstream = Upstream::tls(
+            peer.address.server_name().cloned().unwrap(),
+            [peer.address.socket()],
+        );
+        let heard = async {
+            let mut stream = peer.streams.recv().await.unwrap();
+            let frame = read_frame(&mut stream).await.unwrap();
+            let query = Message::parse(&frame).unwrap();
+            let mut out = Vec::new();
+            Message::response_to(&query, 1232).write(&mut out).unwrap();
+            write_frame(&mut stream, &out).await;
+            frame
+        };
+        let request = Request::new(question());
+        let (answer, frame) = tokio::join!(client.resolve(&request, &upstream), heard);
+        answer.expect("the peer answered");
+        assert_eq!(frame.len(), 128, "a short query fills one block");
+        let query = Message::parse(&frame).unwrap();
+        let codes: Vec<u16> = query
+            .edns
+            .iter()
+            .flat_map(|edns| edns.options())
+            .map(|(code, _)| code)
+            .collect();
+        assert_eq!(codes.last(), Some(&dns_proto::PADDING));
     }
 
     /// An encrypted exchange dropped while it waits for its answer counted the query it sent, as a

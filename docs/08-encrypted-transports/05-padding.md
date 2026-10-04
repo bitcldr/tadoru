@@ -538,7 +538,7 @@ needs 4. An answer between the last block and the ceiling goes out at the ceilin
       `pad_to_mtu` of quinn 0.11 (ADR-064). A test sends the query through a UDP relay. It holds
       that the answer carries no OPT record, and that each datagram of the server that starts
       with a short header is at least 1200 octets.
-- [ ] The encrypted forwarders write their queries with `Padding::query()`. A test captures the
+- [x] The encrypted forwarders write their queries with `Padding::query()`. A test captures the
       bytes a forwarder sends, and their length is a multiple of 128 (needs the encrypted client
       from file 04).
 - [ ] An encrypted forwarder that gets FORMERR or NOTIMP does not retry without EDNS. A test holds
