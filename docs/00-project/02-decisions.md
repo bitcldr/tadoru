@@ -1849,3 +1849,37 @@ Decided 2026-10-03, before the first release and with no install outside the mai
   - `tadoru` is free on crates.io, and short for a command line: `tadoru reload`, `tadoru cache`.
   - Nobody ran a build under the old name but the maintainer, so no migration of paths or units
     ships. A machine that ran Ariadne moves its files by hand.
+
+## ADR-064: quinn pads every datagram of a DoQ connection (extends ADR-001)
+
+Decided 2026-10-04, with the padding task of `08-encrypted-transports/05-padding.md`.
+
+- **Context:** The server pads an answer with the EDNS padding option (RFC 7830). An answer to a
+  query with no OPT record cannot carry that option, because RFC 6891 section 7 forbids an OPT
+  record in it. On DoQ that is a gap against RFC 9250 section 5.4, which asks for padding on every
+  answer. The design left the gap open until quinn had a padding control. quinn 0.11 has one:
+  `TransportConfig::pad_to_mtu`. It pads each datagram that carries a 1-RTT packet to the current
+  maximum UDP payload, and it exempts loss probes. It has no control per stream or per answer.
+  Three ways were weighed: the option on every DoQ connection, the gap left open, and a close of
+  the connection for a query with no OPT record.
+- **Decision:**
+  - The DoQ endpoint sets `pad_to_mtu`. `Protocol::pads_datagrams` says so, and
+    `quic::server_config` reads it.
+  - The HTTP/3 endpoint does not set it. RFC 8484 does not ask for padding of every answer, so
+    DoH pads with the EDNS option alone, on HTTP/2 and on HTTP/3, as DoT does.
+  - The EDNS padding option stays on every DoQ answer to a query with an OPT record. One
+    mechanism, in `dns-proto`, pads the message on all three transports, and the datagram padding
+    adds to it on DoQ.
+- **Consequences:**
+  - Every datagram that the DoQ endpoint sends after the handshake grows to about 1200 octets, or
+    to the size that path MTU discovery finds. An ACK alone grows too. A homelab pays some
+    kilobytes per connection for it.
+  - The DoQ answer to a query with no OPT record is padded, so RFC 9250 section 5.4 holds for
+    every answer.
+  - The padded datagrams fill the congestion window sooner. Under a flood, quinn holds a
+    CONNECTION_CLOSE behind that window until its close timer ends. The client then gets a
+    stateless reset in place of `DOQ_PROTOCOL_ERROR` or `DOQ_EXCESSIVE_LOAD`. A test showed it
+    for a stream past 65537 octets. The connection still ends, and only the code is lost.
+  - Leaving the gap open was rejected, because the control exists. Closing the connection for a
+    query with no OPT record was rejected, because RFC 9250 allows such a query, and a client
+    that sends it gets no answer.

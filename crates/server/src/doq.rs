@@ -421,6 +421,69 @@ mod tests {
         assert_eq!(codes, [dns_proto::PADDING]);
     }
 
+    /// A UDP relay on loopback between a client and the endpoint at `server`. Answers the address
+    /// a client connects to, and the length and first octet of each datagram the server sent.
+    async fn relaying(server: SocketAddr) -> (SocketAddr, Arc<std::sync::Mutex<Vec<(u8, usize)>>>) {
+        let front = tokio::net::UdpSocket::bind("127.0.0.1:0").await.unwrap();
+        let back = tokio::net::UdpSocket::bind("127.0.0.1:0").await.unwrap();
+        back.connect(server).await.unwrap();
+        let address = front.local_addr().unwrap();
+        let seen = Arc::new(std::sync::Mutex::new(Vec::new()));
+        let record = Arc::clone(&seen);
+        tokio::spawn(async move {
+            let mut client = None;
+            let (mut up, mut down) = (vec![0u8; 65536], vec![0u8; 65536]);
+            loop {
+                tokio::select! {
+                    Ok((len, from)) = front.recv_from(&mut up) => {
+                        client = Some(from);
+                        let _ = back.send(&up[..len]).await;
+                    }
+                    Ok(len) = back.recv(&mut down) => {
+                        record.lock().unwrap().push((down[0], len));
+                        if let Some(client) = client {
+                            let _ = front.send_to(&down[..len], client).await;
+                        }
+                    }
+                }
+            }
+        });
+        (address, seen)
+    }
+
+    /// The answer to a query with no OPT record carries no OPT record, so it cannot carry the
+    /// padding option. quinn pads the datagram that carries it instead: every datagram of the
+    /// server that starts with a short header, and so holds 1-RTT packets alone, is at least 1200
+    /// octets (`08-encrypted-transports/05-padding.md`).
+    #[tokio::test]
+    async fn an_answer_without_edns_goes_out_in_a_padded_datagram() {
+        let (server, root) = serving(service());
+        let (relay, seen) = relaying(server).await;
+        let connection = connect(relay, root).await;
+        let answer = ask(&connection, &frame(&query(0)).unwrap()).await.unwrap();
+        let message = unframe(&answer).expect("one framed message with the ID 0");
+        let parsed = dns_proto::Message::parse(message).unwrap();
+        assert_eq!(parsed.answers.len(), 1);
+        assert!(
+            parsed.edns.is_none(),
+            "an OPT record the query did not ask for"
+        );
+        assert!(message.len() < 100, "the answer itself is short");
+
+        let short: Vec<usize> = seen
+            .lock()
+            .unwrap()
+            .iter()
+            .filter(|(first, _)| first & 0x80 == 0)
+            .map(|(_, len)| *len)
+            .collect();
+        assert!(!short.is_empty(), "the server sent no 1-RTT datagram");
+        assert!(
+            short.iter().all(|len| *len >= 1200),
+            "datagrams of {short:?} octets"
+        );
+    }
+
     /// A query the pipeline drops resets its stream with `DOQ_UNSPECIFIED_ERROR`, so the client
     /// does not wait for its own timeout. The connection serves the next stream.
     #[tokio::test]
@@ -540,9 +603,13 @@ mod tests {
                 // More octets than the largest message and its length field can be.
                 let mut long = vec![0xff, 0xff];
                 long.resize(LARGEST_STREAM + 10, 0);
+                // The padded datagrams of this flood fill the congestion window, and quinn holds
+                // the CONNECTION_CLOSE until its close timer ends. The client then gets a
+                // stateless reset in place of the code (ADR-064). The counter below holds that the
+                // server closed for the length.
                 let error = closed_by(&long).await;
                 assert!(
-                    protocol_error(&error),
+                    protocol_error(&error) || error == quinn::ConnectionError::Reset,
                     "a stream past 65537 octets: {error:?}"
                 );
             });

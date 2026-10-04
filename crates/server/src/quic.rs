@@ -62,6 +62,18 @@ impl Protocol {
         }
     }
 
+    /// Whether quinn pads each datagram of a connection to the current maximum UDP payload. DoQ
+    /// does: an answer to a query with no OPT record cannot carry the padding option of EDNS, and
+    /// RFC 9250 section 5.4 asks for every DoQ answer to be padded. HTTP/3 does not: RFC 8484 does
+    /// not ask for padding of every answer, so DoH pads with the EDNS option alone, on both HTTP
+    /// versions (`08-encrypted-transports/05-padding.md`).
+    pub fn pads_datagrams(self) -> bool {
+        match self {
+            Self::Doq => true,
+            Self::Http3 => false,
+        }
+    }
+
     /// The name of the protocol in a log line.
     pub fn label(self) -> &'static str {
         match self {
@@ -164,7 +176,8 @@ pub fn server_config(
             millis,
         ))))
         .max_concurrent_bidi_streams(quinn::VarInt::from_u32(tuning.max_streams))
-        .max_concurrent_uni_streams(quinn::VarInt::from_u32(protocol.unidirectional_streams()));
+        .max_concurrent_uni_streams(quinn::VarInt::from_u32(protocol.unidirectional_streams()))
+        .pad_to_mtu(protocol.pads_datagrams());
     let mut config = quinn::ServerConfig::with_crypto(crypto);
     config
         .transport_config(Arc::new(transport))
