@@ -31,6 +31,12 @@ pub const MALFORMED: &str = "dns_malformed_packets_total";
 /// Answers that did not fit the budget and carry the TC bit.
 pub const TRUNCATED: &str = "dns_truncated_responses_total";
 
+/// Answers that went out with a padding option, labelled by transport. Only DoT, DoH and DoQ pad,
+/// and only an answer to a query with an OPT record. The gap to the encrypted rows of
+/// [`RESPONSES`] is mostly the answers to queries without one
+/// (`08-encrypted-transports/05-padding.md`).
+pub const PADDED: &str = "dns_padded_responses_total";
+
 /// Questions we could not forward, labelled by the reason. The upstream side
 /// counts its own attempts; this counts the ones that reached the client as a
 /// failure. The reason is `rejected` when every upstream answered SERVFAIL or
@@ -231,6 +237,7 @@ mod tests {
         QUERY_DURATION,
         MALFORMED,
         TRUNCATED,
+        PADDED,
         TCP_CONNECTIONS,
         TCP_REFUSED,
         TLS_HANDSHAKE_FAILURES,
@@ -266,6 +273,7 @@ mod tests {
         RESPONSES,
         MALFORMED,
         TRUNCATED,
+        PADDED,
         TCP_REFUSED,
         TLS_HANDSHAKE_FAILURES,
         HTTPS_RESPONSES,
