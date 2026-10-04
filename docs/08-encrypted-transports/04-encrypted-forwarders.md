@@ -854,8 +854,14 @@ The `protocol` label of the existing upstream metrics now also reads `tls`, `htt
       This file owns RFC 8310, at `partial`: "No fallback to plain text" lists the parts that
       landed, the extension for an IP address, and the parts that did not. RFC 7250 sits at
       `planned` in the table of the other RFCs, beside RFC 7301.
-- [ ] The live check: each cell of the operator table answers `example.com A` from a running
+- [x] The live check: each cell of the operator table answers `example.com A` from a running
       server. The query log shows the answer, and the upstream metrics show the protocol.
+      Run 2026-10-03 from a home connection, one server per cell, on the build of commit
+      `da151f5`. All nine cells answered `example.com A` with two addresses. Each query log row
+      reads NOERROR, `forwarded`, and DNSSEC `secure`, so validation works through every
+      encrypted upstream. `dns_upstream_answers_total` counted each answer under the protocol of
+      its cell, `tls`, `https` or `quic`, and `dns_upstream_failures_total` counted nothing. The
+      `upstream` column of the query log stays empty, as `manual/query-log.md` already says.
 - [ ] Encrypted destinations in `[[forward]]` (needs `tadoru_core::Forward` to hold a
       `Forwarder`, which this file does not change).
 
