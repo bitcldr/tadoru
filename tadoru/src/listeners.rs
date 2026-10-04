@@ -342,6 +342,9 @@ pub struct Listeners {
     /// The tokens of the pending HTTP-01 challenges, which the ACME task writes and the responder
     /// reads.
     http01: acme::responder::Http01Tokens,
+    /// The configurations of the pending TLS-ALPN-01 challenges, by server name, which the ACME
+    /// task writes and the DoT and DoH listeners read per ClientHello.
+    challenges: server::tls::Challenges,
     /// What the HTTP listeners read from the configuration: the path, the client header and the
     /// proxies believed. Every commit stores its revision's, so no HTTP listener restarts for it.
     http: server::https::LiveHttp,
@@ -378,6 +381,7 @@ impl Listeners {
                 certificate: Mutex::new(Slots::default()),
                 report: Arc::default(),
                 http01: acme::responder::Http01Tokens::default(),
+                challenges: server::tls::Challenges::default(),
                 http: Arc::new(ArcSwap::from_pointee(http)),
                 runtime_dir,
                 runtime,
@@ -1107,10 +1111,17 @@ impl Listeners {
         let stopped = self.stopped.clone();
         let max_udp_payload = self.max_udp_payload;
         let http = Arc::clone(&self.http);
+        let challenges = Arc::clone(&self.challenges);
         self.runtime.spawn(async move {
-            let outcome =
-                server::https::serve_bound(bound, certificate, http, service, max_udp_payload)
-                    .await;
+            let outcome = server::https::serve_bound(
+                bound,
+                certificate,
+                challenges,
+                http,
+                service,
+                max_udp_payload,
+            )
+            .await;
             let _ = stopped.send(match outcome {
                 Ok(()) => format!("the HTTPS listener on {address} stopped"),
                 Err(error) => format!("the HTTPS listener on {address} failed: {error}"),
@@ -1248,9 +1259,11 @@ impl Listeners {
     ) -> JoinHandle<()> {
         let stopped = self.stopped.clone();
         let max_udp_payload = self.max_udp_payload;
+        let challenges = Arc::clone(&self.challenges);
         self.runtime.spawn(async move {
             let outcome =
-                server::tls::serve_bound(bound, certificate, service, max_udp_payload).await;
+                server::tls::serve_bound(bound, certificate, challenges, service, max_udp_payload)
+                    .await;
             let _ = stopped.send(match outcome {
                 Ok(()) => format!("the TLS listener on {address} stopped"),
                 Err(error) => format!("the TLS listener on {address} failed: {error}"),
