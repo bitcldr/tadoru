@@ -537,12 +537,16 @@ impl<C: Clone + Send + Sync + 'static> Pool<C> {
 /// Log a refused certificate of `key`: a warning for the first since the last connect that
 /// succeeded, and a debug line for the rest. The warning names the entry and the reason from rustls.
 fn refused(warned: &mut HashSet<Key>, key: &Key, reason: &rustls::Error) {
-    let name = key.name.as_ref().map(|name| name.to_str().into_owned());
+    let name = key
+        .name
+        .as_ref()
+        .map(|name| name.to_str().into_owned())
+        .unwrap_or_default();
     if warned.insert(key.clone()) {
         tracing::warn!(
             protocol = key.protocol.label(),
             address = %key.socket,
-            name = ?name,
+            %name,
             %reason,
             "the certificate of an encrypted upstream was refused"
         );
@@ -550,7 +554,7 @@ fn refused(warned: &mut HashSet<Key>, key: &Key, reason: &rustls::Error) {
         tracing::debug!(
             protocol = key.protocol.label(),
             address = %key.socket,
-            name = ?name,
+            %name,
             %reason,
             "the certificate of an encrypted upstream was refused again"
         );
