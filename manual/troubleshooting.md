@@ -189,7 +189,7 @@ An entry has no name of its own, so `forward[1]` is the second `[[forward]]` in 
 tadoru: ./data/config/server.toml, setting forward[0].suffix: is localhost or a name under it, and this server answers those itself. Every name there answers a loopback address, because a program that connects to one connects to this machine
 ```
 
-Seven refusals come from `server.toml` alone, so `tadoru config validate` reports them:
+Eight refusals come from `server.toml` alone, so `tadoru config validate` reports them:
 
 | The refusal says                      | What to change                                                         |
 | ------------------------------------- | ---------------------------------------------------------------------- |
@@ -200,6 +200,7 @@ Seven refusals come from `server.toml` alone, so `tadoru config validate` report
 | `already sends that suffix somewhere` | Delete one of the two entries with the same suffix                     |
 | `holds no address`                    | Write an address in `to`, or delete the entry                          |
 | `holds a control character`           | The note. Write one line of plain text                                 |
+| `is a tls destination`                | A forward sends to a plain resolver. Write its address, or move the encrypted entry to `forwarders`. The same holds for `https` and `quic` |
 
 Two more need the zones beside the file, so they come from `tadoru config validate` with no
 file named, and from any change you apply:
@@ -787,6 +788,48 @@ from the root. [configuration.md](configuration.md) shows both.
 To tell a resolution problem from a listener problem, ask for a name one of your zones holds.
 A zone answers with no upstream at all, so an answer there means the listener is fine.
 [zones.md](zones.md) has the two files a zone needs.
+
+## A certificate of a forwarder that is refused
+
+An encrypted forwarder fails, and the log has a warning such as:
+
+```
+WARN the certificate of an encrypted upstream was refused protocol="tls" address=192.0.2.53:853 name=dns.example.net reason=invalid peer certificate: certificate not valid for name "dns.example.net"; certificate is only valid for DnsName("other.example.net")
+```
+
+The server writes one warning per upstream, and the next failures of that upstream go to the
+debug level, until a connect to it succeeds again. The counter
+`dns_upstream_failures_total` with `reason="certificate"` counts each one. The server then asks
+the other upstreams, and it tries this one again five seconds later.
+
+The reason at the end says what rustls refused:
+
+| The reason says                  | What to change                                                                                     |
+| -------------------------------- | -------------------------------------------------------------------------------------------------- |
+| `certificate not valid for name` | The name before the parentheses. Write a name the certificate holds, which the reason lists        |
+| `UnknownIssuer`                  | The trust store. Add the root of a private authority, as "A resolver with a private certificate" in [encrypted-dns.md](encrypted-dns.md) says |
+| `certificate expired`            | The certificate of the upstream, or the clock of this machine where the certificate is current    |
+| `certificate not valid yet`      | The clock of this machine, which runs behind                                                       |
+
+A name that is an IP address, as in `tls://1.1.1.1 (1.1.1.1)`, needs a certificate that lists that
+address. Most upstreams list their name alone, so write the name.
+
+## A trust store with no certificate
+
+A revision with an encrypted forwarder is refused, with:
+
+```
+server.toml: forwarders[0] is encrypted, and the trust store of this machine holds no certificate this build can use, so no certificate of a forwarder can be checked. Certificates that did not parse: 0. Install the CA bundle of the system, such as the ca-certificates package, and restart the server
+```
+
+The server reads the trust store of the machine once, at start, and it found no root in it. Every
+handshake would then fail, so the server refuses the revision rather than log a failure for each
+query. Install the CA bundle, such as with `sudo apt install ca-certificates` on Debian and Ubuntu,
+and restart the server. A count of certificates that did not parse above zero means the store holds
+certificates this build cannot read. The message ends with what the store said when it was read,
+where it said something.
+
+The container image carries the bundle, so this happens there only where a mount replaced it.
 
 ## SERVFAIL for every name, and the log says no root server answered
 
