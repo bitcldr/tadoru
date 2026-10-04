@@ -51,6 +51,26 @@ pub struct Node {
     /// by default. The server reads the key in place and never copies it, so a backup of the
     /// server does not carry it.
     pub tls_private_key_file: Option<String>,
+    /// The names on the certificate that the server gets and renews from an ACME authority, such
+    /// as Let's Encrypt. A host name per entry, up to 100. An IP address, a wildcard and a name
+    /// written twice are refused. Empty by default, which turns ACME off. A non-empty list cannot go
+    /// with `tls_certificate_file`, and it needs `acme_terms_agreed` and a TLS listener.
+    pub acme_names: Option<Vec<String>>,
+    /// The ACME authority: `"letsencrypt"`, `"letsencrypt-staging"`, or the `https://` URL of a
+    /// directory. The default is `"letsencrypt"`.
+    pub acme_directory: Option<String>,
+    /// Whether you read the terms of the authority and agree to them. `false` by default, and a
+    /// non-empty `acme_names` needs `true`.
+    pub acme_terms_agreed: Option<bool>,
+    /// The `mailto:` addresses of the account at the authority. Empty by default.
+    pub acme_contact: Option<Vec<String>>,
+    /// How the authority checks that the names are yours: `"http-01"`, on port 80 of
+    /// `acme_http_listen`, or `"tls-alpn-01"`, on the TLS listeners. The default is `"http-01"`.
+    pub acme_challenge: Option<String>,
+    /// Where to answer the HTTP-01 challenge, on TCP for every entry. An address with a port after
+    /// it, or without one to default to 80. The rules of `tls_listen` apply, and an address and port
+    /// of another TCP listener cannot also be here. Empty by default, and `"http-01"` needs one.
+    pub acme_http_listen: Option<Vec<String>>,
     /// Where to answer DNS over HTTPS, on TCP for every entry, with the certificate of DNS over
     /// TLS. An address with a port after it, or without one to default to 443. The rules of
     /// `listen` apply. An address and port in `listen`, `tls_listen` or `http_listen` cannot also
