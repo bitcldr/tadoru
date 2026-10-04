@@ -203,7 +203,7 @@ pub struct UpstreamClient {
     /// (`05-recursive-resolver/09-outbound-network.md`).
     sources: std::sync::Arc<[IpAddr]>,
     /// The encrypted transports, or `None` where this client speaks plain DNS alone. A query to
-    /// an encrypted upstream then fails with `unsupported_protocol`.
+    /// an encrypted upstream then fails with `no_transport`.
     encrypted: Option<Encrypted>,
     /// Whether a query that loses a connection which answered before can go again on a new one.
     /// `Resolution` turns it off where the address has one send left.
@@ -828,7 +828,7 @@ impl UpstreamClient {
                         .await;
                     Exchange::sent(reply, sends, before)
                 }
-                None => Exchange::refused(UpstreamError::unsupported(protocol)),
+                None => Exchange::refused(UpstreamError::no_transport(protocol)),
             },
             UpstreamProtocol::Https => match &self.encrypted {
                 Some(encrypted) => {
@@ -846,7 +846,7 @@ impl UpstreamClient {
                         .await;
                     Exchange::sent(reply, sends, before)
                 }
-                None => Exchange::refused(UpstreamError::unsupported(protocol)),
+                None => Exchange::refused(UpstreamError::no_transport(protocol)),
             },
             UpstreamProtocol::Quic => match &self.encrypted {
                 Some(encrypted) => {
@@ -864,7 +864,7 @@ impl UpstreamClient {
                         .await;
                     Exchange::sent(reply, sends, before)
                 }
-                None => Exchange::refused(UpstreamError::unsupported(protocol)),
+                None => Exchange::refused(UpstreamError::no_transport(protocol)),
             },
         }
     }
@@ -2424,10 +2424,10 @@ mod tests {
         assert_eq!(error.label(), "timeout", "got {error}");
     }
 
-    /// The encrypted protocols parse and configure, and fail loudly rather than
-    /// silently doing something else.
+    /// A client built without the encrypted transports refuses an encrypted upstream at once,
+    /// rather than waiting for a timeout.
     #[tokio::test]
-    async fn an_unsupported_protocol_is_refused() {
+    async fn a_client_without_transports_refuses_an_encrypted_upstream() {
         for protocol in [
             UpstreamProtocol::Tls,
             UpstreamProtocol::Https,
@@ -2447,8 +2447,8 @@ mod tests {
             let error = UpstreamClient::new()
                 .resolve(&Request::new(question()), &upstream)
                 .await
-                .expect_err("phase 08 has not happened");
-            assert_eq!(error.label(), "unsupported_protocol");
+                .expect_err("this client has no encrypted transports");
+            assert_eq!(error.label(), "no_transport");
         }
     }
 

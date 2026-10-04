@@ -46,16 +46,6 @@ impl UpstreamProtocol {
         }
     }
 
-    /// Whether this build configures it: every arm, since phase 08 names the encrypted ones. The
-    /// client answers `unsupported_protocol` at its dispatch for an arm whose transport has not
-    /// landed yet, so a query to it fails at once rather than waiting for a timeout.
-    pub const fn is_supported(self) -> bool {
-        matches!(
-            self,
-            Self::Udp | Self::Tcp | Self::Tls | Self::Https | Self::Quic
-        )
-    }
-
     /// Whether the query goes over TLS, HTTPS or QUIC. Such a query carries the name in the case
     /// the caller wrote, and a case mismatch never moves it to plain TCP: the peer proved its
     /// name, and plain TCP would send the question in clear text.
@@ -247,20 +237,6 @@ mod tests {
         assert_eq!(UpstreamProtocol::Tls.default_port(), 853); // RFC 7858
         assert_eq!(UpstreamProtocol::Quic.default_port(), 853); // RFC 9250
         assert_eq!(UpstreamProtocol::Https.default_port(), 443); // RFC 8484
-    }
-
-    /// Every arm is supported, the encrypted ones of phase 08 as well.
-    #[test]
-    fn each_protocol_is_supported() {
-        for protocol in [
-            UpstreamProtocol::Udp,
-            UpstreamProtocol::Tcp,
-            UpstreamProtocol::Tls,
-            UpstreamProtocol::Https,
-            UpstreamProtocol::Quic,
-        ] {
-            assert!(protocol.is_supported(), "{}", protocol.label());
-        }
     }
 
     /// Each encrypted constructor puts the name on every address, and the path on an HTTPS one.
