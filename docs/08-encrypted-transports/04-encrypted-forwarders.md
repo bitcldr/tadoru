@@ -832,8 +832,10 @@ The `protocol` label of the existing upstream metrics now also reads `tls`, `htt
       answered true for every arm. The pool keeps the keys that warned since their last connect
       that succeeded, and the gauge counts each connection from its handshake until its last
       handle drops.
-- [ ] The `resolver` description and the crate map of `docs/00-project/01-architecture.md` name the
+- [x] The `resolver` description and the crate map of `docs/00-project/01-architecture.md` name the
       encrypted transports.
+      The architecture gains a rule: `resolver` holds the client side of the encrypted transports
+      and `server` the listener side, and neither depends on the other.
 - [ ] `manual/configuration.md`: the entry for `forwarders` gives the three forms, the eight
       refusals and the rule against mixed lists. `manual/encrypted-dns.md` gains a part on encrypted
       forwarders: the operator table, a private root in the trust store, and the plain path of
