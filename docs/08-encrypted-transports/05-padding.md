@@ -511,7 +511,7 @@ needs 4. An answer between the last block and the ceiling goes out at the ceilin
       A query with a version above the supported one gets BADVERS. The plan named a counter of
       the octets that the reader visits. The reader has no hook for it, and the bound holds by
       its shape: three names and three fixed parts, and one step over the data of each record.
-- [ ] `limited_response` on an encrypted transport. Pipeline tests hold both paths: a query over
+- [x] `limited_response` on an encrypted transport. Pipeline tests hold both paths: a query over
       the query limit and a resolution that a rate limit refused. Each gets a padded REFUSED over
       `Tls`, and the 12 octets of today over `Tcp`. A query that does not parse, and a query of
       8160 questions, get the 12 octets on `Tls` too.
