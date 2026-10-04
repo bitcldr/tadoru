@@ -165,7 +165,7 @@ The entries of the four operators, as each operator documents them:
 
 | Operator   | DoT                                      | DoH                                             | DoQ                                 |
 | ---------- | ---------------------------------------- | ----------------------------------------------- | ----------------------------------- |
-| Cloudflare | `tls://cloudflare-dns.com (1.1.1.1, 1.0.0.1)` | `https://cloudflare-dns.com/dns-query (1.1.1.1, 1.0.0.1)` | none                 |
+| Cloudflare | `tls://one.one.one.one (1.1.1.1, 1.0.0.1)` | `https://cloudflare-dns.com/dns-query (1.1.1.1, 1.0.0.1)` | none                 |
 | Google     | `tls://dns.google (8.8.8.8, 8.8.4.4)`    | `https://dns.google/dns-query (8.8.8.8, 8.8.4.4)` | none                              |
 | Quad9      | `tls://dns.quad9.net (9.9.9.9, 149.112.112.112)` | `https://dns.quad9.net/dns-query (9.9.9.9, 149.112.112.112)` | none            |
 | AdGuard    | `tls://dns.adguard-dns.com (94.140.14.14, 94.140.15.15)` | `https://dns.adguard-dns.com/dns-query (94.140.14.14, 94.140.15.15)` | `quic://dns.adguard-dns.com (94.140.14.14, 94.140.15.15)` |
@@ -836,11 +836,13 @@ The `protocol` label of the existing upstream metrics now also reads `tls`, `htt
       encrypted transports.
       The architecture gains a rule: `resolver` holds the client side of the encrypted transports
       and `server` the listener side, and neither depends on the other.
-- [ ] `manual/configuration.md`: the entry for `forwarders` gives the three forms, the eight
+- [x] `manual/configuration.md`: the entry for `forwarders` gives the three forms, the eight
       refusals and the rule against mixed lists. `manual/encrypted-dns.md` gains a part on encrypted
       forwarders: the operator table, a private root in the trust store, and the plain path of
       `[[forward]]`. `manual/troubleshooting.md` gains the certificate failure and the empty trust
       store.
+      The table of `[[forward]]` refusals gains the encrypted destination, and the old sentence
+      that `forwarders` refuses the encrypted endpoints goes.
 - [ ] `docs/00-project/03-rfc-index.md`: RFC 9250 records the client part in the file that owns
       its row, `03-doq.md`. It stays `partial` until phase 10 carries zone transfers. RFC 8484
       records the client part in the file that owns its row, `02-doh.md`, and moves to `done` with
