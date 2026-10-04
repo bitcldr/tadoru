@@ -15,11 +15,13 @@ dependencies = [
  "ring",
  "serde",
  "serde_json",
+ "tadoru-core",
  "tempfile",
  "thiserror",
  "tokio",
  "tokio-rustls",
  "toml",
+ "tracing",
 ]
 
 [[package]]

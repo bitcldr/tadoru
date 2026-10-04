@@ -1,0 +1,1124 @@
+//! The renewal task: it decides when an order runs, asks the authority for renewal information
+//! (RFC 9773), waits after a failure, and waits while the wall clock is not trusted
+//! (`08-encrypted-transports/06-acme.md`, When the server renews).
+//!
+//! The decision is [`next`], a function of the time, the plan and the certificate that serves. It
+//! touches no socket and no clock. [`Task::turn`] reads the facts, acts on the decision, and says
+//! when to wake. [`Task::run`] is the loop of turns that the binary spawns.
+
+use std::sync::Arc;
+use std::time::{Duration, SystemTime};
+
+use ring::rand::SecureRandom;
+use tadoru_core::clock::{Clock, ClockGate};
+use tokio::sync::Notify;
+
+use crate::client::Client;
+use crate::jws::base64url;
+use crate::order::{Method, Plan, Problem, Request};
+use crate::run::{Outcome, Run, RunError, Sinks};
+use crate::store::{Renewal, Store, Stored, Window};
+
+/// The longest sleep. The task wakes at least this often, whatever it planned.
+pub const WAKE: Duration = Duration::from_secs(12 * 60 * 60);
+
+/// The wait after the first failed order. It doubles after each failure, up to [`MAX_BACKOFF`].
+const FIRST_BACKOFF: Duration = Duration::from_secs(60 * 60);
+const MAX_BACKOFF: Duration = Duration::from_secs(24 * 60 * 60);
+
+/// The longest wait a `rateLimited` problem can ask for.
+const MAX_RATE_LIMIT: Duration = Duration::from_secs(7 * 24 * 60 * 60);
+
+/// The bounds of the `Retry-After` of a renewal information answer.
+const MIN_ASK: Duration = Duration::from_secs(60 * 60);
+const MAX_ASK: Duration = MAX_BACKOFF;
+
+/// The time to ask again after an answer without `Retry-After`, or after a failed request.
+const ASK_AFTER: Duration = Duration::from_secs(6 * 60 * 60);
+
+/// The longest random delay in front of an order that a timer starts. Let's Encrypt asks clients
+/// not to arrive together at the top of an hour.
+const MAX_DELAY: Duration = Duration::from_secs(60 * 60);
+
+/// How often the task reads the clock gate again while the clock is not trusted.
+const CLOCK_POLL: Duration = Duration::from_secs(60);
+
+/// What the task orders: the plan of the running source, and the source generation that the binary
+/// read together with it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Target {
+    pub generation: u64,
+    pub plan: Plan,
+}
+
+/// Reads the target of the running source, or `None` where the source is not ACME.
+pub type Source = Arc<dyn Fn() -> Option<Target> + Send + Sync>;
+
+/// Reads the wall clock. A test sets it.
+pub type Wall = Arc<dyn Fn() -> SystemTime + Send + Sync>;
+
+/// What the task does at a wake.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Next {
+    /// Order a certificate now. `timed` is set where the renewal time started the order, rather
+    /// than a missing certificate or a change of names or directory.
+    Order {
+        replaces: Option<String>,
+        timed: bool,
+    },
+    /// Ask the authority for the renewal window of the certificate with this ID.
+    AskRenewalInfo { id: String },
+    /// Do nothing until this time, in seconds since 1970.
+    Sleep { until: i64 },
+}
+
+/// The decision at `now`, in seconds since 1970, for `plan`, with `current` as the certificate
+/// that serves, and `retry_at` as the end of the wait after a failed order.
+///
+/// The rules, in order. A wait after a failure holds every order. No certificate, or one for
+/// other names or another directory, orders at once. The renewal time then orders: the moment
+/// picked in the window of the authority, or two thirds of the lifetime without a window. Before
+/// it, the task asks for renewal information when the last answer said to ask again.
+pub fn next(now: i64, plan: &Plan, current: Option<&Stored>, retry_at: Option<i64>) -> Next {
+    if let Some(at) = retry_at.filter(|at| now < *at) {
+        return Next::Sleep { until: at };
+    }
+    let Some(current) = current.filter(|current| {
+        current.order.directory == plan.directory && same_names(&current.order.names, &plan.names)
+    }) else {
+        return Next::Order {
+            replaces: None,
+            timed: false,
+        };
+    };
+    // An expired certificate orders at once, with no delay and no question about it (RFC 9773
+    // section 4.3).
+    if now >= current.leaf.not_after {
+        return Next::Order {
+            replaces: None,
+            timed: false,
+        };
+    }
+    let id = certificate_id(current);
+    // A certificate the task never asked about asks first, even past its fallback time, so a
+    // renewal after a long stop still gets the window and `replaces`.
+    if let (Some(id), None) = (&id, current.order.renewal) {
+        return Next::AskRenewalInfo { id: id.clone() };
+    }
+    let window = current.order.renewal.and_then(|renewal| renewal.window);
+    let due = match window {
+        // A window that the authority put late still renews with a sixth of the lifetime left,
+        // so a certificate never expires waiting for it. The task asks only before `due`, so it
+        // never asks about a certificate that expired (RFC 9773 section 4.3).
+        Some(window) => window.renew_at.min(latest(current)),
+        None => share_of_life(current),
+    };
+    if now >= due {
+        return Next::Order {
+            // A renewal names what it replaces where the authority gave a window for it, which
+            // says that the authority knows ARI (RFC 9773 section 5).
+            replaces: window.and(id),
+            timed: true,
+        };
+    }
+    let ask_again = current.order.renewal.map(|renewal| renewal.ask_again);
+    match id {
+        Some(id) if ask_again.is_none_or(|at| now >= at) => Next::AskRenewalInfo { id },
+        Some(_) => Next::Sleep {
+            until: ask_again.map_or(due, |at| at.min(due)),
+        },
+        None => Next::Sleep { until: due },
+    }
+}
+
+/// Whether two lists of names hold the same names, whatever their order.
+fn same_names(stored: &[String], planned: &[String]) -> bool {
+    let mut stored = stored.to_vec();
+    let mut planned = planned.to_vec();
+    stored.sort();
+    planned.sort();
+    stored == planned
+}
+
+/// The certificate ID of RFC 9773 section 4.1: the key identifier of the Authority Key Identifier
+/// and the serial number, each in base64url, with a period between. `None` for a leaf without the
+/// key identifier, which then renews by its lifetime alone.
+pub fn certificate_id(current: &Stored) -> Option<String> {
+    let key_id = current.leaf.authority_key_id.as_ref()?;
+    Some(format!(
+        "{}.{}",
+        base64url(key_id),
+        base64url(&current.leaf.serial)
+    ))
+}
+
+/// Five sixths of the way from `notBefore` to `notAfter`: the latest renewal that a window can set.
+fn latest(current: &Stored) -> i64 {
+    let (start, end) = (current.leaf.not_before, current.leaf.not_after);
+    end.saturating_sub(end.saturating_sub(start) / 6)
+}
+
+/// Two thirds of the way from `notBefore` to `notAfter`. For 90 days that is 30 days before the
+/// end, and a shorter certificate gets the same share.
+fn share_of_life(current: &Stored) -> i64 {
+    let (start, end) = (current.leaf.not_before, current.leaf.not_after);
+    start.saturating_add(end.saturating_sub(start) / 3 * 2)
+}
+
+/// What the task remembers between turns. It lives in memory: a restart starts with no wait.
+#[derive(Debug, Default)]
+pub struct State {
+    /// The plan the rest belongs to. A new plan clears the rest, because new names or a new
+    /// directory can fix what failed. A revision that leaves the plan alone keeps the wait.
+    plan: Option<Plan>,
+    failures: u32,
+    retry_at: Option<i64>,
+    /// The time an order that a timer started runs, after its random delay.
+    order_at: Option<i64>,
+    /// When the last order of this plan served.
+    served_at: Option<i64>,
+    /// Renewal information that the store could not write, and the certificate it belongs to.
+    /// The task reads it in place of the record, so a failed write does not ask again at once.
+    unsaved: Option<(String, Renewal)>,
+}
+
+/// The renewal task of one node.
+pub struct Task {
+    pub client: Client,
+    pub store: Store,
+    pub sinks: Sinks,
+    pub source: Source,
+    pub gate: Arc<ClockGate>,
+    /// A revision notifies it, so the task decides again at once.
+    pub wake: Arc<Notify>,
+    pub wall: Wall,
+}
+
+impl Task {
+    /// Run turns until the task is aborted. Between two turns it sleeps until the time the turn
+    /// named, or until a revision wakes it.
+    pub async fn run(self) {
+        let mut state = State::default();
+        loop {
+            let wake = self.turn(&mut state).await;
+            let wait = wake.saturating_sub(unix(&(self.wall)())).max(1);
+            tokio::select! {
+                () = tokio::time::sleep(Duration::from_secs(wait.unsigned_abs())) => {}
+                () = self.wake.notified() => {}
+            }
+        }
+    }
+
+    /// One wake: read the facts, act on [`next`], and return the time to wake again, in seconds
+    /// since 1970. At most [`WAKE`] from now.
+    pub async fn turn(&self, state: &mut State) -> i64 {
+        let now = unix(&(self.wall)());
+        self.act(state).await.min(now.saturating_add(secs(WAKE)))
+    }
+
+    /// The body of [`Task::turn`], without the bound.
+    async fn act(&self, state: &mut State) -> i64 {
+        let wall = (self.wall)();
+        let now = unix(&wall);
+        let clock = self
+            .gate
+            .clock(wall, tokio::time::Instant::now().into_std());
+        if !matches!(clock, Clock::Synchronized | Clock::Assumed) {
+            // A clock that runs years ahead reads every certificate as expired, and would order in
+            // a loop.
+            return now.saturating_add(secs(CLOCK_POLL));
+        }
+        let Some(target) = (self.source)() else {
+            return now.saturating_add(secs(WAKE));
+        };
+        if state.plan.as_ref() != Some(&target.plan) {
+            *state = State {
+                plan: Some(target.plan.clone()),
+                ..State::default()
+            };
+        }
+        let mut current = match self.store.current() {
+            Ok(current) => current,
+            Err(error) => {
+                // An unreadable `current` serves nothing, so a new order is the repair.
+                tracing::warn!(%error, "the ACME certificate that serves could not be read");
+                None
+            }
+        };
+        match (&mut current, &state.unsaved) {
+            (Some(current), Some((serial, renewal))) if current.serial == *serial => {
+                current.order.renewal = Some(*renewal);
+            }
+            _ => state.unsaved = None,
+        }
+        match next(now, &target.plan, current.as_ref(), state.retry_at) {
+            Next::Sleep { until } => until,
+            Next::AskRenewalInfo { id } => match &current {
+                Some(current) => {
+                    self.ask(state, &target.plan.directory, &id, now, current)
+                        .await
+                }
+                None => now,
+            },
+            Next::Order { replaces, timed } => {
+                // A certificate that is due, or expired, as soon as it serves means a wall clock
+                // that runs ahead of the authority. An order at once would order again at once. The hold is
+                // a sixth of the lifetime, at most a day, so a short certificate still renews in
+                // time.
+                let hold = current.as_ref().map_or(secs(MAX_BACKOFF), |current| {
+                    (current
+                        .leaf
+                        .not_after
+                        .saturating_sub(current.leaf.not_before)
+                        / 6)
+                    .clamp(0, secs(MAX_BACKOFF))
+                });
+                if let Some(at) = state
+                    .served_at
+                    .map(|served| served.saturating_add(hold))
+                    .filter(|at| now < *at)
+                {
+                    tracing::warn!(
+                        "the new ACME certificate is due for renewal at once: is the clock ahead?"
+                    );
+                    return at;
+                }
+                if timed {
+                    match state.order_at {
+                        None => {
+                            let at = now.saturating_add(random_below(secs(MAX_DELAY)));
+                            state.order_at = Some(at);
+                            return at;
+                        }
+                        Some(at) if now < at => return at,
+                        Some(_) => {}
+                    }
+                }
+                state.order_at = None;
+                let plan = Plan {
+                    replaces,
+                    ..target.plan
+                };
+                self.order(state, target.generation, plan, current.as_ref())
+                    .await
+            }
+        }
+    }
+
+    /// Run one order, and return the time to decide again.
+    async fn order(
+        &self,
+        state: &mut State,
+        generation: u64,
+        plan: Plan,
+        current: Option<&Stored>,
+    ) -> i64 {
+        let directory = plan.directory.clone();
+        let run = Run {
+            client: &self.client,
+            store: &self.store,
+            sinks: &self.sinks,
+        };
+        let outcome = run.order(generation, plan).await;
+        let now = unix(&(self.wall)());
+        match outcome {
+            Ok(Outcome::Served { serial }) => {
+                state.failures = 0;
+                state.retry_at = None;
+                state.served_at = Some(now);
+                tracing::info!(%serial, %directory, "an ACME certificate serves");
+                // The directory that served last stays, so an operator can go back to it.
+                let previous = current.map(|current| current.serial.as_str());
+                if let Err(error) = self.store.prune(&serial, previous) {
+                    tracing::warn!(%error, "old ACME certificates could not be deleted");
+                }
+                now
+            }
+            // The source changed while the order ran. The next turn reads the new one.
+            Ok(Outcome::Stale) => now,
+            Err(error) => {
+                state.failures = state.failures.saturating_add(1);
+                let wait = backoff(state.failures, &error);
+                let at = now.saturating_add(secs(wait));
+                state.retry_at = Some(at);
+                tracing::warn!(%error, %directory, retry_in = wait.as_secs(), "an ACME order failed");
+                at
+            }
+        }
+    }
+
+    /// Ask for the renewal window of `current`, write what the answer says into its `order.toml`,
+    /// and return the time to decide again.
+    async fn ask(
+        &self,
+        state: &mut State,
+        directory: &str,
+        id: &str,
+        now: i64,
+        current: &Stored,
+    ) -> i64 {
+        let old = current.order.renewal.and_then(|renewal| renewal.window);
+        let renewal = match self.renewal_info(directory, id).await {
+            Ok(Some((start, end, retry_after))) => {
+                let renew_at = moment(now, start, end, old, random_below);
+                Renewal {
+                    window: Some(Window {
+                        start,
+                        end,
+                        renew_at,
+                    }),
+                    ask_again: now.saturating_add(secs(
+                        retry_after.unwrap_or(ASK_AFTER).clamp(MIN_ASK, MAX_ASK),
+                    )),
+                }
+            }
+            Ok(None) => Renewal {
+                window: None,
+                ask_again: now.saturating_add(secs(MAX_ASK)),
+            },
+            Err(error) => {
+                tracing::warn!(%error, %directory, "the ACME renewal information could not be read");
+                // A window the authority gave before stays, so a failed request does not lose
+                // an early renewal that the authority asked for.
+                Renewal {
+                    window: old,
+                    ask_again: now.saturating_add(secs(ASK_AFTER)),
+                }
+            }
+        };
+        state.unsaved = match self.store.save_renewal(&current.serial, &renewal) {
+            Ok(()) => None,
+            Err(error) => {
+                // The state stays in memory, so the next turn reads it and does not ask again at
+                // once.
+                tracing::warn!(%error, "the ACME renewal information could not be written");
+                Some((current.serial.clone(), renewal))
+            }
+        };
+        now
+    }
+
+    /// The suggested window of the certificate `id` and the `Retry-After` of the answer, or `None`
+    /// where the directory names no `renewalInfo` (RFC 9773 section 4.2).
+    async fn renewal_info(
+        &self,
+        directory: &str,
+        id: &str,
+    ) -> Result<Option<(i64, i64, Option<Duration>)>, String> {
+        let get = |url: String| Request {
+            method: Method::Get,
+            url,
+            body: None,
+        };
+        let answer = self
+            .client
+            .send(&get(directory.to_owned()))
+            .await
+            .map_err(|error| error.to_string())?;
+        let index: serde_json::Value = json_of(answer.status, &answer.body, "the directory")?;
+        let index = index
+            .as_object()
+            .ok_or("the directory is not a JSON object")?;
+        let base = match index.get("renewalInfo") {
+            None => return Ok(None),
+            Some(url) => url
+                .as_str()
+                .ok_or("the renewalInfo of the directory is not a URL")?,
+        };
+        let url = format!("{}/{id}", base.trim_end_matches('/'));
+        let answer = self
+            .client
+            .send(&get(url))
+            .await
+            .map_err(|error| error.to_string())?;
+        let info = json_of(answer.status, &answer.body, "the renewal information")?;
+        let time = |field: &str| {
+            info.get("suggestedWindow")
+                .and_then(|window| window.get(field))
+                .and_then(|time| time.as_str())
+                .and_then(rfc3339)
+                .ok_or_else(|| format!("the renewal information has no {field} time"))
+        };
+        let (start, end) = (time("start")?, time("end")?);
+        // RFC 9773 section 4.2 refuses a window that ends at or before its start. The times
+        // drop their fractions, so a window shorter than a second is refused as well.
+        if end <= start {
+            return Err(String::from("the renewal window ends before it starts"));
+        }
+        Ok(Some((start, end, answer.retry_after)))
+    }
+}
+
+/// The moment to renew inside the window from `start` to `end` (RFC 9773 section 4.2): the moment
+/// of `old` where the window is the same, so each ask does not pick again, and otherwise a random
+/// moment in the part of the window that is still ahead. A window that ended renews now. That is
+/// how an authority asks for an early renewal before a revocation.
+fn moment(
+    now: i64,
+    start: i64,
+    end: i64,
+    old: Option<Window>,
+    random_below: impl Fn(i64) -> i64,
+) -> i64 {
+    match old {
+        Some(old) if old.start == start && old.end == end => old.renew_at,
+        _ if end <= now => now,
+        _ => {
+            let from = start.max(now);
+            from.saturating_add(random_below(end.saturating_sub(from)))
+        }
+    }
+}
+
+/// The JSON of an answer of status 200.
+fn json_of(status: u16, body: &[u8], what: &str) -> Result<serde_json::Value, String> {
+    if status != 200 {
+        return Err(format!("{what} answered {status}"));
+    }
+    serde_json::from_slice(body).map_err(|error| format!("{what} is not JSON: {error}"))
+}
+
+/// The wait after the `failures`-th failed order in a row: 1 hour, doubled after each failure, up
+/// to 24 hours. A rate limit waits for its `Retry-After` where that is longer, up to 7 days. So a
+/// `Retry-After` of zero, or a date in the past, never orders again at once.
+pub fn backoff(failures: u32, error: &RunError) -> Duration {
+    let doubled = FIRST_BACKOFF
+        .saturating_mul(2u32.saturating_pow(failures.saturating_sub(1)))
+        .min(MAX_BACKOFF);
+    match error {
+        RunError::Problem(problem) if problem.kind == Problem::RATE_LIMITED => problem
+            .retry_after
+            .map_or(doubled, |wait| wait.max(doubled).min(MAX_RATE_LIMIT)),
+        _ => doubled,
+    }
+}
+
+/// An RFC 3339 time in seconds since 1970, such as `2025-01-02T04:00:00Z` or
+/// `2025-01-02T04:00:00.5+02:00`. Fractions of a second are dropped.
+pub fn rfc3339(text: &str) -> Option<i64> {
+    let bytes = text.as_bytes();
+    let digits = |from: usize, count: usize| -> Option<i64> {
+        let part = bytes.get(from..from + count)?;
+        part.iter().all(u8::is_ascii_digit).then_some(())?;
+        std::str::from_utf8(part).ok()?.parse().ok()
+    };
+    let at = |index: usize, expected: &[u8]| bytes.get(index).is_some_and(|b| expected.contains(b));
+    if !(at(4, b"-") && at(7, b"-") && at(10, b"Tt") && at(13, b":") && at(16, b":")) {
+        return None;
+    }
+    let (year, month, day) = (digits(0, 4)?, digits(5, 2)?, digits(8, 2)?);
+    let (hour, minute, second) = (digits(11, 2)?, digits(14, 2)?, digits(17, 2)?);
+    let days_in_month = match month {
+        1 | 3 | 5 | 7 | 8 | 10 | 12 => 31,
+        4 | 6 | 9 | 11 => 30,
+        2 if year % 4 == 0 && (year % 100 != 0 || year % 400 == 0) => 29,
+        2 => 28,
+        _ => return None,
+    };
+    // A leap second ends a minute, and reads as the first second of the next one.
+    if day < 1
+        || day > days_in_month
+        || hour > 23
+        || minute > 59
+        || second > 60
+        || (second == 60 && minute != 59)
+    {
+        return None;
+    }
+    let mut rest = 19;
+    if at(rest, b".") {
+        rest += 1;
+        let start = rest;
+        while bytes.get(rest).is_some_and(u8::is_ascii_digit) {
+            rest += 1;
+        }
+        if rest == start {
+            return None;
+        }
+    }
+    let offset = match bytes.get(rest..)? {
+        b"Z" | b"z" => 0,
+        [sign @ (b'+' | b'-'), _, _, b':', _, _] => {
+            let (hours, minutes) = (digits(rest + 1, 2)?, digits(rest + 4, 2)?);
+            if hours > 23 || minutes > 59 {
+                return None;
+            }
+            let offset = hours * 3600 + minutes * 60;
+            if *sign == b'+' { offset } else { -offset }
+        }
+        _ => return None,
+    };
+    let days = crate::der::days_from_civil(year, month, day);
+    Some(days * 86_400 + hour * 3600 + minute * 60 + second - offset)
+}
+
+/// A random number of seconds in `0..bound`, or 0 where `bound` is not positive.
+fn random_below(bound: i64) -> i64 {
+    let Ok(bound) = u64::try_from(bound) else {
+        return 0;
+    };
+    if bound == 0 {
+        return 0;
+    }
+    let mut octets = [0u8; 8];
+    // A failed read of the system random source leaves no delay, which costs nothing but the
+    // spread of the clients.
+    if ring::rand::SystemRandom::new().fill(&mut octets).is_err() {
+        return 0;
+    }
+    i64::try_from(u64::from_le_bytes(octets) % bound).unwrap_or(0)
+}
+
+fn secs(duration: Duration) -> i64 {
+    i64::try_from(duration.as_secs()).unwrap_or(i64::MAX)
+}
+
+/// Seconds since 1970 of `wall`, negative before it.
+fn unix(wall: &SystemTime) -> i64 {
+    match wall.duration_since(SystemTime::UNIX_EPOCH) {
+        Ok(since) => secs(since),
+        Err(before) => secs(before.duration()).saturating_neg(),
+    }
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
+mod tests {
+    use super::*;
+    use crate::order::ChallengeKind;
+    use crate::store::OrderRecord;
+    use crate::testing::{Authority, Fixture, answers, canned, decode, fixture, hook, plan};
+    use serde_json::{Value, json};
+    use std::sync::atomic::{AtomicI64, Ordering};
+    use std::time::Instant;
+
+    /// 2026-01-01, the `notBefore` of the certificate of a test.
+    const JANUARY: i64 = 1_767_225_600;
+    const DAY: i64 = 86_400;
+
+    /// A certificate for `dns.example.net` from 2026-01-01 to 2026-04-01, with an Authority Key
+    /// Identifier, written and made current.
+    fn serve_certificate(store: &Store, directory: &str) -> Stored {
+        let (_, key) = crate::der::CertificateKey::generate().unwrap();
+        let issuer_params = rcgen::CertificateParams::new(vec!["issuer.test".to_owned()]).unwrap();
+        let issuer = rcgen::Issuer::new(issuer_params, rcgen::KeyPair::generate().unwrap());
+        let mut params = rcgen::CertificateParams::new(vec!["dns.example.net".to_owned()]).unwrap();
+        params.not_before = rcgen::date_time_ymd(2026, 1, 1);
+        params.not_after = rcgen::date_time_ymd(2026, 4, 1);
+        params.use_authority_key_identifier_extension = true;
+        let leaf_key = rcgen::KeyPair::try_from(key.as_slice()).unwrap();
+        let chain = params.signed_by(&leaf_key, &issuer).unwrap().pem();
+        let order = OrderRecord {
+            names: vec!["dns.example.net".to_owned()],
+            directory: directory.to_owned(),
+            order: String::from("https://ca.test/order/0"),
+            renewal: None,
+        };
+        let serial = store
+            .write_certificate(chain.as_bytes(), &key, &order)
+            .unwrap();
+        store.make_current(&serial).unwrap();
+        store.current().unwrap().unwrap()
+    }
+
+    /// A task against `authority`, with the wall clock at `wall` and a clock gate whose floor is
+    /// 2026-01-01 and whose grace window has ended.
+    fn task(
+        authority: &Authority,
+        dir: &std::path::Path,
+        wall: &Arc<AtomicI64>,
+    ) -> (Task, Fixture) {
+        let fixture = fixture();
+        let generation = Arc::clone(&fixture.generation);
+        let planned = plan(authority, ChallengeKind::Http01);
+        let read = Arc::clone(wall);
+        let task = Task {
+            client: authority.client(),
+            store: Store::new(dir),
+            sinks: fixture.sinks.clone(),
+            source: Arc::new(move || {
+                Some(Target {
+                    generation: generation.load(Ordering::SeqCst),
+                    plan: planned.clone(),
+                })
+            }),
+            gate: Arc::new(ClockGate::new(
+                SystemTime::UNIX_EPOCH + Duration::from_secs(JANUARY.unsigned_abs()),
+                Instant::now(),
+                Duration::ZERO,
+            )),
+            wake: Arc::default(),
+            wall: Arc::new(move || {
+                SystemTime::UNIX_EPOCH
+                    + Duration::from_secs(read.load(Ordering::SeqCst).unsigned_abs())
+            }),
+        };
+        (task, fixture)
+    }
+
+    fn stored(renewal: Option<Renewal>) -> Stored {
+        Stored {
+            serial: String::from("01-aa"),
+            chain: Vec::new(),
+            key: Vec::new(),
+            order: OrderRecord {
+                names: vec!["dns.example.net".to_owned()],
+                directory: String::from("https://ca.test/dir"),
+                order: String::from("https://ca.test/order/0"),
+                renewal,
+            },
+            leaf: crate::der::Leaf {
+                serial: vec![0x00, 0x87, 0x65],
+                not_before: JANUARY,
+                not_after: JANUARY + 90 * DAY,
+                authority_key_id: Some(vec![0x69, 0x88, 0x5b]),
+                public_key: Vec::new(),
+                dns_names: vec!["dns.example.net".to_owned()],
+                other_names: 0,
+            },
+        }
+    }
+
+    fn the_plan() -> Plan {
+        Plan {
+            directory: String::from("https://ca.test/dir"),
+            names: vec!["dns.example.net".to_owned()],
+            contact: Vec::new(),
+            challenge: ChallengeKind::Http01,
+            replaces: None,
+        }
+    }
+
+    /// The certificate ID is the key identifier and the serial number, each in base64url, the
+    /// leading zero of the serial number kept (RFC 9773 section 4.1).
+    #[test]
+    fn the_certificate_id_follows_rfc_9773() {
+        assert_eq!(certificate_id(&stored(None)).as_deref(), Some("aYhb.AIdl"));
+        let mut without = stored(None);
+        without.leaf.authority_key_id = None;
+        assert_eq!(certificate_id(&without), None);
+    }
+
+    /// No certificate, other names, or another directory orders at once, and a wait after a
+    /// failure holds even that.
+    #[test]
+    fn a_missing_or_changed_certificate_orders_at_once() {
+        let now = JANUARY + DAY;
+        let order = Next::Order {
+            replaces: None,
+            timed: false,
+        };
+        assert_eq!(next(now, &the_plan(), None, None), order);
+        let mut other = stored(None);
+        other.order.names = vec!["doh.example.net".to_owned()];
+        assert_eq!(next(now, &the_plan(), Some(&other), None), order);
+        let mut moved = stored(None);
+        moved.order.directory = String::from("https://other.test/dir");
+        assert_eq!(next(now, &the_plan(), Some(&moved), None), order);
+        assert_eq!(
+            next(now, &the_plan(), None, Some(now + 60)),
+            Next::Sleep { until: now + 60 }
+        );
+        // A wait that ended holds nothing.
+        assert_eq!(next(now, &the_plan(), None, Some(now)), order);
+    }
+
+    /// Without a window, the certificate renews at two thirds of its life, 60 days into 90, and
+    /// names nothing it replaces. The task first asks for renewal information when it never
+    /// asked, and sleeps until the earlier of the two times when it did.
+    #[test]
+    fn without_a_window_the_share_of_life_decides() {
+        let asked = Renewal {
+            window: None,
+            ask_again: JANUARY + 70 * DAY,
+        };
+        assert_eq!(
+            next(JANUARY + DAY, &the_plan(), Some(&stored(None)), None),
+            Next::AskRenewalInfo {
+                id: String::from("aYhb.AIdl")
+            }
+        );
+        assert_eq!(
+            next(JANUARY + DAY, &the_plan(), Some(&stored(Some(asked))), None),
+            Next::Sleep {
+                until: JANUARY + 60 * DAY
+            }
+        );
+        assert_eq!(
+            next(
+                JANUARY + 60 * DAY,
+                &the_plan(),
+                Some(&stored(Some(asked))),
+                None
+            ),
+            Next::Order {
+                replaces: None,
+                timed: true
+            }
+        );
+        let mut without = stored(None);
+        without.leaf.authority_key_id = None;
+        assert_eq!(
+            next(JANUARY + DAY, &the_plan(), Some(&without), None),
+            Next::Sleep {
+                until: JANUARY + 60 * DAY
+            }
+        );
+        // A certificate never asked about asks first, also past two thirds of its lifetime. An
+        // expired one orders at once.
+        assert_eq!(
+            next(JANUARY + 65 * DAY, &the_plan(), Some(&stored(None)), None),
+            Next::AskRenewalInfo {
+                id: String::from("aYhb.AIdl")
+            }
+        );
+        assert_eq!(
+            next(JANUARY + 90 * DAY, &the_plan(), Some(&stored(None)), None),
+            Next::Order {
+                replaces: None,
+                timed: false
+            }
+        );
+    }
+
+    /// With a window, the moment picked in it decides, earlier or later than two thirds, up to five
+    /// sixths of the lifetime. The order names the certificate it replaces.
+    #[test]
+    fn a_window_decides_and_the_order_names_what_it_replaces() {
+        let renewal = |renew_at| Renewal {
+            window: Some(Window {
+                start: renew_at,
+                end: renew_at + DAY,
+                renew_at,
+            }),
+            ask_again: JANUARY + 80 * DAY,
+        };
+        let early = stored(Some(renewal(JANUARY + 10 * DAY)));
+        assert_eq!(
+            next(JANUARY + 10 * DAY, &the_plan(), Some(&early), None),
+            Next::Order {
+                replaces: Some(String::from("aYhb.AIdl")),
+                timed: true
+            }
+        );
+        let late = stored(Some(renewal(JANUARY + 70 * DAY)));
+        assert_eq!(
+            next(JANUARY + 61 * DAY, &the_plan(), Some(&late), None),
+            Next::Sleep {
+                until: JANUARY + 70 * DAY
+            }
+        );
+        // A window past five sixths of the lifetime renews at five sixths, 75 days into 90.
+        let too_late = stored(Some(renewal(JANUARY + 89 * DAY)));
+        assert_eq!(
+            next(JANUARY + 74 * DAY, &the_plan(), Some(&too_late), None),
+            Next::Sleep {
+                until: JANUARY + 75 * DAY
+            }
+        );
+        assert_eq!(
+            next(JANUARY + 75 * DAY, &the_plan(), Some(&too_late), None),
+            Next::Order {
+                replaces: Some(String::from("aYhb.AIdl")),
+                timed: true
+            }
+        );
+    }
+
+    /// The wait after a failure doubles from 1 hour up to 24 hours. A rate limit waits for its
+    /// `Retry-After`, up to 7 days, and never less than the doubled wait.
+    #[test]
+    fn the_backoff_doubles_and_a_rate_limit_waits_its_time() {
+        let failed = RunError::TimedOut;
+        let hours = |failures| backoff(failures, &failed).as_secs() / 3600;
+        assert_eq!(
+            [hours(1), hours(2), hours(3), hours(5), hours(6), hours(40)],
+            [1, 2, 4, 16, 24, 24]
+        );
+        let limited = |retry_after| {
+            RunError::Problem(Problem {
+                step: "newOrder",
+                kind: Problem::RATE_LIMITED.to_owned(),
+                detail: String::new(),
+                retry_after,
+            })
+        };
+        assert_eq!(
+            backoff(1, &limited(Some(Duration::from_secs(3 * 86_400)))),
+            Duration::from_secs(3 * 86_400)
+        );
+        assert_eq!(
+            backoff(1, &limited(Some(Duration::from_secs(30 * 86_400)))),
+            MAX_RATE_LIMIT
+        );
+        assert_eq!(backoff(2, &limited(None)), Duration::from_secs(2 * 3600));
+        assert_eq!(backoff(1, &limited(Some(Duration::ZERO))), FIRST_BACKOFF);
+    }
+
+    /// The times of a renewal window read with an offset and a fraction, and a malformed one is
+    /// refused.
+    #[test]
+    fn rfc3339_times_read() {
+        assert_eq!(rfc3339("2026-01-01T00:00:00Z"), Some(JANUARY));
+        assert_eq!(rfc3339("2026-01-01T02:00:00.123+02:00"), Some(JANUARY));
+        assert_eq!(rfc3339("2025-12-31t23:30:00-00:30"), Some(JANUARY));
+        assert_eq!(rfc3339("2024-02-29T00:00:00Z"), Some(1_709_164_800));
+        assert_eq!(rfc3339("2025-12-31T23:59:60Z"), Some(JANUARY));
+        for bad in [
+            "2026-01-01T00:00:00",
+            "2026-01-01 00:00:00Z",
+            "2026-02-29T00:00:00Z",
+            "2026-13-01T00:00:00Z",
+            "2026-01-01T24:00:00Z",
+            "2026-01-01T00:00:00.Z",
+            "2026-01-01T00:00:00+2:00",
+            "2026-01-01T00:00:00Zjunk",
+            "2026-01-01T00:30:60Z",
+            "２026-01-01T00:00:00Z",
+            "",
+        ] {
+            assert_eq!(rfc3339(bad), None, "{bad}");
+        }
+    }
+
+    /// The moment keeps the pick of the same window, picks in the part still ahead of a window
+    /// that started, and is now for a window that ended.
+    #[test]
+    fn the_moment_falls_in_the_rest_of_the_window() {
+        let now = JANUARY + 10 * DAY;
+        let top = |bound: i64| bound - 1;
+        let old = Window {
+            start: now - DAY,
+            end: now + DAY,
+            renew_at: now - 3600,
+        };
+        assert_eq!(
+            moment(now, now - DAY, now + DAY, Some(old), top),
+            now - 3600
+        );
+        assert_eq!(moment(now, now - DAY, now + DAY, None, |_| 0), now);
+        assert_eq!(moment(now, now - DAY, now + DAY, None, top), now + DAY - 1);
+        assert_eq!(
+            moment(now, now + DAY, now + 2 * DAY, None, |_| 0),
+            now + DAY
+        );
+        assert_eq!(moment(now, now - 2 * DAY, now - DAY, None, top), now);
+        // A changed window picks again.
+        assert_eq!(moment(now, now - DAY, now + 2 * DAY, Some(old), |_| 0), now);
+    }
+
+    /// A restart inside the renewal time, with renewal information that is not due, sends no
+    /// request to the authority. It sleeps until the time to ask again.
+    #[tokio::test]
+    async fn a_restart_inside_the_renewal_time_sends_nothing() {
+        let authority = Authority::start(Vec::new()).await;
+        let dir = tempfile::tempdir().unwrap();
+        let now = JANUARY + 14 * DAY;
+        let wall = Arc::new(AtomicI64::new(now));
+        let (task, _fixture) = task(&authority, dir.path(), &wall);
+        let current = serve_certificate(&task.store, &authority.url("/dir"));
+        let renewal = Renewal {
+            window: None,
+            ask_again: now + 3600,
+        };
+        task.store.save_renewal(&current.serial, &renewal).unwrap();
+        let wake = task.turn(&mut State::default()).await;
+        assert_eq!(wake, now + 3600);
+        assert!(authority.seen().is_empty(), "{:?}", authority.seen());
+    }
+
+    /// A renewal window that ended renews now. The task asks for the window, writes it, picks a
+    /// random delay of less than one hour, keeps it at the next turn, and then orders with
+    /// `replaces`. A new certificate that is due at once does not order again for a day.
+    #[tokio::test]
+    async fn a_window_in_the_past_orders_with_replaces() {
+        let authority = Authority::start(Vec::new()).await;
+        let dir = tempfile::tempdir().unwrap();
+        let now = JANUARY + 14 * DAY;
+        let wall = Arc::new(AtomicI64::new(now));
+        let (task, fixture) = task(&authority, dir.path(), &wall);
+        let current = serve_certificate(&task.store, &authority.url("/dir"));
+        let id = certificate_id(&current).unwrap();
+        let mut index = canned(
+            200,
+            json!({ "renewalInfo": authority.url("/renewal-info/") }),
+        );
+        index.headers.clear();
+        let mut info = canned(
+            200,
+            json!({ "suggestedWindow": {
+                "start": "2026-01-10T00:00:00Z", "end": "2026-01-12T00:00:00Z" } }),
+        )
+        .with("retry-after", "3600");
+        info.headers.retain(|(name, _)| *name != "replay-nonce");
+        *authority.answers.lock().unwrap() = vec![index, info];
+
+        let mut state = State::default();
+        assert_eq!(
+            task.turn(&mut state).await,
+            now,
+            "the window is written, and read at once"
+        );
+        let seen = authority.seen();
+        assert_eq!(seen[1].path, format!("/renewal-info/{id}"));
+        let renewal = task
+            .store
+            .current()
+            .unwrap()
+            .unwrap()
+            .order
+            .renewal
+            .unwrap();
+        assert_eq!(renewal.window.unwrap().renew_at, now);
+        assert_eq!(renewal.ask_again, now + 3600);
+
+        let at = task.turn(&mut state).await;
+        assert!(
+            (now..now + 3600).contains(&at),
+            "the delay is under one hour: {}",
+            at - now
+        );
+        assert_eq!(task.turn(&mut state).await, at, "the delay is picked once");
+        assert_eq!(authority.seen().len(), 2, "the delay sends nothing");
+
+        *authority.answers.lock().unwrap() = answers(&authority, "http-01");
+        hook(&authority, |_| {});
+        wall.store(at, Ordering::SeqCst);
+        assert_eq!(task.turn(&mut state).await, at);
+        let new_order = authority
+            .seen()
+            .into_iter()
+            .find(|seen| seen.path == "/order")
+            .unwrap();
+        let body: Value = serde_json::from_slice(&new_order.body).unwrap();
+        let payload: Value =
+            serde_json::from_slice(&decode(body["payload"].as_str().unwrap())).unwrap();
+        assert_eq!(payload["replaces"], id.as_str());
+        let new = task.store.current().unwrap().unwrap();
+        assert_ne!(new.serial, current.serial);
+        assert_eq!(fixture.published.lock().unwrap().len(), 1);
+
+        // The authority says at once that the new certificate is due. The task waits a day.
+        let due = Renewal {
+            window: Some(Window {
+                start: at - DAY,
+                end: at - 1,
+                renew_at: at,
+            }),
+            ask_again: at + 7 * DAY,
+        };
+        task.store.save_renewal(&new.serial, &due).unwrap();
+        let sent = authority.seen().len();
+        assert_eq!(task.turn(&mut state).await, at + secs(WAKE));
+        wall.store(at + secs(WAKE), Ordering::SeqCst);
+        assert_eq!(task.turn(&mut state).await, at + DAY);
+        assert_eq!(
+            authority.seen().len(),
+            sent,
+            "the new certificate ordered again"
+        );
+    }
+
+    /// Renewal information that the store cannot write stays in memory, so the next turn does not
+    /// ask again.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn an_unwritten_renewal_state_is_not_asked_again() {
+        use std::os::unix::fs::PermissionsExt;
+        let authority = Authority::start(Vec::new()).await;
+        let dir = tempfile::tempdir().unwrap();
+        let now = JANUARY + 14 * DAY;
+        let wall = Arc::new(AtomicI64::new(now));
+        let (task, _fixture) = task(&authority, dir.path(), &wall);
+        let current = serve_certificate(&task.store, &authority.url("/dir"));
+        let certificate = dir
+            .path()
+            .join("pki/acme/certificates")
+            .join(&current.serial);
+        std::fs::set_permissions(&certificate, std::fs::Permissions::from_mode(0o500)).unwrap();
+        let mut index = canned(200, json!({ "directory": "without renewalInfo" }));
+        index.headers.clear();
+        *authority.answers.lock().unwrap() = vec![index];
+        let mut state = State::default();
+        assert_eq!(task.turn(&mut state).await, now);
+        assert_eq!(task.store.current().unwrap().unwrap().order.renewal, None);
+        assert_eq!(task.turn(&mut state).await, now + secs(WAKE));
+        assert_eq!(authority.seen().len(), 1, "the task asked again");
+
+        // Once the store writes again, a new answer replaces the state in memory.
+        std::fs::set_permissions(&certificate, std::fs::Permissions::from_mode(0o700)).unwrap();
+        let later = now + 25 * 3600;
+        wall.store(later, Ordering::SeqCst);
+        let mut index = canned(200, json!({ "directory": "without renewalInfo" }));
+        index.headers.clear();
+        *authority.answers.lock().unwrap() = vec![index];
+        assert_eq!(task.turn(&mut state).await, later);
+        let renewal = task
+            .store
+            .current()
+            .unwrap()
+            .unwrap()
+            .order
+            .renewal
+            .unwrap();
+        assert_eq!(renewal.ask_again, later + 24 * 3600);
+        assert_eq!(task.turn(&mut state).await, later + secs(WAKE));
+        assert_eq!(
+            authority.seen().len(),
+            2,
+            "the old state in memory asked again"
+        );
+    }
+
+    /// A `rateLimited` answer with `Retry-After: 3600` schedules the next attempt one hour later.
+    /// A turn before then sends nothing, also after a revision that leaves the plan alone.
+    #[tokio::test]
+    async fn a_rate_limit_schedules_the_next_attempt_after_its_retry_after() {
+        let authority = Authority::start(Vec::new()).await;
+        let dir = tempfile::tempdir().unwrap();
+        let now = JANUARY + DAY;
+        let wall = Arc::new(AtomicI64::new(now));
+        let (task, fixture) = task(&authority, dir.path(), &wall);
+        let mut first = answers(&authority, "http-01");
+        first.truncate(2);
+        first.push(
+            canned(
+                429,
+                json!({ "type": Problem::RATE_LIMITED, "detail": "too many new orders" }),
+            )
+            .with("retry-after", "3600")
+            .with("content-type", "application/problem+json"),
+        );
+        *authority.answers.lock().unwrap() = first;
+        let mut state = State::default();
+        assert_eq!(task.turn(&mut state).await, now + 3600);
+        let sent = authority.seen().len();
+        wall.store(now + 1800, Ordering::SeqCst);
+        assert_eq!(task.turn(&mut state).await, now + 3600);
+        fixture.generation.fetch_add(1, Ordering::SeqCst);
+        assert_eq!(task.turn(&mut state).await, now + 3600);
+        assert_eq!(authority.seen().len(), sent, "the wait sent a request");
+    }
+
+    /// A wall clock earlier than the floor holds the task: it sends nothing and looks again in a
+    /// minute. Once the clock reads past the floor, the task orders.
+    #[tokio::test]
+    async fn an_untrusted_clock_holds_the_task() {
+        let authority = Authority::start(Vec::new()).await;
+        let dir = tempfile::tempdir().unwrap();
+        let before = JANUARY - 365 * DAY;
+        let wall = Arc::new(AtomicI64::new(before));
+        let (task, _fixture) = task(&authority, dir.path(), &wall);
+        *authority.answers.lock().unwrap() = answers(&authority, "http-01");
+        hook(&authority, |_| {});
+        let mut state = State::default();
+        assert_eq!(task.turn(&mut state).await, before + 60);
+        assert!(authority.seen().is_empty(), "the held task sent a request");
+        wall.store(JANUARY + DAY, Ordering::SeqCst);
+        task.turn(&mut state).await;
+        assert!(
+            task.store.current().unwrap().is_some(),
+            "the released task did not order"
+        );
+    }
+}

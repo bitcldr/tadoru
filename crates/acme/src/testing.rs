@@ -11,7 +11,15 @@ use hyper::body::Bytes;
 use serde_json::json;
 use tokio_rustls::rustls::RootCertStore;
 
+use std::sync::Mutex;
+use std::sync::atomic::{AtomicU64, Ordering};
+
+use serde_json::Value;
+
 use crate::client::Client;
+use crate::order::{ChallengeKind, Plan};
+use crate::responder::Http01Tokens;
+use crate::run::{Issuance, Sinks};
 
 /// A canned answer for one request.
 #[derive(Clone)]
@@ -187,4 +195,178 @@ pub(crate) fn header<'a>(seen: &'a Seen, name: &str) -> Option<&'a str> {
         .iter()
         .find(|(key, _)| key == name)
         .map(|(_, value)| value.as_str())
+}
+
+/// The P-256 point a CSR carries, as rcgen takes a key it does not hold.
+pub(crate) struct Point(pub(crate) Vec<u8>);
+
+impl rcgen::PublicKeyData for Point {
+    fn der_bytes(&self) -> &[u8] {
+        &self.0
+    }
+
+    fn algorithm(&self) -> &'static rcgen::SignatureAlgorithm {
+        &rcgen::PKCS_ECDSA_P256_SHA256
+    }
+}
+
+pub(crate) fn decode(text: &str) -> Vec<u8> {
+    const ALPHABET: &[u8] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_";
+    let (mut bits, mut count, mut out) = (0u32, 0, Vec::new());
+    for byte in text.bytes() {
+        bits = (bits << 6) | ALPHABET.iter().position(|letter| *letter == byte).unwrap() as u32;
+        count += 6;
+        if count >= 8 {
+            count -= 8;
+            out.push((bits >> count) as u8);
+        }
+    }
+    out
+}
+
+/// The chain a test authority issues for the CSR of a finalize request: a leaf for the key of
+/// the CSR and `names`, signed by a test issuer.
+pub(crate) fn issue(finalize: &Seen, names: &[&str]) -> Vec<u8> {
+    let body: Value = serde_json::from_slice(&finalize.body).unwrap();
+    let payload: Value =
+        serde_json::from_slice(&decode(body["payload"].as_str().unwrap())).unwrap();
+    let csr = decode(payload["csr"].as_str().unwrap());
+    // The BIT STRING of the key: 03 42 00, then the uncompressed point.
+    let at = csr
+        .windows(4)
+        .position(|part| part == [0x03, 0x42, 0x00, 0x04])
+        .unwrap();
+    let point = Point(csr[at + 3..at + 3 + 65].to_vec());
+    let issuer_key = rcgen::KeyPair::generate().unwrap();
+    let issuer_params = rcgen::CertificateParams::new(vec!["issuer.test".to_owned()]).unwrap();
+    let issuer = rcgen::Issuer::new(issuer_params, issuer_key);
+    let params = rcgen::CertificateParams::new(
+        names
+            .iter()
+            .map(|name| (*name).to_owned())
+            .collect::<Vec<_>>(),
+    )
+    .unwrap();
+    params
+        .signed_by(&point, &issuer)
+        .unwrap()
+        .pem()
+        .into_bytes()
+}
+
+/// The answers of a whole order of one name, `dns.example.net`, with `kind` as its challenge.
+pub(crate) fn answers(authority: &Authority, kind: &str) -> Vec<Canned> {
+    let url = |path: &str| authority.url(path);
+    let order = |status: &str| {
+        json!({
+            "status": status,
+            "authorizations": [url("/authz/1")],
+            "finalize": url("/order/1/finalize"),
+            "certificate": url("/cert/1"),
+        })
+    };
+    let authorization = |status: &str| {
+        json!({
+            "status": status,
+            "identifier": { "type": "dns", "value": "dns.example.net" },
+            "challenges": [{ "type": kind, "url": url("/chall/1"), "token": "tok_1" }],
+        })
+    };
+    let mut directory = canned(
+        200,
+        json!({ "newNonce": url("/nonce"), "newAccount": url("/account"), "newOrder": url("/order") }),
+    );
+    directory.headers.clear();
+    vec![
+        directory,
+        canned(200, json!(null)),
+        canned(200, json!(null)).with("location", &url("/acct/1")),
+        canned(201, order("pending")).with("location", &url("/order/1")),
+        canned(200, authorization("pending")),
+        canned(200, json!({ "status": "processing" })).with("retry-after", "0"),
+        canned(200, authorization("valid")),
+        canned(200, order("ready")),
+        canned(200, order("valid")),
+        // The chain, which the hook writes when the finalize request arrives.
+        canned(200, json!(null)),
+    ]
+}
+
+/// The sinks of a test: a log of TLS-ALPN-01 calls, a source generation, and a publisher that
+/// serves only under the generation the order started with, as the binary does.
+pub(crate) struct Fixture {
+    pub(crate) sinks: Sinks,
+    pub(crate) generation: Arc<AtomicU64>,
+    pub(crate) tls_alpn01: Arc<Mutex<Vec<(String, bool)>>>,
+    pub(crate) published: Arc<Mutex<Vec<Issuance>>>,
+}
+
+pub(crate) fn fixture() -> Fixture {
+    let generation = Arc::new(AtomicU64::new(1));
+    let tls_alpn01: Arc<Mutex<Vec<(String, bool)>>> = Arc::default();
+    let published: Arc<Mutex<Vec<Issuance>>> = Arc::default();
+    let (inserts, removes, served, current) = (
+        Arc::clone(&tls_alpn01),
+        Arc::clone(&tls_alpn01),
+        Arc::clone(&published),
+        Arc::clone(&generation),
+    );
+    let sinks = Sinks {
+        http01: Http01Tokens::default(),
+        insert_tls_alpn01: Arc::new(move |name: &str, _certificate, _key| {
+            inserts.lock().unwrap().push((name.to_owned(), true));
+            Ok(())
+        }),
+        remove_tls_alpn01: Arc::new(move |name: &str| {
+            removes.lock().unwrap().push((name.to_owned(), false));
+        }),
+        publish: Arc::new(
+            move |started: u64,
+                  issuance: &Issuance,
+                  write: &mut dyn FnMut() -> Result<(), String>| {
+                if started != current.load(Ordering::SeqCst) {
+                    return Ok(false);
+                }
+                write()?;
+                served.lock().unwrap().push(issuance.clone());
+                Ok(true)
+            },
+        ),
+    };
+    Fixture {
+        sinks,
+        generation,
+        tls_alpn01,
+        published,
+    }
+}
+
+/// The generation of the fixture, read as the renewal task reads it with the source.
+pub(crate) fn started(fixture: &Fixture) -> u64 {
+    fixture.generation.load(Ordering::SeqCst)
+}
+
+pub(crate) fn plan(authority: &Authority, challenge: ChallengeKind) -> Plan {
+    Plan {
+        directory: authority.url("/dir"),
+        names: vec!["dns.example.net".to_owned()],
+        contact: Vec::new(),
+        challenge,
+        replaces: None,
+    }
+}
+
+/// The hook of a test: it issues the chain at the finalize request, and runs `also` on every
+/// request.
+pub(crate) fn hook(authority: &Authority, also: impl Fn(&Seen) + Send + 'static) {
+    let answers = Arc::clone(&authority.answers);
+    *authority.on_request.lock().unwrap() = Some(Box::new(move |seen: &Seen| {
+        also(seen);
+        if seen.path.ends_with("/finalize") {
+            let chain = issue(seen, &["dns.example.net"]);
+            if let Some(last) = answers.lock().unwrap().last_mut() {
+                last.body = chain;
+            }
+        }
+    }));
 }
