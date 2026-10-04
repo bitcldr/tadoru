@@ -316,16 +316,27 @@ the accept loop reads it after the ClientHello. This file changes two things.
 1. Every slot becomes optional. The DoT and DoH slots become `ArcSwapOption<rustls::ServerConfig>`,
    and the call to `Endpoint::set_server_config` of `03-doq.md` takes an `Option`. Before the
    first order completes, every slot holds nothing. The DoT and DoH accept loops then close the
-   connection after the ClientHello, without a handshake. The rebuild calls
-   `Endpoint::set_server_config(None)`, so the DoQ and DoH3 endpoints refuse new connections. That
-   quinn call is read from its API documentation, and the quinn source is not in the local registry.
+   connection after the ClientHello, without a handshake, and count it in
+   `dns_tls_handshake_failures_total` with the reason `no_certificate`. The rebuild calls
+   `Endpoint::set_server_config(None)`, so the DoQ and DoH3 endpoints refuse new connections. The
+   quinn 0.11 source answers the first packet of such a connection with a stateless reset, and the
+   endpoint keeps running.
 2. Beside the slot, `server` holds a table of challenge configurations, keyed by server name. The
    key is the lower case form of an entry of `acme_names`, without a final dot. rustls gives the
    SNI name in lower case, so the two forms match. The TLS-ALPN-01 section says how the accept
    loop reads it.
 
 The listener starts with an empty slot. It has to, because TLS-ALPN-01 needs the listener up before
-the first certificate exists. The health entry of `01-dot.md` then reads `waiting for ACME`.
+the first certificate exists.
+
+A revision with the same ACME names and directory keeps what serves, so a revision that changes
+something else never empties the slots. A revision with other names or another directory empties
+every slot, because the certificate that serves names other names.
+
+The slots and the code that writes them live in `tadoru/src/listeners.rs`, beside the listeners
+that read them, rather than in `certificates.rs`. `certificates.rs` keeps the reading and the
+judging of a certificate. `Served::store` and `Served::clear` write the four transports in the
+order above. The health entry of `01-dot.md` then reads `waiting for ACME`.
 
 A revision that changes the `CertificateSource` publishes what the new source holds, to all four
 slots. One function writes them in turn: the DoT and DoH stores, then `set_server_config` on each
@@ -582,9 +593,8 @@ after. It brings wildcard names and the client name of `01-dot.md`.
       A test holds that `DNS.Example.` and `dns.example` are duplicates, and a test refuses
       `tls-alpn-01` on a node with only `quic_listen` and `http3_listen`.
       `manual/configuration.md` gains all six in the same commit.
-- [ ] `tadoru/src/certificates.rs`, `tls.rs`, `https.rs` and `quic.rs` take an empty slot, and
-      the refusal of a non-empty `acme_names` in `node_refusals` goes, with its sentence in
-      `manual/configuration.md`. The files `tls.rs` and `https.rs` take the challenge table. For each of DoT, DoH, DoQ and DoH3, a
+- [x] `tadoru/src/certificates.rs`, `tls.rs`, `https.rs` and `quic.rs` take an empty slot. For
+      each of DoT, DoH, DoQ and DoH3, a
       test holds that a connection to an empty slot fails. It then holds that the next handshake
       after a store succeeds. A test changes the source from files to ACME and holds that no
       transport then serves the file certificate (needs `certificates.rs` from file 01). A gate
@@ -600,7 +610,9 @@ after. It brings wildcard names and the client name of `01-dot.md`.
       yet, the test holds that every transport closes the connection after the ClientHello.
 - [ ] `responder.rs` and its bind in the preflight of `listeners.rs`. A test gets the key
       authorization for a pending token and 404 for any other path.
-- [ ] TLS-ALPN-01 in the accept loop and the close in `tls.rs`. A test opens TLS with ALPN
+- [ ] TLS-ALPN-01 in the accept loop and the close in `tls.rs`. `tls.rs` and `https.rs` take the
+      challenge table here, where the accept loop first reads it. The plan put the table in the
+      task of the empty slot, which had nothing to read from it. A test opens TLS with ALPN
       `acme-tls/1` and checks the extension of the certificate it receives. A second test holds
       that the challenge handshake gets no ticket, and that a third offers no resumption. Tests
       send an upper case SNI name, no SNI, an IP address as SNI, and a malformed SNI name. Only
@@ -608,7 +620,10 @@ after. It brings wildcard names and the client name of `01-dot.md`.
 - [ ] `store.rs`: the layout, the modes and the `current` write. A test holds the modes, and a test
       holds that a crash before `current` leaves the old certificate serving. A test holds that a
       leaf whose key or names differ from the order is never stored.
-- [ ] `task.rs`: the renewal time, ARI, the backoff and the clock gate. Tests run on a paused tokio
+- [ ] `task.rs`: the renewal time, ARI, the backoff and the clock gate. The refusal of a non-empty
+      `acme_names` in `node_refusals` goes with this task, with its sentence in
+      `manual/configuration.md`. Until a task orders a certificate, a listener on an empty slot
+      refuses every handshake for good. The plan put the removal in the task of the empty slot. Tests run on a paused tokio
       clock with a canned authority.
 - [ ] The health states and the two metrics.
 - [ ] A test against Pebble, the test authority of Let's Encrypt, ignored unless `TADORU_PEBBLE`

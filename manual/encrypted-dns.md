@@ -208,7 +208,7 @@ sudo tadoru health --json
 
 Three metrics follow the transport. `dns_tls_certificate_expiry_seconds` is the Unix time at which
 the certificate expires. `dns_tls_handshake_failures_total` counts the connections that did not finish
-the handshake, by `reason`: `timeout`, `protocol` or `eof`. `dns_tcp_connections_open` counts the
+the handshake, by `reason`: `timeout`, `protocol`, `eof`, or `no_certificate` where no certificate serves yet. `dns_tcp_connections_open` counts the
 open connections by `transport`, `tcp` or `tls`.
 
 ## DNS over HTTPS

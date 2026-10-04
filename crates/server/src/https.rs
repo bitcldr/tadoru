@@ -859,8 +859,9 @@ mod tests {
     fn listening_trusting(service: DnsService, trust: &[&str]) -> SocketAddr {
         let bound = bind("127.0.0.1:0".parse().unwrap()).unwrap();
         let address = bound.address();
-        let certificate: Live =
-            Arc::new(ArcSwap::from_pointee(server_config(certified()).unwrap()));
+        let certificate: Live = Arc::new(arc_swap::ArcSwapOption::from_pointee(
+            server_config(certified()).unwrap(),
+        ));
         let trust = trust
             .iter()
             .map(|text| tadoru_core::IpNet::parse(text).unwrap())
