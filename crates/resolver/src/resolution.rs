@@ -1328,6 +1328,97 @@ mod tests {
         );
     }
 
+    /// An encrypted upstream that refuses EDNS is a failure of that upstream, so the next query goes
+    /// to the next upstream, with its OPT record and its padding. No query goes out without EDNS
+    /// (`08-encrypted-transports/05-padding.md`).
+    #[tokio::test]
+    async fn a_refusal_of_edns_moves_to_the_next_encrypted_upstream() {
+        use crate::dot::tests::{NAME, Peer, peer, read_frame, write_frame};
+
+        /// Serve `peer` with `rcode`, and record the length of each query and whether it carried
+        /// an OPT record.
+        fn serve(peer: &mut Peer, rcode: Rcode) -> Arc<std::sync::Mutex<Vec<(usize, bool)>>> {
+            let seen: Arc<std::sync::Mutex<Vec<(usize, bool)>>> = Arc::default();
+            let recorder = Arc::clone(&seen);
+            let mut streams =
+                std::mem::replace(&mut peer.streams, tokio::sync::mpsc::unbounded_channel().1);
+            tokio::spawn(async move {
+                while let Some(mut stream) = streams.recv().await {
+                    let recorder = Arc::clone(&recorder);
+                    tokio::spawn(async move {
+                        while let Some(frame) = read_frame(&mut stream).await {
+                            let query = Message::parse(&frame).unwrap();
+                            recorder
+                                .lock()
+                                .unwrap()
+                                .push((frame.len(), query.edns.is_some()));
+                            let mut reply = Message::response_to(&query, 1232).into_owned();
+                            reply.set_rcode(rcode);
+                            if rcode == Rcode::FORMERR {
+                                reply.edns = None;
+                            } else {
+                                reply.answers.push(Record::new(
+                                    query.questions[0].name.clone().into_owned(),
+                                    Class::IN,
+                                    Ttl::new(300).unwrap(),
+                                    RData::A([192, 0, 2, 1].into()),
+                                ));
+                            }
+                            let mut out = Vec::new();
+                            reply.write(&mut out).unwrap();
+                            write_frame(&mut stream, &out).await;
+                        }
+                    });
+                }
+            });
+            seen
+        }
+
+        let (mut refusing, mut answering) = (peer(NAME).await, peer(NAME).await);
+        let refused = serve(&mut refusing, Rcode::FORMERR);
+        let answered = serve(&mut answering, Rcode::NOERROR);
+        let mut roots = refusing.roots.clone();
+        roots.roots.extend(answering.roots.roots.iter().cloned());
+        let client = UpstreamClient::new()
+            .with_timeout(Duration::from_millis(500))
+            .with_encrypted(crate::Encrypted::new(
+                &crate::TlsClients::new(roots).unwrap(),
+            ));
+        let resolution = Resolution::new(
+            client,
+            RetryPolicy {
+                deadline: Duration::from_secs(5),
+                max_retries: 3,
+                backoff: Duration::from_millis(1),
+            },
+        );
+        let upstream = |peer: &Peer| {
+            Upstream::tls(
+                peer.address.server_name().cloned().unwrap(),
+                [peer.address.socket()],
+            )
+        };
+        let answer = resolution
+            .resolve(
+                &Request::new(question()),
+                &[upstream(&refusing), upstream(&answering)],
+                &health(),
+            )
+            .await
+            .expect("the second upstream answers");
+
+        assert_eq!(answer.rcode(), Rcode::NOERROR);
+        assert_eq!(answer.answers.len(), 1);
+        let refused = refused.lock().unwrap().clone();
+        let answered = answered.lock().unwrap().clone();
+        assert_eq!(refused.len(), 1, "the refusing upstream was asked once");
+        assert_eq!(answered.len(), 1, "the next upstream was asked once");
+        for (len, edns) in refused.iter().chain(&answered) {
+            assert!(edns, "a query went out without its OPT record");
+            assert_eq!(len % 128, 0, "a query of {len} octets is not padded");
+        }
+    }
+
     /// With a budget of one and an open connection to upstream B, the attempt that chooses
     /// upstream A first finds no socket for its connect. The next attempt goes to B, which needs
     /// no socket, and B answers.
