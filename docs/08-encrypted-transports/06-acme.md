@@ -450,6 +450,15 @@ normal configurations do not change.
 `acme-tls/1` each sends close-notify and closes, and never reads a DNS message. RFC 8737
 section 4 has the authority close first, and this close only stops a peer that does not.
 
+A refused offer counts in `dns_tls_handshake_failures_total` with the reason `protocol`, because
+the client offered something this server does not answer.
+
+`server::tls::challenge_config` takes the certificate and the key as DER and loads the key with no
+check against the certificate. `CertifiedKey::from_der` makes that check through webpki, and webpki
+refuses the critical `acmeIdentifier` extension, so the check fails for every challenge certificate.
+The two come from `acme::der`, which makes them as a pair. A test client that reads the challenge
+certificate skips both webpki checks for the same reason, as an authority does.
+
 The challenge certificate has a fresh P-256 key, one `dNSName`, and the critical `acmeIdentifier`
 extension. `der.rs` writes it, and it lives in memory alone. Its validity is one week from the time
 it is made, because the authority does not read it.
@@ -626,13 +635,16 @@ after. It brings wildcard names and the client name of `01-dot.md`.
       every writer, and it holds where those two would not.
 - [x] `responder.rs` and its bind in the preflight of `listeners.rs`. A test gets the key
       authorization for a pending token and 404 for any other path.
-- [ ] TLS-ALPN-01 in the accept loop and the close in `tls.rs`. `tls.rs` and `https.rs` take the
+- [x] TLS-ALPN-01 in the accept loop and the close in `tls.rs`. `tls.rs` and `https.rs` take the
       challenge table here, where the accept loop first reads it. The plan put the table in the
       task of the empty slot, which had nothing to read from it. A test opens TLS with ALPN
       `acme-tls/1` and checks the extension of the certificate it receives. A second test holds
       that the challenge handshake gets no ticket, and that a third offers no resumption. Tests
       send an upper case SNI name, no SNI, an IP address as SNI, and a malformed SNI name. Only
       the first gets the challenge certificate (needs `tls.rs` from file 01).
+      The malformed name is not a test, because a rustls client cannot send one. A ClientHello
+      whose name rustls does not give to the accept loop is refused as one with no name, which the
+      test of no SNI holds.
 - [ ] `store.rs`: the layout, the modes and the `current` write. A test holds the modes, and a test
       holds that a crash before `current` leaves the old certificate serving. A test holds that a
       leaf whose key or names differ from the order is never stored.
