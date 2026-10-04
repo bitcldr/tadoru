@@ -24,6 +24,10 @@ tokio-rustls.workspace = true
 hyper.workspace = true
 hyper-util.workspace = true
 http-body-util.workspace = true
+# The clock gate, which holds the renewal task while the wall clock is not trusted.
+tadoru-core.workspace = true
+# The warning in the log that names each failed order.
+tracing.workspace = true
 # The table of HTTP-01 tokens, which the order task writes and every connection of the responder
 # reads.
 arc-swap.workspace = true

@@ -536,30 +536,74 @@ chain before it writes it.
 The task wakes every 12 hours, at a revision, and at a time it planned. At each wake it decides one
 of three things: nothing, an order, or a renewal information request.
 
-An order starts at once in two cases. No certificate serves, or `acme_names` or the directory
-changed.
+An order starts at once in three cases. No certificate serves, `acme_names` or the directory
+changed, or the certificate expired. The task does not ask for renewal information about an
+expired certificate (RFC 9773 section 4.3).
 The old certificate keeps serving until the new configuration is in the slot.
 
 Otherwise one of two rules sets the renewal time:
 
 1. With a window from ARI, the window decides. The task picks a random moment inside
    `suggestedWindow`. It asks again after `Retry-After`, clamped to between 1 hour and 24 hours.
-   A window that starts now renews now. That is how an authority asks for an early renewal before
-   a revocation.
-2. Without ARI, or after a failed ARI request, the time is two thirds of the way from `notBefore`
-   to `notAfter`. For a 90-day certificate that is 30 days before it expires, which is what certbot
-   does. A shorter certificate gets the same share. So no number here depends on the lifetime that
+   In a window that started, the moment falls in the part still ahead. A window that ended renews
+   now. That is how an authority asks for an early renewal before a revocation. A window that
+   ends at or before its start is a failed request (RFC 9773 section 4.2).
+   A moment later than five sixths of the lifetime renews at five sixths, so a late window never
+   lets the certificate expire. The task asks only before that time, so it never asks about a
+   certificate that expired (RFC 9773 section 4.3).
+2. Without ARI, or when no ARI request has succeeded, the time is two thirds of the way from
+   `notBefore` to `notAfter`. For a 90-day certificate that is 30 days before it expires, which is
+   what certbot does. A shorter certificate gets the same share. So no number here depends on the lifetime that
    the authority chose.
 
-With ARI, an order that renews names the old certificate in `replaces`.
+With ARI, an order that renews names the old certificate in `replaces`. The task sends it only
+when the authority gave a window for the certificate. A renewal at two thirds of the lifetime,
+after requests that failed, leaves it out. Then the task never names a certificate to an authority
+whose support for ARI it has not seen. Rejected: a floor under one hour for `Retry-After`, as RFC
+9773 section 4.3.2 allows down to a minute. An hour of delay before an early renewal costs a homelab
+nothing, and the floor bounds the requests of a misbehaving authority.
+
+What the code adds to these rules:
+
+- The task picks the moment inside a window once. It keeps the moment while the authority answers
+  with the same window, so each ask does not pick again.
+- An answer without `Retry-After`, or a failed request, asks again after 6 hours. A failed
+  request keeps the window of the last answer, so it does not lose an early renewal. Without
+  one, it falls back to two thirds of the lifetime.
+- A directory that names no `renewalInfo` is asked again after 24 hours, and the certificate
+  renews at two thirds of its lifetime.
+- A certificate the task never asked about asks first, even past two thirds of its lifetime, up
+  to its expiry. So
+  a renewal after a long stop still gets the window and names what it replaces.
+- A leaf without an Authority Key Identifier has no certificate ID. It renews at two thirds of its
+  lifetime, and the task never asks for it.
+- The state lives in `order.toml` of the certificate: the window, the moment, and the time to ask
+  again. So a restart asks nothing until that time. Where the store cannot write it, the task keeps
+  it in memory, so the next turn does not ask again at once.
+- A `current` that does not read serves nothing, so the task orders. The order is the repair.
+
+The decision is `task::next`, a function of the time, the plan, the certificate and the end of the
+wait after a failure. It reads no clock and no socket, so each rule is a unit test. `Task::turn`
+reads the facts, acts on the decision, and returns the time to wake again.
 
 A random delay of up to one hour goes in front of each order that a timer starts. Let's Encrypt
 asks clients not to arrive together at the top of an hour.
 
 After a failed order, the task waits 1 hour, then doubles the wait after each failure, up to 24
-hours. A `rateLimited` problem waits for its `Retry-After` instead, up to 7 days. With 30 days of
-margin and one attempt a day at worst, the failed-authorization limit of 5 per hour is never
-reached.
+hours. A `rateLimited` problem waits for its `Retry-After` where that is longer, up to 7 days. So
+a `Retry-After` of zero never orders again at once. With 30 days of margin and one attempt a day
+at worst, the failed-authorization limit of 5 per hour is never reached.
+
+The count of failures lives in memory, and a new plan clears it, because new names or a new
+directory can fix the failure. A revision that leaves the plan alone keeps the wait. A restart
+clears it. Rejected: a file for the wait, so a restart keeps it. A restart is an act of the
+operator, and the rate limits of the authority bound a server that restarts in a loop.
+
+A certificate that is due for renewal, or expired, as soon as it serves does not order again for
+a sixth of its lifetime, at most 24 hours, and a warning names the clock. That happens when the
+wall clock runs ahead of the authority. The clock gate cannot see it, because the gate refuses
+only a clock that is behind its floor. Without the rule, each new certificate would order the
+next one at once.
 
 A restart reads `current` and serves it. It orders nothing while the certificate is inside its
 renewal time. That is what keeps the server under the limit of 5 certificates per set of names.
@@ -667,9 +711,11 @@ after. It brings wildcard names and the client name of `01-dot.md`.
       `pki/acme/`, and publishes nothing. A test holds that a refused or a dropped order takes its challenge out. The plan put
       this in one task with the renewal time. It is a task of its own, so each PR stays one piece
       a reviewer can read.
-- [ ] `task.rs`: the renewal time, ARI, the backoff and the clock gate. Tests run on a paused tokio
-      clock with a canned authority. `order.toml` gains the ARI state here, the window and the
-      time to ask again, because this task reads and writes it.
+- [x] `task.rs`: the renewal time, ARI, the backoff and the clock gate. `order.toml` gains the ARI
+      state here, the window and the time to ask again, because this task reads and writes it.
+      The tests run one turn of the task at a time against a canned authority, with a wall clock
+      the test sets. The plan was a paused tokio clock, but a paused clock jumps while a real
+      socket of the canned authority is idle, and the request timeout then fires.
 - [ ] The binary spawns the ACME task. The refusal of a non-empty `acme_names` in `node_refusals`
       goes, with its sentence in `manual/configuration.md`. Until a task orders a certificate, a
       listener on an empty slot refuses every handshake for good, so the refusal stays until here.
@@ -708,7 +754,7 @@ after. It brings wildcard names and the client name of `01-dot.md`.
   download. The slot holds the new certificate at the end.
 - A `badNonce` answer is sent again with its nonce, and a fourth one ends the order.
 - A `rateLimited` answer with `Retry-After: 3600` schedules the next attempt one hour later.
-- An ARI window that starts in the past starts an order at once, with `replaces` in it.
+- An ARI window that ended starts an order at once, with `replaces` in it.
 - A restart with a valid `current` sends no request to the authority.
 - An untrusted clock holds the task, and a trusted clock releases it.
 - Every refusal of the Configuration section, by name.

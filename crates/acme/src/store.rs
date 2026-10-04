@@ -84,6 +84,33 @@ pub struct OrderRecord {
     pub directory: String,
     /// The URL of the order.
     pub order: String,
+    /// What the renewal task learned from the renewal information of the authority (RFC 9773).
+    /// `None` until the task first asks.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub renewal: Option<Renewal>,
+}
+
+/// The renewal information state of a certificate, in `order.toml`. All times are seconds since
+/// 1970.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Renewal {
+    /// The window the authority suggested, or `None` where it named none: the directory has no
+    /// `renewalInfo`, or the last request failed. Without a window, the certificate renews at two
+    /// thirds of its lifetime.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub window: Option<Window>,
+    /// When the task asks the authority again.
+    pub ask_again: i64,
+}
+
+/// A renewal window of the authority (RFC 9773 section 4.2), and the moment the task picked in it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Window {
+    pub start: i64,
+    pub end: i64,
+    /// The moment of the renewal, picked once at random inside the window, so each ask does not
+    /// pick again.
+    pub renew_at: i64,
 }
 
 /// A certificate of the tree: its chain, its key, and what its order asked for.
@@ -97,6 +124,8 @@ pub struct Stored {
     pub key: Vec<u8>,
     /// What the order asked for.
     pub order: OrderRecord,
+    /// The leaf of the chain, read.
+    pub leaf: der::Leaf,
 }
 
 /// The ACME tree of one node, under `pki/acme/` of the state root.
@@ -324,14 +353,28 @@ impl Store {
             .ok_or_else(|| unreadable(dir.join("key.pem"), "no PKCS #8 key in PEM"))?;
         let order: OrderRecord = read_toml(&dir.join("order.toml"), &must("order.toml")?)?;
         // The same check as the write, so a directory changed on the disk never serves.
-        checked_chain(&chain, &key, &order.names)
+        let (_, leaf) = checked_chain(&chain, &key, &order.names)
             .map_err(|error| unreadable(dir.clone(), &error.to_string()))?;
         Ok(Stored {
             serial: serial.to_owned(),
             chain,
             key,
             order,
+            leaf,
         })
+    }
+
+    /// Write `renewal` into `order.toml` of the certificate `serial`. The rest of the record stays
+    /// as it is.
+    pub fn save_renewal(&self, serial: &str, renewal: &Renewal) -> Result<(), StoreError> {
+        let mut order = self.read_certificate(serial)?.order;
+        order.renewal = Some(*renewal);
+        let path = self
+            .root
+            .join("certificates")
+            .join(serial)
+            .join("order.toml");
+        write(&path, toml_text(&path, &order)?.as_bytes())
     }
 
     /// Delete every certificate directory but `current` and `previous`, the one that served last.
@@ -538,7 +581,36 @@ mod tests {
             names: names.iter().map(|name| (*name).to_owned()).collect(),
             directory: String::from("https://acme-staging-v02.api.letsencrypt.org/directory"),
             order: String::from("https://ca.test/order/1"),
+            renewal: None,
         }
+    }
+
+    /// The renewal state goes into `order.toml` of its certificate and reads back, and the rest of
+    /// the record stays. A record without it, as the first write leaves it, reads as `None`.
+    #[test]
+    fn the_renewal_state_reads_back() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = Store::new(dir.path());
+        let (_, key) = CertificateKey::generate().unwrap();
+        let chain = chain_for(&key, &["dns.example.net"]);
+        let serial = store
+            .write_certificate(&chain, &key, &order(&["dns.example.net"]))
+            .unwrap();
+        store.make_current(&serial).unwrap();
+        assert_eq!(store.current().unwrap().unwrap().order.renewal, None);
+        let renewal = Renewal {
+            window: Some(Window {
+                start: 1_000,
+                end: 2_000,
+                renew_at: 1_500,
+            }),
+            ask_again: 900,
+        };
+        store.save_renewal(&serial, &renewal).unwrap();
+        let current = store.current().unwrap().unwrap();
+        assert_eq!(current.order.renewal, Some(renewal));
+        assert_eq!(current.order.names, ["dns.example.net"]);
+        assert_eq!(current.leaf.dns_names, ["dns.example.net"]);
     }
 
     /// A certificate goes in whole, `current` names it, and it reads back. The account key and its
