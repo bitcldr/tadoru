@@ -432,7 +432,9 @@ packaging test, which holds `LimitNOFILE` to four listening addresses, now count
       at `partial` instead, because every rule of the Spec section above binds a server and every
       one of them landed, but the rules for a client did not. Feature 04 builds that client, and
       it moves the row to `done`. Padding, which section 8 asks both sides to consider, belongs to
-      feature 05 and the RFC 7830 row.
+      feature 05 and the RFC 7830 row. Feature 04 built the client: a pooled connection per
+      upstream, pipelined queries with IDs unique in flight, session resumption, and a certificate
+      check by name. The row is `done` since then.
 - [ ] The live check: a phone set to use the host name for DNS over TLS gets answers from outside
       the LAN. The query log shows `tls` (needs a public host name and its certificate). An Android
       phone uses Private DNS. An iPhone takes a configuration profile with a DNS

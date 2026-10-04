@@ -71,7 +71,7 @@ Status values: `planned`, `in-progress`, `done`, `partial`.
 | [7793](https://datatracker.ietf.org/doc/html/rfc7793)                                              | 100.64.0.0/10 in Locally-Served Zones                  | 04         | partial |
 | [7816](https://datatracker.ietf.org/doc/html/rfc7816)                                              | QNAME Minimisation (obsoleted by 9156)                 | 05         | partial |
 | [7830](https://datatracker.ietf.org/doc/html/rfc7830)                                              | EDNS(0) Padding                                        | 08         | planned |
-| [7858](https://datatracker.ietf.org/doc/html/rfc7858)                                              | DNS over TLS (DoT)                                     | 08         | partial |
+| [7858](https://datatracker.ietf.org/doc/html/rfc7858)                                              | DNS over TLS (DoT)                                     | 08         | done    |
 | [7871](https://datatracker.ietf.org/doc/html/rfc7871)                                              | EDNS Client Subnet (ECS)                               | 05         | partial |
 | [7873](https://datatracker.ietf.org/doc/html/rfc7873)                                              | DNS Cookies                                            | 05         | planned |
 | [8020](https://datatracker.ietf.org/doc/html/rfc8020)                                              | NXDOMAIN Really Means There Is Nothing Underneath       | 05, 06, 07 | partial |
@@ -80,8 +80,9 @@ Status values: `planned`, `in-progress`, `done`, `partial`.
 | [8109](https://datatracker.ietf.org/doc/html/rfc8109)                                              | Priming Queries (obsoleted by 9609)                    | 05         | partial |
 | [8198](https://datatracker.ietf.org/doc/html/rfc8198)                                              | Aggressive Use of DNSSEC-Validated Cache               | 07         | done    |
 | [8215](https://datatracker.ietf.org/doc/html/rfc8215)                                              | Local-Use IPv4/IPv6 Translation Prefix                 | 04         | partial |
+| [8310](https://datatracker.ietf.org/doc/html/rfc8310)                                              | Usage Profiles for DNS over TLS and DNS over DTLS      | 08         | partial |
 | [8375](https://datatracker.ietf.org/doc/html/rfc8375)                                              | Special-Use Domain 'home.arpa.'                        | 04         | partial |
-| [8484](https://datatracker.ietf.org/doc/html/rfc8484)                                              | DNS over HTTPS (DoH)                                   | 08         | partial |
+| [8484](https://datatracker.ietf.org/doc/html/rfc8484)                                              | DNS over HTTPS (DoH)                                   | 08         | done    |
 | [8709](https://datatracker.ietf.org/doc/html/rfc8709)                                              | Ed25519/Ed448 for SSH                                  | 09         | planned |
 | [8767](https://datatracker.ietf.org/doc/html/rfc8767)                                              | Serving Stale Data                                     | 06         | done    |
 | [8806](https://datatracker.ietf.org/doc/html/rfc8806)                                              | Running a Root Server Local to a Resolver              | 16         | planned |
@@ -130,6 +131,7 @@ Status values: `planned`, `in-progress`, `done`, `partial`.
 | [PROXY protocol](https://www.haproxy.org/download/1.8/doc/proxy-protocol.txt) | HAProxy PROXY protocol v1 and v2                    | 08     | planned |
 | [RFC 8555](https://datatracker.ietf.org/doc/html/rfc8555)                     | ACME (Automatic Certificate Management Environment) | 08, 09 | planned |
 | [RFC 5077](https://datatracker.ietf.org/doc/html/rfc5077)                     | TLS Session Resumption without Server-Side State    | 08     | partial |
+| [RFC 7250](https://datatracker.ietf.org/doc/html/rfc7250)                     | Using Raw Public Keys in TLS and DTLS               | 08     | planned |
 | [RFC 7301](https://datatracker.ietf.org/doc/html/rfc7301)                     | TLS Application-Layer Protocol Negotiation (ALPN)   | 08     | partial |
 | [RFC 9325](https://datatracker.ietf.org/doc/html/rfc9325)                     | Recommendations for Secure Use of TLS and DTLS      | 08     | partial |
 | [RFC 9113](https://datatracker.ietf.org/doc/html/rfc9113)                     | HTTP/2                                              | 08     | partial |
