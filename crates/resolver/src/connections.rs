@@ -8,7 +8,7 @@
 //! The pool does not know the transports. A query hands it the function that connects, and the
 //! connection type is the transport's own. So DoT, DoH and DoQ share these rules.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::future::Future;
 use std::net::{IpAddr, SocketAddr};
 use std::pin::Pin;
@@ -21,10 +21,13 @@ use tokio::io::{AsyncRead, AsyncWrite, ReadBuf};
 use tokio::sync::watch;
 use tokio::time::Instant;
 
+use metrics::gauge;
+
 use crate::UpstreamError;
 use crate::budget::Permit;
 use crate::client::Local;
 use crate::ports::PortSet;
+use crate::telemetry::UPSTREAM_CONNECTIONS_OPEN;
 use crate::upstream::{UpstreamAddress, UpstreamProtocol};
 
 /// How long a connect can take: the TCP connect, the TLS handshake and the setup of HTTP/2 or QUIC.
@@ -146,6 +149,25 @@ pub(crate) fn handshake_error(address: SocketAddr, error: std::io::Error) -> Ups
     }
 }
 
+/// One open connection in the gauge `dns_upstream_connections_open`, counted from its handshake
+/// until the last handle of the connection drops.
+#[derive(Debug)]
+pub(crate) struct OpenConnection(&'static str);
+
+impl OpenConnection {
+    pub(crate) fn new(protocol: UpstreamProtocol) -> Self {
+        let label = protocol.label();
+        gauge!(UPSTREAM_CONNECTIONS_OPEN, "protocol" => label).increment(1.0);
+        Self(label)
+    }
+}
+
+impl Drop for OpenConnection {
+    fn drop(&mut self) {
+        gauge!(UPSTREAM_CONNECTIONS_OPEN, "protocol" => self.0).decrement(1.0);
+    }
+}
+
 /// A stream that holds a place in the socket budget for as long as it lives. The stream drops
 /// before the permit, so the place comes back once the socket closed.
 pub(crate) struct Budgeted<S> {
@@ -246,6 +268,9 @@ struct Slots<C> {
     slots: HashMap<Key, Slot<C>>,
     rules: Outbound,
     next: u64,
+    /// The keys whose certificate failure already logged a warning, since their last connect
+    /// that succeeded. A broken upstream then writes one warning, and not one per query.
+    warned: HashSet<Key>,
 }
 
 /// The pool of connections, one per key.
@@ -268,6 +293,7 @@ impl<C> Default for Pool<C> {
                 slots: HashMap::new(),
                 rules: Outbound::default(),
                 next: 0,
+                warned: HashSet::new(),
             })),
         }
     }
@@ -418,6 +444,10 @@ impl<C: Clone + Send + Sync + 'static> Pool<C> {
         let now = Instant::now();
         match result {
             Ok(Ok((connection, local))) => {
+                // The certificate passed, which ends the quiet of the key, so its next
+                // certificate failure warns again. Before the rules check, which judges the
+                // socket and not the peer.
+                slots.warned.remove(key);
                 // Under the lock, so a revision that wrote new rules a moment ago is seen.
                 if !slots.rules.allows(local) {
                     if current {
@@ -449,7 +479,12 @@ impl<C: Clone + Send + Sync + 'static> Pool<C> {
                 }
                 Err(PoolError::Failed(Arc::new(error)))
             }
-            Ok(Err(error)) => Err(down(&mut slots, key, current, now, error)),
+            Ok(Err(error)) => {
+                if let UpstreamError::Certificate { source, .. } = &error {
+                    refused(&mut slots.warned, key, source);
+                }
+                Err(down(&mut slots, key, current, now, error))
+            }
             Err(_elapsed) => {
                 let error = UpstreamError::TimedOut {
                     address: key.socket,
@@ -496,6 +531,29 @@ impl<C: Clone + Send + Sync + 'static> Pool<C> {
             Slot::Down { until, .. } => *until > now,
             Slot::Connecting { .. } => true,
         });
+    }
+}
+
+/// Log a refused certificate of `key`: a warning for the first since the last connect that
+/// succeeded, and a debug line for the rest. The warning names the entry and the reason from rustls.
+fn refused(warned: &mut HashSet<Key>, key: &Key, reason: &rustls::Error) {
+    let name = key.name.as_ref().map(|name| name.to_str().into_owned());
+    if warned.insert(key.clone()) {
+        tracing::warn!(
+            protocol = key.protocol.label(),
+            address = %key.socket,
+            name = ?name,
+            %reason,
+            "the certificate of an encrypted upstream was refused"
+        );
+    } else {
+        tracing::debug!(
+            protocol = key.protocol.label(),
+            address = %key.socket,
+            name = ?name,
+            %reason,
+            "the certificate of an encrypted upstream was refused again"
+        );
     }
 }
 
@@ -848,6 +906,45 @@ mod tests {
         assert!(budget.acquire().is_err(), "the stream took no place");
         drop(budgeted);
         assert!(budget.acquire().is_ok(), "the place did not come back");
+    }
+
+    /// A refused certificate warns once for a key, logs the next failures at debug, and warns
+    /// again after a connect of the key succeeded.
+    #[tokio::test(start_paused = true)]
+    async fn a_refused_certificate_warns_once_until_a_connect_succeeds() {
+        let pool: Pool<Fake> = Pool::default();
+        let count = Arc::new(AtomicUsize::new(0));
+        let closed = Arc::new(AtomicBool::new(false));
+        let asked = key();
+        let certificate = || UpstreamError::Certificate {
+            address: "192.0.2.1:853".parse().unwrap(),
+            source: rustls::Error::InvalidCertificate(rustls::CertificateError::NotValidForName),
+        };
+        let warned = |pool: &Pool<Fake>| pool.lock().warned.contains(&key());
+
+        let _ = pool
+            .get(&asked, in_secs(2), failing(certificate, &count))
+            .await;
+        assert!(warned(&pool), "the first failure did not warn");
+        // The key stays quiet: a second failure after its `Down` ended logs at debug.
+        tokio::time::sleep(DOWN_FOR).await;
+        let _ = pool
+            .get(&asked, in_secs(2), failing(certificate, &count))
+            .await;
+        assert!(warned(&pool));
+        assert_eq!(count.load(Ordering::SeqCst), 2);
+
+        tokio::time::sleep(DOWN_FOR).await;
+        drop(
+            pool.get(
+                &asked,
+                in_secs(2),
+                connecting(Duration::ZERO, &count, &closed),
+            )
+            .await
+            .unwrap(),
+        );
+        assert!(!warned(&pool), "a success left the key quiet");
     }
 
     /// The outbound rules: a port the exclusions leave, and a source of the family where the rules

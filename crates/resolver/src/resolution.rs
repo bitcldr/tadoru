@@ -1784,14 +1784,15 @@ mod tests {
     /// not a generic failure.
     #[tokio::test]
     async fn the_last_error_is_reported() {
-        let unsupported = Upstream::tls(
+        // An encrypted upstream asked of a client without the transports fails at once.
+        let unreachable = Upstream::tls(
             rustls::pki_types::ServerName::try_from("one.one.one.one").unwrap(),
             ["1.1.1.1:853".parse().unwrap()],
         );
         let error = quick()
-            .resolve(&Request::new(question()), &[unsupported], &health())
+            .resolve(&Request::new(question()), &[unreachable], &health())
             .await
-            .expect_err("phase 08 has not happened");
-        assert_eq!(error.label(), "unsupported_protocol");
+            .expect_err("this client has no encrypted transports");
+        assert_eq!(error.label(), "no_transport");
     }
 }

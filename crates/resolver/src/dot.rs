@@ -29,7 +29,7 @@ use crate::budget::SocketBudget;
 use crate::client::Sends;
 use crate::client::{connect, socket_error};
 use crate::connections::{
-    Budgeted, CONNECT_LIMIT, Key, Outbound, Pool, SWEEP_EVERY, handshake_error,
+    Budgeted, CONNECT_LIMIT, Key, OpenConnection, Outbound, Pool, SWEEP_EVERY, handshake_error,
 };
 use crate::telemetry::UPSTREAM_HANDSHAKES;
 use crate::upstream::{UpstreamAddress, UpstreamProtocol};
@@ -130,7 +130,7 @@ impl Dot {
         };
         let Some(name) = address.server_name() else {
             // `Upstream::tls` takes a name, so no TLS address lacks one.
-            return Err(UpstreamError::unsupported(UpstreamProtocol::Tls));
+            return Err(UpstreamError::no_transport(UpstreamProtocol::Tls));
         };
         let key = Key::of(UpstreamProtocol::Tls, address);
         let asking = async {
@@ -319,6 +319,7 @@ pub(crate) struct DotConnection {
 struct Handle {
     frames: mpsc::Sender<Frame>,
     shared: Arc<Shared>,
+    _open: OpenConnection,
 }
 
 impl DotConnection {
@@ -337,7 +338,11 @@ impl DotConnection {
         let reader = tokio::spawn(read_answers(read, Arc::clone(&shared))).abort_handle();
         tokio::spawn(write_frames(write, queued, Arc::clone(&shared), reader));
         Self {
-            inner: Arc::new(Handle { frames, shared }),
+            inner: Arc::new(Handle {
+                frames,
+                shared,
+                _open: OpenConnection::new(UpstreamProtocol::Tls),
+            }),
         }
     }
 
@@ -1470,5 +1475,35 @@ pub(crate) mod tests {
         })
         .await;
         assert_echo(&answer.unwrap(), &third);
+    }
+
+    /// The gauge of open connections counts a DoT connection from its handshake, and drops it once
+    /// the pool forgot it and no query holds it.
+    #[tokio::test]
+    async fn the_gauge_counts_an_open_connection() {
+        let recorder = metrics_exporter_prometheus::PrometheusBuilder::new().build_recorder();
+        let handle = recorder.handle();
+        // A runtime of one thread, so every task of the test sees this recorder.
+        let _recorder = metrics::set_default_local_recorder(&recorder);
+        let open = || {
+            handle
+                .render()
+                .lines()
+                .find(|line| {
+                    line.starts_with(crate::telemetry::UPSTREAM_CONNECTIONS_OPEN)
+                        && line.contains(r#"protocol="tls""#)
+                })
+                .and_then(|line| line.rsplit(' ').next())
+                .map(str::to_owned)
+        };
+        let (peer, upstream) = answering().await;
+        let dot = dot(peer.roots.clone());
+        let address = upstream.addresses()[0].clone();
+        within(dot.ask(&address, &query(1), soon(), LIMIT, &PLENTY, &SENT, true))
+            .await
+            .unwrap();
+        assert_eq!(open().as_deref(), Some("1"));
+        without_port_of(&dot, &address);
+        assert_eq!(open().as_deref(), Some("0"));
     }
 }
