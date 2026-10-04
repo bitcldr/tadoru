@@ -318,15 +318,21 @@ refuses a resolution that a rate limit refused, after the parse. RFC 7830 sectio
 refusal no exception, so both paths change on an encrypted transport.
 
 On an encrypted transport, both paths read the bytes of the query with one bounded reader,
-`Message::refusal_to(query)` in `dns-proto`. It reads the header, the one question, and the fixed
-fields of at most two additional records. It does not parse the data of a record. It returns
-`None` in these cases:
+`Message::refusal_to(query, payload_size)` in `dns-proto`. It reads the header, the one question,
+and the fixed fields of at most two additional records. It does not parse the data of a record.
+It returns `None` in these cases:
 
 - QDCOUNT is not 1.
 - The query carries an answer or an authority record.
 - The query carries more than two additional records, or more than one OPT record.
-- The bytes that it reads do not parse.
+- The bytes that it reads do not parse, or bytes follow the last record.
 - The owner of the OPT record is not the root name.
+
+Otherwise it returns a `Refusal`, which holds two messages. `query` is what the reader took of the
+query: the header, the question, and an OPT record with no option. `response` is the REFUSED. The
+helper of the pipeline pads `response` with `Padding::response_to(&query, ceiling)`, as it pads
+any answer. The implementation added the `Refusal` type, because the padding of DoT needs the size
+that the query advertised, and the REFUSED carries the size of this server.
 
 For each additional record, the reader reads the owner name, the type, the class, the TTL and
 RDLENGTH. Then it skips RDLENGTH octets and makes sure that they lie inside the query. It reads
@@ -495,14 +501,16 @@ needs 4. An answer between the last block and the ceiling goes out at the ceilin
 - [x] A pipeline test holds the ceiling by transport. A query advertises 1232 and gets an answer
       of about 1400 octets. Over `Tls` it goes out unpadded. Over `Https` and `Quic` it goes out
       at 1404.
-- [ ] `Message::refusal_to` in `dns-proto`. Unit tests hold a padded REFUSED for a query with an
+- [x] `Message::refusal_to` in `dns-proto`. Unit tests hold a padded REFUSED for a query with an
       OPT record, and for one with an OPT record and a TSIG record. They hold `None` for QDCOUNT 2
       with a compressed second name, and for a query of 8160 questions. They also hold `None` for
       an answer record, three additional records, two OPT records, and bytes cut in the question.
       They hold `None` for an RDLENGTH that runs past the end of the query, and for an OPT owner
       that is not the root. A query of 65532 octets with one OPT record of 16376 empty options
-      gets a padded REFUSED. A counter of the octets the reader visits stays under 1024 for it.
-      A query with a version above the supported one gets BADVERS.
+      gets a padded REFUSED, and the query that the reader took carries none of the options.
+      A query with a version above the supported one gets BADVERS. The plan named a counter of
+      the octets that the reader visits. The reader has no hook for it, and the bound holds by
+      its shape: three names and three fixed parts, and one step over the data of each record.
 - [ ] `limited_response` on an encrypted transport. Pipeline tests hold both paths: a query over
       the query limit and a resolution that a rate limit refused. Each gets a padded REFUSED over
       `Tls`, and the 12 octets of today over `Tcp`. A query that does not parse, and a query of
