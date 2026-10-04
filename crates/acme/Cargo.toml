@@ -12,5 +12,9 @@ ring.workspace = true
 serde_json.workspace = true
 thiserror.workspace = true
 
+[dev-dependencies]
+# A file for `openssl` to read in the tests that hand it a request or a certificate.
+tempfile.workspace = true
+
 [lints]
 workspace = true
