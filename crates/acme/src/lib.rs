@@ -14,6 +14,7 @@ pub mod order;
 pub mod responder;
 pub mod run;
 pub mod store;
+pub mod task;
 
 #[cfg(test)]
 mod testing;
