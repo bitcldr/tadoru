@@ -13,12 +13,12 @@ use std::pin::Pin;
 use std::sync::Arc;
 use std::time::Duration;
 
-use ariadne_core::{CacheKey, Generation, Kept, NegativeAnswer, RecordSet, Validation, Value};
 use cache::Cache;
 use dns_proto::{
     Class, Message, Name, Opcode, Question, RData, Rcode, Record, RecordType, Rewrite, Ttl,
 };
 use metrics::counter;
+use tadoru_core::{CacheKey, Generation, Kept, NegativeAnswer, RecordSet, Validation, Value};
 use tokio::time::Instant;
 
 use crate::chase::{Chase, Chased, Judged, Speaker, Trust, Validator, Verdict};
@@ -86,7 +86,7 @@ pub struct Iteration {
     /// How many flushes ran, which the pipeline lends so a walk that started before a flush stores
     /// nothing after it (`06-advanced-cache/04-cache-api.md`). Priming is outside the rule: it
     /// writes the root's cut alone, from the root's own servers, and the root does not move.
-    flushes: Option<Arc<ariadne_core::Flushes>>,
+    flushes: Option<Arc<tadoru_core::Flushes>>,
     /// What the walk validates with, where validation is on (`07-dnssec-validation/01-chain-of-trust.md`).
     pub(crate) validator: Option<Arc<Validator>>,
     /// Where a query to one address goes. Every name server listens on port 53, and a test sends
@@ -186,7 +186,7 @@ enum Resolved {
         records: Vec<Record<'static>>,
         zone: Name<'static>,
         /// The NSEC and NSEC3 sets of the reply that gave the answer, which prove a wildcard.
-        evidence: ariadne_core::Evidence,
+        evidence: tadoru_core::Evidence,
     },
     /// A denial of the end of the chain, with the aliases that led there.
     Denial {
@@ -233,14 +233,14 @@ struct Judging {
     budget: CryptoBudget,
     /// The count of flushes this resolution started under, so a link it proves is dropped where a
     /// flush ran since (`06-advanced-cache/04-cache-api.md`).
-    seen: Option<ariadne_core::Seen>,
+    seen: Option<tadoru_core::Seen>,
     /// Each set the answer holds so far, by owner, class and type.
     held: std::collections::HashMap<(Name<'static>, Class, RecordType), RecordSet>,
 }
 
 impl Judging {
     /// The judging of one answer to `name`, with the wall clock read once for it.
-    fn new(validator: &Arc<Validator>, name: &Name<'_>, seen: Option<ariadne_core::Seen>) -> Self {
+    fn new(validator: &Arc<Validator>, name: &Name<'_>, seen: Option<tadoru_core::Seen>) -> Self {
         let system_time = std::time::SystemTime::now();
         Self {
             seen,
@@ -459,7 +459,7 @@ impl Iteration {
 
     /// The same, dropping each write of a walk that started before a flush the count shows.
     #[must_use]
-    pub fn with_flushes(mut self, flushes: Arc<ariadne_core::Flushes>) -> Self {
+    pub fn with_flushes(mut self, flushes: Arc<tadoru_core::Flushes>) -> Self {
         self.flushes = Some(flushes);
         self
     }
@@ -1128,7 +1128,7 @@ impl Iteration {
                 name: child.clone(),
                 kind: DenialKind::NoName,
                 soa: RecordSet::new(vec![soa]),
-                evidence: ariadne_core::Evidence::default(),
+                evidence: tadoru_core::Evidence::default(),
             }));
         }
         match cache.get(&key, qtype, now)?.value {
@@ -1170,8 +1170,8 @@ impl Iteration {
             .as_ref()
             .map(|soa| soa.signature_records(soa.ttl()))
             .unwrap_or_default();
-        let evidence = ariadne_core::Evidence::new(denial.evidence.sets().to_vec(), soa_signatures);
-        let bare = ariadne_core::Denial::new(record);
+        let evidence = tadoru_core::Evidence::new(denial.evidence.sets().to_vec(), soa_signatures);
+        let bare = tadoru_core::Denial::new(record);
         let proved = evidence.and_then(|evidence| bare.clone().with_evidence(evidence));
         let answer = NegativeAnswer {
             name: denial.name.clone(),
@@ -1192,7 +1192,7 @@ impl Iteration {
                 cache,
                 *generation,
                 verdict,
-                &ariadne_core::Via::Upstream,
+                &tadoru_core::Via::Upstream,
                 arrived,
             );
         }
@@ -2679,7 +2679,7 @@ fn chase_of_step(step: &Step, asked: &Question<'_>, zone: &Name<'static>) -> Opt
 fn lacks_records(verdict: &Verdict) -> bool {
     matches!(
         verdict.validation,
-        Validation::Bogus(ariadne_core::Fault::RrsigsMissing | ariadne_core::Fault::NsecMissing)
+        Validation::Bogus(tadoru_core::Fault::RrsigsMissing | tadoru_core::Fault::NsecMissing)
     )
 }
 
@@ -2719,7 +2719,7 @@ fn chase_of_denial(
 /// The chase of the aliases of one reply from `zone`, whose answer comes from elsewhere.
 fn chase_of_sets(
     records: &[Record<'static>],
-    evidence: Option<&ariadne_core::Evidence>,
+    evidence: Option<&tadoru_core::Evidence>,
     zone: &Name<'static>,
 ) -> Chase {
     let evidence = evidence.cloned().unwrap_or_default();
@@ -2793,7 +2793,7 @@ mod tests {
             name: name("www.example.com"),
             kind: DenialKind::NoName,
             soa: Some(soa),
-            evidence: ariadne_core::Evidence::new(vec![nsec], vec![]).unwrap(),
+            evidence: tadoru_core::Evidence::new(vec![nsec], vec![]).unwrap(),
         };
         let request = Request::new(Question {
             name: name("www.example.com"),
@@ -3099,7 +3099,7 @@ mod tests {
     /// What a walk validates with: `anchor` alone as the root's trust point, a clock a time
     /// client set, and an empty chain store.
     fn validator(anchor: crate::anchors::TrustAnchors) -> Arc<Validator> {
-        let clock = ariadne_core::ClockGate::new(
+        let clock = tadoru_core::ClockGate::new(
             std::time::UNIX_EPOCH,
             std::time::Instant::now(),
             Duration::ZERO,
@@ -3278,7 +3278,7 @@ mod tests {
             let walked = walked(&namespace, qname).await;
             assert_eq!(
                 walked.verdict.unwrap().validation,
-                ariadne_core::Validation::Secure,
+                tadoru_core::Validation::Secure,
                 "{qname}"
             );
             let heard: Vec<usize> = servers
@@ -3302,7 +3302,7 @@ mod tests {
         let walked = walked(&namespace, "www.example").await;
         assert_eq!(
             walked.verdict.unwrap().validation,
-            ariadne_core::Validation::Bogus(ariadne_core::Fault::RrsigsMissing)
+            tadoru_core::Validation::Bogus(tadoru_core::Fault::RrsigsMissing)
         );
         let heard: Vec<usize> = servers
             .iter()
@@ -3328,7 +3328,7 @@ mod tests {
         let walked = walked(&namespace, "www.nx.example").await;
         assert_eq!(
             walked.verdict.unwrap().validation,
-            ariadne_core::Validation::Secure
+            tadoru_core::Validation::Secure
         );
         assert_eq!(walked.reply.rcode(), Rcode::NXDOMAIN);
         let heard: Vec<usize> = servers
@@ -3361,7 +3361,7 @@ mod tests {
         let states = namespace.iteration.probe(&name("example"), deadline).await;
         assert_eq!(states.len(), 3);
         assert!(
-            states.contains(&Some(Validation::Bogus(ariadne_core::Fault::RrsigsMissing))),
+            states.contains(&Some(Validation::Bogus(tadoru_core::Fault::RrsigsMissing))),
             "{states:?}"
         );
         assert!(states.contains(&Some(Validation::Secure)), "{states:?}");
@@ -3373,13 +3373,13 @@ mod tests {
     async fn the_probe_ignores_the_negative_anchors() {
         let (_root, _servers, namespace) = split_example(&[false]).await;
         let validator = namespace.iteration.validator.clone().unwrap();
-        let entry = ariadne_core::NegativeAnchor::new(
+        let entry = tadoru_core::NegativeAnchor::new(
             name("example"),
             std::time::SystemTime::now() + Duration::from_secs(3_600),
             None,
             true,
         );
-        let list = ariadne_core::NegativeAnchors::new(vec![entry]);
+        let list = tadoru_core::NegativeAnchors::new(vec![entry]);
         validator.negative.store(Arc::new(list.clone()));
         assert!(matches!(
             walked(&namespace, "www.example")
@@ -3387,7 +3387,7 @@ mod tests {
                 .verdict
                 .unwrap()
                 .validation,
-            Validation::Insecure(ariadne_core::Unsigned::Operator)
+            Validation::Insecure(tadoru_core::Unsigned::Operator)
         ));
         let deadline = Instant::now() + Duration::from_secs(3);
         let states = namespace.iteration.probe(&name("example"), deadline).await;
@@ -3458,7 +3458,7 @@ mod tests {
         let (root, zone, namespace) = signed_example(true).await;
         let walked = walked(&namespace, "www.example").await;
         let verdict = walked.verdict.expect("the walk validates");
-        assert_eq!(verdict.validation, ariadne_core::Validation::Secure);
+        assert_eq!(verdict.validation, tadoru_core::Validation::Secure);
         assert_eq!(
             walked.reply.answers.len(),
             2,
@@ -3524,7 +3524,7 @@ mod tests {
         let walked = walked(&namespace, "nx.example").await;
         assert_eq!(walked.reply.rcode(), Rcode::NXDOMAIN);
         let verdict = walked.verdict.unwrap();
-        assert_eq!(verdict.validation, ariadne_core::Validation::Secure);
+        assert_eq!(verdict.validation, tadoru_core::Validation::Secure);
         assert_eq!(verdict.sets.len(), 1);
     }
 
@@ -3679,7 +3679,7 @@ mod tests {
     /// nothing.
     #[test]
     fn what_a_validating_walk_writes() {
-        use ariadne_core::{Fault, Unsigned, Validation};
+        use tadoru_core::{Fault, Unsigned, Validation};
         let judged = |validation| Verdict {
             validation,
             sets: Vec::new(),
@@ -3716,7 +3716,7 @@ mod tests {
         let believed = walked(&namespace, "a.b.example").await;
         assert_eq!(believed.reply.rcode(), Rcode::NXDOMAIN);
         let verdict = believed.verdict.unwrap();
-        assert_eq!(verdict.validation, ariadne_core::Validation::Secure);
+        assert_eq!(verdict.validation, tadoru_core::Validation::Secure);
         assert_eq!(verdict.sets.len(), 1, "judged once");
         assert_eq!(
             (&verdict.sets[0].owner, verdict.sets[0].rtype),
@@ -3729,7 +3729,7 @@ mod tests {
         let disbelieved = walked(&namespace, "a.b.example").await;
         assert_eq!(
             disbelieved.verdict.unwrap().validation,
-            ariadne_core::Validation::Bogus(ariadne_core::Fault::NsecMissing)
+            tadoru_core::Validation::Bogus(tadoru_core::Fault::NsecMissing)
         );
         assert!(log.lock().unwrap().contains(&"a.b.example".to_string()));
         assert!(cache.denial(&key, std::time::Instant::now()).is_none());
@@ -3765,7 +3765,7 @@ mod tests {
         let verdict = walked(&namespace, "www.example").await.verdict.unwrap();
         assert_eq!(
             verdict.validation,
-            ariadne_core::Validation::Bogus(ariadne_core::Fault::RrsigsMissing)
+            tadoru_core::Validation::Bogus(tadoru_core::Fault::RrsigsMissing)
         );
 
         let (_root, _zone, mut namespace) = signed_example(true).await;
@@ -3848,7 +3848,7 @@ mod tests {
     /// flush stores as usual (`06-advanced-cache/04-cache-api.md`).
     #[tokio::test]
     async fn a_walk_in_flight_stores_nothing_after_a_flush() {
-        let flushes = Arc::new(ariadne_core::Flushes::default());
+        let flushes = Arc::new(tadoru_core::Flushes::default());
         let once = Arc::new(std::sync::atomic::AtomicBool::new(false));
         let (moving, first) = (Arc::clone(&flushes), Arc::clone(&once));
         let root = FakeServer::serve(Box::new(move |query| {
@@ -6021,7 +6021,7 @@ mod tests {
             cache.insert(
                 Generation::INITIAL,
                 RecordSet::new(vec![a("b.example.com", Ipv4Addr::new(203, 0, 113, 9))]).unwrap(),
-                ariadne_core::Kept::UNCHECKED,
+                tadoru_core::Kept::UNCHECKED,
                 std::time::Instant::now(),
             );
 

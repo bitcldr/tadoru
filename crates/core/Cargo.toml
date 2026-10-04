@@ -1,9 +1,9 @@
 [package]
-name = "ariadne-core"
+name = "tadoru-core"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
-description = "Domain types more than one Ariadne crate needs, so that the dependencies point one way: cache keys, secrets, who asked, and what an account can do."
+description = "Domain types more than one Tadoru crate needs, so that the dependencies point one way: cache keys, secrets, who asked, and what an account can do."
 
 [dependencies]
 dns-proto.workspace = true

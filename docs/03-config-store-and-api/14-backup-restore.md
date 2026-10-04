@@ -1,12 +1,12 @@
 # Backup and Restore
 
-Tracked in [#31](https://github.com/bitcldr/ariadne/issues/31).
+Tracked in [#31](https://github.com/bitcldr/tadoru/issues/31).
 
 ## What
 
-`ariadne backup` writes one archive holding the active configuration generation,
+`tadoru backup` writes one archive holding the active configuration generation,
 the zone files and their journals, the three databases worth keeping, the
-secrets, and a manifest with a checksum for each. `ariadne restore` unpacks into
+secrets, and a manifest with a checksum for each. `tadoru restore` unpacks into
 a staging directory, checks everything against the manifest, and only then
 activates it.
 
@@ -46,7 +46,7 @@ needs.
 
 ### The order, and why
 
-1. **Hold the state root still, where that is free.** `ariadne backup` takes its owner
+1. **Hold the state root still, where that is free.** `tadoru backup` takes its owner
    lock, so the server is not running and there is no writer to quiesce ("The quiesce is
    the state root's own lock" below). Where a server holds the lock, the backup runs
    beside it. It then carries the revisions it checked ("A backup beside a running
@@ -200,9 +200,9 @@ Three rules keep the mark honest, and review found the need for each:
   clears the mark that said so. The first version named the archive by revision and
   creation time, which two archives of one revision share inside the same second.
   Found by review.
-- `ariadne backup` refuses while the mark is there. An archive of a mixture carries
+- `tadoru backup` refuses while the mark is there. An archive of a mixture carries
   the mixture, leaves the warning behind, and starts wherever it is restored.
-- `ariadne backup` refuses while the generation the pointer names does not match its
+- `tadoru backup` refuses while the generation the pointer names does not match its
   record. A restore puts that pointer back and then records itself as a revision built
   on the generation it names, so an archive of a damaged head cannot be adopted where it
   lands: the restore replaces the files, fails to record itself, and leaves the mark. A
@@ -227,7 +227,7 @@ requires a new cluster epoch, which fences the old one.
 
 ## Design
 
-Crate: the `ariadne` binary, with a `backup` module in `state` for the database
+Crate: the `tadoru` binary, with a `backup` module in `state` for the database
 half.
 
 ```rust
@@ -265,8 +265,8 @@ The plan was a `RwLock` that every writer takes for reading and the backup takes
 for writing. The lock order was the gate, then the config manager's mutex, then any
 SQLite transaction.
 
-What was built has no gate, because the lock it needed already existed. `ariadne
-backup` and `ariadne restore` take the state root's owner lock (`06-config-cli.md`),
+What was built has no gate, because the lock it needed already existed. `tadoru
+backup` and `tadoru restore` take the state root's owner lock (`06-config-cli.md`),
 which one process holds for its whole life. A restore keeps that rule and needs the
 server stopped. A backup does not: it takes the lock where nothing holds it, and it
 runs beside a running server where something does (ADR-027).
@@ -280,7 +280,7 @@ The cost of the first rule was real, and it was stated here rather than discover
 backup needed the server stopped. ADR-027 reversed that, and the paragraphs below say
 what an online backup carries instead.
 
-`ariadne backup` takes the lock where nothing holds it, and runs without it where a
+`tadoru backup` takes the lock where nothing holds it, and runs without it where a
 server does. What it needs is not stillness but two facts that were already true. Each database
 goes through SQLite's own backup interface, which is consistent against a live one. And a
 generation directory never changes after it is written, because a change makes a new
@@ -353,11 +353,11 @@ Review was right that the layout and the first version of this file disagreed.
       how many. A revision goes in whole or not at all, measured against the record. The
       count comes from the archive rather than from the list it asked for. Beside a server it opens the store as
       a reader, so it does not sweep the staging directory of a change that server is
-      writing. `ariadne/tests/online_config.rs` backs up a running server, restores the
+      writing. `tadoru/tests/online_config.rs` backs up a running server, restores the
       archive, starts on it, and runs a change and queries beside a backup.
 - [x] The quiesce, which is the state root's own lock rather than a gate of its
       own. The section above says why, and what it costs.
-- [x] `ariadne backup [--output] [--include-telemetry] [--passphrase-file]`.
+- [x] `tadoru backup [--output] [--include-telemetry] [--passphrase-file]`.
 - [x] Copy the active generation and the configuration files. Zone masters and
       journals arrive with the zone engine in phase 09. The walk that copies a
       directory takes them without a change once they exist.
@@ -369,7 +369,7 @@ Review was right that the layout and the first version of this file disagreed.
       tested with one.
 - [x] The manifest, first in the archive, with a checksum per file. blake3 rather
       than SHA-256, because a backup reaches gigabytes.
-- [x] `ariadne restore <archive>`: stage, verify, refuse a newer version, activate.
+- [x] `tadoru restore <archive>`: stage, verify, refuse a newer version, activate.
 - [x] A restore becomes a new revision in the history, by adopting the restored
       configuration files.
 - [x] Say what will be replaced, and require `--yes`.
@@ -446,7 +446,7 @@ Review was right that the layout and the first version of this file disagreed.
   store is filled past the retention count first, so every change in the test prunes.
   The changes keep going for as long as the backup runs. A refusal is an allowed outcome,
   and it has to say to run it again and leave no archive behind. Both of these tests
-  waited for the online backup, and both are in `ariadne/tests/online_config.rs` now.
+  waited for the online backup, and both are in `tadoru/tests/online_config.rs` now.
 - **A generation that is not what was recorded is not carried.** A recorded file missing,
   a file that arrived, and the directory gone. The timing is between the copy and the
   server, so this is a test of the rule rather than of the race.

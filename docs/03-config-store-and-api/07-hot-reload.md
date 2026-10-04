@@ -1,6 +1,6 @@
 # Hot Reload
 
-Tracked in [#24](https://github.com/bitcldr/ariadne/issues/24).
+Tracked in [#24](https://github.com/bitcldr/tadoru/issues/24).
 
 ## What
 

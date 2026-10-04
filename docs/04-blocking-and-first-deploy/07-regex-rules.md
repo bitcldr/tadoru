@@ -1,6 +1,6 @@
 # Regular Expression Rules
 
-Tracked in [#38](https://github.com/bitcldr/ariadne/issues/38).
+Tracked in [#38](https://github.com/bitcldr/tadoru/issues/38).
 
 ## What
 
@@ -17,7 +17,7 @@ The optional fields are a query type to restrict it to, an inversion, a response
 own, and the groups it applies to. A blocker regex list with `;querytype=`, `;reply=` and
 `;invert` modifiers is an import format that maps onto those fields.
 
-`ariadne regex-test` says what a pattern does before it becomes a revision.
+`tadoru regex-test` says what a pattern does before it becomes a revision.
 
 ## Why
 
@@ -225,7 +225,7 @@ Review found the gap.
 ### Importing a blocker regex list
 
 ```bash
-ariadne blocklist import regex ./regex.list
+tadoru blocklist import regex ./regex.list
 ```
 
 Each line becomes one `[[regex]]` entry:
@@ -239,7 +239,7 @@ Each line becomes one `[[regex]]` entry:
 | `^ads\.;reply=IP`       | plus `mode = "address"` and the file's own addresses |
 | `^ads\.;invert`         | plus `invert = true`                                 |
 
-`reply=NODATA` needs a mode of its own. Ariadne's `zero` mode answers an address for A and
+`reply=NODATA` needs a mode of its own. Tadoru's `zero` mode answers an address for A and
 AAAA, and NODATA answers no records at all. Mapping one onto the other changes what a rule
 does. Review found that, and `nodata` is the fourth mode in `04-blocking-responses.md`
 because of it.
@@ -305,14 +305,14 @@ So a source's regex lines stay counted, and reading them needs the artifact to c
 patterns and the group to hold them by key. That is a feature of its own, and this paragraph is
 what stops somebody adding half of it here. Review found the gap between the two files.
 
-### `ariadne regex-test`
+### `tadoru regex-test`
 
 ```bash
 # Does this pattern match these names?
-ariadne regex-test '^ad[sx]?[0-9]*\.' ads.example.com img.example.com
+tadoru regex-test '^ad[sx]?[0-9]*\.' ads.example.com img.example.com
 
 # What do the rules of the running configuration say about a name?
-ariadne regex-test --running www.example.com
+tadoru regex-test --running www.example.com
 ```
 
 The first form takes a pattern that is not in the configuration yet, which is the form an
@@ -637,13 +637,13 @@ position, and the set is a function of that map.
       found both, and `Programs::matches` names the whole of it as the caller's part. Review then
       found the backslash of RFC 1035 section 5.1 no protection here. A pattern can start a match
       after it, so the escape became `%2e`.
-- [x] `ariadne blocklist import regex`, with the five mappings, and a refusal for a negated query
+- [x] `tadoru blocklist import regex`, with the five mappings, and a refusal for a negated query
       type or an unknown `reply=` value. Its row goes in `manual/cli.md`. The six mappings: the
       table above counts the bare line as one. `reply=IP` takes the addresses the file holds,
       because a rule with `mode = "address"` and no address of its own is refused. Review then
       found the groups missing from what makes two rules the same. A rule for one group counted
       as the house rule the operator was importing.
-- [x] `ariadne regex-test`, both forms, read-only, with its row in `manual/cli.md`. Two options
+- [x] `tadoru regex-test`, both forms, read-only, with its row in `manual/cli.md`. Two options
       came out of building it: `--type`, because the matcher takes a query type, and `--invert`,
       because an inverted rule is the hazard this command is for. The first form reads no file,
       so a damaged `bootstrap.toml` cannot stop a question about a pattern. Review then found the
@@ -672,7 +672,7 @@ position, and the set is a function of that map.
       reachable only inside a `Search` that carries the group. Review found public fields letting a
       caller pair one revision's rules with another revision's program. It then found the position
       check alone taking the two halves the wrong way round.
-- [x] `ariadne config validate blocking.toml` builds the program the file's rules build, so it
+- [x] `tadoru config validate blocking.toml` builds the program the file's rules build, so it
       refuses the size the write path refuses. Review found the command accepting such a file.
 
 ## Testing

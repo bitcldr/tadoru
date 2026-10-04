@@ -13,9 +13,9 @@ pub enum StoreError {
     ///
     /// Its own variant, because a caller's advice depends on it. "Stop the server" is the
     /// answer to this and the wrong answer to a permission error on the same file. Found by
-    /// review of what `ariadne restore` prints.
+    /// review of what `tadoru restore` prints.
     #[error(
-        "{path}: is locked by another process. One Ariadne process at a time holds this \
+        "{path}: is locked by another process. One Tadoru process at a time holds this \
          lock, and it holds it while it writes configuration generations, backs up or \
          restores. Stop the one that is running, or use another --data-dir"
     )]
@@ -61,7 +61,7 @@ pub enum StoreError {
     },
 
     /// A caller asked the store to hold something it will not hold, such as a name
-    /// that breaks the rule in `ariadne_core::account`.
+    /// that breaks the rule in `tadoru_core::account`.
     ///
     /// The store checks this itself rather than trusting the caller, because the API
     /// and the command line are two callers and a third arrives with the cluster.

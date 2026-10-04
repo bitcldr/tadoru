@@ -1,10 +1,10 @@
 # Phase 15: WASM Plugin System
 
-Milestone: [15 WASM plugin system](https://github.com/bitcldr/ariadne/milestone/15).
+Milestone: [15 WASM plugin system](https://github.com/bitcldr/tadoru/milestone/15).
 
 ## Goal
 
-Custom request handling without recompiling Ariadne: the equivalent of the reference server's
+Custom request handling without recompiling Tadoru: the equivalent of the reference server's
 "DNS Apps", but sandboxed WASM (WebAssembly) instead of .NET DLL files.
 
 **Narrowed scope (ADR-015):** per-client and per-group blocking policy, regex rules,

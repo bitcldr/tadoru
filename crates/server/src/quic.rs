@@ -755,7 +755,7 @@ mod tests {
             service.reload(
                 1,
                 pipeline::Settings {
-                    rates: ariadne_core::RateLimits::off().with_connections(1),
+                    rates: tadoru_core::RateLimits::off().with_connections(1),
                     ..pipeline::Settings::default()
                 },
             );

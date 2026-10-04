@@ -58,8 +58,8 @@ jobs:
           build-args: SOURCE_DATE_EPOCH=${{ steps.commit.outputs.time }}
           platforms: linux/arm64
           load: true
-          tags: ariadne:arm64
+          tags: tadoru:arm64
           cache-from: type=gha
 
       - name: Ask the arm64 binary for its version
-        run: docker run --rm --platform linux/arm64 ariadne:arm64 --version
+        run: docker run --rm --platform linux/arm64 tadoru:arm64 --version

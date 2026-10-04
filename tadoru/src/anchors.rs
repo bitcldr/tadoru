@@ -10,15 +10,13 @@ use std::sync::Arc;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use arc_swap::ArcSwap;
-use ariadne_core::cached::Flush;
-use ariadne_core::{
-    AnchorProblem, AnchorReport, AnchorStates, ClockGate, PendingAnchor, RecordSet,
-};
 use dns_proto::{Dnskey, Ttl};
 use metrics::{counter, gauge};
 use pipeline::{DnsService, RootKeys, telemetry};
 use resolver::{AnchorKey, Effect, KeyState, Observed, Support, Tracker};
 use serde::{Deserialize, Serialize};
+use tadoru_core::cached::Flush;
+use tadoru_core::{AnchorProblem, AnchorReport, AnchorStates, ClockGate, PendingAnchor, RecordSet};
 use toml::value::Datetime;
 
 /// The file under the state root.
@@ -32,7 +30,7 @@ const LIMIT: u64 = 64 * 1024;
 /// secret, and it is nobody else's business.
 const MODE: u32 = 0o640;
 /// The two lines above the first key, for the operator who opens the file.
-const HEADER: &str = "# Written by Ariadne. It says which root keys this server trusts, and which \
+const HEADER: &str = "# Written by Tadoru. It says which root keys this server trusts, and which \
                       it waits on (RFC 5011).\n# Delete it to start again from the keys built into \
                       the server.\n";
 

@@ -1,6 +1,6 @@
 # Phase 09: Authoritative Zone Engine
 
-Milestone: [09 Authoritative zone engine](https://github.com/bitcldr/ariadne/milestone/9).
+Milestone: [09 Authoritative zone engine](https://github.com/bitcldr/tadoru/milestone/9).
 
 ## Goal
 
@@ -9,7 +9,7 @@ authoritative engine.
 
 ## Exit criteria
 
-- A real public domain is served by Ariadne with correct SOA/NS/glue.
+- A real public domain is served by Tadoru with correct SOA/NS/glue.
 - Wildcards, DNAME, and ANAME behave per spec (verified against BIND with the same
   zone data).
 - Zone files import and export in RFC 1035 master file format.
@@ -44,7 +44,7 @@ authoritative engine.
    feature lands with address policies first. Once phase 10 makes a key real, the key-name
    policies follow (`10-zone-replication/00-phase.md`).
 6. `06-freeze-thaw.md` - hand-editing a zone whose journal has unapplied transactions
-   creates ambiguous history. `ariadne zone freeze <zone>` flushes the journal and
+   creates ambiguous history. `tadoru zone freeze <zone>` flushes the journal and
    marks the master editable; `thaw` validates, requires the SOA serial to have moved
    forward, and resumes dynamic updates. External review flagged this as mandatory,
    not optional.

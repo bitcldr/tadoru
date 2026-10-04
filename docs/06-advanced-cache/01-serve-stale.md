@@ -1,6 +1,6 @@
 # Serve stale
 
-Tracked in [#55](https://github.com/bitcldr/ariadne/issues/55).
+Tracked in [#55](https://github.com/bitcldr/tadoru/issues/55).
 
 ## What
 
@@ -136,7 +136,7 @@ the reference server's zero too.
 A wait longer than `resolution_deadline_ms` needs no refusal. The refresh ends at its own
 deadline and answers failed, and a failed refresh serves the stale answer. So the wait is the
 shorter of the two in effect. The query's own deadline is the resolution deadline plus
-`ANSWER_ALLOWANCE`, which is 500 milliseconds in `ariadne/src/main.rs`. So the stale answer goes
+`ANSWER_ALLOWANCE`, which is 500 milliseconds in `tadoru/src/main.rs`. So the stale answer goes
 out before the query's deadline cuts `resolve` short. This argument depends on that allowance,
 and a test below holds it: the shortest resolution deadline with the longest wait.
 
@@ -389,7 +389,7 @@ work. `02-prefetch.md` defines the permits of its two variants. They are half of
 `RateTable::start_prefetch` for `Trigger::Prefetch`, and the budget of the auto list for
 `Trigger::Auto`.
 
-`refresh` also reads `ariadne_core::Flushes` once, where it starts a resolution, and the leader's
+`refresh` also reads `tadoru_core::Flushes` once, where it starts a resolution, and the leader's
 task carries that reading into `fetch`. `04-cache-api.md` owns the counter. Every write of that
 resolution is dropped where a flush moved it since the reading: the record sets, the denial, the
 failure entry this file adds, and a tailored answer. The client still gets the answer. A waiter
@@ -673,7 +673,7 @@ is a reading of section 4 rather than a deviation.
       reference and clones it for a leader alone, so a waiter pays for no copy.
 - [x] The permits taken by a match on the `Trigger`, inside the closure of `join_admitted`. `Query`
       and `Stale` take the whole cap and `RateTable::start_resolution`.
-- [x] `refresh` reading `ariadne_core::Flushes` where it starts a resolution, and `fetch` dropping
+- [x] `refresh` reading `tadoru_core::Flushes` where it starts a resolution, and `fetch` dropping
       each write of that resolution where a flush moved it since. `fetch` reads it, in the leader
       task `refresh` spawns.
 - [x] `get_or_stale` and the stale refresh ignoring the prefetch claim of `02-prefetch.md`.

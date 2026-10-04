@@ -45,14 +45,14 @@ jobs:
       # time goes in as an argument.
       - name: Build the image
         run: |
-          docker build -f packaging/Dockerfile -t ariadne:ci \
+          docker build -f packaging/Dockerfile -t tadoru:ci \
             --build-arg SOURCE_DATE_EPOCH="$(git log -1 --format=%ct)" .
 
       # No server, so this must refuse. The entrypoint is the binary, so the argument is the
       # subcommand.
       - name: health with no server exits non-zero
         run: |
-          if docker run --rm ariadne:ci health; then
+          if docker run --rm tadoru:ci health; then
             echo "health exited zero with no server running" >&2
             exit 1
           fi
@@ -62,43 +62,43 @@ jobs:
       # keeps the host directory's owner, and manual/install.md says to chown it.
       - name: Start the server
         run: |
-          docker volume create ariadne-data
-          docker run -d --name ariadne -v ariadne-data:/data ariadne:ci
+          docker volume create tadoru-data
+          docker run -d --name tadoru -v tadoru-data:/data tadoru:ci
           for _ in $(seq 1 30); do
-            if docker exec ariadne /usr/bin/ariadne health >/dev/null 2>&1; then
+            if docker exec tadoru /usr/bin/tadoru health >/dev/null 2>&1; then
               exit 0
             fi
             sleep 1
           done
           echo "the server did not answer its socket in 30 seconds" >&2
-          docker logs ariadne
+          docker logs tadoru
           exit 1
 
       - name: health inside the container exits zero
         run: |
-          docker exec ariadne /usr/bin/ariadne health
-          docker exec ariadne /usr/bin/ariadne health --json
+          docker exec tadoru /usr/bin/tadoru health
+          docker exec tadoru /usr/bin/tadoru health --json
 
       # The HEALTHCHECK line in the Dockerfile, which is a different code path from running the
       # command by hand: Docker runs it, and a typo there shows up only here.
       - name: The declared health check reports healthy
         run: |
           for _ in $(seq 1 30); do
-            said=$(docker inspect --format '{{.State.Health.Status}}' ariadne)
+            said=$(docker inspect --format '{{.State.Health.Status}}' tadoru)
             if [ "$said" = "healthy" ]; then
               exit 0
             fi
             sleep 2
           done
           echo "the health check said '$said' rather than healthy" >&2
-          docker inspect --format '{{json .State.Health}}' ariadne
+          docker inspect --format '{{json .State.Health}}' tadoru
           exit 1
 
       # Distroless holds no `ls`, so another image reads the volume. Both roots must be there, and
       # both at mode 0750.
       - name: One volume holds both roots
         run: |
-          docker run --rm -v ariadne-data:/data busybox sh -c '
+          docker run --rm -v tadoru-data:/data busybox sh -c '
             set -e
             [ -f /data/config/server.toml ] || { echo "no config root"; exit 1; }
             [ -f /data/state/setup-token ] || { echo "no state root"; exit 1; }
@@ -113,23 +113,23 @@ jobs:
       # The server treats a socket nobody answers on as free and takes the name.
       - name: A restart does not trip over the old socket
         run: |
-          docker restart ariadne
+          docker restart tadoru
           for _ in $(seq 1 30); do
-            if docker exec ariadne /usr/bin/ariadne health >/dev/null 2>&1; then
+            if docker exec tadoru /usr/bin/tadoru health >/dev/null 2>&1; then
               exit 0
             fi
             sleep 1
           done
           echo "the server did not come back after a restart" >&2
-          docker logs ariadne
+          docker logs tadoru
           exit 1
 
       # Host networking is what manual/install.md tells an operator to use, so it is the one this
       # asserts answers a query. The default listener is the host's own loopback at port 5300.
       - name: Host networking answers a query
         run: |
-          docker rm -f ariadne
-          docker run -d --name ariadne-host --network host -v ariadne-data:/data ariadne:ci
+          docker rm -f tadoru
+          docker run -d --name tadoru-host --network host -v tadoru-data:/data tadoru:ci
           for _ in $(seq 1 30); do
             if dig +short +timeout=1 @127.0.0.1 -p 5300 localhost A >/dev/null 2>&1; then
               break
@@ -139,7 +139,7 @@ jobs:
           answer=$(dig +short @127.0.0.1 -p 5300 localhost A)
           [ "$answer" = "127.0.0.1" ] || {
             echo "localhost A answered '$answer', not 127.0.0.1" >&2
-            docker logs ariadne-host
+            docker logs tadoru-host
             exit 1
           }
 
@@ -153,14 +153,14 @@ jobs:
             ss -lnu | grep ':53'
             exit 1
           fi
-          docker rm -f ariadne-host
-          docker run --rm -v ariadne-data:/data busybox sh -c '
+          docker rm -f tadoru-host
+          docker run --rm -v tadoru-data:/data busybox sh -c '
             set -e
             sed -i "s/^# *listen = .*/listen = [\"127.0.0.1:53\"]/" /data/config/node.toml
             grep -q "^listen = \[\"127.0.0.1:53\"\]$" /data/config/node.toml
           '
-          docker run -d --name ariadne-53 --network host \
-            --cap-add NET_BIND_SERVICE -v ariadne-data:/data ariadne:ci
+          docker run -d --name tadoru-53 --network host \
+            --cap-add NET_BIND_SERVICE -v tadoru-data:/data tadoru:ci
           for _ in $(seq 1 30); do
             if [ "$(dig +short @127.0.0.1 -p 53 localhost A)" = "127.0.0.1" ]; then
               echo "answered on port 53, as uid 65532"
@@ -169,7 +169,7 @@ jobs:
             sleep 1
           done
           echo "the container did not answer on port 53" >&2
-          docker logs ariadne-53
+          docker logs tadoru-53
           exit 1
 
       # The capability is on the binary, and a container that allows none cannot start it. Linux
@@ -178,7 +178,7 @@ jobs:
       # refusal to that one reason: another failure of the start does not pass it.
       - name: The binary carries the capability, and a container that allows none refuses it
         run: |
-          if said=$(docker run --rm --cap-drop ALL ariadne:ci --version 2>&1); then
+          if said=$(docker run --rm --cap-drop ALL tadoru:ci --version 2>&1); then
             echo "the binary started with every capability dropped, so it carries none" >&2
             exit 1
           fi
@@ -186,15 +186,15 @@ jobs:
             echo "the start failed for another reason: $said" >&2
             exit 1
           }
-          docker run --rm --cap-drop ALL --cap-add NET_BIND_SERVICE ariadne:ci --version
+          docker run --rm --cap-drop ALL --cap-add NET_BIND_SERVICE tadoru:ci --version
 
       # The whole point of the capability rather than root: the process is uid 65532 while it holds
       # a privileged port.
       - name: The process on port 53 is not root
         run: |
-          said=$(docker exec ariadne-53 /usr/bin/ariadne health)
+          said=$(docker exec tadoru-53 /usr/bin/tadoru health)
           echo "$said"
-          pid=$(docker inspect --format '{{.State.Pid}}' ariadne-53)
+          pid=$(docker inspect --format '{{.State.Pid}}' tadoru-53)
           uid=$(awk '/^Uid:/ {print $2}' "/proc/$pid/status")
           [ "$uid" = "65532" ] || {
             echo "the container process runs as uid $uid, not 65532" >&2
@@ -204,9 +204,9 @@ jobs:
       - name: Show the log
         if: always()
         run: |
-          docker logs ariadne-53 2>&1 || true
-          docker logs ariadne-host 2>&1 || true
-          docker logs ariadne 2>&1 || true
+          docker logs tadoru-53 2>&1 || true
+          docker logs tadoru-host 2>&1 || true
+          docker logs tadoru 2>&1 || true
 
   unit:
     name: the unit starts, serves and restarts
@@ -222,13 +222,13 @@ jobs:
 
       # The commit time gives the binary its clock floor, the same as the image.
       - name: Build the binary
-        run: SOURCE_DATE_EPOCH="$(git log -1 --format=%ct)" cargo build --release --bin ariadne
+        run: SOURCE_DATE_EPOCH="$(git log -1 --format=%ct)" cargo build --release --bin tadoru
 
       - name: Install it
-        run: sudo ./packaging/install.sh --binary target/release/ariadne
+        run: sudo ./packaging/install.sh --binary target/release/tadoru
 
       - name: Running it twice is safe
-        run: sudo ./packaging/install.sh --binary target/release/ariadne
+        run: sudo ./packaging/install.sh --binary target/release/tadoru
 
       # Unknown directive names are a typo systemd only warns about, so nothing else catches one.
       # The exit code is not enough either: some of those warnings come with a zero status. So this
@@ -238,7 +238,7 @@ jobs:
       # before the install it is not.
       - name: systemd-analyze verify
         run: |
-          said=$(systemd-analyze verify /etc/systemd/system/ariadne.service 2>&1) || {
+          said=$(systemd-analyze verify /etc/systemd/system/tadoru.service 2>&1) || {
             echo "$said"
             exit 1
           }
@@ -252,12 +252,12 @@ jobs:
       # because the text test can only read the script.
       - name: The installer leaves the service stopped
         run: |
-          said=$(systemctl is-active ariadne || true)
+          said=$(systemctl is-active tadoru || true)
           [ "$said" = "inactive" ] || {
             echo "after install the service is '$said', and the installer must not start it" >&2
             exit 1
           }
-          enabled=$(systemctl is-enabled ariadne || true)
+          enabled=$(systemctl is-enabled tadoru || true)
           [ "$enabled" = "disabled" ] || {
             echo "after install the service is '$enabled', and the installer must not enable it" >&2
             exit 1
@@ -265,38 +265,38 @@ jobs:
 
       - name: The roots are the service account's, at 0750
         run: |
-          for dir in /etc/ariadne /var/lib/ariadne; do
+          for dir in /etc/tadoru /var/lib/tadoru; do
             owner=$(stat -c '%U:%G %a' "$dir")
-            [ "$owner" = "ariadne:ariadne 750" ] || {
-              echo "$dir is $owner, not ariadne:ariadne 750" >&2
+            [ "$owner" = "tadoru:tadoru 750" ] || {
+              echo "$dir is $owner, not tadoru:tadoru 750" >&2
               exit 1
             }
           done
 
       - name: Start the service
         run: |
-          sudo systemctl start ariadne
+          sudo systemctl start tadoru
           for _ in $(seq 1 30); do
-            if sudo /usr/bin/ariadne health >/dev/null 2>&1; then
+            if sudo /usr/bin/tadoru health >/dev/null 2>&1; then
               exit 0
             fi
             sleep 1
           done
           echo "the service did not answer its socket in 30 seconds" >&2
-          sudo systemctl status ariadne --no-pager || true
-          sudo journalctl -u ariadne --no-pager -n 50
+          sudo systemctl status tadoru --no-pager || true
+          sudo journalctl -u tadoru --no-pager -n 50
           exit 1
 
       - name: health exits zero
-        run: sudo /usr/bin/ariadne health
+        run: sudo /usr/bin/tadoru health
 
       # The socket the peer-credential check depends on. 0660, and owned by the account the unit
       # names.
       - name: The socket has the mode the API needs
         run: |
-          said=$(sudo stat -c '%U:%G %a' /run/ariadne/api.sock)
-          [ "$said" = "ariadne:ariadne 660" ] || {
-            echo "the socket is $said, not ariadne:ariadne 660" >&2
+          said=$(sudo stat -c '%U:%G %a' /run/tadoru/api.sock)
+          [ "$said" = "tadoru:tadoru 660" ] || {
+            echo "the socket is $said, not tadoru:tadoru 660" >&2
             exit 1
           }
 
@@ -312,15 +312,15 @@ jobs:
       # property empty or at its default, and the service starts anyway.
       - name: The hardening is in force
         run: |
-          systemctl show ariadne -p ProtectSystem -p ReadWritePaths -p ReadOnlyPaths \
+          systemctl show tadoru -p ProtectSystem -p ReadWritePaths -p ReadOnlyPaths \
             -p AmbientCapabilities -p User -p RuntimeDirectory
-          [ "$(systemctl show -p ProtectSystem --value ariadne)" = "strict" ] || {
+          [ "$(systemctl show -p ProtectSystem --value tadoru)" = "strict" ] || {
             echo "ProtectSystem is not strict, so ReadWritePaths gives back nothing" >&2
             exit 1
           }
-          [ "$(systemctl show -p User --value ariadne)" = "ariadne" ]
-          for root in /etc/ariadne /var/lib/ariadne; do
-            systemctl show -p ReadWritePaths --value ariadne | grep -q "$root" || {
+          [ "$(systemctl show -p User --value tadoru)" = "tadoru" ]
+          for root in /etc/tadoru /var/lib/tadoru; do
+            systemctl show -p ReadWritePaths --value tadoru | grep -q "$root" || {
               echo "$root is not writable to the service" >&2
               exit 1
             }
@@ -330,7 +330,7 @@ jobs:
       # bit 10, so the low 16 bits must be 0x0400 and nothing more.
       - name: The process holds the one capability
         run: |
-          pid=$(systemctl show -p MainPID --value ariadne)
+          pid=$(systemctl show -p MainPID --value tadoru)
           grep -E '^Cap(Amb|Bnd):' "/proc/$pid/status"
           amb=$(awk '/^CapAmb:/ {print $2}' "/proc/$pid/status")
           [ "$((0x$amb))" = "1024" ] || {
@@ -349,12 +349,12 @@ jobs:
           fi
           # `sudo` for the read as well as the write: the config root is mode 0750 and belongs to
           # the service account, so the runner's own user cannot read in it.
-          sudo sed -i 's/^# *listen = .*/listen = ["127.0.0.1:53"]/' /etc/ariadne/node.toml
-          sudo grep -q '^listen = \["127.0.0.1:53"\]$' /etc/ariadne/node.toml || {
+          sudo sed -i 's/^# *listen = .*/listen = ["127.0.0.1:53"]/' /etc/tadoru/node.toml
+          sudo grep -q '^listen = \["127.0.0.1:53"\]$' /etc/tadoru/node.toml || {
             echo "node.toml no longer has a commented listen, so this test changed nothing" >&2
             exit 1
           }
-          sudo systemctl restart ariadne
+          sudo systemctl restart tadoru
           for _ in $(seq 1 30); do
             if [ "$(dig +short @127.0.0.1 -p 53 localhost A)" = "127.0.0.1" ]; then
               echo "answered on port 53 with no root"
@@ -363,7 +363,7 @@ jobs:
             sleep 1
           done
           echo "the service did not answer on port 53" >&2
-          sudo journalctl -u ariadne --no-pager -n 30
+          sudo journalctl -u tadoru --no-pager -n 30
           exit 1
 
       # ProtectSystem=strict makes the whole filesystem read-only, and ReadWritePaths gives back
@@ -374,46 +374,46 @@ jobs:
       # in the config root changed, and the only writer of that file is the running service.
       - name: A change through the socket writes the config root
         run: |
-          sudo cp /etc/ariadne/server.toml /tmp/server.toml
+          sudo cp /etc/tadoru/server.toml /tmp/server.toml
           sudo sed -i 's/^# max_retries = 2$/max_retries = 3/' /tmp/server.toml
           sudo grep -q '^max_retries = 3$' /tmp/server.toml || {
             echo 'the default file no longer has a commented max_retries, so this edits nothing' >&2
             exit 1
           }
-          sudo /usr/bin/ariadne config apply /tmp/server.toml
-          sudo grep -q '^max_retries = 3$' /etc/ariadne/server.toml || {
+          sudo /usr/bin/tadoru config apply /tmp/server.toml
+          sudo grep -q '^max_retries = 3$' /etc/tadoru/server.toml || {
             echo "the config root did not get the change, so the service cannot write it" >&2
-            sudo /usr/bin/ariadne config show server.max_retries
+            sudo /usr/bin/tadoru config show server.max_retries
             exit 1
           }
 
       # Restart=on-failure, and a kill is a failure. A clean stop is not, so this sends SIGKILL.
       - name: It comes back after a kill
         run: |
-          before=$(systemctl show -p MainPID --value ariadne)
+          before=$(systemctl show -p MainPID --value tadoru)
           sudo kill -9 "$before"
           sleep 5
           for _ in $(seq 1 30); do
-            after=$(systemctl show -p MainPID --value ariadne)
+            after=$(systemctl show -p MainPID --value tadoru)
             if [ -n "$after" ] && [ "$after" != "0" ] && [ "$after" != "$before" ] \
-              && sudo /usr/bin/ariadne health >/dev/null 2>&1; then
+              && sudo /usr/bin/tadoru health >/dev/null 2>&1; then
               echo "came back as pid $after"
               exit 0
             fi
             sleep 1
           done
           echo "the service did not come back after a kill" >&2
-          sudo journalctl -u ariadne --no-pager -n 50
+          sudo journalctl -u tadoru --no-pager -n 50
           exit 1
 
       # systemd removes the runtime directory at every stop, which is what keeps a stale socket
       # from outliving a stopped server.
       - name: A stop takes the runtime directory with it
         run: |
-          sudo systemctl stop ariadne
-          [ ! -e /run/ariadne ] || {
-            echo "/run/ariadne is still there after a stop" >&2
-            sudo ls -la /run/ariadne
+          sudo systemctl stop tadoru
+          [ ! -e /run/tadoru ] || {
+            echo "/run/tadoru is still there after a stop" >&2
+            sudo ls -la /run/tadoru
             exit 1
           }
 
@@ -426,7 +426,7 @@ jobs:
       # The first run answered "not needed": glibc falls back when the socket is refused, and the
       # family left the unit. So this now fails the other way. Where resolution works only with the
       # family, the unit breaks the fetch of a blocklist, and the family goes back in, with its
-      # line in ariadne/tests/packaging.rs.
+      # line in tadoru/tests/packaging.rs.
       - name: Whether name resolution needs AF_NETLINK
         run: |
           try() {
@@ -443,12 +443,12 @@ jobs:
           fi
           if [ "$without" = "no" ]; then
             echo "resolution needs AF_NETLINK here, and the unit refuses it" >&2
-            echo "add the family back to packaging/ariadne.service and to its line in" >&2
-            echo "ariadne/tests/packaging.rs, and say so in 13-packaging-basics.md" >&2
+            echo "add the family back to packaging/tadoru.service and to its line in" >&2
+            echo "tadoru/tests/packaging.rs, and say so in 13-packaging-basics.md" >&2
             exit 1
           fi
           echo "resolution works without the family, which is why the unit refuses it"
 
       - name: Show the journal
         if: always()
-        run: sudo journalctl -u ariadne --no-pager -n 100 || true
+        run: sudo journalctl -u tadoru --no-pager -n 100 || true

@@ -6,7 +6,7 @@ license.workspace = true
 description = "The SQLite stores, one concrete type per concern and no shared trait: the command log, the accounts and what proves them, and the query log. The DHCP leases join it in phase 13."
 
 # Rule: the SQLite stores, one concrete type per concern. It persists domain
-# types from `ariadne-core` and knows nothing about DNS or about the shape of a
+# types from `tadoru-core` and knows nothing about DNS or about the shape of a
 # configuration file (`docs/00-project/01-architecture.md`).
 [dependencies]
 metrics.workspace = true
@@ -23,7 +23,7 @@ serde_json.workspace = true
 # A backup stages into a temporary directory, and a restore unpacks into one, so
 # a failure leaves the state root untouched.
 tempfile.workspace = true
-ariadne-core.workspace = true
+tadoru-core.workspace = true
 rusqlite.workspace = true
 thiserror.workspace = true
 tracing.workspace = true

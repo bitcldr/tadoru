@@ -1,6 +1,6 @@
 # Adblock Plus Syntax, the DNS Part
 
-Tracked in [#34](https://github.com/bitcldr/ariadne/issues/34).
+Tracked in [#34](https://github.com/bitcldr/tadoru/issues/34).
 
 ## What
 
@@ -19,7 +19,7 @@ expression.
 
 ## Why
 
-Two of the three publishers Ariadne is built against ship this form as their default. OISD
+Two of the three publishers Tadoru is built against ship this form as their default. OISD
 serves Adblock Plus at its plain URL, and Hagezi's `adblock/` folder is the same list in the
 same syntax. The AdGuard DNS filter has no other form at all.
 

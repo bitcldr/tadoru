@@ -1,6 +1,6 @@
 # Trust anchors
 
-Tracked in [#62](https://github.com/bitcldr/ariadne/issues/62).
+Tracked in [#62](https://github.com/bitcldr/tadoru/issues/62).
 
 ## What
 
@@ -173,7 +173,7 @@ Four places change.
 | Crate or file   | What it gets                                                                              |
 | --------------- | ----------------------------------------------------------------------------------------- |
 | `resolver`      | `anchors`: the built-in keys, `TrustAnchors`, and `Tracker`, the RFC 5011 states. Pure    |
-| `ariadne` (bin) | `anchors.rs`: the task that asks for the root's keys, and reads and writes the state file |
+| `tadoru` (bin) | `anchors.rs`: the task that asks for the root's keys, and reads and writes the state file |
 | `core`          | `NegativeAnchor` and `NegativeAnchors`, beside `Forwards`                                 |
 | `config`        | `[[negative_trust_anchor]]` in `server.toml`, and its refusals                            |
 | `pipeline`      | The NTA test on each resolved answer, the flush at each start and end, and the probe      |
@@ -233,7 +233,7 @@ A later review found that the binary built the list once, from the wall clock at
 board with no clock battery starts in 1970, before the `validFrom` of both keys. The list was then
 empty, and every signed name failed until a restart. The binary now reads the later of the wall
 clock and the build floor of `05-clock-sanity-gate.md`, which `clock::floored` gives. A test in
-`ariadne/src/clock.rs` starts the list at 1970 and gets both keys.
+`tadoru/src/clock.rs` starts the list at 1970 and gets both keys.
 
 ### What the validator reads
 
@@ -460,7 +460,7 @@ The tracker reads the wall clock through the time the task passes it. While
 against a wrong clock proves nothing, and neither does a hold-down counted on one. It tries again at
 the retry time.
 
-**What the task does, as built** (`ariadne/src/anchors.rs`, `DnsService::root_keys`). The points the
+**What the task does, as built** (`tadoru/src/anchors.rs`, `DnsService::root_keys`). The points the
 plan left open:
 
 - `DnsService::root_keys` owns the fetch rather than `01-chain-of-trust.md`. It routes `. DNSKEY`
@@ -495,7 +495,7 @@ from, and why a backup does not carry it. It is TOML, like `blocklists/attempts.
 because an operator who asks why a key is not trusted yet reads it.
 
 ```toml
-# Written by Ariadne. It says which root keys this server trusts, and which it waits on (RFC 5011).
+# Written by Tadoru. It says which root keys this server trusts, and which it waits on (RFC 5011).
 # Delete it to start again from the keys built into the server.
 last_attempt = 2026-09-27T08:00:00Z
 last_success = 2026-09-27T08:00:00Z
@@ -551,7 +551,7 @@ was the other choice. It stops DNS for the house until an operator deletes the f
 after that deletion seeds from the build all the same. So it buys a delay and nothing else. The file
 is written by rename, so damage is a failing disk or a hand edit rather than a crash.
 
-**What the start does, as built** (`ariadne/src/anchors.rs`). The points the plan left open:
+**What the start does, as built** (`tadoru/src/anchors.rs`). The points the plan left open:
 
 - A time in the file is whole seconds in UTC with `Z`. `hold_down` and `credit` are whole seconds.
   A credit rounded down waits one second more at the most. `deleted = true` appears only on a
@@ -660,7 +660,7 @@ argument has three parts.
 
 1. **An NTA is not a route.** RFC 7646 describes an NTA as what a validator does, and not as where a
    query goes. A name under an NTA goes where it went before: to the upstream list, to the walk, or to
-   a `[[forward]]`. `ariadne_core::Forward` holds its first destination as a field of its own, so a
+   a `[[forward]]`. `tadoru_core::Forward` holds its first destination as a field of its own, so a
    forward with nowhere to go cannot be built (ADR-011). A forward with no `to` breaks that type.
 2. **The two questions are two longest matches.** A forward for `example` and an NTA for
    `broken.example`, with `x.broken.example` asked. Routing wants the longest suffix with a
@@ -763,7 +763,7 @@ runs the clock test, and each node reads `until` against its own clock.
 
 ### When an NTA acts
 
-`ariadne_core::NegativeAnchors` holds the entries, and `pipeline::Settings` gains
+`tadoru_core::NegativeAnchors` holds the entries, and `pipeline::Settings` gains
 `negative_anchors: NegativeAnchors`. It lives in `core` for the reason `Forwards` does. `config` checks
 it and `pipeline` reads it, and neither crate depends on the other.
 
@@ -840,7 +840,7 @@ flush differs between the two:
   NTA and carries code 33. An entry that such a query stored goes with the second flush. So no answer
   goes out without code 33 while an Insecure entry from the NTA remains.
 
-The flush moves `ariadne_core::Flushes`, so a resolution in flight across the change stores nothing.
+The flush moves `tadoru_core::Flushes`, so a resolution in flight across the change stores nothing.
 A reload that adds, removes or changes an entry flushes the tree of that entry. A change of the
 suffix, `until` or `probe` counts, because a change of `until` or `probe` moves the end of the NTA. A
 change of the note alone publishes the new list with no flush, because the note changes no answer.
@@ -932,7 +932,7 @@ parts:
   A root key set that stopped validating is then a red dashboard in three days, which is long before
   the signature ends.
 
-  What was built: the anchor task publishes an `ariadne_core::AnchorReport` after each refresh,
+  What was built: the anchor task publishes an `tadoru_core::AnchorReport` after each refresh,
   and the start publishes the first one. The API does not depend on `resolver`, so the report is
   a plain value in `core`. It carries `stale_at`, three refresh intervals after the last success.
   A start with no success yet counts from the start, so a new install is not red before its
@@ -1101,7 +1101,7 @@ without KSK-2017 cannot validate that set, and no capture signed by KSK-2017 com
 - [x] The state file: its TOML form, the read with the damaged-file rule, the merge with the build,
       and the atomic write. The row for `trust-anchors.toml` in `docs/00-project/05-storage-layout.md`,
       in the state root table and in the write-ownership table, in the same commit.
-- [x] The anchor task in `ariadne/src/anchors.rs`: the refresh, the retry, the half-budget rule of
+- [x] The anchor task in `tadoru/src/anchors.rs`: the refresh, the retry, the half-budget rule of
       ADR-039, the clock gate, and the monotonic time it passes to `observe`. On a revocation it
       writes the file, publishes `Anchors` and runs `Flush::All`, in that order. The publish and
       the flush go inside one `Anchors::change`. It runs `revocation` on the blocking pool of
@@ -1125,7 +1125,7 @@ without KSK-2017 cannot validate that set, and no capture signed by KSK-2017 com
       of day 50 is the set of the days before, signed by K1 alone. The task named "the control
       tracker of day 7" before, which meant step 7.
 - [x] The rollover simulation of the task, with a restart in the middle of the hold-down.
-      What was built: `a_restart_keeps_the_hold_down` in `ariadne/src/anchors.rs`. A service
+      What was built: `a_restart_keeps_the_hold_down` in `tadoru/src/anchors.rs`. A service
       forwards to a fixture that serves K1 and K2, signed by K1. The task settles once a day for 15
       days, and then `open` reads the file as a new start does. The first set after the start
       credits the ten minutes the server was down, and the test holds that credit. K2 is still
@@ -1135,7 +1135,7 @@ without KSK-2017 cannot validate that set, and no capture signed by KSK-2017 com
 - [x] Tests for the rest of the anchor task: `refresh` after `RootKeys::Failed`, after a set that
       settles, and after a `settle` that panics, and the loop of `watch`. The report of
       `RootKeys::Skipped` has its test in `a_skipped_fetch_is_not_an_attempt`.
-      What was built: five tests in `ariadne/src/anchors.rs`, with the service of the restart test
+      What was built: five tests in `tadoru/src/anchors.rs`, with the service of the restart test
       moved into `root_service`. `a_refresh_with_no_set_waits_one_retry` and
       `a_refresh_with_a_validated_set_waits_one_refresh` run `refresh` against a fixture upstream.
       Each checks the next try, the file and the report. The file keeps whole seconds, and
@@ -1215,7 +1215,7 @@ without KSK-2017 cannot validate that set, and no capture signed by KSK-2017 com
       What was built: the list is `resolver::Validator::negative`, an `ArcSwap` that one process
       shares, and not a field beside the policy. The walk judges with it too, and the walk does
       not read the policy. The chase reads it once per answer, as it reads the anchors. The NTA
-      task in `ariadne/src/negative.rs` is its one writer. It wakes at each revision, reads the
+      task in `tadoru/src/negative.rs` is its one writer. It wakes at each revision, reads the
       running file, and compares the active entries with the published ones by whole entry. So a
       changed `until` ends the old entry and starts the new one. It flushes the tree of each
       entry that ended, publishes, and then flushes the tree of each entry that started or ended.
@@ -1245,7 +1245,7 @@ without KSK-2017 cannot validate that set, and no capture signed by KSK-2017 com
       answer asked validates (needs `DnsService::probe` of `01-chain-of-trust.md`).
       What was built: `pipeline::DnsService::probe` returns a `Probed`, and
       `resolver::Iteration::probe` asks up to 8 servers at once, one address each. Both judge with
-      `Validator::ignoring_negative_anchors`. The NTA task in `ariadne/src/negative.rs` starts a
+      `Validator::ignoring_negative_anchors`. The NTA task in `tadoru/src/negative.rs` starts a
       round after the first publication at which the clock is trusted, and then every 5 minutes. A
       round runs beside the timers, and a revision drops it. The task keeps the lifts in memory and
       hands them to `active`. Review made three changes to the plan, and the probe section above
@@ -1261,7 +1261,7 @@ without KSK-2017 cannot validate that set, and no capture signed by KSK-2017 com
       for the whole answer, and a test holds its list. `manual/configuration.md` names the four
       states.
 - [x] `anchors` in the `dnssec` object of the health endpoint, and `manual/api.md` generated again.
-      What was built: `open` in `ariadne/src/anchors.rs` says whether the file was damaged, and
+      What was built: `open` in `tadoru/src/anchors.rs` says whether the file was damaged, and
       the task stores a report into the `anchors` field of `api::ApiState` after each settle.
       `anchors_health` in `crates/api/src/routes.rs` judges it with the two clocks of the answer.
       Tests hold the first report, the damage, a validated set, no set, an unsigned set, a
@@ -1276,7 +1276,7 @@ without KSK-2017 cannot validate that set, and no capture signed by KSK-2017 com
       A probe that a revision drops counts nothing.
 - [x] The two trust anchor counters, with a test for each label.
       What was built: `pipeline::telemetry` names `TRUST_ANCHOR_REFRESHES` and
-      `TRUST_ANCHOR_KEYS`. `Task::publish` in `ariadne/src/anchors.rs` stores the report and counts
+      `TRUST_ANCHOR_KEYS`. `Task::publish` in `tadoru/src/anchors.rs` stores the report and counts
       the refresh, and `sample` writes the gauge. A test counts each of the five outcomes,
       with a skipped fetch through `refresh`. A second test holds the gauge of each state up and
       down. `manual/configuration.md` names both metrics.
@@ -1291,8 +1291,8 @@ without KSK-2017 cannot validate that set, and no capture signed by KSK-2017 com
       `valid_until`, and `ok` stays true until `stale_at`. An empty list is the rarer form. The
       case also covers `deleted`, whose answers carry code 5 with no text. The page gave that
       code to a grace that ended. The paragraph on code 5 and the row of code 9 now point at the
-      case. `ariadne health` prints nothing on the anchors, so the page reads
-      `ariadne health --json`. A table gives each `problem` its action, and the page names the
+      case. `tadoru health` prints nothing on the anchors, so the page reads
+      `tadoru health --json`. A table gives each `problem` its action, and the page names the
       wrong clock as the other cause of `ok` false. Review found that a damaged file loses a
       revocation of a built-in key, so the page sends the operator to the IANA page there too.
       The case of a lifted NTA says what the operator sees and does. It leaves the probe to
@@ -1398,7 +1398,7 @@ The tracker and the NTA list take the time as an argument, so no test below wait
 - **The refresh formulas.** An original TTL of 172800 and a signature three weeks away give one day
   and 4.8 hours. An original TTL of 600 gives the one-hour floor for both.
 
-**The file and the task, in `ariadne`.**
+**The file and the task, in `tadoru`.**
 
 - **A first start seeds.** No file gives both built-in keys Valid.
 - **The file wins.** A file with KSK-2017 Revoked keeps it Revoked, although the build holds it.

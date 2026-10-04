@@ -14,18 +14,18 @@ it dies with the terminal.
 
 ## What you need
 
-Ariadne needs a recent stable Rust. The workspace uses edition 2024, which needs 1.85 or
+Tadoru needs a recent stable Rust. The workspace uses edition 2024, which needs 1.85 or
 newer. Nothing else: the binary is static apart from the system C library, and SQLite is
 built in.
 
 ```bash
-git clone https://github.com/bitcldr/ariadne.git
-cd ariadne
+git clone https://github.com/bitcldr/tadoru.git
+cd tadoru
 cargo build --release
 ```
 
-The binary lands in `target/release/ariadne`. This manual calls it `ariadne`. From a
-checkout that is `./target/release/ariadne`, or put it on your path once:
+The binary lands in `target/release/tadoru`. This manual calls it `tadoru`. From a
+checkout that is `./target/release/tadoru`, or put it on your path once:
 
 ```bash
 export PATH="$PWD/target/release:$PATH"
@@ -36,11 +36,11 @@ export PATH="$PWD/target/release:$PATH"
 Build the image from a checkout, make the directory it writes to, and start it:
 
 ```bash
-docker build -f packaging/Dockerfile -t ariadne:local .
+docker build -f packaging/Dockerfile -t tadoru:local .
 mkdir -p data
 sudo chown -R 65532:65532 data
-docker run -d --name ariadne --restart unless-stopped \
-  --network host -v ./data:/data ariadne:local
+docker run -d --name tadoru --restart unless-stopped \
+  --network host -v ./data:/data tadoru:local
 ```
 
 Four things in that command need the reason said.
@@ -68,9 +68,9 @@ own changes no port.
 
 ```bash
 sudo sed -i 's/^# *listen = .*/listen = ["127.0.0.1:53"]/' data/config/node.toml
-docker rm -f ariadne
-docker run -d --name ariadne --restart unless-stopped \
-  --network host --cap-add NET_BIND_SERVICE -v ./data:/data ariadne:local
+docker rm -f tadoru
+docker run -d --name tadoru --restart unless-stopped \
+  --network host --cap-add NET_BIND_SERVICE -v ./data:/data tadoru:local
 ```
 
 The `docker rm -f` is there because the name is taken by the container you already started. That
@@ -80,7 +80,7 @@ setup drops the rest.
 
 If you start the container with `--cap-drop ALL`, also give `--cap-add NET_BIND_SERVICE`. Without
 it the container does not start, and Docker reports `operation not permitted` for
-`/usr/bin/ariadne`. The binary asks for the capability when it starts, and a container that
+`/usr/bin/tadoru`. The binary asks for the capability when it starts, and a container that
 allows none refuses to run it.
 
 `packaging/compose.yaml` is the same thing as a compose file. Run it from the `packaging`
@@ -88,7 +88,7 @@ directory, because compose reads its relative paths from where that file is. The
 declares its own health check, so `docker ps` says healthy or unhealthy without you asking.
 
 ```bash
-docker exec ariadne /usr/bin/ariadne health
+docker exec tadoru /usr/bin/tadoru health
 ```
 
 The first start also writes a one-time setup token, because nobody can use the management API
@@ -105,16 +105,16 @@ the service, because the first start writes files and mints a token you have to 
 
 ```bash
 cargo build --release
-sudo ./packaging/install.sh --binary target/release/ariadne
-sudo systemctl enable ariadne
-sudo systemctl start ariadne
-sudo ariadne health
+sudo ./packaging/install.sh --binary target/release/tadoru
+sudo systemctl enable tadoru
+sudo systemctl start tadoru
+sudo tadoru health
 ```
 
-The service runs as the `ariadne` account and never as root. It gets one capability,
+The service runs as the `tadoru` account and never as root. It gets one capability,
 `CAP_NET_BIND_SERVICE`, which is the right to bind port 53. The rest of the filesystem is
-read-only to it. It writes three places: `/etc/ariadne`, `/var/lib/ariadne`, and its own
-`/run/ariadne`. That last one holds the management socket and goes away with the service. It also
+read-only to it. It writes three places: `/etc/tadoru`, `/var/lib/tadoru`, and its own
+`/run/tadoru`. That last one holds the management socket and goes away with the service. It also
 gets a private `/tmp` that no other process sees.
 
 One file inside the config root stays read-only even to the service: `bootstrap.toml`, which
@@ -123,10 +123,10 @@ names the other two roots. It belongs to root, and only you change it.
 Running the script twice is safe, and it is not a no-op. It makes the account and the two roots
 only where they are absent, and an existing root keeps its own owner and mode. It always replaces
 the binary and the unit, which is what makes it the upgrade path. After an upgrade, run `sudo
-systemctl restart ariadne`. A running service keeps the old binary until it stops.
+systemctl restart tadoru`. A running service keeps the old binary until it stops.
 
-`journalctl -u ariadne` is the log. `systemctl status ariadne` says whether it is running, and
-`ariadne health` says whether it is serving. The two answer different questions: a process that
+`journalctl -u tadoru` is the log. `systemctl status tadoru` says whether it is running, and
+`tadoru health` says whether it is serving. The two answer different questions: a process that
 is up and a server that answers are not the same thing.
 
 ### When there is a release
@@ -135,10 +135,10 @@ There is no release yet, so the two ways above build the binary. A release will 
 a checksum, and installing it will be four steps:
 
 ```bash
-curl -fsSLO https://example.invalid/ariadne-linux-amd64.tar.gz
-curl -fsSLO https://example.invalid/ariadne-linux-amd64.tar.gz.sha256
-sha256sum -c ariadne-linux-amd64.tar.gz.sha256
-tar xzf ariadne-linux-amd64.tar.gz && sudo ./install.sh
+curl -fsSLO https://example.invalid/tadoru-linux-amd64.tar.gz
+curl -fsSLO https://example.invalid/tadoru-linux-amd64.tar.gz.sha256
+sha256sum -c tadoru-linux-amd64.tar.gz.sha256
+tar xzf tadoru-linux-amd64.tar.gz && sudo ./install.sh
 ```
 
 There is no one-line `curl | sh` form and there will not be one. A script piped from a URL runs
@@ -151,7 +151,7 @@ Run the binary and name a directory for it to write. Nothing else is installed, 
 that directory undoes the whole thing.
 
 ```bash
-ariadne --data-dir ./data --runtime-dir ./data/run
+tadoru --data-dir ./data --runtime-dir ./data/run
 ```
 
 The server runs in the foreground and holds the terminal. Open a second terminal for the
@@ -170,7 +170,7 @@ it does not hold itself gets NXDOMAIN. Port 5300 rather than 53, because 53 need
 privilege a development run does not have. Name `127.0.0.1:53` in `node.toml` and the server
 binds it wherever the operating system allows that, which means with `CAP_NET_BIND_SERVICE`.
 The unit grants it, and a container gets it from `--cap-add NET_BIND_SERVICE`. From a checkout
-you grant it once with `sudo setcap cap_net_bind_service=+ep target/release/ariadne`, and a
+you grant it once with `sudo setcap cap_net_bind_service=+ep target/release/tadoru`, and a
 rebuild drops it again.
 
 The first start also writes a one-time setup token, because nobody can use the management
@@ -184,7 +184,7 @@ somewhere else.
 ```bash
 cat ./data/state/setup-token            # from a checkout
 sudo cat data/state/setup-token         # a container, in the directory you mounted
-sudo cat /var/lib/ariadne/setup-token   # the systemd unit
+sudo cat /var/lib/tadoru/setup-token   # the systemd unit
 ```
 
 ## Who the server resolves for
@@ -230,19 +230,19 @@ name fails until the clock is set.
 | A container       | Mount the directory of the host's file read-only                                 |
 | None              | Set `clock_synchronized_file = ""` and `clock_grace_minutes = 0`                 |
 
-chrony writes no such file, so `packaging/ariadne-clock-chrony.service` writes one. It waits with
-`chronyc waitsync` and then creates `/run/ariadne-clock/synchronized`.
+chrony writes no such file, so `packaging/tadoru-clock-chrony.service` writes one. It waits with
+`chronyc waitsync` and then creates `/run/tadoru-clock/synchronized`.
 
 ```bash
-sudo cp packaging/ariadne-clock-chrony.service /etc/systemd/system/
+sudo cp packaging/tadoru-clock-chrony.service /etc/systemd/system/
 sudo systemctl daemon-reload
-sudo systemctl enable --now ariadne-clock-chrony
+sudo systemctl enable --now tadoru-clock-chrony
 ```
 
 Then name the file in `node.toml`:
 
 ```toml
-clock_synchronized_file = "/run/ariadne-clock/synchronized"
+clock_synchronized_file = "/run/tadoru-clock/synchronized"
 ```
 
 A container reads the clock of its host, so the host's time client is the one that counts. Mount
@@ -253,7 +253,7 @@ directory of systemd-timesyncd. With `docker run`, add this flag:
 -v /run/systemd/timesync:/run/systemd/timesync:ro
 ```
 
-On a host with chrony, mount `/run/ariadne-clock` in the same way. A file created later in the
+On a host with chrony, mount `/run/tadoru-clock` in the same way. A file created later in the
 mounted directory appears inside the container. A directory that is deleted and made again does
 not. If the file never appears inside the container, restart the container.
 
@@ -265,7 +265,7 @@ name needs an entry too.
 
 Do not make the server wait for the time. Do not add `After=time-sync.target` to its unit. The
 server can be the resolver that the time client asks, and then each of the two waits for the
-other. `ariadne health` says what the server thinks of the clock, and
+other. `tadoru health` says what the server thinks of the clock, and
 [troubleshooting.md](troubleshooting.md) says what each state means.
 
 ## Ask it something
@@ -328,8 +328,8 @@ NXDOMAIN until you name an upstream, because the forwarder list starts empty.
 which is what a container uses: one volume, two subdirectories. It leaves the runtime root
 alone, because a socket does not belong in a data volume.
 
-With no flag at all, the three roots on Linux are `/etc/ariadne`, `/var/lib/ariadne` and
-`/run/ariadne`. On macOS they are `./data/config`, `./data/state` and `./data/run`.
+With no flag at all, the three roots on Linux are `/etc/tadoru`, `/var/lib/tadoru` and
+`/run/tadoru`. On macOS they are `./data/config`, `./data/state` and `./data/run`.
 
 `bootstrap.toml` in the config root can name the state root and the runtime root. The
 server reads it before anything else runs, it holds nothing but those two paths, and no

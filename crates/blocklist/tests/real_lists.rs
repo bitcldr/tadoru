@@ -380,12 +380,12 @@ fn every_header_declares_what_this_build_reads() {
 /// Ignored by default: the four files are eleven megabytes, so they stay out of a repository of
 /// three (`lists/README.md`). This is what proves a sample is not hiding a line the reader
 /// refuses, and the nightly workflow fetches the files and runs it. By hand:
-/// `ARIADNE_REAL_LISTS=/tmp/lists cargo test -p blocklist --test real_lists -- --ignored`
+/// `TADORU_REAL_LISTS=/tmp/lists cargo test -p blocklist --test real_lists -- --ignored`
 #[test]
 #[ignore = "needs the whole published files, which are not in the repository"]
 fn the_whole_published_files_read_with_nothing_invalid() {
-    let root = std::env::var("ARIADNE_REAL_LISTS")
-        .expect("ARIADNE_REAL_LISTS naming a directory holding the four published files");
+    let root = std::env::var("TADORU_REAL_LISTS")
+        .expect("TADORU_REAL_LISTS naming a directory holding the four published files");
     let root = Path::new(&root);
     for name in FIXTURES {
         let path = root.join(name);

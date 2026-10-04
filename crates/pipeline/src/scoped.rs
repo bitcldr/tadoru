@@ -10,9 +10,9 @@ use std::net::IpAddr;
 use std::sync::{Mutex, MutexGuard};
 use std::time::Instant;
 
-use ariadne_core::cached::{BelowNames, Flush, TailoredAnswer, TailoredTotals};
-use ariadne_core::{Generation, IpNet, Prefetch, RecordSet, Validation};
 use dns_proto::{Class, Name, RecordType, Ttl};
+use tadoru_core::cached::{BelowNames, Flush, TailoredAnswer, TailoredTotals};
+use tadoru_core::{Generation, IpNet, Prefetch, RecordSet, Validation};
 
 /// The most networks one name holds. A content network tailors a name to a handful of regions,
 /// and a name with a thousand networks is somebody filling the store.
@@ -465,7 +465,7 @@ mod tests {
             net(stored),
             matches,
             vec![set(address, 300)],
-            ariadne_core::Validation::Unchecked,
+            tadoru_core::Validation::Unchecked,
             now,
         );
     }
@@ -527,7 +527,7 @@ mod tests {
             }),
         )])
         .unwrap();
-        let proof = ariadne_core::Evidence::new(vec![nsec], vec![]).unwrap();
+        let proof = tadoru_core::Evidence::new(vec![nsec], vec![]).unwrap();
         store.insert(
             &name("www.example.com"),
             RecordType::A,
@@ -536,7 +536,7 @@ mod tests {
             net("93.184.216.0/24"),
             Match::Inside,
             vec![set([1, 1, 1, 1], 300).with_proof(proof)],
-            ariadne_core::Validation::Secure,
+            tadoru_core::Validation::Secure,
             now,
         );
         let later = now + std::time::Duration::from_secs(100);
@@ -684,7 +684,7 @@ mod tests {
                 net("93.184.216.0/24"),
                 Match::Inside,
                 vec![set([1, 1, 1, 1], 300)],
-                ariadne_core::Validation::Unchecked,
+                tadoru_core::Validation::Unchecked,
                 now,
             );
         }
@@ -736,7 +736,7 @@ mod tests {
                 net("198.51.100.0/24"),
                 Match::Inside,
                 vec![set([192, 0, 2, 3], 300)],
-                ariadne_core::Validation::Unchecked,
+                tadoru_core::Validation::Unchecked,
                 now,
             );
         }
@@ -782,7 +782,7 @@ mod tests {
                 net(stored),
                 Match::Inside,
                 vec![set([192, 0, 2, 3], 300)],
-                ariadne_core::Validation::Unchecked,
+                tadoru_core::Validation::Unchecked,
                 now,
             );
         }
@@ -800,7 +800,7 @@ mod tests {
         assert_eq!(answer.network, Some(net("198.51.100.0/24")));
         assert_eq!(answer.ttl.seconds(), 200);
         assert_eq!(answer.records[0].ttl.seconds(), 200);
-        let a = ariadne_core::cached::Label::new(b"a").unwrap();
+        let a = tadoru_core::cached::Label::new(b"a").unwrap();
         assert_eq!(below.names_under(&a), 1);
         assert_eq!(totals.answers, 3);
         let (older, _) = store.survey(&name("www.example.com"), Generation::new(1), later, None);

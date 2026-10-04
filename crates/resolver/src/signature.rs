@@ -4,8 +4,8 @@
 //! No IO, no lock, and no clock: the time comes in as an argument. So every rule is a unit test with
 //! hand-written records. See `docs/07-dnssec-validation/02-signature-validation.md`.
 
-use ariadne_core::{CryptoLimit, RecordSet};
 use dns_proto::{Algorithm, Dnskey, Name, ProtoError, Rrsig, Ttl};
+use tadoru_core::{CryptoLimit, RecordSet};
 
 use metrics::counter;
 
@@ -1720,12 +1720,12 @@ mod seeds {
     }
 
     /// Write the seeds of the fuzz target `signature_check`, where somebody asks for them:
-    /// `ARIADNE_WRITE_FUZZ_SEEDS=1 cargo test -p resolver seeds`. Each is four bytes of time, then a
+    /// `TADORU_WRITE_FUZZ_SEEDS=1 cargo test -p resolver seeds`. Each is four bytes of time, then a
     /// reply that holds a DNSKEY set and a set to check, with their signatures. Without the variable
     /// this writes nothing.
     #[test]
     fn seeds_for_the_signature_check() {
-        if std::env::var("ARIADNE_WRITE_FUZZ_SEEDS").is_err() {
+        if std::env::var("TADORU_WRITE_FUZZ_SEEDS").is_err() {
             return;
         }
         let to =

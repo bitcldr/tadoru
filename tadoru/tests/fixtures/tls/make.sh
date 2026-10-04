@@ -7,7 +7,7 @@ here=$(dirname "$0")
 days=3650
 name=dns.example.test
 openssl req -x509 -newkey ec -pkeyopt ec_paramgen_curve:P-256 -nodes \
-  -keyout ca.key -out ca.crt -days $days -subj "/CN=Ariadne test CA" \
+  -keyout ca.key -out ca.crt -days $days -subj "/CN=Tadoru test CA" \
   -addext "basicConstraints=critical,CA:TRUE" -addext "keyUsage=critical,keyCertSign"
 # A leaf named $1, signed by the CA. With $2, a new key of that kind. Without, the key in $1.key.
 leaf() {

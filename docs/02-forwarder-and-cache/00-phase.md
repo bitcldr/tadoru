@@ -1,10 +1,10 @@
 # Phase 02: Forwarder and Bounded Cache
 
-Milestone: [02 Forwarder and bounded cache](https://github.com/bitcldr/ariadne/milestone/2). Its checklist is tracked in [#11](https://github.com/bitcldr/ariadne/issues/11).
+Milestone: [02 Forwarder and bounded cache](https://github.com/bitcldr/tadoru/milestone/2). Its checklist is tracked in [#11](https://github.com/bitcldr/tadoru/issues/11).
 
 ## Goal
 
-Ariadne answers real queries by forwarding to upstream resolvers (plain UDP/TCP for
+Tadoru answers real queries by forwarding to upstream resolvers (plain UDP/TCP for
 now) and caching the answers. After this phase it can replace `8.8.8.8` in a router.
 
 ## Exit criteria
@@ -12,8 +12,8 @@ now) and caching the answers. After this phase it can replace `8.8.8.8` in a rou
 All four met on 2026-09-08, checked against a running server forwarding to
 1.1.1.1 and 9.9.9.9.
 
-- [x] Ariadne resolves the public internet through a configurable upstream list.
-      `ARIADNE_UPSTREAMS` was that list; phase 03 replaced it with
+- [x] Tadoru resolves the public internet through a configurable upstream list.
+      `TADORU_UPSTREAMS` was that list; phase 03 replaced it with
       `forwarders` in `server.toml`.
 - [x] Cache hit ratio and per-upstream latency are visible in metrics.
       `dns_cache_hits_total` against `dns_cache_misses_total`, and
@@ -59,7 +59,7 @@ The reference server is the parity target. Its defaults were read from
 differ, the difference is a choice, and the reason is here so a later reader does
 not have to guess.
 
-| Setting               | Reference server | Ariadne    | Note                                    |
+| Setting               | Reference server | Tadoru    | Note                                    |
 | --------------------- | ---------- | ---------- | --------------------------------------- |
 | Forwarder timeout     | 2000 ms    | 2 s        | Same                                    |
 | Forwarder retries     | 3          | a deadline | See below                               |
@@ -105,7 +105,7 @@ targets, and bounds the count instead.
 **The one real gap.** The reference server forwards over DNS over TLS, HTTPS, and QUIC.
 We speak plain UDP and TCP until phase 08. The reference server ships 53 built-in
 forwarder entries over 6 operators, and roughly two thirds of them are TLS,
-HTTPS or QUIC. A network that forwards to any of those today cannot use Ariadne
+HTTPS or QUIC. A network that forwards to any of those today cannot use Tadoru
 yet. The phase goal says "replace `8.8.8.8` in a router", which is plain UDP, so
 the goal stands; the claim is narrower than the reference server's.
 

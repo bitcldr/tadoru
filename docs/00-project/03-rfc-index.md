@@ -1,6 +1,6 @@
 # RFC Index
 
-Every RFC (Request for Comments) Ariadne implements, mapped to the phase that owns it.
+Every RFC (Request for Comments) Tadoru implements, mapped to the phase that owns it.
 Status values: `planned`, `in-progress`, `done`, `partial`.
 
 ## DNS

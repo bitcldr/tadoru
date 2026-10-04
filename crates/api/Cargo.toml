@@ -9,7 +9,7 @@ description = "The management API: HTTP over a Unix socket, every configuration 
 # database row itself (`docs/00-project/01-architecture.md`).
 [dependencies]
 axum.workspace = true
-ariadne-core.workspace = true
+tadoru-core.workspace = true
 # A name read from a request and a record written as text, for the cache routes. The pure leaf
 # crate, so this adds no IO.
 dns-proto.workspace = true

@@ -221,7 +221,7 @@ pub fn destination(
 ///
 /// `::ffff:192.168.1.0/120` is how IPv6 spells `192.168.1.0/24`. A client of that network arrives
 /// as an IPv4 address, and a rule of one family holds no address of the other
-/// (`ariadne_core::IpNet::contains`), so the entry reads like a rule and matches nothing at all. A
+/// (`tadoru_core::IpNet::contains`), so the entry reads like a rule and matches nothing at all. A
 /// silent nothing in an access list or in `bypass` is worse than a refusal at the file.
 ///
 /// A listener refuses the same spelling for a related reason ([`not_mapped_ipv4`]), and

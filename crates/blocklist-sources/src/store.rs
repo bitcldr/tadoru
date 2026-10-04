@@ -427,7 +427,7 @@ fn open_directory(path: &Path) -> Result<Directory, Missing> {
 /// What the last pass over every source did, for a reader outside this crate.
 ///
 /// The command line with no server running reads the same record the API reports, so
-/// `ariadne blocklist status` says the same thing either way. It is a read of one small file and it
+/// `tadoru blocklist status` says the same thing either way. It is a read of one small file and it
 /// takes no lock: the caller holds the state root, or it is reading what a running server wrote
 /// (`04-blocking-and-first-deploy/02-atomic-list-compilation.md`).
 #[must_use]

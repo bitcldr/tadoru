@@ -4,8 +4,8 @@
 
 use std::time::{SystemTime, UNIX_EPOCH};
 
-use ariadne_core::Clock;
 use dns_proto::Name;
+use tadoru_core::Clock;
 
 use crate::serial_time::SerialTime;
 

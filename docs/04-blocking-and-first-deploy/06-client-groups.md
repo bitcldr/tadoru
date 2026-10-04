@@ -1,6 +1,6 @@
 # Client Groups
 
-Tracked in [#37](https://github.com/bitcldr/ariadne/issues/37).
+Tracked in [#37](https://github.com/bitcldr/tadoru/issues/37).
 
 ## What
 
@@ -112,7 +112,7 @@ with another. `load` in the same crate reads a configuration root as one set. `c
 names and text with no directory to read, which is what a restore has: it checks the staged
 copy, so an archive this build cannot run on replaces nothing.
 
-`ariadne config validate` reads one file, so it cannot see this refusal. The manual says so on
+`tadoru config validate` reads one file, so it cannot see this refusal. The manual says so on
 the page that lists it.
 
 The message names the group, the id, and the ids `blocking.toml` defines. It cuts that list at
@@ -348,7 +348,7 @@ group with none of the three keys therefore says "the other file answers" rather
 a value it cannot see. The key table above says why the default is not per key.
 
 `Groups` has no `of_client` vector. Which group a client is in lives in
-`ariadne_core::Clients`, beside the names, at the same index. `Clients::add` takes the group, so
+`tadoru_core::Clients`, beside the names, at the same index. `Clients::add` takes the group, so
 one call puts a client in the table and in a group and the two vectors cannot differ in length.
 A second vector somewhere else can have the wrong length, and nothing says so until a request
 reads past its end. `core` is also where it has to be, because `pipeline` reads the client table

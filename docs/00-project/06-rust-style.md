@@ -1,6 +1,6 @@
 # Rust Style
 
-Code conventions for Ariadne. The decision behind them is ADR-011: every Rust
+Code conventions for Tadoru. The decision behind them is ADR-011: every Rust
 choice follows idiomatic Rust, never a pattern ported from another language.
 This file records the specific rules that ADR-011 implies.
 

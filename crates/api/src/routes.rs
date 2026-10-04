@@ -15,7 +15,6 @@
 
 use std::path::PathBuf;
 
-use ariadne_core::Role;
 use axum::extract::{Path, State};
 use axum::http::{HeaderMap, StatusCode, header};
 use axum::response::IntoResponse;
@@ -23,6 +22,7 @@ use axum::routing::{get, post};
 use axum::{Json, Router};
 use config::{Command, CommandError, Payload};
 use serde::Serialize;
+use tadoru_core::Role;
 
 use crate::problem::Problem;
 use crate::{ApiState, Blocking, WRITE_TIMEOUT, auth, setup as setup_token};
@@ -412,7 +412,7 @@ async fn health(State(state): State<ApiState>) -> axum::response::Response {
                     let clock = state
                         .clock
                         .as_ref()
-                        .map_or(ariadne_core::Clock::Assumed, |gate| {
+                        .map_or(tadoru_core::Clock::Assumed, |gate| {
                             gate.clock(wall, instant)
                         });
                     let anchors = state
@@ -460,12 +460,12 @@ async fn health(State(state): State<ApiState>) -> axum::response::Response {
 
 /// One entry of the `certificates` list, judged at `now`.
 fn certificate_health(
-    report: &ariadne_core::CertificateReport,
+    report: &tadoru_core::CertificateReport,
     now: std::time::SystemTime,
 ) -> CertificateHealth {
     let state = report.state(now);
     CertificateHealth {
-        ok: state == ariadne_core::CertificateState::Ok,
+        ok: state == tadoru_core::CertificateState::Ok,
         state: String::from(state.label()),
         file: report.file.display().to_string(),
         expires_at: report
@@ -479,16 +479,16 @@ fn certificate_health(
 /// The `anchors` object, from what the anchor task published, judged at `now` under `clock`. A
 /// server with no clock gate reads its clock as it is, as [`negative_health`] does.
 fn anchors_health(
-    report: &ariadne_core::AnchorReport,
+    report: &tadoru_core::AnchorReport,
     now: std::time::SystemTime,
-    clock: ariadne_core::Clock,
+    clock: tadoru_core::Clock,
 ) -> AnchorsHealth {
     let seconds = |at: std::time::SystemTime| {
         at.duration_since(std::time::UNIX_EPOCH)
             .map_or(0, |since| since.as_secs())
     };
     AnchorsHealth {
-        ok: report.ok(now) && clock != ariadne_core::Clock::Wrong,
+        ok: report.ok(now) && clock != tadoru_core::Clock::Wrong,
         trusted: report.trusted.clone(),
         pending: report
             .pending
@@ -509,10 +509,10 @@ fn anchors_health(
 /// The `negative_trust_anchors` list, from the file of the running revision. A server with no clock
 /// gate reads its clock as it is, which is the state the gate ends in with no time client.
 fn negative_health(
-    file: &ariadne_core::NegativeAnchors,
+    file: &tadoru_core::NegativeAnchors,
     now: std::time::SystemTime,
-    clock: ariadne_core::Clock,
-    lifted: &std::collections::HashSet<ariadne_core::NegativeAnchor>,
+    clock: tadoru_core::Clock,
+    lifted: &std::collections::HashSet<tadoru_core::NegativeAnchor>,
 ) -> Vec<NegativeTrustAnchorHealth> {
     file.iter()
         .map(|entry| NegativeTrustAnchorHealth {
@@ -531,7 +531,7 @@ fn negative_health(
 ///
 /// A time before 1970 reads as zero here. The gate reads that clock as `wrong`, because it comes
 /// before the floor.
-fn clock_health(report: &ariadne_core::ClockReport) -> ClockHealth {
+fn clock_health(report: &tadoru_core::ClockReport) -> ClockHealth {
     let seconds = |at: std::time::SystemTime| {
         at.duration_since(std::time::UNIX_EPOCH)
             .map_or(0, |since| since.as_secs())
@@ -542,7 +542,7 @@ fn clock_health(report: &ariadne_core::ClockReport) -> ClockHealth {
         witnessed: report.witnessed,
         now: seconds(report.wall),
         floor: seconds(report.floor),
-        grace_left: (report.clock == ariadne_core::Clock::Unconfirmed)
+        grace_left: (report.clock == tadoru_core::Clock::Unconfirmed)
             .then_some(report.grace_left.as_secs()),
         graced: report.graced,
         refused: report.refused,
@@ -1210,7 +1210,7 @@ pub struct BlockingState {
 /// A timed disable past its deadline reads as `on` here. Nothing owns a timer, so this read
 /// finds what the query path's own read finds, and writing the pointer back is not this
 /// route's work.
-fn blocking_state_of(switch: ariadne_core::Switch, now: std::time::Instant) -> BlockingState {
+fn blocking_state_of(switch: tadoru_core::Switch, now: std::time::Instant) -> BlockingState {
     match switch.is_off(now) {
         false => BlockingState {
             state: String::from("on"),
@@ -1317,9 +1317,9 @@ async fn set_blocking_state(
     // so a caller asking for 600 seconds is told 600 rather than 599.
     let now = std::time::Instant::now();
     let new = match (asked.disabled, asked.seconds) {
-        (true, None) => ariadne_core::Switch::OffUntilRestart,
+        (true, None) => tadoru_core::Switch::OffUntilRestart,
         (true, Some(seconds)) if (1..=MAX_DISABLE_SECONDS).contains(&seconds) => {
-            ariadne_core::Switch::OffUntil(now + std::time::Duration::from_secs(seconds))
+            tadoru_core::Switch::OffUntil(now + std::time::Duration::from_secs(seconds))
         }
         (true, Some(seconds)) => {
             return unusable_switch(format!(
@@ -1327,7 +1327,7 @@ async fn set_blocking_state(
             ))
             .into_response();
         }
-        (false, None) => ariadne_core::Switch::On,
+        (false, None) => tadoru_core::Switch::On,
         // Refused rather than ignored. A caller who sent both asked for two different things,
         // and answering "blocking is on" to a body that also names a length is an answer they
         // did not ask about. Found by review.
@@ -1412,7 +1412,7 @@ async fn openapi() -> impl IntoResponse {
 /// JSON, and one that means to edit the file wants the bytes it would send back to
 /// `PUT`: the comments, the order, and the parts a JSON object does not carry.
 ///
-/// The command line is the caller this exists for. `ariadne config edit` against a
+/// The command line is the caller this exists for. `tadoru config edit` against a
 /// running server has to start from what is running, and the generation is where that
 /// lives (`06-config-cli.md`).
 fn wants_text(headers: &HeaderMap) -> bool {
@@ -1626,7 +1626,7 @@ async fn create_account(
     };
 
     let name = asked.name.trim().to_string();
-    if let Err(error) = ariadne_core::check_name(&name) {
+    if let Err(error) = tadoru_core::check_name(&name) {
         return Problem::invalid_account(error.to_string()).into_response();
     }
     let Some(role) = Role::from_label(&asked.role) else {
@@ -1638,7 +1638,7 @@ async fn create_account(
         .into_response();
     };
     if let Some(display) = asked.display.as_deref()
-        && let Err(error) = ariadne_core::check_display(display)
+        && let Err(error) = tadoru_core::check_display(display)
     {
         return Problem::invalid_account(error.to_string()).into_response();
     }
@@ -1730,14 +1730,14 @@ async fn patch_account(
         change.role = Some(role);
     }
     if let Some(display) = &asked.display {
-        if let Err(error) = ariadne_core::check_display(display) {
+        if let Err(error) = tadoru_core::check_display(display) {
             return Problem::invalid_account(error.to_string()).into_response();
         }
         change.display = Some((!display.is_empty()).then(|| display.clone()));
     }
     if let Some(renamed) = &asked.name {
         let renamed = renamed.trim();
-        if let Err(error) = ariadne_core::check_name(renamed) {
+        if let Err(error) = tadoru_core::check_name(renamed) {
             return Problem::invalid_account(error.to_string()).into_response();
         }
         change.name = Some(renamed.to_string());
@@ -2465,8 +2465,8 @@ async fn setup(
     crate::problem::Body(asked): crate::problem::Body<Setup>,
 ) -> axum::response::Response {
     let now = now_seconds();
-    let presented = ariadne_core::Secret::new(asked.token);
-    let Some(token) = ariadne_core::Presented::parse(presented.expose()) else {
+    let presented = tadoru_core::Secret::new(asked.token);
+    let Some(token) = tadoru_core::Presented::parse(presented.expose()) else {
         return Problem::bad_request("that is not a setup token").into_response();
     };
     if let Err(problem) = state.attempts.allow(&token.id) {
@@ -2476,7 +2476,7 @@ async fn setup(
     // The name is checked here, before anything is written, so a name this server
     // will not carry does not spend the token.
     let name = asked.user.trim().to_string();
-    if let Err(error) = ariadne_core::check_name(&name) {
+    if let Err(error) = tadoru_core::check_name(&name) {
         return Problem::invalid_account(error.to_string()).into_response();
     }
     if asked.password.chars().count() < PASSWORD_LENGTH {
@@ -2503,7 +2503,7 @@ async fn setup(
             Ok::<bool, state::StoreError>(auth.token(&id)?.is_some_and(|row| {
                 row.kind == state::TokenKind::Setup
                     && row.usable_at(now)
-                    && ariadne_core::token_matches(&secret, &row.verifier)
+                    && tadoru_core::token_matches(&secret, &row.verifier)
             }))
         })
         .await
@@ -2532,7 +2532,7 @@ async fn setup(
     // number of them at once can take the machine's memory instead of guessing a
     // password. Found by review.
     let auth = std::sync::Arc::clone(&state.auth);
-    let secret = ariadne_core::Secret::new(asked.password);
+    let secret = tadoru_core::Secret::new(asked.password);
     let Some(permit) = waiting_to_hash(&state).await else {
         return busy_hashing().into_response();
     };
@@ -2545,11 +2545,11 @@ async fn setup(
         };
         if row.kind != state::TokenKind::Setup
             || !row.usable_at(now)
-            || !ariadne_core::token_matches(&token.secret, &row.verifier)
+            || !tadoru_core::token_matches(&token.secret, &row.verifier)
         {
             return Ok(None);
         }
-        let verifier = match ariadne_core::hash_password(&secret) {
+        let verifier = match tadoru_core::hash_password(&secret) {
             Ok(verifier) => verifier,
             Err(error) => return Err(Refusal::Hashing(error.to_string())),
         };
@@ -2713,7 +2713,7 @@ async fn log_in(
     // One read, of one row. The role and the verifier are the same object now
     // (ADR-021), so a login cannot see one of them and miss the other.
     let auth = std::sync::Arc::clone(&state.auth);
-    let password = ariadne_core::Secret::new(asked.password);
+    let password = tadoru_core::Secret::new(asked.password);
     let user = name.clone();
     // A permit before the hash, because argon2id asks for 19 MiB each time and a
     // caller can start as many logins as they like. Found by review.
@@ -2735,7 +2735,7 @@ async fn log_in(
         // Answering "invalid credentials" for it sends somebody to reset a password
         // that was never the problem, and leaves the damage unreported. Found by
         // review.
-        let matched = ariadne_core::verify_password(&password, &verifier)
+        let matched = tadoru_core::verify_password(&password, &verifier)
             .map_err(|problem| Checked::Damaged(problem.to_string()))?;
         Ok::<Option<state::Account>, Checked>(account.filter(|_| matched))
     })
@@ -2776,11 +2776,11 @@ async fn log_in(
     };
     state.attempts.succeeded(&guessing);
 
-    let (presented, whole) = ariadne_core::Presented::generate();
-    let csrf = ariadne_core::Secret::generate(32);
+    let (presented, whole) = tadoru_core::Presented::generate();
+    let csrf = tadoru_core::Secret::generate(32);
     let session = state::Session {
         id: presented.id.clone(),
-        verifier: ariadne_core::hash_token(&presented.secret),
+        verifier: tadoru_core::hash_token(&presented.secret),
         account: account.id.clone(),
         csrf: csrf.expose().to_string(),
         created_at: now,
@@ -2857,7 +2857,7 @@ async fn log_in(
 /// exists to remove: a name that does not exist answered two thousand times faster,
 /// which tells anybody probing which names are real. Found by the test.
 static ABSENT_VERIFIER: std::sync::LazyLock<String> = std::sync::LazyLock::new(|| {
-    ariadne_core::hash_password(&ariadne_core::Secret::generate(32))
+    tadoru_core::hash_password(&tadoru_core::Secret::generate(32))
         .unwrap_or_else(|_| String::from("$argon2id$"))
 });
 
@@ -2871,7 +2871,7 @@ static ABSENT_VERIFIER: std::sync::LazyLock<String> = std::sync::LazyLock::new(|
     tag = "session",
     security(("session" = [])),
     params(
-        ("cookie" = String, Header, description = "The session cookie, as `ariadne_session=<id>.<secret>`. This route is for a cookie only"),
+        ("cookie" = String, Header, description = "The session cookie, as `tadoru_session=<id>.<secret>`. This route is for a cookie only"),
         ("x-csrf-token" = String, Header, description = "The forgery token the login answered with. Required here, because another site must not be able to log somebody out"),
     ),
     responses(
@@ -3036,7 +3036,7 @@ async fn clients(State(state): State<ApiState>, headers: HeaderMap) -> axum::res
     let snapshot = state.live.snapshot();
     // What `sources = "all"` means in this revision. Every source `blocking.toml` defines, in the
     // order the file wrote them, which is the order the binary builds the keys in
-    // (`build_groups` in `ariadne/src/main.rs`).
+    // (`build_groups` in `tadoru/src/main.rs`).
     let every: Vec<String> = snapshot
         .blocking
         .sources()
@@ -3099,7 +3099,7 @@ async fn clients(State(state): State<ApiState>, headers: HeaderMap) -> axum::res
                 snapshot
                     .clients
                     .group(group)
-                    .map_or(ariadne_core::GroupName::default_group(), |found| {
+                    .map_or(tadoru_core::GroupName::default_group(), |found| {
                         found.name.clone()
                     })
                     .as_str(),
@@ -3790,8 +3790,8 @@ async fn set_password(
     }
 
     let auth = std::sync::Arc::clone(&state.auth);
-    let secret = ariadne_core::Secret::new(asked.password);
-    let current = asked.current.map(ariadne_core::Secret::new);
+    let secret = tadoru_core::Secret::new(asked.password);
+    let current = asked.current.map(tadoru_core::Secret::new);
     let target = account.clone();
     let by = actor(&caller);
     let now = now_seconds();
@@ -3817,7 +3817,7 @@ async fn set_password(
             // same as it is at login. Answering "that is not the password being replaced"
             // for it sends somebody to check a password that was never the problem.
             // Found by review.
-            match ariadne_core::verify_password(&current, verifier) {
+            match tadoru_core::verify_password(&current, verifier) {
                 Ok(true) => {}
                 Ok(false) => return Ok(state::Replaced::Moved),
                 Err(problem) => return Err(Refusal::Damaged(problem.to_string())),
@@ -3827,7 +3827,7 @@ async fn set_password(
             None
         };
 
-        let verifier = match ariadne_core::hash_password(&secret) {
+        let verifier = match tadoru_core::hash_password(&secret) {
             Ok(verifier) => verifier,
             Err(error) => return Err(Refusal::Hashing(error.to_string())),
         };
@@ -4002,10 +4002,10 @@ async fn create_token(
     // Hashed with SHA-256 rather than argon2id, and `verifier.rs` says why: this
     // is 32 random bytes, so guessing it is not the threat, and a slow hash would
     // cost every request that presents it.
-    let (presented, whole) = ariadne_core::Presented::generate();
+    let (presented, whole) = tadoru_core::Presented::generate();
     let token = state::Token {
         id: presented.id.clone(),
-        verifier: ariadne_core::hash_token(&presented.secret),
+        verifier: tadoru_core::hash_token(&presented.secret),
         kind: state::TokenKind::Api,
         label,
         account: Some(caller.id.clone()),
@@ -4706,7 +4706,7 @@ pub(crate) fn now_seconds() -> i64 {
         crate::cache::FlushCounts,
     )),
     info(
-        title = "Ariadne",
+        title = "Tadoru",
         version = CONTRACT_VERSION,
         description = "The management API. Every change is a command and every read is what the server is running.",
     ),
@@ -4931,7 +4931,7 @@ mod tests {
         let body = serde_json::to_value(&quiet).expect("a value");
         assert_eq!(body, serde_json::json!({ "ok": true }), "no empty lists");
 
-        let report = ariadne_core::Report {
+        let report = tadoru_core::Report {
             stripping: vec![String::from("corp.example.")],
             no_answer: vec![String::from("upstreams")],
         };
@@ -4959,7 +4959,7 @@ mod tests {
     fn a_certificate_entry_follows_the_report() {
         use std::time::{Duration, UNIX_EPOCH};
         let at = |seconds: u64| UNIX_EPOCH + Duration::from_secs(seconds);
-        let mut report = ariadne_core::CertificateReport {
+        let mut report = tadoru_core::CertificateReport {
             file: std::path::PathBuf::from("/etc/letsencrypt/live/dns.example.net/fullchain.pem"),
             expires: at(1_800_000_000),
             problem: None,
@@ -4996,8 +4996,8 @@ mod tests {
     /// failed refresh, a damaged file and a clock in its grace window alone do not.
     #[test]
     fn the_anchors_object_follows_the_report() {
-        use ariadne_core::{AnchorProblem, AnchorReport, Clock, PendingAnchor};
         use std::time::{Duration, UNIX_EPOCH};
+        use tadoru_core::{AnchorProblem, AnchorReport, Clock, PendingAnchor};
         let at = |seconds: u64| UNIX_EPOCH + Duration::from_secs(seconds);
         let report = AnchorReport {
             trusted: vec![20326],
@@ -5010,7 +5010,7 @@ mod tests {
             stale_at: at(1_790_726_400),
             problem: Some(AnchorProblem::NoKeySet),
             damaged: true,
-            states: ariadne_core::AnchorStates::default(),
+            states: tadoru_core::AnchorStates::default(),
         };
         let now = at(1_790_467_300);
         assert_eq!(
@@ -5082,10 +5082,10 @@ mod tests {
         use std::sync::Arc;
         use std::time::{Duration, UNIX_EPOCH};
         let (_dir, mut state, _, _) = crate::testing::served();
-        let signatures = Arc::new(ariadne_core::Signatures::default());
-        signatures.record(0, Some(ariadne_core::Report::default()));
+        let signatures = Arc::new(tadoru_core::Signatures::default());
+        signatures.record(0, Some(tadoru_core::Report::default()));
         state.signatures = Some(signatures);
-        let report = |stale_at| ariadne_core::AnchorReport {
+        let report = |stale_at| tadoru_core::AnchorReport {
             trusted: vec![20326, 38696],
             pending: Vec::new(),
             deleted: false,
@@ -5093,7 +5093,7 @@ mod tests {
             stale_at,
             problem: None,
             damaged: false,
-            states: ariadne_core::AnchorStates::default(),
+            states: tadoru_core::AnchorStates::default(),
         };
         let published = Arc::new(arc_swap::ArcSwap::from_pointee(report(
             std::time::SystemTime::now() + Duration::from_secs(86_400),
@@ -5117,8 +5117,8 @@ mod tests {
     /// file gives one. The lift, the clock and the end each decide a state.
     #[test]
     fn the_negative_trust_anchors_are_listed_with_their_state() {
-        use ariadne_core::{Clock, NegativeAnchor, NegativeAnchors};
         use std::time::{Duration, UNIX_EPOCH};
+        use tadoru_core::{Clock, NegativeAnchor, NegativeAnchors};
         let now = UNIX_EPOCH + Duration::from_secs(1_789_000_000);
         let entry = |suffix: &str, until: u64, note: Option<&str>| {
             NegativeAnchor::new(
@@ -5171,7 +5171,7 @@ mod tests {
         let floor = UNIX_EPOCH + Duration::from_secs(1_788_998_400);
         let started = Instant::now();
         let later = floor + Duration::from_secs(3_600);
-        let gate = ariadne_core::ClockGate::new(floor, started, Duration::from_secs(600));
+        let gate = tadoru_core::ClockGate::new(floor, started, Duration::from_secs(600));
         gate.count_graced();
         gate.count_graced();
         gate.count_refused();
@@ -5221,7 +5221,7 @@ mod tests {
         assert!(health.get("clock").is_none(), "{health}");
 
         let (_dir, mut state, _manager, _token) = crate::testing::served();
-        state.clock = Some(std::sync::Arc::new(ariadne_core::ClockGate::new(
+        state.clock = Some(std::sync::Arc::new(tadoru_core::ClockGate::new(
             std::time::UNIX_EPOCH,
             std::time::Instant::now(),
             std::time::Duration::ZERO,
@@ -5247,7 +5247,7 @@ mod tests {
         let file = config::blocking::Blocking::from_text(
             "[[source]]\nid = \"serving\"\nurl = \"https://lists.example.com/a\"\n\
              [[source]]\nid = \"refused\"\nurl = \"https://lists.example.com/b\"\n",
-            std::path::Path::new("/etc/ariadne/blocking.toml"),
+            std::path::Path::new("/etc/tadoru/blocking.toml"),
         )
         .expect("a checked file");
         let sources = file.sources();
@@ -5302,7 +5302,7 @@ mod tests {
         // Every source serving is ok, and nothing to report.
         let one = config::blocking::Blocking::from_text(
             "[[source]]\nid = \"serving\"\nurl = \"https://lists.example.com/a\"\n",
-            std::path::Path::new("/etc/ariadne/blocking.toml"),
+            std::path::Path::new("/etc/tadoru/blocking.toml"),
         )
         .expect("a checked file");
         let health = blocking_health(&blocking, one.sources());
@@ -5314,7 +5314,7 @@ mod tests {
         // the answer for the seconds between a start and its first pass.
         let never = config::blocking::Blocking::from_text(
             "[[source]]\nid = \"new\"\nurl = \"https://lists.example.com/c\"\n",
-            std::path::Path::new("/etc/ariadne/blocking.toml"),
+            std::path::Path::new("/etc/tadoru/blocking.toml"),
         )
         .expect("a checked file");
         let health = blocking_health(&blocking, never.sources());
@@ -5329,7 +5329,7 @@ mod tests {
         let changed = config::blocking::Blocking::from_text(
             "[[source]]\nid = \"refused\"\nurl = \"https://lists.example.com/b\"\n\
              subtree = false\n",
-            std::path::Path::new("/etc/ariadne/blocking.toml"),
+            std::path::Path::new("/etc/tadoru/blocking.toml"),
         )
         .expect("a checked file");
         let health = blocking_health(&blocking, changed.sources());
@@ -5371,7 +5371,7 @@ mod tests {
         let blocking_file = config::blocking::Blocking::from_text(
             "[[source]]\nid = \"serving\"\nurl = \"https://lists.example.com/a\"\n\
              [[source]]\nid = \"refused\"\nurl = \"https://lists.example.com/b\"\n",
-            std::path::Path::new("/etc/ariadne/blocking.toml"),
+            std::path::Path::new("/etc/tadoru/blocking.toml"),
         )
         .expect("a checked file");
         let sources = blocking_file.sources().to_vec();
@@ -5498,7 +5498,7 @@ mod tests {
         let (_dir, mut state, _manager, _token) = crate::testing::served();
         let blocking_file = config::blocking::Blocking::from_text(
             "[[source]]\nid = \"moved\"\nurl = \"https://lists.example.com/new\"\n",
-            std::path::Path::new("/etc/ariadne/blocking.toml"),
+            std::path::Path::new("/etc/tadoru/blocking.toml"),
         )
         .expect("a checked file");
         let source = blocking_file.sources()[0].clone();
@@ -5804,20 +5804,20 @@ mod tests {
         let (_dir, state, _manager, _token) = crate::testing::served();
         let shared = std::sync::Arc::clone(&state.switch);
         let router = crate::router(state);
-        assert_eq!(**shared.load(), ariadne_core::Switch::On);
+        assert_eq!(**shared.load(), tadoru_core::Switch::On);
 
         let (status, body) = call(&router, put_switch(r#"{"disabled": true}"#)).await;
         assert_eq!(status, StatusCode::OK, "{body}");
-        assert_eq!(**shared.load(), ariadne_core::Switch::OffUntilRestart);
+        assert_eq!(**shared.load(), tadoru_core::Switch::OffUntilRestart);
 
         let (status, body) =
             call(&router, put_switch(r#"{"disabled": true, "seconds": 600}"#)).await;
         assert_eq!(status, StatusCode::OK, "{body}");
-        assert!(matches!(**shared.load(), ariadne_core::Switch::OffUntil(_)));
+        assert!(matches!(**shared.load(), tadoru_core::Switch::OffUntil(_)));
 
         let (status, body) = call(&router, put_switch(r#"{"disabled": false}"#)).await;
         assert_eq!(status, StatusCode::OK, "{body}");
-        assert_eq!(**shared.load(), ariadne_core::Switch::On);
+        assert_eq!(**shared.load(), tadoru_core::Switch::On);
     }
 
     /// A timed disable past its deadline reads as on, on the route and in the health line.
@@ -5833,7 +5833,7 @@ mod tests {
             .expect("the process has been running for a second");
         state
             .switch
-            .store(std::sync::Arc::new(ariadne_core::Switch::OffUntil(past)));
+            .store(std::sync::Arc::new(tadoru_core::Switch::OffUntil(past)));
         let router = crate::router(state);
 
         let (status, body) = call(&router, get("/api/blocking/state")).await;
@@ -6926,7 +6926,7 @@ mod tests {
         // asked whether a row existed, and it stands for the opposite now: a row
         // nobody can log in as is what a setup token mends. Found by review.
         let verifier =
-            ariadne_core::hash_password(&ariadne_core::Secret::new("a long enough passphrase"))
+            tadoru_core::hash_password(&tadoru_core::Secret::new("a long enough passphrase"))
                 .unwrap();
         store
             .create_account(
@@ -6979,7 +6979,7 @@ mod tests {
     }
 
     /// A setup request for one name, with the token as it is.
-    fn redeem_as(token: &ariadne_core::Secret, user: &str) -> Request<Body> {
+    fn redeem_as(token: &tadoru_core::Secret, user: &str) -> Request<Body> {
         Request::builder()
             .method("POST")
             .uri("/api/setup")
@@ -7427,14 +7427,14 @@ mod tests {
         let (_dir, state, _manager, _) = crate::testing::served();
         let auth = std::sync::Arc::clone(&state.auth);
         let now = now_seconds();
-        let (presented, whole) = ariadne_core::Presented::generate();
+        let (presented, whole) = tadoru_core::Presented::generate();
         let tester = auth.account_named("tester").unwrap().expect("the tester");
         let verifier = tester.verifier.clone().expect("the tester has a password");
         assert!(
             auth.start_session(
                 &state::Session {
                     id: presented.id.clone(),
-                    verifier: ariadne_core::hash_token(&presented.secret),
+                    verifier: tadoru_core::hash_token(&presented.secret),
                     account: tester.id.clone(),
                     csrf: String::from("the-right-one"),
                     created_at: now,
@@ -7457,14 +7457,14 @@ mod tests {
             }
             builder.body(Body::from(r#"{"max_retries":4}"#)).unwrap()
         };
-        let good = format!("ariadne_session={}", whole.expose());
+        let good = format!("tadoru_session={}", whole.expose());
 
         // The right cookie and a wrong forgery token.
         let (status, body) = call(&router, with(good.clone(), Some("not-the-right-one"))).await;
         assert_eq!(status, StatusCode::FORBIDDEN, "{body}");
 
         // The right identifier and a wrong secret.
-        let wrong = format!("ariadne_session={}.0011223344", presented.id);
+        let wrong = format!("tadoru_session={}.0011223344", presented.id);
         let (status, body) = call(&router, with(wrong, Some("the-right-one"))).await;
         assert_eq!(status, StatusCode::UNAUTHORIZED, "{body}");
 
@@ -7477,7 +7477,7 @@ mod tests {
             auth.start_session(
                 &state::Session {
                     id: presented.id.clone(),
-                    verifier: ariadne_core::hash_token(&presented.secret),
+                    verifier: tadoru_core::hash_token(&presented.secret),
                     account: tester.id.clone(),
                     csrf: String::from("the-right-one"),
                     created_at: now - 120,
@@ -7528,11 +7528,11 @@ mod tests {
         )
         .unwrap();
 
-        let (presented, whole) = ariadne_core::Presented::generate();
+        let (presented, whole) = tadoru_core::Presented::generate();
         auth.put_token(
             &state::Token {
                 id: presented.id.clone(),
-                verifier: ariadne_core::hash_token(&presented.secret),
+                verifier: tadoru_core::hash_token(&presented.secret),
                 kind: state::TokenKind::Api,
                 label: None,
                 account: Some(bob.id.clone()),
@@ -7751,8 +7751,7 @@ mod tests {
         let tester = auth.account_named("tester").unwrap().expect("the tester");
         auth.set_password(
             &tester.id,
-            &ariadne_core::hash_password(&ariadne_core::Secret::new("the first passphrase"))
-                .unwrap(),
+            &tadoru_core::hash_password(&tadoru_core::Secret::new("the first passphrase")).unwrap(),
             None,
             &state::Actor::nobody("test"),
             100,
@@ -7808,14 +7807,14 @@ mod tests {
 
         // A session for the viewer, which is what logging out ends.
         let now = now_seconds();
-        let (presented, whole) = ariadne_core::Presented::generate();
+        let (presented, whole) = tadoru_core::Presented::generate();
         let tester = auth.account_named("tester").unwrap().expect("the tester");
         let verifier = tester.verifier.clone().expect("the tester has a password");
         assert!(
             auth.start_session(
                 &state::Session {
                     id: presented.id.clone(),
-                    verifier: ariadne_core::hash_token(&presented.secret),
+                    verifier: tadoru_core::hash_token(&presented.secret),
                     account: tester.id.clone(),
                     csrf: String::from("the-forgery-token"),
                     created_at: now,
@@ -7830,7 +7829,7 @@ mod tests {
         let out = Request::builder()
             .method("DELETE")
             .uri("/api/session")
-            .header("cookie", format!("ariadne_session={}", whole.expose()))
+            .header("cookie", format!("tadoru_session={}", whole.expose()))
             .header("x-csrf-token", "the-forgery-token")
             .body(Body::empty())
             .unwrap();
@@ -7869,7 +7868,7 @@ mod tests {
         let blocking = config::Blocking::from_text(
             "[[source]]\nid = \"strict\"\nurl = \"https://lists.example.com/a\"\n\
              [[source]]\nid = \"extra\"\nurl = \"https://lists.example.com/b\"\n",
-            std::path::Path::new("/etc/ariadne/blocking.toml"),
+            std::path::Path::new("/etc/tadoru/blocking.toml"),
         )
         .expect("a checked blocking file");
         let clients = config::clients::from_text(
@@ -7878,7 +7877,7 @@ mod tests {
              [[group]]\nname = \"guests\"\nsources = \"all\"\nblocking = false\n\
              [[client]]\nname = \"kids-tablet\"\naddresses = [\"192.0.2.10\"]\ngroup = \"kids\"\n\
              [[client]]\nname = \"desk\"\naddresses = [\"192.0.2.11\"]\n",
-            std::path::Path::new("/etc/ariadne/clients.toml"),
+            std::path::Path::new("/etc/tadoru/clients.toml"),
         )
         .expect("a checked clients file");
         config::Snapshot::new(
@@ -7985,7 +7984,7 @@ mod tests {
             "[[group]]\nname = \"kids\"\nsources = []\nmode = \"address\"\n\
              block_v4 = \"192.0.2.1\"\nblock_v6 = \"2001:db8::1\"\ncname_blocking = false\n\
              canary = false\nprivate_relay = \"block\"\n",
-            std::path::Path::new("/etc/ariadne/clients.toml"),
+            std::path::Path::new("/etc/tadoru/clients.toml"),
         )
         .expect("a checked clients file");
         live.publish(config::Snapshot::new(

@@ -1,6 +1,6 @@
 # L1 Cache
 
-Tracked in [#13](https://github.com/bitcldr/ariadne/issues/13).
+Tracked in [#13](https://github.com/bitcldr/tadoru/issues/13).
 
 ## What
 

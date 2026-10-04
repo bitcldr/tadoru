@@ -7,9 +7,9 @@ ADR-012, ADR-013, ADR-014, ADR-022, ADR-023.
 
 | Root        | Native Linux       | Docker         | Contains                                |
 | ----------- | ------------------ | -------------- | --------------------------------------- |
-| Config root | `/etc/ariadne`     | `/data/config` | Human intent. Text files you may edit.  |
-| State root  | `/var/lib/ariadne` | `/data/state`  | Machine-managed data. Do not hand-edit. |
-| Runtime     | `/run/ariadne`     | `/run/ariadne` | Unix domain sockets, PID file.          |
+| Config root | `/etc/tadoru`     | `/data/config` | Human intent. Text files you may edit.  |
+| State root  | `/var/lib/tadoru` | `/data/state`  | Machine-managed data. Do not hand-edit. |
+| Runtime     | `/run/tadoru`     | `/run/tadoru` | Unix domain sockets, PID file.          |
 
 `--data-dir=/data` is shorthand that sets both roots underneath one directory, which
 is what the Docker image uses (one volume, two subdirectories). macOS development
@@ -173,7 +173,7 @@ Rules:
 - A node in a cluster writes no `setup-token`, and redeems none, until it holds the
   cluster's accounts. A joining node holds none, so without that rule it writes a token.
   Whoever reads that token is an administrator the cluster never made. A node cut off
-  from its cluster keeps refusing. The way into that node is `ariadne accounts`, which
+  from its cluster keeps refusing. The way into that node is `tadoru accounts`, which
   runs whether or not the server runs (ADR-026).
 - `setup-token` exists only while nobody can log in. If `auth.sqlite` holds no credential, a start writes
   it at mode 0600. A start keeps a usable one from an
@@ -243,7 +243,7 @@ applies the command that carries it (ADR-023). One writer per file still holds i
 node: the node's own auth manager is the only thing that writes that node's
 `auth.sqlite`.
 
-The exception is `auth.sqlite` and two processes on one machine. `ariadne accounts` writes
+The exception is `auth.sqlite` and two processes on one machine. `tadoru accounts` writes
 it beside a running server, because an account change is a few statements and the database
 orders them: every write takes the write lock for its whole transaction, and a writer waits
 for another writer rather than failing (ADR-026). So this file has one writer at a time

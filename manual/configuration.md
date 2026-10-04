@@ -13,7 +13,7 @@ A hand edit and an API write can race, and one of the two can be lost. A save th
 between the API reading the file and replacing it overwrites what the API wrote, or the
 other way round. No rule of the file system can prevent that.
 
-`ariadne config edit` is the way round it. It edits a copy, and it sends the revision it
+`tadoru config edit` is the way round it. It edits a copy, and it sends the revision it
 started from. A change that arrives while you are typing is refused rather than
 replaced. [cli.md](cli.md) has it, and it works whether or not the server is running.
 
@@ -608,7 +608,7 @@ there answers that the name does not exist rather than reaching the root servers
 
 Your own zone wins wherever the two meet, so a zone of yours for `168.192.in-addr.arpa` replaces
 the built-in one. `localhost` is the exception. A zone of yours at `localhost`, or at any name
-under it, is refused, and loopback addresses do not make it allowed. `ariadne config validate` says
+under it, is refused, and loopback addresses do not make it allowed. `tadoru config validate` says
 so before you apply anything. Every program on every client takes that name as itself, and it takes
 every name under it the same way.
 [troubleshooting.md](troubleshooting.md) has the refusal a `localhost` zone gets.
@@ -784,7 +784,7 @@ the `until` in UTC and the `note`, such as
 No entry acts while the server does not trust its clock. A board with no clock battery starts in
 1970, and then every `until` is in the future. A broken name then fails as it does with no entry.
 The server trusts the clock once a time client sets it. It also trusts a clock later than its own
-build once `clock_grace_minutes` ends. `ariadne health` shows the state of the clock.
+build once `clock_grace_minutes` ends. `tadoru health` shows the state of the clock.
 
 | Setting                 | Default | Range                     | What it does                                          |
 | ----------------------- | ------- | ------------------------- | ----------------------------------------------------- |
@@ -797,7 +797,7 @@ build once `clock_grace_minutes` ends. `ariadne health` shows the state of the c
 `until` is a TOML date and time with an offset, such as `Z` for UTC or `+02:00`. Without an
 offset, the time names a different moment in every time zone. Each node of a cluster then ends
 the entry at a different time, so an `until` with no offset is refused. A date with no time of
-day is refused too. The server keeps the moment and not the offset. So the API and `ariadne
+day is refused too. The server keeps the moment and not the offset. So the API and `tadoru
 config show server.negative_trust_anchor` give it back in UTC, as a quoted string. The file reads
 that form as well.
 
@@ -829,7 +829,7 @@ Extended DNS Error 33, so do not write anything private in it.
 
 With `probe` on, the server asks for the SOA record of the suffix every 5 minutes. The check of
 the answer ignores every entry. When every answer validates, the entry ends before its `until`,
-and `ariadne health --json` calls it `lifted`. A server that does not answer is left out of the
+and `tadoru health --json` calls it `lifted`. A server that does not answer is left out of the
 check. The entry stays in the file, and a new
 `until` makes it act again. A new note alone does not. A restart forgets that an entry ended
 early, so the entry acts again until the first check, which runs at the start. Turn `probe` off to
@@ -968,7 +968,7 @@ private_relay = "allow"
 
 Two settings decide the names this server answers about itself. Neither name comes from a list, so
 no allow entry changes either answer. Everything that stops filtering does stop them: a `bypass`
-address, a group with `blocking = false`, and `ariadne blocking disable`. A server that filters
+address, a group with `blocking = false`, and `tadoru blocking disable`. A server that filters
 nothing must not tell Firefox that it does.
 
 A group can write either setting for itself, and the rows further down this page say so. `false`
@@ -1417,7 +1417,7 @@ reads like the name: `home-arpa` for `home.arpa`.
 
 Both files are checked together, and a zone with one of the two is refused. The records cannot
 be read without the name, because every owner in the file is read against it. So adding a zone
-is one change that carries both files, and `ariadne config validate zones/home-arpa` takes the
+is one change that carries both files, and `tadoru config validate zones/home-arpa` takes the
 directory rather than either file.
 
 Every zone change this server has not applied yet is judged together, as one change. A rename is
@@ -1501,5 +1501,5 @@ are their own operations, and they use neither `If-Match` nor an idempotency key
   and why, and which account asked.
 - A change that writes what is already there is not a change. The answer names the
   revision that already holds it, and no new revision is made. That covers a `PUT` and a
-  `PATCH` sent without an idempotency key, and `ariadne config apply`. A rollback always
+  `PATCH` sent without an idempotency key, and `tadoru config apply`. A rollback always
   makes a revision, and a request with a key is answered by that key.

@@ -1,6 +1,6 @@
 # Phase 06: Advanced Cache
 
-Milestone: [06 Advanced cache](https://github.com/bitcldr/ariadne/milestone/6).
+Milestone: [06 Advanced cache](https://github.com/bitcldr/tadoru/milestone/6).
 
 ## Goal
 

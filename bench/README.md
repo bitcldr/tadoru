@@ -19,7 +19,7 @@ is, and why.
 | `profile.sh` | A flame graph with the load beside it                                  |
 | `config/`    | Two templates: the server under test, and the upstream with the answers |
 
-`ariadne/tests/bench.rs` holds all of it to the code. Every fixture file validates through the
+`tadoru/tests/bench.rs` holds all of it to the code. Every fixture file validates through the
 configuration reader. One suffix runs through the forward, the zone and the generator. The record
 block matches what the reference page documents, and the manual page names every flag an operator
 runs.

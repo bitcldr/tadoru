@@ -1,8 +1,8 @@
-# Ariadne: Vision
+# Tadoru: Vision
 
 ## What
 
-Ariadne is a DNS (Domain Name System) and DHCP (Dynamic Host Configuration Protocol) server
+Tadoru is a DNS (Domain Name System) and DHCP (Dynamic Host Configuration Protocol) server
 written in Rust from scratch. It is inspired by
 an existing DNS server, called the reference server here, and aims for feature
 parity with it, while being faster and lighter.
@@ -34,7 +34,7 @@ parity with it, while being faster and lighter.
 
 ## What we do better than the reference server
 
-| Area                 | Reference server                  | Ariadne                                                    |
+| Area                 | Reference server                  | Tadoru                                                    |
 | -------------------- | --------------------------------- | ---------------------------------------------------------- |
 | Runtime              | .NET                              | Single static Rust binary (~10 MB, musl)                   |
 | TLS certificates     | Manual PKCS #12 files             | Built-in ACME (Let's Encrypt), including DNS-01 self-solve |

@@ -1,6 +1,6 @@
 # Persistent cache
 
-Tracked in [#57](https://github.com/bitcldr/ariadne/issues/57).
+Tracked in [#57](https://github.com/bitcldr/tadoru/issues/57).
 
 ## What
 
@@ -65,7 +65,7 @@ say.
 | The format: `cache::snapshot::encode` and `cache::snapshot::decode`         | `cache`                | Bytes in and bytes out, and no file. Only the cache can read an entry's expiry, last use and count. |
 | `Cache::write_snapshot` and `Cache::restore`                                | `cache`                | They walk the shards, and the shards are private to the crate.                                       |
 | `AnswerIdentity`, `DnsService::cache_snapshot`, `DnsService::restore_cache` | `pipeline`             | The policy lives here. It is the one place that holds the configuration and the cache generation.   |
-| The timer, the file, the write at the stop                                  | `ariadne`, the binary  | It knows the state root, and it already runs the task that samples the cache (`report_cache_size`). |
+| The timer, the file, the write at the stop                                  | `tadoru`, the binary  | It knows the state root, and it already runs the task that samples the cache (`report_cache_size`). |
 
 This is the split of the blocklist artifact (`blocklist::artifact`). The pure crate owns the
 format, and the crate with a filesystem owns the file. `cache` gains a dependency on `blake3`.
@@ -276,7 +276,7 @@ that arrives during the load gets what a cold start gives it.
   ordinary write, which removes the failure of its type. The failure is newer than the file, so it
   stays. The restored value then stands behind it as the stale answer `01-serve-stale.md` serves.
   That is the outage this feature exists for.
-- **A flush stops the restore.** The restore reads `ariadne_core::Flushes` once at its start, the
+- **A flush stops the restore.** The restore reads `tadoru_core::Flushes` once at its start, the
   counter of `04-cache-api.md`. Before it files each name, it loads the counter again. Where the
   counter moved, the restore stops and files nothing more, and it counts the rest as
   `flushed`. The flush does not wait for the restore, so a long load does not hold it back. The rest of
@@ -420,7 +420,7 @@ needs these fields and one hook from them, and nothing more:
 | `02-prefetch.md`    | `Cached::ttl` kept as the TTL an entry was stored with                                  | Its eligibility and its moment of the write both read it                      |
 | `02-prefetch.md`    | The claim kept out of the file, and the auto list empty after a restore                 | Both belong to one process. `02-prefetch.md` says so already                  |
 | `04-cache-api.md`   | A flush that asks the snapshot task for a deletion and waits for it                      | A flushed name must not come back from the file                               |
-| `04-cache-api.md`   | `ariadne cache flush --all` with no server deletes `cache/snapshot.bin` and its temporary file | This file owns the path, and the command runs under the state root's lock      |
+| `04-cache-api.md`   | `tadoru cache flush --all` with no server deletes `cache/snapshot.bin` and its temporary file | This file owns the path, and the command runs under the state root's lock      |
 
 Today none of the three adds a field that the file carries. A later field that changes what an entry
 answers is a new field of the value block, and a new version.
@@ -563,12 +563,12 @@ ownership table gains a row: `cache/snapshot.bin`, written by the snapshot task 
       journal files the mode of the database.
 - [x] The five metrics in `cache::telemetry`.
 - [x] The stale rules of the restore (waits on `StaleLimits` from `01-serve-stale.md`).
-- [x] The restore stopping on `ariadne_core::Flushes`: `DnsService::restore_cache` reads the count
+- [x] The restore stopping on `tadoru_core::Flushes`: `DnsService::restore_cache` reads the count
       at its start, and stops before the next name where a flush ran since.
 - [x] The deletion after a flush: a `Delete` job of the snapshot task, which the flush route of
       `04-cache-api.md` waits for before it answers.
 - [x] The fuzz target `snapshot_decode` in `crates/cache/fuzz/`, with the seeds written by the
-      encoder: `ARIADNE_WRITE_FUZZ_SEEDS=1 cargo test -p cache seeds`.
+      encoder: `TADORU_WRITE_FUZZ_SEEDS=1 cargo test -p cache seeds`.
 - [x] The fuzz target restoring each accepted name into a small cache and finding every value
       there, with `Cache::restore`.
 - [x] `crates/cache/tests/regressions.rs`, which replays `fuzz/regressions/snapshot_decode/`.

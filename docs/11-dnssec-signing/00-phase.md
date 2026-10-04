@@ -1,14 +1,14 @@
 # Phase 11: DNSSEC Signing
 
-Milestone: [11 DNSSEC signing](https://github.com/bitcldr/ariadne/milestone/11).
+Milestone: [11 DNSSEC signing](https://github.com/bitcldr/tadoru/milestone/11).
 
 ## Goal
 
-Zones hosted on Ariadne are signed and validate publicly.
+Zones hosted on Tadoru are signed and validate publicly.
 
 ## Exit criteria
 
-- A zone signed by Ariadne validates via external checkers (DNSViz, delv) with RSA,
+- A zone signed by Tadoru validates via external checkers (DNSViz, delv) with RSA,
   ECDSA, and EdDSA keys.
 - NSEC and NSEC3 (with RFC 9276 parameters) both supported.
 - A ZSK (Zone Signing Key) rollover completes without validation failures.

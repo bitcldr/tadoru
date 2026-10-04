@@ -1,6 +1,6 @@
 # Client Identity
 
-Tracked in [#36](https://github.com/bitcldr/ariadne/issues/36).
+Tracked in [#36](https://github.com/bitcldr/tadoru/issues/36).
 
 ## What
 

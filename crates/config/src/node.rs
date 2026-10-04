@@ -123,17 +123,17 @@ pub struct Node {
     http_listen: Vec<SocketAddr>,
     http_socket: bool,
     http_path: String,
-    http_trust: Vec<ariadne_core::IpNet>,
+    http_trust: Vec<tadoru_core::IpNet>,
     http_client_header: String,
     quic_listen: Vec<SocketAddr>,
     http3_listen: Vec<SocketAddr>,
     quic_idle_timeout_seconds: u32,
     quic_max_streams: u32,
     quic_backlog: u32,
-    recursion: ariadne_core::Recursion,
-    encrypted_recursion: ariadne_core::Recursion,
-    rate_bypass: Vec<ariadne_core::IpNet>,
-    ecs_trust: Vec<ariadne_core::IpNet>,
+    recursion: tadoru_core::Recursion,
+    encrypted_recursion: tadoru_core::Recursion,
+    rate_bypass: Vec<tadoru_core::IpNet>,
+    ecs_trust: Vec<tadoru_core::IpNet>,
     metrics_listen: Option<SocketAddr>,
     api_listen: Option<SocketAddr>,
     udp_workers: Workers,
@@ -227,7 +227,7 @@ impl Node {
     }
 
     /// The proxies whose client header the server believes.
-    pub fn http_trust(&self) -> &[ariadne_core::IpNet] {
+    pub fn http_trust(&self) -> &[tadoru_core::IpNet] {
         &self.http_trust
     }
 
@@ -268,7 +268,7 @@ impl Node {
     /// It replaces [`Node::recursion`] for those queries alone. A separate list keeps an open
     /// encrypted listener from opening the plain ones, where a forged source address turns an
     /// open resolver into a reflector (`08-encrypted-transports/01-dot.md`).
-    pub fn encrypted_recursion(&self) -> &ariadne_core::Recursion {
+    pub fn encrypted_recursion(&self) -> &tadoru_core::Recursion {
         &self.encrypted_recursion
     }
 
@@ -278,7 +278,7 @@ impl Node {
     /// plugged into. A query that needs work done on a client's behalf, from the cache or from
     /// upstream, is answered REFUSED for a client outside this list
     /// (`04-blocking-and-first-deploy/11-first-deploy-safety.md`).
-    pub fn recursion(&self) -> &ariadne_core::Recursion {
+    pub fn recursion(&self) -> &tadoru_core::Recursion {
         &self.recursion
     }
 
@@ -286,14 +286,14 @@ impl Node {
     ///
     /// Node-local for the reason the recursion list is: it names machines on the networks this
     /// server is plugged into.
-    pub fn rate_bypass(&self) -> &[ariadne_core::IpNet] {
+    pub fn rate_bypass(&self) -> &[tadoru_core::IpNet] {
         &self.rate_bypass
     }
 
     /// The senders whose EDNS Client Subnet option is honoured (`05-recursive-resolver/08-ecs.md`).
     ///
     /// Node-local for the reason the recursion list is: it names this machine's own neighbours.
-    pub fn ecs_trust(&self) -> &[ariadne_core::IpNet] {
+    pub fn ecs_trust(&self) -> &[tadoru_core::IpNet] {
         &self.ecs_trust
     }
 
@@ -323,8 +323,8 @@ impl Node {
     /// either way. Zero is the file's way of writing "one per core".
     ///
     /// Public because each worker is one socket and one descriptor, so the
-    /// descriptor limit in `packaging/ariadne.service` has to allow the top of
-    /// this range per listening address (`ariadne/tests/packaging.rs`).
+    /// descriptor limit in `packaging/tadoru.service` has to allow the top of
+    /// this range per listening address (`tadoru/tests/packaging.rs`).
     pub const WORKERS: (u32, u32) = (0, 256);
 
     /// Minutes between two writes of the cache snapshot. A day at the top, and zero is off.
@@ -597,12 +597,12 @@ impl Node {
         let recursion = match raw.allow_recursion {
             None => defaults.recursion,
             Some(entries) => {
-                ariadne_core::Recursion::of(client_ranges(file, "allow_recursion", &entries)?)
+                tadoru_core::Recursion::of(client_ranges(file, "allow_recursion", &entries)?)
             }
         };
         let encrypted_recursion = match raw.encrypted_allow_recursion {
             None => defaults.encrypted_recursion,
-            Some(entries) => ariadne_core::Recursion::of(client_ranges(
+            Some(entries) => tadoru_core::Recursion::of(client_ranges(
                 file,
                 "encrypted_allow_recursion",
                 &entries,
@@ -786,10 +786,10 @@ impl Default for Node {
             quic_max_streams: 100,
             quic_backlog: 256,
             // Loopback and the private ranges, which is the house and nothing outside it.
-            recursion: ariadne_core::Recursion::default(),
+            recursion: tadoru_core::Recursion::default(),
             // The same as the plain list. Opening it to a phone outside the house is a decision,
             // so the default does not make it.
-            encrypted_recursion: ariadne_core::Recursion::default(),
+            encrypted_recursion: tadoru_core::Recursion::default(),
             rate_bypass: Vec::new(),
             ecs_trust: Vec::new(),
             metrics_listen: Some(SocketAddr::from(([127, 0, 0, 1], 9153))),
@@ -1176,7 +1176,7 @@ fn client_ranges(
     file: &Path,
     setting: &str,
     entries: &[String],
-) -> Result<Vec<ariadne_core::IpNet>, ConfigError> {
+) -> Result<Vec<tadoru_core::IpNet>, ConfigError> {
     if entries.len() > MAX_ALLOW_RECURSION {
         return Err(ConfigError::invalid(
             file,
@@ -1187,9 +1187,9 @@ fn client_ranges(
             ),
         ));
     }
-    let mut ranges: Vec<ariadne_core::IpNet> = Vec::with_capacity(entries.len());
+    let mut ranges: Vec<tadoru_core::IpNet> = Vec::with_capacity(entries.len());
     for entry in entries {
-        let range = ariadne_core::IpNet::parse(entry).ok_or_else(|| {
+        let range = tadoru_core::IpNet::parse(entry).ok_or_else(|| {
             ConfigError::invalid(
                 file,
                 setting,
@@ -1359,8 +1359,8 @@ mod tests {
     }
 
     const CERTIFICATE: &str = r#"
-        tls_certificate_file = "/etc/ariadne/tls/chain.pem"
-        tls_private_key_file = "/etc/ariadne/tls/key.pem"
+        tls_certificate_file = "/etc/tadoru/tls/chain.pem"
+        tls_private_key_file = "/etc/tadoru/tls/key.pem"
     "#;
 
     /// A TLS address with its two files reaches the domain type, and a missing port is 853.
@@ -1378,8 +1378,8 @@ mod tests {
             ]
         );
         let files = node.tls_files().unwrap();
-        assert_eq!(files.certificate(), Path::new("/etc/ariadne/tls/chain.pem"));
-        assert_eq!(files.private_key(), Path::new("/etc/ariadne/tls/key.pem"));
+        assert_eq!(files.certificate(), Path::new("/etc/tadoru/tls/chain.pem"));
+        assert_eq!(files.private_key(), Path::new("/etc/tadoru/tls/key.pem"));
         assert!(parse("").unwrap().tls_listen().is_empty());
         assert!(parse("").unwrap().tls_files().is_none());
     }
@@ -1473,24 +1473,24 @@ mod tests {
             assert!(error.to_string().contains(words), "{text}: {error}");
         };
         refused(
-            r#"tls_certificate_file = "/etc/ariadne/tls/chain.pem""#,
+            r#"tls_certificate_file = "/etc/tadoru/tls/chain.pem""#,
             "tls_private_key_file",
         );
         refused(
-            r#"tls_private_key_file = "/etc/ariadne/tls/key.pem""#,
+            r#"tls_private_key_file = "/etc/tadoru/tls/key.pem""#,
             "tls_certificate_file",
         );
         refused(r#"tls_listen = ["192.168.1.2"]"#, "needs a certificate");
         refused(
             r#"
             tls_certificate_file = "chain.pem"
-            tls_private_key_file = "/etc/ariadne/tls/key.pem"
+            tls_private_key_file = "/etc/tadoru/tls/key.pem"
             "#,
             "not an absolute path",
         );
         let error = parse(
             r#"
-            tls_certificate_file = "/etc/ariadne/tls/chain.pem"
+            tls_certificate_file = "/etc/tadoru/tls/chain.pem"
             tls_private_key_file = "key.pem"
             "#,
         )
@@ -1782,7 +1782,7 @@ mod tests {
         let node = parse("").unwrap();
         assert_eq!(
             node.recursion().allowed().len(),
-            ariadne_core::Recursion::DEFAULTS.len()
+            tadoru_core::Recursion::DEFAULTS.len()
         );
         assert!(node.recursion().allows("192.168.1.10".parse().unwrap()));
         assert!(node.recursion().allows("127.0.0.1".parse().unwrap()));

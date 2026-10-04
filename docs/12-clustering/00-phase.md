@@ -1,10 +1,10 @@
 # Phase 12: Clustering
 
-Milestone: [12 Clustering](https://github.com/bitcldr/ariadne/milestone/12).
+Milestone: [12 Clustering](https://github.com/bitcldr/tadoru/milestone/12).
 
 ## Goal
 
-Two or more Ariadne nodes behave as one server: shared configuration, independent
+Two or more Tadoru nodes behave as one server: shared configuration, independent
 caches, fast purge propagation.
 
 ## Exit criteria

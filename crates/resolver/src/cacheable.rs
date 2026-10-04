@@ -16,8 +16,8 @@
 //!
 //! See `docs/02-forwarder-and-cache/02-l1-cache.md`.
 
-use ariadne_core::{Denial, NegativeAnswer, RecordSet};
 use dns_proto::{Class, Message, Name, Question, RData, Rcode, Record, RecordType, Ttl};
+use tadoru_core::{Denial, NegativeAnswer, RecordSet};
 
 /// The longest alias chain a reply may contain.
 ///

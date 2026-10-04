@@ -115,7 +115,7 @@ pub struct Walk {
     /// The count of flushes this resolution started under, where the walk is given the count
     /// (`06-advanced-cache/04-cache-api.md`). A write the walk makes after the count moved is
     /// dropped.
-    seen: Option<ariadne_core::Seen>,
+    seen: Option<tadoru_core::Seen>,
 }
 
 impl Walk {
@@ -134,13 +134,13 @@ impl Walk {
 
     /// The same, started under the count of flushes `seen`.
     #[must_use]
-    pub fn seeing(mut self, seen: Option<ariadne_core::Seen>) -> Self {
+    pub fn seeing(mut self, seen: Option<tadoru_core::Seen>) -> Self {
         self.seen = seen;
         self
     }
 
     /// The count of flushes this resolution started under.
-    pub fn seen(&self) -> Option<ariadne_core::Seen> {
+    pub fn seen(&self) -> Option<tadoru_core::Seen> {
         self.seen
     }
 

@@ -1,6 +1,6 @@
 # Upstream Client
 
-Tracked in [#12](https://github.com/bitcldr/ariadne/issues/12).
+Tracked in [#12](https://github.com/bitcldr/tadoru/issues/12).
 
 ## What
 
@@ -12,7 +12,7 @@ crate.
 
 ## Why
 
-Until this exists, Ariadne answers from one compiled-in record. With it, the
+Until this exists, Tadoru answers from one compiled-in record. With it, the
 server answers the public internet by asking someone who already knows.
 
 It is also the first code that trusts bytes from a machine we did not choose.

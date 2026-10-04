@@ -1,6 +1,6 @@
 # Negative Caching
 
-Tracked in [#14](https://github.com/bitcldr/ariadne/issues/14).
+Tracked in [#14](https://github.com/bitcldr/tadoru/issues/14).
 
 ## What
 

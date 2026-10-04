@@ -94,7 +94,7 @@ The routes take the account's identifier rather than its name, because a name mo
 identifier never does. `GET /api/accounts` answers with both, so a person works by name and
 a program works by identifier.
 
-Or use `ariadne accounts`, which works whether or not the server is running.
+Or use `tadoru accounts`, which works whether or not the server is running.
 [cli.md](cli.md) has every subcommand and flag.
 
 ## Locked out
@@ -103,7 +103,7 @@ The last administrator who can log in is not demoted, not removed, and not left 
 usable password. There is no file to repair that from.
 
 If you are locked out anyway, there are two ways back. Use
-`ariadne accounts password <name> --password-file ./passphrase`, which needs no current
+`tadoru accounts password <name> --password-file ./passphrase`, which needs no current
 password, no credential, and no stopped server. Or, for a server nobody can administer at
 all, let a start write a setup token and redeem it.
 

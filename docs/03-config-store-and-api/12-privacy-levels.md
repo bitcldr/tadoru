@@ -1,6 +1,6 @@
 # Privacy Levels
 
-Tracked in [#29](https://github.com/bitcldr/ariadne/issues/29).
+Tracked in [#29](https://github.com/bitcldr/tadoru/issues/29).
 
 ## What
 

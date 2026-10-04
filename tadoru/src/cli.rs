@@ -1,4 +1,4 @@
-//! `ariadne config`: changing the configuration from a shell.
+//! `tadoru config`: changing the configuration from a shell.
 //!
 //! Editing the file directly works, and the watcher notices
 //! (`05-file-watcher.md`). These subcommands remove two costs of doing that. A
@@ -19,7 +19,7 @@ use std::path::{Path, PathBuf};
 use clap::Subcommand;
 use config::{ConfigManager, Owner, Payload, Roots};
 
-/// What `ariadne config` can do.
+/// What `tadoru config` can do.
 #[derive(Debug, Clone, Subcommand)]
 pub enum ConfigCommand {
     /// Check a file and say what is wrong, changing nothing.
@@ -29,8 +29,8 @@ pub enum ConfigCommand {
         /// Its name decides how it is read, so a copy has to keep the name:
         /// `server.toml`, not `server.toml.new`. A bare name that is not in the
         /// current directory is looked for in the config root, which is what makes
-        /// `ariadne config validate server.toml` mean the same file as
-        /// `ariadne config edit server.toml`.
+        /// `tadoru config validate server.toml` mean the same file as
+        /// `tadoru config edit server.toml`.
         file: PathBuf,
         /// Print the outcome as JSON, for a script.
         #[arg(long)]
@@ -69,7 +69,7 @@ pub enum ConfigCommand {
 
 // The design is `04-blocking-and-first-deploy/01-blocklist-engine.md`. The doc comments below
 // are what `--help` prints, so they carry no citation.
-/// What `ariadne blocklist` can do.
+/// What `tadoru blocklist` can do.
 ///
 /// An operator arriving from another server has a file of names, and typing them into TOML is
 /// not a migration. These two commands are the file and the configuration, in both directions.
@@ -157,7 +157,7 @@ impl Place {
     }
 }
 
-/// What `ariadne blocking` can do.
+/// What `tadoru blocking` can do.
 ///
 /// The switch is runtime state rather than configuration (`04-blocking-and-first-deploy/04-blocking-responses.md`).
 /// It lives in the memory of a running server, so none of these has an offline form: a server
@@ -268,7 +268,7 @@ pub fn archive(command: ArchiveCommand, roots: &Roots, version: &str) -> std::pr
     match outcome {
         Outcome::Done => std::process::ExitCode::SUCCESS,
         Outcome::Failed(problem) => {
-            eprintln!("ariadne: {problem}");
+            eprintln!("tadoru: {problem}");
             std::process::ExitCode::FAILURE
         }
         Outcome::FailedQuietly => std::process::ExitCode::FAILURE,
@@ -360,7 +360,7 @@ fn backup(
     let passphrase = read_passphrase(passphrase_file)?;
     let archive = output.unwrap_or_else(|| {
         PathBuf::from(format!(
-            "ariadne-backup-{}.tar.gz",
+            "tadoru-backup-{}.tar.gz",
             state::backup::stamp(state::backup::now())
         ))
     });
@@ -964,7 +964,7 @@ fn verifiable(staged_state: &Path) -> Result<(), String> {
 ///
 /// From a file rather than from an argument, because an argument is in the process
 /// list and in the shell's history.
-fn read_passphrase(file: Option<&Path>) -> Result<Option<ariadne_core::Secret>, String> {
+fn read_passphrase(file: Option<&Path>) -> Result<Option<tadoru_core::Secret>, String> {
     let Some(file) = file else {
         return Ok(None);
     };
@@ -974,7 +974,7 @@ fn read_passphrase(file: Option<&Path>) -> Result<Option<ariadne_core::Secret>, 
     if text.is_empty() {
         return Err(format!("{} is empty", file.display()));
     }
-    Ok(Some(ariadne_core::Secret::new(text)))
+    Ok(Some(tadoru_core::Secret::new(text)))
 }
 
 /// What a subcommand did, as a process exit code.
@@ -1008,14 +1008,14 @@ pub fn run(command: ConfigCommand, roots: &Roots) -> std::process::ExitCode {
     match outcome {
         Outcome::Done => std::process::ExitCode::SUCCESS,
         Outcome::Failed(problem) => {
-            eprintln!("ariadne config: {problem}");
+            eprintln!("tadoru config: {problem}");
             std::process::ExitCode::FAILURE
         }
         Outcome::FailedQuietly => std::process::ExitCode::FAILURE,
     }
 }
 
-/// Run one `ariadne blocklist` command.
+/// Run one `tadoru blocklist` command.
 pub fn blocklist(command: BlocklistCommand, roots: &Roots) -> std::process::ExitCode {
     let outcome = match command {
         BlocklistCommand::Import { which, file } => import(roots, which, &file),
@@ -1027,7 +1027,7 @@ pub fn blocklist(command: BlocklistCommand, roots: &Roots) -> std::process::Exit
     match outcome {
         Ok(()) => std::process::ExitCode::SUCCESS,
         Err(problem) => {
-            eprintln!("ariadne blocklist: {problem}");
+            eprintln!("tadoru blocklist: {problem}");
             std::process::ExitCode::FAILURE
         }
     }
@@ -1049,7 +1049,7 @@ pub fn blocking(command: BlockingCommand, roots: &Roots) -> std::process::ExitCo
     match outcome {
         Ok(()) => std::process::ExitCode::SUCCESS,
         Err(problem) => {
-            eprintln!("ariadne blocking: {problem}");
+            eprintln!("tadoru blocking: {problem}");
             std::process::ExitCode::FAILURE
         }
     }
@@ -1098,7 +1098,7 @@ pub fn cache(command: CacheCommand, roots: &Roots) -> std::process::ExitCode {
     match outcome {
         Ok(()) => std::process::ExitCode::SUCCESS,
         Err(problem) => {
-            eprintln!("ariadne cache: {problem}");
+            eprintln!("tadoru cache: {problem}");
             std::process::ExitCode::FAILURE
         }
     }
@@ -1351,7 +1351,7 @@ pub fn health(roots: &Roots, json: bool) -> std::process::ExitCode {
             std::process::ExitCode::SUCCESS
         }
         Err(problem) => {
-            eprintln!("ariadne: {problem}");
+            eprintln!("tadoru: {problem}");
             std::process::ExitCode::FAILURE
         }
     }
@@ -1445,7 +1445,7 @@ fn reported(report: Result<String, String>) -> std::process::ExitCode {
             std::process::ExitCode::SUCCESS
         }
         Err(problem) => {
-            eprintln!("ariadne regex-test: {problem}");
+            eprintln!("tadoru regex-test: {problem}");
             std::process::ExitCode::FAILURE
         }
     }
@@ -1471,7 +1471,7 @@ fn one_pattern(words: &[String], qtype: &str, invert: bool) -> Result<String, St
     // compile below says only that a program would not build.
     rule.check()
         .map_err(|problem| format!("{pattern} is not a rule this server can use: {problem}"))?;
-    let group = ariadne_core::GroupName::default_group();
+    let group = tadoru_core::GroupName::default_group();
     let refuse = |problem: blocklist::BlocklistError| {
         format!("{pattern} is not a rule this server can use: {problem}")
     };
@@ -1648,20 +1648,20 @@ fn answer_for(
         .mode
         .or(group.blocked)
         .unwrap_or_else(|| blocking.blocked());
-    if answer == ariadne_core::Blocked::NxDomain {
+    if answer == tadoru_core::Blocked::NxDomain {
         return String::from("NXDOMAIN");
     }
     // The addresses per family, the way `pipeline` reads the mode. `Blocked::v4` is not this:
     // `zero` answers the null address and reports no address of its own.
     let (four, six) = match answer {
-        ariadne_core::Blocked::Zero => (
+        tadoru_core::Blocked::Zero => (
             Some(std::net::Ipv4Addr::UNSPECIFIED.to_string()),
             Some(std::net::Ipv6Addr::UNSPECIFIED.to_string()),
         ),
-        ariadne_core::Blocked::NoData | ariadne_core::Blocked::NxDomain => (None, None),
-        ariadne_core::Blocked::V4(four) => (Some(four.to_string()), None),
-        ariadne_core::Blocked::V6(six) => (None, Some(six.to_string())),
-        ariadne_core::Blocked::Both(four, six) => (Some(four.to_string()), Some(six.to_string())),
+        tadoru_core::Blocked::NoData | tadoru_core::Blocked::NxDomain => (None, None),
+        tadoru_core::Blocked::V4(four) => (Some(four.to_string()), None),
+        tadoru_core::Blocked::V6(six) => (None, Some(six.to_string())),
+        tadoru_core::Blocked::Both(four, six) => (Some(four.to_string()), Some(six.to_string())),
     };
     let empty = String::from("an empty answer, which is NOERROR and no records");
     match qtype {
@@ -1810,7 +1810,7 @@ fn status(roots: &Roots, only: Option<&str>) -> Result<(), String> {
         match only {
             Some(named) => {
                 return Err(format!(
-                    "the configuration names no list called {named}. `ariadne blocklist status` \
+                    "the configuration names no list called {named}. `tadoru blocklist status` \
                      lists the ones it does"
                 ));
             }
@@ -2099,7 +2099,7 @@ fn say_unreadable(roots: &Roots) {
         .join(blocklist_sources::ATTEMPTS);
     if records.exists() && blocklist_sources::recorded(&roots.state.path).is_empty() {
         eprintln!(
-            "ariadne blocklist: {} is there and holds no record this build can read. What each \
+            "tadoru blocklist: {} is there and holds no record this build can read. What each \
              list is serving is still right below; when it was last read is not",
             records.display()
         );
@@ -2152,7 +2152,7 @@ fn pass_over(roots: &Roots, source: &str, accept: Option<&str>) -> Result<(), St
         && blocklist::Checksum::parse(checksum).is_none()
     {
         return Err(format!(
-            "{checksum} is not a checksum. `ariadne blocklist status` shows the one this list \
+            "{checksum} is not a checksum. `tadoru blocklist status` shows the one this list \
              refused, which is 64 hexadecimal characters"
         ));
     }
@@ -2206,7 +2206,7 @@ fn pass_over_offline(
     let blocking = configured(roots)?;
     if !blocking.sources().iter().any(|source| source.id() == id) {
         return Err(format!(
-            "the configuration names no list called {}. `ariadne blocklist status` lists the ones \
+            "the configuration names no list called {}. `tadoru blocklist status` lists the ones \
              it does",
             id.as_str()
         ));
@@ -2232,7 +2232,7 @@ fn pass_over_offline(
         Ok(fetcher) => Some(fetcher),
         Err(why) => {
             eprintln!(
-                "ariadne blocklist: nothing can be fetched over https here: {why}. A list with a \
+                "tadoru blocklist: nothing can be fetched over https here: {why}. A list with a \
                  path is still read"
             );
             None
@@ -2294,14 +2294,14 @@ fn say_attempt(id: &blocklist::SourceId, attempt: &blocklist::record::Attempt) {
     if let Some(refused) = attempt.refused {
         println!("  refused  {refused}");
         println!(
-            "           `ariadne blocklist accept {} --checksum {refused}` serves it",
+            "           `tadoru blocklist accept {} --checksum {refused}` serves it",
             id.as_str()
         );
     }
     if !attempt.stored {
         println!("  note     the content is not on disk, so a start will read it again");
     }
-    println!("  read     `ariadne blocklist status` says what it is serving now");
+    println!("  read     `tadoru blocklist status` says what it is serving now");
 }
 
 /// What a pass says when it holds neither the socket nor the lock.
@@ -2384,8 +2384,8 @@ fn import(roots: &Roots, which: Place, from: &str) -> Result<(), String> {
     {
         return Err(format!(
             "{} is not what revision {} of the configuration holds, so this cannot tell which \
-             one you mean. Nothing was imported. Run `ariadne config apply {}` to make the file \
-             the configuration, or `ariadne config show` to see what is running",
+             one you mean. Nothing was imported. Run `tadoru config apply {}` to make the file \
+             the configuration, or `tadoru config show` to see what is running",
             file.display(),
             manager
                 .generations()
@@ -2876,9 +2876,9 @@ fn rules_in(body: &[u8], from: &str) -> Result<Vec<Pattern>, String> {
                     // `zero`: `zero` answers the null address for A and AAAA, and NODATA
                     // answers no records at all (`04-blocking-responses.md`).
                     if value.eq_ignore_ascii_case("NXDOMAIN") {
-                        rule.mode = Some(ariadne_core::Blocked::NxDomain);
+                        rule.mode = Some(tadoru_core::Blocked::NxDomain);
                     } else if value.eq_ignore_ascii_case("NODATA") {
-                        rule.mode = Some(ariadne_core::Blocked::NoData);
+                        rule.mode = Some(tadoru_core::Blocked::NoData);
                     } else if value.eq_ignore_ascii_case("IP") {
                         address = true;
                     } else {
@@ -3423,7 +3423,7 @@ fn said(name: &str, before: Option<&str>, answer: &crate::socket::Answer) -> Res
     let Some(revision) = revision_of(&answer.body) else {
         return Err(format!(
             "the server answered {} and said nothing about a revision, so this cannot \
-             say whether the change was applied. `ariadne config show` says what is \
+             say whether the change was applied. `tadoru config show` says what is \
              running: {}",
             answer.status,
             answer.body.trim()
@@ -3488,8 +3488,8 @@ fn read_submission(from: &str, as_file: Option<&str>) -> Result<(String, String)
 ///
 /// An absolute path is a path. A relative one that is not in the current directory is read
 /// from the config root, which is what `edit` and `show` already mean by a name. Typing
-/// `ariadne config validate server.toml` outside the config root used to answer "No such
-/// file or directory" while `ariadne config edit server.toml` worked. Found by the
+/// `tadoru config validate server.toml` outside the config root used to answer "No such
+/// file or directory" while `tadoru config edit server.toml` worked. Found by the
 /// maintainer.
 fn found(file: &Path, roots: &Roots) -> Result<PathBuf, String> {
     match std::fs::symlink_metadata(file) {
@@ -4677,15 +4677,15 @@ mod tests {
         assert!(!rules[0].invert);
 
         assert_eq!(rules[1].qtype, Some(vec![blocklist::RecordType::AAAA]));
-        assert_eq!(rules[2].mode, Some(ariadne_core::Blocked::NxDomain));
-        assert_eq!(rules[3].mode, Some(ariadne_core::Blocked::NoData));
+        assert_eq!(rules[2].mode, Some(tadoru_core::Blocked::NxDomain));
+        assert_eq!(rules[3].mode, Some(tadoru_core::Blocked::NoData));
 
         // `reply=IP` names no address, so the address is the one the file already answers
         // with. A rule with `mode = "address"` and no address of its own is refused by the
         // configuration check, so the mode alone cannot be written.
         assert_eq!(
             rules[4].mode,
-            Some(ariadne_core::Blocked::V4(std::net::Ipv4Addr::new(
+            Some(tadoru_core::Blocked::V4(std::net::Ipv4Addr::new(
                 10, 0, 0, 1
             )))
         );
@@ -5648,8 +5648,8 @@ mod tests {
 
     /// A bare name means the config file of that name, the same as `edit` means.
     ///
-    /// `ariadne config validate server.toml` outside the config root used to answer "No
-    /// such file or directory" while `ariadne config edit server.toml` worked. Found by
+    /// `tadoru config validate server.toml` outside the config root used to answer "No
+    /// such file or directory" while `tadoru config edit server.toml` worked. Found by
     /// the maintainer.
     #[test]
     fn validate_takes_a_name_as_well_as_a_path() {

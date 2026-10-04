@@ -1,7 +1,7 @@
 # Test Services
 
 Public services that test a resolver from outside, beside the tests in `cargo test`. Each entry
-says what the service holds, which part of Ariadne it checks, and when to use it.
+says what the service holds, which part of Tadoru it checks, and when to use it.
 
 ## dnstest.dev
 
@@ -14,7 +14,7 @@ DNSSEC algorithm 13, and the Module-Lattice-Based Digital Signature Algorithm (M
 [FIPS 204](https://csrc.nist.gov/pubs/fips/204/final), a post-quantum algorithm. The rollover
 check asks about KSK-2024, the new key signing key (KSK) of the root zone.
 
-| Zones or check                           | What it holds                                                        | Part of Ariadne                     |
+| Zones or check                           | What it holds                                                        | Part of Tadoru                     |
 | ---------------------------------------- | -------------------------------------------------------------------- | ----------------------------------- |
 | Algorithm 13 (ECDSA P-256) zones         | A valid zone, and zones with a bad signature, an expired signature or a broken key | `07-dnssec-validation/02-signature-validation.md` |
 | ML-DSA-44 zones                          | A post-quantum algorithm: valid and broken zones, zones with two algorithms, and upgrade and downgrade cases | `07-dnssec-validation/02-signature-validation.md`, the part on an algorithm this server does not support |

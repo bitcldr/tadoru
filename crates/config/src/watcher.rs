@@ -18,7 +18,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Duration;
 
-use ariadne_core::{ChangeOrigin, CommandId};
+use tadoru_core::{ChangeOrigin, CommandId};
 
 use crate::command::{Command, CommandError, CommandOutcome, ConfigManager, Payload};
 use crate::projected::{Projection, Record};

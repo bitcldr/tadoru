@@ -1,6 +1,6 @@
 # First Deploy Safety
 
-Tracked in [#42](https://github.com/bitcldr/ariadne/issues/42).
+Tracked in [#42](https://github.com/bitcldr/tadoru/issues/42).
 
 ## What
 
@@ -554,7 +554,7 @@ every name the map missed.
 
 Three refusals guard `localhost`, at three levels, and an operator meets the outermost one.
 `config::zones::validate_meta` refuses a `name` in `zone.toml` that is `localhost` or a name under
-it. That is where the name is read, so `ariadne config validate` on one directory refuses it as well
+it. That is where the name is read, so `tadoru config validate` on one directory refuses it as well
 as the write path does. Review found that call passing a zone the write path then refused, because
 the set was the only place that asked.
 
@@ -614,7 +614,7 @@ as its type. An address record outside class IN is useless to every resolver, an
 to one. The second asked for the next upstream after a private answer, rather than a refusal. A
 refusal is the fail-closed choice, and SERVFAIL leaves the client free to ask again. The third asked
 the reload to set the cache limits before it publishes the policy. That window is `commit` in
-`ariadne/src/main.rs`, it predates this rule, and it belongs to whoever changes that order. The
+`tadoru/src/main.rs`, it predates this rule, and it belongs to whoever changes that order. The
 fourth asked the configuration reader to reject a duplicate name in `rebind_allow` and to sort the
 list. Both are harmless now the generation reads the meaning of the change rather than the text of
 it.
@@ -730,7 +730,7 @@ it.
       outside the apex, whatever the shape is, so a caller that reaches past `Zones::covering` gets
       the same answer the query path gets.
 - [x] A zone at `localhost` refused where the name is read, in `config::zones::validate_meta`, so
-      `ariadne config validate` on one zone directory refuses what the write path refuses. The
+      `tadoru config validate` on one zone directory refuses what the write path refuses. The
       message names `zone.toml` and the `name` setting.
 - [x] NXDOMAIN at the apex, for all four names that resolve nowhere. `test`, `invalid`, `local` and
       `onion` answer NXDOMAIN for every question, their own apexes included, and `Shape::Nothing` is
@@ -800,7 +800,7 @@ it.
       assertion in `crates/zone/benches/covering.rs`. It exists because review said a benchmark that
       compares two implementations without one compares two different questions.
 - [x] `dns_refused_total{reason}` as a counter, so an operator sees a scan rather than guessing.
-      The name is `dns_refused_total` rather than `ariadne_refused_total`: every metric here reads
+      The name is `dns_refused_total` rather than `tadoru_refused_total`: every metric here reads
       `dns_*`, because the prefix names the domain rather than this program
       (`01-wire-format-and-transports/09-observability-skeleton.md`). Two reasons: `recursion`
       and `rebinding`. One counter covers both, although the second answers SERVFAIL rather than

@@ -15,7 +15,7 @@ COPY . .
 ARG SOURCE_DATE_EPOCH
 # `--locked` so the image builds the dependency versions this repository tested, rather than
 # whatever is newest on the day somebody builds it.
-RUN cargo build --release --locked --bin ariadne
+RUN cargo build --release --locked --bin tadoru
 # The right to bind port 53, carried by the binary itself (ADR-062). Docker gives a capability to
 # root alone and never as an ambient one, so `--cap-add NET_BIND_SERVICE` does not reach uid 65532,
 # and on host networking the host's limit of port 1024 applies. A file capability is raised at
@@ -24,21 +24,21 @@ RUN cargo build --release --locked --bin ariadne
 # Found by the packaging workflow, which had never passed its port 53 step.
 RUN apt-get update \
  && apt-get install -y --no-install-recommends libcap2-bin \
- && setcap cap_net_bind_service=+ep target/release/ariadne \
- && getcap target/release/ariadne
+ && setcap cap_net_bind_service=+ep target/release/tadoru \
+ && getcap target/release/tadoru
 # Two directories, made here because the final stage has no shell to make them with. The `COPY`
 # lines below carry them across with their owner.
 #
 # Without the first one the volume belongs to root, uid 65532 cannot write in it, and the first
 # start stops at `/data/config/bootstrap.toml: Permission denied (os error 13)`. Found by running
 # the image.
-RUN mkdir -p /seed/data /seed/run/ariadne
+RUN mkdir -p /seed/data /seed/run/tadoru
 
 FROM gcr.io/distroless/cc-debian12
 # `cc` rather than `scratch`, because the binary links the system C library for name resolution and
 # time. A static musl build fits `scratch` and changes how the allocator behaves, which is a
 # measurement for the benchmark harness rather than a default.
-COPY --from=build /src/target/release/ariadne /usr/bin/ariadne
+COPY --from=build /src/target/release/tadoru /usr/bin/tadoru
 
 # One volume, holding the config root and the state root. `--data-dir /data` is the shorthand the
 # storage layout defines for exactly this: /data/config and /data/state.
@@ -48,7 +48,7 @@ COPY --from=build /src/target/release/ariadne /usr/bin/ariadne
 COPY --from=build --chown=65532:65532 /seed/data /data
 VOLUME ["/data"]
 
-# The runtime directory, which holds the management socket that `ariadne health` reads. It is the
+# The runtime directory, which holds the management socket that `tadoru health` reads. It is the
 # Linux default, so no flag names it, and shipping it owned by 65532 is what lets an unprivileged
 # user have it. The server creates a runtime directory that is not there, and uid 65532 cannot
 # create one under /run.
@@ -57,7 +57,7 @@ VOLUME ["/data"]
 # the container that made it. And a bind mount is often a filesystem that cannot hold a socket at
 # all: a mount from macOS answers `the management API failed: Invalid argument (os error 22)`. The
 # container's own layer holds one anywhere. Found by running the image.
-COPY --from=build --chown=65532:65532 /seed/run/ariadne /run/ariadne
+COPY --from=build --chown=65532:65532 /seed/run/tadoru /run/tadoru
 
 # A number rather than a name, because this image holds no /etc/passwd worth reading. 65532 is the
 # `nonroot` user of the distroless images.
@@ -67,10 +67,10 @@ USER 65532:65532
 # publish a port with nothing behind it. Host networking ignores EXPOSE either way. A line here
 # belongs with the container listener, which is still an open task.
 
-ENTRYPOINT ["/usr/bin/ariadne"]
+ENTRYPOINT ["/usr/bin/tadoru"]
 CMD ["--data-dir", "/data"]
 
 # The command is in the image, so this needs no shell and no curl. Distroless has neither. It reads
 # the default runtime directory, which is the one the server binds above.
 HEALTHCHECK --interval=30s --timeout=3s --start-period=10s \
-  CMD ["/usr/bin/ariadne", "health"]
+  CMD ["/usr/bin/tadoru", "health"]

@@ -1,6 +1,6 @@
 # Packaging Basics
 
-Tracked in [#44](https://github.com/bitcldr/ariadne/issues/44).
+Tracked in [#44](https://github.com/bitcldr/tadoru/issues/44).
 
 ## What
 
@@ -32,10 +32,10 @@ The binary never runs as root and never drops privileges. It gets one capability
 `CAP_NET_BIND_SERVICE`, whose whole meaning is the right to bind a privileged port.
 
 ```ini
-# ariadne.service
+# tadoru.service
 AmbientCapabilities=CAP_NET_BIND_SERVICE
 CapabilityBoundingSet=CAP_NET_BIND_SERVICE
-User=ariadne
+User=tadoru
 ```
 
 That reverses the wording of the phase's exit criterion, which said the binary drops privileges
@@ -69,15 +69,15 @@ promised.
 
 ```ini
 [Unit]
-Description=Ariadne DNS and DHCP server
+Description=Tadoru DNS and DHCP server
 After=network-online.target
 Wants=network-online.target
 
 [Service]
 Type=simple
-User=ariadne
-Group=ariadne
-ExecStart=/usr/bin/ariadne
+User=tadoru
+Group=tadoru
+ExecStart=/usr/bin/tadoru
 Restart=on-failure
 RestartSec=2s
 LimitNOFILE=8192
@@ -98,8 +98,8 @@ RestrictNamespaces=true
 RestrictSUIDSGID=true
 LockPersonality=true
 MemoryDenyWriteExecute=true
-ReadWritePaths=/etc/ariadne /var/lib/ariadne
-RuntimeDirectory=ariadne
+ReadWritePaths=/etc/tadoru /var/lib/tadoru
+RuntimeDirectory=tadoru
 RuntimeDirectoryMode=0750
 
 [Install]
@@ -107,13 +107,13 @@ WantedBy=multi-user.target
 ```
 
 `ExecStart` names no roots, because the platform defaults are already the right ones:
-`/etc/ariadne` and `/var/lib/ariadne` (`00-project/05-storage-layout.md`). The first draft passed
-`--data-dir /var/lib/ariadne`, which puts the state root at `/var/lib/ariadne/state` and the config
-root at `/var/lib/ariadne/config`. Review found that, and the answer is to pass nothing.
+`/etc/tadoru` and `/var/lib/tadoru` (`00-project/05-storage-layout.md`). The first draft passed
+`--data-dir /var/lib/tadoru`, which puts the state root at `/var/lib/tadoru/state` and the config
+root at `/var/lib/tadoru/config`. Review found that, and the answer is to pass nothing.
 
 `ReadWritePaths` holds **both** roots. `ProtectSystem=strict` makes the whole filesystem read-only,
 and the config manager writes the config root: it projects the running generation into it, and a
-hand edit is picked up from it (ADR-013, ADR-014). A unit that leaves `/etc/ariadne` read-only breaks
+hand edit is picked up from it (ADR-013, ADR-014). A unit that leaves `/etc/tadoru` read-only breaks
 the write path on the first change. Review found that too, and the first draft's test asserted the
 broken behavior.
 
@@ -122,7 +122,7 @@ tidier way to say the same thing. systemd mounts a `ConfigurationDirectory` read
 service, so it breaks the write path the paragraph above is about. The unit says that in a comment,
 and a test refuses the directive. A comment alone is a thing somebody deletes with the line.
 
-`RuntimeDirectory` creates `/run/ariadne` with the mode the management socket needs, which
+`RuntimeDirectory` creates `/run/tadoru` with the mode the management socket needs, which
 `03-config-store-and-api/01-storage-roots.md` sets. systemd removes it when the service
 stops.
 
@@ -136,7 +136,7 @@ The budget is per listener rather than per process, which review found as well. 
 four listening addresses, and a node that listens on more needs the number raised. A listening
 address costs more than its connections: one socket for TCP, and one per UDP worker up to the 256
 that `udp_workers` allows. A test reads every one of those numbers from the code and refuses a unit
-that allows fewer (`ariadne/tests/packaging.rs`). An address of `tls_listen`
+that allows fewer (`tadoru/tests/packaging.rs`). An address of `tls_listen`
 (`08-encrypted-transports/01-dot.md`) is one of the four, and so are an address of `https_listen`
 or `http_listen` and `doh.sock` (`08-encrypted-transports/02-doh.md`). Each has the same
 connection budget and no UDP worker, so each costs less than a plain address, and the number
@@ -169,7 +169,7 @@ listeners are up.
 
 What this unit therefore does not do is worth saying plainly. It restarts a process that exits, and
 it does not restart one that is running and unhealthy. `Restart=on-failure` cannot see health, and
-`ariadne health` is a command an operator or a container runs rather than something systemd watches.
+`tadoru health` is a command an operator or a container runs rather than something systemd watches.
 A watchdog that restarts on an unhealthy answer is phase 16's, with the notify protocol. Review found
 the first draft implying otherwise.
 
@@ -185,19 +185,19 @@ Multi-stage, and the final stage holds the binary and nothing else.
 FROM rust:1-bookworm AS build
 WORKDIR /src
 COPY . .
-RUN cargo build --release --locked --bin ariadne
-RUN mkdir -p /seed/data /seed/run/ariadne
+RUN cargo build --release --locked --bin tadoru
+RUN mkdir -p /seed/data /seed/run/tadoru
 
 FROM gcr.io/distroless/cc-debian12
-COPY --from=build /src/target/release/ariadne /usr/bin/ariadne
+COPY --from=build /src/target/release/tadoru /usr/bin/tadoru
 COPY --from=build --chown=65532:65532 /seed/data /data
 VOLUME ["/data"]
-COPY --from=build --chown=65532:65532 /seed/run/ariadne /run/ariadne
+COPY --from=build --chown=65532:65532 /seed/run/tadoru /run/tadoru
 USER 65532:65532
 EXPOSE 53/udp 53/tcp
-ENTRYPOINT ["/usr/bin/ariadne"]
+ENTRYPOINT ["/usr/bin/tadoru"]
 CMD ["--data-dir", "/data"]
-HEALTHCHECK --interval=30s --timeout=3s --start-period=10s CMD ["/usr/bin/ariadne", "health"]
+HEALTHCHECK --interval=30s --timeout=3s --start-period=10s CMD ["/usr/bin/tadoru", "health"]
 ```
 
 One volume. `--data-dir /data` is the shorthand the storage layout already defines for exactly
@@ -217,7 +217,7 @@ directory first.
 
 The runtime directory is the second, and it moved out of the volume. The first draft passed
 `--runtime-dir /data/run` because uid 65532 cannot create a directory under `/run`. Shipping
-`/run/ariadne` in the image owned by 65532 answers that without moving the socket. The server only
+`/run/tadoru` in the image owned by 65532 answers that without moving the socket. The server only
 creates a runtime directory that is not there. It is the compiled-in Linux default
 (`crates/config/src/roots.rs`), so no flag names it and the image matches the unit.
 
@@ -228,7 +228,7 @@ socket at all. A mount from macOS answers `the management API failed: Invalid ar
 22)`. That is a server which serves DNS and refuses every management command. On the container's own
 layer a socket works anywhere.
 
-What review got right stays right. The socket is what `ariadne health` reads, so the health check
+What review got right stays right. The socket is what `tadoru health` reads, so the health check
 depends on where it lands rather than on what distroless holds.
 
 The image ships no seed `node.toml`, because there is no address to put in one. That is the open
@@ -263,14 +263,14 @@ where the rest are dropped.
 Both architectures come from one `docker buildx build --platform linux/amd64,linux/arm64`. The arm64
 image is the one that matters most, because the machine this runs on at home is often a Raspberry Pi.
 
-### `ariadne health`
+### `tadoru health`
 
 A new command, and the smallest one in the tool:
 
 ```bash
-$ ariadne health
+$ tadoru health
 ok, revision 12, 3 of 3 blocklists serving
-$ ariadne health --json
+$ tadoru health --json
 {"live":true,"revision":12,"listen":["127.0.0.1:5300"],"upstreams":2,...}
 ```
 
@@ -321,10 +321,10 @@ rather than JSON. `--json` prints what the endpoint said, for a script.
 
 ```bash
 # What the manual will say, and what this file will not tell anybody to pipe.
-curl -fsSLO https://.../ariadne-linux-amd64.tar.gz
-curl -fsSLO https://.../ariadne-linux-amd64.tar.gz.sha256
-sha256sum -c ariadne-linux-amd64.tar.gz.sha256
-tar xzf ariadne-linux-amd64.tar.gz
+curl -fsSLO https://.../tadoru-linux-amd64.tar.gz
+curl -fsSLO https://.../tadoru-linux-amd64.tar.gz.sha256
+sha256sum -c tadoru-linux-amd64.tar.gz.sha256
+tar xzf tadoru-linux-amd64.tar.gz
 sudo ./install.sh
 ```
 
@@ -332,7 +332,7 @@ The one-line form, `curl | sh`, is what people ask for and it is not what this p
 A script piped from a URL runs whatever answers that URL at that moment, with no checksum and no
 chance to read it. Four steps with a checksum is the same install and a different promise.
 
-The script itself creates the `ariadne` user, makes `/etc/ariadne` and `/var/lib/ariadne` with the
+The script itself creates the `tadoru` user, makes `/etc/tadoru` and `/var/lib/tadoru` with the
 modes `00-project/05-storage-layout.md` names, installs the unit, and stops before starting the
 service. It prints the setup token path (`03-config-store-and-api/10-auth-tokens.md`), because the
 first thing an operator does after installing is make an administrator.
@@ -351,8 +351,8 @@ belong.
 Nothing in the crates changes for the unit or the image, which is the point of both. Two small
 pieces of work land in the binary crate.
 
-`ariadne health` is one more subcommand beside the ones `06-config-cli.md` defines. It reads the
-health endpoint through the socket client that `ariadne config` already uses (ADR-025), and it
+`tadoru health` is one more subcommand beside the ones `06-config-cli.md` defines. It reads the
+health endpoint through the socket client that `tadoru config` already uses (ADR-025), and it
 needs no credential, because `/api/health` needs none.
 
 The exit code is the interface. Zero where the server answers, and non-zero where it does not
@@ -364,19 +364,19 @@ The files themselves live in the repository:
 
 | File                                     | Holds                                          |
 | ---------------------------------------- | ---------------------------------------------- |
-| `packaging/ariadne.service`              | The unit above                                 |
+| `packaging/tadoru.service`              | The unit above                                 |
 | `packaging/Dockerfile`                   | The image above                                |
 | `.dockerignore`                          | What the build context leaves out              |
 | `packaging/install.sh`                   | The draft script                               |
 | `packaging/compose.yaml`                 | An example with the capability and the volume  |
-| `ariadne/tests/packaging.rs`             | What the four files must be true of            |
+| `tadoru/tests/packaging.rs`             | What the four files must be true of            |
 | `.github/workflows/packaging.yml`        | Running them, on a real systemd and a real Docker |
 | `.github/workflows/nightly-images.yml`   | Both architectures, by hand while paused       |
 
 They are tested rather than only written, and the testing splits in two, because the two halves
 cost different amounts.
 
-`ariadne/tests/packaging.rs` reads the four files as text. It runs in a second on any platform, and
+`tadoru/tests/packaging.rs` reads the four files as text. It runs in a second on any platform, and
 it holds each file to the decisions above:
 
 - Both roots writable, and no `ConfigurationDirectory`.
@@ -391,7 +391,7 @@ and the code compiles the same two in. A change to `Roots::platform_defaults` ca
 that only mentions them. So that test reads the paths out of `crates/config/src/roots.rs` and holds
 all three to one set.
 
-`.github/workflows/packaging.yml` runs them. For the image it builds, starts, and runs `ariadne
+`.github/workflows/packaging.yml` runs them. For the image it builds, starts, and runs `tadoru
 health` inside the container. That is the smallest thing that proves the image holds a working
 binary and the command that reads it. It also asserts the declared `HEALTHCHECK` reports healthy,
 which is a different code path. Docker runs that one, so a typo there shows up nowhere else.
@@ -415,10 +415,10 @@ because the free minutes of GitHub Actions ran out, and it runs by hand from the
       exit criterion in `00-phase.md` and the sentence in `11-first-deploy-safety.md` already said
       the right thing, because the design was written before the ADR. ADR-036 is the second record
       this feature needed, for the container's runtime directory.
-- [x] `ariadne health`, with `--json`, its exit codes, and its row in `manual/cli.md`. A refused
+- [x] `tadoru health`, with `--json`, its exit codes, and its row in `manual/cli.md`. A refused
       revision in the past does not make it fail, and neither does a blocklist serving no rules.
       Both add a clause to the line instead.
-- [x] `packaging/ariadne.service`, with both roots in `ReadWritePaths`, the platform defaults on the
+- [x] `packaging/tadoru.service`, with both roots in `ReadWritePaths`, the platform defaults on the
       command line, and `RuntimeDirectory`. It allowed `AF_NETLINK` for the name resolution of a
       blocklist fetch, until the workflow showed that resolution works without it.
 - [x] `packaging/Dockerfile`, multi-stage, distroless, numbered user, one `/data` volume, and the
@@ -441,7 +441,7 @@ because the free minutes of GitHub Actions ran out, and it runs by hand from the
       publishes no port, so the two ports are a commented block with the reason beside them.
 - [x] `packaging/install.sh` as a draft: the user, the two roots and their modes, the unit, and the
       setup token path. It does not start the service.
-- [x] A test that builds the image and runs `ariadne health` inside it. It is a workflow job rather
+- [x] A test that builds the image and runs `tadoru health` inside it. It is a workflow job rather
       than a `cargo test`. An image build inside one puts five minutes on every test run.
 - [x] `manual/install.md` gains the three ways to install: the container, the unit, and the checkout.
       It also gains the checksum steps and the reason there is no one-line form.
@@ -455,11 +455,11 @@ because the free minutes of GitHub Actions ran out, and it runs by hand from the
   of `/proc/PID/status` rather than assumed.
 - **One volume holds both roots.** After a first start, `/data/config` and `/data/state` exist and
   hold what the storage layout says they hold.
-- **The socket lives where the container can write it.** `ariadne health` inside the container reads
-  `/run/ariadne`, which is the test that the runtime directory is right. A restart reuses the
+- **The socket lives where the container can write it.** `tadoru health` inside the container reads
+  `/run/tadoru`, which is the test that the runtime directory is right. A restart reuses the
   container layer, so the socket from the last run is still there and the server has to take the
   name back.
-- **`ariadne health` exits zero against a running server** and non-zero with no server and with a
+- **`tadoru health` exits zero against a running server** and non-zero with no server and with a
   missing socket.
 - **A refused revision in the past does not fail the health check.** Refuse a revision, apply a good
   one, and assert the command exits zero.

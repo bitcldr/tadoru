@@ -1,6 +1,6 @@
 # The clock sanity gate
 
-Tracked in [#63](https://github.com/bitcldr/ariadne/issues/63).
+Tracked in [#63](https://github.com/bitcldr/tadoru/issues/63).
 
 ## What
 
@@ -114,9 +114,9 @@ of the gate current. `config` reads the three settings.
 The gate reads three things, and each is read-only.
 
 1. **The floor.** A time this binary cannot come before. A clock earlier than the floor is wrong
-   for certain. The build script of the `ariadne` crate takes the earlier of two times:
+   for certain. The build script of the `tadoru` crate takes the earlier of two times:
    `SOURCE_DATE_EPOCH`, where it is set, and the clock of the build machine. It subtracts one day
-   and passes the result to the code as `ARIADNE_CLOCK_FLOOR`.
+   and passes the result to the code as `TADORU_CLOCK_FLOOR`.
    - `SOURCE_DATE_EPOCH` is the time of the commit, which a release workflow sets for a build it can
      repeat. That time comes from a developer's clock, so it is not trusted alone.
    - The earlier of the two catches a commit time in the future, where the build machine's clock is
@@ -355,7 +355,7 @@ every name.
 
 ### The witness task
 
-A task in the binary, `ariadne/src/clock.rs`, keeps `witnessed` current. Once a second it checks
+A task in the binary, `tadoru/src/clock.rs`, keeps `witnessed` current. Once a second it checks
 whether the file that `clock_synchronized_file` names exists. It reads the path from the live
 `node.toml` each time, so a new revision takes effect at the next second. The first time the file
 exists, it calls `ClockGate::witness` and stops checking. `/run` is not cleared while the machine
@@ -403,7 +403,7 @@ alone. That file already fills no span while the gate does not trust the clock.
 
 `06-advanced-cache/03-persistent-cache.md` loads the snapshot at a start and converts each
 wall-clock expiry back into time left. With a clock behind the true time, every entry gains the
-time the clock is behind. So the snapshot task in `ariadne/src/snapshots.rs` changes in three ways:
+time the clock is behind. So the snapshot task in `tadoru/src/snapshots.rs` changes in three ways:
 
 - **The load waits for a trusted clock.** Until the load, the one loop of the task also waits on a
   tick of one second that reads the verdict. At `Synchronized` or `Assumed` the wait ends and the
@@ -485,7 +485,7 @@ The health endpoint gains one object, always present:
   SERVFAILs the gate caused, and the sets refused on their times under `assumed`. A `refused` that
   grows under `assumed` says the clock is the likely cause.
 
-`ariadne health` adds a part to its line where grace applies, such as
+`tadoru health` adds a part to its line where grace applies, such as
 `ok, revision 12, 3 of 3 blocklists serving, clock unconfirmed: time servers answer unvalidated`.
 The exit code does not change. A restart does not set a clock, so a supervisor that restarts over
 this restarts for ever. That is the reason the blocking report gives for the same rule.
@@ -509,7 +509,7 @@ The server does not talk to either. The manual says four things:
 - **Every name the time client asks for belongs in `clock_grace_names`.** Read them from
   `/etc/systemd/timesyncd.conf` or `/etc/chrony/chrony.conf`.
 - **The unit of this server must not wait for the time.** An `After=time-sync.target` with
-  `systemd-time-wait-sync.service` enabled is the deadlock. A test holds `packaging/ariadne.service`
+  `systemd-time-wait-sync.service` enabled is the deadlock. A test holds `packaging/tadoru.service`
   free of it.
 
 A container shares the host's clock and kernel. The host's witness reaches it by a read-only mount
@@ -528,22 +528,22 @@ The joint review of the phase settled these. Each file states its own half.
 | `02-signature-validation.md` | A failure on the times reported apart from every other failure, so `Wall::Unconfirmed` can tell them apart. `SerialTime` from one `u32`                                                                                                  |
 | `03-denial-of-existence.md`  | No span filled while `Clock::grace()` is true. That file already says so                                                                                                                                                                 |
 | `04-trust-anchors.md`        | "Implausible" read as `Clock::grace()` in the tracker and in the write path of a negative trust anchor                                                                                                                                   |
-| `06-extended-dns-errors.md`  | Code 5 with the grace text on a grace answer, and code 14 with the refusal text on the gate's SERVFAIL. Both texts come from this file. That file reads `ariadne_core::clock::Clock`, and rebuilds both codes from the state at each hit |
+| `06-extended-dns-errors.md`  | Code 5 with the grace text on a grace answer, and code 14 with the refusal text on the gate's SERVFAIL. Both texts come from this file. That file reads `tadoru_core::clock::Clock`, and rebuilds both codes from the state at each hit |
 
 ## Tasks
 
-- [x] `ariadne_core::clock`: `ClockGate`, `Clock` and `ClockReport`, with a unit test per row of
+- [x] `tadoru_core::clock`: `ClockGate`, `Clock` and `ClockReport`, with a unit test per row of
       the verdict table, and a test that `shorten` never moves the deadline later.
-- [x] `ariadne/build.rs`: `ARIADNE_CLOCK_FLOOR`, the earlier of `SOURCE_DATE_EPOCH` and the build
+- [x] `tadoru/build.rs`: `TADORU_CLOCK_FLOOR`, the earlier of `SOURCE_DATE_EPOCH` and the build
       clock, less one day. `cargo:rerun-if-env-changed=SOURCE_DATE_EPOCH`. A test holds the floor
       earlier than the clock of the test run and later than 2026-09-01. The test is in
-      `ariadne/src/clock.rs`, beside `clock::floor`, which reads the value.
+      `tadoru/src/clock.rs`, beside `clock::floor`, which reads the value.
 - [x] `packaging/Dockerfile` takes `SOURCE_DATE_EPOCH` as a build argument, and the two image
       workflows pass the time of the commit they build. The unit job of `packaging.yml` sets it
       for its `cargo build` too. What was built: an `ARG` in the build stage, before `cargo
       build`. The build context holds no `.git`, so the workflow reads the time and passes it. An
       empty value parses as no value, and the floor then comes from the build clock. A test in
-      `ariadne/tests/packaging.rs` holds the `ARG` before the build.
+      `tadoru/tests/packaging.rs` holds the `ARG` before the build.
 - [ ] The release workflow sets `SOURCE_DATE_EPOCH` in the same way (needs the release workflow,
       which does not exist yet).
 - [x] `clock_grace_names`, `clock_grace_minutes` and `clock_synchronized_file` in `node.toml`, read
@@ -555,7 +555,7 @@ The joint review of the phase settled these. Each file states its own half.
       An empty string alone still waits out the window. The file
       of the default text and the code cannot state two defaults.
 - [x] `manual/configuration.md`: the three rows, in the same commit as the settings.
-- [x] `ariadne/src/clock.rs`: the witness task and its five log lines. The binary builds the gate
+- [x] `tadoru/src/clock.rs`: the witness task and its five log lines. The binary builds the gate
       at the start and hands one `Arc<ClockGate>` to the pipeline, the resolver, the API and the
       snapshot task. `shorten` on each new revision. The gate starts with the longest window a
       revision asks for, `Node::LONGEST_GRACE`, because `shorten` only moves the deadline
@@ -594,7 +594,7 @@ The joint review of the phase settled these. Each file states its own half.
 - [x] The snapshot task: the wait before the load, a `Stop` during the wait writes nothing, a
       `Delete` during the wait deletes, and no write under `Wrong`. Tick the clock gate task of
       `06-advanced-cache/03-persistent-cache.md` in the same commit. What was built: the wait is a
-      state of the one loop of `run` in `ariadne/src/snapshots.rs`, not a loop before it. A tick
+      state of the one loop of `run` in `tadoru/src/snapshots.rs`, not a loop before it. A tick
       skipped in the wait or under `Wrong` still moves the time of the next write. A revision that
       turns the snapshot off in the wait deletes the file, and the end of the wait then loads
       nothing. Review by Codex found that a flush in the wait clears memory before its `Delete`
@@ -610,16 +610,16 @@ The joint review of the phase settled these. Each file states its own half.
       word, and `Clock::ALL` lists the four verdicts for the gauge. Under `assumed`, the pipeline
       counts an answer whose signatures failed on their times as refused, in `graced` in
       `crates/pipeline/src/lib.rs`.
-- [x] `ariadne health`: the clock part of the line, with the exit code unchanged, and
-      `manual/cli.md` in the same commit. What was built: `health_line` in `ariadne/src/cli.rs`,
+- [x] `tadoru health`: the clock part of the line, with the exit code unchanged, and
+      `manual/cli.md` in the same commit. What was built: `health_line` in `tadoru/src/cli.rs`,
       with a unit test. `unconfirmed` and `wrong` get a part, and `synchronized` and `assumed`
       get none, because they are the normal case.
 - [x] The gauge `dns_clock_state` and the two counters. What was built: the counters landed with
       the response task above. The gauge is `telemetry::CLOCK_STATE`, with the label `state`. The
-      watch task of `ariadne/src/clock.rs` sets all four labels each second, rather than on a
+      watch task of `tadoru/src/clock.rs` sets all four labels each second, rather than on a
       change, because the exporter can start after the first verdict.
-- [x] `packaging/ariadne-clock-chrony.service`, the unit for chrony. The compose example
-      mounts `/run/systemd/timesync` read-only. A test holds `packaging/ariadne.service` free of
+- [x] `packaging/tadoru-clock-chrony.service`, the unit for chrony. The compose example
+      mounts `/run/systemd/timesync` read-only. A test holds `packaging/tadoru.service` free of
       `time-sync.target`. What was built: the unit is `Type=simple` with `RemainAfterExit=yes`,
       rather than a oneshot, because a boot target waits for a oneshot to end. One `sh -c` line
       runs `chronyc waitsync` and then `touch`, because the `ExecStartPost` of a simple unit runs
@@ -629,7 +629,7 @@ The joint review of the phase settled these. Each file states its own half.
       moves the preserved directory of a dynamic user. chronyc asks over the local UDP port with
       `-h 127.0.0.1,::1`, because the Unix socket of chronyd needs a directory the unit cannot
       write. Review found that the manual promised an empty `clock_synchronized_file` a trusted
-      clock at once, and it now names `clock_grace_minutes = 0` as well. Four tests in `ariadne/tests/packaging.rs`
+      clock at once, and it now names `clock_grace_minutes = 0` as well. Four tests in `tadoru/tests/packaging.rs`
       hold the unit, the compose mount, the server unit and the build argument.
 - [x] `manual/install.md`: the time client, with systemd-timesyncd, chrony and the container
       mount, the grace names, and the warning about `time-sync.target`.
@@ -712,7 +712,7 @@ sudo timedatectl set-ntp false
 sudo date -s '2024-01-01 00:00:00'
 dig @127.0.0.1 -p 5300 +dnssec 2.debian.pool.ntp.org A   # data, AD clear, code 5
 dig @127.0.0.1 -p 5300 +dnssec example.com A             # SERVFAIL, code 14
-ariadne health --data-dir ./data --json | jq .clock
+tadoru health --data-dir ./data --json | jq .clock
 
 # Synchronized: the time client resolves its servers through this server and sets the clock.
 sudo timedatectl set-ntp true

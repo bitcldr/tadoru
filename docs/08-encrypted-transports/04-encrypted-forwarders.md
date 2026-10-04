@@ -1,6 +1,6 @@
 # Encrypted Forwarders
 
-Tracked in [#68](https://github.com/bitcldr/ariadne/issues/68).
+Tracked in [#68](https://github.com/bitcldr/tadoru/issues/68).
 
 ## What
 
@@ -27,7 +27,7 @@ A forwarder sees every name that the house asks. Today the query travels to it a
 every network on the path reads the name and can answer first. Phase 02 named this gap: about two
 thirds of the 53 forwarder entries that the reference server ships are TLS, HTTPS or QUIC
 (`02-forwarder-and-cache/00-phase.md`). An operator who uses one of them today cannot move to
-Ariadne without a loss of privacy.
+Tadoru without a loss of privacy.
 
 The case randomization and the random source ports of phase 02 stop a forger who cannot see the
 query. They do nothing against a reader on the path, or against a forger who sees the query. An
@@ -209,7 +209,7 @@ where a moved address shows.
 ### The types
 
 `config` cannot depend on `resolver`, so the checked entry lives in `core`. This is the split of
-`ariadne_core::Recursion` and `ariadne_core::Forwards`.
+`tadoru_core::Recursion` and `tadoru_core::Forwards`.
 
 ```rust
 // crates/core/src/forwarder.rs
@@ -229,7 +229,7 @@ pub struct EncryptedForwarder {
 ```
 
 `config::Resolving::Forward` holds `Vec<Forwarder>` rather than `Vec<SocketAddr>`. The binary turns
-each `Forwarder` into `resolver::Upstream` values in `build_forwarding`, in `ariadne/src/main.rs`.
+each `Forwarder` into `resolver::Upstream` values in `build_forwarding`, in `tadoru/src/main.rs`.
 Every entry becomes one upstream per address, plain or encrypted. The upstreams of one encrypted
 entry share its name, port and path.
 
@@ -259,7 +259,7 @@ the latency table.
 `UpstreamProtocol::is_supported` answered true for all five arms once the types landed, and it
 went with the task of the errors, because nothing it answered could be false.
 
-`[[forward]]` keeps plain destinations in this file. `ariadne_core::Forward` holds socket addresses,
+`[[forward]]` keeps plain destinations in this file. `tadoru_core::Forward` holds socket addresses,
 and the common destination is the router of the house. An encrypted entry in `to` is refused with a
 message that says so. The Tasks section carries the later step.
 
@@ -552,7 +552,7 @@ one round trip at long intervals.
 ### What a revision keeps
 
 The pool, the socket budget and `TlsClients` live outside the generation, beside the `Walking`
-value of `ariadne/src/main.rs`. They hold facts about the network, as the case marks do. A revision
+value of `tadoru/src/main.rs`. They hold facts about the network, as the case marks do. A revision
 that keeps an entry keeps its open connection. A connection whose key no revision names closes at
 its idle timeout.
 
@@ -663,7 +663,7 @@ The `protocol` label of the existing upstream metrics now also reads `tls`, `htt
 
 ## Tasks
 
-- [x] `ariadne_core::Forwarder` and `EncryptedForwarder`, with tests that each constructor holds
+- [x] `tadoru_core::Forwarder` and `EncryptedForwarder`, with tests that each constructor holds
       its invariants. The constructor refuses port 53 for `Tls` and `Quic`. It also refuses port 0,
       no address, more than 8, and one address twice. The name and the path are newtypes with
       private fields: `PeerName::parse` reads a host name in lower case, in its ASCII form, or an
@@ -689,11 +689,11 @@ The `protocol` label of the existing upstream metrics now also reads `tls`, `htt
       parsed server name. `is_supported` answers true for all five arms, and
       `only_the_plain_protocols_are_supported_yet` becomes a test that each arm is supported. The
       name is a `rustls::pki_types::ServerName<'static>`, on every address of the upstream, and an
-      HTTPS address carries its path as an `ariadne_core::UrlPath`, so the path rule holds here too. Until the transports land, the client still answers
+      HTTPS address carries its path as an `tadoru_core::UrlPath`, so the path rule holds here too. Until the transports land, the client still answers
       `unsupported_protocol` for an encrypted arm, at its dispatch on the protocol. A test-only
       `Upstream::tcp` replaces the struct literals the tests used. The task of the errors later
       removed `is_supported` and turned `unsupported_protocol` into `no_transport`.
-- [x] `ariadne/src/trust_store.rs` loads the trust store and builds `TlsClients`. A test holds the
+- [x] `tadoru/src/trust_store.rs` loads the trust store and builds `TlsClients`. A test holds the
       refusal of an empty store, with an empty store passed in. `resolver::TlsClients` builds the
       three clients of the table from the roots, so the TLS choices sit beside the transports, and
       the binary reads the store once at start. The refusal runs in the preflight of the server and
@@ -849,7 +849,7 @@ The `protocol` label of the existing upstream metrics now also reads `tls`, `htt
       there.
 - [ ] The live check: each cell of the operator table answers `example.com A` from a running
       server. The query log shows the answer, and the upstream metrics show the protocol.
-- [ ] Encrypted destinations in `[[forward]]` (needs `ariadne_core::Forward` to hold a
+- [ ] Encrypted destinations in `[[forward]]` (needs `tadoru_core::Forward` to hold a
       `Forwarder`, which this file does not change).
 
 ## Testing

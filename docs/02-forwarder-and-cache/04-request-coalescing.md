@@ -1,6 +1,6 @@
 # Request Coalescing
 
-Tracked in [#15](https://github.com/bitcldr/ariadne/issues/15).
+Tracked in [#15](https://github.com/bitcldr/tadoru/issues/15).
 
 ## What
 

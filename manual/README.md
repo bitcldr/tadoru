@@ -1,6 +1,6 @@
-# The Ariadne Manual
+# The Tadoru Manual
 
-This is the manual for running Ariadne. It says what the settings mean, what the commands
+This is the manual for running Tadoru. It says what the settings mean, what the commands
 do, what the HTTP API answers, and what to do about a refusal. It assumes you have a
 server to run and questions about it.
 

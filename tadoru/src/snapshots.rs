@@ -15,9 +15,9 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::{Duration, Instant, SystemTime};
 
-use ariadne_core::{Clock, ClockGate};
 use cache::telemetry as cache_telemetry;
 use metrics::{counter, gauge};
+use tadoru_core::{Clock, ClockGate};
 use tokio::sync::{mpsc, oneshot};
 
 /// How long the final write at a stop may take to reach its rename. With the five seconds of the
@@ -146,7 +146,7 @@ async fn run(
     cache: Arc<cache::Cache>,
     live: Arc<config::Live>,
     clock: Arc<ClockGate>,
-    unflushed: ariadne_core::Seen,
+    unflushed: tadoru_core::Seen,
     directory: PathBuf,
     mut jobs: mpsc::UnboundedReceiver<Job>,
 ) {
@@ -267,7 +267,7 @@ async fn load_now(
     service: &pipeline::DnsService,
     cache: &Arc<cache::Cache>,
     directory: &Path,
-    unflushed: ariadne_core::Seen,
+    unflushed: tadoru_core::Seen,
 ) {
     let (service, cache, directory) = (service.clone(), Arc::clone(cache), directory.to_path_buf());
     let _ =
@@ -378,7 +378,7 @@ fn sync_directory(directory: &Path) -> std::io::Result<()> {
     Ok(())
 }
 
-/// Delete the file under `state_root` and answer whether it is gone, for `ariadne cache flush
+/// Delete the file under `state_root` and answer whether it is gone, for `tadoru cache flush
 /// --all` with the server stopped. The caller holds the state root's lock, so no task writes it.
 pub(crate) fn delete_under(state_root: &Path) -> bool {
     delete(&state_root.join(DIRECTORY))
@@ -424,7 +424,7 @@ fn load(
     service: &pipeline::DnsService,
     cache: &cache::Cache,
     directory: &Path,
-    unflushed: ariadne_core::Seen,
+    unflushed: tadoru_core::Seen,
 ) {
     let bytes = match read_within(&directory.join(FILE), cache.snapshot_limit()) {
         Ok(Some(bytes)) => bytes,
@@ -532,7 +532,7 @@ mod tests {
 
     fn scratch(label: &str) -> PathBuf {
         let dir = std::env::temp_dir().join(format!(
-            "ariadne-snapshot-{label}-{}-{}",
+            "tadoru-snapshot-{label}-{}-{}",
             std::process::id(),
             crate::unix_time()
         ));
@@ -628,7 +628,7 @@ mod tests {
     fn a_snapshot_of_one_name(directory: &Path) -> Vec<u8> {
         use dns_proto::{Class, Name, RData, Record, Ttl};
         let filled = pipeline::DnsService::new();
-        let set = ariadne_core::RecordSet::new(vec![Record {
+        let set = tadoru_core::RecordSet::new(vec![Record {
             name: Name::from_text("example.com").unwrap(),
             class: Class::IN,
             ttl: Ttl::new(300).unwrap(),
@@ -638,7 +638,7 @@ mod tests {
         filled.cache().insert(
             filled.cache_generation(),
             set,
-            ariadne_core::Kept::UNCHECKED,
+            tadoru_core::Kept::UNCHECKED,
             Instant::now(),
         );
         write(&filled, directory, None).unwrap().unwrap();
@@ -735,7 +735,7 @@ mod tests {
         a_snapshot_of_one_name(&directory);
         let clock = unconfirmed();
         let (service, jobs) = started(&clock, &directory);
-        service.flush(&ariadne_core::cached::Flush::All);
+        service.flush(&tadoru_core::cached::Flush::All);
         clock.witness();
         tokio::time::sleep(LOOK * 2).await;
         assert!(

@@ -1,12 +1,12 @@
-# The systemd unit. Install it at /etc/systemd/system/ariadne.service, or let
+# The systemd unit. Install it at /etc/systemd/system/tadoru.service, or let
 # packaging/install.sh do it.
 #
 # See docs/04-blocking-and-first-deploy/13-packaging-basics.md for the reasoning behind the
 # privilege lines and the two writable roots.
 
 [Unit]
-Description=Ariadne DNS and DHCP server
-Documentation=https://github.com/bitcldr/ariadne
+Description=Tadoru DNS and DHCP server
+Documentation=https://github.com/bitcldr/tadoru
 # A listener on a fixed address needs that address to exist. This server refuses a wildcard, so
 # there is no listener that needs no address.
 After=network-online.target
@@ -14,11 +14,11 @@ Wants=network-online.target
 
 [Service]
 Type=simple
-User=ariadne
-Group=ariadne
-# No roots on the command line. The compiled-in defaults for Linux are /etc/ariadne,
-# /var/lib/ariadne and /run/ariadne, which are the ones this unit creates and allows.
-ExecStart=/usr/bin/ariadne
+User=tadoru
+Group=tadoru
+# No roots on the command line. The compiled-in defaults for Linux are /etc/tadoru,
+# /var/lib/tadoru and /run/tadoru, which are the ones this unit creates and allows.
+ExecStart=/usr/bin/tadoru
 Restart=on-failure
 RestartSec=2s
 
@@ -57,22 +57,22 @@ RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX
 
 # Both roots, because the config root is written rather than only read. The config manager
 # projects the running generation into it, and it picks a hand edit up from it. A unit that
-# leaves /etc/ariadne read-only breaks the write path on the first change.
+# leaves /etc/tadoru read-only breaks the write path on the first change.
 #
 # Do not replace these with ConfigurationDirectory= and StateDirectory=. systemd mounts a
 # ConfigurationDirectory read-only for the service, which is the failure this comment prevents.
-ReadWritePaths=/etc/ariadne /var/lib/ariadne
+ReadWritePaths=/etc/tadoru /var/lib/tadoru
 
 # bootstrap.toml names the state root and the runtime root, and it belongs to root at 0644 so the
 # service reads it and does not write it. The file's own mode is not enough: the service owns the
 # directory around it, so it can unlink the file and put its own there. This mount makes the file
 # read-only whatever the directory allows. The leading `-` is for the usual case, which is no
 # bootstrap.toml at all.
-ReadOnlyPaths=-/etc/ariadne/bootstrap.toml
+ReadOnlyPaths=-/etc/tadoru/bootstrap.toml
 
-# /run/ariadne, made at every start and removed at every stop. The management socket lives here
+# /run/tadoru, made at every start and removed at every stop. The management socket lives here
 # at mode 0660, and the group that reaches it is this unit's group.
-RuntimeDirectory=ariadne
+RuntimeDirectory=tadoru
 RuntimeDirectoryMode=0750
 
 [Install]

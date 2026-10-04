@@ -1,6 +1,6 @@
 # The Command Write Path
 
-Tracked in [#21](https://github.com/bitcldr/ariadne/issues/21).
+Tracked in [#21](https://github.com/bitcldr/tadoru/issues/21).
 
 ## What
 

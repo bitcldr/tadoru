@@ -1,6 +1,6 @@
 # QNAME minimisation
 
-Tracked in [#48](https://github.com/bitcldr/ariadne/issues/48).
+Tracked in [#48](https://github.com/bitcldr/tadoru/issues/48).
 
 ## What
 

@@ -1,6 +1,6 @@
 # Bypass Prevention
 
-Tracked in [#40](https://github.com/bitcldr/ariadne/issues/40).
+Tracked in [#40](https://github.com/bitcldr/tadoru/issues/40).
 
 ## What
 
@@ -49,7 +49,7 @@ report. The first draft claimed a two second lifetime, which a negative answer w
 carry (`04-blocking-responses.md`). A client asks again, and this answer costs a map lookup.
 
 `canary = true` in `blocking.toml`, on by default, and a group can set `canary = false` for itself.
-An operator running Ariadne without blocking turns it off globally, because a resolver that filters
+An operator running Tadoru without blocking turns it off globally, because a resolver that filters
 nothing has no business claiming otherwise.
 
 No allow entry turns it off. Review found that hole in the first draft. This answer is not about one
@@ -59,7 +59,7 @@ advertising must not decide that.
 Three things do turn it off, because each of them is the operator saying "stop filtering": the
 global disable switch, a bypass subnet that holds the client, and a group with `blocking = false`.
 A server that filters nothing must not tell Firefox that it filters. The kill switch is the case
-that matters. An operator runs `ariadne blocking disable` to find out whether this server broke something. An
+that matters. An operator runs `tadoru blocking disable` to find out whether this server broke something. An
 answer that survives the switch leaves that question unanswerable. ADR-032 says the switch is the
 narrow form of `bypass = ["0.0.0.0/0", "::/0"]`, so the two have to mean the same thing here.
 
@@ -125,7 +125,7 @@ says so plainly rather than pretending a DNS server can enforce it.
 
 `11-first-deploy-safety.md` is where the listening and access rules of a first deploy
 live. The manual page for this phase names the firewall rule as a step an operator takes
-outside Ariadne.
+outside Tadoru.
 
 ### One place, one table
 

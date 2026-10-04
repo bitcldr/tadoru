@@ -7,20 +7,20 @@
 use std::sync::Arc;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
-use ariadne_core::{Clock, ClockGate};
 use metrics::gauge;
 use pipeline::telemetry;
+use tadoru_core::{Clock, ClockGate};
 
 /// How often the task looks for the witness file, and reads the verdict to log a change.
 const EVERY: Duration = Duration::from_secs(1);
 
 /// The floor the build wrote in: a time this binary cannot come before.
 ///
-/// `ariadne/build.rs` takes the earlier of `SOURCE_DATE_EPOCH` and the build clock, less one day.
+/// `tadoru/build.rs` takes the earlier of `SOURCE_DATE_EPOCH` and the build clock, less one day.
 /// A value that does not parse reads as 1970, which trusts every clock, and the log line of the task
 /// says so.
 pub fn floor() -> SystemTime {
-    let seconds = env!("ARIADNE_CLOCK_FLOOR").parse::<u64>().unwrap_or(0);
+    let seconds = env!("TADORU_CLOCK_FLOOR").parse::<u64>().unwrap_or(0);
     UNIX_EPOCH + Duration::from_secs(seconds)
 }
 

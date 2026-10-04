@@ -7,8 +7,8 @@
 //!
 //! The convention is `01-wire-format-and-transports/09-observability-skeleton.md`: a name reads
 //! `dns_<subsystem>_<name>_<unit>`, and a counter ends in `_total`. The prefix names the domain
-//! rather than this program, so these are `dns_blocklist_` and not `ariadne_`.
-//! `02-atomic-list-compilation.md` wrote them with an `ariadne_` prefix, which is the older
+//! rather than this program, so these are `dns_blocklist_` and not `tadoru_`.
+//! `02-atomic-list-compilation.md` wrote them with an `tadoru_` prefix, which is the older
 //! spelling from before that convention. The convention won, and the design file says so now.
 
 /// Rules in the set a source is serving, a gauge. Labelled by source.

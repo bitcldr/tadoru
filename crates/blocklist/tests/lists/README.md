@@ -51,7 +51,7 @@ curl -sS --fail -o /tmp/lists/hagezi-pro-onlydomains.txt "$hagezi/pro-onlydomain
 curl -sS --fail -o /tmp/lists/oisd-domainswild.txt https://small.oisd.nl/domainswild
 curl -sS --fail -o /tmp/lists/oisd-domainswild2.txt https://small.oisd.nl/domainswild2
 
-ARIADNE_REAL_LISTS=/tmp/lists cargo test -p blocklist --test real_lists -- --ignored --nocapture
+TADORU_REAL_LISTS=/tmp/lists cargo test -p blocklist --test real_lists -- --ignored --nocapture
 ```
 
 That test holds the reader to the whole files: nothing invalid, nothing unsupported, a rule

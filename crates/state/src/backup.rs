@@ -93,7 +93,7 @@ pub struct What {
     /// wants and never needs.
     pub telemetry: bool,
     /// The passphrase for the secrets, when there are any to encrypt.
-    pub passphrase: Option<ariadne_core::Secret>,
+    pub passphrase: Option<tadoru_core::Secret>,
     /// The revision that was running, for the manifest.
     pub revision: u64,
     /// The version writing it.
@@ -297,7 +297,7 @@ pub fn write(what: &What, archive: &Path) -> Result<Backed, StoreError> {
                 )),
             ));
         };
-        let salt = ariadne_core::Secret::generate(16);
+        let salt = tadoru_core::Secret::generate(16);
         let key = derive(passphrase, salt.expose())?;
         let mut found = Vec::new();
         for root in &secret_roots {
@@ -341,7 +341,7 @@ pub fn write(what: &What, archive: &Path) -> Result<Backed, StoreError> {
         let salt = encryption
             .as_ref()
             .map(|encryption| encryption.salt.clone())
-            .unwrap_or_else(|| ariadne_core::Secret::generate(16).expose().to_string());
+            .unwrap_or_else(|| tadoru_core::Secret::generate(16).expose().to_string());
         let key = derive(passphrase, &salt)?;
         let sealed = staging.path().join("sealed").join(crate::auth::FILE);
         if let Some(parent) = sealed.parent() {
@@ -650,7 +650,7 @@ pub struct Staged {
 pub fn stage(
     archive: &Path,
     version: &str,
-    passphrase: Option<&ariadne_core::Secret>,
+    passphrase: Option<&tadoru_core::Secret>,
 ) -> Result<Staged, StoreError> {
     let (manifest, manifest_bytes) = manifest_and_length(archive)?;
 
@@ -1257,7 +1257,7 @@ fn walk(directory: &Path, against: &Path) -> Result<Vec<(PathBuf, PathBuf)>, Sto
 }
 
 /// A key from a passphrase, by argon2id with the salt from the manifest.
-fn derive(passphrase: &ariadne_core::Secret, salt: &str) -> Result<[u8; 32], StoreError> {
+fn derive(passphrase: &tadoru_core::Secret, salt: &str) -> Result<[u8; 32], StoreError> {
     use argon2::{Algorithm, Argon2, Params, Version};
 
     let mut key = [0u8; 32];
@@ -1580,7 +1580,7 @@ mod tests {
             carry: Carry::Everything,
             state_root,
             telemetry: false,
-            passphrase: Some(ariadne_core::Secret::new("a long enough passphrase")),
+            passphrase: Some(tadoru_core::Secret::new("a long enough passphrase")),
             revision: 1,
             version: String::from("0.1.0"),
         };
@@ -1800,7 +1800,7 @@ mod tests {
         let error = stage(
             &archive,
             "0.1.0",
-            Some(&ariadne_core::Secret::new("not the passphrase")),
+            Some(&tadoru_core::Secret::new("not the passphrase")),
         )
         .expect_err("that passphrase does not open it");
         assert!(error.to_string().contains("passphrase"), "{error}");
@@ -2490,7 +2490,7 @@ mod tests {
         store
             .create_account(
                 "alice",
-                ariadne_core::Role::Admin,
+                tadoru_core::Role::Admin,
                 None,
                 Some(crate::auth::tests::verifier()),
                 &crate::Actor::nobody("test"),

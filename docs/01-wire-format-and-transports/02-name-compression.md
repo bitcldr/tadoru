@@ -1,6 +1,6 @@
 # Domain Names and Compression
 
-Tracked in [#3](https://github.com/bitcldr/ariadne/issues/3).
+Tracked in [#3](https://github.com/bitcldr/tadoru/issues/3).
 
 ## What
 

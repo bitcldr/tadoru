@@ -1,6 +1,6 @@
 # Blocking Responses
 
-Tracked in [#35](https://github.com/bitcldr/ariadne/issues/35).
+Tracked in [#35](https://github.com/bitcldr/tadoru/issues/35).
 
 ## What
 
@@ -150,7 +150,7 @@ A TXT query for a blocked name answers a single string saying what blocked it:
 
 ```
 $ dig @127.0.0.1 ads.example.com TXT +short
-"blocked by ariadne: list hagezi-pro, rule ads.example.com"
+"blocked by tadoru: list hagezi-pro, rule ads.example.com"
 ```
 
 That is the fastest way to answer "why is this blocked" from a client that cannot read the
@@ -223,13 +223,13 @@ draft claimed an answer the row cannot give.
 
 ```bash
 # Off for ten minutes, then on again with no further command.
-ariadne blocking disable 10m
+tadoru blocking disable 10m
 
 # Off until somebody says otherwise.
-ariadne blocking disable
+tadoru blocking disable
 
 # On again now.
-ariadne blocking enable
+tadoru blocking enable
 ```
 
 This is runtime state rather than configuration, and it lives in memory. A restart therefore
@@ -268,7 +268,7 @@ case the gauge exists for, so the query path is the wrong writer for it.
 A timed disable is bounded to 24 hours. An untimed one has no bound and it is deliberate: an
 operator debugging a broken device needs blocking off until they say otherwise, and taking that
 away sends them to a bigger hammer. What makes it safe is that it is loud. `/api/health` says
-it, `ariadne blocking status` says it, `dns_blocking_disabled` is 1, and a restart ends it.
+it, `tadoru blocking status` says it, `dns_blocking_disabled` is 1, and a restart ends it.
 The first draft claimed the durable alternative was a configuration setting, which does not
 exist, and review found that too.
 
@@ -395,7 +395,7 @@ server already promises.
       canonical. `parse` refuses an address that holds a bit outside its own prefix, rather
       than rounding it down. `policy` below is what lets the row say `bypassed` rather than
       empty.
-- [x] The disable switch: `Switch` in an `ArcSwap`, lazy expiry, `ariadne blocking disable
+- [x] The disable switch: `Switch` in an `ArcSwap`, lazy expiry, `tadoru blocking disable
     [duration]`, `enable` and `status`. A timed disable is bounded to 24 hours and an untimed
       one is not. `Switch` lives in `core`, the same reason `Blocked` and `IpNet` do. `pipeline`
       reads it on every query and `api` writes it, and one crate must not depend on the other.
@@ -422,7 +422,7 @@ server already promises.
       row will be written.
 - [x] `dns_blocking_disabled`, a gauge that is 1 while the switch is off and 0 while it is on.
       It carries the `dns_` prefix that `02-atomic-list-compilation.md` settled on. The
-      `ariadne_` this task first wrote is the older spelling from before that convention.
+      `tadoru_` this task first wrote is the older spelling from before that convention.
 - [x] `manual/blocking.md` gains the modes, the lifetime, the TXT report, the bypass list and
       the disable timer. `manual/cli.md` gains the three commands.
 

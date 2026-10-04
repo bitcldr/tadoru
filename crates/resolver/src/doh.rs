@@ -536,7 +536,7 @@ pub(crate) mod tests {
             }
         });
         let name = ServerName::try_from(NAME).unwrap();
-        let upstream = Upstream::https(name, ariadne_core::UrlPath::parse(PATH).unwrap(), [socket]);
+        let upstream = Upstream::https(name, tadoru_core::UrlPath::parse(PATH).unwrap(), [socket]);
         Server {
             address: upstream.addresses()[0].clone(),
             roots,

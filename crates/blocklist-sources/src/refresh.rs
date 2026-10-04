@@ -42,7 +42,7 @@ pub const INTERVAL: Duration = Duration::from_secs(24 * 60 * 60);
 
 /// The most of the interval that jitter adds, as a fraction.
 ///
-/// Every Ariadne fetching one list at midnight is a bill somebody else pays
+/// Every Tadoru fetching one list at midnight is a bill somebody else pays
 /// (`01-blocklist-engine.md`).
 const JITTER: u32 = 10;
 
@@ -105,7 +105,7 @@ pub enum Outcome {
         why: gate::Refusal,
         /// The body a gate refused, where this server read one whole.
         ///
-        /// It is what `ariadne blocklist accept` names, and what makes a source publishing the same
+        /// It is what `tadoru blocklist accept` names, and what makes a source publishing the same
         /// refused body every hour one line in a record rather than a mystery. `None` where the
         /// refusal happened before a whole body arrived, which is the size gate
         /// (`02-atomic-list-compilation.md`).

@@ -1,6 +1,6 @@
 # Discovery of Designated Resolvers
 
-Tracked in [#72](https://github.com/bitcldr/ariadne/issues/72).
+Tracked in [#72](https://github.com/bitcldr/tadoru/issues/72).
 
 ## What
 
@@ -117,7 +117,7 @@ Four crates take one part each, and no crate takes a new dependency.
 | `dns-proto` | `svcb.rs`: the SVCB value, its writer and its reader                          |
 | `zone`      | `resolver.arpa` joins the special names, with a new shape                     |
 | `pipeline`  | The answer for `_dns.resolver.arpa` SVCB, read from the settings              |
-| `ariadne`   | Builds the designation from `node.toml`, and checks it against the certificate |
+| `tadoru`   | Builds the designation from `node.toml`, and checks it against the certificate |
 
 `server` does not change. The answer is the same on every transport, and the adapters stay about
 bytes and sockets.
@@ -198,7 +198,7 @@ pub designation: Option<Designation>,
 `Designation` lives in `pipeline` and holds the records, built once per revision. A query copies
 them into the answer. It does no encoding work.
 
-The binary builds it in `ariadne/src/listeners.rs`, from the listener set that the revision binds.
+The binary builds it in `tadoru/src/listeners.rs`, from the listener set that the revision binds.
 That file already knows each encrypted address, its port and its transport.
 
 A designation is a set of records per plain listener address. A query gets the set of the address
@@ -268,7 +268,7 @@ TargetName again through its plain resolver, and RFC 9460 section 7.3 lets it us
 the answer. So the server builds the designation from its own answer for the name.
 
 The local answer is the A and AAAA records of `tls_server_name` in the local zones of this node.
-The binary reads it once per revision, in `ariadne/src/listeners.rs`. The local answer must hold
+The binary reads it once per revision, in `tadoru/src/listeners.rs`. The local answer must hold
 exactly one address, and that address must have a set. Anything else gives no designation.
 Examples are no local record, two A records, one A and one AAAA record, and an address with no
 set. A public record of the name can give a WAN address, so the server never reads one. The
@@ -355,7 +355,7 @@ nobody gets.
 
 ### The certificate check
 
-`ariadne/src/certificates.rs` (from `01-dot.md`) gains a report on the leaf certificate. It uses
+`tadoru/src/certificates.rs` (from `01-dot.md`) gains a report on the leaf certificate. It uses
 `rustls-webpki`, which `rustls` already depends on. `EndEntityCert` parses the leaf, and
 `verify_is_valid_for_subject_name` tests one name or one address. The report is never a refusal.
 
@@ -482,12 +482,12 @@ apply, and the client does not upgrade. That is harmless, and nothing here detec
 - [ ] `node.toml` reads `tls_server_name` and `advertise_encrypted`, with the refusals of the host
       name part. A named test refuses `resolver.arpa`, `Resolver.ARPA` and `x.resolver.arpa`.
       `manual/configuration.md` gains both in the same commit.
-- [ ] `ariadne/src/certificates.rs` reports the three parts of the certificate report. A fixture
+- [ ] `tadoru/src/certificates.rs` reports the three parts of the certificate report. A fixture
       certificate that holds `127.0.0.1` gives `verified`, and one that does not gives
       `opportunistic`. A trusted fixture that holds `127.0.0.1` and no DNS name is accepted.
       Its report says that it is not valid for `tls_server_name` (needs `certificates.rs` and the
       fixtures from file 01).
-- [ ] `ariadne/src/listeners.rs` builds the `Designation` for DoT, one set per plain address,
+- [ ] `tadoru/src/listeners.rs` builds the `Designation` for DoT, one set per plain address,
       with the seven rules of the designation part. A test reads the records back with
       `ServiceBinding` and checks each key. Two plain addresses and a DoT listener on one of them
       give one set. A query to the other address gets NODATA (needs the TLS listener set from
@@ -512,7 +512,7 @@ apply, and the client does not upgrade. That is harmless, and nothing here detec
       that holds `resolver.arpa` changes no answer. That test runs with each of four cases:
       `advertise_encrypted = false`, no designation, a type other than SVCB, and a client outside
       the encrypted list.
-- [ ] The local answer of `ariadne/src/listeners.rs`. Tests: no local record of
+- [ ] The local answer of `tadoru/src/listeners.rs`. Tests: no local record of
       `tls_server_name` gives no designation. So do two A records, one A and one AAAA record, and
       one address with no set. With a local answer of A, a query on the plain address B gets
       NODATA. A plain or encrypted listener on `0.0.0.0` gives no set.

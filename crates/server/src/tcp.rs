@@ -44,9 +44,9 @@ pub(crate) const WRITE_TIMEOUT: Duration = Duration::from_secs(10);
 
 /// How many connections we serve at once.
 ///
-/// Public because it is one descriptor each, and `packaging/ariadne.service` has
+/// Public because it is one descriptor each, and `packaging/tadoru.service` has
 /// to allow this many plus the outbound sockets. A test holds the unit to the sum
-/// (`ariadne/tests/packaging.rs`).
+/// (`tadoru/tests/packaging.rs`).
 pub const MAX_CONNECTIONS: usize = 1000;
 
 /// How many queries one connection can have in flight.
@@ -749,9 +749,9 @@ mod tests {
             1,
             pipeline::Settings {
                 zones: zones(),
-                rates: ariadne_core::RateLimits::new(1, Vec::new()),
-                recursion: ariadne_core::Recursion::of(vec![
-                    ariadne_core::IpNet::parse("0.0.0.0/0").unwrap(),
+                rates: tadoru_core::RateLimits::new(1, Vec::new()),
+                recursion: tadoru_core::Recursion::of(vec![
+                    tadoru_core::IpNet::parse("0.0.0.0/0").unwrap(),
                 ]),
                 ..pipeline::Settings::default()
             },
@@ -803,7 +803,7 @@ mod tests {
             1,
             pipeline::Settings {
                 zones: zones(),
-                rates: ariadne_core::RateLimits::off().with_connections(1),
+                rates: tadoru_core::RateLimits::off().with_connections(1),
                 ..pipeline::Settings::default()
             },
         );
@@ -1087,7 +1087,7 @@ mod tests {
             1,
             pipeline::Settings {
                 zones: zones(),
-                rates: ariadne_core::RateLimits::off().with_connections(1),
+                rates: tadoru_core::RateLimits::off().with_connections(1),
                 ..pipeline::Settings::default()
             },
         );
