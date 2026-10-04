@@ -37,8 +37,9 @@ use tadoru_core::{ClientName, Generation, NegativeAnswer, Observed, RecordSet, V
 pub use resolver::Upstream;
 
 use dns_proto::{
-    Class, ClientSubnet, Edns, ExtendedError, InfoCode, MAX_MESSAGE_LEN, Message, MessageKind,
-    Name, Opcode, Question, RData, Rcode, Record, RecordType, Ttl, TxtData,
+    Ceiling, Class, ClientSubnet, Edns, ExtendedError, InfoCode, MAX_MESSAGE_LEN, Message,
+    MessageKind, Name, Opcode, Padding, ProtoError, Question, RData, Rcode, Record, RecordType,
+    Ttl, TxtData, Written,
 };
 
 // `QueryContext` carries this type, so a transport that cannot name it cannot
@@ -2306,7 +2307,7 @@ impl DnsService {
         // The codes the client received, for the counter and for the row. The failure path
         // below leaves it empty, because the failure carries no code.
         let mut sent = Vec::new();
-        let outcome = match response.write_within(out, budget) {
+        let outcome = match write_answer(&response, &request, ctx.transport, out, budget) {
             Ok(written) => {
                 if written.truncated {
                     counter!(telemetry::TRUNCATED).increment(1);
@@ -2339,7 +2340,7 @@ impl DnsService {
                 response = self.failure(&request, &ctx, &policy);
                 replaced = true;
                 out.clear();
-                match response.write_within(out, budget) {
+                match write_answer(&response, &request, ctx.transport, out, budget) {
                     Ok(_) => Response::Answered,
                     Err(_) => {
                         out.clear();
@@ -5566,6 +5567,35 @@ fn note_limited(over: rate::Over) {
     }
 }
 
+/// Write `response` to `query` within `budget`, padded where the query arrived over an encrypted
+/// transport and carried an OPT record (`08-encrypted-transports/05-padding.md`).
+fn write_answer(
+    response: &Message<'_>,
+    query: &Message<'_>,
+    transport: Transport,
+    out: &mut Vec<u8>,
+    budget: usize,
+) -> Result<Written, ProtoError> {
+    match padding_for(query, transport) {
+        Some(padding) => response.write_within_padded(out, budget, padding),
+        None => response.write_within(out, budget),
+    }
+}
+
+/// How the answer to `query` is padded over `transport`. `None` on plain UDP and TCP, because
+/// padding there hides nothing (RFC 7830 section 6), and `None` for a query with no OPT record.
+///
+/// DoT pads up to the payload size the query advertised. DoH and DoQ pad up to the message limit,
+/// because RFC 8484 section 6 and RFC 9250 section 4.6 tell the server to ignore that size.
+fn padding_for(query: &Message<'_>, transport: Transport) -> Option<Padding> {
+    let ceiling = match transport {
+        Transport::Tls => Ceiling::Advertised,
+        Transport::Https | Transport::Quic => Ceiling::MessageLimit,
+        Transport::Udp | Transport::Tcp => return None,
+    };
+    Padding::response_to(query, ceiling)
+}
+
 /// What a query a rate limit refused gets: nothing over UDP, and a bare REFUSED with the
 /// connection closed after it over a stream.
 ///
@@ -7615,6 +7645,95 @@ mod tests {
         let message = Message::parse(&out).expect("the whole answer parses");
         assert!(!message.flags.truncated());
         assert_eq!(message.answers.len(), usize::from(BIG_ANSWER_RECORDS));
+    }
+
+    /// The options of the OPT record of `bytes`, in order, as codes and lengths.
+    fn options_of(bytes: &[u8]) -> Vec<(u16, usize)> {
+        Message::parse(bytes)
+            .expect("the answer parses")
+            .edns
+            .iter()
+            .flat_map(|edns| edns.options())
+            .map(|(code, value)| (code, value.len()))
+            .collect()
+    }
+
+    /// `query_with_edns` with a padding option of `len` zero octets in its OPT record.
+    fn query_with_padding(name: &[u8], qtype: RecordType, len: u16) -> Vec<u8> {
+        let mut bytes = query_with_edns(name, qtype, 1232);
+        let rdlength = bytes.len() - 2;
+        bytes[rdlength..].copy_from_slice(&(4 + len).to_be_bytes());
+        bytes.extend_from_slice(&dns_proto::PADDING.to_be_bytes());
+        bytes.extend_from_slice(&len.to_be_bytes());
+        bytes.extend(std::iter::repeat_n(0, usize::from(len)));
+        bytes
+    }
+
+    /// An answer over DoT, DoH or DoQ to a query with an OPT record goes out padded to a block of
+    /// 468, with the padding option last. Plain UDP and TCP never pad, even for a query that
+    /// carried a padding option. A query with no OPT record gets no padding on any transport
+    /// (`08-encrypted-transports/05-padding.md`).
+    #[tokio::test]
+    async fn an_encrypted_transport_pads_the_answer_and_a_plain_one_does_not() {
+        let name = b"\x07example\x04test\x00";
+        let query = query_with_edns(name, RecordType::A, 1232);
+        for transport in [Transport::Tls, Transport::Https, Transport::Quic] {
+            let (response, out) = answer(&query, transport).await;
+            assert_eq!(response, Response::Answered);
+            assert_eq!(out.len(), 468, "{transport:?}");
+            let options = options_of(&out);
+            assert_eq!(options.len(), 1, "{transport:?}");
+            assert_eq!(
+                options[0],
+                (dns_proto::PADDING, 468 - 4 - unpadded_len(&out))
+            );
+            assert_eq!(Message::parse(&out).unwrap().answers.len(), 1);
+        }
+
+        let padded = query_with_padding(name, RecordType::A, 40);
+        for transport in [Transport::Udp, Transport::Tcp] {
+            let (response, out) = answer(&padded, transport).await;
+            assert_eq!(response, Response::Answered);
+            assert!(out.len() < 468, "{transport:?} padded to {}", out.len());
+            assert_eq!(options_of(&out), [], "{transport:?}");
+        }
+
+        let plain = query_for(name, RecordType::A);
+        let (_, unpadded) = answer(&plain, Transport::Udp).await;
+        for transport in [Transport::Tls, Transport::Https, Transport::Quic] {
+            let (response, out) = answer(&plain, transport).await;
+            assert_eq!(response, Response::Answered);
+            assert_eq!(out, unpadded, "{transport:?}");
+            assert!(Message::parse(&out).unwrap().edns.is_none());
+        }
+    }
+
+    /// The SERVFAIL that replaces an answer goes through the same helper, so it is padded on DoT
+    /// too. The path that reaches it in `handle` needs a query with no OPT record, which is never
+    /// padded, so this test calls the helper with a query that has one.
+    #[test]
+    fn the_helper_pads_a_servfail_as_it_pads_an_answer() {
+        let bytes = query_with_edns(b"\x07example\x04test\x00", RecordType::A, 1232);
+        let query = Message::parse(&bytes).unwrap();
+        let mut failure = Message::response_to(&query, Edns::DEFAULT_PAYLOAD_SIZE);
+        failure.set_rcode(Rcode::SERVFAIL);
+        let mut out = Vec::new();
+        let written = write_answer(&failure, &query, Transport::Tls, &mut out, MAX_MESSAGE_LEN)
+            .expect("the failure writes");
+        assert_eq!(written.padded, dns_proto::Padded::Yes);
+        assert_eq!(out.len(), 468);
+        assert_eq!(Message::parse(&out).unwrap().rcode(), Rcode::SERVFAIL);
+    }
+
+    /// The length `bytes` has without the 4 octets of the header of its padding option and the
+    /// octets in it.
+    fn unpadded_len(bytes: &[u8]) -> usize {
+        let message = Message::parse(bytes).expect("the answer parses");
+        let mut plain = message.clone();
+        plain.edns = plain.edns.as_ref().map(Edns::without_padding);
+        let mut out = Vec::new();
+        plain.write(&mut out).expect("the answer writes");
+        out.len()
     }
 
     #[tokio::test]
