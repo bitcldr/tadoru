@@ -40,7 +40,7 @@ pub use error::{ProtoError, Section};
 pub use flags::{Flags, MessageKind};
 pub use freshness::freshness;
 pub use header::Header;
-pub use message::{Kept, MAX_MESSAGE_LEN, Message, Padded, Written};
+pub use message::{Kept, MAX_MESSAGE_LEN, Message, Padded, Refusal, Written};
 pub use name::{Labels, Name, Rewrite};
 pub use nsec::{HashedName, Nsec, Nsec3, Nsec3Hash, Nsec3Param, TypeBitmap};
 pub use opcode::Opcode;

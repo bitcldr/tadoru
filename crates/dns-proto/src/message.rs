@@ -90,6 +90,21 @@ pub enum Padded {
     Overflow,
 }
 
+/// A REFUSED built from the bytes of a query by [`Message::refusal_to`], with what the reader took
+/// of the query.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Refusal<'a> {
+    /// The header and the question of the query, and the payload size, the version and the DO bit
+    /// of its OPT record. No option and no other record.
+    pub query: Message<'a>,
+    /// REFUSED, or BADVERS where the query asked for an EDNS version above the supported one.
+    pub response: Message<'a>,
+}
+
+/// The most additional records [`Message::refusal_to`] reads: an OPT record and a TSIG record,
+/// which is the most that a stub query carries.
+const MAX_REFUSAL_ADDITIONALS: u16 = 2;
+
 /// What the steps of the truncating writer chose, which the padded write repeats.
 struct Plan {
     /// The OPT record of the step that went out, where a later step cut it. `None` is the record
@@ -300,6 +315,72 @@ impl<'a> Message<'a> {
         }
 
         response
+    }
+
+    /// A REFUSED to `query`, read from its bytes with a bound on the work, and with `payload_size`
+    /// as the size this server advertises (`08-encrypted-transports/05-padding.md`).
+    ///
+    /// The reader takes the header, the one question, and the owner name and fixed fields of at
+    /// most two additional records. It skips the data of each record, and so reads no EDNS option
+    /// and no TSIG data. Its work does not grow with the query. A full parse walks every option
+    /// and every question, and a rate limiter must not pay that for a client it refuses.
+    ///
+    /// `None` where QDCOUNT is not 1, where the query carries an answer or an authority record,
+    /// more than two additional records or two OPT records, where an OPT owner is not the root, or
+    /// where the bytes it reads do not parse.
+    pub fn refusal_to(query: &'a [u8], payload_size: u16) -> Option<Refusal<'a>> {
+        let header = Header::parse(query).ok()?;
+        if header.qdcount() != 1
+            || header.ancount() != 0
+            || header.nscount() != 0
+            || header.arcount() > MAX_REFUSAL_ADDITIONALS
+        {
+            return None;
+        }
+        let (question, mut pos) = Question::parse(query, Header::LEN).ok()?;
+        let mut edns = None;
+        for _ in 0..header.arcount() {
+            let (_, after_name) = Name::parse(query, pos).ok()?;
+            let fields = query.get(after_name..after_name.checked_add(10)?)?;
+            let rtype = RecordType::new(u16::from_be_bytes([fields[0], fields[1]]));
+            let rdlength = usize::from(u16::from_be_bytes([fields[8], fields[9]]));
+            let end = after_name + 10 + rdlength;
+            if end > query.len() {
+                return None;
+            }
+            if rtype == RecordType::OPT {
+                // RFC 6891 section 6.1.2: the owner is the root, as one zero octet.
+                if edns.is_some() || query.get(pos) != Some(&0) {
+                    return None;
+                }
+                let payload = u16::from_be_bytes([fields[2], fields[3]]);
+                let metadata = u32::from_be_bytes([fields[4], fields[5], fields[6], fields[7]]);
+                edns = Some(Edns::from_fixed(payload, metadata));
+            }
+            pos = end;
+        }
+        if pos != query.len() {
+            return None;
+        }
+        let read = Self {
+            id: header.id,
+            flags: header.flags,
+            questions: vec![question],
+            answers: Vec::new(),
+            authorities: Vec::new(),
+            additionals: Vec::new(),
+            edns,
+            rcode: Rcode::NOERROR,
+            opt_position: None,
+        };
+        let mut response = Self::response_to(&read, payload_size);
+        if response.rcode != Rcode::BADVERS {
+            response.set_rcode(Rcode::REFUSED);
+        }
+        Some(Refusal {
+            query: read,
+            response,
+        })
     }
 
     /// The largest response this message's sender will accept over UDP, bounded
@@ -2891,5 +2972,201 @@ mod tests {
                 let _ = message.write(&mut out);
             }
         }
+    }
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used, clippy::expect_used)]
+mod refusal_tests {
+    use super::*;
+    use crate::{Ceiling, PADDING};
+
+    /// `www.example.com`, uncompressed.
+    const NAME: &[u8] = b"\x03www\x07example\x03com\x00";
+
+    /// A header with these counts, and the RD bit set.
+    fn header(qdcount: u16, ancount: u16, nscount: u16, arcount: u16) -> Vec<u8> {
+        let mut bytes = vec![0xab, 0xcd, 0x01, 0x00];
+        for count in [qdcount, ancount, nscount, arcount] {
+            bytes.extend_from_slice(&count.to_be_bytes());
+        }
+        bytes
+    }
+
+    fn question(name: &[u8]) -> Vec<u8> {
+        let mut bytes = name.to_vec();
+        bytes.extend_from_slice(&[0, 1, 0, 1]);
+        bytes
+    }
+
+    /// An OPT record with this owner, version, and options.
+    fn opt(owner: &[u8], version: u8, options: &[u8]) -> Vec<u8> {
+        let mut bytes = owner.to_vec();
+        bytes.extend_from_slice(&41u16.to_be_bytes());
+        bytes.extend_from_slice(&1232u16.to_be_bytes());
+        bytes.extend_from_slice(&[0, version, 0x80, 0]);
+        bytes.extend_from_slice(&u16::try_from(options.len()).unwrap().to_be_bytes());
+        bytes.extend_from_slice(options);
+        bytes
+    }
+
+    /// A record of `rtype` owned by the root, with this data.
+    fn record(rtype: u16, data: &[u8]) -> Vec<u8> {
+        let mut bytes = vec![0];
+        bytes.extend_from_slice(&rtype.to_be_bytes());
+        bytes.extend_from_slice(&[0, 255, 0, 0, 0, 0]);
+        bytes.extend_from_slice(&u16::try_from(data.len()).unwrap().to_be_bytes());
+        bytes.extend_from_slice(data);
+        bytes
+    }
+
+    fn query(parts: &[Vec<u8>]) -> Vec<u8> {
+        parts.concat()
+    }
+
+    /// The refusal, written padded as the pipeline writes it over DoH.
+    fn padded(refusal: &Refusal<'_>) -> Vec<u8> {
+        let padding = Padding::response_to(&refusal.query, Ceiling::MessageLimit).unwrap();
+        let mut out = Vec::new();
+        let written = refusal
+            .response
+            .write_within_padded(&mut out, MAX_MESSAGE_LEN, padding)
+            .unwrap();
+        assert_eq!(written.padded, Padded::Yes);
+        out
+    }
+
+    /// A query with an OPT record gets a REFUSED with its question, its ID and RD, the DO bit,
+    /// and an OPT record, padded to 468. One with an OPT record and a TSIG record too.
+    #[test]
+    fn a_query_with_an_opt_record_gets_a_padded_refused() {
+        let opt = opt(b"\x00", 0, &[]);
+        let tsig = record(250, &[0x5a; 40]);
+        for bytes in [
+            query(&[header(1, 0, 0, 1), question(NAME), opt.clone()]),
+            query(&[
+                header(1, 0, 0, 2),
+                question(NAME),
+                opt.clone(),
+                tsig.clone(),
+            ]),
+            query(&[header(1, 0, 0, 2), question(NAME), tsig, opt]),
+        ] {
+            let refusal = Message::refusal_to(&bytes, 1232).expect("a refusal");
+            let out = padded(&refusal);
+            assert_eq!(out.len(), 468);
+            let parsed = Message::parse(&out).unwrap();
+            assert_eq!(parsed.rcode(), Rcode::REFUSED);
+            assert_eq!(parsed.id, 0xabcd);
+            assert!(parsed.flags.recursion_desired());
+            assert_eq!(parsed.flags.kind(), crate::MessageKind::Response);
+            assert_eq!(parsed.questions[0].name.to_string(), "www.example.com.");
+            let edns = parsed.edns.unwrap();
+            assert!(edns.dnssec_ok);
+            assert_eq!(
+                edns.options().filter(|(code, _)| *code == PADDING).count(),
+                1
+            );
+            assert!(parsed.additionals.is_empty(), "the TSIG record went back");
+        }
+    }
+
+    /// A query with no OPT record gets a REFUSED with its question and no OPT record.
+    #[test]
+    fn a_query_with_no_opt_record_gets_a_refused_without_one() {
+        let bytes = query(&[header(1, 0, 0, 0), question(NAME)]);
+        let refusal = Message::refusal_to(&bytes, 1232).unwrap();
+        assert_eq!(refusal.response.rcode(), Rcode::REFUSED);
+        assert!(refusal.response.edns.is_none());
+        assert_eq!(
+            Padding::response_to(&refusal.query, Ceiling::MessageLimit),
+            None
+        );
+    }
+
+    /// Every shape outside the bound of the reader gets `None`, so the transport sends the 12
+    /// octets of a bare header.
+    #[test]
+    fn a_query_outside_the_bound_gets_none() {
+        let root_opt = || opt(b"\x00", 0, &[]);
+        // The second name is a pointer to the first, at offset 12.
+        let compressed = [0xc0, 12, 0, 1, 0, 1];
+        let mut many = header(8160, 0, 0, 0);
+        for _ in 0..8160 {
+            many.extend_from_slice(&question(b"\x00")[..5]);
+        }
+        let whole = query(&[header(1, 0, 0, 1), question(NAME), root_opt()]);
+        let mut past_end = whole.clone();
+        let rdlength = past_end.len() - 2;
+        past_end[rdlength..].copy_from_slice(&4u16.to_be_bytes());
+        let cases = [
+            (
+                "two questions",
+                query(&[header(2, 0, 0, 0), question(NAME), compressed.to_vec()]),
+            ),
+            ("8160 questions", many),
+            (
+                "an answer record",
+                query(&[header(1, 1, 0, 0), question(NAME), record(1, &[1, 2, 3, 4])]),
+            ),
+            (
+                "an authority record",
+                query(&[header(1, 0, 1, 0), question(NAME), record(1, &[1, 2, 3, 4])]),
+            ),
+            (
+                "three additional records",
+                query(&[
+                    header(1, 0, 0, 3),
+                    question(NAME),
+                    root_opt(),
+                    record(250, &[]),
+                    record(250, &[]),
+                ]),
+            ),
+            (
+                "two OPT records",
+                query(&[header(1, 0, 0, 2), question(NAME), root_opt(), root_opt()]),
+            ),
+            ("a cut question", whole[..20].to_vec()),
+            ("an RDLENGTH past the end", past_end),
+            (
+                "an OPT owner that is not the root",
+                query(&[
+                    header(1, 0, 0, 1),
+                    question(NAME),
+                    opt(b"\x01a\x00", 0, &[]),
+                ]),
+            ),
+            ("trailing bytes", query(&[whole.clone(), vec![0]])),
+            ("a header cut short", whole[..8].to_vec()),
+        ];
+        for (name, bytes) in cases {
+            assert_eq!(Message::refusal_to(&bytes, 1232), None, "{name}");
+        }
+    }
+
+    /// A query of 65532 octets whose OPT record holds 16376 empty options gets a padded REFUSED.
+    /// The reader skips the options in one step, and the refusal carries none of them.
+    #[test]
+    fn a_query_of_many_options_gets_a_padded_refused() {
+        let options: Vec<u8> = [0u8, 3, 0, 0].repeat(16376);
+        let bytes = query(&[
+            header(1, 0, 0, 1),
+            question(b"\x00"),
+            opt(b"\x00", 0, &options),
+        ]);
+        assert_eq!(bytes.len(), 65532);
+        let refusal = Message::refusal_to(&bytes, 1232).unwrap();
+        assert_eq!(refusal.query.edns.as_ref().unwrap().options().count(), 0);
+        assert_eq!(padded(&refusal).len(), 468);
+    }
+
+    /// A version above the supported one gets BADVERS, as `Message::response_to` gives it.
+    #[test]
+    fn a_query_of_a_later_edns_version_gets_badvers() {
+        let bytes = query(&[header(1, 0, 0, 1), question(NAME), opt(b"\x00", 1, &[])]);
+        let refusal = Message::refusal_to(&bytes, 1232).unwrap();
+        assert_eq!(refusal.response.rcode(), Rcode::BADVERS);
+        assert_eq!(padded(&refusal).len(), 468);
     }
 }
