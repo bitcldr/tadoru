@@ -352,11 +352,11 @@ Rejected: a barrier that stops new handshakes on all four transports during the 
 direct calls give the same result after the return. A barrier adds a lock on the accept path of
 every transport, for a gap of a few stores.
 
-Every writer of the four slots goes through one publisher in `tadoru/src/certificates.rs`. The
-writers are the revision, the file reload of `01-dot.md` and the ACME task. The publisher holds a
-`tokio::sync::Mutex` over a source generation, a `u64`. A revision that changes the
-`CertificateSource` or its entries takes the lock, adds one to the generation, and publishes the
-new source. The entries are the two file paths, or the ACME names and the directory.
+Every writer of the four slots goes through one lock in `tadoru/src/listeners.rs`. The writers are
+the revision, the file reload of `01-dot.md` and the ACME task. The lock guards the slots and a
+source generation, a `u64`. A revision that changes the `CertificateSource` or its entries takes
+the lock, adds one to the generation, and publishes the new source. The entries are the two file
+paths, or the ACME names and the directory.
 
 At the start of an order, the ACME task reads the generation. When the order is issued, the task
 takes the lock and compares the generation with its copy. If they differ, the result is stale.
@@ -372,6 +372,16 @@ overwrite the ACME certificate. It also cannot fill a slot that waits for the fi
 
 The accept loops do not take the lock. They read their slots as before, so the lock adds nothing
 to a handshake.
+
+The plan put this publisher in `certificates.rs`, with a `tokio::sync::Mutex`. The code keeps the
+generation in `Slots`, under the `std::sync::Mutex` that already guards the four slots in
+`tadoru/src/listeners.rs`. No writer awaits while it holds the lock. The write of `current` is a
+short synchronous write, and the store is a few pointer stores. One lock for the slots and the
+generation is what makes the check and the store one step.
+A revision adds one to the generation where `SourceKey`, the two file paths or the ACME names and
+directory, differs from the one before. The ACME task calls `Listeners::source_generation` when an
+order starts, and `Listeners::publish_issued` with that generation and the write of `current` when
+it is issued.
 
 Rejected: a cancel of the order at the revision alone. The order can already be past the cancel
 point, inside its write of `current`. Only a check under the lock that the publish holds closes
@@ -601,9 +611,12 @@ after. It brings wildcard names and the client name of `01-dot.md`.
       for tests only stops the publisher before its first `set_server_config` call. While the
       gate holds, the test holds that the publish has not returned. It then opens the gate, waits
       for the return, and opens a full handshake on each of the four transports.
-- [ ] The source generation in `certificates.rs`. A test holds an order of a canned authority
+- [x] The source generation in `listeners.rs`. A test holds an order of a canned authority
       at its finalize step and changes the source to files. It then lets the order finish. The
       test holds that every transport still serves the file certificate, and `current` is unchanged.
+      The generation lives in `listeners.rs`, beside the slots. The renewal task that drives a real
+      order comes later, so the test reads the generation as an order does at its start, and hands
+      `publish_issued` a write of `current` that records whether it ran.
 - [ ] The generation check of the file reload. A test holds a reload after it builds its
       configurations and changes the source to ACME. It then lets the reload finish. The test
       holds that every transport serves the ACME certificate. Where no ACME certificate exists
@@ -623,7 +636,11 @@ after. It brings wildcard names and the client name of `01-dot.md`.
 - [ ] `task.rs`: the renewal time, ARI, the backoff and the clock gate. The refusal of a non-empty
       `acme_names` in `node_refusals` goes with this task, with its sentence in
       `manual/configuration.md`. Until a task orders a certificate, a listener on an empty slot
-      refuses every handshake for good. The plan put the removal in the task of the empty slot. Tests run on a paused tokio
+      refuses every handshake for good. The plan put the removal in the task of the empty slot.
+      A test here holds an order of a canned authority at its finalize step, changes the source to
+      files, and lets the order finish. It holds that every transport serves the file certificate
+      and that `current` in `pki/acme/` is unchanged: the end-to-end form of the test of the
+      source generation, which needs this task to drive the order. Tests run on a paused tokio
       clock with a canned authority.
 - [ ] The health states and the two metrics.
 - [ ] A test against Pebble, the test authority of Let's Encrypt, ignored unless `TADORU_PEBBLE`
