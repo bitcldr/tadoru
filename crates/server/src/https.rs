@@ -143,6 +143,7 @@ pub fn bind(address: SocketAddr) -> io::Result<Bound> {
 pub async fn serve_bound(
     bound: Bound,
     certificate: Live,
+    challenges: crate::tls::Challenges,
     http: LiveHttp,
     service: DnsService,
     max_udp_payload: u16,
@@ -157,9 +158,11 @@ pub async fn serve_bound(
         move |stream, admission, client, arrived_on| {
             let service = service.clone();
             let certificate = Arc::clone(&certificate);
+            let challenges = Arc::clone(&challenges);
             let http = Arc::clone(&http);
             async move {
-                let Some(stream) = crate::tls::accept_tls(stream, &certificate, client).await
+                let Some(stream) =
+                    crate::tls::accept_tls(stream, &certificate, &challenges, client).await
                 else {
                     return;
                 };
@@ -869,7 +872,14 @@ mod tests {
         let http = Arc::new(ArcSwap::from_pointee(
             Http::new(String::from("/dns-query"), "X-Forwarded-For", trust).unwrap(),
         ));
-        tokio::spawn(serve_bound(bound, certificate, http, service, 1232));
+        tokio::spawn(serve_bound(
+            bound,
+            certificate,
+            crate::tls::Challenges::default(),
+            http,
+            service,
+            1232,
+        ));
         address
     }
 

@@ -15,7 +15,7 @@ use std::net::SocketAddr;
 use std::sync::Arc;
 use std::time::Duration;
 
-use arc_swap::ArcSwapOption;
+use arc_swap::{ArcSwap, ArcSwapOption};
 use metrics::counter;
 use pipeline::telemetry;
 use pipeline::{DnsService, Transport};
@@ -57,6 +57,40 @@ const ALPN: &[u8] = b"dot";
 /// needs it. A ClientHello that arrives while it holds nothing gets no handshake
 /// (`08-encrypted-transports/06-acme.md`).
 pub type Live = Arc<ArcSwapOption<ServerConfig>>;
+
+/// The application protocol of the TLS-ALPN-01 challenge (RFC 8737 section 6.2).
+pub const ACME_TLS_ALPN: &[u8] = b"acme-tls/1";
+
+/// The TLS-ALPN-01 challenge configurations of the pending ACME orders, by server name: an entry
+/// of `acme_names`, in lower case and without a final dot. The ACME task writes it, and the accept
+/// loops of DoT and DoH read it per ClientHello (`08-encrypted-transports/06-acme.md`).
+pub type Challenges = Arc<ArcSwap<std::collections::HashMap<String, Arc<ServerConfig>>>>;
+
+/// The configuration that answers a TLS-ALPN-01 challenge with `certificate`, the self-signed
+/// certificate of the challenge, and its `key` (RFC 8737 section 3).
+///
+/// It offers `acme-tls/1` alone. It issues no ticket and stores no session, so no client resumes
+/// the challenge identity after the order takes its entry out of the table.
+///
+/// The key is loaded with no check against the certificate. `CertifiedKey::from_der` makes that
+/// check through webpki, which refuses the critical `acmeIdentifier` extension that this
+/// certificate must carry. Both come from `acme::der`, which made them as a pair.
+pub fn challenge_config(
+    certificate: rustls::pki_types::CertificateDer<'static>,
+    key: rustls::pki_types::PrivateKeyDer<'static>,
+) -> Result<ServerConfig, rustls::Error> {
+    let provider = Arc::new(rustls::crypto::ring::default_provider());
+    let signing = provider.key_provider.load_private_key(key)?;
+    let certified = CertifiedKey::new(vec![certificate], signing);
+    let mut config = ServerConfig::builder_with_provider(provider)
+        .with_protocol_versions(rustls::DEFAULT_VERSIONS)?
+        .with_no_client_auth()
+        .with_cert_resolver(Arc::new(rustls::sign::SingleCertAndKey::from(certified)));
+    config.alpn_protocols = vec![ACME_TLS_ALPN.to_vec()];
+    config.session_storage = Arc::new(rustls::server::NoServerSessionStorage {});
+    config.send_tls13_tickets = 0;
+    Ok(config)
+}
 
 /// Build the TLS configuration of a DoT listener from a certificate and its key.
 ///
@@ -126,16 +160,25 @@ pub fn bind(address: SocketAddr) -> io::Result<Bound> {
 pub async fn serve(
     address: SocketAddr,
     certificate: Live,
+    challenges: Challenges,
     service: DnsService,
     max_udp_payload: u16,
 ) -> io::Result<()> {
-    serve_bound(bind(address)?, certificate, service, max_udp_payload).await
+    serve_bound(
+        bind(address)?,
+        certificate,
+        challenges,
+        service,
+        max_udp_payload,
+    )
+    .await
 }
 
 /// Accept on a listener that is already bound.
 pub async fn serve_bound(
     bound: Bound,
     certificate: Live,
+    challenges: Challenges,
     service: DnsService,
     max_udp_payload: u16,
 ) -> io::Result<()> {
@@ -148,6 +191,7 @@ pub async fn serve_bound(
         move |stream, admission, client, arrived_on| {
             let service = service.clone();
             let certificate = Arc::clone(&certificate);
+            let challenges = Arc::clone(&challenges);
             async move {
                 serve_handshake(
                     stream,
@@ -156,7 +200,7 @@ pub async fn serve_bound(
                     arrived_on,
                     service,
                     max_udp_payload,
-                    certificate,
+                    (certificate, challenges),
                 )
                 .await;
             }
@@ -178,11 +222,11 @@ async fn serve_handshake<S>(
     arrived_on: SocketAddr,
     service: DnsService,
     max_udp_payload: u16,
-    certificate: Live,
+    (certificate, challenges): (Live, Challenges),
 ) where
     S: AsyncRead + AsyncWrite + Send + Unpin + 'static,
 {
-    let Some(handshaken) = accept_tls(stream, &certificate, client).await else {
+    let Some(handshaken) = accept_tls(stream, &certificate, &challenges, client).await else {
         return;
     };
 
@@ -201,15 +245,25 @@ async fn serve_handshake<S>(
 ///
 /// The one handshake of every encrypted TCP listener, DoT and DoH alike, so both count a failure
 /// under the same metric and the same reasons.
+///
+/// A handshake that answered a TLS-ALPN-01 challenge sends close-notify and closes, and returns
+/// `None`, so no DNS message is ever read from it. RFC 8737 section 4 has the authority close
+/// first, and this close only stops a peer that does not.
 pub(crate) async fn accept_tls<S>(
     stream: S,
     certificate: &Live,
+    challenges: &Challenges,
     client: SocketAddr,
 ) -> Option<TlsStream<S>>
 where
     S: AsyncRead + AsyncWrite + Unpin,
 {
-    match handshake(stream, certificate).await {
+    match handshake(stream, certificate, challenges).await {
+        Ok(handshaken) if handshaken.get_ref().1.alpn_protocol() == Some(ACME_TLS_ALPN) => {
+            debug!(%client, "answered a TLS-ALPN-01 challenge");
+            close_in_order(handshaken).await;
+            None
+        }
         Ok(handshaken) => Some(handshaken),
         Err(failure) => {
             debug!(%client, reason = failure.label(), "a TLS handshake failed");
@@ -257,7 +311,11 @@ impl Failure {
 }
 
 /// Run the handshake on `stream` with the certificate served when the ClientHello arrives.
-async fn handshake<S>(stream: S, certificate: &Live) -> Result<TlsStream<S>, Failure>
+async fn handshake<S>(
+    stream: S,
+    certificate: &Live,
+    challenges: &Challenges,
+) -> Result<TlsStream<S>, Failure>
 where
     S: AsyncRead + AsyncWrite + Unpin,
 {
@@ -277,9 +335,16 @@ where
     // on, and a client that connects before a change and sends its ClientHello after it would
     // then resume on the old certificate.
     //
+    // A ClientHello that offers `acme-tls/1` is a TLS-ALPN-01 check. It gets the challenge
+    // configuration of its server name, where it offers that protocol alone and the table holds
+    // one. Any other offer of it closes the connection: a client that sends no server name, an IP
+    // address or a name rustls refuses finds nothing in the table (`06-acme.md`).
+    //
     // An empty slot closes the connection after the ClientHello, with no handshake.
-    let Some(configuration) = certificate.load_full() else {
-        return Err(Failure::NoCertificate);
+    let configuration = match challenge_for(&started.client_hello(), challenges) {
+        Challenge::Not => certificate.load_full().ok_or(Failure::NoCertificate)?,
+        Challenge::Answer(configuration) => configuration,
+        Challenge::Refused => return Err(Failure::Protocol),
     };
     match tokio::time::timeout_at(deadline, started.into_stream(configuration)).await {
         Ok(Ok(handshaken)) => Ok(handshaken),
@@ -287,6 +352,35 @@ where
         // speaks a version this server refuses.
         Ok(Err(error)) => Err(Failure::of(&error)),
         Err(_) => Err(Failure::Timeout),
+    }
+}
+
+/// What a ClientHello asks of the TLS-ALPN-01 table.
+enum Challenge {
+    /// It does not offer `acme-tls/1`, so it gets the slot.
+    Not,
+    /// It is a challenge this server answers.
+    Answer(Arc<ServerConfig>),
+    /// It offers `acme-tls/1` in a way this server does not answer.
+    Refused,
+}
+
+/// Read the ALPN offer and the server name of `hello` against `challenges`.
+fn challenge_for(hello: &rustls::server::ClientHello<'_>, challenges: &Challenges) -> Challenge {
+    let offered: Vec<&[u8]> = hello.alpn().map(Iterator::collect).unwrap_or_default();
+    if !offered.contains(&ACME_TLS_ALPN) {
+        return Challenge::Not;
+    }
+    if offered.len() != 1 {
+        return Challenge::Refused;
+    }
+    let Some(name) = hello.server_name() else {
+        return Challenge::Refused;
+    };
+    let name = name.strip_suffix('.').unwrap_or(name).to_ascii_lowercase();
+    match challenges.load().get(&name) {
+        Some(configuration) => Challenge::Answer(Arc::clone(configuration)),
+        None => Challenge::Refused,
     }
 }
 
@@ -387,9 +481,247 @@ mod tests {
         let bound = bind("127.0.0.1:0".parse().unwrap()).unwrap();
         let address = bound.address();
         let task = tokio::spawn(async move {
-            let _ = serve_bound(bound, served(), service, 1232).await;
+            let _ = serve_bound(bound, served(), Challenges::default(), service, 1232).await;
         });
         (address, task)
+    }
+
+    /// The challenge configuration of `dns.example.test` and the certificate it presents: a
+    /// self-signed certificate with the critical `acmeIdentifier` extension of RFC 8737.
+    fn challenge() -> (
+        Arc<ServerConfig>,
+        rustls::pki_types::CertificateDer<'static>,
+    ) {
+        let key = rcgen::KeyPair::generate().unwrap();
+        let mut params =
+            rcgen::CertificateParams::new(vec!["dns.example.test".to_owned()]).unwrap();
+        params.distinguished_name = rcgen::DistinguishedName::new();
+        params.custom_extensions = vec![rcgen::CustomExtension::new_acme_identifier(&[7; 32])];
+        let certificate = params.self_signed(&key).unwrap();
+        let der = certificate.der().clone();
+        let key = rustls::pki_types::PrivateKeyDer::Pkcs8(key.serialize_der().into());
+        (Arc::new(challenge_config(der.clone(), key).unwrap()), der)
+    }
+
+    /// A listener on the fixture certificate, with `challenge` in its table for
+    /// `dns.example.test`.
+    fn listening_with_challenge(
+        challenge: Arc<ServerConfig>,
+    ) -> (SocketAddr, tokio::task::JoinHandle<()>) {
+        listening_with_challenge_on(challenge, served())
+    }
+
+    /// [`listening_with_challenge`], with `slot` as the certificate of the listener.
+    fn listening_with_challenge_on(
+        challenge: Arc<ServerConfig>,
+        slot: Live,
+    ) -> (SocketAddr, tokio::task::JoinHandle<()>) {
+        let table: Challenges = Arc::default();
+        table.store(Arc::new(
+            [("dns.example.test".to_owned(), challenge)]
+                .into_iter()
+                .collect(),
+        ));
+        let bound = bind("127.0.0.1:0".parse().unwrap()).unwrap();
+        let address = bound.address();
+        let service = DnsService::new().with_zones(zones());
+        let task = tokio::spawn(async move {
+            let _ = serve_bound(bound, slot, table, service, 1232).await;
+        });
+        (address, task)
+    }
+
+    /// A verifier that accepts any certificate and any signature, as an ACME authority reads the
+    /// certificate of a challenge rather than trusting it. The signature checks of rustls parse
+    /// the certificate through webpki, which refuses the critical `acmeIdentifier` extension.
+    #[derive(Debug)]
+    struct AnyCertificate(rustls::crypto::WebPkiSupportedAlgorithms);
+
+    impl rustls::client::danger::ServerCertVerifier for AnyCertificate {
+        fn verify_server_cert(
+            &self,
+            _: &rustls::pki_types::CertificateDer<'_>,
+            _: &[rustls::pki_types::CertificateDer<'_>],
+            _: &rustls::pki_types::ServerName<'_>,
+            _: &[u8],
+            _: rustls::pki_types::UnixTime,
+        ) -> Result<rustls::client::danger::ServerCertVerified, rustls::Error> {
+            Ok(rustls::client::danger::ServerCertVerified::assertion())
+        }
+
+        fn verify_tls12_signature(
+            &self,
+            _: &[u8],
+            _: &rustls::pki_types::CertificateDer<'_>,
+            _: &rustls::DigitallySignedStruct,
+        ) -> Result<rustls::client::danger::HandshakeSignatureValid, rustls::Error> {
+            Ok(rustls::client::danger::HandshakeSignatureValid::assertion())
+        }
+
+        fn verify_tls13_signature(
+            &self,
+            _: &[u8],
+            _: &rustls::pki_types::CertificateDer<'_>,
+            _: &rustls::DigitallySignedStruct,
+        ) -> Result<rustls::client::danger::HandshakeSignatureValid, rustls::Error> {
+            Ok(rustls::client::danger::HandshakeSignatureValid::assertion())
+        }
+
+        fn supported_verify_schemes(&self) -> Vec<rustls::SignatureScheme> {
+            self.0.supported_schemes()
+        }
+    }
+
+    /// A client that verifies nothing and offers `alpn`. It keeps sessions, so a second handshake
+    /// resumes where the server allows it.
+    fn authority(alpn: &[&[u8]], sni: bool) -> Arc<rustls::ClientConfig> {
+        let provider = rustls::crypto::ring::default_provider();
+        let algorithms = provider.signature_verification_algorithms;
+        let mut config = rustls::ClientConfig::builder_with_provider(Arc::new(provider))
+            .with_safe_default_protocol_versions()
+            .unwrap()
+            .dangerous()
+            .with_custom_certificate_verifier(Arc::new(AnyCertificate(algorithms)))
+            .with_no_client_auth();
+        config.alpn_protocols = alpn.iter().map(|name| name.to_vec()).collect();
+        config.enable_sni = sni;
+        Arc::new(config)
+    }
+
+    /// A handshake to `address` as `name`, which ends with the connection or the error.
+    async fn handshake_as(
+        address: SocketAddr,
+        config: &Arc<rustls::ClientConfig>,
+        name: rustls::pki_types::ServerName<'static>,
+    ) -> io::Result<tokio_rustls::client::TlsStream<TcpStream>> {
+        let socket = TcpStream::connect(address).await?;
+        tokio_rustls::TlsConnector::from(Arc::clone(config))
+            .connect(name, socket)
+            .await
+    }
+
+    /// A ClientHello that offers `acme-tls/1` alone and names `dns.example.test`, in any case,
+    /// gets the challenge certificate with its critical `acmeIdentifier` extension. The server then
+    /// closes, and answers no DNS message on that connection (RFC 8737 section 4).
+    #[tokio::test]
+    async fn a_tls_alpn_challenge_gets_its_certificate_and_a_close() {
+        let (configuration, certificate) = challenge();
+        let (address, listener) = listening_with_challenge(configuration);
+        let config = authority(&[ACME_TLS_ALPN], true);
+        let name = rustls::pki_types::ServerName::try_from("DNS.Example.Test").unwrap();
+        let mut stream = handshake_as(address, &config, name).await.unwrap();
+        assert_eq!(stream.get_ref().1.alpn_protocol(), Some(ACME_TLS_ALPN));
+        let presented = stream.get_ref().1.peer_certificates().unwrap()[0].clone();
+        assert_eq!(presented, certificate);
+        // 1.3.6.1.5.5.7.1.31, then the critical flag.
+        let oid: &[u8] = &[
+            0x06, 0x08, 0x2b, 0x06, 0x01, 0x05, 0x05, 0x07, 0x01, 0x1f, 0x01, 0x01, 0xff,
+        ];
+        assert!(
+            presented.windows(oid.len()).any(|part| part == oid),
+            "no critical acmeIdentifier"
+        );
+
+        let _ = write_message(
+            &mut stream,
+            &query_bytes(0x4242, b"\x07example\x04test\x00"),
+        )
+        .await;
+        let answered = tokio::time::timeout(Duration::from_secs(5), read_message(&mut stream))
+            .await
+            .expect("the server closed the connection");
+        assert!(
+            answered.is_err() || answered.is_ok_and(|bytes| bytes.is_empty()),
+            "a DNS answer"
+        );
+
+        // A client of DoT still gets the certificate of the slot.
+        let socket = TcpStream::connect(address).await.unwrap();
+        let dot = tokio_rustls::TlsConnector::from(client_config(&[b"dot"]))
+            .connect(server_name(), socket)
+            .await
+            .unwrap();
+        assert_eq!(dot.get_ref().1.alpn_protocol(), Some(ALPN));
+        listener.abort();
+    }
+
+    /// A challenge works while the slot is still empty, which is the first order of a server: the
+    /// listener runs before any certificate exists. A client of DoT is refused meanwhile.
+    #[tokio::test]
+    async fn a_tls_alpn_challenge_works_on_an_empty_slot() {
+        let (configuration, certificate) = challenge();
+        let (address, listener) = listening_with_challenge_on(configuration, Live::default());
+        let config = authority(&[ACME_TLS_ALPN], true);
+        let name = rustls::pki_types::ServerName::try_from("dns.example.test").unwrap();
+        let stream = handshake_as(address, &config, name).await.unwrap();
+        assert_eq!(
+            stream.get_ref().1.peer_certificates().unwrap()[0],
+            certificate
+        );
+        let socket = TcpStream::connect(address).await.unwrap();
+        let dot = tokio_rustls::TlsConnector::from(client_config(&[b"dot"]))
+            .connect(server_name(), socket)
+            .await;
+        assert!(dot.is_err(), "an empty slot served DoT");
+        listener.abort();
+    }
+
+    /// The challenge identity cannot be resumed: the challenge handshake issues no ticket and
+    /// stores no session, so the next handshake of the same client is a full one.
+    #[tokio::test]
+    async fn a_tls_alpn_challenge_is_never_resumed() {
+        let (configuration, _) = challenge();
+        let (address, listener) = listening_with_challenge(configuration);
+        let config = authority(&[ACME_TLS_ALPN], true);
+        let name = || rustls::pki_types::ServerName::try_from("dns.example.test").unwrap();
+        for attempt in 0..3 {
+            let stream = handshake_as(address, &config, name()).await.unwrap();
+            assert_eq!(
+                stream.get_ref().1.handshake_kind(),
+                Some(rustls::HandshakeKind::Full),
+                "attempt {attempt} resumed the challenge identity"
+            );
+            drop(stream);
+        }
+        listener.abort();
+    }
+
+    /// Every other offer of `acme-tls/1` is refused: no server name, an IP address as the name, a
+    /// name the table does not hold, and `acme-tls/1` beside another protocol.
+    #[tokio::test]
+    async fn every_other_tls_alpn_offer_is_refused() {
+        let (configuration, _) = challenge();
+        let (address, listener) = listening_with_challenge(configuration);
+        let named = |text: &str| rustls::pki_types::ServerName::try_from(text.to_owned()).unwrap();
+        let cases = [
+            (
+                "no server name",
+                authority(&[ACME_TLS_ALPN], false),
+                named("dns.example.test"),
+            ),
+            (
+                "an IP address",
+                authority(&[ACME_TLS_ALPN], true),
+                named("127.0.0.1"),
+            ),
+            (
+                "another name",
+                authority(&[ACME_TLS_ALPN], true),
+                named("other.example.test"),
+            ),
+            (
+                "two protocols",
+                authority(&[ACME_TLS_ALPN, b"dot"], true),
+                named("dns.example.test"),
+            ),
+        ];
+        for (case, config, name) in cases {
+            assert!(
+                handshake_as(address, &config, name).await.is_err(),
+                "{case} got a handshake"
+            );
+        }
+        listener.abort();
     }
 
     /// A query over TLS gets the answer a query over TCP gets, through a real handshake.
@@ -457,7 +789,9 @@ mod tests {
     #[tokio::test(start_paused = true)]
     async fn a_failed_handshake_names_its_reason() {
         let (client, server) = tokio::io::duplex(64 * 1024);
-        let silent = handshake(server, &served()).await.map(drop);
+        let silent = handshake(server, &served(), &Challenges::default())
+            .await
+            .map(drop);
         drop(client);
         assert_eq!(silent, Err(Failure::Timeout));
 
@@ -466,7 +800,9 @@ mod tests {
         plain.extend_from_slice(&query_bytes(0x4242, b"\x07example\x04test\x00"));
         client.write_all(&plain).await.unwrap();
         assert_eq!(
-            handshake(server, &served()).await.map(drop),
+            handshake(server, &served(), &Challenges::default())
+                .await
+                .map(drop),
             Err(Failure::Protocol)
         );
 
@@ -478,7 +814,9 @@ mod tests {
             .unwrap();
         drop(client);
         assert_eq!(
-            handshake(server, &served()).await.map(drop),
+            handshake(server, &served(), &Challenges::default())
+                .await
+                .map(drop),
             Err(Failure::Eof)
         );
     }
@@ -505,7 +843,7 @@ mod tests {
             "192.0.2.53:853".parse().unwrap(),
             service,
             1232,
-            served(),
+            (served(), Challenges::default()),
         ));
 
         let mut nothing = Vec::new();
@@ -588,7 +926,7 @@ mod tests {
             "192.0.2.53:853".parse().unwrap(),
             service.clone(),
             1232,
-            served(),
+            (served(), Challenges::default()),
         ));
         let connector = tokio_rustls::TlsConnector::from(client_config(&[]));
         let mut stream = connector.connect(server_name(), client).await.unwrap();
@@ -771,7 +1109,7 @@ mod tests {
             "192.0.2.53:853".parse().unwrap(),
             service,
             1232,
-            served(),
+            (served(), Challenges::default()),
         ));
         let connector = tokio_rustls::TlsConnector::from(client_config(&[b"dot"]));
         let mut stream = connector.connect(server_name(), client).await.unwrap();
@@ -818,7 +1156,7 @@ mod tests {
             "192.0.2.53:853".parse().unwrap(),
             service,
             1232,
-            served(),
+            (served(), Challenges::default()),
         ));
         let connector = tokio_rustls::TlsConnector::from(client_config(&[b"dot"]));
         let mut stream = connector.connect(server_name(), client).await.unwrap();
