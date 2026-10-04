@@ -11,8 +11,8 @@
 
 use core::cmp::Ordering;
 
-use ariadne_core::{CryptoLimit, Evidence, Fault, RecordSet, Unsigned, Validation};
 use dns_proto::{Name, Nsec, RData, RecordType, Ttl};
+use tadoru_core::{CryptoLimit, Evidence, Fault, RecordSet, Unsigned, Validation};
 
 use crate::keys::ZoneKeys;
 use crate::nsec3::{Chain, Link, MAX_ITERATIONS};
@@ -1306,12 +1306,12 @@ pub(crate) mod tests {
     }
 
     /// Write the seeds of the fuzz target `plan_denial`, where somebody asks for them:
-    /// `ARIADNE_WRITE_FUZZ_SEEDS=1 cargo test -p resolver seeds`. Each is a control byte, then a
+    /// `TADORU_WRITE_FUZZ_SEEDS=1 cargo test -p resolver seeds`. Each is a control byte, then a
     /// reply whose question names the claim and whose authority section is the evidence: the zone
     /// of RFC 5155 appendix A, and the NSEC zone of these tests.
     #[test]
     fn seeds_for_plan_denial() {
-        if std::env::var("ARIADNE_WRITE_FUZZ_SEEDS").is_err() {
+        if std::env::var("TADORU_WRITE_FUZZ_SEEDS").is_err() {
             return;
         }
         use dns_proto::{Message, Opcode, Question};

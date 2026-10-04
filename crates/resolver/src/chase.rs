@@ -10,14 +10,14 @@ use std::sync::Arc;
 use std::time::{Duration, Instant, SystemTime};
 
 use arc_swap::ArcSwap;
-use ariadne_core::cached::Seen;
-use ariadne_core::{
-    ClockGate, Evidence, Fault, NegativeAnchor, NegativeAnchors, RecordSet, Undecided, Unsigned,
-    Validation,
-};
 use cache::INDETERMINATE_TTL;
 use dns_proto::{Class, Message, Name, Question, RData, Rcode, Record, RecordType, Rewrite, Ttl};
 use metrics::counter;
+use tadoru_core::cached::Seen;
+use tadoru_core::{
+    ClockGate, Evidence, Fault, NegativeAnchor, NegativeAnchors, RecordSet, Undecided, Unsigned,
+    Validation,
+};
 
 use crate::anchors::{Anchors, TrustAnchors};
 use crate::chain::{Above, Chain, Link};
@@ -81,7 +81,7 @@ pub struct Trust<'a> {
     /// The count of flushes this resolution started under, where the driver lends one. A link this
     /// chase proves is not stored where a flush ran since, the rule every other store keeps
     /// (`06-advanced-cache/04-cache-api.md`).
-    pub seen: Option<(Seen, &'a ariadne_core::Flushes)>,
+    pub seen: Option<(Seen, &'a tadoru_core::Flushes)>,
 }
 
 /// What a driver validates with, built with each configuration generation. Cloned for each
@@ -1685,11 +1685,11 @@ pub mod testing {
 mod tests {
     use super::*;
     use crate::delegation::{Delegation, Known, Source};
-    use ariadne_core::NegativeAnchor;
     use dns_proto::{
         DigestType, Ds, Nsec, Nsec3, Nsec3Hash, Opcode, Soa, TypeBitmap, UnknownRdata,
     };
     use std::time::UNIX_EPOCH;
+    use tadoru_core::NegativeAnchor;
 
     use super::testing::{NOW, Signed};
 
@@ -1919,7 +1919,7 @@ mod tests {
     #[test]
     fn a_flush_since_the_start_keeps_the_links_out() {
         let world = World::new();
-        let flushes = ariadne_core::Flushes::default();
+        let flushes = tadoru_core::Flushes::default();
         let seen = flushes.seen();
         flushes.moved();
         let reply = www(&world);
@@ -3296,7 +3296,7 @@ mod tests {
         };
         assert_eq!(
             verdict.validation,
-            Validation::Bogus(Fault::Budget(ariadne_core::CryptoLimit::Calls))
+            Validation::Bogus(Fault::Budget(tadoru_core::CryptoLimit::Calls))
         );
         assert!(world.chain.get(&name("example"), Instant::now()).is_none());
     }
@@ -3349,7 +3349,7 @@ mod tests {
             .unwrap_err();
         release.send(()).unwrap();
         let budget = (*late).into_budget();
-        assert_eq!(budget.stopped(), Some(ariadne_core::CryptoLimit::Calls));
+        assert_eq!(budget.stopped(), Some(tadoru_core::CryptoLimit::Calls));
         assert_eq!(budget.calls(), 0);
     }
 }

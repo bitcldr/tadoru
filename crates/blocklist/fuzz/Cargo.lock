@@ -30,18 +30,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "ariadne-core"
-version = "0.1.0"
-dependencies = [
- "argon2",
- "dns-proto",
- "rand",
- "sha2",
- "subtle",
- "thiserror",
-]
-
-[[package]]
 name = "arrayvec"
 version = "0.7.8"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -97,11 +85,11 @@ dependencies = [
 name = "blocklist"
 version = "0.1.0"
 dependencies = [
- "ariadne-core",
  "blake3",
  "dns-proto",
  "regex",
  "serde",
+ "tadoru-core",
  "thiserror",
 ]
 
@@ -489,6 +477,18 @@ dependencies = [
  "proc-macro2",
  "quote",
  "unicode-ident",
+]
+
+[[package]]
+name = "tadoru-core"
+version = "0.1.0"
+dependencies = [
+ "argon2",
+ "dns-proto",
+ "rand",
+ "sha2",
+ "subtle",
+ "thiserror",
 ]
 
 [[package]]

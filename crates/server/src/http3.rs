@@ -385,7 +385,7 @@ mod tests {
             1,
             pipeline::Settings {
                 zones: testing::zones(),
-                rates: ariadne_core::RateLimits::new(1, Vec::new())
+                rates: tadoru_core::RateLimits::new(1, Vec::new())
                     .with_resolutions(0, 0)
                     .with_connections(0),
                 ..pipeline::Settings::default()

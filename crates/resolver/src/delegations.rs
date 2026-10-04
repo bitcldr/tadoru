@@ -19,8 +19,8 @@ use std::net::IpAddr;
 
 use dns_proto::{Class, Name, RData, RecordType};
 
-use ariadne_core::RecordSet;
-use ariadne_core::cached::{BelowNames, Cut, CutServer, CutTotals, Flush};
+use tadoru_core::RecordSet;
+use tadoru_core::cached::{BelowNames, Cut, CutServer, CutTotals, Flush};
 
 use crate::delegation::{Delegation, Known, Signer, Source};
 
@@ -882,10 +882,10 @@ fn same_servers(one: &RecordSet, other: &RecordSet) -> bool {
 mod tests {
     use super::*;
     use crate::delegation::{Known, Source};
-    use ariadne_core::RecordSet;
     use dns_proto::{Class, RData, Record, Ttl};
     use std::net::Ipv4Addr;
     use std::time::Duration;
+    use tadoru_core::RecordSet;
 
     fn name(text: &str) -> Name<'static> {
         Name::from_text(text).expect("a name this test wrote")
@@ -1448,7 +1448,7 @@ mod tests {
                 .unwrap()
             })
             .collect();
-        let evidence = ariadne_core::Evidence::new(huge, vec![]).unwrap();
+        let evidence = tadoru_core::Evidence::new(huge, vec![]).unwrap();
         assert!(
             evidence.heap_size() > Delegations::MIN_SHARD_BYTES / LARGEST_SHARE,
             "the test needs evidence past a share"
@@ -2144,7 +2144,7 @@ mod tests {
         assert_eq!(cut.servers.len(), 1);
         assert_eq!(cut.servers[0].name, name("ns1.example.com"));
         assert_eq!(cut.servers[0].addresses, [IpAddr::from([192, 0, 2, 0])]);
-        let label = |text: &[u8]| ariadne_core::cached::Label::new(text).unwrap();
+        let label = |text: &[u8]| tadoru_core::cached::Label::new(text).unwrap();
         assert_eq!(below.names_under(&label(b"a")), 2);
         assert_eq!(below.names_under(&label(b"c")), 1);
         assert_eq!(totals.cuts, 5);

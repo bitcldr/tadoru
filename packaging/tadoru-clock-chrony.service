@@ -1,20 +1,20 @@
-# The witness file for chrony. Install it at /etc/systemd/system/ariadne-clock-chrony.service on a
+# The witness file for chrony. Install it at /etc/systemd/system/tadoru-clock-chrony.service on a
 # machine whose time client is chrony, and enable it. systemd-timesyncd needs none of this, because
 # it writes its own file.
 #
 # chrony writes no file when it sets the clock. This unit waits until it did, and then creates
-# /run/ariadne-clock/synchronized. Name that file in node.toml:
+# /run/tadoru-clock/synchronized. Name that file in node.toml:
 #
-#     clock_synchronized_file = "/run/ariadne-clock/synchronized"
+#     clock_synchronized_file = "/run/tadoru-clock/synchronized"
 #
 # /run is empty at every boot, so the file never says that a clock of an earlier boot was right.
 
 [Unit]
-Description=Tell Ariadne that chrony set the clock
-Documentation=https://github.com/bitcldr/ariadne
+Description=Tell Tadoru that chrony set the clock
+Documentation=https://github.com/bitcldr/tadoru
 After=chronyd.service chrony.service
 Wants=chronyd.service chrony.service
-# No Before=ariadne.service, and nothing in ariadne.service waits for this unit. The server can be
+# No Before=tadoru.service, and nothing in tadoru.service waits for this unit. The server can be
 # the resolver chrony asks for the names of its time servers. So a server that waits for the time
 # waits for itself.
 
@@ -27,11 +27,11 @@ Type=simple
 # the process starts, not when it ends. So a touch there comes before the clock is set.
 # `-h` names the local UDP port of chronyd. Its Unix socket needs a directory this unit cannot
 # write. A chrony.conf with `cmdport 0` closes that port, and then the file never appears.
-ExecStart=/bin/sh -c 'chronyc -h 127.0.0.1,::1 waitsync 0 1 && exec touch /run/ariadne-clock/synchronized'
+ExecStart=/bin/sh -c 'chronyc -h 127.0.0.1,::1 waitsync 0 1 && exec touch /run/tadoru-clock/synchronized'
 # The unit stays active after chronyc exits, so systemd keeps its runtime directory, and the file
 # with it.
 RemainAfterExit=yes
-RuntimeDirectory=ariadne-clock
+RuntimeDirectory=tadoru-clock
 RuntimeDirectoryMode=0755
 # Kept across a restart of this unit, until the next boot empties /run. A container mounts this
 # directory, and a mount holds the directory it found at the start. A directory made again after a

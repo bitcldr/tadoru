@@ -23,8 +23,8 @@
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 
-use ariadne_core::Role;
 use rusqlite::{Connection, OptionalExtension, params};
+use tadoru_core::Role;
 
 use crate::error::StoreError;
 use crate::open::{Durability, Migration, open};
@@ -106,7 +106,7 @@ const MIGRATIONS: &[Migration] = &[Migration {
             -- credential to a different person. Found by review.
             id          TEXT    PRIMARY KEY,
             -- What somebody types to log in. Unique, and the rule for what it may
-            -- hold is in `ariadne_core::account`.
+            -- hold is in `tadoru_core::account`.
             name        TEXT    NOT NULL UNIQUE,
             -- Read back into a type, so a role this build does not know is a
             -- refusal rather than a guess at the least privileged.
@@ -355,7 +355,7 @@ impl Account {
     pub fn can_log_in(&self) -> bool {
         self.verifier
             .as_deref()
-            .is_some_and(ariadne_core::verifier_is_usable)
+            .is_some_and(tadoru_core::verifier_is_usable)
     }
 }
 
@@ -579,7 +579,7 @@ impl AuthStore {
         // nobody finds. Found by review.
         for _ in 0..IDENTIFIER_TRIES {
             let account = Account {
-                id: ariadne_core::Secret::generate(ACCOUNT_ID_BYTES)
+                id: tadoru_core::Secret::generate(ACCOUNT_ID_BYTES)
                     .expose()
                     .to_string(),
                 name: name.to_string(),
@@ -1057,7 +1057,7 @@ impl AuthStore {
         short_enough("verifier", verifier)?;
 
         let account = Account {
-            id: ariadne_core::Secret::generate(ACCOUNT_ID_BYTES)
+            id: tadoru_core::Secret::generate(ACCOUNT_ID_BYTES)
                 .expose()
                 .to_string(),
             name: name.to_string(),
@@ -1425,7 +1425,7 @@ fn others_can_administer(
             row.map_err(|error| StoreError::failed("looking for an administrator", &error))?;
         if verifier
             .as_deref()
-            .is_some_and(ariadne_core::verifier_is_usable)
+            .is_some_and(tadoru_core::verifier_is_usable)
         {
             return Ok(true);
         }
@@ -1514,7 +1514,7 @@ fn administrator_can_log_in_on(connection: &Connection) -> Result<bool, StoreErr
     for row in rows {
         let verifier =
             row.map_err(|error| StoreError::failed("looking for an administrator", &error))?;
-        if ariadne_core::verifier_is_usable(&verifier) {
+        if tadoru_core::verifier_is_usable(&verifier) {
             return Ok(true);
         }
     }
@@ -1590,17 +1590,17 @@ fn short_enough(field: &'static str, text: &str) -> Result<(), StoreError> {
 
 /// Whether this store will carry that name.
 ///
-/// The rule is `ariadne_core::check_name`, and it is checked here as well as by the
+/// The rule is `tadoru_core::check_name`, and it is checked here as well as by the
 /// caller. The API, the command line and later the cluster all write accounts, so a
 /// rule kept only in a handler is a rule the next caller does not have. It bounds the
 /// length too, well under `MAX_TEXT`. Found by review.
 fn allowed_name(name: &str) -> Result<(), StoreError> {
-    ariadne_core::check_name(name).map_err(|error| StoreError::refused(&error))
+    tadoru_core::check_name(name).map_err(|error| StoreError::refused(&error))
 }
 
 /// Whether this store will carry that display name.
 fn allowed_display(display: &str) -> Result<(), StoreError> {
-    ariadne_core::check_display(display).map_err(|error| StoreError::refused(&error))
+    tadoru_core::check_display(display).map_err(|error| StoreError::refused(&error))
 }
 
 #[cfg(test)]
@@ -1724,7 +1724,7 @@ pub(crate) mod tests {
     /// so it happens once here rather than per test.
     pub(crate) fn verifier() -> &'static str {
         static REAL: std::sync::LazyLock<String> = std::sync::LazyLock::new(|| {
-            ariadne_core::hash_password(&ariadne_core::Secret::new("a long enough passphrase"))
+            tadoru_core::hash_password(&tadoru_core::Secret::new("a long enough passphrase"))
                 .expect("this build can hash a password")
         });
         &REAL

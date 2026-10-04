@@ -15,7 +15,7 @@ regex.workspace = true
 dns-proto.workspace = true
 # A pattern rule can name the groups it is about and what a blocked answer is, and both names
 # belong to the whole server rather than to blocking.
-ariadne-core.workspace = true
+tadoru-core.workspace = true
 # The artifact's trailing checksum and the checksum of the body it was compiled from
 # (`docs/04-blocking-and-first-deploy/02-atomic-list-compilation.md`). Hashing bytes keeps this
 # crate pure: no file is opened here.

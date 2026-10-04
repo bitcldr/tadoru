@@ -23,7 +23,7 @@
 
 #![no_main]
 
-use ariadne_core::{CacheKey, Generation, Value};
+use tadoru_core::{CacheKey, Generation, Value};
 use cache::snapshot::{self, Held};
 use cache::{Cache, StaleLimits, TtlLimits};
 use dns_proto::{RecordType, Ttl};

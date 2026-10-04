@@ -15,9 +15,9 @@ use std::sync::RwLock;
 use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering as Atomic};
 use std::time::{Duration, Instant};
 
-use ariadne_core::cached::{Flush, SpanTotals};
-use ariadne_core::{Generation, RecordSet, Via};
 use dns_proto::{HashedName, Name, Nsec3, Nsec3Hash, RData, RecordType, Ttl};
+use tadoru_core::cached::{Flush, SpanTotals};
+use tadoru_core::{Generation, RecordSet, Via};
 
 use crate::{reading, writing};
 

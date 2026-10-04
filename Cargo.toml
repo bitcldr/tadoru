@@ -1,12 +1,12 @@
 [workspace]
 resolver = "2"
-members = ["crates/*", "ariadne"]
+members = ["crates/*", "tadoru"]
 
 [workspace.package]
 version = "0.1.0"
 edition = "2024"
 license = "MIT"
-repository = "https://github.com/bitcldr/ariadne"
+repository = "https://github.com/bitcldr/tadoru"
 
 [workspace.dependencies]
 # Foundation (ADR-001). Protocol logic is always hand-rolled; these are the
@@ -159,7 +159,7 @@ notify = "8"
 # Internal crates
 dns-proto = { path = "crates/dns-proto" }
 dhcp-proto = { path = "crates/dhcp-proto" }
-ariadne-core = { path = "crates/core" }
+tadoru-core = { path = "crates/core" }
 blocklist = { path = "crates/blocklist" }
 blocklist-sources = { path = "crates/blocklist-sources" }
 cache = { path = "crates/cache" }

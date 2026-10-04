@@ -9,13 +9,13 @@
 use std::sync::Arc;
 use std::time::Duration;
 
-use ariadne_core::cached::{Flush, Flushed, Label, Page, Survey};
 use axum::Json;
 use axum::extract::State;
 use axum::http::{HeaderMap, HeaderValue, StatusCode, header};
 use axum::response::IntoResponse as _;
 use dns_proto::Name;
 use serde::Serialize;
+use tadoru_core::cached::{Flush, Flushed, Label, Page, Survey};
 use tokio::sync::{OwnedSemaphorePermit, Semaphore, mpsc, oneshot};
 
 use crate::problem::Problem;
@@ -618,27 +618,27 @@ fn unusable_flush(detail: String) -> Problem {
 
 /// The answer of a browse, with what each switch withholds left out.
 fn view_of(survey: Survey, names: bool, clients: bool) -> CacheView {
-    let validation = |validation: ariadne_core::Validation| match validation {
-        ariadne_core::Validation::Unchecked => ValidationState::Unchecked,
-        ariadne_core::Validation::Secure => ValidationState::Secure,
-        ariadne_core::Validation::Insecure(_) => ValidationState::Insecure,
-        ariadne_core::Validation::Bogus(_) => ValidationState::Bogus,
-        ariadne_core::Validation::Indeterminate(_) => ValidationState::Indeterminate,
+    let validation = |validation: tadoru_core::Validation| match validation {
+        tadoru_core::Validation::Unchecked => ValidationState::Unchecked,
+        tadoru_core::Validation::Secure => ValidationState::Secure,
+        tadoru_core::Validation::Insecure(_) => ValidationState::Insecure,
+        tadoru_core::Validation::Bogus(_) => ValidationState::Bogus,
+        tadoru_core::Validation::Indeterminate(_) => ValidationState::Indeterminate,
     };
     let entries = survey
         .entries
         .into_iter()
         .map(|entry| {
             let (kind, records, soa) = match entry.kind {
-                ariadne_core::cached::Kind::Records(records) => (
+                tadoru_core::cached::Kind::Records(records) => (
                     EntryKind::Records,
                     Some(records.iter().map(ToString::to_string).collect()),
                     None,
                 ),
-                ariadne_core::cached::Kind::NoRecords { soa } => {
+                tadoru_core::cached::Kind::NoRecords { soa } => {
                     (EntryKind::NoRecords, None, Some(soa.to_string()))
                 }
-                ariadne_core::cached::Kind::Failed => (EntryKind::Failed, None, None),
+                tadoru_core::cached::Kind::Failed => (EntryKind::Failed, None, None),
             };
             CacheEntry {
                 rtype: entry.rtype.to_string(),
@@ -734,12 +734,12 @@ fn view_of(survey: Survey, names: bool, clients: bool) -> CacheView {
 #[allow(clippy::unwrap_used, clippy::expect_used)]
 mod tests {
     use super::*;
-    use ariadne_core::Role;
-    use ariadne_core::cached::{Below, Kind, TailoredAnswer, Totals};
     use axum::Router;
     use axum::body::Body;
     use axum::http::Request;
     use dns_proto::{Class, RData, Record, RecordType, Ttl};
+    use tadoru_core::Role;
+    use tadoru_core::cached::{Below, Kind, TailoredAnswer, Totals};
     use tower::ServiceExt as _;
 
     /// What the fake task answers a browse with: a record at the name, a tailored answer with its
@@ -754,18 +754,18 @@ mod tests {
         );
         Survey {
             name: name.clone(),
-            entries: vec![ariadne_core::cached::Entry {
+            entries: vec![tadoru_core::cached::Entry {
                 rtype: RecordType::A,
                 kind: Kind::Records(vec![record.clone()]),
                 ttl: Ttl::new(200).unwrap(),
                 stale: false,
-                validation: ariadne_core::Validation::Unchecked,
+                validation: tadoru_core::Validation::Unchecked,
             }],
             does_not_exist: None,
             denied_by: None,
             tailored: vec![TailoredAnswer {
                 rtype: RecordType::A,
-                network: Some(ariadne_core::IpNet::parse("198.51.100.0/24").unwrap()),
+                network: Some(tadoru_core::IpNet::parse("198.51.100.0/24").unwrap()),
                 ttl: Ttl::new(20).unwrap(),
                 records: vec![record],
             }],

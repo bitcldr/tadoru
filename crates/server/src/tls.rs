@@ -526,7 +526,7 @@ mod tests {
             1,
             pipeline::Settings {
                 zones: zones(),
-                rates: ariadne_core::RateLimits::off().with_connections(1),
+                rates: tadoru_core::RateLimits::off().with_connections(1),
                 ..pipeline::Settings::default()
             },
         );

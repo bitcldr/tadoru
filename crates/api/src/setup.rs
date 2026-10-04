@@ -9,15 +9,15 @@
 //! output lives in `journalctl` and in `docker logs` for as long as those are
 //! kept, which is usually for ever, and it is readable by anybody who can read
 //! logs rather than only by somebody who can read a mode-0600 file. In a container
-//! the operator reads it with `docker exec ariadne cat /data/state/setup-token`.
+//! the operator reads it with `docker exec tadoru cat /data/state/setup-token`.
 //!
 //! See `docs/03-config-store-and-api/10-auth-tokens.md`.
 
 use std::path::{Path, PathBuf};
 
-use ariadne_core::{Presented, Secret, hash_token};
 use config::ConfigError;
 use state::{AuthStore, StoreError, Token, TokenKind};
+use tadoru_core::{Presented, Secret, hash_token};
 
 /// Why the setup token could not be settled.
 ///
@@ -88,7 +88,7 @@ pub fn ensure(state_root: &Path, auth: &AuthStore, now: i64) -> Result<Setup, Se
         && auth.token(&presented.id)?.is_some_and(|token| {
             token.kind == TokenKind::Setup
                 && token.usable_at(now)
-                && ariadne_core::token_matches(&presented.secret, &token.verifier)
+                && tadoru_core::token_matches(&presented.secret, &token.verifier)
         })
     {
         // The mode as well. A file that somebody widened is a secret anybody on the
@@ -378,7 +378,7 @@ mod tests {
         // An operator who can log in is not an administrator, so the token stays.
         auth.create_account(
             "alice",
-            ariadne_core::Role::Operator,
+            tadoru_core::Role::Operator,
             None,
             Some(crate::testing::verifier()),
             &state::Actor::nobody("test"),
@@ -394,7 +394,7 @@ mod tests {
         let administrator = auth
             .create_account(
                 "bob",
-                ariadne_core::Role::Admin,
+                tadoru_core::Role::Admin,
                 None,
                 None,
                 &state::Actor::nobody("test"),
@@ -479,7 +479,7 @@ mod tests {
         // An administrator who can log in, so no token.
         auth.create_account(
             "alice",
-            ariadne_core::Role::Admin,
+            tadoru_core::Role::Admin,
             None,
             Some(crate::testing::verifier()),
             &by,
@@ -490,7 +490,7 @@ mod tests {
         assert!(!path(dir.path()).exists());
 
         // An administrator with no password is not one who can log in.
-        auth.create_account("bob", ariadne_core::Role::Admin, None, None, &by, 250)
+        auth.create_account("bob", tadoru_core::Role::Admin, None, None, &by, 250)
             .unwrap();
         after_a_change(dir.path(), &auth, 250);
         assert!(!path(dir.path()).exists(), "alice can still administer");
@@ -505,7 +505,7 @@ mod tests {
         let alice = auth
             .create_account(
                 "alice",
-                ariadne_core::Role::Admin,
+                tadoru_core::Role::Admin,
                 None,
                 Some(crate::testing::verifier()),
                 &by,
@@ -515,7 +515,7 @@ mod tests {
         // A second one, so the guard lets the first go.
         auth.create_account(
             "keeper",
-            ariadne_core::Role::Admin,
+            tadoru_core::Role::Admin,
             None,
             Some(crate::testing::verifier()),
             &by,

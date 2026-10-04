@@ -11,7 +11,7 @@
 
 #![no_main]
 
-use ariadne_core::RecordSet;
+use tadoru_core::RecordSet;
 use dns_proto::{Message, RData, Record, RecordType};
 use libfuzzer_sys::fuzz_target;
 use resolver::{CandidateKeys, CryptoBudget, DsMatch, SerialTime, Sha1, Support};

@@ -20,7 +20,7 @@
 use std::path::PathBuf;
 use std::process::Command;
 
-const BINARY: &str = env!("CARGO_BIN_EXE_ariadne");
+const BINARY: &str = env!("CARGO_BIN_EXE_tadoru");
 
 /// The workspace root, from this crate.
 fn root() -> PathBuf {
@@ -36,7 +36,7 @@ fn bench(name: &str) -> String {
     std::fs::read_to_string(&path).unwrap_or_else(|error| panic!("{}: {error}", path.display()))
 }
 
-/// Every fixture file, and the zone directory, as `ariadne config validate` sees them.
+/// Every fixture file, and the zone directory, as `tadoru config validate` sees them.
 ///
 /// The fixture is a template that `run.sh` copies, so the copy is what a run reads. Validating the
 /// template is the same question: a file the reader refuses is refused either way.

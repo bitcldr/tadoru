@@ -80,7 +80,7 @@ fn setting(text: &str, name: &str) -> Option<String> {
 /// edit up from it. A unit that allows only the state root breaks on the first change.
 #[test]
 fn the_unit_lets_the_server_write_both_roots() {
-    let unit = packaged("ariadne.service");
+    let unit = packaged("tadoru.service");
 
     // Without this line `ReadWritePaths` gives back nothing, because nothing was taken away. The
     // first version of this test asserted the paths alone, so deleting the hardening passed it.
@@ -95,12 +95,12 @@ fn the_unit_lets_the_server_write_both_roots() {
     // what protects it, and the leading `-` is for the usual case of no such file.
     assert_eq!(
         setting(&unit, "ReadOnlyPaths").as_deref(),
-        Some("-/etc/ariadne/bootstrap.toml"),
+        Some("-/etc/tadoru/bootstrap.toml"),
         "the service can replace bootstrap.toml through the directory it owns"
     );
 
     let allowed = setting(&unit, "ReadWritePaths").expect("the unit sets ReadWritePaths");
-    for root in ["/etc/ariadne", "/var/lib/ariadne"] {
+    for root in ["/etc/tadoru", "/var/lib/tadoru"] {
         assert!(
             allowed.split_whitespace().any(|path| path == root),
             "ReadWritePaths is `{allowed}`, which leaves {root} read-only"
@@ -119,7 +119,7 @@ fn the_unit_lets_the_server_write_both_roots() {
 /// The privilege story: one capability, no root, and nothing that can gain more.
 #[test]
 fn the_unit_asks_for_one_capability_and_no_root() {
-    let unit = packaged("ariadne.service");
+    let unit = packaged("tadoru.service");
     assert_eq!(
         setting(&unit, "AmbientCapabilities").as_deref(),
         Some("CAP_NET_BIND_SERVICE"),
@@ -134,22 +134,22 @@ fn the_unit_asks_for_one_capability_and_no_root() {
 
     let user = setting(&unit, "User").expect("the unit names a user");
     assert_ne!(user, "root", "the binary never runs as root");
-    assert_eq!(user, "ariadne");
+    assert_eq!(user, "tadoru");
 }
 
 /// The runtime directory comes from systemd, and the command line names no root.
 ///
-/// `RuntimeDirectory` makes /run/ariadne at every start and systemd removes it at every stop,
+/// `RuntimeDirectory` makes /run/tadoru at every start and systemd removes it at every stop,
 /// which is what keeps a stale socket from outliving a stopped server. `ExecStart` passes no
 /// root, because the compiled-in defaults are already the three the unit creates and allows.
-/// An earlier draft passed `--data-dir /var/lib/ariadne`, which puts the config root inside the
+/// An earlier draft passed `--data-dir /var/lib/tadoru`, which puts the config root inside the
 /// state root.
 #[test]
 fn the_unit_names_no_root_on_the_command_line() {
-    let unit = packaged("ariadne.service");
+    let unit = packaged("tadoru.service");
     assert_eq!(
         setting(&unit, "RuntimeDirectory").as_deref(),
-        Some("ariadne")
+        Some("tadoru")
     );
     assert_eq!(
         setting(&unit, "RuntimeDirectoryMode").as_deref(),
@@ -191,7 +191,7 @@ fn the_unit_allows_a_descriptor_for_every_socket() {
     /// and `doh.sock` together. The lists take any number.
     const LISTENERS: usize = 4;
 
-    let unit = packaged("ariadne.service");
+    let unit = packaged("tadoru.service");
     let allowed: usize = setting(&unit, "LimitNOFILE")
         .expect("the unit sets a descriptor limit")
         .parse()
@@ -225,7 +225,7 @@ fn the_unit_allows_a_descriptor_for_every_socket() {
 /// workflow asks glibc that question under systemd, and it fails the day the answer changes.
 #[test]
 fn the_unit_allows_the_families_the_server_uses() {
-    let unit = packaged("ariadne.service");
+    let unit = packaged("tadoru.service");
     let allowed =
         setting(&unit, "RestrictAddressFamilies").expect("the unit restricts address families");
     let mut families: Vec<&str> = allowed.split_whitespace().collect();
@@ -270,7 +270,7 @@ fn the_image_runs_as_a_number_with_one_volume() {
     // The directories the volume and the socket need, with their owner. Docker makes a mount
     // point root-owned, so without the owner the first start stops at
     // `/data/config/bootstrap.toml: Permission denied (os error 13)`. Found by running it.
-    for made in ["/data", "/run/ariadne"] {
+    for made in ["/data", "/run/tadoru"] {
         assert!(
             lines.iter().any(|line| line.starts_with("COPY")
                 && line.contains("--chown=65532:65532")
@@ -307,12 +307,12 @@ fn the_image_health_check_needs_no_shell() {
     // version of this test searched for either, so an ordinary CMD passed it with no HEALTHCHECK.
     let text = lines[at..lines.len().min(at + 2)].join(" ");
     assert!(
-        text.contains("[\"/usr/bin/ariadne\""),
+        text.contains("[\"/usr/bin/tadoru\""),
         "the health check is the exec form, because there is no shell to parse a string: {text}"
     );
     assert!(
         text.contains("health"),
-        "the health check runs `ariadne health`: {text}"
+        "the health check runs `tadoru health`: {text}"
     );
 }
 
@@ -384,10 +384,10 @@ fn the_compose_file_mounts_the_witness_of_the_default() {
 /// and the time waits for this server.
 #[test]
 fn the_unit_does_not_wait_for_the_time() {
-    let unit = packaged("ariadne.service");
+    let unit = packaged("tadoru.service");
     for line in live(&unit) {
         assert!(
-            !line.contains("time-sync.target") && !line.contains("ariadne-clock"),
+            !line.contains("time-sync.target") && !line.contains("tadoru-clock"),
             "`{line}` makes the server wait for a time client that can need the server"
         );
     }
@@ -396,7 +396,7 @@ fn the_unit_does_not_wait_for_the_time() {
 /// The chrony unit creates its file only after chrony set the clock, and no boot waits for it.
 #[test]
 fn the_chrony_unit_writes_its_file_after_the_clock_is_set() {
-    let unit = packaged("ariadne-clock-chrony.service");
+    let unit = packaged("tadoru-clock-chrony.service");
 
     // A oneshot unit holds up the boot target until chrony set the clock. A simple unit with
     // `RemainAfterExit` stays active once it ends, so systemd keeps its runtime directory.
@@ -404,7 +404,7 @@ fn the_chrony_unit_writes_its_file_after_the_clock_is_set() {
     assert_eq!(setting(&unit, "RemainAfterExit").as_deref(), Some("yes"));
     assert_eq!(
         setting(&unit, "RuntimeDirectory").as_deref(),
-        Some("ariadne-clock")
+        Some("tadoru-clock")
     );
 
     // One command, with `&&`, so the file comes after the wait and only on its success. An
@@ -412,7 +412,7 @@ fn the_chrony_unit_writes_its_file_after_the_clock_is_set() {
     let start = setting(&unit, "ExecStart").expect("the unit has an ExecStart");
     let wait = start.find("waitsync").expect("the unit waits for chrony");
     let touch = start
-        .find("&& exec touch /run/ariadne-clock/synchronized")
+        .find("&& exec touch /run/tadoru-clock/synchronized")
         .expect("the unit creates the witness file after the wait succeeds");
     assert!(wait < touch, "`{start}` creates the file before the wait");
     assert!(setting(&unit, "ExecStartPost").is_none());
@@ -421,7 +421,7 @@ fn the_chrony_unit_writes_its_file_after_the_clock_is_set() {
     // server either.
     for line in live(&unit) {
         assert!(
-            !line.contains("ariadne.service"),
+            !line.contains("tadoru.service"),
             "`{line}` ties the server to the time"
         );
     }
@@ -469,7 +469,7 @@ fn the_installer_does_not_start_the_service() {
 
     // The same two commands belong in what it prints, because that is the next step.
     assert!(
-        script.contains("systemctl start ariadne"),
+        script.contains("systemctl start tadoru"),
         "the installer says how to start the service it did not start"
     );
 
@@ -485,7 +485,7 @@ fn the_installer_does_not_start_the_service() {
             .any(|line| line.contains("install -d") && line.contains("-m 0750")),
         "the installer makes a root without the mode the storage layout names"
     );
-    for root in ["/etc/ariadne", "/var/lib/ariadne"] {
+    for root in ["/etc/tadoru", "/var/lib/tadoru"] {
         assert!(
             script.contains(&format!("=\"{root}\"")),
             "the installer does not name {root}"
@@ -531,7 +531,7 @@ fn the_unit_and_the_installer_name_the_roots_the_code_compiles_in() {
     );
     let (config, state, runtime) = (compiled[0], compiled[1], compiled[2]);
 
-    let unit = packaged("ariadne.service");
+    let unit = packaged("tadoru.service");
     let allowed = setting(&unit, "ReadWritePaths").expect("the unit sets ReadWritePaths");
     for root in [config, state] {
         assert!(

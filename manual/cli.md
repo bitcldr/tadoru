@@ -1,6 +1,6 @@
 # The command line
 
-`ariadne` with no subcommand runs the server. Every subcommand reads or changes something
+`tadoru` with no subcommand runs the server. Every subcommand reads or changes something
 and then exits. Almost all of them work whether or not a server is running. A `config`
 command that changes something goes through the server's socket where a server answers, and
 takes the state root's lock where none does. The `accounts` commands let the database order
@@ -10,7 +10,7 @@ the files the server is reading, and `blocklist import`, because nothing serves
 `blocking.toml` over the socket yet.
 
 ```
-ariadne [--data-dir DIR] [--config-dir DIR] [--state-dir DIR] [--runtime-dir DIR]
+tadoru [--data-dir DIR] [--config-dir DIR] [--state-dir DIR] [--runtime-dir DIR]
         [config|accounts|blocklist|blocking|cache|regex-test|health|backup|restore] ...
 ```
 
@@ -24,10 +24,10 @@ ariadne [--data-dir DIR] [--config-dir DIR] [--state-dir DIR] [--runtime-dir DIR
 | `--runtime-dir DIR` | Where the API socket goes                        |
 
 They are global, so they read the same before or after a subcommand.
-`ariadne config show --data-dir ./data` means what `ariadne --data-dir ./data config show`
+`tadoru config show --data-dir ./data` means what `tadoru --data-dir ./data config show`
 means. [install.md](install.md) says what each root holds and what the defaults are.
 
-`--version` prints the version. `--help` prints this, and `ariadne <command> --help` prints
+`--version` prints the version. `--help` prints this, and `tadoru <command> --help` prints
 one command's own.
 
 ## Which commands need the server stopped
@@ -74,26 +74,26 @@ path. They log in like any other client.
 
 A refusal from `restore` says so and names the way in, which is to stop the server.
 
-## `ariadne config`
+## `tadoru config`
 
 ```bash
 # Check a file and change nothing. No lock, so this works any time.
-ariadne config validate ./data/config/server.toml
-ariadne config validate ./data/config/server.toml --json
+tadoru config validate ./data/config/server.toml
+tadoru config validate ./data/config/server.toml --json
 
 # Print the running configuration, or one setting of it. No lock either.
-ariadne config show
-ariadne config show server.max_retries --json
+tadoru config show
+tadoru config show server.max_retries --json
 
 # Submit a file as a change, from a path or from standard input.
-ariadne config apply ./server.toml
-cat server.toml | ariadne config apply - --as-file server.toml
+tadoru config apply ./server.toml
+cat server.toml | tadoru config apply - --as-file server.toml
 
 # Open a file in $EDITOR, check what you save, and submit it.
-ariadne config edit server.toml
+tadoru config edit server.toml
 
 # Run an older revision's configuration again, as a new revision.
-ariadne config rollback 4
+tadoru config rollback 4
 ```
 
 | Command               | Argument                 | Options          |
@@ -105,13 +105,13 @@ ariadne config rollback 4
 | `rollback <revision>` | A revision number        |                  |
 
 `validate` takes a path or a config file's name. A relative path that is not in the current
-directory is read from the config root. So `ariadne config validate server.toml` means what
-`ariadne config edit server.toml` means, and `ariadne config validate zones/home-arpa` works
+directory is read from the config root. So `tadoru config validate server.toml` means what
+`tadoru config edit server.toml` means, and `tadoru config validate zones/home-arpa` works
 from anywhere. The answer names the file it read, so there is no doubt about which one was
 checked.
 
 A zone is two files, so `validate` takes the zone's directory and reads both:
-`ariadne config validate zones/home-arpa`. Either file alone is refused, because the records
+`tadoru config validate zones/home-arpa`. Either file alone is refused, because the records
 cannot be read without the name that `zone.toml` declares.
 
 The name decides how a file is read, so a copy has to keep it. `server.toml` works, and
@@ -141,23 +141,23 @@ Nothing here writes a configuration file by itself. Every change goes through th
 write path the API uses, which is what keeps one writer, one audit log and one sequence of
 revisions.
 
-## `ariadne accounts`
+## `tadoru accounts`
 
 An account is not configuration, so these are commands rather than settings in a file.
 [accounts.md](accounts.md) has the roles and the rules about names and passwords.
 
 ```bash
 # Who has an account, and what they may do.
-ariadne accounts list
+tadoru accounts list
 
 # Make one. The password comes from a file, not an argument.
-ariadne accounts add alice --role admin --password-file ./passphrase
-ariadne accounts add bob --role viewer --display "Bob Smith"
+tadoru accounts add alice --role admin --password-file ./passphrase
+tadoru accounts add bob --role viewer --display "Bob Smith"
 
 # Change a role, set a password, remove an account.
-ariadne accounts role alice operator
-ariadne accounts password alice --password-file ./passphrase
-ariadne accounts remove alice
+tadoru accounts role alice operator
+tadoru accounts password alice --password-file ./passphrase
+tadoru accounts remove alice
 ```
 
 | Command              | Argument | Options                                              |
@@ -178,7 +178,7 @@ script that has a token.
 `accounts password` sets a password without the one being replaced, which is what makes it
 the recovery path. Over the API, changing your own password takes the current one.
 
-## `ariadne blocklist`
+## `tadoru blocklist`
 
 Your own allowed and blocked names, as a plain file of names.
 [blocking.md](blocking.md) says what those names do and how a published list fits beside
@@ -186,18 +186,18 @@ them.
 
 ```bash
 # Read a file of names into your own entries, as one change. The server must be stopped.
-ariadne blocklist import allow ./allowlist.txt
-ariadne blocklist import block ./blocklist.txt
+tadoru blocklist import allow ./allowlist.txt
+tadoru blocklist import block ./blocklist.txt
 
 # Read a blocker regex list into your pattern rules.
-ariadne blocklist import regex ./regex.list
+tadoru blocklist import regex ./regex.list
 
 # Read from a pipe instead of a file.
-grep -v '^#' ./old-allow-list.txt | ariadne blocklist import allow -
+grep -v '^#' ./old-allow-list.txt | tadoru blocklist import allow -
 
 # Write your entries out, one name per line, sorted.
-ariadne blocklist export allow > allowlist.txt
-ariadne blocklist export block > blocklist.txt
+tadoru blocklist export allow > allowlist.txt
+tadoru blocklist export block > blocklist.txt
 ```
 
 | Command                 | Arguments                                      | Options          |
@@ -212,18 +212,18 @@ The other three are about the published lists rather than your own entries:
 
 ```bash
 # What every list is doing: what it serves, when it was read, and why a body was refused.
-ariadne blocklist status
-ariadne blocklist status hagezi-pro
+tadoru blocklist status
+tadoru blocklist status hagezi-pro
 
 # Read one list now, whatever its interval says.
-ariadne blocklist refresh hagezi-pro
+tadoru blocklist refresh hagezi-pro
 
 # Serve the body the continuity gate refused, named by the checksum status shows.
-ariadne blocklist accept hagezi-pro --checksum 8f14e45fceea167a5a36dedd4bea2543474d7b1a5bfe6d3f6b2f1a3d7ba7f9c1
+tadoru blocklist accept hagezi-pro --checksum 8f14e45fceea167a5a36dedd4bea2543474d7b1a5bfe6d3f6b2f1a3d7ba7f9c1
 ```
 
 All three work while the server runs: they ask it over its socket, the same way
-`ariadne config apply` does, and they need no token on the machine itself. With the server
+`tadoru config apply` does, and they need no token on the machine itself. With the server
 stopped they take the state root's lock and do the work themselves, which for `status` means
 reading what the server wrote last, and for the other two means fetching the list here and
 now.
@@ -278,7 +278,7 @@ wrote for one group stays, and the imported rule covers every group beside it.
 
 An import needs `blocking.toml` in the config root to be what the configuration holds. They
 differ after an edit nobody applied, and the refusal names the revision and says to run
-`ariadne config apply blocking.toml` first. Applying your edit and then importing is two
+`tadoru config apply blocking.toml` first. Applying your edit and then importing is two
 changes, and both are in the audit trail.
 
 An export writes your entries and nothing from a published source. The names in a source
@@ -289,22 +289,22 @@ comment.
 
 `export` reads the file in the config root, so it works while the server runs.
 
-## `ariadne regex-test`
+## `tadoru regex-test`
 
 Say what a pattern does, before you write it or after it is running.
 
 ```bash
 # Does this pattern block these names?
-ariadne regex-test '^ad[sx]?[0-9]*\.' ads.example.com img.example.com
+tadoru regex-test '^ad[sx]?[0-9]*\.' ads.example.com img.example.com
 
 # The same pattern as an inverted rule, which blocks the names it does not match.
-ariadne regex-test --invert '^school\.' school.example.com ads.example.com
+tadoru regex-test --invert '^school\.' school.example.com ads.example.com
 
 # What do the rules of the running configuration say about a name?
-ariadne regex-test --running www.example.com
+tadoru regex-test --running www.example.com
 
 # Ask as another query type. A rule that names types applies to those and no other.
-ariadne regex-test --running --type AAAA www.example.com
+tadoru regex-test --running --type AAAA www.example.com
 ```
 
 | Argument or option | Means                                                            |
@@ -345,23 +345,23 @@ the number form `TYPE65`. An unknown word is refused and the message names the n
 [blocking.md](blocking.md) says where a pattern sits in the order, and why an inverted rule is
 the one to look at first.
 
-## `ariadne blocking`
+## `tadoru blocking`
 
 Turn blocking off for a while, or on again, on a server that is running.
 [blocking.md](blocking.md) says what the switch is and why an untimed disable is safe.
 
 ```bash
 # Off for ten minutes, then on again with no further command.
-ariadne blocking disable 10m
+tadoru blocking disable 10m
 
 # Off until you say otherwise.
-ariadne blocking disable
+tadoru blocking disable
 
 # On again now.
-ariadne blocking enable
+tadoru blocking enable
 
 # Whether it is on, and how much longer it is off if it is not.
-ariadne blocking status
+tadoru blocking status
 ```
 
 | Command            | Arguments                                 | Options |
@@ -376,27 +376,27 @@ timed disable longer than a day is refused, with the bound in the message.
 None of these three has an offline form. The switch lives in the memory of a running server
 and nothing else. A server that is not running has no switch for a command to reach.
 
-## `ariadne cache`
+## `tadoru cache`
 
 Show what the cache holds at a name, or flush it, on a server that is running. Both go through the
 socket as your own user, so on the machine they need no token.
 
 ```bash
 # What the cache holds at a name, and the labels below it that hold something.
-ariadne cache show example.com
+tadoru cache show example.com
 
 # The next page of labels, after the one the last page ended on.
-ariadne cache show com --limit 100 --after example
+tadoru cache show com --limit 100 --after example
 
 # The server's own answer, for a script.
-ariadne cache show example.com --json
+tadoru cache show example.com --json
 
 # Flush one name, or a name and every name below it.
-ariadne cache flush www.example.com
-ariadne cache flush example.com --below
+tadoru cache flush www.example.com
+tadoru cache flush example.com --below
 
 # Flush everything.
-ariadne cache flush --all
+tadoru cache flush --all
 ```
 
 | Command       | Argument                         | Options                                |
@@ -416,17 +416,17 @@ With no server running, `cache show` and `cache flush NAME` are refused, because
 memory. `cache flush --all` then takes the state root's lock and deletes the snapshot on disk, so
 the next start begins with an empty cache.
 
-## `ariadne health`
+## `tadoru health`
 
 Say whether the server on this runtime directory is serving. A supervisor reads the exit
 code, and you read the line.
 
 ```bash
 # One line, and exit zero where the server is serving.
-ariadne health --data-dir ./data
+tadoru health --data-dir ./data
 
 # What the endpoint said, for a script.
-ariadne health --data-dir ./data --json
+tadoru health --data-dir ./data --json
 ```
 
 ```
@@ -473,21 +473,21 @@ back from a fetch rather than from a restart.
 It needs no credential, because the health endpoint needs none. It is also what a container
 health check runs, since there is no `curl` in the image.
 
-## `ariadne backup` and `ariadne restore`
+## `tadoru backup` and `tadoru restore`
 
 [backup.md](backup.md) says what the archive holds and what a restore replaces.
 
 ```bash
 # Write an archive. The passphrase encrypts the secrets and is not stored.
-ariadne backup --data-dir ./data --output ariadne-backup.tar.gz \
+tadoru backup --data-dir ./data --output tadoru-backup.tar.gz \
   --passphrase-file ./passphrase
 
 # Say what a restore will replace and delete, and replace nothing.
-ariadne restore ariadne-backup.tar.gz --data-dir ./data \
+tadoru restore tadoru-backup.tar.gz --data-dir ./data \
   --passphrase-file ./passphrase
 
 # Do it.
-ariadne restore ariadne-backup.tar.gz --data-dir ./data \
+tadoru restore tadoru-backup.tar.gz --data-dir ./data \
   --passphrase-file ./passphrase --yes
 ```
 

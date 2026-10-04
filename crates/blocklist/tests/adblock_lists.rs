@@ -199,8 +199,8 @@ fn every_fixture_is_a_sample_of_a_published_list() {
 #[test]
 #[ignore = "needs the whole published files, which the nightly workflow fetches"]
 fn the_whole_adblock_files_read_with_nothing_invalid() {
-    let dir = std::env::var("ARIADNE_REAL_LISTS")
-        .expect("ARIADNE_REAL_LISTS naming a directory holding the published files");
+    let dir = std::env::var("TADORU_REAL_LISTS")
+        .expect("TADORU_REAL_LISTS naming a directory holding the published files");
     for name in ["oisd-abp.txt", "hagezi-abp.txt", "adguard-dns.txt"] {
         let path = std::path::Path::new(&dir).join(name);
         let body = std::fs::read(&path).unwrap_or_else(|error| {

@@ -12,8 +12,8 @@
 
 use std::time::{Duration, Instant};
 
-use ariadne_core::{Evidence, RecordSet};
 use dns_proto::{Class, Message, Name, RData, Rcode, Record, RecordType, Rewrite};
+use tadoru_core::{Evidence, RecordSet};
 
 use crate::delegation::{Delegation, Known, Signer, Source};
 
@@ -2793,11 +2793,11 @@ mod tests {
     ///
     /// The seeds are messages, so this test builds them with the same helpers as the tests above
     /// rather than by hand. A change to what the reader reads has one command to refresh them:
-    /// `ARIADNE_WRITE_FUZZ_SEEDS=1 cargo test -p resolver seeds`. Without the variable this writes
+    /// `TADORU_WRITE_FUZZ_SEEDS=1 cargo test -p resolver seeds`. Without the variable this writes
     /// nothing, so a plain test run changes no file.
     #[test]
     fn seeds_for_the_reader() {
-        if std::env::var("ARIADNE_WRITE_FUZZ_SEEDS").is_err() {
+        if std::env::var("TADORU_WRITE_FUZZ_SEEDS").is_err() {
             return;
         }
         let to = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("fuzz/seeds/step_read");

@@ -64,19 +64,19 @@ sudo certbot certonly --manual --preferred-challenges dns -d dns.example.net
 ```
 
 certbot keeps the files under `/etc/letsencrypt/live/dns.example.net/`, readable by root alone. The
-server runs as the `ariadne` account. Give that group read access to the key, and a way through the
+server runs as the `tadoru` account. Give that group read access to the key, and a way through the
 four directories on the path to it:
 
 ```bash
 cd /etc/letsencrypt
-sudo chgrp ariadne live archive live/dns.example.net archive/dns.example.net
+sudo chgrp tadoru live archive live/dns.example.net archive/dns.example.net
 sudo chmod 0750 live archive live/dns.example.net archive/dns.example.net
-sudo chgrp ariadne /etc/letsencrypt/archive/dns.example.net/privkey*.pem
+sudo chgrp tadoru /etc/letsencrypt/archive/dns.example.net/privkey*.pem
 sudo chmod 0640 /etc/letsencrypt/archive/dns.example.net/privkey*.pem
 ```
 
 The files under `live/` are links into `archive/`, and the server judges the file a link points
-to. Each file must belong to root or to `ariadne`. The key must give nothing to other users and no
+to. Each file must belong to root or to `tadoru`. The key must give nothing to other users and no
 write to its group, so `0640` passes. The certificate must give write to nobody but its owner.
 A file that breaks a rule refuses the change, and [A certificate file the server will not take](troubleshooting.md#a-certificate-file-the-server-will-not-take)
 lists every reason.
@@ -88,14 +88,14 @@ restart.
 ### In a container
 
 Mount the directory that holds the files, read-only, at the same path, and let the container's user
-read the key through its group. A host that runs only the container has no `ariadne` group. Make one
-first with `sudo groupadd ariadne`, then run the four commands above.
+read the key through its group. A host that runs only the container has no `tadoru` group. Make one
+first with `sudo groupadd tadoru`, then run the four commands above.
 
 ```bash
-docker run -d --name ariadne --restart unless-stopped \
+docker run -d --name tadoru --restart unless-stopped \
   --network host --cap-add NET_BIND_SERVICE \
-  --group-add "$(getent group ariadne | cut -d: -f3)" \
-  -v /etc/letsencrypt:/etc/letsencrypt:ro -v ./data:/data ariadne:local
+  --group-add "$(getent group tadoru | cut -d: -f3)" \
+  -v /etc/letsencrypt:/etc/letsencrypt:ro -v ./data:/data tadoru:local
 ```
 
 The container runs as uid 65532, so the owner rule passes through root, which owns the files. The
@@ -125,7 +125,7 @@ and checks the certificate. If either fails, Android shows an error under the se
 
 iOS has no setting in its Settings app for DNS over TLS. It takes a configuration profile instead,
 from iOS 14 on. Save
-this as `ariadne-dot.mobileconfig`, with your host name in `ServerName`:
+this as `tadoru-dot.mobileconfig`, with your host name in `ServerName`:
 
 ```xml
 <?xml version="1.0" encoding="UTF-8"?>
@@ -143,9 +143,9 @@ this as `ariadne-dot.mobileconfig`, with your host name in `ServerName`:
         <string>dns.example.net</string>
       </dict>
       <key>PayloadDisplayName</key>
-      <string>Ariadne DNS over TLS</string>
+      <string>Tadoru DNS over TLS</string>
       <key>PayloadIdentifier</key>
-      <string>net.example.dns.ariadne.dot</string>
+      <string>net.example.dns.tadoru.dot</string>
       <key>PayloadType</key>
       <string>com.apple.dnsSettings.managed</string>
       <key>PayloadUUID</key>
@@ -155,9 +155,9 @@ this as `ariadne-dot.mobileconfig`, with your host name in `ServerName`:
     </dict>
   </array>
   <key>PayloadDisplayName</key>
-  <string>Ariadne DNS</string>
+  <string>Tadoru DNS</string>
   <key>PayloadIdentifier</key>
-  <string>net.example.dns.ariadne</string>
+  <string>net.example.dns.tadoru</string>
   <key>PayloadType</key>
   <string>Configuration</string>
   <key>PayloadUUID</key>
@@ -193,14 +193,14 @@ dig +tls-ca +tls-hostname=dns.example.net @dns.example.net example.com A
 kdig +tls-ca +tls-hostname=dns.example.net @dns.example.net example.com A
 ```
 
-`ariadne health` lists the certificate under `certificates`. Its `state` is one of four words. `ok` is a
+`tadoru health` lists the certificate under `certificates`. Its `state` is one of four words. `ok` is a
 certificate in order, and `expires_soon` expires inside 14 days. `reload_failed` says that the last
 hourly read was refused, and `expired` is a certificate past its date. Where two hold, the worse one
 shows: `expired`, then `reload_failed`, then `expires_soon`. The entry also
 names the file and the time the certificate expires.
 
 ```bash
-sudo ariadne health --json
+sudo tadoru health --json
 ```
 
 Three metrics follow the transport. `dns_tls_certificate_expiry_seconds` is the Unix time at which
@@ -292,13 +292,13 @@ server. Turn the socket on in `node.toml`:
 http_socket = true
 ```
 
-The server makes `doh.sock` in its runtime directory, `/run/ariadne/doh.sock` with the package.
-Its mode is `0660`, and its group is the group of the server, `ariadne`. Add the proxy's user to
+The server makes `doh.sock` in its runtime directory, `/run/tadoru/doh.sock` with the package.
+Its mode is `0660`, and its group is the group of the server, `tadoru`. Add the proxy's user to
 that group, then restart the proxy so that it gets the group. The user is `caddy` for Caddy. For
 nginx, it is `www-data` on Debian and Ubuntu and `nginx` on most other systems.
 
 ```bash
-sudo usermod -aG ariadne caddy
+sudo usermod -aG tadoru caddy
 sudo systemctl restart caddy
 ```
 
@@ -306,14 +306,14 @@ Point the proxy at the socket. In the `Caddyfile`:
 
 ```caddy
 dns.example.net {
-	reverse_proxy /dns-query unix//run/ariadne/doh.sock
+	reverse_proxy /dns-query unix//run/tadoru/doh.sock
 }
 ```
 
 In nginx, change the `proxy_pass` line of the `location` above:
 
 ```nginx
-    proxy_pass http://unix:/run/ariadne/doh.sock:;
+    proxy_pass http://unix:/run/tadoru/doh.sock:;
 ```
 
 In a container, use `http_listen` rather than the socket. The proxy then reaches the server
@@ -453,7 +453,7 @@ network.
   `kdig +tls @dns.example.net example.com`. Then check that `tls_listen` names the address the router
   forwards to.
 - The phone says the certificate is not valid. The host name on the phone must be a name the
-  certificate holds. `ariadne health` shows whether the certificate expired.
+  certificate holds. `tadoru health` shows whether the certificate expired.
 - A query gets REFUSED. The client's address is outside `encrypted_allow_recursion`. Behind a
   proxy, that address is the one in the client header, not the address of the proxy.
 - A DoH client gets an HTTP error and no answer. [An HTTP error from DNS over

@@ -9,7 +9,7 @@
 # A development run of the server: its storage roots, when nothing moves them elsewhere, and the
 # passphrase file of a backup made by hand (manual/backup.md).
 /data
-ariadne/data
+tadoru/data
 passphrase
 
 # Benchmarks and profiling. Python leaves __pycache__ beside bench/queries.py the first time

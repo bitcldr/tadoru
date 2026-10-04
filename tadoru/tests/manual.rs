@@ -7,7 +7,7 @@
 //!
 //! The pages held to a list the code owns have their own tests beside that code:
 //! `manual/configuration.md` in `crates/config/src/raw.rs`, `manual/cli.md` in
-//! `ariadne/src/main.rs`, and the generated `manual/api.md` in
+//! `tadoru/src/main.rs`, and the generated `manual/api.md` in
 //! `crates/api/src/reference.rs`.
 
 // A test panics where a program would answer, and that is the point of `expect` here: the

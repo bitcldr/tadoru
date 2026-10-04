@@ -32,10 +32,8 @@ pub use command::{
     Applied, Command, CommandError, CommandOutcome, ConfigManager, Overwrite, Payload, Projected,
     command_id, command_id_for_key,
 };
-// Re-exported so a caller that builds a command does not need `ariadne-core`
+// Re-exported so a caller that builds a command does not need `tadoru-core`
 // for one enum. There stays one definition of it.
-pub use ariadne_core::Clients;
-pub use ariadne_core::{ChangeOrigin, CommandId, Forwarder};
 pub use blocking::Blocking;
 pub use defaults::ConfigFile;
 pub use error::ConfigError;
@@ -43,6 +41,8 @@ pub use generation::{ConfigGeneration, FileEntry, Generations, Ownership, Scope,
 pub use live::{Live, Snapshot};
 pub use node::{Node, TlsFiles, Workers};
 pub use roots::{Bootstrap, Decided, RootArgs, Roots, Source};
+pub use tadoru_core::Clients;
+pub use tadoru_core::{ChangeOrigin, CommandId, Forwarder};
 // The state root's owner, re-exported so a caller that claims it does not need
 // `state` for one type (`06-config-cli.md`).
 pub use server::{Ipv6, Minimization, Resolving, Server, Sha1};
@@ -329,7 +329,7 @@ pub fn setting_of(name: &str, text: &str, key: &str) -> Result<String, ConfigErr
         ConfigError::invalid(
             path,
             key,
-            format!("there is no such setting. `ariadne config show {name}` lists what there is"),
+            format!("there is no such setting. `tadoru config show {name}` lists what there is"),
         )
     })?;
     Ok(toml_text(value))
@@ -365,7 +365,7 @@ pub struct Config {
     /// Part of the checked configuration rather than something a later step builds, because a
     /// compile can fail and the commit path cannot. Validating is building what the server will
     /// run (`command::validate`), so what a query reads is built here or nowhere.
-    pub patterns: std::collections::BTreeMap<ariadne_core::GroupName, blocklist::GroupPatterns>,
+    pub patterns: std::collections::BTreeMap<tadoru_core::GroupName, blocklist::GroupPatterns>,
     /// The names this server answers for itself, compiled from the two files of each zone
     /// under `zones/` (`04-blocking-and-first-deploy/10-local-zone-lite.md`).
     ///
@@ -403,7 +403,7 @@ impl Prepared {
 /// A path an operator named, in a flag or in `bootstrap.toml`, is created only
 /// when its parent is already there. A missing parent means the path is wrong
 /// rather than that the directory has not been made yet, and quietly building
-/// `/srv/ariadne/config` under a `/srv` that does not exist helps nobody.
+/// `/srv/tadoru/config` under a `/srv` that does not exist helps nobody.
 ///
 /// A root that is a symbolic link is refused, whoever chose it. Following one
 /// would write the configuration somewhere other than the root this server just
@@ -976,7 +976,7 @@ mod tests {
     /// refuses.
     ///
     /// The patterns of a revision all live in `blocking.toml`, so nothing about this answer needs
-    /// `clients.toml`. Without it, `ariadne config validate blocking.toml` accepted a file the
+    /// `clients.toml`. Without it, `tadoru config validate blocking.toml` accepted a file the
     /// write path then refused, and the manual promises the same answer from both. Review found
     /// that.
     #[test]

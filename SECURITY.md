@@ -1,11 +1,11 @@
 # Security Policy
 
-Ariadne is a DNS and DHCP server for a home network. It is in development, and it has no release
+Tadoru is a DNS and DHCP server for a home network. It is in development, and it has no release
 yet. Report a vulnerability in private, through GitHub, and not in a public issue.
 
 ## Supported versions
 
-Ariadne has no release. Only the `main` branch gets fixes.
+Tadoru has no release. Only the `main` branch gets fixes.
 
 | Version          | Supported |
 | ---------------- | --------- |
@@ -53,5 +53,5 @@ Examples of a vulnerability:
 
 - A flood of traffic that needs more bandwidth or more machines than the server has.
 - A fault in a dependency, such as rustls, ring, quinn or hyper. Report it to that project. If
-  Ariadne uses the dependency in a way that makes the fault worse, report that here.
+  Tadoru uses the dependency in a way that makes the fault worse, report that here.
 - A configuration that an operator chose and that the documentation warns against.

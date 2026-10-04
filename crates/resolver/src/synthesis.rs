@@ -7,9 +7,9 @@
 
 use std::time::Instant;
 
-use ariadne_core::{Denial, Evidence, Generation, RecordSet, Validation, Via};
 use cache::{Cache, Fill, Span, ZoneSpans};
 use dns_proto::{Name, RData, Rcode, RecordType, Ttl};
+use tadoru_core::{Denial, Evidence, Generation, RecordSet, Validation, Via};
 
 use crate::chase::Verdict;
 use crate::denial::{self, Claim, Plan, Proof, Unproven};
@@ -58,7 +58,7 @@ pub struct Synthesized {
     /// NXDOMAIN, or NOERROR for NODATA.
     pub rcode: Rcode,
     /// The zone's SOA, and the spans the proof used, each with its signatures. This is
-    /// `ariadne_core::Denial`, the denial an answer carries, and not `step::Denial`.
+    /// `tadoru_core::Denial`, the denial an answer carries, and not `step::Denial`.
     pub denial: Denial,
     /// The least time left among the spans used and the SOA. Every record of the denial carries
     /// it, so a downstream cache keeps none of them longer than the proof lives here.
@@ -441,9 +441,9 @@ fn with_time_left(span: Span<'_>) -> RecordSet {
 mod tests {
     use std::time::Duration;
 
-    use ariadne_core::CryptoLimit;
     use cache::{StaleLimits, TtlLimits};
     use dns_proto::{Algorithm, Class, Nsec, Record, Rrsig, Soa, TypeBitmap};
+    use tadoru_core::CryptoLimit;
 
     use super::*;
 
@@ -817,7 +817,7 @@ mod tests {
         // The proof is Secure, and a set of another state does not borrow it.
         let source = at_source("*.w.example.com", text("hi"), "example.com", 3);
         for state in [
-            Validation::Insecure(ariadne_core::Unsigned::Proved),
+            Validation::Insecure(tadoru_core::Unsigned::Proved),
             Validation::Unchecked,
         ] {
             assert_eq!(wildcard.answer(&source, state, ttl(900)), None, "{state:?}");
@@ -1247,7 +1247,7 @@ mod tests {
     fn a_bogus_verdict_keeps_no_span() {
         use std::sync::Arc;
 
-        use ariadne_core::{Fault, Validation};
+        use tadoru_core::{Fault, Validation};
 
         use crate::chase::{DenialSets, Judged};
 

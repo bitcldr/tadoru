@@ -205,7 +205,7 @@ impl Generations {
     ///
     /// Here rather than on the config manager, so a reader does not have to open
     /// the manager to read. Opening it creates directories and migrates a
-    /// database, which is more than `ariadne config show` should do
+    /// database, which is more than `tadoru config show` should do
     /// (`06-config-cli.md`). Found by review.
     pub fn files(&self, revision: u64) -> Result<FileSet, ConfigError> {
         crate::command::read_set(&self.directory(revision))

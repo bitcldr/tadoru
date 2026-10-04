@@ -31,8 +31,8 @@
 
 use std::collections::HashSet;
 
-use ariadne_core::{RecordSet, Unsigned, Validation};
 use dns_proto::{Class, Name, Record, RecordType, Ttl};
+use tadoru_core::{RecordSet, Unsigned, Validation};
 
 /// What the file starts with, so a file that is not one is refused before anything else.
 pub const MAGIC: [u8; 4] = *b"ARCS";
@@ -920,7 +920,7 @@ mod tests {
     }
 
     /// Write the fuzz seeds for the decoder, where somebody asks for them:
-    /// `ARIADNE_WRITE_FUZZ_SEEDS=1 cargo test -p cache seeds`. A binary format cannot have
+    /// `TADORU_WRITE_FUZZ_SEEDS=1 cargo test -p cache seeds`. A binary format cannot have
     /// hand-written seeds, so the encoder writes them. Without the variable this checks that each
     /// seed still decodes, and that it is the file the encoder writes now.
     #[test]
@@ -937,7 +937,7 @@ mod tests {
                 }),
             ),
         ];
-        if std::env::var_os("ARIADNE_WRITE_FUZZ_SEEDS").is_some() {
+        if std::env::var_os("TADORU_WRITE_FUZZ_SEEDS").is_some() {
             regression_fixtures();
             std::fs::create_dir_all(&dir).unwrap();
             for (label, bytes) in &seeds {

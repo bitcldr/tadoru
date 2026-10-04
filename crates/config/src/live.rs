@@ -14,7 +14,7 @@ use std::collections::BTreeMap;
 use std::sync::Arc;
 
 use arc_swap::ArcSwap;
-use ariadne_core::GroupName;
+use tadoru_core::GroupName;
 use tokio::sync::watch;
 
 use crate::blocking::Blocking;

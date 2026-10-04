@@ -28,7 +28,7 @@ fn main() {
     // machine's catches it. An older floor is always safe, because it only catches less.
     let floor = commit.map_or(built, |commit| commit.min(built));
     println!(
-        "cargo:rustc-env=ARIADNE_CLOCK_FLOOR={}",
+        "cargo:rustc-env=TADORU_CLOCK_FLOOR={}",
         floor.saturating_sub(MARGIN)
     );
 }

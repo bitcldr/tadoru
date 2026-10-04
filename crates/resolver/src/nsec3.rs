@@ -6,9 +6,9 @@
 
 use std::collections::HashMap;
 
-use ariadne_core::RecordSet;
 use dns_proto::{DigestType, HashedName, Name, Nsec3, Nsec3Hash, RData, RecordType};
 use metrics::counter;
+use tadoru_core::RecordSet;
 
 use crate::crypto::digest;
 use crate::denial::Unproven;

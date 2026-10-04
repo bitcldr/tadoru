@@ -77,7 +77,7 @@ fuzz_target!(|data: &[u8]| {
     };
     // The evidence of a denial or an answer is the zone's too: each set is owned inside it, in
     // class IN, and carries no more than 16 sets.
-    let evidence_inside = |evidence: &ariadne_core::Evidence| {
+    let evidence_inside = |evidence: &tadoru_core::Evidence| {
         assert!(
             evidence.sets().len() <= 16,
             "{} sets",

@@ -13,13 +13,13 @@
 //! `docs/99-reference/benchmarks.md` come from it rather than from one set's search time
 //! multiplied by three.
 //!
-//! The list is a real one where `ARIADNE_BENCH_LIST` names a file of names, one per line,
+//! The list is a real one where `TADORU_BENCH_LIST` names a file of names, one per line,
 //! and a generated one of the same size otherwise:
 //!
 //! ```bash
 //! curl -sL -o /tmp/pro.txt \
 //!   https://cdn.jsdelivr.net/gh/hagezi/dns-blocklists@latest/wildcard/pro-onlydomains.txt
-//! ARIADNE_BENCH_LIST=/tmp/pro.txt cargo bench -p blocklist
+//! TADORU_BENCH_LIST=/tmp/pro.txt cargo bench -p blocklist
 //! ```
 //!
 //! The record goes in `docs/99-reference/benchmarks.md` with the commit and the list.
@@ -83,7 +83,7 @@ impl<'a> Table<'a> {
 
 /// The names to build both structures from.
 fn list() -> Vec<Name> {
-    match std::env::var("ARIADNE_BENCH_LIST") {
+    match std::env::var("TADORU_BENCH_LIST") {
         Ok(path) => real(&path),
         Err(_) => generated(),
     }
@@ -92,7 +92,7 @@ fn list() -> Vec<Name> {
 /// A real published list, read with the crate's own reader.
 fn real(path: &str) -> Vec<Name> {
     let body = std::fs::read(path).unwrap_or_else(|error| {
-        panic!("ARIADNE_BENCH_LIST names {path}, which does not read: {error}")
+        panic!("TADORU_BENCH_LIST names {path}, which does not read: {error}")
     });
     let mut compiler = Compiler::new(Reading::default());
     compiler.read_body(&body).expect("room for the list");

@@ -39,7 +39,7 @@ jobs:
       - name: cargo clippy
         run: cargo clippy --all-targets
 
-      # `ariadne/tests/bench.rs` runs `bench/queries.py`, and it skips that test where python3 is
+      # `tadoru/tests/bench.rs` runs `bench/queries.py`, and it skips that test where python3 is
       # absent rather than failing a build for a tool the server does not need. A skip is invisible
       # in the log, so this step is what makes sure the assertion actually runs here.
       - name: Make sure that python3 is here for the benchmark test

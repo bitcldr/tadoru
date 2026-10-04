@@ -17,7 +17,7 @@ use std::sync::{Arc, mpsc};
 use std::time::{Duration, Instant};
 
 /// The binary this test built.
-const BINARY: &str = env!("CARGO_BIN_EXE_ariadne");
+const BINARY: &str = env!("CARGO_BIN_EXE_tadoru");
 
 /// The name this test asks for, as it goes on the wire.
 const NAME: &[u8] = b"\x04warm\x07example\x03com\x00";
@@ -196,7 +196,7 @@ fn ask(listen: &str, id: u16) -> bool {
 /// to the upstream. A flush then deletes the file before it answers.
 #[test]
 fn a_stop_writes_the_snapshot_and_the_next_start_answers_from_it() {
-    let dir = std::env::temp_dir().join(format!("ariadne-cache-snapshot-{}", std::process::id()));
+    let dir = std::env::temp_dir().join(format!("tadoru-cache-snapshot-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
     let config = dir.join("config");
     let runtime = dir.join("run");
@@ -290,7 +290,7 @@ fn flush_all(socket: &Path) -> String {
     answer
 }
 
-/// Run one `ariadne` command against these roots, and say whether it succeeded and what it said.
+/// Run one `tadoru` command against these roots, and say whether it succeeded and what it said.
 fn command(dir: &Path, runtime: &Path, arguments: &[&str]) -> (bool, String) {
     let output = Command::new(BINARY)
         .args(arguments)
@@ -308,12 +308,12 @@ fn command(dir: &Path, runtime: &Path, arguments: &[&str]) -> (bool, String) {
     (output.status.success(), said)
 }
 
-/// `ariadne cache show` and `ariadne cache flush` against a running server, as the user it runs
+/// `tadoru cache show` and `tadoru cache flush` against a running server, as the user it runs
 /// as, and what each does with the server stopped: `show` is refused, and `flush --all` deletes the
 /// snapshot on disk.
 #[test]
 fn the_cache_commands_reach_a_running_server_and_the_disk() {
-    let dir = std::env::temp_dir().join(format!("ariadne-cache-commands-{}", std::process::id()));
+    let dir = std::env::temp_dir().join(format!("tadoru-cache-commands-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
     let config = dir.join("config");
     let runtime = dir.join("run");

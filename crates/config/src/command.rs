@@ -17,9 +17,9 @@ use std::collections::BTreeSet;
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 
-use ariadne_core::{ChangeOrigin, CommandId, CommandState};
 use sha2::Digest;
 use state::{ControlStore, Recorded, StoreError};
+use tadoru_core::{ChangeOrigin, CommandId, CommandState};
 
 use crate::atomic;
 use crate::error::ConfigError;
@@ -217,7 +217,7 @@ pub struct ConfigManager {
     ///
     /// `None` where nobody handed one in, and then the refusal reads the bounds of `until` alone.
     /// The binary hands in the gate the query path reads, so both agree on the clock.
-    clock: Option<Arc<ariadne_core::ClockGate>>,
+    clock: Option<Arc<tadoru_core::ClockGate>>,
 }
 
 /// Checked after validation and before anything is written.
@@ -311,7 +311,7 @@ impl ConfigManager {
 
     /// Read this gate before a new or changed negative trust anchor is written.
     #[must_use]
-    pub fn with_clock(mut self, clock: Arc<ariadne_core::ClockGate>) -> Self {
+    pub fn with_clock(mut self, clock: Arc<tadoru_core::ClockGate>) -> Self {
         self.clock = Some(clock);
         self
     }
@@ -1077,9 +1077,9 @@ impl ConfigManager {
     /// Only `server.toml` is read. A revision this build cannot read counts as no entry, so each
     /// entry of the new file is tested: that refuses more, and never less. With no revision
     /// running there is nothing to compare, and each entry is new.
-    fn running_anchors(&self, current: Option<u64>) -> ariadne_core::NegativeAnchors {
+    fn running_anchors(&self, current: Option<u64>) -> tadoru_core::NegativeAnchors {
         let Some(revision) = current else {
-            return ariadne_core::NegativeAnchors::default();
+            return tadoru_core::NegativeAnchors::default();
         };
         let path = self
             .generations
@@ -1124,7 +1124,7 @@ const MAX_FILES: usize = 10_000;
 /// anything that hurts.
 ///
 /// Public because a restore reads a staged generation into memory as well, and it must hold the
-/// same bound (`ariadne::cli::usable`).
+/// same bound (`tadoru::cli::usable`).
 pub const MAX_TOTAL_BYTES: u64 = 64 * 1024 * 1024;
 
 /// How large one file in it may be, from the crate root so every reader uses one number.
@@ -1134,7 +1134,7 @@ use crate::MAX_FILE_BYTES;
 ///
 /// [`collect_into`] applies them while it walks a directory, because a walk must stop before it
 /// reads too much. A command applies them to the set it is about to write, and a restore applies
-/// them to a generation it is about to serve (`ariadne::cli::usable`). All three refuse the same
+/// them to a generation it is about to serve (`tadoru::cli::usable`). All three refuse the same
 /// sets, or one of them installs a config root that the next pass cannot read. A restore that
 /// checked only the bytes accepted an archive of twenty thousand files, and then every change an
 /// operator made was refused. Review found it.
@@ -1192,7 +1192,7 @@ pub fn set_within_bounds<'a>(
 /// writes into. Found by review: the first version walked without a limit, and
 /// its comment claimed a depth it did not enforce.
 ///
-/// Public because a restore checks a staged generation with it (`ariadne::cli::usable`). The
+/// Public because a restore checks a staged generation with it (`tadoru::cli::usable`). The
 /// files on disk rather than the archive's own list of them: the two can disagree, and what the
 /// server reads after the restore is the disk.
 pub fn read_set(directory: &std::path::Path) -> Result<FileSet, ConfigError> {
@@ -2890,8 +2890,8 @@ mod tests {
     /// the gate does not trust the clock, a new entry is refused.
     #[test]
     fn the_write_path_holds_a_negative_anchor_to_a_week() {
-        use ariadne_core::ClockGate;
         use std::time::{Duration, Instant, UNIX_EPOCH};
+        use tadoru_core::ClockGate;
         let now: i64 = 1_790_877_600;
         let entry = |suffix: &str, until: &str| {
             format!("[[negative_trust_anchor]]\nsuffix = \"{suffix}\"\nuntil = {until}\n")
@@ -5231,10 +5231,10 @@ mod tests {
         // One query from the tablet's address, to one of this server's own addresses.
         let port =
             |text: &str, port| std::net::SocketAddr::new(text.parse().expect("an address"), port);
-        let asked = ariadne_core::Observed {
+        let asked = tadoru_core::Observed {
             client: port("192.168.1.42", 53535),
             arrived_on: port("10.0.5.53", 53),
-            transport: ariadne_core::Transport::Udp,
+            transport: tadoru_core::Transport::Udp,
         };
         // What one revision's own files answer for that query.
         let who = |revision: u64| {
@@ -5848,7 +5848,7 @@ pub struct Projected {
     ///
     /// One window stays open: a save that lands between the read below and the
     /// rename is neither seen nor kept. Nothing outside the filesystem closes
-    /// it, and `ariadne config edit` is the path that takes the lock.
+    /// it, and `tadoru config edit` is the path that takes the lock.
     pub rescued: Vec<(PathBuf, PathBuf)>,
 }
 

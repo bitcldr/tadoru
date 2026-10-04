@@ -21,15 +21,15 @@ use std::collections::HashMap;
 use std::sync::Mutex;
 use std::time::{Duration, Instant};
 
-use ariadne_core::{Presented, Role, Secret, token_matches};
 use axum::http::{HeaderMap, StatusCode, header};
 use state::TokenKind;
+use tadoru_core::{Presented, Role, Secret, token_matches};
 
 use crate::ApiState;
 use crate::problem::Problem;
 
 /// The cookie a logged-in browser sends.
-pub const COOKIE: &str = "ariadne_session";
+pub const COOKIE: &str = "tadoru_session";
 
 /// The header a page echoes the session's forgery token in.
 pub const CSRF_HEADER: &str = "x-csrf-token";
@@ -149,7 +149,7 @@ where
 /// audit row. So this only looks at the connection when no credential arrived at all.
 ///
 /// The role is `operator`: enough to change the configuration and to roll back, and
-/// not enough to touch who exists. The command line has `ariadne accounts` for that,
+/// not enough to touch who exists. The command line has `tadoru accounts` for that,
 /// which writes `auth.sqlite` directly. Making this an administrator would hand every
 /// local process in the service uid the accounts as well, for no workflow that needs
 /// it.
@@ -591,14 +591,14 @@ mod tests {
     fn the_session_cookie_is_found_among_others() {
         let read = cookie(&headers(&[(
             "cookie",
-            "theme=dark; ariadne_session=sid.secret; other=1",
+            "theme=dark; tadoru_session=sid.secret; other=1",
         )]))
         .expect("a session");
         assert_eq!(read.id, "sid");
         assert_eq!(read.secret, Secret::new("secret"));
 
         assert!(cookie(&headers(&[("cookie", "theme=dark")])).is_none());
-        assert!(cookie(&headers(&[("cookie", "ariadne_session=nodot")])).is_none());
+        assert!(cookie(&headers(&[("cookie", "tadoru_session=nodot")])).is_none());
     }
 
     /// A role that cannot write is refused with 403, which says the caller is

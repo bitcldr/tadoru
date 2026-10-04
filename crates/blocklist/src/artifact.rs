@@ -1001,11 +1001,11 @@ mod tests {
     ///
     /// A binary format cannot have hand-written seeds the way a line reader can, so the seeds are
     /// made by the encoder. That also means a change to the format has one command to refresh
-    /// them: `ARIADNE_WRITE_FUZZ_SEEDS=1 cargo test -p blocklist seeds`. Without the variable
+    /// them: `TADORU_WRITE_FUZZ_SEEDS=1 cargo test -p blocklist seeds`. Without the variable
     /// this writes nothing, so a plain test run changes no file.
     #[test]
     fn seeds_for_the_decoder() {
-        if std::env::var("ARIADNE_WRITE_FUZZ_SEEDS").is_err() {
+        if std::env::var("TADORU_WRITE_FUZZ_SEEDS").is_err() {
             return;
         }
         let to =

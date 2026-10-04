@@ -1,4 +1,4 @@
-//! Ariadne: a DNS and DHCP server.
+//! Tadoru: a DNS and DHCP server.
 //!
 //! This binary stays thin. It reads the bootstrap configuration in phase 03,
 //! wires the crates together, and runs. See `docs/00-project/01-architecture.md`.
@@ -56,7 +56,7 @@ const ANSWER_ALLOWANCE: Duration = Duration::from_millis(500);
 /// that loses the last answer.
 const STOPPING: Duration = Duration::from_secs(5);
 
-/// Ariadne: a DNS and DHCP server.
+/// Tadoru: a DNS and DHCP server.
 #[derive(Debug, Parser)]
 #[command(version, about)]
 struct Args {
@@ -68,7 +68,7 @@ struct Args {
     /// container image uses: one volume, two subdirectories.
     ///
     /// Global, so it reads the same before or after a subcommand. Somebody
-    /// typing `ariadne config show --data-dir /data` means the same thing as
+    /// typing `tadoru config show --data-dir /data` means the same thing as
     /// somebody typing it the other way round.
     #[arg(long, value_name = "DIR", global = true)]
     data_dir: Option<PathBuf>,
@@ -244,7 +244,7 @@ fn main() -> std::process::ExitCode {
         let bootstrap = match Bootstrap::read(&Roots::bootstrap_path(&args.roots())) {
             Ok(bootstrap) => bootstrap,
             Err(error) => {
-                eprintln!("ariadne config: {error}");
+                eprintln!("tadoru config: {error}");
                 return std::process::ExitCode::FAILURE;
             }
         };
@@ -258,7 +258,7 @@ fn main() -> std::process::ExitCode {
         let bootstrap = match Bootstrap::read(&Roots::bootstrap_path(&args.roots())) {
             Ok(bootstrap) => bootstrap,
             Err(error) => {
-                eprintln!("ariadne accounts: {error}");
+                eprintln!("tadoru accounts: {error}");
                 return std::process::ExitCode::FAILURE;
             }
         };
@@ -272,7 +272,7 @@ fn main() -> std::process::ExitCode {
         let bootstrap = match Bootstrap::read(&Roots::bootstrap_path(&args.roots())) {
             Ok(bootstrap) => bootstrap,
             Err(error) => {
-                eprintln!("ariadne blocklist: {error}");
+                eprintln!("tadoru blocklist: {error}");
                 return std::process::ExitCode::FAILURE;
             }
         };
@@ -286,7 +286,7 @@ fn main() -> std::process::ExitCode {
         let bootstrap = match Bootstrap::read(&Roots::bootstrap_path(&args.roots())) {
             Ok(bootstrap) => bootstrap,
             Err(error) => {
-                eprintln!("ariadne blocking: {error}");
+                eprintln!("tadoru blocking: {error}");
                 return std::process::ExitCode::FAILURE;
             }
         };
@@ -300,7 +300,7 @@ fn main() -> std::process::ExitCode {
         let bootstrap = match Bootstrap::read(&Roots::bootstrap_path(&args.roots())) {
             Ok(bootstrap) => bootstrap,
             Err(error) => {
-                eprintln!("ariadne cache: {error}");
+                eprintln!("tadoru cache: {error}");
                 return std::process::ExitCode::FAILURE;
             }
         };
@@ -327,7 +327,7 @@ fn main() -> std::process::ExitCode {
         let bootstrap = match Bootstrap::read(&Roots::bootstrap_path(&args.roots())) {
             Ok(bootstrap) => bootstrap,
             Err(error) => {
-                eprintln!("ariadne regex-test: {error}");
+                eprintln!("tadoru regex-test: {error}");
                 return std::process::ExitCode::FAILURE;
             }
         };
@@ -356,9 +356,9 @@ fn main() -> std::process::ExitCode {
             // machine running two servers, where one of them is configured by this file
             // alone, the socket below belongs to the other one. Review found that, and
             // naming the path is what tells the two answers apart.
-            eprintln!("ariadne health: {error}");
+            eprintln!("tadoru health: {error}");
             eprintln!(
-                "ariadne health: asking a socket under {} instead, which is where the flags \
+                "tadoru health: asking a socket under {} instead, which is where the flags \
                  and the compiled-in defaults put it",
                 roots.runtime.path.display()
             );
@@ -374,7 +374,7 @@ fn main() -> std::process::ExitCode {
         let bootstrap = match Bootstrap::read(&Roots::bootstrap_path(&args.roots())) {
             Ok(bootstrap) => bootstrap,
             Err(error) => {
-                eprintln!("ariadne: {error}");
+                eprintln!("tadoru: {error}");
                 return std::process::ExitCode::FAILURE;
             }
         };
@@ -385,7 +385,7 @@ fn main() -> std::process::ExitCode {
     match start(&args) {
         Ok(()) => std::process::ExitCode::SUCCESS,
         Err(error) => {
-            eprintln!("ariadne: {error}");
+            eprintln!("tadoru: {error}");
             std::process::ExitCode::FAILURE
         }
     }
@@ -508,7 +508,7 @@ fn start(args: &Args) -> Result<(), Box<dyn std::error::Error>> {
     let compiled = Arc::new(arc_swap::ArcSwap::from_pointee(blocklist::Sources::empty()));
     // Whether blocking is on, read by every query and written by `/api/blocking/state`. On by
     // default, and a restart always starts here (`04-blocking-responses.md`).
-    let switch = Arc::new(arc_swap::ArcSwap::from_pointee(ariadne_core::Switch::On));
+    let switch = Arc::new(arc_swap::ArcSwap::from_pointee(tadoru_core::Switch::On));
     let mut service = DnsService::new()
         .with_cache(Arc::clone(&cache))
         .with_sources(Arc::clone(&compiled))
@@ -534,10 +534,10 @@ fn start(args: &Args) -> Result<(), Box<dyn std::error::Error>> {
     // What the probe of each reload found about the signatures of each forwarding route. The commit
     // path writes it and the health endpoint reads it
     // (`07-dnssec-validation/01-chain-of-trust.md`).
-    let signatures: Arc<ariadne_core::Signatures> = Arc::default();
+    let signatures: Arc<tadoru_core::Signatures> = Arc::default();
     // The active negative trust anchors. The NTA task is the one writer, and every validator reads
     // it (`07-dnssec-validation/04-trust-anchors.md`).
-    let negative: Arc<arc_swap::ArcSwap<ariadne_core::NegativeAnchors>> = Arc::default();
+    let negative: Arc<arc_swap::ArcSwap<tadoru_core::NegativeAnchors>> = Arc::default();
     // The RFC 5011 state of the root, from `trust-anchors.toml` merged with the keys of this build.
     // The owner lock is held, so this process is the file's one writer. The floored clock is the
     // one the built-in keys are judged by (`07-dnssec-validation/04-trust-anchors.md`).
@@ -550,7 +550,7 @@ fn start(args: &Args) -> Result<(), Box<dyn std::error::Error>> {
         &root_keys,
     )));
     // The entries a probe lifted. The NTA task is the one writer, and the health report reads it.
-    let lifted: Arc<arc_swap::ArcSwap<HashSet<ariadne_core::NegativeAnchor>>> = Arc::default();
+    let lifted: Arc<arc_swap::ArcSwap<HashSet<tadoru_core::NegativeAnchor>>> = Arc::default();
     {
         // The witness, watched from here rather than after the listeners, so the first answer of a
         // machine whose time client is quick reads `Synchronized` rather than `Unconfirmed`.
@@ -975,7 +975,7 @@ fn reload_certificates(
 /// This reads the switch and does not write it. Normalizing an expired `OffUntil` back to `On`
 /// stays with the request that notices, so the log line that says blocking is back keeps one
 /// writer (`04-blocking-responses.md`).
-fn report_switch(switch: Arc<arc_swap::ArcSwap<ariadne_core::Switch>>) {
+fn report_switch(switch: Arc<arc_swap::ArcSwap<tadoru_core::Switch>>) {
     tokio::spawn(async move {
         let mut every = tokio::time::interval(std::time::Duration::from_secs(10));
         loop {
@@ -1114,11 +1114,11 @@ fn upstreams_of(forwarder: &config::Forwarder) -> Vec<Upstream> {
             entry
                 .sockets()
                 .map(|socket| match entry.protocol() {
-                    ariadne_core::Encryption::Tls => Upstream::tls(name.clone(), [socket]),
-                    ariadne_core::Encryption::Https { path } => {
+                    tadoru_core::Encryption::Tls => Upstream::tls(name.clone(), [socket]),
+                    tadoru_core::Encryption::Https { path } => {
                         Upstream::https(name.clone(), path.clone(), [socket])
                     }
-                    ariadne_core::Encryption::Quic => Upstream::quic(name.clone(), [socket]),
+                    tadoru_core::Encryption::Quic => Upstream::quic(name.clone(), [socket]),
                 })
                 .collect()
         }
@@ -1213,10 +1213,10 @@ struct Walking {
     anchors: Arc<resolver::Anchors>,
     /// The active negative trust anchors, which the NTA task publishes. One list for the life of
     /// the process (`07-dnssec-validation/04-trust-anchors.md`).
-    negative: Arc<arc_swap::ArcSwap<ariadne_core::NegativeAnchors>>,
+    negative: Arc<arc_swap::ArcSwap<tadoru_core::NegativeAnchors>>,
     /// How far the wall clock is trusted, which one gate answers for the life of the process
     /// (`07-dnssec-validation/05-clock-sanity-gate.md`).
-    clock: Option<Arc<ariadne_core::ClockGate>>,
+    clock: Option<Arc<tadoru_core::ClockGate>>,
     /// The connections of the encrypted forwarders, or `None` where the trust store gave no root.
     /// A revision with an encrypted entry is refused then, so no client needs them.
     encrypted: Option<resolver::Encrypted>,
@@ -1436,7 +1436,7 @@ fn build_settings(snapshot: &config::Snapshot, walking: &Walking) -> pipeline::S
         forwards: settings.forwards().clone(),
         // The limits from `server.toml` and the clients exempt from them from `node.toml`
         // (`05-recursive-resolver/07-rate-limiting.md`).
-        rates: ariadne_core::RateLimits::new(
+        rates: tadoru_core::RateLimits::new(
             settings.rate_queries_per_minute(),
             snapshot.node.rate_bypass().to_vec(),
         )
@@ -1449,7 +1449,7 @@ fn build_settings(snapshot: &config::Snapshot, walking: &Walking) -> pipeline::S
         // sender's option is honoured from `server.toml`, and who is trusted from `node.toml`
         // (`05-recursive-resolver/08-ecs.md`).
         max_resolutions: usize::try_from(settings.max_concurrent_resolutions()).unwrap_or(256),
-        subnets: ariadne_core::SubnetPolicy::new(
+        subnets: tadoru_core::SubnetPolicy::new(
             settings.ecs_send(),
             settings.ecs_accept(),
             snapshot.node.ecs_trust().to_vec(),
@@ -1561,10 +1561,10 @@ struct Reload {
     walking: std::sync::Mutex<Walking>,
     /// How far the wall clock is trusted, which one gate answers for the life of the process. Each
     /// revision shortens its window (`07-dnssec-validation/05-clock-sanity-gate.md`).
-    clock: Arc<ariadne_core::ClockGate>,
+    clock: Arc<tadoru_core::ClockGate>,
     /// Which routes answer without the DNSSEC signatures, which the probe of each reload writes and
     /// the health endpoint reads (`07-dnssec-validation/01-chain-of-trust.md`).
-    signatures: Arc<ariadne_core::Signatures>,
+    signatures: Arc<tadoru_core::Signatures>,
     /// Where the probe of the routes runs.
     ///
     /// A commit can run on the thread that applied the first generation, which is outside the
@@ -1767,7 +1767,7 @@ struct Serving<'a> {
     /// The compiled blocklists, which the refresh task writes and the query path reads.
     compiled: &'a Arc<arc_swap::ArcSwap<blocklist::Sources>>,
     /// Whether blocking is on, which the query path reads and `/api/blocking/state` writes.
-    switch: &'a Arc<arc_swap::ArcSwap<ariadne_core::Switch>>,
+    switch: &'a Arc<arc_swap::ArcSwap<tadoru_core::Switch>>,
     /// When the body behind each set that loaded from disk arrived.
     ///
     /// From the artifacts themselves rather than from the record of the last pass, which after a
@@ -1777,15 +1777,15 @@ struct Serving<'a> {
     /// The API's end of the channel the cache routes travel over.
     cache: api::cache::CacheControl,
     /// What the probe of the last reload found about the signatures of each route.
-    signatures: &'a Arc<ariadne_core::Signatures>,
+    signatures: &'a Arc<tadoru_core::Signatures>,
     /// The clock gate, for the `clock` object of the health report.
-    clock: &'a Arc<ariadne_core::ClockGate>,
+    clock: &'a Arc<tadoru_core::ClockGate>,
     /// The negative trust anchors a probe lifted, for the health report.
-    lifted: &'a Arc<arc_swap::ArcSwap<HashSet<ariadne_core::NegativeAnchor>>>,
+    lifted: &'a Arc<arc_swap::ArcSwap<HashSet<tadoru_core::NegativeAnchor>>>,
     /// What the anchor task last knew about the root keys, for the health report.
-    anchors: &'a Arc<arc_swap::ArcSwap<ariadne_core::AnchorReport>>,
+    anchors: &'a Arc<arc_swap::ArcSwap<tadoru_core::AnchorReport>>,
     /// What the listener set knows about the TLS certificate, for the health report.
-    certificates: Arc<arc_swap::ArcSwap<Vec<ariadne_core::CertificateReport>>>,
+    certificates: Arc<arc_swap::ArcSwap<Vec<tadoru_core::CertificateReport>>>,
 }
 
 async fn run(
@@ -1828,7 +1828,7 @@ async fn run(
         %listen,
         %metrics,
         workers = snapshot.node.udp_workers().count(),
-        "ariadne started"
+        "tadoru started"
     );
 
     // The management API, on a socket in the runtime directory. Not a port: an
@@ -2043,7 +2043,7 @@ mod tests {
                 .expect("valid server.toml");
             (node, server)
         };
-        let root = std::path::Path::new("/etc/ariadne");
+        let root = std::path::Path::new("/etc/tadoru");
 
         let (node, server) = checked(
             "listen = [\"127.0.0.1:5300\"]\n",
@@ -2146,7 +2146,7 @@ mod tests {
     /// the message names it. 192.0.2.1 is a documentation address, which no machine holds.
     #[test]
     fn the_preflight_refuses_a_source_address_this_machine_does_not_hold() {
-        let root = std::path::Path::new("/etc/ariadne");
+        let root = std::path::Path::new("/etc/tadoru");
         let server = config::Server::validate(
             toml::from_str("# nothing\n").expect("valid TOML"),
             std::path::Path::new("server.toml"),
@@ -2244,13 +2244,13 @@ mod tests {
 
     /// The part of the page under a heading that names this group of commands.
     ///
-    /// The headings are ``## `ariadne config` `` and the like, and one heading can cover
+    /// The headings are ``## `tadoru config` `` and the like, and one heading can cover
     /// two groups whose commands belong together.
     fn section<'a>(text: &'a str, group: &str) -> &'a str {
         for (index, _) in text.match_indices("\n## ") {
             let rest = &text[index + 1..];
             let heading = rest.lines().next().unwrap_or_default();
-            if !heading.contains(&format!("`ariadne {group}`")) {
+            if !heading.contains(&format!("`tadoru {group}`")) {
                 continue;
             }
             let end = rest[1..].find("\n## ").map_or(rest.len(), |at| at + 1);
@@ -2316,7 +2316,7 @@ mod tests {
         };
 
         // `all` is every source of the revision, in the order `blocking.toml` named them.
-        let default = groups.at(ariadne_core::GroupId::DEFAULT);
+        let default = groups.at(tadoru_core::GroupId::DEFAULT);
         assert_eq!(default.name.as_str(), "default");
         assert_eq!(ids(default), ["ads", "malware"]);
         assert!(default.blocking);
@@ -2326,7 +2326,7 @@ mod tests {
         assert_eq!(default.cname_blocking, blocking.cname_blocking());
 
         // A named list resolves in the group's own order, and the group's mode wins.
-        let kids = groups.at(ariadne_core::GroupId::at(1).unwrap());
+        let kids = groups.at(tadoru_core::GroupId::at(1).unwrap());
         assert_eq!(kids.name.as_str(), "kids");
         assert_eq!(ids(kids), ["malware", "ads"]);
         assert_ne!(
@@ -2341,7 +2341,7 @@ mod tests {
         assert!(!kids.cname_blocking, "the group's answer was lost");
 
         // An empty list is no source at all, and the switch travels.
-        let guest = groups.at(ariadne_core::GroupId::at(2).unwrap());
+        let guest = groups.at(tadoru_core::GroupId::at(2).unwrap());
         assert_eq!(guest.name.as_str(), "guest");
         assert!(ids(guest).is_empty());
         assert!(!guest.blocking);
@@ -2471,12 +2471,12 @@ mod tests {
         let groups = &settings.groups;
 
         // The default group wrote neither, so it takes both baselines.
-        let default = groups.at(ariadne_core::GroupId::DEFAULT);
+        let default = groups.at(tadoru_core::GroupId::DEFAULT);
         assert!(!default.canary, "the baseline canary was lost");
         assert!(default.private_relay_blocked, "the baseline block was lost");
 
         // One group turns the canary back on for itself, and nothing else moves with it.
-        let firefox = groups.at(ariadne_core::GroupId::at(1).unwrap());
+        let firefox = groups.at(tadoru_core::GroupId::at(1).unwrap());
         assert!(firefox.canary, "the group's canary was lost");
         assert!(
             firefox.private_relay_blocked,
@@ -2484,7 +2484,7 @@ mod tests {
         );
 
         // And the other lets Private Relay through, while keeping the baseline canary.
-        let apple = groups.at(ariadne_core::GroupId::at(2).unwrap());
+        let apple = groups.at(tadoru_core::GroupId::at(2).unwrap());
         assert!(
             !apple.private_relay_blocked,
             "the group's private_relay was lost"
@@ -2658,7 +2658,7 @@ mod tests {
     fn a_flush_takes_a_name_or_all() {
         use clap::Parser as _;
         let parses = |words: &[&str]| {
-            Args::try_parse_from(std::iter::once("ariadne").chain(words.iter().copied())).is_ok()
+            Args::try_parse_from(std::iter::once("tadoru").chain(words.iter().copied())).is_ok()
         };
         assert!(parses(&["cache", "flush", "example.com"]));
         assert!(parses(&["cache", "flush", "example.com", "--below"]));
