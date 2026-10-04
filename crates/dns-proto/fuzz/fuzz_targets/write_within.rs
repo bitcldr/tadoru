@@ -25,10 +25,25 @@
 //! The input is a limit and a message, because the bugs live in the pair. A
 //! limit that lands one byte inside a record, or exactly on a set boundary, is
 //! what the writer gets wrong.
+//!
+//! The same message also goes through `write_within_padded`, with a block and a
+//! ceiling from two more control bytes, and the rules of
+//! `08-encrypted-transports/05-padding.md` hold for it:
+//!
+//! - The padded message fits the limit, parses, and holds one padding option at
+//!   most, last among the options, with only zero octets in it.
+//! - It carries the records, the EDE step and the TC bit of the baseline, which
+//!   is `write_within` of the message with its padding options removed.
+//! - Padded, it fits the ceiling, at a multiple of the block or at the ceiling.
+//!   Unpadded, it is the baseline octet for octet, and its exit matches it.
 
 #![no_main]
 
-use dns_proto::{EXTENDED_ERROR, Edns, ExtendedError, Kept, Message, Record};
+use std::num::NonZeroU16;
+
+use dns_proto::{
+    EXTENDED_ERROR, Edns, ExtendedError, Kept, Message, PADDING, Padded, Padding, Record,
+};
 use libfuzzer_sys::fuzz_target;
 
 /// Two records belong to one set when they share a name, a type, and a class
@@ -117,16 +132,110 @@ fn fits<'a>(message: &Message<'a>, edns: Edns<'a>, limit: usize) -> bool {
     message.write(&mut out).is_ok() && out.len() <= limit
 }
 
+/// The padded write of `message`, held to its rules against the baseline.
+fn check_padded(message: &Message<'_>, limit: usize, padding: Padding) {
+    const PREFIX: &[u8] = b"prefix";
+    let mut stripped = message.clone();
+    stripped.edns = stripped.edns.as_ref().map(Edns::without_padding);
+    let mut baseline = Vec::new();
+    let base = stripped.write_within(&mut baseline, limit);
+    let mut out = PREFIX.to_vec();
+    let padded = message.write_within_padded(&mut out, limit, padding);
+    assert!(out.starts_with(PREFIX), "the padded writer changed the bytes before it");
+    let (base, written) = match (base, padded) {
+        (Ok(base), Ok(written)) => (base, written),
+        (Err(_), Err(_)) => {
+            assert_eq!(out, PREFIX, "a failed padded write must leave the buffer as it was");
+            return;
+        }
+        (base, padded) => panic!("the baseline gave {base:?} and the padded write {padded:?}"),
+    };
+    let out = &out[PREFIX.len()..];
+    assert_ne!(written.padded, Padded::NotRequested);
+    assert_eq!(written.truncated, base.truncated, "padding changed TC");
+    assert_eq!(written.extended_errors, base.extended_errors, "padding changed the EDE step");
+    assert!(out.len() <= limit, "padded to {} past a limit of {limit}", out.len());
+
+    let parsed = Message::parse(out).expect("a padded message parses");
+    let reference = Message::parse(&baseline).expect("the baseline parses");
+    assert_eq!(parsed.flags.truncated(), reference.flags.truncated());
+    assert_eq!(parsed.questions, reference.questions, "padding changed the question");
+    assert_eq!(parsed.answers, reference.answers, "padding changed the answers");
+    assert_eq!(parsed.authorities, reference.authorities);
+    assert_eq!(parsed.additionals, reference.additionals);
+    assert_eq!(
+        parsed.edns.as_ref().map(Edns::without_padding),
+        reference.edns.as_ref().map(Edns::without_padding),
+        "padding changed the OPT record past its padding option"
+    );
+    let options = options(parsed.edns.as_ref());
+    let paddings: Vec<usize> = options
+        .iter()
+        .enumerate()
+        .filter(|(_, (code, _))| *code == PADDING)
+        .map(|(index, _)| index)
+        .collect();
+    assert!(paddings.len() <= 1, "two padding options");
+    if let Some(&index) = paddings.first() {
+        assert_eq!(index + 1, options.len(), "the padding option is not last");
+        assert!(options[index].1.iter().all(|byte| *byte == 0), "padding of other octets");
+    }
+
+    let ceiling = limit.min(usize::from(padding.ceiling()));
+    let block = usize::from(padding.block());
+    match written.padded {
+        Padded::Yes => {
+            assert_eq!(paddings.len(), 1, "padded with no option");
+            assert!(out.len() <= ceiling, "padded past the ceiling");
+            assert!(
+                out.len() % block == 0 || out.len() == ceiling,
+                "padded to {}, which is neither a block nor the ceiling",
+                out.len()
+            );
+        }
+        exit => {
+            assert_eq!(out, baseline.as_slice(), "the unpadded exit {exit:?} is not the baseline");
+            let target = (baseline.len() + 4)
+                .div_ceil(block)
+                .saturating_mul(block)
+                .min(ceiling);
+            match exit {
+                Padded::NoOptRecord => assert!(parsed.edns.is_none()),
+                Padded::NoRoom => assert!(baseline.len() + 4 > ceiling),
+                Padded::Missed | Padded::BelowZero | Padded::Overflow => assert!(
+                    target > 16383,
+                    "the exit {exit:?} needs a padded length past 16383, got {target}"
+                ),
+                Padded::Yes | Padded::NotRequested => unreachable!(),
+            }
+        }
+    }
+}
+
 fuzz_target!(|data: &[u8]| {
-    // Two control bytes choose the limit, the rest is the message.
-    if data.len() < 2 {
+    // Four control bytes: the limit, the block (0 is 468) and the ceiling (0 is
+    // 65535, any other is that byte times 256 and 255). The rest is the message.
+    if data.len() < 4 {
         return;
     }
     let limit = usize::from(u16::from_be_bytes([data[0], data[1]]));
-    let Ok(message) = Message::parse(&data[2..]) else {
+    let block = match data[2] {
+        0 => Padding::RESPONSE_BLOCK,
+        byte => u16::from(byte),
+    };
+    let ceiling = match data[3] {
+        0 => u16::MAX,
+        byte => (u16::from(byte) << 8) | 0xff,
+    };
+    let Some(block) = NonZeroU16::new(block) else {
+        return;
+    };
+    let padding = Padding::new(block, ceiling);
+    let Ok(message) = Message::parse(&data[4..]) else {
         return;
     };
     let message = with_kept_parts(message);
+    check_padded(&message, limit, padding);
 
     // The writer appends, so it must leave what the buffer already holds.
     const PREFIX: &[u8] = b"prefix";
@@ -143,7 +252,10 @@ fuzz_target!(|data: &[u8]| {
         );
     }
     let written = match result {
-        Ok(written) => written,
+        Ok(written) => {
+            assert_eq!(written.padded, Padded::NotRequested);
+            written
+        }
         // Two refusals are legitimate, and both are named rather than waved
         // through. The header and the question cannot be dropped, so a limit
         // below them fails. And a payload can leave the 65535 byte RDLENGTH

@@ -478,7 +478,7 @@ needs 4. An answer between the last block and the ceiling goes out at the ceilin
       has the shape of the other three inputs, so its numbers differ from the review probe of the
       Design section.
       Each returns the baseline with every record, and its TC bit.
-- [ ] The `write_within` fuzz target in `crates/dns-proto/fuzz/` also calls
+- [x] The `write_within` fuzz target in `crates/dns-proto/fuzz/` also calls
       `write_within_padded`, with a block and a ceiling from two more control bytes. It asserts
       the rules of the Testing section. Seeds in `fuzz/seeds/write_within/` gain the control bytes.
       One more seed holds one A record and an OPT record with 20 octets of padding, under a limit
