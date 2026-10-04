@@ -291,6 +291,11 @@ pki/acme/
   current                                  the serial that serves
 ```
 
+The code names a certificate directory `<serial>-<digest>`: the serial number, then 16 octets of
+the SHA-256 of the whole chain, all in hexadecimal. A serial number is unique per issuer alone, so
+two chains never share a directory, and a new chain never writes over the files of the one that
+serves. Every directory of the tree is checked to be no symbolic link before a read or a write.
+
 `<directory-id>` is the host name of the directory URL and the first 8 hex digits of the SHA-256 of
 the whole URL. Staging and production then keep separate accounts, and a change of directory never
 reuses a key with the wrong authority.
@@ -645,7 +650,7 @@ after. It brings wildcard names and the client name of `01-dot.md`.
       The malformed name is not a test, because a rustls client cannot send one. A ClientHello
       whose name rustls does not give to the accept loop is refused as one with no name, which the
       test of no SNI holds.
-- [ ] `store.rs`: the layout, the modes and the `current` write. A test holds the modes, and a test
+- [x] `store.rs`: the layout, the modes and the `current` write. A test holds the modes, and a test
       holds that a crash before `current` leaves the old certificate serving. A test holds that a
       leaf whose key or names differ from the order is never stored.
 - [ ] `task.rs`: the renewal time, ARI, the backoff and the clock gate. The refusal of a non-empty
@@ -656,7 +661,8 @@ after. It brings wildcard names and the client name of `01-dot.md`.
       files, and lets the order finish. It holds that every transport serves the file certificate
       and that `current` in `pki/acme/` is unchanged: the end-to-end form of the test of the
       source generation, which needs this task to drive the order. Tests run on a paused tokio
-      clock with a canned authority.
+      clock with a canned authority. `order.toml` gains the ARI state here, the window and the
+      time to ask again, because this task reads and writes it.
 - [ ] The health states and the two metrics.
 - [ ] A test against Pebble, the test authority of Let's Encrypt, ignored unless `TADORU_PEBBLE`
       names its directory. It issues with both challenges.
