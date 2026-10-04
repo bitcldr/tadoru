@@ -517,7 +517,7 @@ needs 4. An answer between the last block and the ceiling goes out at the ceilin
       8160 questions, get the 12 octets on `Tls` too.
 - [x] `dns_padded_responses_total` in `crates/pipeline/src/telemetry.rs`, counted where
 `Written::padded` is `Padded::Yes`. A test reads the counter after one padded and one plain answer.
-- [ ] The pipeline fuzz target selects `Tls`, `Https` and `Quic` as well as `Udp` and `Tcp`, from
+- [x] The pipeline fuzz target selects `Tls`, `Https` and `Quic` as well as `Udp` and `Tcp`, from
       the control byte that picks the transport today. On an encrypted transport, an answer to a
       query with an OPT record carries one padding option. Otherwise it is an unpadded case of the
       Testing section.
