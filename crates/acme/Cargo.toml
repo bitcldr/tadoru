@@ -12,10 +12,19 @@ ring.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 thiserror.workspace = true
+# The requests to the authority: HTTP/1.1 through hyper over TLS through rustls with ring (ADR-001).
+# The binary hands over the roots of the trust store, so this crate reads no file.
+tokio.workspace = true
+tokio-rustls.workspace = true
+hyper.workspace = true
+hyper-util.workspace = true
+http-body-util.workspace = true
 
 [dev-dependencies]
 # A file for `openssl` to read in the tests that hand it a request or a certificate.
 tempfile.workspace = true
+# The certificate of the canned authority in the tests of the client, so the handshake is real.
+rcgen.workspace = true
 
 [lints]
 workspace = true
