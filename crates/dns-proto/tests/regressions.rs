@@ -32,14 +32,14 @@ use std::path::{Path, PathBuf};
 use std::net::Ipv4Addr;
 
 use dns_proto::{
-    Class, Edns, ExtendedError, InfoCode, Kept, Message, Name, ProtoError, RData, Record,
-    RecordType, Ttl,
+    Class, Edns, ExtendedError, InfoCode, Kept, Message, Name, PADDING, Padded, Padding,
+    ProtoError, RData, Record, RecordType, Ttl,
 };
 
 /// The targets that have a replay below. A regression directory for anything
 /// else would sit there untested, so `every_regression_directory_is_replayed`
 /// fails on one.
-const REPLAYED: &[&str] = &["name_parse", "rdata_parse", "message_parse"];
+const REPLAYED: &[&str] = &["name_parse", "rdata_parse", "message_parse", "write_within"];
 
 fn regressions_root() -> PathBuf {
     PathBuf::from(env!("CARGO_MANIFEST_DIR"))
@@ -92,10 +92,77 @@ fn input(target: &str, name: &str) -> Vec<u8> {
     std::fs::read(&path).unwrap_or_else(|error| panic!("reading {}: {error}", path.display()))
 }
 
+/// The four control bytes of a `write_within` input, as the fuzz target reads them: the limit, a
+/// block byte (0 is the response block of 468) and a ceiling byte (0 is 65535, any other is its
+/// value times 256 and 255). The rest is the message.
+fn controls(bytes: &[u8]) -> (usize, Padding, &[u8]) {
+    let limit = usize::from(u16::from_be_bytes([bytes[0], bytes[1]]));
+    let block = match bytes[2] {
+        0 => Padding::RESPONSE_BLOCK,
+        byte => u16::from(byte),
+    };
+    let ceiling = match bytes[3] {
+        0 => u16::MAX,
+        byte => (u16::from(byte) << 8) | 0xff,
+    };
+    let block = std::num::NonZeroU16::new(block).expect("a block of zero is mapped above");
+    (limit, Padding::new(block, ceiling), &bytes[4..])
+}
+
 // ---------------------------------------------------------------------------
 // One named test per fixture: what this input must do, not merely that it does
 // something self-consistent.
 // ---------------------------------------------------------------------------
+
+/// The exits of step 5 of the padded writer, from their regression inputs. Each message keeps its
+/// OPT record before two additional records, and the second names the first, which sits near offset
+/// 16383. Padding moves the first past that offset, so the second loses its pointer and the write
+/// grows by 7 octets more than the padding (`08-encrypted-transports/05-padding.md`).
+///
+/// A correction then reaches the padded length, or asks for fewer than zero octets, or overflows
+/// the message limit, or swings between two lengths. Each unpadded exit writes the baseline, with
+/// every record and its TC bit.
+#[test]
+fn the_exits_of_step_five_of_the_padded_writer() {
+    let cases = [
+        ("padded-step-5-corrects-a-lost-pointer", Padded::Yes, 16848),
+        ("padded-step-5-below-zero", Padded::BelowZero, 16427),
+        ("padded-step-5-overflow", Padded::Overflow, 65518),
+        ("padded-step-5-missed", Padded::Missed, 16395),
+    ];
+    for (name, exit, len) in cases {
+        let bytes = input("write_within", name);
+        let (limit, padding, message) = controls(&bytes);
+        let message = Message::parse(message).expect(name);
+        let mut baseline = Vec::new();
+        message
+            .write_within(&mut baseline, limit)
+            .expect("the baseline writes");
+        let mut out = Vec::new();
+        let written = message
+            .write_within_padded(&mut out, limit, padding)
+            .expect("the padded write");
+        assert_eq!(written.padded, exit, "{name}");
+        assert_eq!(out.len(), len, "{name}");
+        assert!(!written.truncated, "{name}: padding set TC");
+        let parsed = Message::parse(&out).expect("the answer parses");
+        let reference = Message::parse(&baseline).expect("the baseline parses");
+        assert_eq!(parsed.additionals.len(), 2, "{name}: a record went");
+        assert_eq!(parsed.questions, reference.questions, "{name}");
+        assert_eq!(parsed.answers, reference.answers, "{name}");
+        assert_eq!(parsed.authorities, reference.authorities, "{name}");
+        assert_eq!(parsed.additionals, reference.additionals, "{name}");
+        assert_eq!(
+            parsed.edns.as_ref().map(Edns::without_padding),
+            reference.edns.as_ref().map(Edns::without_padding),
+            "{name}"
+        );
+        assert!(!parsed.flags.truncated(), "{name}");
+        if exit != Padded::Yes {
+            assert_eq!(out, baseline, "{name}: an unpadded exit is the baseline");
+        }
+    }
+}
 
 /// Each shape the NSEC, NSEC3 and NSEC3PARAM reader refuses, from its regression input, fails with
 /// its own error and does not panic (`07-dnssec-validation/03-denial-of-existence.md`). A malformed
@@ -249,6 +316,44 @@ fn a_later_step_that_fails_leaves_the_earlier_answer() {
         .map(|error| error.expect("the error reads").text().len())
         .collect();
     assert_eq!(texts, [100], "step 1 keeps the whole text");
+}
+
+/// Every `write_within` input, written padded: the message fits its limit, parses, and holds one
+/// padding option at most. A padded write fails only where the baseline fails, and then leaves the
+/// buffer as it was. The fuzz target holds the rest of the rules against the baseline.
+#[test]
+fn every_write_within_regression_keeps_the_rules_of_the_padded_writer() {
+    for (name, bytes) in inputs("write_within") {
+        let (limit, padding, message) = controls(&bytes);
+        let Ok(message) = Message::parse(message) else {
+            continue;
+        };
+        let mut stripped = message.clone();
+        stripped.edns = stripped.edns.as_ref().map(Edns::without_padding);
+        let base = stripped.write_within(&mut Vec::new(), limit);
+        let mut out = b"prefix".to_vec();
+        let padded = message.write_within_padded(&mut out, limit, padding);
+        assert_eq!(
+            base.is_ok(),
+            padded.is_ok(),
+            "{name}: {base:?} and {padded:?}"
+        );
+        let Ok(written) = padded else {
+            assert_eq!(out, b"prefix", "{name}: a failed write left bytes");
+            continue;
+        };
+        let out = &out[6..];
+        assert!(out.len() <= limit, "{name}: past the limit");
+        let parsed = Message::parse(out).expect("a padded message parses");
+        let paddings = parsed
+            .edns
+            .iter()
+            .flat_map(|edns| edns.options())
+            .filter(|(code, _)| *code == PADDING)
+            .count();
+        assert!(paddings <= 1, "{name}: two padding options");
+        assert_ne!(written.padded, Padded::NotRequested, "{name}");
+    }
 }
 
 /// A name of exactly the wire limit is accepted, and one byte more is not.
