@@ -483,7 +483,7 @@ needs 4. An answer between the last block and the ceiling goes out at the ceilin
       the rules of the Testing section. Seeds in `fuzz/seeds/write_within/` gain the control bytes.
       One more seed holds one A record and an OPT record with 20 octets of padding, under a limit
       of 64. The baseline keeps the record there, and `write_within` of the original drops it.
-- [ ] `Transport::is_encrypted()` in `crates/core/src/transport.rs`. A test holds it true for
+- [x] `Transport::is_encrypted()` in `crates/core/src/transport.rs`. A test holds it true for
       `Tls`, `Https` and `Quic`, and false for `Udp` and `Tcp`.
 - [ ] The pipeline helper that writes an answer, the SERVFAIL that replaces it, and the REFUSED of
       the rate limiter. It pads where the transport is encrypted and the query carried an OPT
