@@ -492,7 +492,7 @@ needs 4. An answer between the last block and the ceiling goes out at the ceilin
       answer is a multiple of 468. The same query over `Transport::Udp` and `Transport::Tcp`
       comes back unpadded, with a padding option in the query as well. A query with no OPT record
       over `Transport::Tls` comes back unpadded.
-- [ ] A pipeline test holds the ceiling by transport. A query advertises 1232 and gets an answer
+- [x] A pipeline test holds the ceiling by transport. A query advertises 1232 and gets an answer
       of about 1400 octets. Over `Tls` it goes out unpadded. Over `Https` and `Quic` it goes out
       at 1404.
 - [ ] `Message::refusal_to` in `dns-proto`. Unit tests hold a padded REFUSED for a query with an

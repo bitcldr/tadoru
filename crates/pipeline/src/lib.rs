@@ -7736,6 +7736,40 @@ mod tests {
         out.len()
     }
 
+    /// DoT pads up to the size the query advertised, and DoH and DoQ up to the message limit. An
+    /// answer of 1389 octets to a query that advertised 1232 goes out unpadded over DoT, because
+    /// it is past that ceiling. It goes out at 1404 over DoH and DoQ, which is three blocks.
+    #[tokio::test]
+    async fn the_ceiling_of_the_padding_follows_the_transport() {
+        let mut text = String::from(
+            "$TTL 300\n\
+             @   IN SOA ns.example.test. admin.example.test. ( 1 3600 600 604800 300 )\n\
+             @   IN NS  ns.example.test.\n",
+        );
+        for last in 1..=84 {
+            text.push_str(&format!("mid IN A 10.0.1.{last}\n"));
+        }
+        let service = serving(
+            zones_from(&[("example-test", "example.test.", &text)]),
+            vec![],
+        );
+        let query = query_with_edns(b"\x03mid\x07example\x04test\x00", RecordType::A, 1232);
+        let mut sizes = Vec::new();
+        for transport in [
+            Transport::Tcp,
+            Transport::Tls,
+            Transport::Https,
+            Transport::Quic,
+        ] {
+            let mut out = Vec::new();
+            let response = service.handle(&query, context(transport), &mut out).await;
+            assert_eq!(response, Response::Answered);
+            assert_eq!(Message::parse(&out).unwrap().answers.len(), 84);
+            sizes.push(out.len());
+        }
+        assert_eq!(sizes, [1389, 1389, 1404, 1404]);
+    }
+
     #[tokio::test]
     async fn answers_the_test_zone() {
         let query = query_for(b"\x07example\x04test\x00", RecordType::A);
