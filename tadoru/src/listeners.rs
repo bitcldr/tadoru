@@ -176,6 +176,47 @@ struct Candidate {
     certificate: Certificate,
 }
 
+/// What the four encrypted transports serve, and the generation of its source, under one lock.
+///
+/// Every writer of the slots takes this lock: a revision, the hourly read of the files, and the
+/// ACME task. A revision that changes the source of the certificate or its entries adds one to
+/// the generation. A writer that read the generation before slow work checks it here before it
+/// writes, so a result of an old source never overwrites the certificate of a newer one
+/// (`08-encrypted-transports/06-acme.md`). The accept loops do not take this lock.
+#[derive(Default)]
+struct Slots {
+    served: Option<Served>,
+    generation: u64,
+    /// The source the generation belongs to.
+    source: Option<SourceKey>,
+}
+
+/// What names a source of the certificate: the two file paths, or the ACME entries.
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum SourceKey {
+    Files {
+        certificate: std::path::PathBuf,
+        key: std::path::PathBuf,
+    },
+    Acme(AcmeEntries),
+}
+
+impl SourceKey {
+    /// The source that `node` names, or `None` where it names neither.
+    fn of(node: &config::Node) -> Option<Self> {
+        match node.certificate_source()? {
+            config::CertificateSource::Files(files) => Some(Self::Files {
+                certificate: files.certificate().to_path_buf(),
+                key: files.private_key().to_path_buf(),
+            }),
+            config::CertificateSource::Acme(acme) => Some(Self::Acme(AcmeEntries {
+                names: acme.names().to_vec(),
+                directory: acme.directory().to_owned(),
+            })),
+        }
+    }
+}
+
 /// What the TLS listeners serve now: a certificate, or an empty slot while ACME has not finished
 /// its first order.
 struct Served {
@@ -290,7 +331,7 @@ pub struct Listeners {
     ///
     /// Written by the commit alone, so the preflight that compares against it and the commit
     /// that replaces it see the same value: the write path holds its lock across both.
-    certificate: Mutex<Option<Served>>,
+    certificate: Mutex<Slots>,
     /// What the health report reads about the certificate, which every change above writes.
     /// Empty while no revision names the files.
     report: Arc<ArcSwap<Vec<tadoru_core::CertificateReport>>>,
@@ -327,7 +368,7 @@ impl Listeners {
                 max_udp_payload,
                 prepared: Mutex::new(None),
                 running: Mutex::new(HashMap::new()),
-                certificate: Mutex::new(None),
+                certificate: Mutex::new(Slots::default()),
                 report: Arc::default(),
                 http: Arc::new(ArcSwap::from_pointee(http)),
                 runtime_dir,
@@ -494,10 +535,7 @@ impl Listeners {
                 .and_then(|served| served.current.as_ref())
                 .map(|current| current.content)
         };
-        let same = match self.certificate.lock() {
-            Ok(served) => content(&served),
-            Err(poisoned) => content(&poisoned.into_inner()),
-        } == Some(loaded.content);
+        let same = content(&self.slots().served) == Some(loaded.content);
         if same {
             return Ok(Certificate::Same);
         }
@@ -561,7 +599,7 @@ impl Listeners {
             .node
             .tls_files()
             .map(|files| files.certificate().to_path_buf());
-        let lives = self.publish(certificate, file);
+        let lives = self.publish(certificate, file, SourceKey::of(&snapshot.node));
         // The settings of the HTTP listeners, before any of them starts. The configuration checked
         // the header name, so a failure keeps the settings that run and says so.
         match server::https::Http::new(
@@ -691,10 +729,8 @@ impl Listeners {
     /// Put `tuning` on every QUIC endpoint that runs on another. The three numbers apply to every
     /// QUIC listener, so a revision that changes them changes the endpoints that stay as well.
     fn retune(&self, tuning: server::quic::Tuning) {
-        let mut served = match self.certificate.lock() {
-            Ok(served) => served,
-            Err(poisoned) => poisoned.into_inner(),
-        };
+        let mut slots = self.slots();
+        let served = &mut slots.served;
         let Some(served) = served.as_mut() else {
             return;
         };
@@ -711,10 +747,8 @@ impl Listeners {
 
     /// Stop installing certificates on `endpoint`, which is about to close.
     fn forget_endpoint(&self, endpoint: &quinn::Endpoint) {
-        let mut served = match self.certificate.lock() {
-            Ok(served) => served,
-            Err(poisoned) => poisoned.into_inner(),
-        };
+        let mut slots = self.slots();
+        let served = &mut slots.served;
         if let Some(served) = served.as_mut() {
             let address = endpoint.local_addr().ok();
             served
@@ -728,11 +762,19 @@ impl Listeners {
     ///
     /// `file` is the certificate file the revision names. The preflight read it, so a problem
     /// that an hourly read left behind is over.
-    fn publish(&self, certificate: Certificate, file: Option<std::path::PathBuf>) -> Option<Lives> {
-        let mut served = match self.certificate.lock() {
-            Ok(served) => served,
-            Err(poisoned) => poisoned.into_inner(),
-        };
+    fn publish(
+        &self,
+        certificate: Certificate,
+        file: Option<std::path::PathBuf>,
+        source: Option<SourceKey>,
+    ) -> Option<Lives> {
+        let mut slots = self.slots();
+        // A new source, or new entries of it, makes every result of the old one stale.
+        if slots.source != source {
+            slots.generation += 1;
+            slots.source = source;
+        }
+        let served = &mut slots.served;
         match (certificate, file) {
             // The same ACME entries keep what serves. Other entries, or a change from files, empty
             // every slot, so no new handshake gets the old certificate after this returns.
@@ -802,6 +844,15 @@ impl Listeners {
         self.report.store(Arc::new(report.into_iter().collect()));
     }
 
+    /// The slots and the generation, locked. A poisoned lock still holds a value that every write
+    /// left whole, because a write is a store of pointers, so the value is read rather than lost.
+    fn slots(&self) -> std::sync::MutexGuard<'_, Slots> {
+        match self.certificate.lock() {
+            Ok(slots) => slots,
+            Err(poisoned) => poisoned.into_inner(),
+        }
+    }
+
     /// What the health report reads about the certificate, which this set keeps current.
     pub fn certificate_report(&self) -> Arc<ArcSwap<Vec<tadoru_core::CertificateReport>>> {
         Arc::clone(&self.report)
@@ -844,10 +895,8 @@ impl Listeners {
             if current.revision != revision {
                 return Ok(false);
             }
-            let mut served = match self.certificate.lock() {
-                Ok(served) => served,
-                Err(poisoned) => poisoned.into_inner(),
-            };
+            let mut slots = self.slots();
+            let served = &mut slots.served;
             // No certificate is served before the first commit, and that commit reads the files
             // itself. A certificate from ACME is not read from the files of the revision.
             let Some(target) = served.as_mut().filter(|served| served.acme.is_none()) else {
@@ -901,37 +950,80 @@ impl Listeners {
         addresses
     }
 
-    /// Store `loaded` in the slots, as the ACME task stores an issued certificate. For a test of
-    /// the empty slot, which comes before that task.
-    #[cfg(test)]
-    #[allow(clippy::expect_used)]
-    fn store_issued(&self, loaded: certificates::Loaded) {
-        let mut served = match self.certificate.lock() {
-            Ok(served) => served,
-            Err(poisoned) => poisoned.into_inner(),
+    /// The generation of the source of the certificate, which an ACME order reads when it starts.
+    #[cfg_attr(
+        not(test),
+        expect(
+            dead_code,
+            reason = "the renewal task of 06-acme.md is its caller, and it comes later"
+        )
+    )]
+    pub fn source_generation(&self) -> u64 {
+        self.slots().generation
+    }
+
+    /// Serve `loaded`, the certificate an ACME order issued, where the source is still the ACME
+    /// source of `generation`. `write` runs first, under the same lock: the write of `current` in
+    /// `pki/acme/`. Returns `Ok(false)` and calls nothing where the source changed after the order
+    /// started, so an order that started under ACME never overwrites a certificate that a later
+    /// revision published (`08-encrypted-transports/06-acme.md`).
+    #[cfg_attr(
+        not(test),
+        expect(
+            dead_code,
+            reason = "the renewal task of 06-acme.md is its caller, and it comes later"
+        )
+    )]
+    pub fn publish_issued(
+        &self,
+        generation: u64,
+        loaded: certificates::Loaded,
+        file: std::path::PathBuf,
+        write: impl FnOnce() -> Result<(), String>,
+    ) -> Result<bool, String> {
+        let mut slots = self.slots();
+        if slots.generation != generation {
+            return Ok(false);
+        }
+        let Some(served) = slots.served.as_mut().filter(|served| served.acme.is_some()) else {
+            return Ok(false);
         };
-        let served = served.as_mut().expect("a revision named a source");
-        served.store(Configurations::of(loaded.key).expect("the configurations build"));
+        // Built before the write, so a certificate that cannot serve never becomes `current`, and
+        // stored after it, so `current` names what serves whenever the slots hold it.
+        let configurations = Configurations::of(loaded.key)?;
+        write()?;
+        served.store(configurations);
         served.current = Some(Current {
             content: loaded.content,
-            file: std::path::PathBuf::from("pki/acme/current"),
+            file,
             expires: loaded.expires,
             problem: None,
         });
+        let served = slots.served.as_ref();
+        self.report_on(served);
+        Ok(true)
+    }
+
+    /// Serve `loaded` as an ACME certificate of the running source, for a test.
+    #[cfg(test)]
+    fn store_issued(&self, loaded: certificates::Loaded) {
+        let generation = self.source_generation();
+        let stored = self.publish_issued(
+            generation,
+            loaded,
+            std::path::PathBuf::from("pki/acme/current"),
+            || Ok(()),
+        );
+        assert_eq!(stored, Ok(true), "the test stores under the running source");
     }
 
     /// The TLS configuration served now, for a test that checks whether a revision replaced it.
     #[cfg(test)]
     fn served_configuration(&self) -> Option<Arc<rustls::ServerConfig>> {
-        match self.certificate.lock() {
-            Ok(served) => served
-                .as_ref()
-                .and_then(|served| served.lives.dot.load_full()),
-            Err(poisoned) => poisoned
-                .into_inner()
-                .as_ref()
-                .and_then(|served| served.lives.dot.load_full()),
-        }
+        self.slots()
+            .served
+            .as_ref()
+            .and_then(|served| served.lives.dot.load_full())
     }
 
     fn spawn_udp(
@@ -1038,10 +1130,8 @@ impl Listeners {
         tuning: server::quic::Tuning,
         service: DnsService,
     ) -> Option<(JoinHandle<()>, quinn::Endpoint)> {
-        let mut served = match self.certificate.lock() {
-            Ok(served) => served,
-            Err(poisoned) => poisoned.into_inner(),
-        };
+        let mut slots = self.slots();
+        let served = &mut slots.served;
         let Some(served) = served.as_mut() else {
             tracing::error!(%address, "no certificate for a QUIC listener");
             return None;
@@ -1860,10 +1950,7 @@ mod tests {
         let first = serving_doh(1, plain, &[https], &[], false, &first_chain, &first_key);
         listeners.bind_for(&first, loaded(&first)).unwrap();
         listeners.commit(&first, &service);
-        let lives = match listeners.certificate.lock() {
-            Ok(served) => served.as_ref().unwrap().lives.clone(),
-            Err(poisoned) => poisoned.into_inner().as_ref().unwrap().lives.clone(),
-        };
+        let lives = listeners.slots().served.as_ref().unwrap().lives.clone();
         assert!(
             !Arc::ptr_eq(
                 &lives.dot.load_full().unwrap(),
@@ -1915,11 +2002,8 @@ mod tests {
             backlog: 256,
         };
         let endpoint = {
-            let mut served = match listeners.certificate.lock() {
-                Ok(served) => served,
-                Err(poisoned) => poisoned.into_inner(),
-            };
-            let served = served.as_mut().unwrap();
+            let mut slots = listeners.slots();
+            let served = slots.served.as_mut().unwrap();
             let crypto = served.quic.as_ref().unwrap().of(protocol);
             let config = server::quic::server_config(crypto, tuning, protocol);
             let endpoint =
@@ -2104,6 +2188,90 @@ mod tests {
         );
     }
 
+    /// An order that started under ACME and finishes after a revision changed the source to files
+    /// is stale. It writes nothing to `pki/acme/` and publishes nothing, so every transport keeps
+    /// the file certificate. An order of the new ACME source after that publishes.
+    #[tokio::test]
+    async fn an_order_that_outlives_its_source_publishes_nothing() {
+        let (listeners, _stopping) = Listeners::new(
+            1232,
+            tokio::runtime::Handle::current(),
+            std::env::temp_dir(),
+        );
+        let service = DnsService::new();
+        let dir = tempfile::tempdir().unwrap();
+        let (file_chain, file_key) = placed_pair(dir.path(), 0);
+        let (acme_chain, acme_key) = placed_pair(dir.path(), 1);
+        let issued =
+            || loaded(&serving_tls(9, free_address(), &[], &acme_chain, &acme_key)).unwrap();
+        let encrypted = Encrypted::free();
+        let plain = free_address();
+
+        let waiting = serving_all(1, plain, &encrypted, ACME);
+        listeners.bind_for(&waiting, None).unwrap();
+        listeners.commit(&waiting, &service);
+        // The order starts, and reads the generation.
+        let started = listeners.source_generation();
+
+        let from_files = serving_all(2, plain, &encrypted, &files(&file_chain, &file_key));
+        listeners
+            .bind_for(&from_files, loaded(&from_files))
+            .unwrap();
+        listeners.commit(&from_files, &service);
+
+        // The order finishes.
+        let mut wrote = false;
+        let stored = listeners.publish_issued(started, issued(), "current".into(), || {
+            wrote = true;
+            Ok(())
+        });
+        assert_eq!(stored, Ok(false), "a stale order published");
+        assert!(!wrote, "a stale order wrote current");
+        assert_eq!(
+            leaf_over_tls(encrypted.tls).await,
+            Some(made(0).leaf.clone())
+        );
+        assert_eq!(
+            over_https(encrypted.https).await,
+            Some(http::StatusCode::OK)
+        );
+        for (address, alpn) in [(encrypted.quic, &b"doq"[..]), (encrypted.http3, b"h3")] {
+            assert_eq!(
+                leaf_over_quic_offering(address, alpn).await,
+                Some(made(0).leaf.clone()),
+                "{alpn:?}"
+            );
+        }
+
+        // A new ACME source, and an order that starts under it, publishes.
+        let again = serving_all(3, plain, &encrypted, ACME);
+        listeners.bind_for(&again, None).unwrap();
+        listeners.commit(&again, &service);
+        let started = listeners.source_generation();
+
+        // A write of `current` that fails stores nothing, so the slots stay empty.
+        let refused = listeners.publish_issued(started, issued(), "current".into(), || {
+            Err(String::from("the disk is full"))
+        });
+        assert_eq!(refused, Err(String::from("the disk is full")));
+        assert_eq!(
+            encrypted.served().await,
+            [false; 4],
+            "a failed write stored"
+        );
+
+        let stored = listeners.publish_issued(started, issued(), "current".into(), || Ok(()));
+        assert_eq!(stored, Ok(true));
+        assert_eq!(
+            leaf_over_tls(encrypted.tls).await,
+            Some(made(1).leaf.clone())
+        );
+        assert_eq!(
+            leaf_over_quic_offering(encrypted.http3, b"h3").await,
+            Some(made(1).leaf.clone())
+        );
+    }
+
     /// A change back from ACME to files leaves ACME mode, even where the files hold the octets
     /// that ACME stored. The hourly reload reads the files again from then on.
     #[tokio::test]
@@ -2128,13 +2296,11 @@ mod tests {
             .bind_for(&from_files, loaded(&from_files))
             .unwrap();
         listeners.commit(&from_files, &service);
-        let acme = match listeners.certificate.lock() {
-            Ok(served) => served.as_ref().map(|served| served.acme.clone()),
-            Err(poisoned) => poisoned
-                .into_inner()
-                .as_ref()
-                .map(|served| served.acme.clone()),
-        };
+        let acme = listeners
+            .slots()
+            .served
+            .as_ref()
+            .map(|served| served.acme.clone());
         assert_eq!(acme, Some(None), "the slot stayed in ACME mode");
         assert_eq!(encrypted.served().await, [true; 4]);
     }
@@ -2187,10 +2353,7 @@ mod tests {
         listeners.commit(&waiting, &service);
 
         let (open, gate) = std::sync::mpsc::channel();
-        match listeners.certificate.lock() {
-            Ok(mut served) => served.as_mut().unwrap().gate = Some(gate),
-            Err(poisoned) => poisoned.into_inner().as_mut().unwrap().gate = Some(gate),
-        }
+        listeners.slots().served.as_mut().unwrap().gate = Some(gate);
         let dir = tempfile::tempdir().unwrap();
         let (chain, key) = placed_pair(dir.path(), 0);
         let issued = loaded(&serving_tls(9, free_address(), &[], &chain, &key)).unwrap();
@@ -2425,16 +2588,15 @@ mod tests {
         );
         listeners.bind_for(&second, loaded(&second)).unwrap();
         listeners.commit(&second, &service);
-        let tunings: Vec<u32> = match listeners.certificate.lock() {
-            Ok(served) => served
-                .as_ref()
-                .unwrap()
-                .endpoints
-                .iter()
-                .map(|live| live.tuning().max_streams)
-                .collect(),
-            Err(_) => unreachable!(),
-        };
+        let tunings: Vec<u32> = listeners
+            .slots()
+            .served
+            .as_ref()
+            .unwrap()
+            .endpoints
+            .iter()
+            .map(|live| live.tuning().max_streams)
+            .collect();
         assert_eq!(tunings, vec![7]);
     }
 
