@@ -117,6 +117,11 @@ impl CertificateKey {
         Ok(Self { pair, rng })
     }
 
+    /// The public key, as the uncompressed point that a certificate of it carries.
+    pub fn public_key(&self) -> &[u8] {
+        self.pair.public_key().as_ref()
+    }
+
     /// The SubjectPublicKeyInfo of this key (RFC 5480 section 2).
     fn public_key_info(&self) -> Vec<u8> {
         let algorithm = sequence(&[
@@ -221,9 +226,18 @@ pub struct Leaf {
     pub not_after: i64,
     /// The key identifier of the Authority Key Identifier, where the certificate carries one.
     pub authority_key_id: Option<Vec<u8>>,
+    /// The subject public key, the octets of its BIT STRING. For a P-256 key that is the
+    /// uncompressed point, which the store compares with the key of the order.
+    pub public_key: Vec<u8>,
+    /// The `dNSName` entries of the subject alternative name, in the order of the certificate.
+    pub dns_names: Vec<String>,
+    /// How many entries of the subject alternative name are of another kind, such as an IP
+    /// address. An order names DNS names alone, so the store refuses a leaf with any.
+    pub other_names: usize,
 }
 
-/// Read the four fields of a certificate (RFC 5280 section 4.1).
+/// Read the fields of a certificate that the client needs (RFC 5280 section 4.1): the four of the
+/// renewal, and the key and the names that the store checks against the order.
 pub fn read_leaf(certificate: &[u8]) -> Result<Leaf, DerError> {
     let mut outer = Reader::new(certificate);
     let mut whole = outer.enter(tag::SEQUENCE)?;
@@ -240,8 +254,17 @@ pub fn read_leaf(certificate: &[u8]) -> Result<Leaf, DerError> {
     let not_after = validity.time()?;
     validity.finish()?;
     tbs.read(tag::SEQUENCE)?; // subject
-    tbs.read(tag::SEQUENCE)?; // subjectPublicKeyInfo
+    let mut key_info = tbs.enter(tag::SEQUENCE)?;
+    key_info.read(tag::SEQUENCE)?; // the algorithm
+    let public_key = match key_info.read(tag::BIT_STRING)? {
+        // The first octet counts the unused bits of the last one, and a key is whole octets.
+        [0, key @ ..] => key.to_vec(),
+        _ => return Err(DerError::BadLength { at: key_info.base }),
+    };
+    key_info.finish()?;
     let mut authority_key_id = None;
+    let mut dns_names = Vec::new();
+    let mut other_names = 0;
     while let Some(next) = tbs.peek() {
         let content = tbs.read(next)?;
         if next != tag::CONTEXT_3 {
@@ -258,6 +281,19 @@ pub fn read_leaf(certificate: &[u8]) -> Result<Leaf, DerError> {
             }
             let value = extension.read(tag::OCTET_STRING)?;
             extension.finish()?;
+            if id == oid::SUBJECT_ALT_NAME {
+                let mut names = Reader::new(value).enter(tag::SEQUENCE)?;
+                while let Some(kind) = names.peek() {
+                    let name = names.read(kind)?;
+                    // A `dNSName` is an IA5String, so ASCII. One that is not counts as another kind.
+                    match (kind, std::str::from_utf8(name)) {
+                        (tag::DNS_NAME, Ok(text)) if text.is_ascii() => {
+                            dns_names.push(text.to_owned())
+                        }
+                        _ => other_names += 1,
+                    }
+                }
+            }
             if id == oid::AUTHORITY_KEY_ID {
                 let mut fields = Reader::new(value).enter(tag::SEQUENCE)?;
                 while let Some(field) = fields.peek() {
@@ -279,6 +315,9 @@ pub fn read_leaf(certificate: &[u8]) -> Result<Leaf, DerError> {
         not_before,
         not_after,
         authority_key_id,
+        public_key,
+        dns_names,
+        other_names,
     })
 }
 
@@ -617,6 +656,12 @@ mod tests {
             leaf.authority_key_id,
             Some(hex("b959f28ecf22f086d33748ff761418ba82d85587"))
         );
+        assert!(
+            leaf.dns_names.contains(&"letsencrypt.org".to_owned()),
+            "{:?}",
+            leaf.dns_names
+        );
+        assert!(!leaf.public_key.is_empty());
     }
 
     /// A length in a long form that DER does not allow, and octets past the certificate, fail.
@@ -745,6 +790,8 @@ mod tests {
             .verify(&content, &signature)
             .expect("the certificate verifies with its own key");
         let leaf = read_leaf(&certificate).unwrap();
+        assert_eq!(leaf.dns_names, ["dns.example.net"]);
+        assert_eq!(leaf.public_key, key.public_key());
         assert_eq!(leaf.not_before, now);
         assert_eq!(leaf.not_after, now + CHALLENGE_VALIDITY);
         assert_eq!(leaf.serial.len(), 16);
