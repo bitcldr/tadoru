@@ -30,7 +30,9 @@ use crate::UpstreamError;
 use crate::budget::SocketBudget;
 use crate::client::Sends;
 use crate::client::{connect, socket_error};
-use crate::connections::{Budgeted, Key, Outbound, Pool, SWEEP_EVERY, handshake_error};
+use crate::connections::{
+    Budgeted, Key, OpenConnection, Outbound, Pool, SWEEP_EVERY, handshake_error,
+};
 use crate::telemetry::UPSTREAM_HANDSHAKES;
 use crate::upstream::{UpstreamAddress, UpstreamProtocol};
 
@@ -104,7 +106,7 @@ impl Doh {
         let target = address.socket();
         let (Some(name), Some(path)) = (address.server_name(), address.path()) else {
             // `Upstream::https` takes a name and a path, so no HTTPS address lacks one.
-            return Err(UpstreamError::unsupported(UpstreamProtocol::Https));
+            return Err(UpstreamError::no_transport(UpstreamProtocol::Https));
         };
         if query.len() > MOST_BODY {
             return Err(UpstreamError::Unparsable {
@@ -240,6 +242,7 @@ async fn open(
         DohConnection {
             sender,
             served: Arc::new(AtomicBool::new(false)),
+            _open: Arc::new(OpenConnection::new(UpstreamProtocol::Https)),
         },
         local,
     ))
@@ -266,6 +269,7 @@ pub(crate) struct DohConnection {
     /// The connection delivered an answer. As with DoT, a peer that sends a bad answer wins one
     /// more send of a query at most.
     served: Arc<AtomicBool>,
+    _open: Arc<OpenConnection>,
 }
 
 impl DohConnection {
@@ -282,7 +286,7 @@ impl DohConnection {
             .header(ACCEPT, MEDIA_TYPE)
             .body(Full::new(body))
             // A name and a path that the configuration checked always make a URI.
-            .map_err(|_| Refusal::Failed(UpstreamError::unsupported(UpstreamProtocol::Https)))?;
+            .map_err(|_| Refusal::Failed(UpstreamError::no_transport(UpstreamProtocol::Https)))?;
         let mut sender = self.sender.clone();
         let response = match sender.send_request(request).await {
             Ok(response) => response,

@@ -32,7 +32,7 @@ use crate::UpstreamError;
 use crate::budget::{Permit, SocketBudget};
 use crate::client::Sends;
 use crate::client::{bind_ephemeral, socket_error};
-use crate::connections::{IDLE_LIMIT, Key, Outbound, Pool, SWEEP_EVERY};
+use crate::connections::{IDLE_LIMIT, Key, OpenConnection, Outbound, Pool, SWEEP_EVERY};
 use crate::telemetry::UPSTREAM_HANDSHAKES;
 use crate::upstream::{UpstreamAddress, UpstreamProtocol};
 
@@ -244,7 +244,7 @@ impl Doq {
         let target = address.socket();
         let Some(name) = address.server_name() else {
             // `Upstream::quic` takes a name, so no QUIC address lacks one.
-            return Err(UpstreamError::unsupported(UpstreamProtocol::Quic));
+            return Err(UpstreamError::no_transport(UpstreamProtocol::Quic));
         };
         let Ok(length) = u16::try_from(query.len()) else {
             return Err(UpstreamError::Unparsable {
@@ -341,6 +341,7 @@ impl Doq {
             DoqConnection {
                 connection,
                 served: Arc::new(AtomicBool::new(false)),
+                _open: Arc::new(OpenConnection::new(UpstreamProtocol::Quic)),
             },
             local,
         ))
@@ -456,6 +457,7 @@ pub(crate) struct DoqConnection {
     /// The connection delivered an answer. As with DoT, a peer that sends a bad answer wins one
     /// more send of a query at most.
     served: Arc<AtomicBool>,
+    _open: Arc<OpenConnection>,
 }
 
 impl DoqConnection {

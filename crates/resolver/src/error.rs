@@ -58,9 +58,11 @@ pub enum UpstreamError {
     #[error("{address} answered with a referral, so it is not a recursive resolver")]
     Referral { address: SocketAddr },
 
-    /// The upstream speaks a protocol this phase does not.
-    #[error("{protocol} upstreams are not supported until phase 08")]
-    UnsupportedProtocol { protocol: &'static str },
+    /// An encrypted upstream asked of a client built without the encrypted transports. The
+    /// binary builds them from the trust store, and refuses an encrypted forwarder where the store
+    /// gave no root, so only a caller of the library meets this.
+    #[error("a {protocol} upstream needs the encrypted transports, and this client has none")]
+    NoTransport { protocol: &'static str },
 
     /// The upstream has no addresses to try.
     #[error("upstream has no addresses")]
@@ -134,8 +136,8 @@ pub enum UpstreamError {
 }
 
 impl UpstreamError {
-    pub(crate) fn unsupported(protocol: UpstreamProtocol) -> Self {
-        Self::UnsupportedProtocol {
+    pub(crate) fn no_transport(protocol: UpstreamProtocol) -> Self {
+        Self::NoTransport {
             protocol: protocol.label(),
         }
     }
@@ -151,7 +153,7 @@ impl UpstreamError {
             Self::CaseMismatch { .. } => "case_mismatch",
             Self::SubnetMismatch { .. } => "subnet_mismatch",
             Self::Referral { .. } => "referral",
-            Self::UnsupportedProtocol { .. } => "unsupported_protocol",
+            Self::NoTransport { .. } => "no_transport",
             Self::NoAddresses => "no_addresses",
             Self::NoSocketsLeft { .. } => "no_sockets_left",
             Self::DeadlineSpent { .. } => "deadline_spent",
@@ -194,7 +196,7 @@ impl UpstreamError {
             },
             Self::SubnetMismatch { address } => Self::SubnetMismatch { address: *address },
             Self::Referral { address } => Self::Referral { address: *address },
-            Self::UnsupportedProtocol { protocol } => Self::UnsupportedProtocol { protocol },
+            Self::NoTransport { protocol } => Self::NoTransport { protocol },
             Self::NoAddresses => Self::NoAddresses,
             Self::NoSocketsLeft { limit } => Self::NoSocketsLeft { limit: *limit },
             Self::EdnsRefused { address } => Self::EdnsRefused { address: *address },

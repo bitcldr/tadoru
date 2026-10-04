@@ -256,9 +256,8 @@ HTTPS path. Four constructors make an upstream: `Upstream::udp`, which exists, a
 ADR-011 asks for. `UpstreamProtocol` stays a `Copy` enum, because it is a metric label and a key of
 the latency table.
 
-`UpstreamProtocol::is_supported` answers true for all five arms. The test
-`only_the_plain_protocols_are_supported_yet` in `upstream.rs` changes in the same commit, as phase
-02 planned.
+`UpstreamProtocol::is_supported` answered true for all five arms once the types landed, and it
+went with the task of the errors, because nothing it answered could be false.
 
 `[[forward]]` keeps plain destinations in this file. `ariadne_core::Forward` holds socket addresses,
 and the common destination is the router of the house. An encrypted entry in `to` is refused with a
@@ -633,7 +632,8 @@ counts as an attempt, so the retry bound stays the same.
 `UpstreamError` gains `Handshake`, `Certificate`, `ConnectionLost`, `Busy`, `Down`, `Protocol`
 and `Http { status }`. `Protocol` is a DoQ protocol error. Each has a stable `label()`, which
 `dns_upstream_failures_total` already carries as `reason`. `UnsupportedProtocol` goes, because
-every protocol is supported.
+every protocol is supported, and `NoTransport` takes its place for a client built without the
+encrypted transports.
 
 Each error also decides the latency sample. Today `Resolution::resolve` records a sample only for
 `TimedOut` and `EdnsRefused`, and `UpstreamHealth::choose` puts an upstream with no sample first.
@@ -691,7 +691,8 @@ The `protocol` label of the existing upstream metrics now also reads `tls`, `htt
       name is a `rustls::pki_types::ServerName<'static>`, on every address of the upstream, and an
       HTTPS address carries its path as an `ariadne_core::UrlPath`, so the path rule holds here too. Until the transports land, the client still answers
       `unsupported_protocol` for an encrypted arm, at its dispatch on the protocol. A test-only
-      `Upstream::tcp` replaces the struct literals the tests used.
+      `Upstream::tcp` replaces the struct literals the tests used. The task of the errors later
+      removed `is_supported` and turned `unsupported_protocol` into `no_transport`.
 - [x] `ariadne/src/trust_store.rs` loads the trust store and builds `TlsClients`. A test holds the
       refusal of an empty store, with an empty store passed in. `resolver::TlsClients` builds the
       three clients of the table from the roots, so the TLS choices sit beside the transports, and
@@ -731,7 +732,8 @@ The `protocol` label of the existing upstream metrics now also reads `tls`, `htt
       upstream. A test holds that a case mismatch over TLS sends nothing over plain TCP.
       `UpstreamClient::with_encrypted` takes `resolver::Encrypted`, the value of the run that
       holds the transports and their connections. A client without it still answers
-      `unsupported_protocol` for an encrypted upstream, until `build_forwarding` hands it one.
+      `unsupported_protocol` for an encrypted upstream, until `build_forwarding` hands it one. That
+      error is `no_transport` since the task of the errors.
       `UpstreamProtocol::is_encrypted` decides the case, and a TCP answer and a TLS answer share
       one reader.
 - [x] `doh.rs`: POST, ID 0, the headers, the status and type checks, the `Age` adjustment, and the
@@ -822,9 +824,14 @@ The `protocol` label of the existing upstream metrics now also reads `tls`, `htt
       Each transport counts a query in `Sends` when it leaves, so `Exchange::queries` counts the
       resend, and an attempt that sent nothing still charges one. `Resolution` allows the resend
       only where the address has two sends left. Two scripted tests hold the two rules.
-- [ ] The end of `UnsupportedProtocol`, the warning rule, and `dns_upstream_connections_open`.
+- [x] The end of `UnsupportedProtocol`, the warning rule, and `dns_upstream_connections_open`.
       The other errors and `dns_upstream_handshakes_total` came with `dot.rs`, `Http` with
       `doh.rs`, and `Protocol` with `doq.rs`.
+      `UnsupportedProtocol` becomes `NoTransport`, for a client built without the encrypted
+      transports, which only a caller of the library meets. `is_supported` goes, because it
+      answered true for every arm. The pool keeps the keys that warned since their last connect
+      that succeeded, and the gauge counts each connection from its handshake until its last
+      handle drops.
 - [ ] The `resolver` description and the crate map of `docs/00-project/01-architecture.md` name the
       encrypted transports.
 - [ ] `manual/configuration.md`: the entry for `forwarders` gives the three forms, the eight
