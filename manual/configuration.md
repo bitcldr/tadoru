@@ -331,7 +331,7 @@ it is about one machine.
 
 | Setting                       | Default            | Range                                    | What it does                                                                                                                    |
 | ----------------------------- | ------------------ | ---------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------- |
-| `forwarders`                  | `[]`               | Addresses                                | Where to send a question this server cannot answer                                                                              |
+| `forwarders`                  | `[]`               | Addresses, or encrypted entries          | Where to send a question this server cannot answer                                                                              |
 | `resolution`                  | `"forward"`        | `forward` or `recurse`                   | Hand a question to `forwarders`, or walk from the root to the zone that holds it                                                |
 | `root_hints`                  | The published list | Up to 64 addresses                       | The addresses the recursive mode asks for the root's servers                                                                    |
 | `case_randomization`          | `true`             | On or off                                | Whether each outgoing query writes its name in a random mixture of case                                                         |
@@ -389,6 +389,56 @@ Two more entries are refused. `0.0.0.0` and `::` mean every address, and as a de
 they mean this machine, so a query sent there comes back here. A port of zero is nowhere
 at all. An entry that is one of this machine's own listening addresses is refused as the
 change is applied. That is the same check a forward's destination goes through below.
+
+### Encrypted forwarders
+
+An entry can ask its upstream over TLS, HTTPS or QUIC. It starts with a scheme, and then gives
+the name on the upstream's certificate and the addresses to connect to:
+
+```toml
+forwarders = [
+  "tls://dns.quad9.net (9.9.9.9, 149.112.112.112)",
+  "https://cloudflare-dns.com/dns-query (1.1.1.1, 1.0.0.1)",
+  "quic://dns.adguard-dns.com (94.140.14.14, 94.140.15.15)",
+]
+```
+
+- `tls://` is DNS over TLS, on port 853 unless the entry names another.
+- `https://` is DNS over HTTPS, on port 443, and it needs a path, most often `/dns-query`.
+- `quic://` is DNS over QUIC, on port 853 unless the entry names another.
+
+A port goes after the name, as in `tls://dns.example.net:8853 (192.0.2.1)`. The parentheses hold
+one to eight IP addresses, with no port. The server never looks the name up, because at a cold
+start the forwarder is the resolver it would ask. It connects to the addresses, and it checks that
+the certificate holds the name. The name can be an IP address, as in `tls://1.1.1.1 (1.1.1.1)`.
+The certificate must then list that address. Cloudflare, Google and Quad9 publish such
+certificates.
+
+Each address is an upstream of its own, so the fastest is preferred, as with plain entries. An
+encrypted query never goes out in plain text. If every encrypted upstream fails, the query fails.
+
+These entries are refused, and the refusal names the entry:
+
+1. A scheme other than `tls`, `https` or `quic`.
+2. A name with no addresses in parentheses after it.
+3. An `https` entry with no path, or a `tls` or `quic` entry with one.
+4. An `https` path with a query in it. A trailing `{?dns}`, the form operators publish, is dropped
+   rather than refused.
+5. A name that is neither a host name of letters, digits and hyphens nor an IP address.
+6. An address list that is wrong: an item that is not an IP address, `0.0.0.0` or `::`, more than
+   eight addresses, or one address twice. A port of zero after the name is refused too.
+7. A `tls` or `quic` entry on port 53, which carries plain DNS.
+8. An entry aimed at this machine: at `listen`, or at the listener of its own kind, such as
+   `tls_listen` for a `tls` entry.
+
+A list is refused where it mixes plain and encrypted entries. A plain entry answers whenever the
+encrypted ones fail, so anybody on the path can block port 853 and read every name. Make every
+entry encrypted, or every entry plain.
+
+The server checks each certificate against the trust store of the machine, which it reads at
+start. A revision with an encrypted entry is refused where that store holds no certificate. The
+part on encrypted forwarders in [encrypted-dns.md](encrypted-dns.md) has the entries of the four
+large services and the steps for a private root.
 
 ### DNSSEC
 
@@ -509,9 +559,9 @@ of each answer, with `dnssec_validation`. The upstream must keep the signatures,
 [troubleshooting.md](troubleshooting.md) says what happens where it removes them.
 
 Every address above answers plain DNS on port 53, with no encryption. The service you name
-reads every question your house asks. These services also publish endpoints that encrypt,
-over TLS and over HTTPS, and those are names and URLs rather than addresses, so
-`forwarders` refuses them.
+reads every question your house asks, and so can anybody on the path to it. Cloudflare, Google,
+Quad9 and AdGuard also answer over TLS and HTTPS, and AdGuard over QUIC. "Encrypted forwarders"
+above says how to write those entries.
 
 A filtering upstream blocks a second time, after this server's own lists. Then a name that
 goes missing has two places to look, and one of them is not yours. Quad9, OpenDNS, AdGuard
