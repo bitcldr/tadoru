@@ -257,16 +257,20 @@ impl Resolution {
             // again, which is a transmission that has already bought its answer.
             let blind = edns_blind.contains(&target);
             let attempt_started = std::time::Instant::now();
+            // The resend after a lost connection is a second send, so it needs two left.
+            let client = self
+                .client
+                .clone()
+                .with_resend(MAX_TRANSMISSIONS - sent >= 2);
             let outcome = if blind {
-                self.client
-                    .clone()
+                client
                     .without_edns()
                     .resolve_until(request, &rotated, deadline)
                     .await
             } else {
                 // Each attempt draws a new identifier and binds a new socket,
                 // so an attacker who guessed one does not get a second chance.
-                self.client.resolve_until(request, &rotated, deadline).await
+                client.resolve_until(request, &rotated, deadline).await
             };
 
             // What that attempt cost the address, which the exchange counted rather
@@ -1489,6 +1493,108 @@ mod tests {
             }
         }
         assert!(won, "the fixed primary never won first place back");
+    }
+
+    /// What the scripted DoT server does with each query it reads, in order across connections.
+    #[derive(Debug, Clone, Copy)]
+    enum Act {
+        Answer,
+        Silent,
+        Close,
+    }
+
+    /// A DoT server that acts on its queries by `script`, and closes once the script ends. It
+    /// counts the queries it read.
+    async fn scripted(script: Vec<Act>) -> (crate::dot::tests::Peer, Upstream, Arc<AtomicUsize>) {
+        use crate::dot::tests::{NAME, peer, read_frame, write_frame};
+
+        let mut peer = peer(NAME).await;
+        let mut streams =
+            std::mem::replace(&mut peer.streams, tokio::sync::mpsc::unbounded_channel().1);
+        let read = Arc::new(AtomicUsize::new(0));
+        let counting = Arc::clone(&read);
+        let script = Arc::new(script);
+        tokio::spawn(async move {
+            while let Some(mut stream) = streams.recv().await {
+                let (counting, script) = (Arc::clone(&counting), Arc::clone(&script));
+                tokio::spawn(async move {
+                    while let Some(frame) = read_frame(&mut stream).await {
+                        let at = counting.fetch_add(1, Ordering::SeqCst);
+                        match script.get(at).copied().unwrap_or(Act::Close) {
+                            Act::Answer => {
+                                let query = Message::parse(&frame).unwrap();
+                                let mut response = Message::response_to(&query, 1232).into_owned();
+                                response.answers.push(dns_proto::Record::new(
+                                    query.questions[0].name.clone().into_owned(),
+                                    dns_proto::Class::IN,
+                                    dns_proto::Ttl::new(300).unwrap(),
+                                    dns_proto::RData::A([192, 0, 2, 1].into()),
+                                ));
+                                let mut reply = Vec::new();
+                                response.write(&mut reply).unwrap();
+                                write_frame(&mut stream, &reply).await;
+                            }
+                            Act::Silent => {}
+                            Act::Close => return,
+                        }
+                    }
+                });
+            }
+        });
+        let upstream = Upstream::tls(
+            peer.address.server_name().cloned().unwrap(),
+            [peer.address.socket()],
+        );
+        (peer, upstream, read)
+    }
+
+    /// Resolve once against `script` after one answered query opened the connection, and count
+    /// the queries of the resolution that reached the server.
+    async fn sends_under(script: Vec<Act>) -> usize {
+        let (peer, upstream, read) = scripted(script).await;
+        let resolution = Resolution::new(
+            UpstreamClient::new()
+                .with_timeout(Duration::from_millis(300))
+                .with_encrypted(crate::Encrypted::new(
+                    &crate::TlsClients::new(peer.roots.clone()).unwrap(),
+                )),
+            RetryPolicy {
+                deadline: Duration::from_secs(5),
+                max_retries: 3,
+                backoff: Duration::from_millis(1),
+            },
+        );
+        let request = Request::new(question());
+        resolution
+            .client()
+            .resolve(&request, &upstream)
+            .await
+            .unwrap();
+        let upstreams = [upstream];
+        let health = UpstreamHealth::new(&upstreams);
+        assert!(
+            resolution
+                .resolve(&request, &upstreams, &health)
+                .await
+                .is_err()
+        );
+        read.load(Ordering::SeqCst) - 1
+    }
+
+    /// The resend after a lost connection is a second send to the address. A timeout, then a
+    /// loss that goes again on a new connection, makes three, and the fourth never leaves.
+    #[tokio::test]
+    async fn the_resend_counts_against_the_bound_of_an_address() {
+        let sent = sends_under(vec![Act::Answer, Act::Silent, Act::Close, Act::Close]).await;
+        assert_eq!(sent, 3);
+    }
+
+    /// With one send left, a loss gets no resend. Two timeouts and a loss make three, and the
+    /// fourth never leaves.
+    #[tokio::test]
+    async fn the_last_send_of_an_address_gets_no_resend() {
+        let sent = sends_under(vec![Act::Answer, Act::Silent, Act::Silent, Act::Close]).await;
+        assert_eq!(sent, 3);
     }
 
     #[tokio::test]

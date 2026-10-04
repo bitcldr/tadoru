@@ -30,6 +30,7 @@ use tokio::time::Instant;
 
 use crate::UpstreamError;
 use crate::budget::{Permit, SocketBudget};
+use crate::client::Sends;
 use crate::client::{bind_ephemeral, socket_error};
 use crate::connections::{IDLE_LIMIT, Key, Outbound, Pool, SWEEP_EVERY};
 use crate::telemetry::UPSTREAM_HANDSHAKES;
@@ -237,6 +238,8 @@ impl Doq {
         query: &[u8],
         deadline: Instant,
         budget: &SocketBudget,
+        sends: &Sends,
+        resend: bool,
     ) -> Result<Vec<u8>, UpstreamError> {
         let target = address.socket();
         let Some(name) = address.server_name() else {
@@ -266,6 +269,9 @@ impl Doq {
                     })
                     .await
                     .map_err(|error| error.upstream(target))?;
+                // Counted before the query leaves, so an exchange dropped while it waits, such as the
+                // loser of a hedge, still counts it. A connection that sends nothing takes it back.
+                sends.add(1);
                 match pooled.connection.ask(&frame).await {
                     Ok(answer) => return Ok(answer),
                     Err(Refusal::Broken(reason)) => {
@@ -276,6 +282,7 @@ impl Doq {
                         });
                     }
                     Err(Refusal::Closed) => {
+                        sends.take_back();
                         self.pool.lost(&key, pooled.generation);
                         if !moved {
                             moved = true;
@@ -285,7 +292,9 @@ impl Doq {
                     }
                     Err(Refusal::Lost { served }) => {
                         self.pool.lost(&key, pooled.generation);
-                        if served && !resent {
+                        // Once, where the connection answered before and the address has a send
+                        // left (`MAX_TRANSMISSIONS` of `resolution.rs`).
+                        if served && resend && !resent {
                             resent = true;
                             continue;
                         }
@@ -624,7 +633,8 @@ pub(crate) mod tests {
         query: Vec<u8>,
         deadline: Instant,
     ) -> Result<Vec<u8>, UpstreamError> {
-        doq.ask(&address, &query, deadline, &PLENTY).await
+        doq.ask(&address, &query, deadline, &PLENTY, &SENT, true)
+            .await
     }
 
     /// `running`, under a limit, so a test whose server waits on a client that never comes fails
@@ -634,6 +644,10 @@ pub(crate) mod tests {
             .await
             .expect("the test waited past its limit")
     }
+
+    /// A count of sends that no test here reads, shared by the tests of the module.
+    static SENT: std::sync::LazyLock<crate::client::Sends> =
+        std::sync::LazyLock::new(crate::client::Sends::default);
 
     /// A budget that no test here fills, shared by the tests of the module.
     static PLENTY: std::sync::LazyLock<crate::SocketBudget> =
@@ -862,9 +876,13 @@ pub(crate) mod tests {
             echo(&connection).await;
             connection
         };
-        let (answer, connection) =
-            within(async { tokio::join!(doq.ask(&address, &first, soon(), &budget), serving) })
-                .await;
+        let (answer, connection) = within(async {
+            tokio::join!(
+                doq.ask(&address, &first, soon(), &budget, &SENT, true),
+                serving
+            )
+        })
+        .await;
         assert_eq!(answer.unwrap(), query(0));
         let old = endpoint_address(&doq);
 
@@ -872,7 +890,10 @@ pub(crate) mod tests {
         let waiting = tokio::spawn({
             let (doq, address, budget) = (doq.clone(), address.clone(), budget.clone());
             let shortly = Instant::now() + Duration::from_secs(1);
-            async move { doq.ask(&address, &query(0), shortly, &budget).await }
+            async move {
+                doq.ask(&address, &query(0), shortly, &budget, &SENT, true)
+                    .await
+            }
         });
         let _stream = within(connection.accept_bi()).await.unwrap();
 
@@ -899,9 +920,13 @@ pub(crate) mod tests {
             echo(&connection).await;
             connection
         };
-        let (answer, _connection) =
-            within(async { tokio::join!(doq.ask(&address, &first, soon(), &budget), serving) })
-                .await;
+        let (answer, _connection) = within(async {
+            tokio::join!(
+                doq.ask(&address, &first, soon(), &budget, &SENT, true),
+                serving
+            )
+        })
+        .await;
         assert_eq!(answer.unwrap(), query(0));
         let old = endpoint_address(&doq);
         let key = Key {
