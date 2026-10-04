@@ -515,7 +515,7 @@ needs 4. An answer between the last block and the ceiling goes out at the ceilin
       the query limit and a resolution that a rate limit refused. Each gets a padded REFUSED over
       `Tls`, and the 12 octets of today over `Tcp`. A query that does not parse, and a query of
       8160 questions, get the 12 octets on `Tls` too.
-- [ ] `dns_padded_responses_total` in `crates/pipeline/src/telemetry.rs`, counted where
+- [x] `dns_padded_responses_total` in `crates/pipeline/src/telemetry.rs`, counted where
 `Written::padded` is `Padded::Yes`. A test reads the counter after one padded and one plain answer.
 - [ ] The pipeline fuzz target selects `Tls`, `Https` and `Quic` as well as `Udp` and `Tcp`, from
       the control byte that picks the transport today. On an encrypted transport, an answer to a
