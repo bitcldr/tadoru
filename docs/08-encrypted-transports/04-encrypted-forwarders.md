@@ -843,7 +843,7 @@ The `protocol` label of the existing upstream metrics now also reads `tls`, `htt
       store.
       The table of `[[forward]]` refusals gains the encrypted destination, and the old sentence
       that `forwarders` refuses the encrypted endpoints goes.
-- [ ] `docs/00-project/03-rfc-index.md`: RFC 9250 records the client part in the file that owns
+- [x] `docs/00-project/03-rfc-index.md`: RFC 9250 records the client part in the file that owns
       its row, `03-doq.md`. It stays `partial` until phase 10 carries zone transfers. RFC 8484
       records the client part in the file that owns its row, `02-doh.md`, and moves to `done` with
       it, because the server part is complete there. RFC 8310 gains a row, at `partial`, and this
@@ -851,6 +851,9 @@ The `protocol` label of the existing upstream metrics now also reads `tls`, `htt
       not. RFC 7250 gains a row at `planned`. RFC 7858 records the client part in the file that
       owns its row, `01-dot.md`, and moves to `done` with it, because the server part is complete
       there.
+      This file owns RFC 8310, at `partial`: "No fallback to plain text" lists the parts that
+      landed, the extension for an IP address, and the parts that did not. RFC 7250 sits at
+      `planned` in the table of the other RFCs, beside RFC 7301.
 - [ ] The live check: each cell of the operator table answers `example.com A` from a running
       server. The query log shows the answer, and the upstream metrics show the protocol.
 - [ ] Encrypted destinations in `[[forward]]` (needs `tadoru_core::Forward` to hold a

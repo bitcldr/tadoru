@@ -446,7 +446,11 @@ The RFC index carries the status alone. This part says what each `partial` holds
 
 - RFC 9250 is `partial`. A DoQ server landed: the port, the token `doq`, one query per stream, the
   frame check, the error codes of section 4.3, and 0-RTT off. Zone transfers over DoQ (section
-  5.7) wait for phase 10, and padding (section 5.4) for feature 05. The client side is feature 04.
+  5.7) wait for phase 10, and padding (section 5.4) for feature 05. The client side landed with
+  feature 04: one stream per query with ID 0 and FIN, the protocol errors of section 4.3.3, which
+  close the connection with `DOQ_PROTOCOL_ERROR`, and `DOQ_REQUEST_CANCELLED` on a query that
+  stops waiting. The client allows the server no stream, and it falls back neither to DoT nor to
+  plain text, which section 5.2 allows.
   Two points deviate from section 4.3.3. A unidirectional stream gets the QUIC error
   `STREAM_LIMIT_ERROR`, not `DOQ_PROTOCOL_ERROR`, because the limit of zero is in the transport
   parameters. The edns-tcp-keepalive option is not refused, because finding it is DNS logic that
