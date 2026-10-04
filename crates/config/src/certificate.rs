@@ -1,0 +1,390 @@
+//! Where the certificate of the encrypted listeners comes from: two files the operator names, or
+//! an ACME authority that the server orders it from (`08-encrypted-transports/06-acme.md`).
+//!
+//! One certificate serves every name and every encrypted listener, so it comes from one source.
+//! The checked type makes that one value: no code holds both at once.
+
+use std::net::SocketAddr;
+use std::path::Path;
+
+use crate::check;
+use crate::error::ConfigError;
+use crate::node::TlsFiles;
+
+/// The production directory of Let's Encrypt.
+pub const LETSENCRYPT: &str = "https://acme-v02.api.letsencrypt.org/directory";
+/// The staging directory of Let's Encrypt, with higher limits and a root no trust store holds.
+pub const LETSENCRYPT_STAGING: &str = "https://acme-staging-v02.api.letsencrypt.org/directory";
+
+/// The most names one certificate holds at Let's Encrypt.
+pub const MAX_NAMES: usize = 100;
+
+/// The port HTTP-01 is answered on when an address names none (RFC 8555 section 8.3).
+pub const HTTP_01_PORT: u16 = 80;
+
+/// The longest DNS name, in its text form (RFC 1035 section 2.3.4).
+const MAX_NAME: usize = 253;
+
+/// Where the certificate of the encrypted listeners comes from.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CertificateSource<'a> {
+    /// Two files the operator names.
+    Files(&'a TlsFiles),
+    /// An ACME authority, which the server orders the certificate from and renews it with.
+    Acme(&'a Acme),
+}
+
+/// The ACME entries of `node.toml` as the file writes them, each checked on its own. They are kept
+/// while `acme_names` is empty, so `tadoru config get` prints what the file says.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AcmeSettings {
+    pub(crate) names: Vec<String>,
+    /// As written: `letsencrypt`, `letsencrypt-staging` or a URL.
+    pub(crate) directory: String,
+    pub(crate) terms_agreed: bool,
+    pub(crate) contact: Vec<String>,
+    pub(crate) challenge: ChallengeKind,
+    pub(crate) http_listen: Vec<SocketAddr>,
+}
+
+impl Default for AcmeSettings {
+    fn default() -> Self {
+        Self {
+            names: Vec::new(),
+            directory: String::from("letsencrypt"),
+            terms_agreed: false,
+            contact: Vec::new(),
+            challenge: ChallengeKind::Http01,
+            http_listen: Vec::new(),
+        }
+    }
+}
+
+/// The challenge as `acme_challenge` names it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ChallengeKind {
+    Http01,
+    TlsAlpn01,
+}
+
+impl ChallengeKind {
+    /// The word of the file.
+    pub fn word(self) -> &'static str {
+        match self {
+            Self::Http01 => "http-01",
+            Self::TlsAlpn01 => "tls-alpn-01",
+        }
+    }
+}
+
+/// The ACME entries of `node.toml`, checked.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Acme {
+    names: Vec<String>,
+    directory: String,
+    contact: Vec<String>,
+    challenge: AcmeChallenge,
+}
+
+impl Acme {
+    /// The names on the certificate, in lower case and without a final dot, in the order written.
+    pub fn names(&self) -> &[String] {
+        &self.names
+    }
+
+    /// The URL of the directory of the authority.
+    pub fn directory(&self) -> &str {
+        &self.directory
+    }
+
+    /// The `mailto:` addresses of the account.
+    pub fn contact(&self) -> &[String] {
+        &self.contact
+    }
+
+    /// How the authority checks the names.
+    pub fn challenge(&self) -> &AcmeChallenge {
+        &self.challenge
+    }
+}
+
+/// How the authority checks that the names belong to this server.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum AcmeChallenge {
+    /// HTTP-01, answered on these addresses, which are never empty.
+    Http01 { listen: Vec<SocketAddr> },
+    /// TLS-ALPN-01, answered on the TLS listeners.
+    TlsAlpn01,
+}
+
+/// The raw ACME entries of `node.toml`.
+#[derive(Debug, Default)]
+pub(crate) struct RawAcme {
+    pub names: Option<Vec<String>>,
+    pub directory: Option<String>,
+    pub terms_agreed: Option<bool>,
+    pub contact: Option<Vec<String>>,
+    pub challenge: Option<String>,
+    pub http_listen: Option<Vec<String>>,
+}
+
+/// The listeners that the ACME entries are checked against.
+pub(crate) struct Listeners {
+    /// Whether `tls_listen` or `https_listen` names an address, which TLS-ALPN-01 needs.
+    pub tls_over_tcp: bool,
+    /// Whether any encrypted listener names an address.
+    pub any_tls: bool,
+}
+
+/// The ACME entries, each checked on its own. Every entry is read even while ACME is off, so a
+/// typo in one is found at once rather than on the day the names are added.
+pub(crate) fn settings(
+    file: &Path,
+    raw: RawAcme,
+    tcp: &[(&str, &[SocketAddr])],
+) -> Result<AcmeSettings, ConfigError> {
+    let defaults = AcmeSettings::default();
+    let directory = raw.directory.unwrap_or(defaults.directory);
+    directory_url(file, &directory)?;
+    Ok(AcmeSettings {
+        names: acme_names(file, &raw.names.unwrap_or_default())?,
+        directory,
+        terms_agreed: raw.terms_agreed.unwrap_or(defaults.terms_agreed),
+        contact: contact(file, raw.contact.unwrap_or_default())?,
+        challenge: match raw.challenge.as_deref() {
+            None | Some("http-01") => ChallengeKind::Http01,
+            Some("tls-alpn-01") => ChallengeKind::TlsAlpn01,
+            Some(other) => {
+                return Err(ConfigError::invalid(
+                    file,
+                    "acme_challenge",
+                    format!("{other:?} is not a challenge. Write \"http-01\" or \"tls-alpn-01\""),
+                ));
+            }
+        },
+        http_listen: match raw.http_listen {
+            None => Vec::new(),
+            Some(entries) => http_addresses(file, &entries, tcp)?,
+        },
+    })
+}
+
+/// The checked ACME source where `acme_names` names a name, after the rules that read more than one
+/// entry. `None` where ACME is off.
+pub(crate) fn active(
+    file: &Path,
+    settings: &AcmeSettings,
+    files: Option<&TlsFiles>,
+    listeners: &Listeners,
+) -> Result<Option<Acme>, ConfigError> {
+    if settings.names.is_empty() {
+        return Ok(None);
+    }
+    if files.is_some() {
+        return Err(ConfigError::invalid(
+            file,
+            "acme_names",
+            "names a certificate to order, and tls_certificate_file names one to read. One \
+             certificate serves every name, so name the files or acme_names, not both",
+        ));
+    }
+    if !settings.terms_agreed {
+        return Err(ConfigError::invalid(
+            file,
+            "acme_terms_agreed",
+            "is not true, and an order needs it. Read the terms of the authority, and set \
+             acme_terms_agreed = true if you agree to them",
+        ));
+    }
+    if !listeners.any_tls {
+        return Err(ConfigError::invalid(
+            file,
+            "acme_names",
+            "names a certificate, and no encrypted listener would serve it. Name an address in \
+             tls_listen, https_listen, quic_listen or http3_listen",
+        ));
+    }
+    let challenge = match settings.challenge {
+        ChallengeKind::Http01 if settings.http_listen.is_empty() => {
+            return Err(ConfigError::invalid(
+                file,
+                "acme_http_listen",
+                "is empty, and the http-01 challenge is answered there. Name an address, such as \
+                 \"192.168.1.2\" for port 80, or set acme_challenge = \"tls-alpn-01\"",
+            ));
+        }
+        ChallengeKind::Http01 => AcmeChallenge::Http01 {
+            listen: settings.http_listen.clone(),
+        },
+        ChallengeKind::TlsAlpn01 if !listeners.tls_over_tcp => {
+            return Err(ConfigError::invalid(
+                file,
+                "acme_challenge",
+                "is \"tls-alpn-01\", and the authority checks it over TCP. tls_listen and \
+                 https_listen are empty, and quic_listen and http3_listen use UDP, so nothing \
+                 answers it",
+            ));
+        }
+        ChallengeKind::TlsAlpn01 => AcmeChallenge::TlsAlpn01,
+    };
+    Ok(Some(Acme {
+        names: settings.names.clone(),
+        directory: directory_url(file, &settings.directory)?,
+        contact: settings.contact.clone(),
+        challenge,
+    }))
+}
+
+/// `acme_names`, checked: host names in lower case without a final dot, none twice, 100 at most.
+fn acme_names(file: &Path, entries: &[String]) -> Result<Vec<String>, ConfigError> {
+    if entries.len() > MAX_NAMES {
+        return Err(ConfigError::invalid(
+            file,
+            "acme_names",
+            format!(
+                "names {} names, and one certificate holds {MAX_NAMES} at most",
+                entries.len()
+            ),
+        ));
+    }
+    let mut names: Vec<String> = Vec::with_capacity(entries.len());
+    for entry in entries {
+        let name = entry
+            .strip_suffix('.')
+            .unwrap_or(entry)
+            .to_ascii_lowercase();
+        if name.parse::<std::net::IpAddr>().is_ok() {
+            return Err(ConfigError::invalid(
+                file,
+                "acme_names",
+                format!(
+                    "{entry:?} is an IP address, and this server orders a certificate for names alone"
+                ),
+            ));
+        }
+        if name.starts_with("*.") {
+            return Err(ConfigError::invalid(
+                file,
+                "acme_names",
+                format!(
+                    "{entry:?} is a wildcard, and a wildcard needs the DNS-01 challenge, which this server does not answer yet"
+                ),
+            ));
+        }
+        if !is_host_name(&name) {
+            return Err(ConfigError::invalid(
+                file,
+                "acme_names",
+                format!(
+                    "{entry:?} is not a host name: labels of letters, digits and hyphens, 1 to 63 \
+                     characters each, no hyphen at either end, and {MAX_NAME} characters in all"
+                ),
+            ));
+        }
+        if names.contains(&name) {
+            return Err(ConfigError::invalid(
+                file,
+                "acme_names",
+                format!("{entry:?} is named twice, and a certificate names it once"),
+            ));
+        }
+        names.push(name);
+    }
+    Ok(names)
+}
+
+/// Whether `name` is a host name of at least two labels (RFC 1123 section 2.1). An authority
+/// issues for no name of one label.
+fn is_host_name(name: &str) -> bool {
+    name.len() <= MAX_NAME
+        && name.contains('.')
+        && name.split('.').all(|label| {
+            (1..=63).contains(&label.len())
+                && !label.starts_with('-')
+                && !label.ends_with('-')
+                && label
+                    .bytes()
+                    .all(|octet| octet.is_ascii_alphanumeric() || octet == b'-')
+        })
+}
+
+/// The URL of `acme_directory`: one of the two names, or an `https://` URL (RFC 8555 section 6.1).
+fn directory_url(file: &Path, text: &str) -> Result<String, ConfigError> {
+    match text {
+        "letsencrypt" => Ok(LETSENCRYPT.to_owned()),
+        "letsencrypt-staging" => Ok(LETSENCRYPT_STAGING.to_owned()),
+        url if url.len() > "https://".len()
+            && url.starts_with("https://")
+            && !url.contains(char::is_whitespace) =>
+        {
+            Ok(url.to_owned())
+        }
+        other => Err(ConfigError::invalid(
+            file,
+            "acme_directory",
+            format!(
+                "{other:?} is not \"letsencrypt\", \"letsencrypt-staging\" or an https:// URL. An \
+                 ACME authority speaks HTTPS alone"
+            ),
+        )),
+    }
+}
+
+/// `acme_contact`, checked: `mailto:` addresses, none twice.
+fn contact(file: &Path, entries: Vec<String>) -> Result<Vec<String>, ConfigError> {
+    let mut contact: Vec<String> = Vec::with_capacity(entries.len());
+    for entry in entries {
+        let address = entry.strip_prefix("mailto:").unwrap_or_default();
+        let shaped = address
+            .split_once('@')
+            .is_some_and(|(user, host)| !user.is_empty() && host.contains('.'));
+        if !shaped || entry.contains(char::is_whitespace) || entry.contains(',') {
+            return Err(ConfigError::invalid(
+                file,
+                "acme_contact",
+                format!("{entry:?} is not a mailto: address, such as \"mailto:admin@example.net\""),
+            ));
+        }
+        if contact.contains(&entry) {
+            return Err(ConfigError::invalid(
+                file,
+                "acme_contact",
+                format!("{entry:?} is named twice"),
+            ));
+        }
+        contact.push(entry);
+    }
+    Ok(contact)
+}
+
+/// `acme_http_listen`, checked by the rules of `tls_listen`, against the other TCP listeners.
+fn http_addresses(
+    file: &Path,
+    entries: &[String],
+    taken: &[(&str, &[SocketAddr])],
+) -> Result<Vec<SocketAddr>, ConfigError> {
+    let setting = "acme_http_listen";
+    let mut addresses = Vec::with_capacity(entries.len());
+    for entry in entries {
+        let address = check::address(file, setting, entry, HTTP_01_PORT)?;
+        check::not_a_wildcard(file, setting, address)?;
+        check::not_mapped_ipv4(file, setting, address)?;
+        check::not_port_zero(file, setting, address)?;
+        if let Some((other, _)) = taken.iter().find(|(_, held)| held.contains(&address)) {
+            return Err(ConfigError::invalid(
+                file,
+                setting,
+                format!("{address} is also in {other}, and one TCP port serves one protocol"),
+            ));
+        }
+        if addresses.contains(&address) {
+            return Err(ConfigError::invalid(
+                file,
+                setting,
+                format!("{address} is named twice, and it can be bound once"),
+            ));
+        }
+        addresses.push(address);
+    }
+    Ok(addresses)
+}

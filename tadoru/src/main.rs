@@ -1519,6 +1519,16 @@ pub(crate) fn node_refusals(
         return Err(api::refuse_tcp_without_authentication(address));
     }
     not_held(node.outbound_addresses())?;
+    // `node.toml` reads the ACME entries, and this build does not order a certificate yet. A TLS
+    // listener with no certificate to serve would fail every handshake, so the revision is refused
+    // until the empty slot of `08-encrypted-transports/06-acme.md` lands.
+    if let Some(acme) = node.acme() {
+        return Err(format!(
+            "node.toml: acme_names names {}, and this build does not order a certificate yet. Name \
+             tls_certificate_file and tls_private_key_file, and leave acme_names empty",
+            acme.names().join(", ")
+        ));
+    }
     config::cross_file::no_forward_points_here(config_root, server, node)
         .map_err(|refused| refused.to_string())
 }
@@ -2071,6 +2081,18 @@ mod tests {
             node_refusals(root, &server, &node).is_err(),
             "api_listen is refused whatever it says"
         );
+
+        // ACME is read by the configuration and refused here, until the server orders a
+        // certificate.
+        let (node, server) = checked(
+            "tls_listen = [\"192.168.1.2\"]\nacme_names = [\"dns.example.net\"]\n\
+             acme_terms_agreed = true\nacme_http_listen = [\"192.168.1.2\"]\n",
+            "# nothing\n",
+        );
+        let refused =
+            node_refusals(root, &server, &node).expect_err("no certificate is ordered yet");
+        assert!(refused.contains("dns.example.net"), "{refused}");
+        assert!(refused.contains("tls_certificate_file"), "{refused}");
 
         // An encrypted forwarder passes, because the transports exist. The trust store decides
         // whether its certificate can be checked.
