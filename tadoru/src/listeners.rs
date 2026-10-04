@@ -102,6 +102,18 @@ enum Certificate {
         expires: std::time::SystemTime,
         configurations: Configurations,
     },
+    /// The certificate comes from ACME, for these entries. Where the entries are the ones served,
+    /// what serves stays. Otherwise every slot empties, and the listeners refuse every handshake
+    /// until an order for the new entries finishes (`08-encrypted-transports/06-acme.md`).
+    Acme(AcmeEntries),
+}
+
+/// The ACME entries a certificate belongs to: the names and the directory. A change of either asks
+/// for another certificate.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct AcmeEntries {
+    names: Vec<String>,
+    directory: String,
 }
 
 /// The TLS configurations of one certificate: one each for DoT, DoH, DoQ and DoH3. They differ
@@ -164,8 +176,31 @@ struct Candidate {
     certificate: Certificate,
 }
 
-/// The certificate the TLS listeners serve now.
+/// What the TLS listeners serve now: a certificate, or an empty slot while ACME has not finished
+/// its first order.
 struct Served {
+    /// The certificate that serves, or `None` while every slot is empty.
+    current: Option<Current>,
+    /// The ACME entries of the revision that serves, or `None` where the certificate comes from
+    /// files.
+    acme: Option<AcmeEntries>,
+    /// The pointers every TLS and HTTPS listener reads per handshake. A change of certificate is
+    /// a store here, and no listener restarts for it.
+    lives: Lives,
+    /// The QUIC configurations of this certificate, which an endpoint that starts later serves.
+    /// `None` while every slot is empty.
+    quic: Option<Quic>,
+    /// The QUIC endpoints that run. quinn holds its configuration inside the endpoint and reads
+    /// no pointer, so a change of certificate installs on each of them
+    /// (`08-encrypted-transports/03-doq.md`).
+    endpoints: Vec<server::quic::Live>,
+    /// A test holds the publish here, before the first QUIC endpoint takes the certificate.
+    #[cfg(test)]
+    gate: Option<std::sync::mpsc::Receiver<()>>,
+}
+
+/// The certificate that serves.
+struct Current {
     /// The digest of the files it came from, which the next preflight compares.
     content: [u8; 32],
     /// The certificate file of the revision that serves it, for the health report.
@@ -174,24 +209,54 @@ struct Served {
     expires: std::time::SystemTime,
     /// Why the last hourly read of the files failed. `None` after a read that worked.
     problem: Option<String>,
-    /// The pointers every TLS and HTTPS listener reads per handshake. A change of certificate is
-    /// a store here, and no listener restarts for it.
-    lives: Lives,
-    /// The QUIC configurations of this certificate, which an endpoint that starts later serves.
-    quic: Quic,
-    /// The QUIC endpoints that run. quinn holds its configuration inside the endpoint and reads
-    /// no pointer, so a change of certificate installs on each of them
-    /// (`08-encrypted-transports/03-doq.md`).
-    endpoints: Vec<server::quic::Live>,
 }
 
 impl Served {
+    /// Slots that hold nothing yet, for listeners that start before the first certificate.
+    fn empty(acme: Option<AcmeEntries>) -> Self {
+        Self {
+            current: None,
+            acme,
+            lives: Lives {
+                dot: Arc::new(arc_swap::ArcSwapOption::empty()),
+                doh: Arc::new(arc_swap::ArcSwapOption::empty()),
+            },
+            quic: None,
+            endpoints: Vec::new(),
+            #[cfg(test)]
+            gate: None,
+        }
+    }
+
+    /// Serve `configurations` on all four transports, in turn: DoT, DoH, then each QUIC endpoint.
+    /// No call here waits on another task, so a handshake that starts after this returns gets the
+    /// new certificate on every transport.
     fn store(&mut self, configurations: Configurations) {
-        self.lives.dot.store(configurations.dot);
-        self.lives.doh.store(configurations.doh);
-        self.quic = configurations.quic;
-        for endpoint in &self.endpoints {
-            endpoint.install(self.quic.of(endpoint.protocol()));
+        self.lives.dot.store(Some(configurations.dot));
+        self.lives.doh.store(Some(configurations.doh));
+        self.quic = Some(configurations.quic);
+        self.install_quic();
+    }
+
+    /// Empty all four slots, in the same order as [`Served::store`]. Every new handshake then
+    /// fails until a certificate is stored.
+    fn clear(&mut self) {
+        self.lives.dot.store(None);
+        self.lives.doh.store(None);
+        self.quic = None;
+        self.current = None;
+        self.install_quic();
+    }
+
+    /// Install what [`Served::quic`] holds on every endpoint.
+    fn install_quic(&mut self) {
+        #[cfg(test)]
+        if let Some(gate) = self.gate.take() {
+            let _ = gate.recv();
+        }
+        let quic = self.quic.clone();
+        for endpoint in &mut self.endpoints {
+            endpoint.install(quic.as_ref().map(|quic| quic.of(endpoint.protocol())));
         }
     }
 }
@@ -299,7 +364,7 @@ impl Listeners {
         // new generation asks for the same address. Found by review.
         self.forget_prepared();
 
-        let certificate = self.certificate_for(certificate)?;
+        let certificate = self.certificate_for(snapshot, certificate)?;
 
         let served: Vec<(Kind, SocketAddr)> = match self.running.lock() {
             Ok(running) => running.keys().copied().collect(),
@@ -406,13 +471,32 @@ impl Listeners {
     }
 
     /// What the commit does to the certificate, with the configuration built where it changed.
-    fn certificate_for(&self, loaded: Option<certificates::Loaded>) -> Result<Certificate, String> {
+    fn certificate_for(
+        &self,
+        snapshot: &Snapshot,
+        loaded: Option<certificates::Loaded>,
+    ) -> Result<Certificate, String> {
+        if let Some(acme) = snapshot.node.acme() {
+            return Ok(Certificate::Acme(AcmeEntries {
+                names: acme.names().to_vec(),
+                directory: acme.directory().to_owned(),
+            }));
+        }
         let Some(loaded) = loaded else {
             return Ok(Certificate::Unnamed);
         };
+        // A certificate from ACME is never the same as the files, even with the same octets: the
+        // change back to files has to leave ACME mode, or the hourly reload skips the slot.
+        let content = |served: &Option<Served>| {
+            served
+                .as_ref()
+                .filter(|served| served.acme.is_none())
+                .and_then(|served| served.current.as_ref())
+                .map(|current| current.content)
+        };
         let same = match self.certificate.lock() {
-            Ok(served) => served.as_ref().map(|served| served.content),
-            Err(poisoned) => poisoned.into_inner().as_ref().map(|served| served.content),
+            Ok(served) => content(&served),
+            Err(poisoned) => content(&poisoned.into_inner()),
         } == Some(loaded.content);
         if same {
             return Ok(Certificate::Same);
@@ -620,7 +704,8 @@ impl Listeners {
             .iter_mut()
             .filter(|endpoint| endpoint.tuning() != tuning)
         {
-            endpoint.retune(tuning, quic.of(endpoint.protocol()));
+            let crypto = quic.as_ref().map(|quic| quic.of(endpoint.protocol()));
+            endpoint.retune(tuning, crypto);
         }
     }
 
@@ -649,11 +734,21 @@ impl Listeners {
             Err(poisoned) => poisoned.into_inner(),
         };
         match (certificate, file) {
+            // The same ACME entries keep what serves. Other entries, or a change from files, empty
+            // every slot, so no new handshake gets the old certificate after this returns.
+            (Certificate::Acme(entries), _) => match served.as_mut() {
+                Some(current) if current.acme.as_ref() == Some(&entries) => {}
+                Some(current) => {
+                    current.clear();
+                    current.acme = Some(entries);
+                }
+                None => *served = Some(Served::empty(Some(entries))),
+            },
             // No TLS listener runs after this revision, so nothing reads the pointer.
             (Certificate::Unnamed, _) | (_, None) => *served = None,
             (Certificate::Unread, Some(_)) => {}
             (Certificate::Same, Some(file)) => {
-                if let Some(current) = served.as_mut() {
+                if let Some(current) = served.as_mut().and_then(|served| served.current.as_mut()) {
                     current.file = file;
                     current.problem = None;
                 }
@@ -665,31 +760,19 @@ impl Listeners {
                     configurations,
                 },
                 Some(file),
-            ) => match served.as_mut() {
-                // A store rather than a new pointer, so the listeners that run keep reading
-                // it and the next handshake meets the new certificate.
-                Some(current) => {
-                    current.store(configurations);
-                    current.content = content;
-                    current.file = file;
-                    current.expires = expires;
-                    current.problem = None;
-                }
-                None => {
-                    *served = Some(Served {
-                        content,
-                        file,
-                        expires,
-                        problem: None,
-                        lives: Lives {
-                            dot: Arc::new(ArcSwap::new(configurations.dot)),
-                            doh: Arc::new(ArcSwap::new(configurations.doh)),
-                        },
-                        quic: configurations.quic,
-                        endpoints: Vec::new(),
-                    });
-                }
-            },
+            ) => {
+                // A store rather than a new pointer, so the listeners that run keep reading it and
+                // the next handshake meets the new certificate.
+                let target = served.get_or_insert_with(|| Served::empty(None));
+                target.acme = None;
+                target.store(configurations);
+                target.current = Some(Current {
+                    content,
+                    file,
+                    expires,
+                    problem: None,
+                });
+            }
         }
         self.report_on(served.as_ref());
         served.as_ref().map(|served| served.lives.clone())
@@ -701,11 +784,13 @@ impl Listeners {
     /// exporter has no way to drop one series. The health report is what says no certificate
     /// serves.
     fn report_on(&self, served: Option<&Served>) {
-        let report = served.map(|served| tadoru_core::CertificateReport {
-            file: served.file.clone(),
-            expires: served.expires,
-            problem: served.problem.clone(),
-        });
+        let report = served
+            .and_then(|served| served.current.as_ref())
+            .map(|served| tadoru_core::CertificateReport {
+                file: served.file.clone(),
+                expires: served.expires,
+                problem: served.problem.clone(),
+            });
         if let Some(report) = &report {
             let seconds = report
                 .expires
@@ -764,22 +849,29 @@ impl Listeners {
                 Err(poisoned) => poisoned.into_inner(),
             };
             // No certificate is served before the first commit, and that commit reads the files
-            // itself.
-            let Some(current) = served.as_mut() else {
+            // itself. A certificate from ACME is not read from the files of the revision.
+            let Some(target) = served.as_mut().filter(|served| served.acme.is_none()) else {
+                return Ok(false);
+            };
+            let Some(content) = target.current.as_ref().map(|current| current.content) else {
                 return Ok(false);
             };
             let outcome = match read {
                 Err(problem) => Err(problem),
-                Ok(loaded) if loaded.content == current.content => Ok(false),
+                Ok(loaded) if loaded.content == content => Ok(false),
                 Ok(loaded) => Configurations::of(loaded.key).map(|configurations| {
-                    current.store(configurations);
-                    current.content = loaded.content;
-                    current.expires = loaded.expires;
+                    target.store(configurations);
+                    if let Some(current) = target.current.as_mut() {
+                        current.content = loaded.content;
+                        current.expires = loaded.expires;
+                    }
                     true
                 }),
             };
-            current.problem = outcome.as_ref().err().cloned();
-            self.report_on(Some(current));
+            if let Some(current) = target.current.as_mut() {
+                current.problem = outcome.as_ref().err().cloned();
+            }
+            self.report_on(Some(target));
             outcome
         })
     }
@@ -809,15 +901,36 @@ impl Listeners {
         addresses
     }
 
+    /// Store `loaded` in the slots, as the ACME task stores an issued certificate. For a test of
+    /// the empty slot, which comes before that task.
+    #[cfg(test)]
+    #[allow(clippy::expect_used)]
+    fn store_issued(&self, loaded: certificates::Loaded) {
+        let mut served = match self.certificate.lock() {
+            Ok(served) => served,
+            Err(poisoned) => poisoned.into_inner(),
+        };
+        let served = served.as_mut().expect("a revision named a source");
+        served.store(Configurations::of(loaded.key).expect("the configurations build"));
+        served.current = Some(Current {
+            content: loaded.content,
+            file: std::path::PathBuf::from("pki/acme/current"),
+            expires: loaded.expires,
+            problem: None,
+        });
+    }
+
     /// The TLS configuration served now, for a test that checks whether a revision replaced it.
     #[cfg(test)]
     fn served_configuration(&self) -> Option<Arc<rustls::ServerConfig>> {
         match self.certificate.lock() {
-            Ok(served) => served.as_ref().map(|served| served.lives.dot.load_full()),
+            Ok(served) => served
+                .as_ref()
+                .and_then(|served| served.lives.dot.load_full()),
             Err(poisoned) => poisoned
                 .into_inner()
                 .as_ref()
-                .map(|served| served.lives.dot.load_full()),
+                .and_then(|served| served.lives.dot.load_full()),
         }
     }
 
@@ -913,9 +1026,10 @@ impl Listeners {
         })
     }
 
-    /// Start a QUIC endpoint on `bound` and serve it, on the certificate served now. The endpoint
-    /// joins the ones a change of certificate installs on. `None` where no certificate serves,
-    /// which the configuration rules out, because both QUIC lists need the files.
+    /// Start a QUIC endpoint on `bound` and serve it, on the certificate served now, or with no
+    /// certificate while ACME has not finished its first order. The endpoint joins the ones a
+    /// change of certificate installs on. `None` where no source of a certificate is named, which
+    /// the configuration rules out, because both QUIC lists need one.
     fn spawn_quic(
         &self,
         address: SocketAddr,
@@ -934,14 +1048,14 @@ impl Listeners {
         };
         // quinn starts the task that drives the socket, so this runs inside the runtime.
         let entered = self.runtime.enter();
-        let live =
-            match server::quic::Live::start(bound, protocol, tuning, served.quic.of(protocol)) {
-                Ok(live) => live,
-                Err(error) => {
-                    tracing::error!(%address, %error, "a QUIC listener did not start");
-                    return None;
-                }
-            };
+        let crypto = served.quic.as_ref().map(|quic| quic.of(protocol));
+        let live = match server::quic::Live::start(bound, protocol, tuning, crypto) {
+            Ok(live) => live,
+            Err(error) => {
+                tracing::error!(%address, %error, "a QUIC listener did not start");
+                return None;
+            }
+        };
         drop(entered);
         let endpoint = live.endpoint().clone();
         served.endpoints.push(live);
@@ -1751,20 +1865,23 @@ mod tests {
             Err(poisoned) => poisoned.into_inner().as_ref().unwrap().lives.clone(),
         };
         assert!(
-            !Arc::ptr_eq(&lives.dot.load_full(), &lives.doh.load_full()),
+            !Arc::ptr_eq(
+                &lives.dot.load_full().unwrap(),
+                &lives.doh.load_full().unwrap()
+            ),
             "DoT and DoH share one configuration"
         );
         assert_eq!(
-            lives.doh.load().alpn_protocols,
+            lives.doh.load_full().unwrap().alpn_protocols,
             [b"h2".to_vec(), b"http/1.1".to_vec()]
         );
-        let before = lives.doh.load_full();
+        let before = lives.doh.load_full().unwrap();
 
         let other = serving_doh(2, plain, &[https], &[], false, &second_chain, &second_key);
         listeners.bind_for(&other, loaded(&other)).unwrap();
         listeners.commit(&other, &service);
         assert!(
-            !Arc::ptr_eq(&before, &lives.doh.load_full()),
+            !Arc::ptr_eq(&before, &lives.doh.load_full().unwrap()),
             "the HTTPS configuration stayed"
         );
         assert_eq!(over_https(https).await, Some(http::StatusCode::OK));
@@ -1803,14 +1920,15 @@ mod tests {
                 Err(poisoned) => poisoned.into_inner(),
             };
             let served = served.as_mut().unwrap();
-            let config = server::quic::server_config(served.quic.of(protocol), tuning, protocol);
+            let crypto = served.quic.as_ref().unwrap().of(protocol);
+            let config = server::quic::server_config(crypto, tuning, protocol);
             let endpoint =
                 quinn::Endpoint::server(config.clone(), "127.0.0.1:0".parse().unwrap()).unwrap();
             served.endpoints.push(server::quic::Live::new(
                 endpoint.clone(),
                 protocol,
                 tuning,
-                config,
+                Some(config),
             ));
             endpoint
         };
@@ -1839,6 +1957,15 @@ mod tests {
     async fn leaf_over_quic(
         address: SocketAddr,
     ) -> Option<rustls::pki_types::CertificateDer<'static>> {
+        leaf_over_quic_offering(address, b"doq").await
+    }
+
+    /// The leaf a QUIC endpoint at this address presents to a client that offers `alpn`, or
+    /// `None` where the handshake fails.
+    async fn leaf_over_quic_offering(
+        address: SocketAddr,
+        alpn: &[u8],
+    ) -> Option<rustls::pki_types::CertificateDer<'static>> {
         let mut roots = rustls::RootCertStore::empty();
         for which in 0..2 {
             roots.add(made(which).leaf.clone()).unwrap();
@@ -1850,7 +1977,7 @@ mod tests {
         .unwrap()
         .with_root_certificates(roots)
         .with_no_client_auth();
-        tls.alpn_protocols = vec![b"doq".to_vec()];
+        tls.alpn_protocols = vec![alpn.to_vec()];
         let quic = quinn::crypto::rustls::QuicClientConfig::try_from(tls).unwrap();
         let mut client = quinn::Endpoint::client("127.0.0.1:0".parse().unwrap()).unwrap();
         client.set_default_client_config(quinn::ClientConfig::new(Arc::new(quic)));
@@ -1867,6 +1994,221 @@ mod tests {
             .cloned();
         client.close(quinn::VarInt::from_u32(0), b"");
         leaf
+    }
+
+    /// A snapshot that serves plain DNS on `plain` and one address of each encrypted transport,
+    /// with the certificate that `source` names in TOML.
+    fn serving_all(
+        revision: u64,
+        plain: SocketAddr,
+        encrypted: &Encrypted,
+        source: &str,
+    ) -> Snapshot {
+        let raw: config::raw::Node = toml::from_str(&format!(
+            "listen = [\"{plain}\"]\nudp_workers = 1\nmetrics_listen = \"\"\n\
+             tls_listen = [\"{}\"]\nhttps_listen = [\"{}\"]\n\
+             quic_listen = [\"{}\"]\nhttp3_listen = [\"{}\"]\n{source}",
+            encrypted.tls, encrypted.https, encrypted.quic, encrypted.http3,
+        ))
+        .unwrap();
+        let node = Node::validate(raw, std::path::Path::new("node.toml")).unwrap();
+        Snapshot::new(
+            revision,
+            node,
+            Server::default(),
+            config::Blocking::default(),
+            config::clients::Checked::default(),
+            std::collections::BTreeMap::new(),
+            std::sync::Arc::default(),
+        )
+    }
+
+    /// One address of each encrypted transport.
+    struct Encrypted {
+        tls: SocketAddr,
+        https: SocketAddr,
+        quic: SocketAddr,
+        http3: SocketAddr,
+    }
+
+    impl Encrypted {
+        fn free() -> Self {
+            Self {
+                tls: free_address(),
+                https: free_address(),
+                quic: free_address(),
+                http3: free_address(),
+            }
+        }
+
+        /// Which of DoT, DoH, DoQ and DoH3 finish a handshake and present a certificate of
+        /// [`made`].
+        async fn served(&self) -> [bool; 4] {
+            [
+                answers_over_tls(self.tls).await,
+                over_https(self.https).await.is_some(),
+                leaf_over_quic_offering(self.quic, b"doq").await.is_some(),
+                leaf_over_quic_offering(self.http3, b"h3").await.is_some(),
+            ]
+        }
+    }
+
+    /// The ACME entries of a node that takes its certificate from an authority.
+    const ACME: &str = "acme_names = [\"dns.example.test\"]\nacme_terms_agreed = true\n\
+                        acme_challenge = \"tls-alpn-01\"\n";
+
+    /// The files of `which` as the source, in TOML.
+    fn files(chain: &std::path::Path, key: &std::path::Path) -> String {
+        format!(
+            "tls_certificate_file = {:?}\ntls_private_key_file = {:?}\n",
+            chain.display().to_string(),
+            key.display().to_string()
+        )
+    }
+
+    /// With ACME as the source and no order finished, all four transports listen and refuse every
+    /// handshake. After a store, the next handshake on each one succeeds
+    /// (`08-encrypted-transports/06-acme.md`).
+    #[tokio::test]
+    async fn an_empty_slot_refuses_until_a_certificate_is_stored() {
+        let (listeners, _stopping) = Listeners::new(
+            1232,
+            tokio::runtime::Handle::current(),
+            std::env::temp_dir(),
+        );
+        let service = DnsService::new();
+        let encrypted = Encrypted::free();
+        let waiting = serving_all(1, free_address(), &encrypted, ACME);
+        listeners.bind_for(&waiting, None).unwrap();
+        listeners.commit(&waiting, &service);
+        assert_eq!(encrypted.served().await, [false; 4], "an empty slot served");
+
+        let dir = tempfile::tempdir().unwrap();
+        let (chain, key) = placed_pair(dir.path(), 0);
+        let issued = loaded(&serving_tls(9, free_address(), &[], &chain, &key)).unwrap();
+        listeners.store_issued(issued);
+        assert_eq!(
+            encrypted.served().await,
+            [true; 4],
+            "the stored certificate"
+        );
+
+        // A revision with the same entries keeps what serves.
+        let again = serving_all(2, free_address(), &encrypted, ACME);
+        listeners.bind_for(&again, None).unwrap();
+        listeners.commit(&again, &service);
+        assert_eq!(
+            encrypted.served().await,
+            [true; 4],
+            "a revision emptied the slot"
+        );
+    }
+
+    /// A change back from ACME to files leaves ACME mode, even where the files hold the octets
+    /// that ACME stored. The hourly reload reads the files again from then on.
+    #[tokio::test]
+    async fn a_change_back_to_files_leaves_acme_mode() {
+        let (listeners, _stopping) = Listeners::new(
+            1232,
+            tokio::runtime::Handle::current(),
+            std::env::temp_dir(),
+        );
+        let service = DnsService::new();
+        let dir = tempfile::tempdir().unwrap();
+        let (chain, key) = placed_pair(dir.path(), 0);
+        let encrypted = Encrypted::free();
+        let plain = free_address();
+        let waiting = serving_all(1, plain, &encrypted, ACME);
+        listeners.bind_for(&waiting, None).unwrap();
+        listeners.commit(&waiting, &service);
+        let from_files = serving_all(2, plain, &encrypted, &files(&chain, &key));
+        listeners.store_issued(loaded(&from_files).unwrap());
+
+        listeners
+            .bind_for(&from_files, loaded(&from_files))
+            .unwrap();
+        listeners.commit(&from_files, &service);
+        let acme = match listeners.certificate.lock() {
+            Ok(served) => served.as_ref().map(|served| served.acme.clone()),
+            Err(poisoned) => poisoned
+                .into_inner()
+                .as_ref()
+                .map(|served| served.acme.clone()),
+        };
+        assert_eq!(acme, Some(None), "the slot stayed in ACME mode");
+        assert_eq!(encrypted.served().await, [true; 4]);
+    }
+
+    /// A change of the source from files to ACME leaves no transport serving the file certificate,
+    /// from the commit on.
+    #[tokio::test]
+    async fn a_change_to_acme_stops_the_file_certificate() {
+        let (listeners, _stopping) = Listeners::new(
+            1232,
+            tokio::runtime::Handle::current(),
+            std::env::temp_dir(),
+        );
+        let service = DnsService::new();
+        let dir = tempfile::tempdir().unwrap();
+        let (chain, key) = placed_pair(dir.path(), 0);
+        let encrypted = Encrypted::free();
+        let plain = free_address();
+        let from_files = serving_all(1, plain, &encrypted, &files(&chain, &key));
+        listeners
+            .bind_for(&from_files, loaded(&from_files))
+            .unwrap();
+        listeners.commit(&from_files, &service);
+        assert_eq!(encrypted.served().await, [true; 4], "the file certificate");
+
+        let to_acme = serving_all(2, plain, &encrypted, ACME);
+        listeners.bind_for(&to_acme, None).unwrap();
+        listeners.commit(&to_acme, &service);
+        assert_eq!(
+            encrypted.served().await,
+            [false; 4],
+            "the file certificate still served"
+        );
+    }
+
+    /// The publish writes DoT and DoH, then each QUIC endpoint, and returns after the last one. A
+    /// test gate holds it before the first QUIC endpoint: it has not returned then. Once the gate
+    /// opens and the publish returns, a full handshake succeeds on all four transports.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_publish_returns_after_the_last_transport() {
+        let (listeners, _stopping) = Listeners::new(
+            1232,
+            tokio::runtime::Handle::current(),
+            std::env::temp_dir(),
+        );
+        let service = DnsService::new();
+        let encrypted = Encrypted::free();
+        let waiting = serving_all(1, free_address(), &encrypted, ACME);
+        listeners.bind_for(&waiting, None).unwrap();
+        listeners.commit(&waiting, &service);
+
+        let (open, gate) = std::sync::mpsc::channel();
+        match listeners.certificate.lock() {
+            Ok(mut served) => served.as_mut().unwrap().gate = Some(gate),
+            Err(poisoned) => poisoned.into_inner().as_mut().unwrap().gate = Some(gate),
+        }
+        let dir = tempfile::tempdir().unwrap();
+        let (chain, key) = placed_pair(dir.path(), 0);
+        let issued = loaded(&serving_tls(9, free_address(), &[], &chain, &key)).unwrap();
+        let publishing = Arc::clone(&listeners);
+        let publish = std::thread::spawn(move || publishing.store_issued(issued));
+        std::thread::sleep(std::time::Duration::from_millis(200));
+        assert!(
+            !publish.is_finished(),
+            "the publish returned before the QUIC endpoints"
+        );
+
+        open.send(()).unwrap();
+        publish.join().unwrap();
+        assert_eq!(
+            encrypted.served().await,
+            [true; 4],
+            "a transport missed the publish"
+        );
     }
 
     /// A snapshot that serves plain DNS on `plain`, DoQ on `quic` and DoH3 on `http3`.

@@ -15,7 +15,7 @@ use std::net::SocketAddr;
 use std::sync::Arc;
 use std::time::Duration;
 
-use arc_swap::ArcSwap;
+use arc_swap::ArcSwapOption;
 use metrics::counter;
 use pipeline::telemetry;
 use pipeline::{DnsService, Transport};
@@ -52,8 +52,11 @@ const ALPN: &[u8] = b"dot";
 
 /// The certificate a listener serves, which a reload replaces without a new listener.
 ///
-/// One pointer, read per handshake. Feature 06 hands the same type a certificate from ACME.
-pub type Live = Arc<ArcSwap<ServerConfig>>;
+/// One pointer, read per handshake. It holds nothing while the certificate comes from ACME and the
+/// first order has not finished. A listener has to run then, because the TLS-ALPN-01 challenge
+/// needs it. A ClientHello that arrives while it holds nothing gets no handshake
+/// (`08-encrypted-transports/06-acme.md`).
+pub type Live = Arc<ArcSwapOption<ServerConfig>>;
 
 /// Build the TLS configuration of a DoT listener from a certificate and its key.
 ///
@@ -226,6 +229,8 @@ enum Failure {
     Protocol,
     /// The client closed or reset the connection before the handshake was done.
     Eof,
+    /// No certificate serves yet, because the first ACME order has not finished.
+    NoCertificate,
 }
 
 impl Failure {
@@ -234,6 +239,7 @@ impl Failure {
             Self::Timeout => "timeout",
             Self::Protocol => "protocol",
             Self::Eof => "eof",
+            Self::NoCertificate => "no_certificate",
         }
     }
 
@@ -270,7 +276,11 @@ where
     // after a change meets the new one. A `TlsAcceptor` holds one configuration from the accept
     // on, and a client that connects before a change and sends its ClientHello after it would
     // then resume on the old certificate.
-    let configuration = certificate.load_full();
+    //
+    // An empty slot closes the connection after the ClientHello, with no handshake.
+    let Some(configuration) = certificate.load_full() else {
+        return Err(Failure::NoCertificate);
+    };
     match tokio::time::timeout_at(deadline, started.into_stream(configuration)).await {
         Ok(Ok(handshaken)) => Ok(handshaken),
         // A client that offers only other application protocols lands here, and so does one that
@@ -356,7 +366,9 @@ mod tests {
 
     /// The configuration a listener serves in a test, through the public builder.
     fn served() -> Live {
-        Arc::new(ArcSwap::from_pointee(server_config(certified()).unwrap()))
+        Arc::new(ArcSwapOption::from_pointee(
+            server_config(certified()).unwrap(),
+        ))
     }
 
     fn query_bytes(id: u16, name: &[u8]) -> Vec<u8> {

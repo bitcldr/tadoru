@@ -95,8 +95,9 @@ pub const ECS_IGNORED: &str = "dns_ecs_ignored_total";
 /// TCP connections open right now, by `transport`: `tcp`, or `tls` for DNS over TLS.
 pub const TCP_CONNECTIONS: &str = "dns_tcp_connections_open";
 
-/// DNS over TLS handshakes that did not finish, by `reason`: `timeout`, `protocol` or `eof`
-/// (`08-encrypted-transports/01-dot.md`).
+/// DNS over TLS handshakes that did not finish, by `reason`: `timeout`, `protocol`, `eof`, or
+/// `no_certificate` while ACME has not finished its first order (`08-encrypted-transports/01-dot.md`,
+/// `08-encrypted-transports/06-acme.md`).
 pub const TLS_HANDSHAKE_FAILURES: &str = "dns_tls_handshake_failures_total";
 
 /// Responses of the DNS over HTTPS listeners, by HTTP `status` and by `version`: `1.1`, `2` or `3`.

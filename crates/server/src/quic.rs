@@ -198,7 +198,8 @@ pub struct Live {
     /// The configuration of [`server_config`] that the endpoint runs on. An install replaces its
     /// TLS part alone, so the limits stay and so does the key of the address token of a Retry.
     /// A new key voids every token a client holds, and that client then proves its address again.
-    config: quinn::ServerConfig,
+    /// `None` until the first certificate, while ACME has not finished its first order.
+    config: Option<quinn::ServerConfig>,
 }
 
 impl Live {
@@ -208,7 +209,7 @@ impl Live {
         endpoint: quinn::Endpoint,
         protocol: Protocol,
         tuning: Tuning,
-        config: quinn::ServerConfig,
+        config: Option<quinn::ServerConfig>,
     ) -> Self {
         Self {
             endpoint,
@@ -219,14 +220,16 @@ impl Live {
     }
 
     /// Start an endpoint of `protocol` on `bound`, with `crypto` and `tuning`. It must run inside
-    /// the runtime, because quinn starts the task that drives the socket.
+    /// the runtime, because quinn starts the task that drives the socket. With no `crypto`, the
+    /// endpoint refuses every new connection until a certificate is installed: quinn answers its
+    /// first packet with a stateless reset.
     pub fn start(
         bound: Bound,
         protocol: Protocol,
         tuning: Tuning,
-        crypto: Arc<QuicServerConfig>,
+        crypto: Option<Arc<QuicServerConfig>>,
     ) -> io::Result<Self> {
-        let config = server_config(crypto, tuning, protocol);
+        let config = crypto.map(|crypto| server_config(crypto, tuning, protocol));
         let endpoint = bound.endpoint(config.clone())?;
         Ok(Self::new(endpoint, protocol, tuning, config))
     }
@@ -246,21 +249,34 @@ impl Live {
         self.tuning
     }
 
-    /// Serve `crypto` on every handshake that starts after this returns. A connection that is
-    /// open keeps the certificate it has. `set_server_config` does not wait, by the quinn 0.11
-    /// source, so the caller can hold a lock across this.
-    pub fn install(&self, crypto: Arc<QuicServerConfig>) {
-        let mut config = self.config.clone();
-        config.crypto = crypto;
-        self.endpoint.set_server_config(Some(config));
+    /// Serve `crypto` on every handshake that starts after this returns, or refuse every new
+    /// connection where it is `None`. A connection that is open keeps the certificate it has.
+    /// `set_server_config` does not wait, by the quinn 0.11 source, so the caller can hold a lock
+    /// across this. An install keeps the limits and the key of the address token where a
+    /// configuration was served before.
+    pub fn install(&mut self, crypto: Option<Arc<QuicServerConfig>>) {
+        let Some(crypto) = crypto else {
+            self.endpoint.set_server_config(None);
+            return;
+        };
+        let config = match self.config.take() {
+            Some(mut config) => {
+                config.crypto = crypto;
+                config
+            }
+            None => server_config(crypto, self.tuning, self.protocol),
+        };
+        self.endpoint.set_server_config(Some(config.clone()));
+        self.config = Some(config);
     }
 
-    /// Run on `tuning` from the next handshake on, with `crypto`. The configuration is new, and
-    /// so is the key of the address token, which a change of tuning makes rare.
-    pub fn retune(&mut self, tuning: Tuning, crypto: Arc<QuicServerConfig>) {
-        self.config = server_config(crypto, tuning, self.protocol);
+    /// Run on `tuning` from the next handshake on, with `crypto`, or with no certificate where it
+    /// is `None`. The configuration is new, and so is the key of the address token, which a change
+    /// of tuning makes rare.
+    pub fn retune(&mut self, tuning: Tuning, crypto: Option<Arc<QuicServerConfig>>) {
         self.tuning = tuning;
-        self.endpoint.set_server_config(Some(self.config.clone()));
+        self.config = crypto.map(|crypto| server_config(crypto, tuning, self.protocol));
+        self.endpoint.set_server_config(self.config.clone());
     }
 }
 
@@ -310,12 +326,12 @@ impl Bound {
     }
 
     /// Start the endpoint on the socket, serving `config`. It must run inside the runtime.
-    pub fn endpoint(self, config: quinn::ServerConfig) -> io::Result<quinn::Endpoint> {
+    pub fn endpoint(self, config: Option<quinn::ServerConfig>) -> io::Result<quinn::Endpoint> {
         let runtime = quinn::default_runtime()
             .ok_or_else(|| io::Error::other("no async runtime for the QUIC endpoint"))?;
         quinn::Endpoint::new(
             quinn::EndpointConfig::default(),
-            Some(config),
+            config,
             self.socket,
             runtime,
         )
@@ -619,8 +635,8 @@ mod tests {
         assert!(connects(first_root.clone(), address).await);
         assert!(!connects(second_root.clone(), address).await);
 
-        let live = Live::new(endpoint.clone(), Protocol::Doq, TUNING, config);
-        live.install(crypto(second, live.protocol()).unwrap());
+        let mut live = Live::new(endpoint.clone(), Protocol::Doq, TUNING, Some(config));
+        live.install(Some(crypto(second, live.protocol()).unwrap()));
 
         assert!(connects(second_root, address).await);
         assert!(!connects(first_root, address).await);
@@ -669,7 +685,7 @@ mod tests {
         );
         let bound = bind("127.0.0.1:0".parse().unwrap()).unwrap();
         let address = bound.address();
-        let endpoint = bound.endpoint(config).unwrap();
+        let endpoint = bound.endpoint(Some(config)).unwrap();
         tokio::spawn(accept_loop(
             endpoint,
             Protocol::Doq,
