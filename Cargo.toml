@@ -158,6 +158,7 @@ regex = { version = "1", default-features = false, features = [
 notify = "8"
 
 # Internal crates
+acme = { path = "crates/acme" }
 dns-proto = { path = "crates/dns-proto" }
 dhcp-proto = { path = "crates/dhcp-proto" }
 tadoru-core = { path = "crates/core" }

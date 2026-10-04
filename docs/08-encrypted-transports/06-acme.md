@@ -624,7 +624,7 @@ after. It brings wildcard names and the client name of `01-dot.md`.
       The reload had two guards before this one: the revision it read must still run, and a slot
       in ACME mode is never written from files. The generation is the one rule the design gives
       every writer, and it holds where those two would not.
-- [ ] `responder.rs` and its bind in the preflight of `listeners.rs`. A test gets the key
+- [x] `responder.rs` and its bind in the preflight of `listeners.rs`. A test gets the key
       authorization for a pending token and 404 for any other path.
 - [ ] TLS-ALPN-01 in the accept loop and the close in `tls.rs`. `tls.rs` and `https.rs` take the
       challenge table here, where the accept loop first reads it. The plan put the table in the

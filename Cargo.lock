@@ -6,6 +6,7 @@ version = 4
 name = "acme"
 version = "0.1.0"
 dependencies = [
+ "arc-swap",
  "http-body-util",
  "hyper",
  "hyper-util",
@@ -2371,6 +2372,7 @@ dependencies = [
 name = "tadoru"
 version = "0.1.0"
 dependencies = [
+ "acme",
  "api",
  "arc-swap",
  "blocklist",
