@@ -1,6 +1,8 @@
 //! A whole DNS message: header plus four sections (RFC 1035 section 4.1).
 
 use crate::compress::NameOffsets;
+use crate::edns::OPTION_HEADER_LEN;
+use crate::padding::Padding;
 use crate::{
     Edns, Flags, Header, Name, Opcode, ProtoError, Question, Rcode, Record, RecordType, Section,
 };
@@ -38,6 +40,11 @@ const ADDITIONAL: usize = 2;
 /// reasoning does not cover, is in `01-dns-message-format.md`.
 const MAX_ATTEMPTS: usize = 3;
 
+/// The most padded writes of step 5 of [`Message::write_within_padded`]. Each write after the first
+/// corrects the padding by what the one before missed, and two corrections reach the padded length
+/// in every case the review probed.
+const MAX_PADDED_WRITES: usize = 3;
+
 /// What one attempt at writing the sections produced.
 enum Body {
     /// Everything the plan asked for fit. One count per section.
@@ -57,6 +64,42 @@ pub struct Written {
     pub truncated: bool,
     /// How much of the Extended DNS Errors went out.
     pub extended_errors: Kept,
+    /// Whether the writer padded the message, and the exit where it did not.
+    pub padded: Padded,
+}
+
+/// Whether [`Message::write_within_padded`] padded a message, and why not where it did not.
+///
+/// A `bool` cannot tell a fuzz target which exit the writer took. The three exits of step 5 are a
+/// deviation from RFC 7830 section 4 that `08-encrypted-transports/05-padding.md` records.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Padded {
+    /// The caller asked for no padding ([`Message::write_within`]).
+    NotRequested,
+    /// The message carries one padding option, at the padded length.
+    Yes,
+    /// The message has no OPT record (step 3).
+    NoOptRecord,
+    /// Fewer than 4 octets remain under the ceiling (step 3).
+    NoRoom,
+    /// Three padded writes missed the padded length (step 5).
+    Missed,
+    /// The correction of step 5 asked for fewer than zero octets.
+    BelowZero,
+    /// A padded write passed the 65535 octets of a message (step 5).
+    Overflow,
+}
+
+/// What the steps of the truncating writer chose, which the padded write repeats.
+struct Plan {
+    /// The OPT record of the step that went out, where a later step cut it. `None` is the record
+    /// the writer was given.
+    edns: Option<Edns<'static>>,
+    /// The sections before `stop` go in whole, section `stop` keeps its first `cut` records.
+    stop: usize,
+    cut: usize,
+    /// The step set TC.
+    truncated: bool,
 }
 
 /// How much of the Extended DNS Errors the truncating writer kept (RFC 8914
@@ -436,13 +479,117 @@ impl<'a> Message<'a> {
     /// answer. Nothing is reordered.
     pub fn write_within(&self, out: &mut Vec<u8>, limit: usize) -> Result<Written, ProtoError> {
         let start = out.len();
-        let edns = self.edns.as_ref();
-        let mut result = self
-            .write_within_inner(out, start, limit, edns, false)
-            .map(|truncated| Written {
-                truncated,
-                extended_errors: Kept::Whole,
+        self.write_steps(out, start, limit, self.edns.as_ref())
+            .map(|(written, _)| written)
+    }
+
+    /// The truncating writer of [`Message::write_within`], with a padding option at the end
+    /// (RFC 7830, RFC 8467 section 4.1). Padding comes after every other decision of the write:
+    ///
+    /// 1. Every padding option the message carries goes. A record carries one at most, and the new
+    ///    one goes last.
+    /// 2. The steps of `write_within` run with that record, and keep their plan.
+    /// 3. A message with no OPT record, or with fewer than 4 octets left under the ceiling, goes
+    ///    out as step 2 wrote it.
+    /// 4. Otherwise the plan of step 2 goes out again, with one padding option.
+    /// 5. A write that misses the padded length changes the padding by the difference, three
+    ///    writes at most. A compression target past offset 16383 can be lost when the padding
+    ///    moves it, and the length then moves by more than the padding. Where no padding fits,
+    ///    step 2 goes out unpadded.
+    ///
+    /// So padding never drops a record, never cuts an Extended DNS Error, and never sets TC. The
+    /// ceiling is the smaller of `limit` and the ceiling of `padding`. The length excludes the TCP
+    /// length field (RFC 8467 section 3), which the writer never sees.
+    pub fn write_within_padded(
+        &self,
+        out: &mut Vec<u8>,
+        limit: usize,
+        padding: Padding,
+    ) -> Result<Written, ProtoError> {
+        let start = out.len();
+        // Step 1.
+        let base = self.edns.as_ref().map(Edns::without_padding);
+        // Step 2.
+        let (written, plan) = self.write_steps(out, start, limit, base.as_ref())?;
+        // Step 3.
+        let Some(base) = base.as_ref() else {
+            return Ok(Written {
+                padded: Padded::NoOptRecord,
+                ..written
             });
+        };
+        let chosen = plan.edns.as_ref().unwrap_or(base);
+        let len = out.len() - start;
+        let ceiling = limit.min(usize::from(padding.ceiling()));
+        if len + OPTION_HEADER_LEN > ceiling {
+            return Ok(Written {
+                padded: Padded::NoRoom,
+                ..written
+            });
+        }
+        let block = usize::from(padding.block());
+        let target = (len + OPTION_HEADER_LEN)
+            .div_ceil(block)
+            .saturating_mul(block)
+            .min(ceiling);
+        let mut pad = target - len - OPTION_HEADER_LEN;
+
+        // Steps 4 and 5.
+        let mut exit = Padded::Missed;
+        for _ in 0..MAX_PADDED_WRITES {
+            out.truncate(start);
+            let padded = chosen.with_padding(pad);
+            if !self.write_plan(out, start, Some(&padded), &plan)? {
+                exit = Padded::Overflow;
+                break;
+            }
+            let got = out.len() - start;
+            if got == target {
+                return Ok(Written {
+                    padded: Padded::Yes,
+                    ..written
+                });
+            }
+            let Some(next) = (pad + target).checked_sub(got) else {
+                exit = Padded::BelowZero;
+                break;
+            };
+            pad = next;
+        }
+
+        // Step 2 again, unpadded. It fit once, and nothing it reads changed since.
+        out.truncate(start);
+        if !self.write_plan(out, start, Some(chosen), &plan)? {
+            out.truncate(start);
+            return Err(ProtoError::MessageTooLong { len });
+        }
+        Ok(Written {
+            padded: exit,
+            ..written
+        })
+    }
+
+    /// The three steps of [`Message::write_within`], with `edns` as the OPT record they start from.
+    /// Returns what went out and the plan of the step that wrote it.
+    fn write_steps(
+        &self,
+        out: &mut Vec<u8>,
+        start: usize,
+        limit: usize,
+        edns: Option<&Edns<'_>>,
+    ) -> Result<(Written, Plan), ProtoError> {
+        let mut result = self.write_within_inner(out, start, limit, edns, false).map(
+            |(truncated, stop, cut)| {
+                (
+                    Written {
+                        truncated,
+                        extended_errors: Kept::Whole,
+                        padded: Padded::NotRequested,
+                    },
+                    (stop, cut),
+                )
+            },
+        );
 
         // Steps 2 and 3. An answer that fits the first time builds no copy.
         //
@@ -450,15 +597,18 @@ impl<'a> Message<'a> {
         // records fit and one of them cannot be written. The answer is then the
         // last step that succeeded, which `best` holds with its OPT record, and
         // `stale` says that the buffer holds the failed step instead.
-        let mut best = None;
+        let mut best: Option<Edns<'static>> = None;
         let mut stale = false;
         for step in [Kept::Codes, Kept::Nothing] {
             if matches!(
                 result,
-                Ok(Written {
-                    truncated: false,
-                    ..
-                })
+                Ok((
+                    Written {
+                        truncated: false,
+                        ..
+                    },
+                    _
+                ))
             ) {
                 break;
             }
@@ -467,11 +617,15 @@ impl<'a> Message<'a> {
             };
             let dropped_errors = step == Kept::Nothing;
             match self.write_within_inner(out, start, limit, Some(&cut), dropped_errors) {
-                Ok(truncated) => {
-                    result = Ok(Written {
-                        truncated,
-                        extended_errors: step,
-                    });
+                Ok((truncated, stop, kept)) => {
+                    result = Ok((
+                        Written {
+                            truncated,
+                            extended_errors: step,
+                            padded: Padded::NotRequested,
+                        },
+                        (stop, kept),
+                    ));
                     best = Some(cut);
                     stale = false;
                 }
@@ -480,7 +634,7 @@ impl<'a> Message<'a> {
             }
         }
 
-        if let (true, Ok(written)) = (stale, &result) {
+        if let (true, Ok((written, _))) = (stale, &result) {
             // The same step again, so the same bytes. It succeeded once, and the
             // writer reads nothing that changed since.
             let edns = best.as_ref().or(edns);
@@ -492,13 +646,50 @@ impl<'a> Message<'a> {
         if result.is_err() {
             out.truncate(start);
         }
+        let (written, (stop, cut)) = result?;
+        Ok((
+            written,
+            Plan {
+                edns: best,
+                stop,
+                cut,
+                truncated: written.truncated,
+            },
+        ))
+    }
+
+    /// Write `plan` again with `edns` as its OPT record, under the 65535 octets of a message, and
+    /// with the TC bit of the step that made the plan. Returns `false` where the write passed the
+    /// message limit, which a padding option can make it do. On an error, `out` keeps nothing past
+    /// `start`.
+    fn write_plan(
+        &self,
+        out: &mut Vec<u8>,
+        start: usize,
+        edns: Option<&Edns<'_>>,
+        plan: &Plan,
+    ) -> Result<bool, ProtoError> {
+        let result = self.wire_flags_and_extension().and_then(|(flags, _)| {
+            match self.write_body(out, start, MAX_MESSAGE_LEN, edns, plan.stop, plan.cut) {
+                Ok(Body::Fits(counts)) => self
+                    .write_header(out, start, flags, plan.truncated, counts)
+                    .map(|()| true),
+                Ok(Body::Overflowed { .. }) | Err(ProtoError::MessageTooLong { .. }) => Ok(false),
+                Err(error) => Err(error),
+            }
+        });
+        if result.is_err() {
+            out.truncate(start);
+        }
         result
     }
 
     /// One step of [`Message::write_within`], with `edns` as the OPT record.
     ///
     /// Returns whether this step set TC: it dropped a record, or the caller
-    /// says with `dropped_errors` that it removed an Extended DNS Error.
+    /// says with `dropped_errors` that it removed an Extended DNS Error. Then the
+    /// plan of its last attempt: the section it cut and how many records of it
+    /// it kept.
     fn write_within_inner(
         &self,
         out: &mut Vec<u8>,
@@ -506,7 +697,7 @@ impl<'a> Message<'a> {
         limit: usize,
         edns: Option<&Edns<'_>>,
         dropped_errors: bool,
-    ) -> Result<bool, ProtoError> {
+    ) -> Result<(bool, usize, usize), ProtoError> {
         let (flags, _) = self.wire_flags_and_extension()?;
 
         // How much of the message this attempt writes. Sections before `stop`
@@ -563,7 +754,20 @@ impl<'a> Message<'a> {
             });
         };
         let truncated = stop < SECTIONS || dropped_errors;
+        self.write_header(out, start, flags, truncated, counts)?;
+        Ok((truncated, stop, cut))
+    }
 
+    /// Write the header of an attempt over the placeholder at `start`, with the counts of what
+    /// went out and TC where `truncated` says the writer set it.
+    fn write_header(
+        &self,
+        out: &mut [u8],
+        start: usize,
+        flags: Flags,
+        truncated: bool,
+        counts: [u16; 3],
+    ) -> Result<(), ProtoError> {
         let mut header = Header::from_parts(
             self.id,
             // A message that arrived truncated stays truncated, whether or not
@@ -579,8 +783,7 @@ impl<'a> Message<'a> {
         let mut header_bytes = Vec::with_capacity(Header::LEN);
         header.write(&mut header_bytes);
         out[start..start + Header::LEN].copy_from_slice(&header_bytes);
-
-        Ok(truncated)
+        Ok(())
     }
 
     /// Write one attempt at the header, the question, and the sections the plan
@@ -2501,6 +2704,7 @@ mod tests {
             Written {
                 truncated: false,
                 extended_errors: Kept::Whole,
+                padded: Padded::NotRequested,
             }
         );
         assert_eq!(
@@ -2537,6 +2741,7 @@ mod tests {
             Written {
                 truncated: false,
                 extended_errors: Kept::Codes,
+                padded: Padded::NotRequested,
             }
         );
         let parsed = Message::parse(&out).unwrap();
@@ -2568,6 +2773,7 @@ mod tests {
             Written {
                 truncated: true,
                 extended_errors: Kept::Nothing,
+                padded: Padded::NotRequested,
             }
         );
         let parsed = Message::parse(&out).unwrap();
