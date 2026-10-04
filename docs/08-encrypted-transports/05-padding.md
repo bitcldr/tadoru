@@ -485,8 +485,8 @@ needs 4. An answer between the last block and the ceiling goes out at the ceilin
       of 64. The baseline keeps the record there, and `write_within` of the original drops it.
 - [x] `Transport::is_encrypted()` in `crates/core/src/transport.rs`. A test holds it true for
       `Tls`, `Https` and `Quic`, and false for `Udp` and `Tcp`.
-- [ ] The pipeline helper that writes an answer, the SERVFAIL that replaces it, and the REFUSED of
-      the rate limiter. It pads where the transport is encrypted and the query carried an OPT
+- [x] The pipeline helper that writes an answer and the SERVFAIL that replaces it. The REFUSED of
+      the rate limiter uses it from the `limited_response` task on. It pads where the transport is encrypted and the query carried an OPT
       record, with `Ceiling::Advertised` for `Tls` and `Ceiling::MessageLimit` for `Https` and
       `Quic`. Pipeline tests send one query with `Transport::Tls` in the `QueryContext`, and the
       answer is a multiple of 468. The same query over `Transport::Udp` and `Transport::Tcp`
