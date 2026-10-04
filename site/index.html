@@ -1,0 +1,102 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Tadoru · DNS server for your home network, coming soon</title>
+  <meta name="description" content="Tadoru is a DNS server for your home network, written in Rust from scratch. It is coming soon.">
+  <link rel="canonical" href="https://tadorudns.com/">
+  <link rel="icon" href="assets/favicon.svg" type="image/svg+xml">
+  <link rel="icon" href="assets/favicon.ico" sizes="any">
+  <link rel="apple-touch-icon" href="assets/icon-180.png">
+  <meta name="theme-color" content="#11151B">
+  <meta property="og:title" content="Tadoru">
+  <meta property="og:description" content="A DNS server for your home network, written in Rust from scratch. Coming soon.">
+  <meta property="og:url" content="https://tadorudns.com/">
+  <meta property="og:image" content="https://tadorudns.com/assets/og.png">
+  <meta name="twitter:card" content="summary_large_image">
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Instrument+Sans:wght@400;500;600&family=JetBrains+Mono:wght@400;500&display=swap">
+  <link rel="stylesheet" href="style.css?v=1">
+  <style>
+    .site-header { border-bottom: 1px solid var(--line); }
+    .brand { display: inline-flex; align-items: center; min-height: 44px; }
+    .brand img { display: block; height: 32px; width: auto; }
+    .hero { padding: 96px 0 72px; display: flex; flex-direction: column; gap: 28px; max-width: 820px; }
+    .hero h1, .hero p { margin: 0; }
+    .lead { font-size: 20px; line-height: 1.55; color: var(--text-2); max-width: 640px; }
+    .soon {
+      display: inline-flex; align-items: center; gap: 10px; align-self: flex-start;
+      padding: 8px 16px; border-radius: 999px; border: 1px solid var(--line); background: var(--surface);
+      font-family: var(--font-mono); font-size: 13px; font-weight: 500; letter-spacing: 0.08em; text-transform: uppercase;
+    }
+    .soon::before { content: ""; width: 10px; height: 10px; border-radius: 50%; background: var(--shu); }
+    .terminal { margin: 0 0 72px; }
+    .terminal .muted { color: var(--muted-on-dark); }
+    .terminal .node { color: var(--shu-light); }
+    .features { padding-bottom: 96px; }
+    .features h2 { margin-bottom: 24px; }
+    .card .label { color: var(--text-2); }
+    .card h3 { margin: 12px 0; }
+    .card p { margin: 0; color: var(--text-2); }
+    .site-footer { border-top: 1px solid var(--line); padding: 32px 0; color: var(--text-2); font-size: 15px; }
+    .site-footer .container { display: flex; flex-wrap: wrap; justify-content: space-between; gap: 16px; }
+    .ja { font-family: "Noto Sans JP", var(--font-sans); }
+  </style>
+</head>
+<body>
+  <header class="site-header">
+    <div class="container">
+      <nav class="site-nav" aria-label="Main">
+        <a class="brand" href="./">
+          <picture>
+            <source srcset="assets/logo-dark.svg" media="(prefers-color-scheme: dark)">
+            <img src="assets/logo-light.svg" alt="Tadoru" width="114" height="32">
+          </picture>
+        </a>
+      </nav>
+    </div>
+  </header>
+
+  <main class="container">
+    <section class="hero" aria-labelledby="hero-title">
+      <span class="soon">Coming soon</span>
+      <span class="label">DNS · Rust · Homelab</span>
+      <h1 id="hero-title">Follow every query home.</h1>
+      <p class="lead">Tadoru is a DNS server for your home network, written in Rust from scratch. It resolves names from the root, checks their signatures, and blocks the lists you choose. The first release is on its way.</p>
+    </section>
+
+    <pre class="terminal" aria-label="Example query"><span class="muted">$ dig @127.0.0.1 example.com A +dnssec</span>
+;; flags: qr rd ra ad; QUERY: 1, ANSWER: 2
+example.com.   <span class="muted">300  IN  A</span>  <span class="node">93.184.215.14</span></pre>
+
+    <section class="features" aria-labelledby="features-title">
+      <h2 id="features-title">What is in the box</h2>
+      <div class="grid-3">
+        <article class="card">
+          <span class="label">01</span>
+          <h3>Resolver</h3>
+          <p>Recursive resolution from the root, DNSSEC validation, and a cache that answers stale while an upstream is down.</p>
+        </article>
+        <article class="card">
+          <span class="label">02</span>
+          <h3>Encrypted DNS</h3>
+          <p>Answers over TLS, HTTPS and QUIC for your phones and browsers, and asks its own upstreams the same way.</p>
+        </article>
+        <article class="card">
+          <span class="label">03</span>
+          <h3>Blocking</h3>
+          <p>Blocklists you choose, per group of clients, a query log you control, and one configuration in plain TOML.</p>
+        </article>
+      </div>
+    </section>
+  </main>
+
+  <footer class="site-footer">
+    <div class="container">
+      <span><span class="ja" lang="ja">辿る</span> tadoru: to trace a path to its end.</span>
+    </div>
+  </footer>
+</body>
+</html>
