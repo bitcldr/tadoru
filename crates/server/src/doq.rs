@@ -319,7 +319,7 @@ mod tests {
     ) -> SocketAddr {
         let bound = quic::bind("127.0.0.1:0".parse().unwrap()).unwrap();
         let address = bound.address();
-        let endpoint = bound.endpoint(config).unwrap();
+        let endpoint = bound.endpoint(Some(config)).unwrap();
         let serving = service.clone();
         tokio::spawn(quic::accept(
             endpoint,
