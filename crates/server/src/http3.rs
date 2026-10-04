@@ -243,7 +243,7 @@ mod tests {
         let config = quic::server_config(crypto, tuning, Protocol::Http3);
         let bound = quic::bind("127.0.0.1:0".parse().unwrap()).unwrap();
         let address = bound.address();
-        let endpoint = bound.endpoint(config).unwrap();
+        let endpoint = bound.endpoint(Some(config)).unwrap();
         let http: LiveHttp = Arc::new(arc_swap::ArcSwap::from_pointee(
             crate::https::Http::new(String::from("/dns-query"), "X-Forwarded-For", Vec::new())
                 .unwrap(),

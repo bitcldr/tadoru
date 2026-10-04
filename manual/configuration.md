@@ -92,7 +92,7 @@ The health report lists the certificate under `certificates`. Its `state` is `ok
 inside 14 days, `reload_failed` where the last hourly read was refused, or `expired`. Three
 metrics follow DNS over TLS. The gauge `dns_tls_certificate_expiry_seconds` is the Unix time at
 which the certificate expires. The counter `dns_tls_handshake_failures_total` counts the
-handshakes that did not finish, by `reason`: `timeout`, `protocol` or `eof`. The gauge
+handshakes that did not finish, by `reason`: `timeout`, `protocol`, `eof`, or `no_certificate` where no certificate serves yet. The gauge
 `dns_tcp_connections_open` counts the open connections by `transport`, `tcp` or `tls`. After a
 revision removes the two files, the expiry gauge keeps its last value until the server restarts.
 The health report then lists no certificate.
