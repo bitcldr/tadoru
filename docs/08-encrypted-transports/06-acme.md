@@ -546,8 +546,10 @@ after. It brings wildcard names and the client name of `01-dot.md`.
       `docs/00-project/01-architecture.md`. A build of the workspace proves the crate graph.
 - [x] `jws.rs`: base64url, the JWK of a P-256 key, the RFC 7638 thumbprint, and the flattened JWS.
       A test holds the thumbprint of a fixed key against a literal that `openssl` and `jq` made.
-- [ ] `der.rs`: the CSR and the TLS-ALPN-01 certificate. A test parses each with `openssl req` and
+- [x] `der.rs`: the CSR and the TLS-ALPN-01 certificate. A test parses each with `openssl req` and
       `openssl x509` output fixed as literals. A test reads the four fields of a fixture leaf.
+      The two `openssl` tests check nothing on a machine without `openssl`, and say so. Two more
+      tests verify each signature with ring, so the check does not rest on `openssl` alone.
 - [ ] A fuzz target, `certificate_read`, over the DER reader of `der.rs`, with seeds from real
       leaves. The fuzz workflow and `AGENTS.md` list it.
 - [ ] `order.rs`: the machine, with a test per status move of RFC 8555 section 7.1.6, and a test
