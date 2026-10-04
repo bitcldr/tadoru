@@ -345,6 +345,12 @@ Role: `operator` or `admin`.
 | header | `if-match` | string | no | The revision you read, as an entity tag. A change written against an older one is refused with 409 |
 | header | `idempotency-key` | string | no | Names this change, so sending it again answers with the first outcome rather than applying it twice |
 | header | `x-csrf-token` | string | no | The forgery token from the session, required for a cookie-authenticated change and ignored for a bearer token |
+| body | `acme_challenge` | string | no | How the authority checks that the names are yours: `"http-01"`, on port 80 of `acme_http_listen`, or `"tls-alpn-01"`, on the TLS listeners. The default is `"http-01"`. |
+| body | `acme_contact` | array of string | no | The `mailto:` addresses of the account at the authority. Empty by default. |
+| body | `acme_directory` | string | no | The ACME authority: `"letsencrypt"`, `"letsencrypt-staging"`, or the `https://` URL of a directory. The default is `"letsencrypt"`. |
+| body | `acme_http_listen` | array of string | no | Where to answer the HTTP-01 challenge, on TCP for every entry. An address with a port after it, or without one to default to 80. The rules of `tls_listen` apply, and an address and port of another TCP listener cannot also be here. Empty by default, and `"http-01"` needs one. |
+| body | `acme_names` | array of string | no | The names on the certificate that the server gets and renews from an ACME authority, such as Let's Encrypt. A host name per entry, up to 100. An IP address, a wildcard and a name written twice are refused. Empty by default, which turns ACME off. A non-empty list cannot go with `tls_certificate_file`, and it needs `acme_terms_agreed` and a TLS listener. |
+| body | `acme_terms_agreed` | boolean | no | Whether you read the terms of the authority and agree to them. `false` by default, and a non-empty `acme_names` needs `true`. |
 | body | `allow_recursion` | array of string | no | Which clients this server resolves for. An address or a subnet per entry, and a query from anywhere else is answered REFUSED. The default is loopback and the private ranges. An empty list resolves for nobody, which is a server that answers its own zones alone. |
 | body | `api_listen` | string | no | Where the management API listens on the network. Refused today, whatever it says: the API keeps to its socket until the transports carry TLS. |
 | body | `cache_snapshot_minutes` | integer | no | How often the answer cache is written to disk, in minutes, so a restart starts warm. 0 to 1440, and 15 by default. 0 turns the snapshot off and deletes the file. |
@@ -2108,6 +2114,12 @@ What a new token is asked for.
 
 | Field | Type | Required | Description |
 | --- | --- | --- | --- |
+| `acme_challenge` | string | no | How the authority checks that the names are yours: `"http-01"`, on port 80 of `acme_http_listen`, or `"tls-alpn-01"`, on the TLS listeners. The default is `"http-01"`. |
+| `acme_contact` | array of string | no | The `mailto:` addresses of the account at the authority. Empty by default. |
+| `acme_directory` | string | no | The ACME authority: `"letsencrypt"`, `"letsencrypt-staging"`, or the `https://` URL of a directory. The default is `"letsencrypt"`. |
+| `acme_http_listen` | array of string | no | Where to answer the HTTP-01 challenge, on TCP for every entry. An address with a port after it, or without one to default to 80. The rules of `tls_listen` apply, and an address and port of another TCP listener cannot also be here. Empty by default, and `"http-01"` needs one. |
+| `acme_names` | array of string | no | The names on the certificate that the server gets and renews from an ACME authority, such as Let's Encrypt. A host name per entry, up to 100. An IP address, a wildcard and a name written twice are refused. Empty by default, which turns ACME off. A non-empty list cannot go with `tls_certificate_file`, and it needs `acme_terms_agreed` and a TLS listener. |
+| `acme_terms_agreed` | boolean | no | Whether you read the terms of the authority and agree to them. `false` by default, and a non-empty `acme_names` needs `true`. |
 | `allow_recursion` | array of string | no | Which clients this server resolves for. An address or a subnet per entry, and a query from anywhere else is answered REFUSED. The default is loopback and the private ranges. An empty list resolves for nobody, which is a server that answers its own zones alone. |
 | `api_listen` | string | no | Where the management API listens on the network. Refused today, whatever it says: the API keeps to its socket until the transports carry TLS. |
 | `cache_snapshot_minutes` | integer | no | How often the answer cache is written to disk, in minutes, so a restart starts warm. 0 to 1440, and 15 by default. 0 turns the snapshot off and deletes the file. |

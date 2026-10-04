@@ -120,6 +120,44 @@ const NODE: &str = r#"#: node.toml - what this machine does.
 
 # tls_listen = []
 
+#: The names on a certificate that the server gets and renews by itself from
+#: an ACME authority, such as Let's Encrypt, in place of the two files above.
+#: A host name per entry, up to 100. An IP address, a wildcard and a name
+#: written twice are refused. Empty by default, which turns ACME off.
+#:
+#: A name here cannot go with tls_certificate_file, because one certificate
+#: serves every name. It needs an encrypted listener above or below, and
+#: acme_terms_agreed = true. Try acme_directory = "letsencrypt-staging" first:
+#: its limits are higher, and a phone does not trust what it issues.
+
+# acme_names = []
+
+#: The ACME authority: "letsencrypt", "letsencrypt-staging", or the https://
+#: URL of a directory, such as one of step-ca on your own network.
+
+# acme_directory = "letsencrypt"
+
+#: Whether you read the terms of the authority and agree to them. Only you can
+#: agree, so the server orders nothing until this is true.
+
+# acme_terms_agreed = false
+
+#: Optional mailto: addresses for the account at the authority.
+
+# acme_contact = []
+
+#: How the authority checks that the names are yours. "http-01" asks on port 80
+#: of acme_http_listen. "tls-alpn-01" asks on port 443 over TLS, which
+#: tls_listen or https_listen answers.
+
+# acme_challenge = "http-01"
+
+#: Where to answer the http-01 challenge, on TCP for every entry. An address
+#: with a port after it, or without one to use 80. The rules of tls_listen
+#: apply, and an address and port another listener names is refused.
+
+# acme_http_listen = []
+
 #: Where to answer DNS over HTTPS, on TCP for every entry, with the certificate
 #: above. An address with a port after it, or without one to use 443. Browsers
 #: and the Apple platforms ask for a URL, https://<host><http_path>, rather than
@@ -1417,9 +1455,9 @@ mod tests {
         // added to a raw type and left `None` in `From` never reaches the text,
         // so it matches a file that never documents it. Counting the settings
         // makes adding one a deliberate act. Update the numbers when you do.
-        // `tls_certificate_file` and `tls_private_key_file` are not among the 26, for the reason
+        // `tls_certificate_file` and `tls_private_key_file` are not among the 32, for the reason
         // `root_hints` gives below: they have no default, so the file names them in prose.
-        assert_eq!(keys(&uncomment(ConfigFile::Node.default_text())).len(), 26);
+        assert_eq!(keys(&uncomment(ConfigFile::Node.default_text())).len(), 32);
         // `root_hints` is not among the 41. Its default is the list built into the server, which
         // has no spelling in the file, so the file documents it in prose and `From` leaves it out.
         // That is the blind spot above, taken on purpose, and the manual's row for it is held by

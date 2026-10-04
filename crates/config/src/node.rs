@@ -119,6 +119,8 @@ pub struct Node {
     listen: Vec<SocketAddr>,
     tls_listen: Vec<SocketAddr>,
     tls_files: Option<TlsFiles>,
+    acme_settings: crate::certificate::AcmeSettings,
+    acme: Option<crate::certificate::Acme>,
     https_listen: Vec<SocketAddr>,
     http_listen: Vec<SocketAddr>,
     http_socket: bool,
@@ -200,13 +202,30 @@ impl Node {
     }
 
     /// The files of the certificate that DNS over TLS presents, or `None` where the file names
-    /// none. Never `None` while [`Node::tls_listen`] holds an address.
+    /// none.
     pub fn tls_files(&self) -> Option<&TlsFiles> {
         self.tls_files.as_ref()
     }
 
+    /// The ACME entries, where `acme_names` names a name and every rule between the entries holds.
+    pub fn acme(&self) -> Option<&crate::certificate::Acme> {
+        self.acme.as_ref()
+    }
+
+    /// Where the certificate of the encrypted listeners comes from: the files, ACME, or neither.
+    /// Never both, and never neither while an encrypted listener holds an address
+    /// (`08-encrypted-transports/06-acme.md`).
+    pub fn certificate_source(&self) -> Option<crate::certificate::CertificateSource<'_>> {
+        use crate::certificate::CertificateSource;
+        match (&self.tls_files, &self.acme) {
+            (Some(files), _) => Some(CertificateSource::Files(files)),
+            (None, Some(acme)) => Some(CertificateSource::Acme(acme)),
+            (None, None) => None,
+        }
+    }
+
     /// The addresses that answer DNS over HTTPS (`08-encrypted-transports/02-doh.md`). Never
-    /// non-empty while [`Node::tls_files`] is `None`.
+    /// non-empty while [`Node::certificate_source`] is `None`.
     pub fn https_listen(&self) -> &[SocketAddr] {
         &self.https_listen
     }
@@ -237,13 +256,13 @@ impl Node {
     }
 
     /// The addresses that answer DNS over QUIC (`08-encrypted-transports/03-doq.md`). UDP alone,
-    /// and never non-empty while [`Node::tls_files`] is `None`.
+    /// and never non-empty while [`Node::certificate_source`] is `None`.
     pub fn quic_listen(&self) -> &[SocketAddr] {
         &self.quic_listen
     }
 
     /// The addresses that answer DNS over HTTPS on HTTP/3. UDP alone, and never non-empty while
-    /// [`Node::tls_files`] is `None`.
+    /// [`Node::certificate_source`] is `None`.
     pub fn http3_listen(&self) -> &[SocketAddr] {
         &self.http3_listen
     }
@@ -558,37 +577,52 @@ impl Node {
                 ));
             }
         };
-        if !tls_listen.is_empty() && tls_files.is_none() {
-            return Err(ConfigError::invalid(
-                file,
-                "tls_listen",
-                "names an address, and DNS over TLS needs a certificate. Name \
-                 tls_certificate_file and tls_private_key_file",
-            ));
-        }
-        if !https_listen.is_empty() && tls_files.is_none() {
-            return Err(ConfigError::invalid(
-                file,
-                "https_listen",
-                "names an address, and DNS over HTTPS needs a certificate. Name \
-                 tls_certificate_file and tls_private_key_file",
-            ));
-        }
-        if !quic_listen.is_empty() && tls_files.is_none() {
-            return Err(ConfigError::invalid(
-                file,
-                "quic_listen",
-                "names an address, and DNS over QUIC needs a certificate. Name \
-                 tls_certificate_file and tls_private_key_file",
-            ));
-        }
-        if !http3_listen.is_empty() && tls_files.is_none() {
-            return Err(ConfigError::invalid(
-                file,
-                "http3_listen",
-                "names an address, and DNS over HTTP/3 needs a certificate. Name \
-                 tls_certificate_file and tls_private_key_file",
-            ));
+        let acme_settings = crate::certificate::settings(
+            file,
+            crate::certificate::RawAcme {
+                names: raw.acme_names,
+                directory: raw.acme_directory,
+                terms_agreed: raw.acme_terms_agreed,
+                contact: raw.acme_contact,
+                challenge: raw.acme_challenge,
+                http_listen: raw.acme_http_listen,
+            },
+            &[
+                ("listen", &listen),
+                ("tls_listen", &tls_listen),
+                ("https_listen", &https_listen),
+                ("http_listen", &http_listen),
+            ],
+        )?;
+        let acme = crate::certificate::active(
+            file,
+            &acme_settings,
+            tls_files.as_ref(),
+            &crate::certificate::Listeners {
+                tls_over_tcp: !tls_listen.is_empty() || !https_listen.is_empty(),
+                any_tls: !tls_listen.is_empty()
+                    || !https_listen.is_empty()
+                    || !quic_listen.is_empty()
+                    || !http3_listen.is_empty(),
+            },
+        )?;
+        let certified = tls_files.is_some() || acme.is_some();
+        for (setting, addresses, protocol) in [
+            ("tls_listen", &tls_listen, "DNS over TLS"),
+            ("https_listen", &https_listen, "DNS over HTTPS"),
+            ("quic_listen", &quic_listen, "DNS over QUIC"),
+            ("http3_listen", &http3_listen, "DNS over HTTP/3"),
+        ] {
+            if !addresses.is_empty() && !certified {
+                return Err(ConfigError::invalid(
+                    file,
+                    setting,
+                    format!(
+                        "names an address, and {protocol} needs a certificate. Name \
+                         tls_certificate_file and tls_private_key_file, or acme_names"
+                    ),
+                ));
+            }
         }
 
         // An empty list is a decision and a missing line is not, the same rule the two
@@ -682,6 +716,27 @@ impl Node {
             }
         };
 
+        // The HTTP-01 listener and the two endpoints are TCP too, and one port serves one of them.
+        for (setting, endpoint) in [
+            ("metrics_listen", metrics_listen),
+            ("api_listen", api_listen),
+        ] {
+            if let Some(endpoint) = endpoint
+                && let Some(taken) = acme_settings
+                    .http_listen
+                    .iter()
+                    .find(|http| overlaps(**http, endpoint))
+            {
+                return Err(ConfigError::invalid(
+                    file,
+                    setting,
+                    format!(
+                        "{endpoint} is also in acme_http_listen as {taken}, and one address serves one of them"
+                    ),
+                ));
+            }
+        }
+
         let udp_workers = match raw.udp_workers {
             None => defaults.udp_workers,
             Some(n) => {
@@ -732,6 +787,8 @@ impl Node {
             listen,
             tls_listen,
             tls_files,
+            acme_settings,
+            acme,
             https_listen,
             http_listen,
             http_socket: raw.http_socket.unwrap_or(defaults.http_socket),
@@ -771,6 +828,8 @@ impl Default for Node {
             // No DNS over TLS until the operator names an address and a certificate.
             tls_listen: Vec::new(),
             tls_files: None,
+            acme_settings: crate::certificate::AcmeSettings::default(),
+            acme: None,
             https_listen: Vec::new(),
             http_listen: Vec::new(),
             http_socket: false,
@@ -1225,6 +1284,18 @@ impl From<&Node> for raw::Node {
                 .tls_files
                 .as_ref()
                 .map(|files| files.private_key.display().to_string()),
+            acme_names: Some(node.acme_settings.names.clone()),
+            acme_directory: Some(node.acme_settings.directory.clone()),
+            acme_terms_agreed: Some(node.acme_settings.terms_agreed),
+            acme_contact: Some(node.acme_settings.contact.clone()),
+            acme_challenge: Some(node.acme_settings.challenge.word().to_owned()),
+            acme_http_listen: Some(
+                node.acme_settings
+                    .http_listen
+                    .iter()
+                    .map(ToString::to_string)
+                    .collect(),
+            ),
             https_listen: Some(node.https_listen.iter().map(ToString::to_string).collect()),
             http_listen: Some(node.http_listen.iter().map(ToString::to_string).collect()),
             http_socket: Some(node.http_socket),
@@ -1382,6 +1453,164 @@ mod tests {
         assert_eq!(files.private_key(), Path::new("/etc/tadoru/tls/key.pem"));
         assert!(parse("").unwrap().tls_listen().is_empty());
         assert!(parse("").unwrap().tls_files().is_none());
+    }
+
+    /// The six ACME entries reach the checked type, with the names in lower case and without a
+    /// final dot, and the two directory names as their URLs.
+    #[test]
+    fn the_acme_entries_are_read() {
+        let node = parse(
+            r#"
+            tls_listen = ["192.168.1.2"]
+            acme_names = ["DNS.Example.net.", "doh.example.net"]
+            acme_directory = "letsencrypt-staging"
+            acme_terms_agreed = true
+            acme_contact = ["mailto:admin@example.net"]
+            acme_http_listen = ["192.168.1.2", "[2001:db8::2]:8080"]
+        "#,
+        )
+        .unwrap();
+        let acme = node.acme().unwrap();
+        assert_eq!(acme.names(), ["dns.example.net", "doh.example.net"]);
+        assert_eq!(acme.directory(), crate::certificate::LETSENCRYPT_STAGING);
+        assert_eq!(acme.contact(), ["mailto:admin@example.net"]);
+        assert_eq!(
+            acme.challenge(),
+            &crate::AcmeChallenge::Http01 {
+                listen: vec![
+                    "192.168.1.2:80".parse().unwrap(),
+                    "[2001:db8::2]:8080".parse().unwrap()
+                ]
+            }
+        );
+        assert!(matches!(
+            node.certificate_source(),
+            Some(crate::CertificateSource::Acme(_))
+        ));
+        assert!(node.tls_files().is_none());
+
+        let alpn = parse(
+            r#"
+            https_listen = ["192.168.1.2"]
+            acme_names = ["dns.example.net"]
+            acme_directory = "https://ca.home.lan/acme/directory"
+            acme_terms_agreed = true
+            acme_challenge = "tls-alpn-01"
+        "#,
+        )
+        .unwrap();
+        let acme = alpn.acme().unwrap();
+        assert_eq!(acme.directory(), "https://ca.home.lan/acme/directory");
+        assert_eq!(acme.challenge(), &crate::AcmeChallenge::TlsAlpn01);
+        assert_eq!(parse("").unwrap().acme(), None);
+        assert!(parse("").unwrap().certificate_source().is_none());
+
+        // The entries survive while ACME is off, so `config get` prints what the file says.
+        let off =
+            parse("acme_directory = \"letsencrypt-staging\"\nacme_challenge = \"tls-alpn-01\"")
+                .unwrap();
+        assert_eq!(off.acme(), None);
+        let text = toml::to_string(&raw::Node::from(&off)).unwrap();
+        assert_eq!(parse(&text).unwrap(), off, "{text}");
+        assert!(text.contains("letsencrypt-staging"), "{text}");
+    }
+
+    /// Each refusal of the ACME entries of `08-encrypted-transports/06-acme.md`, by the words its
+    /// message carries.
+    #[test]
+    fn what_the_acme_entries_refuse() {
+        let refused = |text: &str, words: &str| {
+            let error = parse(text).expect_err(text);
+            assert!(error.to_string().contains(words), "{text}: {error}");
+        };
+        let base = "tls_listen = [\"192.168.1.2\"]\nacme_terms_agreed = true\nacme_http_listen = [\"192.168.1.2\"]\n";
+        let names = |list: &str| format!("{base}acme_names = [{list}]\n");
+
+        refused(
+            &names(r#""dns.example.net", "DNS.Example.net.""#),
+            "named twice",
+        );
+        refused(&names(r#""192.168.1.2""#), "IP address");
+        refused(&names(r#""2001:db8::1""#), "IP address");
+        refused(&names(r#""*.example.net""#), "wildcard");
+        refused(&names(r#""dns_1.example.net""#), "not a host name");
+        refused(&names(r#""localhost""#), "not a host name");
+        refused(&names(r#""-a.example.net""#), "not a host name");
+        let many: Vec<String> = (0..101)
+            .map(|at| format!("\"n{at}.example.net\""))
+            .collect();
+        refused(&names(&many.join(", ")), "100 at most");
+
+        refused(
+            &format!("{}{CERTIFICATE}", names(r#""dns.example.net""#)),
+            "not both",
+        );
+        refused(
+            "tls_listen = [\"192.168.1.2\"]\nacme_names = [\"dns.example.net\"]\nacme_http_listen = [\"192.168.1.2\"]\n",
+            "acme_terms_agreed",
+        );
+        refused(
+            "acme_names = [\"dns.example.net\"]\nacme_terms_agreed = true\nacme_http_listen = [\"192.168.1.2\"]\n",
+            "no encrypted listener",
+        );
+        refused(
+            "tls_listen = [\"192.168.1.2\"]\nacme_names = [\"dns.example.net\"]\nacme_terms_agreed = true\n",
+            "acme_http_listen",
+        );
+        // TLS-ALPN-01 needs TCP, and the QUIC listeners use UDP.
+        refused(
+            "quic_listen = [\"192.168.1.2\"]\nhttp3_listen = [\"192.168.1.2\"]\nacme_names = [\"dns.example.net\"]\nacme_terms_agreed = true\nacme_challenge = \"tls-alpn-01\"\n",
+            "UDP",
+        );
+        refused(
+            &format!("{base}acme_challenge = \"dns-01\"\n"),
+            "not a challenge",
+        );
+        refused(
+            &format!("{base}acme_directory = \"http://ca.test/dir\"\n"),
+            "https://",
+        );
+        refused(&format!("{base}acme_directory = \"zerossl\"\n"), "https://");
+        refused(
+            &format!("{base}acme_contact = [\"admin@example.net\"]\n"),
+            "mailto:",
+        );
+        refused(
+            &format!("{base}acme_contact = [\"mailto:a@example.net\", \"mailto:a@example.net\"]\n"),
+            "named twice",
+        );
+        // The rules of tls_listen, and no address another TCP listener holds.
+        refused("acme_http_listen = [\"0.0.0.0\"]\n", "acme_http_listen");
+        refused(
+            "acme_http_listen = [\"192.168.1.2:0\"]\n",
+            "acme_http_listen",
+        );
+        refused(
+            "acme_http_listen = [\"dns.example.net\"]\n",
+            "is not an address",
+        );
+        refused(
+            "https_listen = [\"192.168.1.2:80\"]\nacme_http_listen = [\"192.168.1.2\"]\n",
+            "also in https_listen",
+        );
+        refused(
+            "acme_http_listen = [\"192.168.1.2\", \"192.168.1.2:80\"]\n",
+            "named twice",
+        );
+        refused(
+            "listen = [\"192.168.1.2:80\"]\nacme_http_listen = [\"192.168.1.2\"]\n",
+            "also in listen",
+        );
+        refused(
+            "metrics_listen = \"192.168.1.2:80\"\nacme_http_listen = [\"192.168.1.2\"]\n",
+            "also in acme_http_listen",
+        );
+        refused(
+            "api_listen = \"0.0.0.0:80\"\nacme_http_listen = [\"192.168.1.2\"]\n",
+            "also in acme_http_listen",
+        );
+        // A listener needs a certificate from one source or the other.
+        refused("tls_listen = [\"192.168.1.2\"]\n", "or acme_names");
     }
 
     /// Each refusal of the Configuration section of `08-encrypted-transports/01-dot.md`, by the
