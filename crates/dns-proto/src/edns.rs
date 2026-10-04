@@ -84,6 +84,16 @@ impl<'a> Edns<'a> {
         }
     }
 
+    /// The EDNS state of an OPT record from its CLASS and TTL fields, with no option. The reader of
+    /// [`Message::refusal_to`](crate::Message::refusal_to) reads no option.
+    pub(crate) fn from_fixed(payload_size: u16, metadata: u32) -> Self {
+        Self {
+            version: (metadata >> wire::VERSION_SHIFT) as u8,
+            dnssec_ok: metadata & wire::DNSSEC_OK != 0,
+            ..Self::new(payload_size)
+        }
+    }
+
     /// Read the OPT record starting at `start`.
     ///
     /// Returns the EDNS state and the offset just past the record.
