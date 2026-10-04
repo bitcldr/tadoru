@@ -7,6 +7,7 @@
 //! on this crate, and it does not depend on `server`. The binary wires the two together
 //! (`08-encrypted-transports/06-acme.md`).
 
+pub mod client;
 pub mod der;
 pub mod jws;
 pub mod order;

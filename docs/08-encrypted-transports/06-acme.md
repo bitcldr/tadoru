@@ -563,7 +563,7 @@ after. It brings wildcard names and the client name of `01-dot.md`.
       leaves. The fuzz workflow and `AGENTS.md` list it.
 - [x] `order.rs`: the machine, with a test per status move of RFC 8555 section 7.1.6, and a test
       that a forbidden move ends the order. A fuzz target, `order_step`, feeds it any answer.
-- [ ] `client.rs`: the HTTPS request, the nonce, the `badNonce` retry and the `User-Agent`. A test
+- [x] `client.rs`: the HTTPS request, the nonce, the `badNonce` retry and the `User-Agent`. A test
       runs it against a canned authority in the test process, as `fetch.rs` tests do.
 - [ ] `node.toml` reads the six entries of the Configuration section, with a test per refusal.
       A test holds that `DNS.Example.` and `dns.example` are duplicates, and a test refuses
