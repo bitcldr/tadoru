@@ -409,6 +409,36 @@ mod tests {
         listener.abort();
     }
 
+    /// An answer over DoT to a query with an OPT record is padded to a block of 468 octets, with
+    /// the padding option last in its OPT record (`08-encrypted-transports/05-padding.md`).
+    #[tokio::test]
+    async fn an_answer_over_tls_is_padded() {
+        let (address, listener) = listening(DnsService::new().with_zones(zones()));
+        let connector = tokio_rustls::TlsConnector::from(client_config(&[b"dot"]));
+        let socket = TcpStream::connect(address).await.unwrap();
+        let mut stream = connector.connect(server_name(), socket).await.unwrap();
+
+        let mut query = query_bytes(0x4242, b"\x07example\x04test\x00");
+        query[10..12].copy_from_slice(&1u16.to_be_bytes());
+        query.extend_from_slice(&[0, 0, 41, 0x04, 0xd0, 0, 0, 0, 0, 0, 0]);
+        write_message(&mut stream, &query).await.unwrap();
+        let answer = tokio::time::timeout(Duration::from_secs(5), read_message(&mut stream))
+            .await
+            .expect("the TLS connection was answered")
+            .unwrap();
+        assert_eq!(answer.len(), 468);
+        let answer = Message::parse(&answer).unwrap();
+        assert_eq!(answer.answers.len(), 1, "the zone answered");
+        let codes: Vec<u16> = answer
+            .edns
+            .iter()
+            .flat_map(|edns| edns.options())
+            .map(|(code, _)| code)
+            .collect();
+        assert_eq!(codes, [dns_proto::PADDING]);
+        listener.abort();
+    }
+
     /// Each reason of `dns_tls_handshake_failures_total` comes from the failure it names: a
     /// client that sends nothing is `timeout`, a plain DNS message is `protocol`, and a client
     /// that closes after half a ClientHello is `eof`.
