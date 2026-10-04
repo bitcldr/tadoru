@@ -6,3 +6,5 @@
 //! the requests, answers the challenges, and writes `pki/acme/`. Nothing on the query path depends
 //! on this crate, and it does not depend on `server`. The binary wires the two together
 //! (`08-encrypted-transports/06-acme.md`).
+
+pub mod jws;
