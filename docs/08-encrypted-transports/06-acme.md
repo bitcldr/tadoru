@@ -436,10 +436,17 @@ that port. Two owners of one port collide.
 pub enum Step {
     Send(Request),
     Wait { until: Duration, then: Request },
+    Respond { challenge: Challenge, then: Request },
     Issued(Issued),
     Failed(Problem),
 }
 ```
+
+`Respond` came with the code. The responder must hold the key authorization before the authority
+checks it, so the machine names the challenge to serve and the request that starts the check. The
+task puts the challenge in the table of `responder.rs` or of TLS-ALPN-01, then sends the request.
+The machine also refuses a token that is not base64url, and an authorization for a name that the
+order did not ask for.
 
 The states follow the flow of RFC 8555 section 7: directory, nonce, account, order, authorizations,
 challenges, finalize, poll, download. The machine reads JSON with `serde_json` into raw types, and
@@ -467,7 +474,9 @@ because a homelab can run its own authority, such as step-ca.
 
 The chain is the default one the authority returns. Alternate chains in `Link` header fields are
 ignored. A leaf that does not match the certificate key, or whose names differ from the order, is a
-failed order and is never stored.
+failed order and is never stored. The machine checks only that the download is a PEM chain. The
+check of the leaf against the key and the names is part of the `store.rs` task, which reads the
+chain before it writes it.
 
 ### When the server renews
 
@@ -552,7 +561,7 @@ after. It brings wildcard names and the client name of `01-dot.md`.
       tests verify each signature with ring, so the check does not rest on `openssl` alone.
 - [x] A fuzz target, `certificate_read`, over the DER reader of `der.rs`, with seeds from real
       leaves. The fuzz workflow and `AGENTS.md` list it.
-- [ ] `order.rs`: the machine, with a test per status move of RFC 8555 section 7.1.6, and a test
+- [x] `order.rs`: the machine, with a test per status move of RFC 8555 section 7.1.6, and a test
       that a forbidden move ends the order. A fuzz target, `order_step`, feeds it any answer.
 - [ ] `client.rs`: the HTTPS request, the nonce, the `badNonce` retry and the `User-Agent`. A test
       runs it against a canned authority in the test process, as `fetch.rs` tests do.
@@ -583,7 +592,8 @@ after. It brings wildcard names and the client name of `01-dot.md`.
       send an upper case SNI name, no SNI, an IP address as SNI, and a malformed SNI name. Only
       the first gets the challenge certificate (needs `tls.rs` from file 01).
 - [ ] `store.rs`: the layout, the modes and the `current` write. A test holds the modes, and a test
-      holds that a crash before `current` leaves the old certificate serving.
+      holds that a crash before `current` leaves the old certificate serving. A test holds that a
+      leaf whose key or names differ from the order is never stored.
 - [ ] `task.rs`: the renewal time, ARI, the backoff and the clock gate. Tests run on a paused tokio
       clock with a canned authority.
 - [ ] The health states and the two metrics.

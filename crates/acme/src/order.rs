@@ -1,0 +1,1351 @@
+//! The order machine: one ACME order from the directory to the certificate (RFC 8555 section 7).
+//!
+//! It takes one answer of the authority and returns the next step. It never touches a socket or a
+//! clock, so a test drives it with canned answers, and a fuzz target with any answers. The task
+//! sends each request, waits each wait, and holds the time limits of the whole order.
+//!
+//! The steps follow the flow of section 7: the directory, a nonce, the account, the order, each
+//! authorization and its challenge, the finalize call, and the download. Each status that the
+//! authority reports is checked against the moves of section 7.1.6, and a move the RFC does not
+//! allow ends the order.
+
+use std::time::Duration;
+
+use serde::Deserialize;
+use serde_json::json;
+
+use crate::der::{self, CertificateKey};
+use crate::jws::{self, AccountKey, Signer};
+
+/// How often a request is sent again after a `badNonce` answer (RFC 8555 section 6.5). The fourth
+/// `badNonce` ends the order.
+const BAD_NONCE_RETRIES: u8 = 3;
+
+/// The longest wait that a `Retry-After` asks for inside one order. A longer one counts as this.
+const MAX_POLL_WAIT: Duration = Duration::from_secs(60);
+
+/// The waits of a poll without a `Retry-After`, in order. The last one repeats.
+const POLL_WAITS: [Duration; 4] = [
+    Duration::from_secs(2),
+    Duration::from_secs(4),
+    Duration::from_secs(8),
+    Duration::from_secs(16),
+];
+
+/// The problem type of an answer that refuses a nonce.
+const BAD_NONCE: &str = "urn:ietf:params:acme:error:badNonce";
+
+/// The problem type of a key that has no account yet (RFC 8555 section 7.3.1).
+const ACCOUNT_DOES_NOT_EXIST: &str = "urn:ietf:params:acme:error:accountDoesNotExist";
+
+/// The challenge this node answers.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ChallengeKind {
+    /// HTTP-01, on port 80 (RFC 8555 section 8.3).
+    Http01,
+    /// TLS-ALPN-01, on port 443 (RFC 8737).
+    TlsAlpn01,
+}
+
+impl ChallengeKind {
+    /// The name of the challenge in an authorization.
+    pub fn wire(self) -> &'static str {
+        match self {
+            Self::Http01 => "http-01",
+            Self::TlsAlpn01 => "tls-alpn-01",
+        }
+    }
+}
+
+/// What one order asks for.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Plan {
+    /// The URL of the directory.
+    pub directory: String,
+    /// The names of the certificate, in lower case and without a final dot.
+    pub names: Vec<String>,
+    /// The `mailto:` addresses of the account.
+    pub contact: Vec<String>,
+    /// The challenge this node answers.
+    pub challenge: ChallengeKind,
+    /// The certificate ID of the certificate this order replaces (RFC 9773 section 5).
+    pub replaces: Option<String>,
+}
+
+/// The method of a request.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Method {
+    /// The directory.
+    Get,
+    /// A fresh nonce (RFC 8555 section 7.2).
+    Head,
+    /// Every other request, with a JWS body of type `application/jose+json`.
+    Post,
+}
+
+/// One request to the authority.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Request {
+    pub method: Method,
+    pub url: String,
+    /// The JWS of a POST, and nothing for a GET or a HEAD.
+    pub body: Option<String>,
+}
+
+/// One answer of the authority, as the task read it.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Answer {
+    /// The HTTP status code.
+    pub status: u16,
+    /// The `Replay-Nonce` header field.
+    pub nonce: Option<String>,
+    /// The `Location` header field.
+    pub location: Option<String>,
+    /// The `Retry-After` header field, as a wait.
+    pub retry_after: Option<Duration>,
+    /// The body.
+    pub body: Vec<u8>,
+}
+
+/// A challenge that the node must answer before the authority checks it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Challenge {
+    pub kind: ChallengeKind,
+    /// The name the authority checks.
+    pub name: String,
+    /// The token, which holds base64url characters alone (RFC 8555 section 8.3).
+    pub token: String,
+    /// The token, a period, and the thumbprint of the account key (RFC 8555 section 8.1).
+    pub key_authorization: String,
+}
+
+/// The certificate an order issued.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Issued {
+    /// The chain, in PEM, leaf first, as the authority returned it.
+    pub chain: Vec<u8>,
+    /// The URL of the order.
+    pub order: String,
+    /// The URL of the account, which the next order uses as `kid`.
+    pub account: String,
+}
+
+/// Why an order ended without a certificate.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Problem {
+    /// The step the order was at, for the warning in the log.
+    pub step: &'static str,
+    /// The problem type, such as `urn:ietf:params:acme:error:rateLimited`, or a type of this
+    /// client for a failure the authority did not name.
+    pub kind: String,
+    /// The detail text.
+    pub detail: String,
+    /// The `Retry-After` of the answer, where one came with the problem.
+    pub retry_after: Option<Duration>,
+}
+
+impl Problem {
+    /// The problem type of a rate limit, which the task waits out (RFC 8555 section 6.7).
+    pub const RATE_LIMITED: &'static str = "urn:ietf:params:acme:error:rateLimited";
+    /// The type of a failure that this client found, rather than one the authority reported.
+    pub const CLIENT: &'static str = "tadoru:acme:client";
+
+    fn client(step: &'static str, detail: impl Into<String>) -> Self {
+        Self {
+            step,
+            kind: Self::CLIENT.to_owned(),
+            detail: detail.into(),
+            retry_after: None,
+        }
+    }
+}
+
+/// What the task does next.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Step {
+    /// Send this request, and hand its answer to [`Order::step`].
+    Send(Request),
+    /// Wait this long, then send the request.
+    Wait { until: Duration, then: Request },
+    /// Serve this challenge, then send the request that asks the authority to check it.
+    Respond { challenge: Challenge, then: Request },
+    /// The order issued a certificate.
+    Issued(Issued),
+    /// The order ended without one.
+    Failed(Problem),
+}
+
+/// The status of an order (RFC 8555 section 7.1.6).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum OrderStatus {
+    Pending,
+    Ready,
+    Processing,
+    Valid,
+    Invalid,
+}
+
+impl OrderStatus {
+    /// Whether an order can move from `self` to `next`. A status can stay as it is while the
+    /// client polls (RFC 8555 section 7.1.6, figure 3).
+    pub fn may_become(self, next: Self) -> bool {
+        use OrderStatus::*;
+        self == next
+            || matches!(
+                (self, next),
+                (Pending, Ready | Invalid)
+                    | (Ready, Processing | Invalid)
+                    | (Processing, Valid | Invalid)
+            )
+    }
+}
+
+/// The status of an authorization (RFC 8555 section 7.1.6).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum AuthorizationStatus {
+    Pending,
+    Valid,
+    Invalid,
+    Deactivated,
+    Expired,
+    Revoked,
+}
+
+impl AuthorizationStatus {
+    /// Whether an authorization can move from `self` to `next` (RFC 8555 section 7.1.6, figure 2).
+    pub fn may_become(self, next: Self) -> bool {
+        use AuthorizationStatus::*;
+        self == next
+            || matches!(
+                (self, next),
+                (Pending, Valid | Invalid) | (Valid, Deactivated | Expired | Revoked)
+            )
+    }
+}
+
+/// The directory object (RFC 8555 section 7.1.1).
+#[derive(Debug, Clone, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct Directory {
+    new_nonce: String,
+    new_account: String,
+    new_order: String,
+    #[serde(default)]
+    meta: Meta,
+}
+
+#[derive(Debug, Clone, Default, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct Meta {
+    #[serde(default)]
+    external_account_required: bool,
+}
+
+/// An order object (RFC 8555 section 7.1.3).
+#[derive(Debug, Clone, Deserialize)]
+struct OrderObject {
+    status: OrderStatus,
+    #[serde(default)]
+    authorizations: Vec<String>,
+    #[serde(default)]
+    finalize: Option<String>,
+    #[serde(default)]
+    certificate: Option<String>,
+    #[serde(default)]
+    error: Option<ProblemDocument>,
+}
+
+/// An authorization object (RFC 8555 section 7.1.4).
+#[derive(Debug, Clone, Deserialize)]
+struct AuthorizationObject {
+    status: AuthorizationStatus,
+    identifier: Identifier,
+    #[serde(default)]
+    challenges: Vec<ChallengeObject>,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+struct Identifier {
+    value: String,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+struct ChallengeObject {
+    #[serde(rename = "type")]
+    kind: String,
+    url: String,
+    #[serde(default)]
+    token: Option<String>,
+    #[serde(default)]
+    error: Option<ProblemDocument>,
+}
+
+/// A problem document (RFC 8555 section 6.7, RFC 7807).
+#[derive(Debug, Clone, Deserialize)]
+struct ProblemDocument {
+    #[serde(rename = "type", default)]
+    kind: Option<String>,
+    #[serde(default)]
+    detail: Option<String>,
+}
+
+/// Where the machine is, and what the next answer is for.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Stage {
+    Directory,
+    Nonce,
+    FindAccount,
+    NewAccount,
+    NewOrder,
+    Authorization(usize),
+    Challenge(usize),
+    PollAuthorization(usize),
+    PollOrder,
+    Finalize,
+    Download,
+    Done,
+}
+
+impl Stage {
+    fn name(self) -> &'static str {
+        match self {
+            Self::Directory => "directory",
+            Self::Nonce => "nonce",
+            Self::FindAccount | Self::NewAccount => "account",
+            Self::NewOrder => "order",
+            Self::Authorization(_) | Self::PollAuthorization(_) => "authorization",
+            Self::Challenge(_) => "challenge",
+            Self::PollOrder => "order",
+            Self::Finalize => "finalize",
+            Self::Download => "download",
+            Self::Done => "done",
+        }
+    }
+}
+
+/// A POST the machine signed, kept so that a `badNonce` answer can sign it again.
+#[derive(Debug, Clone)]
+struct Post {
+    url: String,
+    payload: Vec<u8>,
+    by_key: bool,
+}
+
+/// One order, from the directory to the certificate.
+#[derive(Debug)]
+pub struct Order<'a> {
+    plan: Plan,
+    account_key: &'a AccountKey,
+    certificate_key: &'a CertificateKey,
+    stage: Stage,
+    directory: Option<Directory>,
+    nonce: Option<String>,
+    /// The POST that waits for a nonce, or that a `badNonce` answer sends again.
+    post: Option<(Stage, Post)>,
+    bad_nonces: u8,
+    polls: usize,
+    account: Option<String>,
+    order: Option<String>,
+    order_status: Option<OrderStatus>,
+    authorizations: Vec<String>,
+    authorization_status: Vec<Option<AuthorizationStatus>>,
+    finalize: Option<String>,
+}
+
+impl<'a> Order<'a> {
+    /// An order of `plan`, signed by `account_key`, for a certificate of `certificate_key`.
+    pub fn new(
+        plan: Plan,
+        account_key: &'a AccountKey,
+        certificate_key: &'a CertificateKey,
+    ) -> Self {
+        Self {
+            plan,
+            account_key,
+            certificate_key,
+            stage: Stage::Directory,
+            directory: None,
+            nonce: None,
+            post: None,
+            bad_nonces: 0,
+            polls: 0,
+            account: None,
+            order: None,
+            order_status: None,
+            authorizations: Vec::new(),
+            authorization_status: Vec::new(),
+            finalize: None,
+        }
+    }
+
+    /// The first step: read the directory. A second call starts the order over, with nothing kept
+    /// from the first.
+    pub fn start(&mut self) -> Step {
+        *self = Self::new(self.plan.clone(), self.account_key, self.certificate_key);
+        Step::Send(Request {
+            method: Method::Get,
+            url: self.plan.directory.clone(),
+            body: None,
+        })
+    }
+
+    /// The step after `answer`, which answers the last request the machine asked for.
+    pub fn step(&mut self, answer: &Answer) -> Step {
+        if let Some(nonce) = &answer.nonce {
+            self.nonce = Some(nonce.clone());
+        }
+        let stage = self.stage;
+        let step = match stage {
+            Stage::Done => Err(Problem::client("done", "the order already ended")),
+            Stage::Directory => self.on_directory(answer),
+            Stage::Nonce => self.on_nonce(answer),
+            _ if !(200..300).contains(&answer.status) => self.on_error(stage, answer),
+            Stage::FindAccount | Stage::NewAccount => self.on_account(answer),
+            Stage::NewOrder => self.on_order(answer),
+            Stage::Authorization(index) | Stage::PollAuthorization(index) => {
+                self.on_authorization(index, answer)
+            }
+            Stage::Challenge(index) => self.on_challenge(index, answer),
+            Stage::PollOrder | Stage::Finalize => self.on_order_status(answer),
+            Stage::Download => self.on_download(answer),
+        };
+        match step {
+            Ok(step) => {
+                if matches!(step, Step::Issued(_) | Step::Failed(_)) {
+                    self.stage = Stage::Done;
+                }
+                step
+            }
+            Err(problem) => {
+                self.stage = Stage::Done;
+                Step::Failed(problem)
+            }
+        }
+    }
+
+    fn directory(&self) -> Result<&Directory, Problem> {
+        self.directory
+            .as_ref()
+            .ok_or_else(|| Problem::client(self.stage.name(), "no directory was read"))
+    }
+
+    fn on_directory(&mut self, answer: &Answer) -> Result<Step, Problem> {
+        if answer.status != 200 {
+            return Err(Problem::client(
+                "directory",
+                format!("the directory answered HTTP {}", answer.status),
+            ));
+        }
+        let directory: Directory = read(&answer.body, "directory")?;
+        if directory.meta.external_account_required {
+            return Err(Problem::client(
+                "directory",
+                format!(
+                    "{} requires external account binding, which this server does not support",
+                    self.plan.directory
+                ),
+            ));
+        }
+        self.directory = Some(directory);
+        let payload = json!({ "onlyReturnExisting": true }).to_string();
+        self.post(
+            Stage::FindAccount,
+            self.directory()?.new_account.clone(),
+            payload.into_bytes(),
+            true,
+        )
+    }
+
+    fn on_nonce(&mut self, answer: &Answer) -> Result<Step, Problem> {
+        if answer.nonce.is_none() {
+            return Err(Problem::client(
+                "nonce",
+                "the authority sent no Replay-Nonce",
+            ));
+        }
+        let (stage, post) = self
+            .post
+            .take()
+            .ok_or_else(|| Problem::client("nonce", "no request waits for a nonce"))?;
+        self.post(stage, post.url, post.payload, post.by_key)
+    }
+
+    /// An answer that is not a success: `badNonce` sends the request again, a missing account
+    /// creates it, and anything else ends the order.
+    fn on_error(&mut self, stage: Stage, answer: &Answer) -> Result<Step, Problem> {
+        let document: Option<ProblemDocument> = serde_json::from_slice(&answer.body).ok();
+        let kind = document
+            .as_ref()
+            .and_then(|document| document.kind.clone())
+            .unwrap_or_else(|| format!("http:{}", answer.status));
+        let detail = document
+            .and_then(|document| document.detail)
+            .unwrap_or_default();
+        if kind == BAD_NONCE && self.bad_nonces < BAD_NONCE_RETRIES {
+            self.bad_nonces += 1;
+            let (stage, post) = self
+                .post
+                .take()
+                .ok_or_else(|| Problem::client(stage.name(), "no request to send again"))?;
+            return self.post(stage, post.url, post.payload, post.by_key);
+        }
+        if stage == Stage::FindAccount && kind == ACCOUNT_DOES_NOT_EXIST {
+            let mut payload = json!({ "termsOfServiceAgreed": true });
+            if !self.plan.contact.is_empty() {
+                payload["contact"] = json!(self.plan.contact);
+            }
+            let url = self.directory()?.new_account.clone();
+            return self.post(
+                Stage::NewAccount,
+                url,
+                payload.to_string().into_bytes(),
+                true,
+            );
+        }
+        Err(Problem {
+            step: stage.name(),
+            kind,
+            detail,
+            retry_after: answer.retry_after,
+        })
+    }
+
+    fn on_account(&mut self, answer: &Answer) -> Result<Step, Problem> {
+        let account = answer
+            .location
+            .clone()
+            .ok_or_else(|| Problem::client("account", "the account answer has no Location"))?;
+        self.account = Some(account);
+        let identifiers: Vec<_> = self
+            .plan
+            .names
+            .iter()
+            .map(|name| json!({ "type": "dns", "value": name }))
+            .collect();
+        let mut payload = json!({ "identifiers": identifiers });
+        if let Some(replaces) = &self.plan.replaces {
+            payload["replaces"] = json!(replaces);
+        }
+        let url = self.directory()?.new_order.clone();
+        self.post(
+            Stage::NewOrder,
+            url,
+            payload.to_string().into_bytes(),
+            false,
+        )
+    }
+
+    fn on_order(&mut self, answer: &Answer) -> Result<Step, Problem> {
+        let order = answer
+            .location
+            .clone()
+            .ok_or_else(|| Problem::client("order", "the order answer has no Location"))?;
+        let object: OrderObject = read(&answer.body, "order")?;
+        if object.authorizations.len() != self.plan.names.len() {
+            return Err(Problem::client(
+                "order",
+                format!(
+                    "the order holds {} authorizations for {} names",
+                    object.authorizations.len(),
+                    self.plan.names.len()
+                ),
+            ));
+        }
+        self.order = Some(order);
+        self.authorization_status = vec![None; object.authorizations.len()];
+        self.authorizations = object.authorizations.clone();
+        self.finalize = object.finalize.clone();
+        self.observe_order(&object)?;
+        match object.status {
+            OrderStatus::Pending => self.read_authorization(0, None),
+            _ => self.after_authorizations(&object, answer),
+        }
+    }
+
+    /// Read authorization `index`, after `wait` where one is given, or go on past the last one.
+    fn read_authorization(
+        &mut self,
+        index: usize,
+        wait: Option<Duration>,
+    ) -> Result<Step, Problem> {
+        let Some(url) = self.authorizations.get(index).cloned() else {
+            let order = self.order_url()?;
+            self.polls = 0;
+            return self.post(Stage::PollOrder, order, Vec::new(), false);
+        };
+        let stage = match wait {
+            Some(_) => Stage::PollAuthorization(index),
+            None => Stage::Authorization(index),
+        };
+        let step = self.post(stage, url, Vec::new(), false)?;
+        Ok(match (wait, step) {
+            (Some(until), Step::Send(then)) => Step::Wait { until, then },
+            (_, step) => step,
+        })
+    }
+
+    fn on_authorization(&mut self, index: usize, answer: &Answer) -> Result<Step, Problem> {
+        let object: AuthorizationObject = read(&answer.body, "authorization")?;
+        let name = object.identifier.value.to_ascii_lowercase();
+        if !self.plan.names.contains(&name) {
+            return Err(Problem::client(
+                "authorization",
+                format!("an authorization for {name}, which the order did not ask for"),
+            ));
+        }
+        let seen = self
+            .authorization_status
+            .get_mut(index)
+            .ok_or_else(|| Problem::client("authorization", "an authorization out of range"))?;
+        if let Some(before) = *seen
+            && !before.may_become(object.status)
+        {
+            return Err(Problem::client(
+                "authorization",
+                format!(
+                    "an authorization moved from {before:?} to {:?}",
+                    object.status
+                ),
+            ));
+        }
+        *seen = Some(object.status);
+        match object.status {
+            AuthorizationStatus::Valid => {
+                self.polls = 0;
+                self.read_authorization(index + 1, None)
+            }
+            AuthorizationStatus::Pending if matches!(self.stage, Stage::PollAuthorization(_)) => {
+                let wait = self.poll_wait(answer);
+                self.read_authorization(index, Some(wait))
+            }
+            AuthorizationStatus::Pending => self.respond(index, &object),
+            status => {
+                let error = object
+                    .challenges
+                    .iter()
+                    .find(|challenge| challenge.kind == self.plan.challenge.wire())
+                    .and_then(|challenge| challenge.error.clone());
+                Err(Problem {
+                    step: "authorization",
+                    kind: error
+                        .as_ref()
+                        .and_then(|error| error.kind.clone())
+                        .unwrap_or_else(|| Problem::CLIENT.to_owned()),
+                    detail: error.and_then(|error| error.detail).unwrap_or_else(|| {
+                        format!(
+                            "the authorization of {} is {status:?}",
+                            object.identifier.value
+                        )
+                    }),
+                    retry_after: None,
+                })
+            }
+        }
+    }
+
+    /// Serve the challenge of a pending authorization, and ask the authority to check it.
+    fn respond(&mut self, index: usize, object: &AuthorizationObject) -> Result<Step, Problem> {
+        let name = object.identifier.value.to_ascii_lowercase();
+        let wanted = self.plan.challenge.wire();
+        let challenge = object
+            .challenges
+            .iter()
+            .find(|challenge| challenge.kind == wanted)
+            .ok_or_else(|| {
+                Problem::client(
+                    "authorization",
+                    format!("the authorization of {name} offers no {wanted}"),
+                )
+            })?;
+        let token = challenge.token.clone().unwrap_or_default();
+        if token.is_empty()
+            || !token
+                .bytes()
+                .all(|octet| octet.is_ascii_alphanumeric() || octet == b'-' || octet == b'_')
+        {
+            return Err(Problem::client(
+                "challenge",
+                format!("the challenge of {name} has a token that is not base64url"),
+            ));
+        }
+        let then = match self.post(
+            Stage::Challenge(index),
+            challenge.url.clone(),
+            b"{}".to_vec(),
+            false,
+        )? {
+            Step::Send(request) => request,
+            other => return Ok(other),
+        };
+        Ok(Step::Respond {
+            challenge: Challenge {
+                kind: self.plan.challenge,
+                name,
+                key_authorization: self.account_key.key_authorization(&token),
+                token,
+            },
+            then,
+        })
+    }
+
+    fn on_challenge(&mut self, index: usize, answer: &Answer) -> Result<Step, Problem> {
+        // The challenge answer says the check started. The authorization says how it ended.
+        self.polls = 0;
+        let wait = self.poll_wait(answer);
+        self.read_authorization(index, Some(wait))
+    }
+
+    fn on_order_status(&mut self, answer: &Answer) -> Result<Step, Problem> {
+        let object: OrderObject = read(&answer.body, "order")?;
+        self.observe_order(&object)?;
+        self.after_authorizations(&object, answer)
+    }
+
+    /// The order after its authorizations: finalize it when it is ready, poll it while it is
+    /// pending or processing, and download the certificate when it is valid.
+    fn after_authorizations(
+        &mut self,
+        object: &OrderObject,
+        answer: &Answer,
+    ) -> Result<Step, Problem> {
+        match object.status {
+            OrderStatus::Ready if self.stage != Stage::Finalize => {
+                let csr = der::csr(self.certificate_key, &self.plan.names)
+                    .map_err(|error| Problem::client("finalize", error.to_string()))?;
+                let payload = json!({ "csr": jws::base64url(&csr) }).to_string();
+                let url = object
+                    .finalize
+                    .clone()
+                    .or_else(|| self.finalize.clone())
+                    .ok_or_else(|| {
+                        Problem::client("finalize", "the order names no finalize URL")
+                    })?;
+                self.polls = 0;
+                self.post(Stage::Finalize, url, payload.into_bytes(), false)
+            }
+            OrderStatus::Valid => {
+                let url = object.certificate.clone().ok_or_else(|| {
+                    Problem::client("download", "a valid order names no certificate")
+                })?;
+                self.post(Stage::Download, url, Vec::new(), false)
+            }
+            OrderStatus::Invalid => {
+                let error = object.error.clone();
+                Err(Problem {
+                    step: self.stage.name(),
+                    kind: error
+                        .as_ref()
+                        .and_then(|error| error.kind.clone())
+                        .unwrap_or_else(|| Problem::CLIENT.to_owned()),
+                    detail: error
+                        .and_then(|error| error.detail)
+                        .unwrap_or_else(|| "the order is invalid".to_owned()),
+                    retry_after: None,
+                })
+            }
+            _ => {
+                let wait = self.poll_wait(answer);
+                let order = self.order_url()?;
+                let step = self.post(Stage::PollOrder, order, Vec::new(), false)?;
+                Ok(match step {
+                    Step::Send(then) => Step::Wait { until: wait, then },
+                    step => step,
+                })
+            }
+        }
+    }
+
+    fn on_download(&mut self, answer: &Answer) -> Result<Step, Problem> {
+        if !answer.body.starts_with(b"-----BEGIN CERTIFICATE-----") {
+            return Err(Problem::client(
+                "download",
+                "the certificate is not a PEM chain",
+            ));
+        }
+        Ok(Step::Issued(Issued {
+            chain: answer.body.clone(),
+            order: self.order_url()?,
+            account: self
+                .account
+                .clone()
+                .ok_or_else(|| Problem::client("download", "no account URL"))?,
+        }))
+    }
+
+    /// Record the status of the order, and end it where the move is one the RFC does not allow.
+    fn observe_order(&mut self, object: &OrderObject) -> Result<(), Problem> {
+        if let Some(before) = self.order_status
+            && !before.may_become(object.status)
+        {
+            return Err(Problem::client(
+                self.stage.name(),
+                format!("the order moved from {before:?} to {:?}", object.status),
+            ));
+        }
+        self.order_status = Some(object.status);
+        Ok(())
+    }
+
+    fn order_url(&self) -> Result<String, Problem> {
+        self.order
+            .clone()
+            .ok_or_else(|| Problem::client(self.stage.name(), "no order URL"))
+    }
+
+    /// The wait before the next poll: the `Retry-After` of the answer, at most a minute, or the
+    /// next of the fixed waits.
+    fn poll_wait(&mut self, answer: &Answer) -> Duration {
+        let fixed = POLL_WAITS[self.polls.min(POLL_WAITS.len() - 1)];
+        self.polls = self.polls.saturating_add(1);
+        answer
+            .retry_after
+            .map_or(fixed, |wait| wait.min(MAX_POLL_WAIT))
+    }
+
+    /// Sign a POST to `url` and send it, or fetch a nonce first where none is left. `by_key`
+    /// signs with the JWK, for the account requests, and otherwise with the account URL.
+    fn post(
+        &mut self,
+        stage: Stage,
+        url: String,
+        payload: Vec<u8>,
+        by_key: bool,
+    ) -> Result<Step, Problem> {
+        let post = Post {
+            url,
+            payload,
+            by_key,
+        };
+        let Some(nonce) = self.nonce.take() else {
+            let new_nonce = self.directory()?.new_nonce.clone();
+            self.post = Some((stage, post));
+            self.stage = Stage::Nonce;
+            return Ok(Step::Send(Request {
+                method: Method::Head,
+                url: new_nonce,
+                body: None,
+            }));
+        };
+        let account;
+        let signer = match post.by_key {
+            true => Signer::Jwk,
+            false => {
+                account = self
+                    .account
+                    .clone()
+                    .ok_or_else(|| Problem::client(stage.name(), "no account URL"))?;
+                Signer::Kid(&account)
+            }
+        };
+        let body = self
+            .account_key
+            .sign(&post.url, &nonce, signer, &post.payload)
+            .map_err(|error| Problem::client(stage.name(), error.to_string()))?;
+        let request = Request {
+            method: Method::Post,
+            url: post.url.clone(),
+            body: Some(body),
+        };
+        self.post = Some((stage, post));
+        self.stage = stage;
+        Ok(Step::Send(request))
+    }
+}
+
+/// `body` as the JSON object of `step`.
+fn read<T: for<'de> Deserialize<'de>>(body: &[u8], step: &'static str) -> Result<T, Problem> {
+    serde_json::from_slice(body)
+        .map_err(|error| Problem::client(step, format!("the {step} does not read: {error}")))
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
+mod tests {
+    use super::*;
+    use serde_json::Value;
+
+    const DIRECTORY: &str = "https://ca.test/dir";
+
+    fn plan() -> Plan {
+        Plan {
+            directory: DIRECTORY.to_owned(),
+            names: vec!["dns.example.net".to_owned()],
+            contact: vec!["mailto:admin@example.net".to_owned()],
+            challenge: ChallengeKind::Http01,
+            replaces: None,
+        }
+    }
+
+    fn keys() -> (AccountKey, CertificateKey) {
+        (
+            AccountKey::generate().unwrap().0,
+            CertificateKey::generate().unwrap().0,
+        )
+    }
+
+    /// An answer with this status and body, a fresh nonce, and no other header.
+    fn answer(status: u16, body: Value) -> Answer {
+        Answer {
+            status,
+            nonce: Some(format!("nonce-{status}-{}", body.to_string().len())),
+            location: None,
+            retry_after: None,
+            body: body.to_string().into_bytes(),
+        }
+    }
+
+    fn located(mut answer: Answer, location: &str) -> Answer {
+        answer.location = Some(location.to_owned());
+        answer
+    }
+
+    fn directory() -> Answer {
+        let mut answer = answer(
+            200,
+            serde_json::json!({
+                "newNonce": "https://ca.test/nonce",
+                "newAccount": "https://ca.test/account",
+                "newOrder": "https://ca.test/order",
+                "meta": { "termsOfService": "https://ca.test/terms" },
+            }),
+        );
+        answer.nonce = None;
+        answer
+    }
+
+    fn order_object(status: &str) -> Value {
+        serde_json::json!({
+            "status": status,
+            "authorizations": ["https://ca.test/authz/1"],
+            "finalize": "https://ca.test/order/1/finalize",
+            "certificate": "https://ca.test/cert/1",
+        })
+    }
+
+    fn authorization(status: &str) -> Value {
+        serde_json::json!({
+            "status": status,
+            "identifier": { "type": "dns", "value": "dns.example.net" },
+            "challenges": [
+                { "type": "tls-alpn-01", "url": "https://ca.test/chall/2", "token": "other" },
+                { "type": "http-01", "url": "https://ca.test/chall/1", "token": "token_1-A" },
+            ],
+        })
+    }
+
+    fn decode(text: &str) -> Vec<u8> {
+        const ALPHABET: &[u8] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_";
+        let (mut bits, mut count, mut out) = (0u32, 0, Vec::new());
+        for byte in text.bytes() {
+            bits = (bits << 6) | ALPHABET.iter().position(|letter| *letter == byte).unwrap() as u32;
+            count += 6;
+            if count >= 8 {
+                count -= 8;
+                out.push((bits >> count) as u8);
+            }
+        }
+        out
+    }
+
+    /// The URL, the protected header and the payload of a signed request.
+    fn opened(request: &Request) -> (String, Value, Vec<u8>) {
+        assert_eq!(request.method, Method::Post);
+        let body: Value = serde_json::from_str(request.body.as_ref().unwrap()).unwrap();
+        let header = serde_json::from_slice(&decode(body["protected"].as_str().unwrap())).unwrap();
+        (
+            request.url.clone(),
+            header,
+            decode(body["payload"].as_str().unwrap()),
+        )
+    }
+
+    fn sent(step: Step) -> Request {
+        match step {
+            Step::Send(request) => request,
+            other => panic!("expected a request, got {other:?}"),
+        }
+    }
+
+    /// An order that already holds an account, at the point where it reads its authorization.
+    fn at_authorization<'a>(order: &mut Order<'a>) -> Request {
+        assert_eq!(sent(order.start()).method, Method::Get);
+        assert_eq!(sent(order.step(&directory())).method, Method::Head);
+        sent(order.step(&answer(200, Value::Null)));
+        sent(order.step(&located(answer(200, Value::Null), "https://ca.test/acct/1")));
+        sent(order.step(&located(
+            answer(201, order_object("pending")),
+            "https://ca.test/order/1",
+        )))
+    }
+
+    /// A whole order of HTTP-01 against canned answers: directory, nonce, account lookup, a new
+    /// account, the order, the authorization, the challenge, finalize, a poll, and the download.
+    #[test]
+    fn a_whole_order_issues_a_certificate() {
+        let (account_key, certificate_key) = keys();
+        let mut order = Order::new(plan(), &account_key, &certificate_key);
+
+        let first = sent(order.start());
+        assert_eq!((first.method, first.url.as_str()), (Method::Get, DIRECTORY));
+        let nonce = sent(order.step(&directory()));
+        assert_eq!(
+            (nonce.method, nonce.url.as_str()),
+            (Method::Head, "https://ca.test/nonce")
+        );
+
+        let lookup = sent(order.step(&answer(200, Value::Null)));
+        let (url, header, payload) = opened(&lookup);
+        assert_eq!(url, "https://ca.test/account");
+        assert!(header.get("jwk").is_some() && header.get("kid").is_none());
+        assert_eq!(
+            serde_json::from_slice::<Value>(&payload).unwrap()["onlyReturnExisting"],
+            true
+        );
+
+        let missing = answer(
+            400,
+            serde_json::json!({ "type": ACCOUNT_DOES_NOT_EXIST, "detail": "no account" }),
+        );
+        let create = sent(order.step(&missing));
+        let (_, header, payload) = opened(&create);
+        assert_eq!(
+            header["nonce"],
+            missing.nonce.clone().unwrap(),
+            "the nonce of the error"
+        );
+        let payload: Value = serde_json::from_slice(&payload).unwrap();
+        assert_eq!(payload["termsOfServiceAgreed"], true);
+        assert_eq!(payload["contact"][0], "mailto:admin@example.net");
+
+        let new_order =
+            sent(order.step(&located(answer(201, Value::Null), "https://ca.test/acct/1")));
+        let (url, header, payload) = opened(&new_order);
+        assert_eq!(url, "https://ca.test/order");
+        assert_eq!(header["kid"], "https://ca.test/acct/1");
+        let payload: Value = serde_json::from_slice(&payload).unwrap();
+        assert_eq!(payload["identifiers"][0]["value"], "dns.example.net");
+        assert!(payload.get("replaces").is_none());
+
+        let read = sent(order.step(&located(
+            answer(201, order_object("pending")),
+            "https://ca.test/order/1",
+        )));
+        let (url, _, payload) = opened(&read);
+        assert_eq!(
+            (url.as_str(), payload.len()),
+            ("https://ca.test/authz/1", 0),
+            "POST-as-GET"
+        );
+
+        let Step::Respond { challenge, then } = order.step(&answer(200, authorization("pending")))
+        else {
+            panic!("the pending authorization asks for a response");
+        };
+        assert_eq!(challenge.kind, ChallengeKind::Http01);
+        assert_eq!(challenge.name, "dns.example.net");
+        assert_eq!(challenge.token, "token_1-A");
+        assert_eq!(
+            challenge.key_authorization,
+            account_key.key_authorization("token_1-A")
+        );
+        let (url, _, payload) = opened(&then);
+        assert_eq!(
+            (url.as_str(), payload.as_slice()),
+            ("https://ca.test/chall/1", &b"{}"[..])
+        );
+
+        let Step::Wait { until, then } =
+            order.step(&answer(200, serde_json::json!({ "status": "processing" })))
+        else {
+            panic!("the challenge started, so the authorization is polled");
+        };
+        assert_eq!(until, Duration::from_secs(2));
+        assert_eq!(then.url, "https://ca.test/authz/1");
+
+        let poll = sent(order.step(&answer(200, authorization("valid"))));
+        assert_eq!(poll.url, "https://ca.test/order/1");
+
+        let finalize = sent(order.step(&answer(200, order_object("ready"))));
+        let (url, _, payload) = opened(&finalize);
+        assert_eq!(url, "https://ca.test/order/1/finalize");
+        let csr = decode(
+            serde_json::from_slice::<Value>(&payload).unwrap()["csr"]
+                .as_str()
+                .unwrap(),
+        );
+        assert_eq!(csr.first(), Some(&0x30), "a DER SEQUENCE");
+
+        let mut processing = answer(200, order_object("processing"));
+        processing.retry_after = Some(Duration::from_secs(600));
+        let Step::Wait { until, then } = order.step(&processing) else {
+            panic!("a processing order is polled");
+        };
+        assert_eq!(
+            until, MAX_POLL_WAIT,
+            "a Retry-After past a minute counts as a minute"
+        );
+        assert_eq!(then.url, "https://ca.test/order/1");
+
+        let download = sent(order.step(&answer(200, order_object("valid"))));
+        assert_eq!(download.url, "https://ca.test/cert/1");
+
+        let mut chain = answer(200, Value::Null);
+        chain.body = b"-----BEGIN CERTIFICATE-----\nMIIB\n-----END CERTIFICATE-----\n".to_vec();
+        let Step::Issued(issued) = order.step(&chain) else {
+            panic!("the chain ends the order");
+        };
+        assert_eq!(issued.order, "https://ca.test/order/1");
+        assert_eq!(issued.account, "https://ca.test/acct/1");
+        assert_eq!(issued.chain, chain.body);
+        assert!(
+            matches!(order.step(&chain), Step::Failed(_)),
+            "an ended order stays ended"
+        );
+    }
+
+    /// Each move of RFC 8555 section 7.1.6 that the RFC allows, and none that it does not.
+    #[test]
+    fn the_status_moves_follow_rfc_8555() {
+        use OrderStatus as O;
+        let all = [O::Pending, O::Ready, O::Processing, O::Valid, O::Invalid];
+        let allowed = [
+            (O::Pending, O::Ready),
+            (O::Pending, O::Invalid),
+            (O::Ready, O::Processing),
+            (O::Ready, O::Invalid),
+            (O::Processing, O::Valid),
+            (O::Processing, O::Invalid),
+        ];
+        for from in all {
+            for to in all {
+                let expected = from == to || allowed.contains(&(from, to));
+                assert_eq!(from.may_become(to), expected, "order {from:?} to {to:?}");
+            }
+        }
+        use AuthorizationStatus as A;
+        let all = [
+            A::Pending,
+            A::Valid,
+            A::Invalid,
+            A::Deactivated,
+            A::Expired,
+            A::Revoked,
+        ];
+        let allowed = [
+            (A::Pending, A::Valid),
+            (A::Pending, A::Invalid),
+            (A::Valid, A::Deactivated),
+            (A::Valid, A::Expired),
+            (A::Valid, A::Revoked),
+        ];
+        for from in all {
+            for to in all {
+                let expected = from == to || allowed.contains(&(from, to));
+                assert_eq!(
+                    from.may_become(to),
+                    expected,
+                    "authorization {from:?} to {to:?}"
+                );
+            }
+        }
+    }
+
+    /// An order that was ready and then reads pending moved back, which the RFC does not allow,
+    /// so the order ends. An authorization that was valid and then reads pending ends it too.
+    #[test]
+    fn a_forbidden_move_ends_the_order() {
+        let (account_key, certificate_key) = keys();
+        let mut order = Order::new(plan(), &account_key, &certificate_key);
+        at_authorization(&mut order);
+        sent(order.step(&answer(200, authorization("valid"))));
+        sent(order.step(&answer(200, order_object("ready"))));
+        let Step::Failed(problem) = order.step(&answer(200, order_object("pending"))) else {
+            panic!("ready to pending is not a move");
+        };
+        assert_eq!(problem.kind, Problem::CLIENT);
+        assert!(
+            problem.detail.contains("Ready to Pending"),
+            "{}",
+            problem.detail
+        );
+
+        let mut order = Order::new(plan(), &account_key, &certificate_key);
+        at_authorization(&mut order);
+        let Step::Respond { .. } = order.step(&answer(200, authorization("pending"))) else {
+            panic!("a response");
+        };
+        let Step::Wait { .. } = order.step(&answer(200, Value::Null)) else {
+            panic!("a poll");
+        };
+        assert!(matches!(
+            order.step(&answer(200, authorization("valid"))),
+            Step::Send(_)
+        ));
+
+        let mut order = Order::new(plan(), &account_key, &certificate_key);
+        at_authorization(&mut order);
+        let Step::Respond { .. } = order.step(&answer(200, authorization("pending"))) else {
+            panic!("a response");
+        };
+        order.step(&answer(200, Value::Null));
+        let Step::Failed(problem) = order.step(&answer(200, authorization("revoked"))) else {
+            panic!("pending to revoked is not a move");
+        };
+        assert!(
+            problem.detail.contains("Pending to Revoked"),
+            "{}",
+            problem.detail
+        );
+    }
+
+    /// An invalid authorization ends the order with the error of its challenge.
+    #[test]
+    fn an_invalid_authorization_names_the_error_of_its_challenge() {
+        let (account_key, certificate_key) = keys();
+        let mut order = Order::new(plan(), &account_key, &certificate_key);
+        at_authorization(&mut order);
+        order.step(&answer(200, authorization("pending")));
+        order.step(&answer(200, Value::Null));
+        let mut invalid = authorization("invalid");
+        invalid["challenges"][1]["error"] = serde_json::json!({
+            "type": "urn:ietf:params:acme:error:connection",
+            "detail": "port 80 timed out",
+        });
+        let Step::Failed(problem) = order.step(&answer(200, invalid)) else {
+            panic!("an invalid authorization ends the order");
+        };
+        assert_eq!(problem.kind, "urn:ietf:params:acme:error:connection");
+        assert_eq!(problem.detail, "port 80 timed out");
+        assert_eq!(problem.step, "authorization");
+    }
+
+    /// A `badNonce` answer sends the same request again with its own nonce, three times. The
+    /// fourth ends the order.
+    #[test]
+    fn a_bad_nonce_is_sent_again_three_times() {
+        let (account_key, certificate_key) = keys();
+        let mut order = Order::new(plan(), &account_key, &certificate_key);
+        let read = at_authorization(&mut order);
+        let (url, _, payload) = opened(&read);
+        for attempt in 0..3 {
+            let mut bad = answer(400, serde_json::json!({ "type": BAD_NONCE }));
+            bad.nonce = Some(format!("fresh-{attempt}"));
+            let again = sent(order.step(&bad));
+            let (again_url, header, again_payload) = opened(&again);
+            assert_eq!((again_url, again_payload), (url.clone(), payload.clone()));
+            assert_eq!(header["nonce"], format!("fresh-{attempt}"));
+        }
+        let Step::Failed(problem) =
+            order.step(&answer(400, serde_json::json!({ "type": BAD_NONCE })))
+        else {
+            panic!("the fourth badNonce ends the order");
+        };
+        assert_eq!(problem.kind, BAD_NONCE);
+    }
+
+    /// A rate limit ends the order with its `Retry-After`, which the task waits out.
+    #[test]
+    fn a_rate_limit_carries_its_retry_after() {
+        let (account_key, certificate_key) = keys();
+        let mut order = Order::new(plan(), &account_key, &certificate_key);
+        order.start();
+        order.step(&directory());
+        order.step(&answer(200, Value::Null));
+        order.step(&located(answer(200, Value::Null), "https://ca.test/acct/1"));
+        let mut limited = answer(
+            429,
+            serde_json::json!({ "type": Problem::RATE_LIMITED, "detail": "too many certificates" }),
+        );
+        limited.retry_after = Some(Duration::from_secs(3600));
+        let Step::Failed(problem) = order.step(&limited) else {
+            panic!("a rate limit ends the order");
+        };
+        assert_eq!(problem.kind, Problem::RATE_LIMITED);
+        assert_eq!(problem.retry_after, Some(Duration::from_secs(3600)));
+        assert_eq!(problem.step, "order");
+    }
+
+    /// An order that replaces a certificate names it, as RFC 9773 section 5 asks.
+    #[test]
+    fn a_renewal_names_what_it_replaces() {
+        let (account_key, certificate_key) = keys();
+        let plan = Plan {
+            replaces: Some("aYhba4dGQEHhs3uEe6CuLN4ByNQ.AIdlQyE".to_owned()),
+            ..plan()
+        };
+        let mut order = Order::new(plan, &account_key, &certificate_key);
+        order.start();
+        order.step(&directory());
+        order.step(&answer(200, Value::Null));
+        let new_order =
+            sent(order.step(&located(answer(200, Value::Null), "https://ca.test/acct/1")));
+        let (_, _, payload) = opened(&new_order);
+        let payload: Value = serde_json::from_slice(&payload).unwrap();
+        assert_eq!(payload["replaces"], "aYhba4dGQEHhs3uEe6CuLN4ByNQ.AIdlQyE");
+    }
+
+    /// The refusals: external account binding, a token that is not base64url, an authorization
+    /// for a name the order did not ask for, and a directory that does not read.
+    #[test]
+    fn what_the_machine_refuses() {
+        let (account_key, certificate_key) = keys();
+
+        let mut order = Order::new(plan(), &account_key, &certificate_key);
+        order.start();
+        let mut binding = directory();
+        let mut body: Value = serde_json::from_slice(&binding.body).unwrap();
+        body["meta"]["externalAccountRequired"] = Value::Bool(true);
+        binding.body = body.to_string().into_bytes();
+        let Step::Failed(problem) = order.step(&binding) else {
+            panic!("external account binding is not built");
+        };
+        assert!(
+            problem.detail.contains("external account binding"),
+            "{}",
+            problem.detail
+        );
+
+        for (field, value) in [
+            ("token", serde_json::json!("../../etc/passwd")),
+            ("token", serde_json::json!("")),
+        ] {
+            let mut order = Order::new(plan(), &account_key, &certificate_key);
+            at_authorization(&mut order);
+            let mut object = authorization("pending");
+            object["challenges"][1][field] = value;
+            let Step::Failed(problem) = order.step(&answer(200, object)) else {
+                panic!("a token that is not base64url");
+            };
+            assert!(problem.detail.contains("base64url"), "{}", problem.detail);
+        }
+
+        for status in ["pending", "valid"] {
+            let mut order = Order::new(plan(), &account_key, &certificate_key);
+            at_authorization(&mut order);
+            let mut object = authorization(status);
+            object["identifier"]["value"] = serde_json::json!("other.example.net");
+            let Step::Failed(problem) = order.step(&answer(200, object)) else {
+                panic!("a {status} authorization for a name the order did not ask for");
+            };
+            assert!(
+                problem.detail.contains("did not ask for"),
+                "{}",
+                problem.detail
+            );
+        }
+
+        // A second start forgets the first attempt: it reads the directory, then a nonce again.
+        let mut order = Order::new(plan(), &account_key, &certificate_key);
+        at_authorization(&mut order);
+        assert_eq!(sent(order.start()).method, Method::Get);
+        assert_eq!(sent(order.step(&directory())).method, Method::Head);
+
+        let mut order = Order::new(plan(), &account_key, &certificate_key);
+        order.start();
+        let mut broken = directory();
+        broken.body = b"not json".to_vec();
+        assert!(matches!(order.step(&broken), Step::Failed(_)));
+    }
+}
