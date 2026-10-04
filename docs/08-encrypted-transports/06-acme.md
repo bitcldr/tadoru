@@ -544,7 +544,7 @@ after. It brings wildcard names and the client name of `01-dot.md`.
 
 - [x] Create `crates/acme/` with its description, and add it to the crate map and rules of
       `docs/00-project/01-architecture.md`. A build of the workspace proves the crate graph.
-- [ ] `jws.rs`: base64url, the JWK of a P-256 key, the RFC 7638 thumbprint, and the flattened JWS.
+- [x] `jws.rs`: base64url, the JWK of a P-256 key, the RFC 7638 thumbprint, and the flattened JWS.
       A test holds the thumbprint of a fixed key against a literal that `openssl` and `jq` made.
 - [ ] `der.rs`: the CSR and the TLS-ALPN-01 certificate. A test parses each with `openssl req` and
       `openssl x509` output fixed as literals. A test reads the four fields of a fixture leaf.

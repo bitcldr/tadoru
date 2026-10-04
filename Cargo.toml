@@ -125,7 +125,8 @@ h3 = "0.0.8"
 h3-quinn = { version = "0.0.10", default-features = false }
 # The DNSSEC signature check and the DS digest (ADR-046,
 # `07-dnssec-validation/02-signature-validation.md`). The version `rustls` locks, so the build holds
-# one ring. `crates/resolver/src/crypto.rs` is the only file that names it.
+# one ring. In `resolver`, `crates/resolver/src/crypto.rs` is the only file that names it. `acme`
+# signs its requests with it and hashes with it (`08-encrypted-transports/06-acme.md`).
 # `alloc` is what RSA needs, and nothing else is asked for. `rustls` turns on the defaults of the same
 # ring, so the build holds them anyway. This line says what the check needs.
 ring = { version = "0.17", default-features = false, features = ["alloc"] }
