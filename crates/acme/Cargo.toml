@@ -12,6 +12,11 @@ ring.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 thiserror.workspace = true
+# The checked node configuration, and the atomic write of a file (`config::atomic`), which the
+# store uses for every file of `pki/acme/`.
+config.workspace = true
+# `account.toml` and `order.toml`, records an operator can read.
+toml.workspace = true
 # The requests to the authority: HTTP/1.1 through hyper over TLS through rustls with ring (ADR-001).
 # The binary hands over the roots of the trust store, so this crate reads no file.
 tokio.workspace = true
