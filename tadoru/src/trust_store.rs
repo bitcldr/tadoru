@@ -68,9 +68,9 @@ impl TrustStore {
             return Ok(());
         };
         let mut message = format!(
-            "server.toml: forwarders[{at}] is encrypted, and the trust store of this machine holds \\
-             no certificate this build can use, so no certificate of a forwarder can be checked. \\
-             Certificates that did not parse: {unparsed}. Install the CA bundle of the system, such as \\
+            "server.toml: forwarders[{at}] is encrypted, and the trust store of this machine holds \
+             no certificate this build can use, so no certificate of a forwarder can be checked. \
+             Certificates that did not parse: {unparsed}. Install the CA bundle of the system, such as \
              the ca-certificates package, and restart the server"
         );
         if !errors.is_empty() {
@@ -105,6 +105,10 @@ mod tests {
         assert!(refusal.contains("did not parse: 1"), "{refusal}");
         assert!(refusal.contains("no such directory"), "{refusal}");
         assert!(refusal.contains("forwarders[0]"), "{refusal}");
+        assert!(
+            !refusal.contains('\\') && !refusal.contains('\n'),
+            "the message is one line with no stray backslash: {refusal:?}"
+        );
 
         let plain = server("forwarders = [\"9.9.9.9\"]\n");
         assert!(empty.refusal(&plain).is_ok());
