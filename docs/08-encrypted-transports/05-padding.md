@@ -458,6 +458,19 @@ octets alone. A
 padded query costs the same at 128. Plain UDP and plain TCP take the path they take today, with
 one branch more.
 
+### The status of the RFCs
+
+The RFC index carries the status alone. This part records what stands behind it.
+
+- RFC 7830 and RFC 8467 are `partial`. The server pads every answer over DoT, DoH and DoQ to a
+  query with an OPT record, to blocks of 468, and the forwarders pad their queries to blocks of
+  128. Three deviations remain, each described above, and they keep the rows from `done`. The three exits of step 5 send an unpadded
+  answer, and only a parsed message whose OPT record is not last reaches them. A query outside
+  the bound of `Message::refusal_to` gets an unpadded REFUSED of 12 octets. A malformed option
+  in a refused query gets a padded REFUSED, not FORMERR.
+- RFC 9250 stays `partial` for zone transfers over DoQ, which wait for phase 10. Its padding of
+  section 5.4 landed here: the EDNS option, and the padding of every datagram (ADR-064).
+
 ## Tasks
 
 - [x] `Edns::with_padding(len)`, `pub(crate)`, removes every option of code 12 and appends one with
@@ -547,9 +560,12 @@ needs 4. An answer between the last block and the ceiling goes out at the ceilin
 - [x] `manual/encrypted-dns.md` gains a short section on padding. It says which answers are
       padded, the sizes, and the counter, and that plain listeners never pad (needs the page from
       file 01).
-- [ ] `docs/00-project/03-rfc-index.md`: RFC 7830 moves to `partial` with the pipeline task. It
-      moves to `done` with the DoT, DoH and DoQ tests. RFC 8467 gains a row, phase 08, with
-      the same status as RFC 7830. The RFC 9250 row stays `partial` while the DoQ gap is open.
+- [x] `docs/00-project/03-rfc-index.md`: RFC 7830 moves to `partial`, and RFC 8467 gains a row,
+      phase 08, also `partial`. The plan named `done` after the DoT, DoH and DoQ tests. The three
+      deviations of "The status of the RFCs" keep both rows at `partial`. The RFC 9250 row stays `partial` for zone transfers alone,
+      because the padding task of DoQ closed its gap of section 5.4. The step to `partial` did not
+      happen with the pipeline task, because the PRs of this file went up as one stack, and the
+      index moved with this task.
 
 ## Testing
 
