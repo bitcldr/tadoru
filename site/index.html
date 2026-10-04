@@ -3,15 +3,15 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>Tadoru · DNS server for your home network, coming soon</title>
-  <meta name="description" content="Tadoru is a DNS server for your home network, written in Rust from scratch. It is coming soon.">
+  <title>Tadoru · DNS for the network you run</title>
+  <meta name="description" content="Tadoru is a home DNS server you control. Block unwanted domains, serve local names, and choose direct resolution or encrypted forwarding. Open source release coming soon.">
   <link rel="canonical" href="https://tadorudns.com/">
   <link rel="icon" href="assets/favicon.svg" type="image/svg+xml">
   <link rel="icon" href="assets/favicon.ico" sizes="any">
   <link rel="apple-touch-icon" href="assets/icon-180.png">
   <meta name="theme-color" content="#11151B">
   <meta property="og:title" content="Tadoru">
-  <meta property="og:description" content="A DNS server for your home network, written in Rust from scratch. Coming soon.">
+  <meta property="og:description" content="Run DNS on your own machine. Block unwanted domains, serve local names, and choose how outside names are resolved. Open source release coming soon.">
   <meta property="og:url" content="https://tadorudns.com/">
   <meta property="og:image" content="https://tadorudns.com/assets/og.png">
   <meta name="twitter:card" content="summary_large_image">
@@ -23,26 +23,46 @@
     .site-header { border-bottom: 1px solid var(--line); }
     .brand { display: inline-flex; align-items: center; min-height: 44px; }
     .brand img { display: block; height: 32px; width: auto; }
-    .hero { padding: 96px 0 72px; display: flex; flex-direction: column; gap: 28px; max-width: 820px; }
+    .hero-layout { display: grid; grid-template-columns: minmax(0, 1.05fr) minmax(280px, 0.95fr); align-items: center; gap: clamp(40px, 7vw, 96px); padding: 88px 0 72px; }
+    .hero { display: flex; flex-direction: column; align-items: flex-start; gap: 24px; }
     .hero h1, .hero p { margin: 0; }
+    .hero h1 { max-width: 700px; }
     .lead { font-size: 20px; line-height: 1.55; color: var(--text-2); max-width: 640px; }
+    .hero-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 12px; }
     .soon {
       display: inline-flex; align-items: center; gap: 10px; align-self: flex-start;
       padding: 8px 16px; border-radius: 999px; border: 1px solid var(--line); background: var(--surface);
       font-family: var(--font-mono); font-size: 13px; font-weight: 500; letter-spacing: 0.08em; text-transform: uppercase;
     }
     .soon::before { content: ""; width: 10px; height: 10px; border-radius: 50%; background: var(--shu); }
-    .terminal { margin: 0 0 72px; }
-    .terminal .muted { color: var(--muted-on-dark); }
-    .terminal .node { color: var(--shu-light); }
+    .policy-card { padding: 28px; border: 1px solid var(--line); border-radius: var(--radius-l); background: var(--surface); }
+    .policy-card h2 { margin: 10px 0 8px; font-size: clamp(26px, 3vw, 34px); }
+    .policy-intro { margin: 0 0 24px; color: var(--text-2); font-size: 15px; }
+    .policy-query { display: flex; justify-content: space-between; align-items: center; gap: 12px; padding: 12px 0; border-top: 1px solid var(--line); border-bottom: 1px solid var(--line); color: var(--text-2); font-size: 13px; }
+    .policy-query strong { color: var(--shu-deep); font-size: 13px; font-weight: 600; }
+    .policy-row { display: flex; justify-content: space-between; align-items: center; gap: 16px; padding: 18px 0; border-bottom: 1px solid var(--line); }
+    .policy-row strong, .policy-row small { display: block; }
+    .policy-row strong { font-size: 15px; }
+    .policy-row small { color: var(--text-2); font-size: 13px; }
+    .policy-result { flex: none; color: var(--text-2); font-family: var(--font-mono); font-size: 12px; font-weight: 500; text-transform: uppercase; }
+    @media (prefers-color-scheme: dark) { .policy-query strong { color: var(--shu-light); } }
+    .policy-note { margin: 18px 0 0; color: var(--text-2); font-size: 14px; }
+    .why { padding: 0 0 88px; }
+    .why h2 { max-width: 760px; margin: 10px 0 28px; }
+    .why .grid-2 { gap: 48px; }
+    .why p { max-width: 54ch; margin: 0; color: var(--text-2); }
     .features { padding-bottom: 96px; }
-    .features h2 { margin-bottom: 24px; }
+    .features-header { max-width: 720px; margin-bottom: 32px; }
+    .features-header h2 { margin: 10px 0 12px; }
+    .features-header p { margin: 0; color: var(--text-2); }
     .card .label { color: var(--text-2); }
     .card h3 { margin: 12px 0; }
     .card p { margin: 0; color: var(--text-2); }
     .site-footer { border-top: 1px solid var(--line); padding: 32px 0; color: var(--text-2); font-size: 15px; }
     .site-footer .container { display: flex; flex-wrap: wrap; justify-content: space-between; gap: 16px; }
     .ja { font-family: "Noto Sans JP", var(--font-sans); }
+    @media (max-width: 800px) { .hero-layout { grid-template-columns: minmax(0, 1fr); gap: 40px; padding-top: 64px; } }
+    @media (max-width: 480px) { .policy-card { padding: 22px; } .policy-row { align-items: flex-start; flex-direction: column; gap: 6px; } .hero-actions { width: 100%; } .hero-actions .button { flex: 1 1 auto; justify-content: center; } }
   </style>
 </head>
 <body>
@@ -60,34 +80,82 @@
   </header>
 
   <main class="container">
-    <section class="hero" aria-labelledby="hero-title">
-      <span class="soon">Coming soon</span>
-      <span class="label">DNS · Rust · Homelab</span>
-      <h1 id="hero-title">Follow every query home.</h1>
-      <p class="lead">Tadoru is a DNS server for your home network, written in Rust from scratch. It resolves names from the root, checks their signatures, and blocks the lists you choose. The first release is on its way.</p>
+    <div class="hero-layout">
+      <section class="hero" aria-labelledby="hero-title">
+        <h1 id="hero-title">Self-host DNS for privacy and security.</h1>
+        <p class="lead">Tadoru is being built as a new open source DNS alternative for home networks. Once configured for your devices, it can block unwanted domains, serve local names, and choose where other queries go.</p>
+        <div class="hero-actions">
+          <a class="button secondary" href="#features">Explore the features</a>
+        </div>
+        <span class="soon">GitHub repository available soon</span>
+      </section>
+
+      <aside class="policy-card" aria-labelledby="policy-title">
+        <span class="label">Three choices you control</span>
+        <h2 id="policy-title">Keep DNS in your hands.</h2>
+        <p class="policy-intro">Choose how names are resolved, what gets blocked, and what stays in the log.</p>
+        <div class="policy-query"><span>DNSSEC validation</span><strong>On by default</strong></div>
+        <div class="policy-row">
+          <div><strong>Where queries go</strong><small>Resolve from the root or use an encrypted upstream.</small></div>
+          <span class="policy-result">Root / encrypted</span>
+        </div>
+        <div class="policy-row">
+          <div><strong>What gets blocked</strong><small>Choose lists and allow rules for each device group.</small></div>
+          <span class="policy-result">Per group</span>
+        </div>
+        <div class="policy-row">
+          <div><strong>What gets logged</strong><small>Choose whether new rows store names or client details.</small></div>
+          <span class="policy-result">Optional</span>
+        </div>
+        <p class="policy-note">A local zone lets Tadoru answer the <code>home.arpa</code> records you write.</p>
+      </aside>
+    </div>
+
+    <section class="why" aria-labelledby="why-title">
+      <span class="label">Why run DNS at home?</span>
+      <h2 id="why-title">Make your network’s DNS your own.</h2>
+      <div class="grid-2">
+        <p>Most devices use the DNS server chosen by their network. That server sees the names they ask for. Configure Tadoru for your network, then point your devices at it to apply your blocking rules.</p>
+        <p>For outside names, Tadoru can resolve from the root or use an encrypted upstream. It checks signed answers, caches repeat lookups, and can keep known names answering during an upstream outage. You decide what its local query log records.</p>
+      </div>
     </section>
 
-    <pre class="terminal" aria-label="Example query"><span class="muted">$ dig @127.0.0.1 example.com A +dnssec</span>
-;; flags: qr rd ra ad; QUERY: 1, ANSWER: 2
-example.com.   <span class="muted">300  IN  A</span>  <span class="node">93.184.215.14</span></pre>
-
-    <section class="features" aria-labelledby="features-title">
-      <h2 id="features-title">What is in the box</h2>
+    <section class="features" id="features" aria-labelledby="features-title">
+      <div class="features-header">
+        <span class="label">What Tadoru does</span>
+        <h2 id="features-title">More than a blocklist.</h2>
+        <p>Tadoru resolves names, checks signed answers, serves local zones, and records what happened. You choose how much the log stores.</p>
+      </div>
       <div class="grid-3">
         <article class="card">
           <span class="label">01</span>
-          <h3>Resolver</h3>
-          <p>Recursive resolution from the root, DNSSEC validation, and a cache that answers stale while an upstream is down.</p>
+          <h3>Choose what to block</h3>
+          <p>Use published blocklists or your own names. Add allow rules when a list blocks too much, or pause blocking for a while.</p>
         </article>
         <article class="card">
           <span class="label">02</span>
-          <h3>Encrypted DNS</h3>
-          <p>Answers over TLS, HTTPS and QUIC for your phones and browsers, and asks its own upstreams the same way.</p>
+          <h3>Set rules by device</h3>
+          <p>Put clients in groups with different lists and allow rules. Two groups can answer the same name differently.</p>
         </article>
         <article class="card">
           <span class="label">03</span>
-          <h3>Blocking</h3>
-          <p>Blocklists you choose, per group of clients, a query log you control, and one configuration in plain TOML.</p>
+          <h3>Resolve your way</h3>
+          <p>Resolve from the root, or forward over TLS, HTTPS, or QUIC. Phones and browsers can ask Tadoru over encrypted DNS too. The cache answers repeat lookups and can serve stale answers during an outage.</p>
+        </article>
+        <article class="card">
+          <span class="label">04</span>
+          <h3>Check the answer</h3>
+          <p>DNSSEC checks signed answers and signed proof that a name does not exist. By default, rebinding protection rejects outside answers that point to private addresses.</p>
+        </article>
+        <article class="card">
+          <span class="label">05</span>
+          <h3>Name things at home</h3>
+          <p>Give your own devices names under <code>home.arpa</code>. Tadoru answers the records you write in that local zone.</p>
+        </article>
+        <article class="card">
+          <span class="label">06</span>
+          <h3>See what happened</h3>
+          <p>Read queries by client and see whether an answer came from the cache, a resolver, or a block rule. Choose whether new log rows store names.</p>
         </article>
       </div>
     </section>
@@ -96,6 +164,7 @@ example.com.   <span class="muted">300  IN  A</span>  <span class="node">93.184.
   <footer class="site-footer">
     <div class="container">
       <span><span class="ja" lang="ja">辿る</span> tadoru: to trace a path to its end.</span>
+      <span>&copy; 2026 Tadoru</span>
     </div>
   </footer>
 </body>
