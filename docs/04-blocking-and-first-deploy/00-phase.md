@@ -1,6 +1,6 @@
 # Phase 04: Blocking, Client Groups, Local Records, First Homelab Deploy
 
-Milestone: [04 Blocking, client groups, local records, first homelab deploy](https://github.com/bitcldr/tadoru/milestone/4).
+Milestone: [04 Blocking, client groups, local records, first homelab deploy](https://github.com/bitcldr/tadoru/milestone/4). Its checklist is tracked in [#133](https://github.com/bitcldr/tadoru/issues/133).
 
 ## Goal
 
@@ -10,26 +10,27 @@ benchmark baseline.
 
 ## Exit criteria
 
-- Blocklists download, compile, and refresh on an interval; ads are blocked on the LAN. The
-  lists this is proved against are Hagezi's `wildcard/pro-onlydomains.txt` and
-  `wildcard/pro.plus-onlydomains.txt`, which are the form TechnitiumDNS consumes
-  (`01-blocklist-engine.md`).
-- Two client groups behave differently (for example a "kids" group with stricter lists
-  and a "trusted" group that bypasses blocking).
-- `nas.home.arpa` and friends resolve from a local zone.
-- A blocked query's log entry names the group, the list, and the rule that blocked it.
-- Docker image and systemd unit exist, and the server never runs as root. It takes
-  `CAP_NET_BIND_SERVICE` from systemd or from the container rather than dropping privileges
-  itself, which `13-packaging-basics.md` argues and an ADR records. This criterion said
-  "drops privileges after binding port 53" until that design was written. Both exist and a workflow
-  runs them. A container answers on the host's network namespace. One on a bridge network cannot name
-  its listener yet, which is the open task of that file.
-- Benchmark harness runs and the first numbers are recorded in
-  `docs/99-reference/benchmarks.md`. It is written, and the serving side of it is
-  run. The loading side needs `dnsperf`, and the numbers need the hardware the targets name: two
-  machines on one switch, and eight cores. So this criterion waits on a run rather than on code
-  (`14-benchmark-harness.md`).
-- Tadoru is the primary DNS server for the homelab.
+- [ ] Blocklists download, compile, and refresh on an interval; ads are blocked on the LAN. The
+      lists this is proved against are Hagezi's `wildcard/pro-onlydomains.txt` and
+      `wildcard/pro.plus-onlydomains.txt`, which are the form TechnitiumDNS consumes
+      (`01-blocklist-engine.md`). The code and the nightly check of the lists are done. A `dig`
+      against the server on the LAN is not recorded yet, so this waits on the homelab deploy.
+- [x] Two client groups behave differently (for example a "kids" group with stricter lists
+      and a "trusted" group that bypasses blocking).
+- [x] `nas.home.arpa` and friends resolve from a local zone.
+- [x] A blocked query's log entry names the group, the list, and the rule that blocked it.
+- [ ] Docker image and systemd unit exist, and the server never runs as root. It takes
+      `CAP_NET_BIND_SERVICE` from systemd or from the container rather than dropping privileges
+      itself, which `13-packaging-basics.md` argues and an ADR records. This criterion said
+      "drops privileges after binding port 53" until that design was written. Both exist and a workflow
+      runs them. A container answers on the host's network namespace. One on a bridge network cannot name
+      its listener yet, which is the open task of that file.
+- [ ] Benchmark harness runs and the first numbers are recorded in
+      `docs/99-reference/benchmarks.md`. It is written, and the serving side of it is
+      run. The loading side needs `dnsperf`, and the numbers need the hardware the targets name: two
+      machines on one switch, and eight cores. So this criterion waits on a run rather than on code
+      (`14-benchmark-harness.md`).
+- [ ] Tadoru is the primary DNS server for the homelab (waits on the homelab deploy).
 
 ## Features
 

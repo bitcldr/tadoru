@@ -1,6 +1,6 @@
 # Phase 06: Advanced Cache
 
-Milestone: [06 Advanced cache](https://github.com/bitcldr/tadoru/milestone/6).
+Milestone: [06 Advanced cache](https://github.com/bitcldr/tadoru/milestone/6). Its checklist is tracked in [#135](https://github.com/bitcldr/tadoru/issues/135).
 
 ## Goal
 
@@ -8,12 +8,12 @@ The cache survives restarts warm and hides upstream failures from clients.
 
 ## Exit criteria
 
-- Upstream outage: clients keep getting answers (stale) for the configured window.
-- Restart: cache reloads from snapshot with TTLs adjusted for wall-clock time passed, where
-  `store_names` is on and the snapshot interval is not zero.
-- Popular names refresh before expiry (prefetch) without client-visible latency.
-- A flush of one name makes the next query for it go upstream, and a browse of the cache names
-  nothing while `store_names` is off.
+- [x] Upstream outage: clients keep getting answers (stale) for the configured window.
+- [x] Restart: cache reloads from snapshot with TTLs adjusted for wall-clock time passed, where
+      `store_names` is on and the snapshot interval is not zero.
+- [x] Popular names refresh before expiry (prefetch) without client-visible latency.
+- [x] A flush of one name makes the next query for it go upstream, and a browse of the cache names
+      nothing while `store_names` is off.
 
 ## Features
 

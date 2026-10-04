@@ -1,6 +1,6 @@
 # Phase 09: Authoritative Zone Engine
 
-Milestone: [09 Authoritative zone engine](https://github.com/bitcldr/tadoru/milestone/9).
+Milestone: [09 Authoritative zone engine](https://github.com/bitcldr/tadoru/milestone/9). Its checklist is tracked in [#138](https://github.com/bitcldr/tadoru/issues/138).
 
 ## Goal
 
@@ -9,12 +9,12 @@ authoritative engine.
 
 ## Exit criteria
 
-- A real public domain is served by Tadoru with correct SOA/NS/glue.
-- Wildcards, DNAME, and ANAME behave per spec (verified against BIND with the same
-  zone data).
-- Zone files import and export in RFC 1035 master file format.
-- Dynamic updates (RFC 2136) work with security policies.
-- ACME DNS-01 self-solve issues a certificate using our own hosted zone.
+- [ ] A real public domain is served by Tadoru with correct SOA/NS/glue.
+- [ ] Wildcards, DNAME, and ANAME behave per spec (verified against BIND with the same
+      zone data).
+- [ ] Zone files import and export in RFC 1035 master file format.
+- [ ] Dynamic updates (RFC 2136) work with security policies.
+- [ ] ACME DNS-01 self-solve issues a certificate using our own hosted zone.
 
 ## Features
 

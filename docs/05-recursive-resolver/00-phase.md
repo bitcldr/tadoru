@@ -1,6 +1,6 @@
 # Phase 05: Recursive Resolver
 
-Milestone: [05 Recursive resolver](https://github.com/bitcldr/tadoru/milestone/5).
+Milestone: [05 Recursive resolver](https://github.com/bitcldr/tadoru/milestone/5). Its checklist is tracked in [#134](https://github.com/bitcldr/tadoru/issues/134).
 
 ## Goal
 
@@ -9,14 +9,14 @@ are DNSSEC-aware from the start (ADR-009), even though validation lands in phase
 
 ## Exit criteria
 
-- With forwarders removed, Tadoru resolves arbitrary public names by walking from the
-  root.
-- QNAME minimization and 0x20 case randomization observable in packet captures.
-- Recursion ACL denies by default; only allowed networks can recurse.
-- A misbehaving zone (dead name servers) resolves or fails within the client timeout
-  budget without resource exhaustion.
-- Documented stance: not production-recursive until phase 07 completes; recommended
-  interim mode is forwarding to a validating upstream.
+- [x] With forwarders removed, Tadoru resolves arbitrary public names by walking from the
+      root.
+- [x] QNAME minimization and 0x20 case randomization observable in packet captures.
+- [x] Recursion ACL denies by default; only allowed networks can recurse.
+- [x] A misbehaving zone (dead name servers) resolves or fails within the client timeout
+      budget without resource exhaustion.
+- [x] Documented stance: not production-recursive until phase 07 completes; recommended
+      interim mode is forwarding to a validating upstream.
 
 ## Features
 
