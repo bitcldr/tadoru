@@ -44,6 +44,8 @@ enum Kind {
     Socket,
     Quic,
     Http3,
+    /// The HTTP-01 responder of ACME.
+    Acme,
 }
 
 /// The key of `doh.sock` among the running listeners. A socket has no address, and there is one
@@ -63,6 +65,7 @@ enum Sockets {
     Socket(server::https::SocketBound),
     Quic(server::quic::Bound),
     Http3(server::quic::Bound),
+    Acme(acme::responder::Bound),
 }
 
 /// One address, bound and serving nothing yet.
@@ -81,6 +84,7 @@ impl Prepared {
             Sockets::Socket(_) => Kind::Socket,
             Sockets::Quic(_) => Kind::Quic,
             Sockets::Http3(_) => Kind::Http3,
+            Sockets::Acme(_) => Kind::Acme,
         }
     }
 }
@@ -335,6 +339,9 @@ pub struct Listeners {
     /// What the health report reads about the certificate, which every change above writes.
     /// Empty while no revision names the files.
     report: Arc<ArcSwap<Vec<tadoru_core::CertificateReport>>>,
+    /// The tokens of the pending HTTP-01 challenges, which the ACME task writes and the responder
+    /// reads.
+    http01: acme::responder::Http01Tokens,
     /// What the HTTP listeners read from the configuration: the path, the client header and the
     /// proxies believed. Every commit stores its revision's, so no HTTP listener restarts for it.
     http: server::https::LiveHttp,
@@ -370,6 +377,7 @@ impl Listeners {
                 running: Mutex::new(HashMap::new()),
                 certificate: Mutex::new(Slots::default()),
                 report: Arc::default(),
+                http01: acme::responder::Http01Tokens::default(),
                 http: Arc::new(ArcSwap::from_pointee(http)),
                 runtime_dir,
                 runtime,
@@ -488,6 +496,20 @@ impl Listeners {
                     },
                 });
             }
+        }
+        // The HTTP-01 responder, bound for the life of the revision. A port another program holds
+        // is a refused revision now, rather than a failed renewal two months later.
+        for address in http01_listen(&snapshot.node) {
+            if served.contains(&(Kind::Acme, *address)) {
+                continue;
+            }
+            let bound = acme::responder::bind(*address).map_err(|error| {
+                format!("cannot listen on {address} for the ACME http-01 challenge: {error}")
+            })?;
+            prepared.push(Prepared {
+                address: *address,
+                sockets: Sockets::Acme(bound),
+            });
         }
         if snapshot.node.http_socket() && !served.contains(&(Kind::Socket, SOCKET_KEY)) {
             let path = self.runtime_dir.join(server::https::SOCKET);
@@ -663,6 +685,10 @@ impl Listeners {
                     tracing::info!(%address, transport = "HTTP", "listening");
                     vec![self.spawn_http(address, tcp, service.clone())]
                 }
+                Sockets::Acme(bound) => {
+                    tracing::info!(%address, transport = "ACME http-01", "listening");
+                    vec![self.spawn_acme(address, bound)]
+                }
                 Sockets::Socket(socket) => {
                     tracing::info!(
                         socket = %self.runtime_dir.join(server::https::SOCKET).display(),
@@ -709,6 +735,7 @@ impl Listeners {
                 Kind::Socket => !node.http_socket(),
                 Kind::Quic => !node.quic_listen().contains(address),
                 Kind::Http3 => !node.http3_listen().contains(address),
+                Kind::Acme => !http01_listen(node).contains(address),
             })
             .collect();
         for key in gone {
@@ -1024,6 +1051,18 @@ impl Listeners {
             .and_then(|served| served.lives.dot.load_full())
     }
 
+    fn spawn_acme(&self, address: SocketAddr, bound: acme::responder::Bound) -> JoinHandle<()> {
+        let stopped = self.stopped.clone();
+        let tokens = self.http01.clone();
+        self.runtime.spawn(async move {
+            let outcome = acme::responder::serve(bound, tokens).await;
+            let _ = stopped.send(match outcome {
+                Ok(()) => format!("the ACME http-01 listener on {address} stopped"),
+                Err(error) => format!("the ACME http-01 listener on {address} failed: {error}"),
+            });
+        })
+    }
+
     fn spawn_udp(
         &self,
         address: SocketAddr,
@@ -1217,6 +1256,15 @@ impl Listeners {
                 Err(error) => format!("the TLS listener on {address} failed: {error}"),
             });
         })
+    }
+}
+
+/// The addresses of the HTTP-01 responder that `node` names: those of `acme_http_listen` where
+/// ACME is on with the http-01 challenge, and none otherwise.
+fn http01_listen(node: &config::Node) -> &[SocketAddr] {
+    match node.acme().map(config::Acme::challenge) {
+        Some(config::AcmeChallenge::Http01 { listen }) => listen,
+        _ => &[],
     }
 }
 
@@ -2259,6 +2307,90 @@ mod tests {
             [true; 4],
             "a revision emptied the slot"
         );
+    }
+
+    /// The status and the body of one HTTP GET of `path` at `address`, or `None` where nothing
+    /// answers.
+    async fn http01_get(address: SocketAddr, path: &str) -> Option<(u16, String)> {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        let mut stream = tokio::net::TcpStream::connect(address).await.ok()?;
+        stream
+            .write_all(format!("GET {path} HTTP/1.1\r\nHost: dns.example.test\r\n\r\n").as_bytes())
+            .await
+            .ok()?;
+        let mut text = String::new();
+        tokio::time::timeout(
+            std::time::Duration::from_secs(5),
+            stream.read_to_string(&mut text),
+        )
+        .await
+        .ok()?
+        .ok()?;
+        let status = text.get(9..12)?.parse().ok()?;
+        let body = text.split_once("\r\n\r\n")?.1.to_owned();
+        Some((status, body))
+    }
+
+    /// The preflight binds the HTTP-01 responder of `acme_http_listen`, the commit serves it, and a
+    /// revision without ACME stops it. A port that is held refuses the revision.
+    #[tokio::test]
+    async fn the_http01_responder_follows_the_revision() {
+        let (listeners, _stopping) = Listeners::new(
+            1232,
+            tokio::runtime::Handle::current(),
+            std::env::temp_dir(),
+        );
+        let service = DnsService::new();
+        let encrypted = Encrypted::free();
+        let plain = free_address();
+        let responder = free_address();
+        let http01 = format!(
+            "acme_names = [\"dns.example.test\"]\nacme_terms_agreed = true\n\
+             acme_http_listen = [\"{responder}\"]\n"
+        );
+        let waiting = serving_all(1, plain, &encrypted, &http01);
+        listeners.bind_for(&waiting, None).unwrap();
+        listeners.commit(&waiting, &service);
+
+        let path = "/.well-known/acme-challenge/tok_1";
+        assert_eq!(
+            http01_get(responder, path).await,
+            Some((404, String::new()))
+        );
+        listeners.http01.insert("tok_1", "tok_1.thumbprint");
+        assert_eq!(
+            http01_get(responder, path).await,
+            Some((200, String::from("tok_1.thumbprint")))
+        );
+
+        let dir = tempfile::tempdir().unwrap();
+        let (chain, key) = placed_pair(dir.path(), 0);
+        let from_files = serving_all(2, plain, &encrypted, &files(&chain, &key));
+        listeners
+            .bind_for(&from_files, loaded(&from_files))
+            .unwrap();
+        listeners.commit(&from_files, &service);
+        assert_eq!(
+            http01_get(responder, path).await,
+            None,
+            "the responder still answers"
+        );
+
+        // A port another program holds refuses the revision at its preflight.
+        let held = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let taken = held.local_addr().unwrap();
+        let blocked = serving_all(
+            3,
+            plain,
+            &encrypted,
+            &format!(
+                "acme_names = [\"dns.example.test\"]\nacme_terms_agreed = true\n\
+                 acme_http_listen = [\"{taken}\"]\n"
+            ),
+        );
+        let refused = listeners.bind_for(&blocked, None).unwrap_err();
+        assert!(refused.contains("http-01"), "{refused}");
+        assert!(refused.contains(&taken.to_string()), "{refused}");
     }
 
     /// An order that started under ACME and finishes after a revision changed the source to files
