@@ -38,8 +38,8 @@ pub use resolver::Upstream;
 
 use dns_proto::{
     Ceiling, Class, ClientSubnet, Edns, ExtendedError, InfoCode, MAX_MESSAGE_LEN, Message,
-    MessageKind, Name, Opcode, Padding, ProtoError, Question, RData, Rcode, Record, RecordType,
-    Ttl, TxtData, Written,
+    MessageKind, Name, Opcode, Padded, Padding, ProtoError, Question, RData, Rcode, Record,
+    RecordType, Ttl, TxtData, Written,
 };
 
 // `QueryContext` carries this type, so a transport that cannot name it cannot
@@ -5568,7 +5568,8 @@ fn note_limited(over: rate::Over) {
 }
 
 /// Write `response` to `query` within `budget`, padded where the query arrived over an encrypted
-/// transport and carried an OPT record (`08-encrypted-transports/05-padding.md`).
+/// transport and carried an OPT record (`08-encrypted-transports/05-padding.md`). A padded answer
+/// moves [`telemetry::PADDED`].
 fn write_answer(
     response: &Message<'_>,
     query: &Message<'_>,
@@ -5576,10 +5577,18 @@ fn write_answer(
     out: &mut Vec<u8>,
     budget: usize,
 ) -> Result<Written, ProtoError> {
-    match padding_for(query, transport) {
+    let written = match padding_for(query, transport) {
         Some(padding) => response.write_within_padded(out, budget, padding),
         None => response.write_within(out, budget),
+    };
+    if let Ok(Written {
+        padded: Padded::Yes,
+        ..
+    }) = written
+    {
+        counter!(telemetry::PADDED, "transport" => transport.label()).increment(1);
     }
+    written
 }
 
 /// How the answer to `query` is padded over `transport`. `None` on plain UDP and TCP, because
@@ -16870,6 +16879,29 @@ mod tests {
         );
     }
 
+    /// A padded answer moves `dns_padded_responses_total{transport="tls"}`, and a plain answer
+    /// over TCP does not (`08-encrypted-transports/05-padding.md`).
+    #[test]
+    fn a_padded_answer_moves_the_counter() {
+        let tls = CountOf::labelled(telemetry::PADDED, "transport", "tls");
+        let tcp = CountOf::labelled(telemetry::PADDED, "transport", "tcp");
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .expect("a runtime");
+        let query = query_with_edns(b"\x07example\x04test\x00", RecordType::A, 1232);
+        for (recorder, transport) in [(&tls, Transport::Tls), (&tcp, Transport::Tcp)] {
+            metrics::with_local_recorder(recorder, || {
+                runtime.block_on(async {
+                    let (response, _) = answer(&query, transport).await;
+                    assert_eq!(response, Response::Answered);
+                });
+            });
+        }
+        assert_eq!(tls.count().load(Ordering::Relaxed), 1, "the padded answer");
+        assert_eq!(tcp.count().load(Ordering::Relaxed), 0, "the plain answer");
+    }
+
     /// A refusal moves `dns_refused_total{reason="recursion"}`.
     ///
     /// The counter is how an operator sees a scan. A resolver on a public address gets found,
@@ -16898,22 +16930,30 @@ mod tests {
         assert_eq!(count.load(Ordering::Relaxed), 1, "the counter did not move");
     }
 
-    /// Counts one counter with one reason label, and ignores everything else.
+    /// Counts one counter with one label, a reason unless [`CountOf::labelled`] names another, and
+    /// ignores everything else.
     ///
     /// `metrics` drops every measurement where no recorder is installed, so a test that asserts
     /// a counter moved has to install one. This recorder is local to a closure rather than
     /// global, so a test running beside it counts nothing here.
     struct CountOf {
         name: &'static str,
-        reason: &'static str,
+        label: &'static str,
+        value: &'static str,
         count: Arc<std::sync::atomic::AtomicU64>,
     }
 
     impl CountOf {
         fn new(name: &'static str, reason: &'static str) -> Self {
+            Self::labelled(name, "reason", reason)
+        }
+
+        /// Counts one counter with one label of this key and value.
+        fn labelled(name: &'static str, label: &'static str, value: &'static str) -> Self {
             Self {
                 name,
-                reason,
+                label,
+                value,
                 count: Arc::new(std::sync::atomic::AtomicU64::new(0)),
             }
         }
@@ -16960,7 +17000,7 @@ mod tests {
             let wanted = key.name() == self.name
                 && labels
                     .next()
-                    .is_some_and(|label| label.key() == "reason" && label.value() == self.reason)
+                    .is_some_and(|label| label.key() == self.label && label.value() == self.value)
                 && labels.next().is_none();
             if wanted {
                 metrics::Counter::from_arc(Arc::clone(&self.count))
