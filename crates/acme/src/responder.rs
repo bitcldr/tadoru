@@ -4,7 +4,7 @@
 //! It answers one path. A GET of `/.well-known/acme-challenge/<token>` with a pending token gets 200
 //! and the key authorization as the body. Every other request gets 404, and nothing else is
 //! served. The order task writes a token into [`Http01Tokens`] before it asks the authority to
-//! check, and takes it away after the authorization settles.
+//! check, and takes it away when the order ends.
 //!
 //! The listener is bound for the life of the revision, through the preflight of the binary, as
 //! every other listener is. A port that another program holds is then a refused revision at once,

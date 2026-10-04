@@ -365,8 +365,10 @@ paths, or the ACME names and the directory.
 
 At the start of an order, the ACME task reads the generation. When the order is issued, the task
 takes the lock and compares the generation with its copy. If they differ, the result is stale.
-The task then writes nothing to `pki/acme/`, publishes nothing, and ends. If they match, the write
-of `current` and the publish run under the same lock. So an order that started under ACME cannot
+The task then writes no certificate and no `current` to `pki/acme/`, publishes nothing, and ends.
+The account key and the account record stay, because the account exists at the authority. If
+they match, the write of the certificate, the write of `current` and the publish run under the
+same lock. So an order that started under ACME cannot
 overwrite a file certificate that a later revision published.
 
 The file reload of `01-dot.md` follows the same rule. Before it reads the two files, it reads the
@@ -385,16 +387,17 @@ short synchronous write, and the store is a few pointer stores. One lock for the
 generation is what makes the check and the store one step.
 A revision adds one to the generation where `SourceKey`, the two file paths or the ACME names and
 directory, differs from the one before. The ACME task calls `Listeners::source_generation` when an
-order starts, and `Listeners::publish_issued` with that generation and the write of `current` when
+order starts, and `Listeners::publish_issued` with that generation and the write to the store when
 it is issued.
 
 Rejected: a cancel of the order at the revision alone. The order can already be past the cancel
 point, inside its write of `current`. Only a check under the lock that the publish holds closes
 that gap.
 
-After the ACME task writes `current`, it hands the new files to the rebuild of `01-dot.md`. That
-rebuild checks the key, builds each configuration with a new ticketer and an empty session cache,
-and publishes each one. The next handshake gets the new certificate, and a session that is open
+The ACME task loads the issued chain and key from their bytes, before it takes the lock. The load
+checks the key and builds each configuration with a new ticketer and an empty session cache, as
+the rebuild of `01-dot.md` does. Under the lock, the task writes the certificate and `current`, and
+then publishes each configuration. The next handshake gets the new certificate, and a session that is open
 keeps what it has. Only one writer runs, because the revision picks one `CertificateSource`.
 
 Rejected: a self-signed placeholder until the first order completes. A client refuses it anyway,
@@ -410,8 +413,10 @@ authorization as the body, and `Content-Type: application/octet-stream`. Every o
 404, and nothing else is served.
 
 The token table is `acme::Http01Tokens`, an `ArcSwap` of a map from token to key authorization. The
-order task writes a token before it posts the challenge. It takes the token away after the
-authorization settles. A path whose token holds a character outside the base64url alphabet gets
+order task writes a token before it posts the challenge. It takes every token of an order away
+when the order ends, also on an error, at the timeout, and when the task stops. A token does not
+come out when its own authorization settles, because a key authorization holds no secret: the
+authority already knows the token and the thumbprint. An order lasts 10 minutes at most. A path whose token holds a character outside the base64url alphabet gets
 404 without a lookup.
 
 The listener is bound for the life of the revision, through the preflight of
@@ -653,16 +658,27 @@ after. It brings wildcard names and the client name of `01-dot.md`.
 - [x] `store.rs`: the layout, the modes and the `current` write. A test holds the modes, and a test
       holds that a crash before `current` leaves the old certificate serving. A test holds that a
       leaf whose key or names differ from the order is never stored.
-- [ ] `task.rs`: the renewal time, ARI, the backoff and the clock gate. The refusal of a non-empty
-      `acme_names` in `node_refusals` goes with this task, with its sentence in
-      `manual/configuration.md`. Until a task orders a certificate, a listener on an empty slot
-      refuses every handshake for good. The plan put the removal in the task of the empty slot.
-      A test here holds an order of a canned authority at its finalize step, changes the source to
-      files, and lets the order finish. It holds that every transport serves the file certificate
-      and that `current` in `pki/acme/` is unchanged: the end-to-end form of the test of the
-      source generation, which needs this task to drive the order. Tests run on a paused tokio
+- [x] `run.rs`: one order from start to end. It reads or makes the account key, drives the order
+      machine through `client.rs`, puts each challenge in the HTTP-01 table or the TLS-ALPN-01
+      table and takes it out after, writes the certificate with `store.rs`, and publishes it under
+      the source generation. A test runs a whole order against a canned authority with each
+      challenge. A test holds an order at its finalize step, changes the source generation, and
+      lets the order finish. It holds that the order writes no certificate and no `current` to
+      `pki/acme/`, and publishes nothing. A test holds that a refused or a dropped order takes its challenge out. The plan put
+      this in one task with the renewal time. It is a task of its own, so each PR stays one piece
+      a reviewer can read.
+- [ ] `task.rs`: the renewal time, ARI, the backoff and the clock gate. Tests run on a paused tokio
       clock with a canned authority. `order.toml` gains the ARI state here, the window and the
       time to ask again, because this task reads and writes it.
+- [ ] The binary spawns the ACME task. The refusal of a non-empty `acme_names` in `node_refusals`
+      goes, with its sentence in `manual/configuration.md`. Until a task orders a certificate, a
+      listener on an empty slot refuses every handshake for good, so the refusal stays until here.
+      `certificates.rs` gains a load from the issued bytes. The publish then builds its
+      configurations before the lock, and writes no file before the generation check.
+      A test holds an order of a canned authority at its finalize step, changes the source to
+      files, and lets the order finish. It holds that every transport serves the file certificate
+      and that `current` in `pki/acme/` is unchanged: the end-to-end form of the test of the
+      source generation.
 - [ ] The health states and the two metrics.
 - [ ] A test against Pebble, the test authority of Let's Encrypt, ignored unless `TADORU_PEBBLE`
       names its directory. It issues with both challenges.
