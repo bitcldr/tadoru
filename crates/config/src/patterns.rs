@@ -20,8 +20,8 @@ use std::collections::{BTreeMap, HashMap};
 use std::path::Path;
 use std::sync::Arc;
 
-use ariadne_core::GroupName;
 use blocklist::{Action, GroupPatterns, RegexRule};
+use tadoru_core::GroupName;
 
 use crate::blocking::Blocking;
 use crate::clients::Checked;
@@ -108,7 +108,7 @@ pub fn compile(
 /// even where a group list is empty.
 ///
 /// Separate from [`compile`], because one file is enough to build it and `check_file` holds one
-/// file. That is what lets `ariadne config validate blocking.toml` give the answer the write path
+/// file. That is what lets `tadoru config validate blocking.toml` give the answer the write path
 /// gives. The earlier version built the program only where both files were in hand, so the
 /// command accepted a revision the commit then refused. Review found that.
 ///
@@ -191,7 +191,7 @@ mod tests {
     use super::*;
 
     fn root() -> &'static Path {
-        Path::new("/etc/ariadne")
+        Path::new("/etc/tadoru")
     }
 
     fn blocking(text: &str) -> Blocking {

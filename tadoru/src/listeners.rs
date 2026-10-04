@@ -228,7 +228,7 @@ pub struct Listeners {
     certificate: Mutex<Option<Served>>,
     /// What the health report reads about the certificate, which every change above writes.
     /// Empty while no revision names the files.
-    report: Arc<ArcSwap<Vec<ariadne_core::CertificateReport>>>,
+    report: Arc<ArcSwap<Vec<tadoru_core::CertificateReport>>>,
     /// What the HTTP listeners read from the configuration: the path, the client header and the
     /// proxies believed. Every commit stores its revision's, so no HTTP listener restarts for it.
     http: server::https::LiveHttp,
@@ -701,7 +701,7 @@ impl Listeners {
     /// exporter has no way to drop one series. The health report is what says no certificate
     /// serves.
     fn report_on(&self, served: Option<&Served>) {
-        let report = served.map(|served| ariadne_core::CertificateReport {
+        let report = served.map(|served| tadoru_core::CertificateReport {
             file: served.file.clone(),
             expires: served.expires,
             problem: served.problem.clone(),
@@ -718,7 +718,7 @@ impl Listeners {
     }
 
     /// What the health report reads about the certificate, which this set keeps current.
-    pub fn certificate_report(&self) -> Arc<ArcSwap<Vec<ariadne_core::CertificateReport>>> {
+    pub fn certificate_report(&self) -> Arc<ArcSwap<Vec<tadoru_core::CertificateReport>>> {
         Arc::clone(&self.report)
     }
 

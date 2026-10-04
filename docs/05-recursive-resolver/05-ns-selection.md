@@ -1,6 +1,6 @@
 # Choosing a name server
 
-Tracked in [#50](https://github.com/bitcldr/ariadne/issues/50).
+Tracked in [#50](https://github.com/bitcldr/tadoru/issues/50).
 
 ## What
 

@@ -313,7 +313,7 @@ pub fn validate_meta(raw: &raw::Zone, meta: &Path) -> Result<Name<'static>, Conf
         ));
     }
     // A reserved name is refused here as well as in `Zones::new`, because this is where the name is
-    // read. Review found `ariadne config validate zones/localhost` passing a zone that the write
+    // read. Review found `tadoru config validate zones/localhost` passing a zone that the write
     // path then refused, and a refusal an operator meets twice must come from the earlier place.
     // The message names `zone.toml`, which is the file that holds the mistake.
     if let Some(reserved) = zone::reserved_apex(&apex) {
@@ -576,7 +576,7 @@ fn text_of(path: &Path, total: &mut u64) -> Result<String, ConfigError> {
 
 /// Check one zone's two files, from the directory that holds them.
 ///
-/// What `ariadne config validate` calls for a path that is a directory. One file of a zone
+/// What `tadoru config validate` calls for a path that is a directory. One file of a zone
 /// cannot be checked alone: the records are read against the apex that `zone.toml` names, so a
 /// pass over the records without it would report nothing about the rule that matters.
 ///
@@ -728,7 +728,7 @@ mod tests {
     /// A zone at `localhost`, or under it, is refused while `zone.toml` is read.
     ///
     /// `Zones::new` refuses it as well, and that refusal names the config root because it is
-    /// about the set. Review found `ariadne config validate` on the directory passing, because
+    /// about the set. Review found `tadoru config validate` on the directory passing, because
     /// that call checks one zone and never builds the set. The message an operator meets now
     /// names the file that holds the mistake, whichever call finds it.
     #[test]
@@ -746,7 +746,7 @@ mod tests {
         }
     }
 
-    /// The same refusal reaches `ariadne config validate <directory>`, which builds no set.
+    /// The same refusal reaches `tadoru config validate <directory>`, which builds no set.
     /// A zone at `onion` is refused, and the message says where a Tor resolver goes instead.
     ///
     /// RFC 7686 section 2 item 6 says an operator must not configure a server as authoritative for

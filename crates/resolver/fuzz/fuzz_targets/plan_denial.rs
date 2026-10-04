@@ -9,7 +9,7 @@
 
 #![no_main]
 
-use ariadne_core::{Evidence, RecordSet};
+use tadoru_core::{Evidence, RecordSet};
 use dns_proto::{Message, RData, Record, RecordType};
 use libfuzzer_sys::fuzz_target;
 use resolver::CryptoBudget;

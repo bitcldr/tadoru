@@ -1,6 +1,6 @@
 # Phase 16: Ops Polish and Stretch Goals
 
-Milestone: [16 Ops polish and stretch goals](https://github.com/bitcldr/ariadne/milestone/16).
+Milestone: [16 Ops polish and stretch goals](https://github.com/bitcldr/tadoru/milestone/16).
 
 ## Goal
 
@@ -25,9 +25,9 @@ Round out operational features and take on the deferred learning projects.
 5. `05-idn.md` - Internationalized Domain Names (RFC 5891) in API and logs.
 6. `06-local-root.md` - RFC 8806 local root zone copy.
 7. `07-dns-client.md` - built-in DNS client API (resolve + import responses to local
-   zones), the `ariadne dig` subcommand.
+   zones), the `tadoru dig` subcommand.
 8. `08-update-check.md` - version check against GitHub releases (opt-in).
-9. `09-debug-bundle.md` - `ariadne debug-bundle`: a redacted archive with versions,
+9. `09-debug-bundle.md` - `tadoru debug-bundle`: a redacted archive with versions,
    effective config, health, recent errors, and counters for bug reports. Redaction is
    mandatory: no secrets, and query data only with explicit opt-in.
 10. `10-neighbor-enrichment.md` - optional MAC-to-name enrichment from the system
@@ -35,7 +35,7 @@ Round out operational features and take on the deferred learning projects.
     never an input to policy decisions.
 11. `11-optional-ntp-server.md` - reconsider serving NTP (Network Time Protocol) to the
     LAN, which Pi-hole version 6 added. Serving time is defensible; the rejected part
-    was Ariadne setting the host clock (see phase 07). Decide with a fresh ADR.
+    was Tadoru setting the host clock (see phase 07). Decide with a fresh ADR.
 12. `12-raft-experiment.md` - the distributed-systems learning phase: Raft
     (hand-rolled or openraft) behind the replication interface from phase 12; leader
     election replaces manual promote.

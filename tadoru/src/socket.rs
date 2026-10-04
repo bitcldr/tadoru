@@ -1,6 +1,6 @@
 //! Talking to a running server over its own socket.
 //!
-//! `ariadne config apply` cannot take the state root's lock while a server holds it, so
+//! `tadoru config apply` cannot take the state root's lock while a server holds it, so
 //! it asks that server instead. The socket is the only way in: the API is not on a port
 //! (ADR-018), and the kernel tells the server which uid connected, which is what proves
 //! this command (ADR-025).
@@ -14,7 +14,7 @@ use http_body_util::BodyExt as _;
 
 /// The name the API listens on, inside the runtime directory.
 ///
-/// Public because a refusal names it. `ariadne health` says what it looked for when nothing
+/// Public because a refusal names it. `tadoru health` says what it looked for when nothing
 /// answers, and a path in that message is what an operator checks first.
 pub const SOCKET: &str = "api.sock";
 
@@ -117,7 +117,7 @@ impl Running {
     ///
     /// `against` is the revision the change was written against, which becomes
     /// `If-Match`. Sending none means "whatever is current", which is what
-    /// `ariadne config apply` means by design (`06-config-cli.md`).
+    /// `tadoru config apply` means by design (`06-config-cli.md`).
     ///
     /// No `Idempotency-Key` goes with it, and that is deliberate. A key derived from the
     /// change has no time in it, so a change back to something the file said before
@@ -149,7 +149,7 @@ impl Running {
             // What to say next depends on whether this asked the server to change anything. A read
             // that timed out changed nothing, so telling its caller to go and check what was
             // applied sends them looking for a change nobody made. Review found the one message
-            // being given to both, once `ariadne health` started reading through here.
+            // being given to both, once `tadoru health` started reading through here.
             Err(_) => Err(match method {
                 "GET" => format!(
                     "{}: no answer in {} seconds. Nothing was changed, because this only read. A \
@@ -159,8 +159,8 @@ impl Running {
                 ),
                 _ => format!(
                     "{}: no answer in {} seconds. The change may or may not have been \
-                     applied, and a read of what this command changes says which: `ariadne config \
-                     show` for a setting, `ariadne blocklist status` for a list. A cache flush is \
+                     applied, and a read of what this command changes says which: `tadoru config \
+                     show` for a setting, `tadoru blocklist status` for a list. A cache flush is \
                      safe to run again",
                     self.path.display(),
                     DEADLINE.as_secs()
@@ -281,12 +281,12 @@ mod tests {
         let answer = Answer {
             status: 422,
             revision: None,
-            body: r#"{"type":"/problems/invalid-configuration","detail":"500 is outside 1 to 100","file":"/var/lib/ariadne/config/server.toml","setting":"latency_alpha","line":7}"#
+            body: r#"{"type":"/problems/invalid-configuration","detail":"500 is outside 1 to 100","file":"/var/lib/tadoru/config/server.toml","setting":"latency_alpha","line":7}"#
                     .to_string(),
         };
         assert_eq!(
             answer.problem(),
-            "/var/lib/ariadne/config/server.toml, setting latency_alpha, line 7: \
+            "/var/lib/tadoru/config/server.toml, setting latency_alpha, line 7: \
              500 is outside 1 to 100"
         );
         assert!(!answer.ok());
@@ -296,11 +296,11 @@ mod tests {
         let gone = Answer {
             status: 422,
             revision: None,
-            body: r#"{"detail":"No such file or directory (os error 2)","file":"/var/lib/ariadne/state/generations/4"}"#.to_string(),
+            body: r#"{"detail":"No such file or directory (os error 2)","file":"/var/lib/tadoru/state/generations/4"}"#.to_string(),
         };
         assert_eq!(
             gone.problem(),
-            "/var/lib/ariadne/state/generations/4: No such file or directory (os error 2)"
+            "/var/lib/tadoru/state/generations/4: No such file or directory (os error 2)"
         );
 
         // A refusal about no file reads as its sentence alone.

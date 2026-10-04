@@ -1,4 +1,4 @@
-//! `ariadne config` and `ariadne accounts` against a server that is running.
+//! `tadoru config` and `tadoru accounts` against a server that is running.
 //!
 //! The whole point of the socket path is that a change lands without stopping the
 //! server, so this test runs the built binary twice: once as the server, and once as the
@@ -14,7 +14,7 @@ use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 
 /// The binary this test built.
-const BINARY: &str = env!("CARGO_BIN_EXE_ariadne");
+const BINARY: &str = env!("CARGO_BIN_EXE_tadoru");
 
 /// A server this test started, stopped when the test ends.
 struct Server {
@@ -98,7 +98,7 @@ fn start(dir: &Path, runtime: &Path) -> Server {
     panic!("the server did not answer on {}", socket.display());
 }
 
-/// Run one `ariadne` command against these roots.
+/// Run one `tadoru` command against these roots.
 fn run(dir: &Path, runtime: &Path, arguments: &[&str]) -> (bool, String) {
     let output = Command::new(BINARY)
         .args(arguments)
@@ -640,7 +640,7 @@ fn ask(socket: &std::net::UdpSocket, address: &str, id: u16) -> Result<usize, St
     Ok(read)
 }
 
-/// Start `ariadne backup` and leave it running.
+/// Start `tadoru backup` and leave it running.
 fn backup_of(dir: &Path, runtime: &Path, archive: &Path) -> Child {
     Command::new(BINARY)
         .arg("backup")
@@ -875,7 +875,7 @@ fn a_restore_beside_a_running_server_says_to_stop_it() {
     );
 }
 
-/// `ariadne health` exits zero against a running server, and non-zero with none.
+/// `tadoru health` exits zero against a running server, and non-zero with none.
 ///
 /// The exit code is the interface, because a container health check and a systemd
 /// `ExecStartPost` read a code rather than a line

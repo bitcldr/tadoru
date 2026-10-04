@@ -1,6 +1,6 @@
 # Observability Skeleton
 
-Tracked in [#10](https://github.com/bitcldr/ariadne/issues/10).
+Tracked in [#10](https://github.com/bitcldr/tadoru/issues/10).
 
 ## What
 

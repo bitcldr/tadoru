@@ -24,12 +24,12 @@ use std::sync::{Arc, Mutex, PoisonError, Weak};
 use arc_swap::ArcSwap;
 use std::time::{Duration, Instant};
 
-use ariadne_core::cached;
-use ariadne_core::{ClientName, Generation, NegativeAnswer, Observed, RecordSet, Via};
 use cache::{Cache, TtlLimits};
 use metrics::{counter, histogram};
 use resolver::{Admitted, InFlight, Request, Resolution, UpstreamHealth, assemble, cacheable};
 use state::telemetry::Source;
+use tadoru_core::cached;
+use tadoru_core::{ClientName, Generation, NegativeAnswer, Observed, RecordSet, Via};
 
 // `with_upstreams` takes this type, so a caller that cannot name it cannot call
 // the function. Re-exported rather than duplicated, so there stays one
@@ -46,7 +46,7 @@ use dns_proto::{
 // below this one cannot name a type inside it. Re-exported rather than
 // duplicated, so there stays one definition of a transport in the workspace
 // (`05-client-identity.md`).
-pub use ariadne_core::Transport;
+pub use tadoru_core::Transport;
 
 /// What a transport knows about a query before anything parses it.
 #[derive(Debug, Clone, Copy)]
@@ -165,7 +165,7 @@ pub struct DnsService {
     /// Its own pointer rather than part of the policy: it is runtime state that a restart
     /// forgets, not a generation, and `api` writes it directly without depending on this crate
     /// (`04-blocking-responses.md`).
-    switch: Arc<ArcSwap<ariadne_core::Switch>>,
+    switch: Arc<ArcSwap<tadoru_core::Switch>>,
     /// How much each client has asked this minute (`05-recursive-resolver/07-rate-limiting.md`).
     ///
     /// Shared by every clone and kept across a reload. A generation changes the limits, and a
@@ -186,7 +186,7 @@ pub struct DnsService {
     /// How many flushes ran, outside the policy so a reload keeps it. Each resolution reads it at
     /// its start, and the walk of the recursive mode reads the same one
     /// (`06-advanced-cache/04-cache-api.md`).
-    flushes: Arc<ariadne_core::Flushes>,
+    flushes: Arc<tadoru_core::Flushes>,
 }
 
 /// Which answers a cache snapshot may hold, as `store_names` goes off and on.
@@ -262,7 +262,7 @@ pub struct Settings {
     /// (`06-advanced-cache/02-prefetch.md`). Off in the default here, so a test that counts
     /// upstream queries counts the ones it caused. The server builds it from `server.toml`, where
     /// it is on by default.
-    pub prefetch: Option<ariadne_core::Prefetch>,
+    pub prefetch: Option<tadoru_core::Prefetch>,
     pub forwarding: Forwarding,
     /// Whether a query log row may carry the name that was asked for.
     ///
@@ -285,20 +285,20 @@ pub struct Settings {
     ///
     /// A query over an encrypted transport reads [`Settings::encrypted_recursion`] instead.
     /// [`Settings::recursion_for`] picks between the two.
-    pub recursion: ariadne_core::Recursion,
+    pub recursion: tadoru_core::Recursion,
     /// Which clients this server does work for over TLS, HTTPS and QUIC
     /// (`08-encrypted-transports/01-dot.md`).
     ///
     /// A separate list, so that opening it to a phone outside the house leaves UDP closed. An
     /// encrypted transport needs the TCP or QUIC handshake first, which proves that the client
     /// owns its address, so nobody can forge a source and use the answer as a reflection.
-    pub encrypted_recursion: ariadne_core::Recursion,
+    pub encrypted_recursion: tadoru_core::Recursion,
     /// How much one client inside that list can ask, and who is exempt
     /// (`05-recursive-resolver/07-rate-limiting.md`).
-    pub rates: ariadne_core::RateLimits,
+    pub rates: tadoru_core::RateLimits,
     /// What this server does with the EDNS Client Subnet option, in both directions
     /// (`05-recursive-resolver/08-ecs.md`). Off by default.
-    pub subnets: ariadne_core::SubnetPolicy,
+    pub subnets: tadoru_core::SubnetPolicy,
     /// How many resolutions run at once across every client, forwarded or walked. A query past it
     /// is answered SERVFAIL (`05-recursive-resolver/09-outbound-network.md`).
     pub max_resolutions: usize,
@@ -307,7 +307,7 @@ pub struct Settings {
     ///
     /// A name inside one of these beats a zone this build serves itself, and loses to a zone an
     /// operator wrote. Empty in a revision that names none, which is the default.
-    pub forwards: ariadne_core::Forwards,
+    pub forwards: tadoru_core::Forwards,
     /// Whether an answer from outside may point at a private address, and which names may
     /// (`04-blocking-and-first-deploy/11-first-deploy-safety.md`).
     ///
@@ -316,7 +316,7 @@ pub struct Settings {
     ///
     /// Not behind an `Arc`, for the reason `recursion` is not: a handful of names an operator
     /// wrote by hand copies less than the indirection saves.
-    pub rebinding: ariadne_core::Rebinding,
+    pub rebinding: tadoru_core::Rebinding,
     /// Who each query is, by the address it came from and the address it arrived on.
     ///
     /// One lookup per row the query log takes, and the name that comes back is what
@@ -325,7 +325,7 @@ pub struct Settings {
     ///
     /// Behind an `Arc` so a query reads the table and never copies it. The copy happens
     /// once, where the binary builds these settings for a revision.
-    pub clients: Arc<ariadne_core::Clients>,
+    pub clients: Arc<tadoru_core::Clients>,
     /// What each group blocks, numbered the way the client table's group ids count
     /// (`06-client-groups.md`).
     ///
@@ -346,7 +346,7 @@ pub struct Settings {
     /// Every `[[negative_trust_anchor]]` of the file, active or not. The validator reads the active
     /// entries from its own list, which the NTA task publishes. The snapshot load reads this one,
     /// and drops every name at or below a suffix of it (`07-dnssec-validation/04-trust-anchors.md`).
-    pub negative_anchors: ariadne_core::NegativeAnchors,
+    pub negative_anchors: tadoru_core::NegativeAnchors,
 }
 
 impl Settings {
@@ -359,7 +359,7 @@ impl Settings {
     /// groups there are. Both come from one file, checked together, so a snapshot cannot
     /// disagree with itself. A caller that builds `Settings` by hand can, and the group
     /// every unnamed client is in is the answer that surprises an operator least.
-    pub fn group_of(&self, client: ariadne_core::ClientId) -> &Group {
+    pub fn group_of(&self, client: tadoru_core::ClientId) -> &Group {
         let id = self.clients.group_of(client).unwrap_or_default();
         self.groups.at(id)
     }
@@ -369,7 +369,7 @@ impl Settings {
     /// Plain UDP and TCP read [`Settings::recursion`], and the encrypted transports read
     /// [`Settings::encrypted_recursion`]. Every reader of the list asks here, so the rate limits
     /// and the refusal cannot disagree about which list a query is under.
-    pub fn recursion_for(&self, transport: Transport) -> &ariadne_core::Recursion {
+    pub fn recursion_for(&self, transport: Transport) -> &tadoru_core::Recursion {
         match transport {
             Transport::Udp | Transport::Tcp => &self.recursion,
             Transport::Tls | Transport::Https | Transport::Quic => &self.encrypted_recursion,
@@ -381,7 +381,7 @@ impl Settings {
 ///
 /// The default group is its own field rather than the first element of the vector. Every
 /// revision has that group, and a `Groups` with an empty vector would make
-/// [`GroupId::DEFAULT`](ariadne_core::GroupId::DEFAULT) name nothing. So the type carries
+/// [`GroupId::DEFAULT`](tadoru_core::GroupId::DEFAULT) name nothing. So the type carries
 /// the invariant instead of a comment asking a builder to keep it.
 ///
 /// `06-client-groups.md` sketched one vector and a `default: GroupId` beside it. That field
@@ -406,7 +406,7 @@ impl Groups {
     /// No `Option`, because a query has to be answered. The id comes from the client table
     /// of the same revision, so the fallback is unreachable inside a published snapshot.
     #[must_use]
-    pub fn at(&self, id: ariadne_core::GroupId) -> &Group {
+    pub fn at(&self, id: tadoru_core::GroupId) -> &Group {
         match id.index().checked_sub(1) {
             None => &self.default,
             Some(index) => self.rest.get(index).unwrap_or(&self.default),
@@ -443,7 +443,7 @@ impl Default for Groups {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Group {
     /// What the group is called, which is what a log row carries.
-    pub name: ariadne_core::GroupName,
+    pub name: tadoru_core::GroupName,
     /// The keys that find this group's compiled content, in the order the group named the
     /// sources. Two groups naming one list hold two keys that resolve to one set.
     pub sources: Vec<blocklist::SourceKey>,
@@ -463,7 +463,7 @@ pub struct Group {
     /// Resolved, unlike the `Option` in `config`: the group's own three keys where it wrote
     /// them, and the `blocking.toml` answer where it did not. One file cannot read the
     /// other, and the binary reads both.
-    pub blocked: ariadne_core::Blocked,
+    pub blocked: tadoru_core::Blocked,
     /// Whether the names inside an answer are tested as well as the name asked for.
     ///
     /// Resolved the same way as `blocked`: the group's own key where it wrote one, and the
@@ -493,12 +493,12 @@ impl Default for Group {
     /// and no list. The binary fills the real key list in from the revision.
     fn default() -> Self {
         Self {
-            name: ariadne_core::GroupName::default_group(),
+            name: tadoru_core::GroupName::default_group(),
             sources: Vec::new(),
             blocking: true,
             entries: Arc::default(),
             patterns: blocklist::GroupPatterns::default(),
-            blocked: ariadne_core::Blocked::default(),
+            blocked: tadoru_core::Blocked::default(),
             cname_blocking: true,
             canary: true,
             private_relay_blocked: false,
@@ -525,7 +525,7 @@ pub struct Blocking {
     /// Whether a TXT question about a blocked name answers with the list and the rule.
     pub report: bool,
     /// A client address or subnet no rule ever blocks.
-    pub bypass: Vec<ariadne_core::IpNet>,
+    pub bypass: Vec<tadoru_core::IpNet>,
     /// The operator's own block and allow entries, which beat every list.
     ///
     /// The baseline tier: it applies to every group that tests anything, and a group's own
@@ -562,18 +562,18 @@ impl Default for Settings {
             store_names: true,
             store_clients: true,
             blocking: Blocking::default(),
-            recursion: ariadne_core::Recursion::default(),
-            encrypted_recursion: ariadne_core::Recursion::default(),
-            rates: ariadne_core::RateLimits::default(),
-            subnets: ariadne_core::SubnetPolicy::default(),
+            recursion: tadoru_core::Recursion::default(),
+            encrypted_recursion: tadoru_core::Recursion::default(),
+            rates: tadoru_core::RateLimits::default(),
+            subnets: tadoru_core::SubnetPolicy::default(),
             max_resolutions: DnsService::DEFAULT_MAX_RESOLUTIONS,
-            forwards: ariadne_core::Forwards::default(),
-            rebinding: ariadne_core::Rebinding::default(),
+            forwards: tadoru_core::Forwards::default(),
+            rebinding: tadoru_core::Rebinding::default(),
             clients: Arc::default(),
             groups: Arc::default(),
             zones: Arc::default(),
             dnssec: None,
-            negative_anchors: ariadne_core::NegativeAnchors::default(),
+            negative_anchors: tadoru_core::NegativeAnchors::default(),
         }
     }
 }
@@ -602,7 +602,7 @@ struct Policy {
     /// The entry and its client are one value rather than two lists read by the same index. Review
     /// found the pair drifting apart without a sound: a missing client answered `None`, and the
     /// query then fell through to a route the operator did not ask for.
-    by_suffix: Vec<(ariadne_core::Forward, Arc<Forwarder>)>,
+    by_suffix: Vec<(tadoru_core::Forward, Arc<Forwarder>)>,
     /// What the cache keys entries under, from the settings that decide what an
     /// answer **is** rather than how it was fetched.
     ///
@@ -783,7 +783,7 @@ impl Policy {
     /// `None` for a name no suffix covers, which is every name in a revision that writes no
     /// `[[forward]]`. The two come from one place in the file, so a set and its clients cannot
     /// drift apart without this answering `None` and the name going to the ordinary list.
-    fn forward_for(&self, name: &Name<'_>) -> Option<(&ariadne_core::Forward, &Arc<Forwarder>)> {
+    fn forward_for(&self, name: &Name<'_>) -> Option<(&tadoru_core::Forward, &Arc<Forwarder>)> {
         // The rule lives in `Forwards::for_name`, which is where it is written and tested. This
         // pairs its answer with the client built for that entry.
         //
@@ -943,7 +943,7 @@ impl Route<'_> {
 fn build_suffix_forwarders(
     settings: &Settings,
     running: Option<&Policy>,
-) -> Vec<(ariadne_core::Forward, Arc<Forwarder>)> {
+) -> Vec<(tadoru_core::Forward, Arc<Forwarder>)> {
     settings
         .forwards
         .iter()
@@ -983,7 +983,7 @@ fn build_suffix_forwarders(
             // A forward the operator wrote `dnssec = "insecure"` for validates nothing, and
             // neither does one inside such a forward: its chain runs through a name the operator
             // took out of validation (`07-dnssec-validation/01-chain-of-trust.md`).
-            let validates = *forward.dnssec() == ariadne_core::Dnssec::Validate
+            let validates = *forward.dnssec() == tadoru_core::Dnssec::Validate
                 && !inside_insecure(settings, forward.suffix());
             // A store of its own, because a link this route proves says nothing about another
             // route's zone. Kept where the forwarder itself is kept, so a reload that keeps the
@@ -1035,7 +1035,7 @@ fn inside_insecure(settings: &Settings, suffix: &Name<'_>) -> bool {
     settings.forwards.iter().any(|other| {
         other.suffix() != suffix
             && suffix.is_subdomain_of(other.suffix())
-            && *other.dnssec() != ariadne_core::Dnssec::Validate
+            && *other.dnssec() != tadoru_core::Dnssec::Validate
     })
 }
 
@@ -1079,7 +1079,7 @@ fn build_ordinary(
     settings: &Settings,
     keep: Option<&Forwarder>,
     (cache, generation): (&Arc<Cache>, Generation),
-    flushes: &Arc<ariadne_core::Flushes>,
+    flushes: &Arc<tadoru_core::Flushes>,
 ) -> Option<Arc<Forwarder>> {
     match &settings.recurse {
         Some(walk) => {
@@ -1219,8 +1219,8 @@ impl Probed {
     /// reply is not evidence either way, so it does not keep the entry. Otherwise one address
     /// with no route, such as an IPv6 address on a host with no IPv6, keeps it for ever. A lift
     /// still needs at least one reply. No state at all means that nothing was asked.
-    fn of(states: &[Option<ariadne_core::Validation>]) -> Self {
-        use ariadne_core::Validation;
+    fn of(states: &[Option<tadoru_core::Validation>]) -> Self {
+        use tadoru_core::Validation;
         if states.is_empty() {
             return Self::Skipped;
         }
@@ -1292,7 +1292,7 @@ impl DnsService {
             })),
             queries: None,
             sources: Arc::new(ArcSwap::from_pointee(blocklist::Sources::empty())),
-            switch: Arc::new(ArcSwap::from_pointee(ariadne_core::Switch::On)),
+            switch: Arc::new(ArcSwap::from_pointee(tadoru_core::Switch::On)),
             rates: Arc::default(),
             suppressed: Arc::default(),
             scoped: Arc::default(),
@@ -1375,7 +1375,7 @@ impl DnsService {
     /// `api` owns the other end of it. A server with no route wired to it, which is every test
     /// that does not ask for one, reads `On` and never turns itself off.
     #[must_use]
-    pub fn with_switch(mut self, switch: Arc<ArcSwap<ariadne_core::Switch>>) -> Self {
+    pub fn with_switch(mut self, switch: Arc<ArcSwap<tadoru_core::Switch>>) -> Self {
         self.switch = switch;
         self
     }
@@ -1398,7 +1398,7 @@ impl DnsService {
 
     /// How many flushes ran. The snapshot task reads it before its load, so a flush while the load
     /// waits stops the load, and the file cannot bring back what the flush removed.
-    pub fn flushes(&self) -> &ariadne_core::Flushes {
+    pub fn flushes(&self) -> &tadoru_core::Flushes {
         &self.flushes
     }
 
@@ -1427,14 +1427,14 @@ impl DnsService {
     /// would otherwise read as a pass. The recursive route is not asked at all: it talks to the
     /// authoritative servers themselves, so there is no middle box to strip anything, and it still
     /// counts as a route that validates.
-    pub async fn probe_signatures(&self, found: &ariadne_core::Signatures) {
+    pub async fn probe_signatures(&self, found: &tadoru_core::Signatures) {
         let policy = self.policy.load_full();
         let question = Question {
             name: Name::root(),
             qtype: RecordType::DNSKEY,
             qclass: Class::IN,
         };
-        let mut report = ariadne_core::Report::default();
+        let mut report = tadoru_core::Report::default();
         let mut validating = false;
         let routes = policy
             .forwarder
@@ -2128,19 +2128,19 @@ impl DnsService {
         // The client a trusted proxy named is the sender of the option as well, because the proxy
         // forwards that client's request (`08-encrypted-transports/02-doh.md`).
         let subnet = inbound_subnet(&request, ctx.client_ip(), &policy.settings.subnets);
-        let mut delegated = ariadne_core::Delegated::default();
+        let mut delegated = tadoru_core::Delegated::default();
         if let Some(address) = ctx.claimed_address() {
             delegated = delegated.with_client_address(address);
         }
         // The option cleared every bit past its source when it was read, so its network is
         // always one `IpNet` takes.
         if let Subnet::Honoured(option) = subnet
-            && let Some(net) = ariadne_core::IpNet::new(option.address(), option.source())
+            && let Some(net) = tadoru_core::IpNet::new(option.address(), option.source())
         {
             delegated = delegated.with_client_subnet(net);
         }
         let identity =
-            ariadne_core::Identity::from_observed(ctx.observed()).with_delegated(delegated);
+            tadoru_core::Identity::from_observed(ctx.observed()).with_delegated(delegated);
         let client = policy.settings.clients.of_identity(&identity);
         // And the policy that client runs under, read from the same snapshot.
         let asker = Asker {
@@ -2232,14 +2232,14 @@ impl DnsService {
                 answer
                     .verdict
                     .as_ref()
-                    .map_or(ariadne_core::Validation::Unchecked, |verdict| {
+                    .map_or(tadoru_core::Validation::Unchecked, |verdict| {
                         verdict.validation
                     }),
             ),
         };
         if let Some(state) = validation {
             counter!(telemetry::DNSSEC_VALIDATIONS, "state" => state.word()).increment(1);
-            if let ariadne_core::Validation::Bogus(fault) = state {
+            if let tadoru_core::Validation::Bogus(fault) = state {
                 counter!(telemetry::DNSSEC_BOGUS, "fault" => fault.word()).increment(1);
                 match policy.settings.store_names {
                     true => tracing::debug!(
@@ -2909,7 +2909,7 @@ impl DnsService {
         let verdict = chased.verdict.clone().map(|verdict| resolver::Verdict {
             validation: verdict
                 .validation
-                .weakest(ariadne_core::Validation::Unchecked),
+                .weakest(tadoru_core::Validation::Unchecked),
             ..verdict
         });
         Answer {
@@ -3009,10 +3009,10 @@ impl DnsService {
     fn switch_is_off(&self) -> bool {
         let current = self.switch.load();
         let off = current.is_off(std::time::Instant::now());
-        if !off && matches!(**current, ariadne_core::Switch::OffUntil(_)) {
+        if !off && matches!(**current, tadoru_core::Switch::OffUntil(_)) {
             let previous = self
                 .switch
-                .compare_and_swap(&current, Arc::new(ariadne_core::Switch::On));
+                .compare_and_swap(&current, Arc::new(tadoru_core::Switch::On));
             if Arc::ptr_eq(&previous, &current) {
                 tracing::info!("blocking is on again: the timed disable ended");
             }
@@ -3075,7 +3075,7 @@ impl DnsService {
         // sit after the three checks above rather than before, because each of those three is the
         // operator saying "stop filtering", and a server that filters nothing has no business
         // telling Firefox that it does. Codex review found the first draft, which ran them ahead
-        // of the switch and so left `ariadne blocking disable` unable to bring Private Relay
+        // of the switch and so left `tadoru blocking disable` unable to bring Private Relay
         // back. Only `canary` and `private_relay` turn these off, and `built_in` reads both from
         // the group.
         if let Some(kind) = built_in(&question.name, group) {
@@ -3333,7 +3333,7 @@ impl DnsService {
                     // A client asked for this name in the entry's life, which the late counter of
                     // `02-prefetch.md` reads. Only here, after a client's hit.
                     if policy.settings.prefetch.is_some() {
-                        let key = ariadne_core::CacheKey::new(
+                        let key = tadoru_core::CacheKey::new(
                             request.question.name.clone().into_owned(),
                             request.question.qclass,
                             policy.cache_generation,
@@ -3638,7 +3638,7 @@ impl DnsService {
         // deviation a long one (`07-dnssec-validation/05-clock-sanity-gate.md`).
         .filter(|found| {
             found.validation
-                != ariadne_core::Validation::Indeterminate(ariadne_core::Undecided::Clock)
+                != tadoru_core::Validation::Indeterminate(tadoru_core::Undecided::Clock)
         })
     }
 
@@ -3762,7 +3762,7 @@ impl DnsService {
         request: &Request<'_>,
         policy: &Policy,
         asker: Option<scoped::Asker>,
-        prefetch: Option<ariadne_core::Prefetch>,
+        prefetch: Option<tadoru_core::Prefetch>,
     ) -> Option<(Answer<'static>, bool)> {
         let asker = asker?;
         if self.scoped.is_empty() {
@@ -3791,7 +3791,7 @@ impl DnsService {
             scope: found.scope,
             // The state it was stored with. No set of it is judged again
             // (`07-dnssec-validation/01-chain-of-trust.md`).
-            verdict: (found.validation != ariadne_core::Validation::Unchecked).then(|| {
+            verdict: (found.validation != tadoru_core::Validation::Unchecked).then(|| {
                 resolver::Verdict {
                     validation: found.validation,
                     sets: Vec::new(),
@@ -3834,7 +3834,7 @@ impl DnsService {
         request: &Request<'_>,
         policy: &Policy,
         forwarder: &Forwarder,
-        prefetch: Option<ariadne_core::Prefetch>,
+        prefetch: Option<tadoru_core::Prefetch>,
     ) -> Option<resolver::CachedAnswer> {
         let found = self.read(request, policy, forwarder, prefetch);
         // An entry the clock gate made is a miss once the gate trusts the clock, so the first query
@@ -3845,8 +3845,8 @@ impl DnsService {
 
     /// Whether a state the cache holds still stands. Every state but the clock's does. A clock the
     /// gate now trusts makes its own entries a miss.
-    fn decided(&self, state: ariadne_core::Validation, policy: &Policy) -> bool {
-        if state != ariadne_core::Validation::Indeterminate(ariadne_core::Undecided::Clock) {
+    fn decided(&self, state: tadoru_core::Validation, policy: &Policy) -> bool {
+        if state != tadoru_core::Validation::Indeterminate(tadoru_core::Undecided::Clock) {
             return true;
         }
         policy.settings.dnssec.as_ref().is_none_or(|validator| {
@@ -3863,7 +3863,7 @@ impl DnsService {
         request: &Request<'_>,
         policy: &Policy,
         forwarder: &Forwarder,
-        prefetch: Option<ariadne_core::Prefetch>,
+        prefetch: Option<tadoru_core::Prefetch>,
     ) -> Option<resolver::CachedAnswer> {
         // A name the walk answers reads a denial of a name above as well (RFC 8020), stopped at the
         // cuts the walk knows. Only such a name, and not every name of the recursive mode: a name
@@ -4053,7 +4053,7 @@ impl DnsService {
                 {
                     self.cache
                         .insert(policy.cache_generation, answer.proved(set), kept, arrived);
-                    if kept.validation() == ariadne_core::Validation::Secure
+                    if kept.validation() == tadoru_core::Validation::Secure
                         && let Some(source) = set.clone().into_source()
                     {
                         self.cache
@@ -4105,15 +4105,15 @@ impl DnsService {
         // A Bogus answer is held whole as the failure of its question, for a client with CD set.
         // The lifetime is a failure's, or `stale_reset_ttl` where stale data stands behind it, and
         // a prefetch writes no failure, as for any other (`07-dnssec-validation/01-chain-of-trust.md`).
-        let bogus = matches!(answer.validation(), ariadne_core::Validation::Bogus(_));
-        if let ariadne_core::Validation::Bogus(fault) = answer.validation()
+        let bogus = matches!(answer.validation(), tadoru_core::Validation::Bogus(_));
+        if let tadoru_core::Validation::Bogus(fault) = answer.validation()
             && !tailored_answer
         {
             let lifetime = match self.stale(request, &policy).is_some() {
                 true => Some(policy.settings.stale_reset_ttl),
                 false => (!prefetching).then_some(policy.settings.failure_ttl),
             };
-            let bad = ariadne_core::BadAnswer {
+            let bad = tadoru_core::BadAnswer {
                 rcode: answer.rcode,
                 answers: answer.records.clone(),
                 authorities: answer.authorities.clone(),
@@ -4197,8 +4197,8 @@ impl DnsService {
         // tests the question at all, so a server that blocks nothing serves it. This check is not
         // about blocking, so it reads every record of the answer instead. Found by review.
         let reach = match chain.stop {
-            Cut::Ended => ariadne_core::Reach::Walked(&chain.targets),
-            Cut::TooLong | Cut::Ambiguous | Cut::Rewritten => ariadne_core::Reach::Unknown,
+            Cut::Ended => tadoru_core::Reach::Walked(&chain.targets),
+            Cut::TooLong | Cut::Ambiguous | Cut::Rewritten => tadoru_core::Reach::Unknown,
         };
         // The subtree this destination is allowed to answer private addresses for, and `None` for
         // every other query. A `[[forward]]` to a resolver on this network exists to answer those,
@@ -4330,7 +4330,7 @@ impl Forwarder {
         &self,
         request: &Request<'_>,
         policy: &Arc<Policy>,
-        seen: Option<(ariadne_core::Seen, &Arc<ariadne_core::Flushes>)>,
+        seen: Option<(tadoru_core::Seen, &Arc<tadoru_core::Flushes>)>,
     ) -> Answer<'static> {
         if let Some(walk) = &self.walk {
             return self.recurse(walk, request).await;
@@ -4444,7 +4444,7 @@ impl Forwarder {
         reply: &Message<'_>,
         request: &Request<'_>,
         policy: &Arc<Policy>,
-        seen: Option<(ariadne_core::Seen, &Arc<ariadne_core::Flushes>)>,
+        seen: Option<(tadoru_core::Seen, &Arc<tadoru_core::Flushes>)>,
         deadline: tokio::time::Instant,
     ) -> Option<resolver::Verdict> {
         use resolver::{Chased, Joined};
@@ -4613,7 +4613,7 @@ impl Forwarder {
         validator: &resolver::Validator,
         question: &Question<'static>,
         policy: &Arc<Policy>,
-    ) -> Vec<Option<ariadne_core::Validation>> {
+    ) -> Vec<Option<tadoru_core::Validation>> {
         let deadline = tokio::time::Instant::now() + self.resolution.deadline();
         if let Some(walk) = &self.walk {
             return walk.probe(&question.name, deadline).await;
@@ -4877,7 +4877,7 @@ fn wall_seconds() -> u32 {
 
 /// Whether a verdict says the answer failed validation.
 fn bogus(verdict: Option<&resolver::Verdict>) -> bool {
-    verdict.is_some_and(|verdict| matches!(verdict.validation, ariadne_core::Validation::Bogus(_)))
+    verdict.is_some_and(|verdict| matches!(verdict.validation, tadoru_core::Validation::Bogus(_)))
 }
 
 /// The client's own DNSSEC bits, read from its query. The bits of an outgoing query are this
@@ -4910,7 +4910,7 @@ fn with_held(mut answer: Answer<'_>, asked: Asked) -> Answer<'_> {
     if let Some(held) = answer.held.take()
         && asked.checking_disabled
     {
-        let ariadne_core::BadAnswer {
+        let tadoru_core::BadAnswer {
             rcode,
             answers,
             authorities,
@@ -4943,15 +4943,15 @@ fn graced(answer: &mut Answer<'_>, question: Option<&Name<'_>>, asked: Asked, po
     // cause. The writer makes it SERVFAIL, as it does every Bogus answer.
     let on_times = matches!(
         answer.verdict.as_ref().map(|verdict| verdict.validation),
-        Some(ariadne_core::Validation::Bogus(
-            ariadne_core::Fault::Expired | ariadne_core::Fault::NotYetValid
+        Some(tadoru_core::Validation::Bogus(
+            tadoru_core::Fault::Expired | tadoru_core::Fault::NotYetValid
         ))
     );
     if on_times
         && validator
             .clock
             .clock(std::time::SystemTime::now(), Instant::now())
-            == ariadne_core::Clock::Assumed
+            == tadoru_core::Clock::Assumed
     {
         validator.clock.count_refused();
         counter!(telemetry::CLOCK_REFUSED).increment(1);
@@ -5006,7 +5006,7 @@ fn written<'a>(
     // no code 33.
     let validation = answer.validation();
     let failed =
-        matches!(validation, ariadne_core::Validation::Bogus(_)) && !asked.checking_disabled;
+        matches!(validation, tadoru_core::Validation::Bogus(_)) && !asked.checking_disabled;
     if !failed {
         let negative = negative_codes(&answer, question, asked, policy);
         answer.extended.extend(negative);
@@ -5057,7 +5057,7 @@ fn written<'a>(
             )
         }),
     };
-    let authentic = validation == ariadne_core::Validation::Secure
+    let authentic = validation == tadoru_core::Validation::Secure
         && judged
         && (asked.dnssec_ok || asked.authentic_data);
     (answer, authentic)
@@ -5111,16 +5111,16 @@ fn proofs_of(verdict: &resolver::Verdict, source: Source) -> Proofs<'_> {
 /// reason among its sets. A trust point that was deleted is `04-trust-anchors.md`'s, and it stays
 /// the data with AD clear. The gate acts on this verdict alone, and its codes say so.
 fn clock_alone(verdict: &resolver::Verdict) -> bool {
-    let of = |state: ariadne_core::Validation| match state {
-        ariadne_core::Validation::Indeterminate(reason) => Some(reason),
+    let of = |state: tadoru_core::Validation| match state {
+        tadoru_core::Validation::Indeterminate(reason) => Some(reason),
         _ => None,
     };
-    of(verdict.validation) == Some(ariadne_core::Undecided::Clock)
+    of(verdict.validation) == Some(tadoru_core::Undecided::Clock)
         && verdict
             .sets
             .iter()
             .filter_map(|judged| of(judged.validation))
-            .all(|reason| reason == ariadne_core::Undecided::Clock)
+            .all(|reason| reason == tadoru_core::Undecided::Clock)
 }
 
 /// The Extended DNS Error that says why the state of `answer` is not Secure, as this client gets it
@@ -5136,7 +5136,7 @@ fn validation_code(
     asked: Asked,
     policy: &Policy,
 ) -> Option<ExtendedError<'static>> {
-    use ariadne_core::{Clock, Undecided, Validation};
+    use tadoru_core::{Clock, Undecided, Validation};
     if matches!(answer.source, Source::Local | Source::Blocked) {
         return None;
     }
@@ -5185,13 +5185,13 @@ fn negative_codes(
     ) else {
         return Vec::new();
     };
-    if verdict.validation == ariadne_core::Validation::Secure
+    if verdict.validation == tadoru_core::Validation::Secure
         || !matches!(answer.rcode, Rcode::NOERROR | Rcode::NXDOMAIN)
     {
         return Vec::new();
     }
     let standing = validator.negative.load();
-    let mut entries: Vec<&ariadne_core::NegativeAnchor> = verdict.passed();
+    let mut entries: Vec<&tadoru_core::NegativeAnchor> = verdict.passed();
     if verdict.sets.is_empty() && !standing.is_empty() {
         let now = std::time::SystemTime::now();
         let chain = chain_of(question, &answer.records);
@@ -5375,7 +5375,7 @@ fn from_cache(found: resolver::CachedAnswer, source: Source) -> Answer<'static> 
         scope: 0,
         // The weakest state of the links it was read from. No set of it is judged again.
         held: found.held,
-        verdict: (found.validation != ariadne_core::Validation::Unchecked).then(|| {
+        verdict: (found.validation != tadoru_core::Validation::Unchecked).then(|| {
             resolver::Verdict {
                 validation: found.validation,
                 sets: Vec::new(),
@@ -5399,7 +5399,7 @@ fn refreshes(answer: &Answer<'_>) -> bool {
         && answer.costly.is_none()
         && !answer.limited
         // An answer that failed validation is no fresher than the stale one it would replace.
-        && !matches!(answer.validation(), ariadne_core::Validation::Bogus(_))
+        && !matches!(answer.validation(), tadoru_core::Validation::Bogus(_))
 }
 
 /// What a query waiting with no bound is told, from what its resolution sent.
@@ -5503,7 +5503,7 @@ impl Deciding<'_> {
 fn inbound_subnet(
     request: &Message<'_>,
     sender: std::net::IpAddr,
-    policy: &ariadne_core::SubnetPolicy,
+    policy: &tadoru_core::SubnetPolicy,
 ) -> Subnet {
     let Some(Some(Ok(option))) = request.edns.as_ref().map(Edns::client_subnet) else {
         return Subnet::Absent;
@@ -5534,7 +5534,7 @@ fn inbound_subnet(
 fn outbound_subnet(
     subnet: Subnet,
     client: std::net::IpAddr,
-    policy: &ariadne_core::SubnetPolicy,
+    policy: &tadoru_core::SubnetPolicy,
 ) -> Option<ClientSubnet> {
     let (address, asked) = match subnet {
         Subnet::Ignored(_) => return None,
@@ -5543,7 +5543,7 @@ fn outbound_subnet(
     };
     let most = policy.bits_for(address)?;
     let bits = asked.map_or(most, |asked| asked.min(most));
-    (bits > 0 && ariadne_core::destination::routes_publicly(address))
+    (bits > 0 && tadoru_core::destination::routes_publicly(address))
         .then(|| ClientSubnet::new(address, bits))
 }
 
@@ -5616,7 +5616,7 @@ struct Outcome {
     /// The DNSSEC state of the answer, where a route judged it. `None` for an answer this server
     /// wrote itself, and for a server with validation off
     /// (`07-dnssec-validation/01-chain-of-trust.md`).
-    validation: Option<ariadne_core::Validation>,
+    validation: Option<tadoru_core::Validation>,
     /// Which upstream answered, when one did.
     upstream: Option<String>,
     /// Which rule blocked it, when one did.
@@ -5637,7 +5637,7 @@ struct Outcome {
 struct Asker<'a> {
     /// Which row of the client table the address resolved to. It never leaves the request,
     /// because a later revision numbers the table again.
-    client: ariadne_core::ClientId,
+    client: tadoru_core::ClientId,
     /// The group that row names.
     group: &'a Group,
 }
@@ -5816,7 +5816,7 @@ struct Answer<'a> {
     /// The answer that failed validation, which the cache holds as the failure of this question.
     /// A client with CD set reads it, and every other client gets the SERVFAIL this answer is
     /// (RFC 4035 section 3.2.2).
-    held: Option<Box<ariadne_core::BadAnswer>>,
+    held: Option<Box<tadoru_core::BadAnswer>>,
     /// When the reply arrived from an upstream, taken before its chase. A time to live counts
     /// from then (RFC 1035 section 3.2.1), so the time a chase takes comes off every record.
     /// The walk gives the time its earliest reply arrived, because its answer joins several.
@@ -6075,8 +6075,8 @@ impl BuiltIn {
     /// names the origin with the words the query log uses (`06-extended-dns-errors.md`).
     const fn report(self) -> &'static str {
         match self {
-            Self::Canary => "blocked by ariadne: canary",
-            Self::PrivateRelay => "blocked by ariadne: private-relay",
+            Self::Canary => "blocked by tadoru: canary",
+            Self::PrivateRelay => "blocked by tadoru: private-relay",
         }
     }
 }
@@ -6279,7 +6279,7 @@ impl LeadsTo {
     /// routed IPv6 prefix a zone answers with is inside for the same reason a private address is.
     /// NODATA and a name the zone does not hold lead nowhere, which is what every empty served zone
     /// answers.
-    fn of(found: zone::Found<'_>, rebinding: &ariadne_core::Rebinding) -> Self {
+    fn of(found: zone::Found<'_>, rebinding: &tadoru_core::Rebinding) -> Self {
         match found {
             zone::Found::Data(records) => Self::from_records(records, rebinding),
             zone::Found::Made(records) => Self::from_records(&records, rebinding),
@@ -6297,7 +6297,7 @@ impl LeadsTo {
         }
     }
 
-    fn from_records(records: &[Record<'_>], rebinding: &ariadne_core::Rebinding) -> Self {
+    fn from_records(records: &[Record<'_>], rebinding: &tadoru_core::Rebinding) -> Self {
         match records
             .iter()
             .any(|record| record_points_inside(record, rebinding))
@@ -6309,7 +6309,7 @@ impl LeadsTo {
 }
 
 /// Whether one record holds an address that belongs to this network.
-fn record_points_inside(record: &Record<'_>, rebinding: &ariadne_core::Rebinding) -> bool {
+fn record_points_inside(record: &Record<'_>, rebinding: &tadoru_core::Rebinding) -> bool {
     match &record.rdata {
         RData::A(four) => rebinding.points_inside(std::net::IpAddr::V4(*four)),
         RData::Aaaa(six) => rebinding.points_inside(std::net::IpAddr::V6(*six)),
@@ -6764,7 +6764,7 @@ impl Hit<'_> {
     ///
     /// A pattern rule can carry a `mode` of its own, and it wins where it is written. A name rule
     /// cannot, so the group's answer is what it gets (`07-regex-rules.md`).
-    fn answer(&self, group: ariadne_core::Blocked) -> ariadne_core::Blocked {
+    fn answer(&self, group: tadoru_core::Blocked) -> tadoru_core::Blocked {
         match self {
             Self::Name(_) => group,
             Self::Pattern(rule) => rule.mode.unwrap_or(group),
@@ -6792,7 +6792,7 @@ const _: () = assert!(blocklist::pattern::MAX_PATTERN_BYTES <= state::telemetry:
 fn report_of(hit: &Hit<'_>) -> String {
     const MAX_OCTETS: usize = 255;
     let mut text = format!(
-        "blocked by ariadne: list {}, rule {}",
+        "blocked by tadoru: list {}, rule {}",
         hit.held_by(),
         hit.rule()
     );
@@ -6856,10 +6856,10 @@ pub const BLOCKED_TTL: Ttl = match Ttl::new(2) {
 
 impl<'a> Answer<'a> {
     /// The weakest state of the answer, or `Unchecked` where no route validated it.
-    fn validation(&self) -> ariadne_core::Validation {
+    fn validation(&self) -> tadoru_core::Validation {
         self.verdict
             .as_ref()
-            .map_or(ariadne_core::Validation::Unchecked, |verdict| {
+            .map_or(tadoru_core::Validation::Unchecked, |verdict| {
                 verdict.validation
             })
     }
@@ -6878,9 +6878,9 @@ impl<'a> Answer<'a> {
         class: Class,
         rtype: Option<RecordType>,
         unsigned: bool,
-    ) -> Option<ariadne_core::Kept> {
+    ) -> Option<tadoru_core::Kept> {
         let Some(verdict) = &self.verdict else {
-            return Some(ariadne_core::Kept::UNCHECKED);
+            return Some(tadoru_core::Kept::UNCHECKED);
         };
         // A Bogus answer is held whole by its failure entry, and none of its parts is written.
         let whole = verdict.validation.kept()?;
@@ -6900,7 +6900,7 @@ impl<'a> Answer<'a> {
         };
         let synthesized = unsigned
             && rtype == Some(RecordType::CNAME)
-            && kept.validation() == ariadne_core::Validation::Secure;
+            && kept.validation() == tadoru_core::Validation::Secure;
         Some(kept.with_synthesized(synthesized))
     }
 
@@ -6996,7 +6996,7 @@ impl<'a> Answer<'a> {
         hit: &Hit<'_>,
         record: bool,
         name: bool,
-        group_answer: ariadne_core::Blocked,
+        group_answer: tadoru_core::Blocked,
         ttl: Ttl,
         report: Report,
     ) -> Self {
@@ -7036,7 +7036,7 @@ impl<'a> Answer<'a> {
         // NXDOMAIN says the name does not exist, for every type. It blocks harder and breaks harder:
         // a resolver may take it as "and nothing under it exists either" (RFC 8020), so one blocked
         // name can take a name under it that nobody blocked (`04-blocking-responses.md`).
-        if matches!(answer, ariadne_core::Blocked::NxDomain) {
+        if matches!(answer, tadoru_core::Blocked::NxDomain) {
             let answer = Self {
                 source: Source::Blocked,
                 blocked,
@@ -7049,14 +7049,14 @@ impl<'a> Answer<'a> {
         // family, which is what a mode with one address does for the other one: a server answering
         // an A record for an AAAA question is a server nobody can debug.
         let (four, six) = match answer {
-            ariadne_core::Blocked::Zero => (
+            tadoru_core::Blocked::Zero => (
                 Some(std::net::Ipv4Addr::UNSPECIFIED),
                 Some(std::net::Ipv6Addr::UNSPECIFIED),
             ),
-            ariadne_core::Blocked::NoData | ariadne_core::Blocked::NxDomain => (None, None),
-            ariadne_core::Blocked::V4(four) => (Some(four), None),
-            ariadne_core::Blocked::V6(six) => (None, Some(six)),
-            ariadne_core::Blocked::Both(four, six) => (Some(four), Some(six)),
+            tadoru_core::Blocked::NoData | tadoru_core::Blocked::NxDomain => (None, None),
+            tadoru_core::Blocked::V4(four) => (Some(four), None),
+            tadoru_core::Blocked::V6(six) => (None, Some(six)),
+            tadoru_core::Blocked::Both(four, six) => (Some(four), Some(six)),
         };
         let records = match question.qtype {
             RecordType::A => four
@@ -7183,12 +7183,12 @@ mod tests {
     /// A range that stops reading panics rather than being dropped. `filter_map` here would
     /// silently narrow the list, and every test that expects an answer would then fail with a
     /// refusal that names nothing. Found by review.
-    fn everybody() -> ariadne_core::Recursion {
-        ariadne_core::Recursion::of(
+    fn everybody() -> tadoru_core::Recursion {
+        tadoru_core::Recursion::of(
             ["0.0.0.0/0", "::/0"]
                 .iter()
                 .map(|text| {
-                    ariadne_core::IpNet::parse(text).unwrap_or_else(|| panic!("{text} is a range"))
+                    tadoru_core::IpNet::parse(text).unwrap_or_else(|| panic!("{text} is a range"))
                 })
                 .collect(),
         )
@@ -7205,7 +7205,7 @@ mod tests {
             recursion: everybody(),
             // No limit, for the same reason: a test that sends a hundred misses from one address
             // is about the misses. The tests of the limits write the limits they mean.
-            rates: ariadne_core::RateLimits::off(),
+            rates: tadoru_core::RateLimits::off(),
             ..Settings::default()
         }
     }
@@ -7219,12 +7219,12 @@ mod tests {
     ///
     /// Built here rather than read from a file, because `pipeline` cannot name `config`
     /// and the table is what this crate reads (`05-client-identity.md`).
-    fn named(name: &str, address: &str) -> ariadne_core::Clients {
-        let mut clients = ariadne_core::Clients::default();
+    fn named(name: &str, address: &str) -> tadoru_core::Clients {
+        let mut clients = tadoru_core::Clients::default();
         let id = clients
             .add(
                 ClientName::new(name).expect("a name this test wrote"),
-                ariadne_core::GroupId::DEFAULT,
+                tadoru_core::GroupId::DEFAULT,
             )
             .expect("an empty table takes a name");
         clients
@@ -7324,7 +7324,7 @@ mod tests {
         let service = service().with_upstreams(vec![upstream]);
         let settings = Settings {
             zones: served_zones_from(&[]),
-            recursion: ariadne_core::Recursion::default(),
+            recursion: tadoru_core::Recursion::default(),
             ..settings_of(&service)
         };
         let service = service.built_with(settings);
@@ -7400,7 +7400,7 @@ mod tests {
         service.reload(
             1,
             Settings {
-                rates: ariadne_core::RateLimits::off().with_connections(1),
+                rates: tadoru_core::RateLimits::off().with_connections(1),
                 ..settings()
             },
         );
@@ -7876,12 +7876,12 @@ mod tests {
 
         // With the switch on and with it off, because the row value carried both cases.
         for switch in [
-            ariadne_core::Switch::On,
-            ariadne_core::Switch::OffUntilRestart,
+            tadoru_core::Switch::On,
+            tadoru_core::Switch::OffUntilRestart,
         ] {
             let service = blocking(&["outside.example.com"], &[], &[], &[]);
             let settings = Settings {
-                recursion: ariadne_core::Recursion::default(),
+                recursion: tadoru_core::Recursion::default(),
                 ..settings_of(&service)
             };
             let service = service
@@ -7917,7 +7917,7 @@ mod tests {
         let service = blocking(&["outside.example.com"], &[], &[], &[])
             .with_upstreams(vec![upstream])
             .with_switch(Arc::new(ArcSwap::from_pointee(
-                ariadne_core::Switch::OffUntilRestart,
+                tadoru_core::Switch::OffUntilRestart,
             )));
         let query = query_for(b"\x04away\x07example\x04test\x00", RecordType::A);
 
@@ -8421,7 +8421,7 @@ mod tests {
                     report: true,
                     bypass: bypass
                         .iter()
-                        .map(|text| ariadne_core::IpNet::parse(text).expect("a valid fixture"))
+                        .map(|text| tadoru_core::IpNet::parse(text).expect("a valid fixture"))
                         .collect(),
                     entries: Arc::new(entries),
                 },
@@ -8449,8 +8449,8 @@ mod tests {
     }
 
     /// One group name, for a test that writes several of them.
-    fn group(name: &str) -> ariadne_core::GroupName {
-        ariadne_core::GroupName::new(name).expect("a name this test wrote")
+    fn group(name: &str) -> tadoru_core::GroupName {
+        tadoru_core::GroupName::new(name).expect("a name this test wrote")
     }
 
     /// A service whose groups this test writes, over one source called `strict`.
@@ -8501,9 +8501,9 @@ mod tests {
         )));
         let written = groups(blocklist::SourceKey::new(id, inputs));
 
-        let mut clients = ariadne_core::Clients::default();
+        let mut clients = tadoru_core::Clients::default();
         for (index, group) in written.iter().enumerate() {
-            let at = ariadne_core::GroupId::at(index + 1).expect("a small group list");
+            let at = tadoru_core::GroupId::at(index + 1).expect("a small group list");
             let client = clients
                 .add(
                     ClientName::new(group.name.as_str()).expect("a group name is a client name"),
@@ -8546,7 +8546,7 @@ mod tests {
     /// (`07-regex-rules.md`).
     fn patterns_of(
         rules: &[blocklist::RegexRule],
-        name: &ariadne_core::GroupName,
+        name: &tadoru_core::GroupName,
     ) -> blocklist::GroupPatterns {
         let held: Vec<Arc<blocklist::RegexRule>> = rules.iter().cloned().map(Arc::new).collect();
         let programs = Arc::new(
@@ -8722,7 +8722,7 @@ mod tests {
         };
         assert_eq!(
             report.strings().next().expect("one string"),
-            b"blocked by ariadne: list ours, rule *.ads.example.com"
+            b"blocked by tadoru: list ours, rule *.ads.example.com"
         );
 
         // A zone transfer is refused. This server holds no zone for the name.
@@ -8879,7 +8879,7 @@ mod tests {
     async fn while_the_switch_is_off_a_blocked_name_answers_normally() {
         let dir = tempfile::tempdir().unwrap();
         let telemetry = query_log(dir.path());
-        let switch = Arc::new(ArcSwap::from_pointee(ariadne_core::Switch::OffUntilRestart));
+        let switch = Arc::new(ArcSwap::from_pointee(tadoru_core::Switch::OffUntilRestart));
         let service = blocking(&["ads.example.com"], &[], &[], &[])
             .with_switch(Arc::clone(&switch))
             .with_query_log(telemetry.log.clone());
@@ -8892,7 +8892,7 @@ mod tests {
 
         // The control: the same service and the same name, with the switch on. Without this the
         // NXDOMAIN above proves only that something answered.
-        switch.store(Arc::new(ariadne_core::Switch::On));
+        switch.store(Arc::new(tadoru_core::Switch::On));
         let blocked = answer_from(&service, &query).await;
         assert_eq!(
             blocked.answers[0].rdata,
@@ -8919,7 +8919,7 @@ mod tests {
     async fn a_timed_disable_expires_on_its_own() {
         let dir = tempfile::tempdir().unwrap();
         let telemetry = query_log(dir.path());
-        let switch = Arc::new(ArcSwap::from_pointee(ariadne_core::Switch::OffUntil(
+        let switch = Arc::new(ArcSwap::from_pointee(tadoru_core::Switch::OffUntil(
             std::time::Instant::now() + Duration::from_millis(300),
         )));
         let service = blocking(&["ads.example.com"], &[], &[], &[])
@@ -8931,7 +8931,7 @@ mod tests {
         assert_eq!(before.rcode(), Rcode::NXDOMAIN, "still inside the deadline");
         // A read inside the deadline leaves the pointer alone, so the deadline is still there to
         // pass. Without this a switch that normalized eagerly would pass the rest of the test.
-        assert!(matches!(**switch.load(), ariadne_core::Switch::OffUntil(_)));
+        assert!(matches!(**switch.load(), tadoru_core::Switch::OffUntil(_)));
 
         tokio::time::sleep(Duration::from_millis(400)).await;
         let after = answer_from(&service, &query).await;
@@ -8945,7 +8945,7 @@ mod tests {
         // `is_off` computes the same result every time without it. Found by review.
         assert_eq!(
             **switch.load(),
-            ariadne_core::Switch::On,
+            tadoru_core::Switch::On,
             "the expiring read normalized the pointer, so nothing re-derives the deadline"
         );
 
@@ -8966,7 +8966,7 @@ mod tests {
         let dead = Upstream::udp([socket.local_addr().unwrap()]);
         let service = blocking(&["ads.example.com"], &[], &[], &[])
             .with_switch(Arc::new(ArcSwap::from_pointee(
-                ariadne_core::Switch::OffUntilRestart,
+                tadoru_core::Switch::OffUntilRestart,
             )))
             .with_upstreams(vec![dead])
             .with_deadline(Duration::from_millis(300))
@@ -9136,7 +9136,7 @@ mod tests {
     ///
     /// Three ways for an operator to say "do not filter this", each its own service: the disable
     /// switch, a bypassed client, and a group with `blocking = false`. A server that filters
-    /// nothing must not tell Firefox that it filters, and an operator running `ariadne blocking
+    /// nothing must not tell Firefox that it filters, and an operator running `tadoru blocking
     /// disable` to find out whether this server is the cause has to get a straight answer. Codex
     /// review found the first draft, which answered the canary through all three
     /// (`09-bypass-prevention.md`).
@@ -9145,7 +9145,7 @@ mod tests {
         let query = query_for(CANARY, RecordType::A);
 
         let disabled = with_dead_upstream(blocking(&[], &[], &[], &[]).with_switch(Arc::new(
-            ArcSwap::from_pointee(ariadne_core::Switch::OffUntilRestart),
+            ArcSwap::from_pointee(tadoru_core::Switch::OffUntilRestart),
         )))
         .await;
         assert_eq!(
@@ -9195,7 +9195,7 @@ mod tests {
         let service = with_dead_upstream(
             blocking(&[], &[], &[], &[])
                 .with_switch(Arc::new(ArcSwap::from_pointee(
-                    ariadne_core::Switch::OffUntilRestart,
+                    tadoru_core::Switch::OffUntilRestart,
                 )))
                 .with_query_log(telemetry.log.clone()),
         )
@@ -9490,7 +9490,7 @@ mod tests {
 
         // One answer, from one mode, for one type.
         let query_of =
-            |name: &[u8], qtype: RecordType, mode: ariadne_core::Blocked| -> Answer<'static> {
+            |name: &[u8], qtype: RecordType, mode: tadoru_core::Blocked| -> Answer<'static> {
                 let query = query_for(name, qtype);
                 let message = Message::parse(&query).expect("a query").into_owned();
                 Answer::blocked(
@@ -9511,18 +9511,18 @@ mod tests {
         const OTHER_TYPES: [RecordType; 2] = [RecordType::MX, RecordType::TXT];
 
         // zero: the null address for A and AAAA, both for ANY, empty for anything else.
-        let a = query_of(name, RecordType::A, ariadne_core::Blocked::Zero);
+        let a = query_of(name, RecordType::A, tadoru_core::Blocked::Zero);
         assert_eq!(a.rcode, Rcode::NOERROR);
         assert_eq!(
             a.records[0].rdata,
             RData::A(std::net::Ipv4Addr::UNSPECIFIED)
         );
-        let aaaa = query_of(name, RecordType::AAAA, ariadne_core::Blocked::Zero);
+        let aaaa = query_of(name, RecordType::AAAA, tadoru_core::Blocked::Zero);
         assert_eq!(
             aaaa.records[0].rdata,
             RData::Aaaa(std::net::Ipv6Addr::UNSPECIFIED)
         );
-        let any = query_of(name, RecordType::ANY, ariadne_core::Blocked::Zero);
+        let any = query_of(name, RecordType::ANY, tadoru_core::Blocked::Zero);
         assert_eq!(
             any.records.iter().map(|r| &r.rdata).collect::<Vec<_>>(),
             vec![
@@ -9532,7 +9532,7 @@ mod tests {
             "ANY gets both null addresses"
         );
         for qtype in OTHER_TYPES {
-            let answer = query_of(name, qtype, ariadne_core::Blocked::Zero);
+            let answer = query_of(name, qtype, tadoru_core::Blocked::Zero);
             assert_eq!(answer.rcode, Rcode::NOERROR, "{qtype:?}");
             assert!(answer.records.is_empty(), "{qtype:?}");
         }
@@ -9542,7 +9542,7 @@ mod tests {
             .into_iter()
             .chain(OTHER_TYPES)
         {
-            let answer = query_of(name, qtype, ariadne_core::Blocked::NoData);
+            let answer = query_of(name, qtype, tadoru_core::Blocked::NoData);
             assert_eq!(answer.rcode, Rcode::NOERROR, "{qtype:?}");
             assert!(
                 answer.records.is_empty(),
@@ -9555,33 +9555,33 @@ mod tests {
             .into_iter()
             .chain(OTHER_TYPES)
         {
-            let answer = query_of(name, qtype, ariadne_core::Blocked::NxDomain);
+            let answer = query_of(name, qtype, tadoru_core::Blocked::NxDomain);
             assert_eq!(answer.rcode, Rcode::NXDOMAIN, "{qtype:?}");
             assert!(answer.records.is_empty());
         }
 
         // address, v4 only: the other family gets an empty answer rather than a guess.
         let four = std::net::Ipv4Addr::new(10, 0, 0, 1);
-        let a = query_of(name, RecordType::A, ariadne_core::Blocked::V4(four));
+        let a = query_of(name, RecordType::A, tadoru_core::Blocked::V4(four));
         assert_eq!(a.records[0].rdata, RData::A(four));
-        let aaaa = query_of(name, RecordType::AAAA, ariadne_core::Blocked::V4(four));
+        let aaaa = query_of(name, RecordType::AAAA, tadoru_core::Blocked::V4(four));
         assert!(aaaa.records.is_empty(), "no AAAA address was configured");
-        let any = query_of(name, RecordType::ANY, ariadne_core::Blocked::V4(four));
+        let any = query_of(name, RecordType::ANY, tadoru_core::Blocked::V4(four));
         assert_eq!(any.records.len(), 1, "only the configured family answers");
         assert_eq!(any.records[0].rdata, RData::A(four));
 
         // address, v6 only: the other family gets an empty answer rather than a guess.
         let six = std::net::Ipv6Addr::new(0xfd00, 0, 0, 0, 0, 0, 0, 1);
-        let a = query_of(name, RecordType::A, ariadne_core::Blocked::V6(six));
+        let a = query_of(name, RecordType::A, tadoru_core::Blocked::V6(six));
         assert!(a.records.is_empty(), "no A address was configured");
-        let aaaa = query_of(name, RecordType::AAAA, ariadne_core::Blocked::V6(six));
+        let aaaa = query_of(name, RecordType::AAAA, tadoru_core::Blocked::V6(six));
         assert_eq!(aaaa.records[0].rdata, RData::Aaaa(six));
-        let any = query_of(name, RecordType::ANY, ariadne_core::Blocked::V6(six));
+        let any = query_of(name, RecordType::ANY, tadoru_core::Blocked::V6(six));
         assert_eq!(any.records.len(), 1, "only the configured family answers");
         assert_eq!(any.records[0].rdata, RData::Aaaa(six));
 
         // address, both families.
-        let both = ariadne_core::Blocked::Both(four, six);
+        let both = tadoru_core::Blocked::Both(four, six);
         let a = query_of(name, RecordType::A, both);
         assert_eq!(a.records[0].rdata, RData::A(four));
         let aaaa = query_of(name, RecordType::AAAA, both);
@@ -9598,7 +9598,7 @@ mod tests {
     fn the_txt_report_explains_the_block() {
         let name = b"\x03ads\x07example\x03com\x00";
         let query_of = |matched: blocklist::Matched<'_>,
-                        mode: ariadne_core::Blocked,
+                        mode: tadoru_core::Blocked,
                         report: bool|
          -> Answer<'static> {
             let query = query_for(name, RecordType::TXT);
@@ -9635,25 +9635,25 @@ mod tests {
         // On, the report explains the block for every mode, including the one that would
         // otherwise answer NXDOMAIN for every other type.
         for mode in [
-            ariadne_core::Blocked::Zero,
-            ariadne_core::Blocked::NoData,
-            ariadne_core::Blocked::NxDomain,
-            ariadne_core::Blocked::V4(std::net::Ipv4Addr::new(10, 0, 0, 1)),
+            tadoru_core::Blocked::Zero,
+            tadoru_core::Blocked::NoData,
+            tadoru_core::Blocked::NxDomain,
+            tadoru_core::Blocked::V4(std::net::Ipv4Addr::new(10, 0, 0, 1)),
         ] {
             let answer = query_of(matched, mode, true);
             assert_eq!(answer.rcode, Rcode::NOERROR, "{mode:?}");
             assert_eq!(
                 text_of(&answer),
-                "blocked by ariadne: list hagezi-pro, rule ads.example.com"
+                "blocked by tadoru: list hagezi-pro, rule ads.example.com"
             );
         }
 
         // Off, a TXT question gets whatever the mode says for any other type: an empty answer
         // for `zero`, and NXDOMAIN for `nxdomain`.
-        let off = query_of(matched, ariadne_core::Blocked::Zero, false);
+        let off = query_of(matched, tadoru_core::Blocked::Zero, false);
         assert_eq!(off.rcode, Rcode::NOERROR);
         assert!(off.records.is_empty());
-        let off = query_of(matched, ariadne_core::Blocked::NxDomain, false);
+        let off = query_of(matched, tadoru_core::Blocked::NxDomain, false);
         assert_eq!(off.rcode, Rcode::NXDOMAIN);
 
         // The operator's own entries belong to no list, so the report says so rather than
@@ -9663,10 +9663,10 @@ mod tests {
             name: b"\x03net\x07example\x04mine",
             subtree: true,
         };
-        let answer = query_of(own, ariadne_core::Blocked::Zero, true);
+        let answer = query_of(own, tadoru_core::Blocked::Zero, true);
         assert_eq!(
             text_of(&answer),
-            "blocked by ariadne: list (entries), rule *.mine.example.net"
+            "blocked by tadoru: list (entries), rule *.mine.example.net"
         );
 
         // A rule too long for one 255 octet string is cut, and the string ends `...`. The name
@@ -9683,7 +9683,7 @@ mod tests {
             name: &long,
             subtree: false,
         };
-        let answer = query_of(long_matched, ariadne_core::Blocked::Zero, true);
+        let answer = query_of(long_matched, tadoru_core::Blocked::Zero, true);
         let text = text_of(&answer);
         assert_eq!(text.len(), 255, "cut to the octet limit exactly");
         assert!(text.ends_with("..."), "{text}");
@@ -9704,7 +9704,7 @@ mod tests {
             subtree: false,
         };
         let full = format!(
-            "blocked by ariadne: list {}, rule {}",
+            "blocked by tadoru: list {}, rule {}",
             short_id.as_str(),
             invalid_matched.rule()
         );
@@ -9712,7 +9712,7 @@ mod tests {
             !full.is_char_boundary(255 - 3),
             "the fixture needs to land the cut inside a replacement character"
         );
-        let answer = query_of(invalid_matched, ariadne_core::Blocked::Zero, true);
+        let answer = query_of(invalid_matched, tadoru_core::Blocked::Zero, true);
         let text = text_of(&answer);
         assert!(text.len() <= 255, "{}", text.len());
         assert!(text.ends_with("..."), "{text}");
@@ -9915,13 +9915,13 @@ mod tests {
                 Group {
                     name: group("kids"),
                     sources: vec![key.clone()],
-                    blocked: ariadne_core::Blocked::V4(std::net::Ipv4Addr::new(10, 0, 0, 1)),
+                    blocked: tadoru_core::Blocked::V4(std::net::Ipv4Addr::new(10, 0, 0, 1)),
                     ..Group::default()
                 },
                 Group {
                     name: group("guests"),
                     sources: vec![key],
-                    blocked: ariadne_core::Blocked::NxDomain,
+                    blocked: tadoru_core::Blocked::NxDomain,
                     ..Group::default()
                 },
             ]
@@ -10174,10 +10174,10 @@ mod tests {
         let kids = group("kids");
         let service = grouped(&[], &[], |_| {
             let mut own = rule(r"^ads\.", blocklist::Action::Block);
-            own.mode = Some(ariadne_core::Blocked::NxDomain);
+            own.mode = Some(tadoru_core::Blocked::NxDomain);
             vec![Group {
                 name: kids.clone(),
-                blocked: ariadne_core::Blocked::V4(std::net::Ipv4Addr::new(10, 0, 0, 1)),
+                blocked: tadoru_core::Blocked::V4(std::net::Ipv4Addr::new(10, 0, 0, 1)),
                 patterns: patterns_of(&[own, rule(r"^tracker\.", blocklist::Action::Block)], &kids),
                 ..Group::default()
             }]
@@ -10384,7 +10384,7 @@ mod tests {
         assert_eq!(hit.list(), None, "a pattern named a list");
         assert_eq!(
             report_of(&hit),
-            r"blocked by ariadne: list (regex), rule ^ads\."
+            r"blocked by tadoru: list (regex), rule ^ads\."
         );
 
         // And off the wire, which is what a device reads.
@@ -10407,7 +10407,7 @@ mod tests {
         };
         assert_eq!(
             report.strings().next().expect("one string"),
-            br"blocked by ariadne: list (regex), rule ^ads\."
+            br"blocked by tadoru: list (regex), rule ^ads\."
         );
     }
 
@@ -10447,7 +10447,7 @@ mod tests {
             (1, None),
             (2, Some(&kids)),
             (3, Some(&guests)),
-            (4, None::<&ariadne_core::GroupName>),
+            (4, None::<&tadoru_core::GroupName>),
         ];
         for (revision, holder) in revisions {
             let running = settings_of(&service);
@@ -10521,7 +10521,7 @@ mod tests {
                 blocking: true,
                 ..running
                     .groups
-                    .at(ariadne_core::GroupId::at(1).unwrap())
+                    .at(tadoru_core::GroupId::at(1).unwrap())
                     .clone()
             }],
         );
@@ -10529,7 +10529,7 @@ mod tests {
             2,
             Settings {
                 blocking: Blocking {
-                    bypass: vec![ariadne_core::IpNet::parse("192.0.2.10/32").expect("a subnet")],
+                    bypass: vec![tadoru_core::IpNet::parse("192.0.2.10/32").expect("a subnet")],
                     ..running.blocking.clone()
                 },
                 groups: Arc::new(groups),
@@ -11291,7 +11291,7 @@ mod tests {
                 groups: Arc::new(Groups::new(
                     Group {
                         cname_blocking: false,
-                        ..running.groups.at(ariadne_core::GroupId::DEFAULT).clone()
+                        ..running.groups.at(tadoru_core::GroupId::DEFAULT).clone()
                     },
                     Vec::new(),
                 )),
@@ -11676,14 +11676,14 @@ mod tests {
         let (upstream, asked) = answering_upstream(cloaked_chain()).await;
         let service = cloaking(&["tracker.adtech.test"], &[], upstream);
         let running = settings_of(&service);
-        let strict = running.groups.at(ariadne_core::GroupId::DEFAULT).clone();
+        let strict = running.groups.at(tadoru_core::GroupId::DEFAULT).clone();
 
         // One named client in a second group, which holds the same source with the test off.
-        let mut clients = ariadne_core::Clients::default();
+        let mut clients = tadoru_core::Clients::default();
         let client = clients
             .add(
                 ClientName::new("loose").expect("a name this test wrote"),
-                ariadne_core::GroupId::at(1).expect("a group list of one"),
+                tadoru_core::GroupId::at(1).expect("a group list of one"),
             )
             .expect("a small table");
         clients
@@ -11808,7 +11808,7 @@ mod tests {
         let service = cloaking(&["tracker.adtech.test"], &[], upstream);
         let policy = service.policy.load_full();
         let held = service.sources.load_full();
-        let group = policy.settings.group_of(ariadne_core::ClientId::default());
+        let group = policy.settings.group_of(tadoru_core::ClientId::default());
         let wire = cloaked_query();
         let request = Message::parse(&wire).expect("a query this test wrote");
         let question = &request.questions[0];
@@ -12224,7 +12224,7 @@ mod tests {
     /// set, and an empty chain store.
     fn validating(anchor: resolver::TrustAnchors) -> Arc<resolver::Validator> {
         let clock =
-            ariadne_core::ClockGate::new(std::time::UNIX_EPOCH, Instant::now(), Duration::ZERO);
+            tadoru_core::ClockGate::new(std::time::UNIX_EPOCH, Instant::now(), Duration::ZERO);
         clock.witness();
         Arc::new(resolver::Validator {
             anchors: Arc::new(resolver::Anchors::new(anchor)),
@@ -12290,7 +12290,7 @@ mod tests {
         let forwarder = policy.forwarder.clone().unwrap();
         let before = Instant::now();
         let answer = forwarder.forward(&request, &policy, None).await;
-        assert_eq!(answer.validation(), ariadne_core::Validation::Secure);
+        assert_eq!(answer.validation(), tadoru_core::Validation::Secure);
         // Taken when the reply came, before the chase asked its three questions.
         assert!(answer.arrived.is_some_and(|arrived| arrived >= before));
         let chain: Vec<(String, RecordType)> = asked.lock().unwrap().clone();
@@ -12314,7 +12314,7 @@ mod tests {
         let answer = forwarder.forward(&request, &policy, None).await;
         assert_eq!(
             answer.validation(),
-            ariadne_core::Validation::Bogus(ariadne_core::Fault::Signature)
+            tadoru_core::Validation::Bogus(tadoru_core::Fault::Signature)
         );
     }
 
@@ -12393,7 +12393,7 @@ mod tests {
     #[tokio::test]
     async fn a_forwarded_denial_keeps_its_spans_on_its_route() {
         let (local, _, anchor) = signed_denying().await;
-        let spanned = |service: &DnsService, via: &ariadne_core::Via| {
+        let spanned = |service: &DnsService, via: &tadoru_core::Via| {
             let wall = std::time::SystemTime::now()
                 .duration_since(std::time::UNIX_EPOCH)
                 .unwrap();
@@ -12416,15 +12416,15 @@ mod tests {
         });
         let message = answer_from(&ordinary, &asked).await;
         assert_eq!(message.rcode(), Rcode::NXDOMAIN);
-        assert_eq!(spanned(&ordinary, &ariadne_core::Via::Upstream), Some(true));
-        let forward = ariadne_core::Via::Forward(name_of("example"));
+        assert_eq!(spanned(&ordinary, &tadoru_core::Via::Upstream), Some(true));
+        let forward = tadoru_core::Via::Forward(name_of("example"));
         assert_eq!(spanned(&ordinary, &forward), None, "another route");
 
         // The keys of the root and the DS set of `example` sit above the suffix, so the chain
         // questions go by the ordinary route.
         let forwarded = DnsService::new().built_with(Settings {
             forwarding: Forwarding::to(vec![Upstream::udp([local])]),
-            forwards: ariadne_core::Forwards::of(vec![forward_to("example", local)]),
+            forwards: tadoru_core::Forwards::of(vec![forward_to("example", local)]),
             dnssec: Some(validating(anchor.clone())),
             ..settings()
         });
@@ -12432,7 +12432,7 @@ mod tests {
         assert_eq!(message.rcode(), Rcode::NXDOMAIN);
         assert_eq!(spanned(&forwarded, &forward), Some(true));
         assert_eq!(
-            spanned(&forwarded, &ariadne_core::Via::Upstream),
+            spanned(&forwarded, &tadoru_core::Via::Upstream),
             None,
             "the ordinary route"
         );
@@ -12557,7 +12557,7 @@ mod tests {
             held: None,
             claimed: false,
             synthesized,
-            validation: ariadne_core::Validation::Secure,
+            validation: tadoru_core::Validation::Secure,
         };
         let tally = browsing::Tally::default();
         metrics::with_local_recorder(&tally, || {
@@ -12671,13 +12671,13 @@ mod tests {
     #[tokio::test]
     async fn the_probe_names_a_route_that_strips_the_signatures() {
         let root = resolver::testing::Signed::around_now(".");
-        let found = ariadne_core::Signatures::default();
+        let found = tadoru_core::Signatures::default();
 
         let service = probed_route(Some(root.key_set()), Some(validating(root.anchor()))).await;
         service.probe_signatures(&found).await;
         assert_eq!(
             found.report(),
-            Some(ariadne_core::Report::default()),
+            Some(tadoru_core::Report::default()),
             "the keys came back with their signature"
         );
 
@@ -12686,7 +12686,7 @@ mod tests {
         service.probe_signatures(&found).await;
         assert_eq!(
             found.report(),
-            Some(ariadne_core::Report {
+            Some(tadoru_core::Report {
                 stripping: vec![String::from("upstreams")],
                 no_answer: Vec::new(),
             }),
@@ -12747,8 +12747,8 @@ mod tests {
     #[tokio::test]
     async fn a_route_that_brings_no_key_back_is_named_apart() {
         let root = resolver::testing::Signed::around_now(".");
-        let found = ariadne_core::Signatures::default();
-        let silent = ariadne_core::Report {
+        let found = tadoru_core::Signatures::default();
+        let silent = tadoru_core::Report {
             stripping: Vec::new(),
             no_answer: vec![String::from("upstreams")],
         };
@@ -12774,11 +12774,11 @@ mod tests {
             rdata: RData::A([192, 0, 2, 1].into()),
         }]));
         let service = probed_route(Some(answer), Some(validating(root.anchor()))).await;
-        let found = ariadne_core::Signatures::default();
+        let found = tadoru_core::Signatures::default();
         service.probe_signatures(&found).await;
         assert_eq!(
             found.report(),
-            Some(ariadne_core::Report {
+            Some(tadoru_core::Report {
                 stripping: vec![String::from("upstreams")],
                 no_answer: Vec::new(),
             }),
@@ -12798,11 +12798,11 @@ mod tests {
         let router = stripping_router.addresses()[0].socket();
         let service = forwarding_suffixes(
             zoned(),
-            vec![ariadne_core::Forward::new(
+            vec![tadoru_core::Forward::new(
                 Name::from_text("corp.example").expect("a name"),
                 router,
                 Vec::new(),
-                ariadne_core::Dnssec::Validate,
+                tadoru_core::Dnssec::Validate,
                 true,
             )],
             Vec::new(),
@@ -12814,11 +12814,11 @@ mod tests {
                 ..service.policy.load().settings.clone()
             },
         );
-        let found = ariadne_core::Signatures::default();
+        let found = tadoru_core::Signatures::default();
         service.probe_signatures(&found).await;
         assert_eq!(
             found.report(),
-            Some(ariadne_core::Report {
+            Some(tadoru_core::Report {
                 stripping: vec![String::from("corp.example.")],
                 no_answer: Vec::new(),
             }),
@@ -12846,11 +12846,11 @@ mod tests {
             ..settings()
         });
 
-        let found = ariadne_core::Signatures::default();
+        let found = tadoru_core::Signatures::default();
         service.probe_signatures(&found).await;
         assert_eq!(
             found.report(),
-            Some(ariadne_core::Report::default()),
+            Some(tadoru_core::Report::default()),
             "validation is on, and no route strips the signatures"
         );
         assert!(
@@ -12895,7 +12895,7 @@ mod tests {
     async fn a_secure_wildcard_answer_is_also_stored_at_its_source() {
         let at = |service: &DnsService, owner: &str| {
             let key =
-                ariadne_core::CacheKey::new(name_of(owner), Class::IN, service.cache_generation());
+                tadoru_core::CacheKey::new(name_of(owner), Class::IN, service.cache_generation());
             service.cache.get(&key, RecordType::A, Instant::now())
         };
         let query = query_for(b"\x03www\x07example\x00", RecordType::A);
@@ -12922,10 +12922,10 @@ mod tests {
         .await;
         answer_from(&service, &query).await;
         let asked = at(&service, "www.example").expect("the answer is stored");
-        assert_eq!(asked.validation, ariadne_core::Validation::Secure);
+        assert_eq!(asked.validation, tadoru_core::Validation::Secure);
         let source = at(&service, "*.example").expect("the answer is stored at its source");
-        assert_eq!(source.validation, ariadne_core::Validation::Secure);
-        let ariadne_core::Value::Positive(set) = source.value else {
+        assert_eq!(source.validation, tadoru_core::Validation::Secure);
+        let tadoru_core::Value::Positive(set) = source.value else {
             panic!("a set")
         };
         assert_eq!(set.name(), &name_of("*.example"));
@@ -12944,7 +12944,7 @@ mod tests {
     #[tokio::test]
     async fn a_judged_answer_is_stored_with_its_state() {
         let key = |service: &DnsService| {
-            ariadne_core::CacheKey::new(
+            tadoru_core::CacheKey::new(
                 Name::from_text("www.example").unwrap(),
                 Class::IN,
                 service.cache_generation(),
@@ -12959,8 +12959,8 @@ mod tests {
             .cache
             .get(&key(&service), RecordType::A, Instant::now())
             .expect("the answer is stored");
-        assert_eq!(hit.validation, ariadne_core::Validation::Secure);
-        let ariadne_core::Value::Positive(set) = hit.value else {
+        assert_eq!(hit.validation, tadoru_core::Validation::Secure);
+        let tadoru_core::Value::Positive(set) = hit.value else {
             panic!("a set")
         };
         assert_eq!(set.signatures().len(), 1, "with its signature");
@@ -12982,9 +12982,9 @@ mod tests {
             .expect("the failure entry");
         assert_eq!(
             held.validation,
-            ariadne_core::Validation::Bogus(ariadne_core::Fault::Signature)
+            tadoru_core::Validation::Bogus(tadoru_core::Fault::Signature)
         );
-        let ariadne_core::Value::Bogus(bad) = held.value else {
+        let tadoru_core::Value::Bogus(bad) = held.value else {
             panic!("the answer, held")
         };
         // The scrub keeps the signatures whoever led, so a CD client with DO set gets them.
@@ -13098,7 +13098,7 @@ mod tests {
     /// wrote itself leaves it empty.
     #[tokio::test]
     async fn the_query_log_records_the_state() {
-        use ariadne_core::{Fault, Undecided, Unsigned, Validation};
+        use tadoru_core::{Fault, Undecided, Unsigned, Validation};
         for (state, word) in [
             (Validation::Secure, "secure"),
             (Validation::Insecure(Unsigned::Proved), "insecure"),
@@ -13178,7 +13178,7 @@ mod tests {
         table.insert(("time.example.".to_string(), RecordType::A), ended);
         let (upstream, _) = scripted_upstream(table).await;
         // A gate with no witness, so the window decides between unconfirmed and assumed.
-        let clock = ariadne_core::ClockGate::new(std::time::UNIX_EPOCH, Instant::now(), window);
+        let clock = tadoru_core::ClockGate::new(std::time::UNIX_EPOCH, Instant::now(), window);
         let validator = Arc::new(resolver::Validator {
             clock: Arc::new(clock),
             grace_names: vec![Name::from_text("time.example").unwrap()],
@@ -13227,7 +13227,7 @@ mod tests {
         let (wall, now) = at();
         assert_eq!(
             validator.clock.clock(wall, now),
-            ariadne_core::Clock::Assumed
+            tadoru_core::Clock::Assumed
         );
         let wire = b"\x03www\x07example\x00";
         let refused = answer_from(&service, &query_for(wire, RecordType::A)).await;
@@ -13253,8 +13253,8 @@ mod tests {
     /// trusts it. So the first query after a time client sets the clock validates again.
     #[test]
     fn an_entry_the_clock_gate_made_is_a_miss_once_it_trusts_the_clock() {
-        use ariadne_core::{Undecided, Validation};
-        let clock = ariadne_core::ClockGate::new(
+        use tadoru_core::{Undecided, Validation};
+        let clock = tadoru_core::ClockGate::new(
             std::time::UNIX_EPOCH,
             Instant::now(),
             Duration::from_secs(600),
@@ -13285,7 +13285,7 @@ mod tests {
             RecordType::A,
             Class::IN,
             policy.cache_generation,
-            ariadne_core::IpNet::parse("198.51.100.0/24").unwrap(),
+            tadoru_core::IpNet::parse("198.51.100.0/24").unwrap(),
             scoped::Match::Inside,
             vec![addresses],
             undecided,
@@ -13394,13 +13394,13 @@ mod tests {
         let upstream = fake_upstream([192, 0, 2, 1]).await;
         let settings = Settings {
             forwarding: Forwarding::to(vec![upstream]),
-            forwards: ariadne_core::Forwards::of(vec![
+            forwards: tadoru_core::Forwards::of(vec![
                 forward_to("corp.example", router),
-                ariadne_core::Forward::new(
+                tadoru_core::Forward::new(
                     Name::from_text("lab.example").unwrap(),
                     router,
                     Vec::new(),
-                    ariadne_core::Dnssec::Insecure { note: None },
+                    tadoru_core::Dnssec::Insecure { note: None },
                     true,
                 ),
             ]),
@@ -13447,12 +13447,12 @@ mod tests {
 
         // And one inside an insecure forward does not validate either: its chain runs through a
         // name the operator took out of validation.
-        let nested = ariadne_core::Forwards::of(vec![
-            ariadne_core::Forward::new(
+        let nested = tadoru_core::Forwards::of(vec![
+            tadoru_core::Forward::new(
                 Name::from_text("lab.example").unwrap(),
                 router,
                 Vec::new(),
-                ariadne_core::Dnssec::Insecure { note: None },
+                tadoru_core::Dnssec::Insecure { note: None },
                 true,
             ),
             forward_to("inner.lab.example", router),
@@ -13469,12 +13469,12 @@ mod tests {
 
         // The same at any depth: a validating forward between the two does not start a chain.
         // Found by review.
-        let deeper = ariadne_core::Forwards::of(vec![
-            ariadne_core::Forward::new(
+        let deeper = tadoru_core::Forwards::of(vec![
+            tadoru_core::Forward::new(
                 Name::from_text("lab.example").unwrap(),
                 router,
                 Vec::new(),
-                ariadne_core::Dnssec::Insecure { note: None },
+                tadoru_core::Dnssec::Insecure { note: None },
                 true,
             ),
             forward_to("inner.lab.example", router),
@@ -13507,11 +13507,11 @@ mod tests {
         let upstream = fake_upstream([192, 0, 2, 1]).await;
         let service = DnsService::new().built_with(Settings {
             forwarding: Forwarding::to(vec![upstream]),
-            forwards: ariadne_core::Forwards::of(vec![ariadne_core::Forward::new(
+            forwards: tadoru_core::Forwards::of(vec![tadoru_core::Forward::new(
                 Name::from_text("lab.example").unwrap(),
                 router,
                 Vec::new(),
-                ariadne_core::Dnssec::Insecure { note: None },
+                tadoru_core::Dnssec::Insecure { note: None },
                 false,
             )]),
             dnssec: Some(validating(resolver::TrustAnchors::built_in(
@@ -13545,23 +13545,23 @@ mod tests {
     }
 
     /// One `[[forward]]`, as `config` would have checked it, with the rebinding check on.
-    fn forward_to(suffix: &str, to: std::net::SocketAddr) -> ariadne_core::Forward {
-        ariadne_core::Forward::new(
+    fn forward_to(suffix: &str, to: std::net::SocketAddr) -> tadoru_core::Forward {
+        tadoru_core::Forward::new(
             Name::from_text(suffix).expect("a suffix this test wrote"),
             to,
             Vec::new(),
-            ariadne_core::Dnssec::default(),
+            tadoru_core::Dnssec::default(),
             true,
         )
     }
 
     /// The same, with the rebinding check off, which is what a forward to a router carries.
-    fn forward_to_router(suffix: &str, to: std::net::SocketAddr) -> ariadne_core::Forward {
-        ariadne_core::Forward::new(
+    fn forward_to_router(suffix: &str, to: std::net::SocketAddr) -> tadoru_core::Forward {
+        tadoru_core::Forward::new(
             Name::from_text(suffix).expect("a suffix this test wrote"),
             to,
             Vec::new(),
-            ariadne_core::Dnssec::default(),
+            tadoru_core::Dnssec::default(),
             false,
         )
     }
@@ -13569,13 +13569,13 @@ mod tests {
     /// A service with these forwards, these zones, and this ordinary upstream list.
     fn forwarding_suffixes(
         zones: Arc<zone::Zones>,
-        forwards: Vec<ariadne_core::Forward>,
+        forwards: Vec<tadoru_core::Forward>,
         upstreams: Vec<Upstream>,
     ) -> DnsService {
         let service = service().with_upstreams(upstreams);
         let settings = Settings {
             zones,
-            forwards: ariadne_core::Forwards::of(forwards),
+            forwards: tadoru_core::Forwards::of(forwards),
             recursion: everybody(),
             ..settings_of(&service)
         };
@@ -14250,8 +14250,8 @@ mod tests {
         let service = service();
         let settings = Settings {
             zones: zoned(),
-            forwards: ariadne_core::Forwards::of(vec![forward_to("10.in-addr.arpa", router)]),
-            recursion: ariadne_core::Recursion::default(),
+            forwards: tadoru_core::Forwards::of(vec![forward_to("10.in-addr.arpa", router)]),
+            recursion: tadoru_core::Recursion::default(),
             ..settings_of(&service)
         };
         let service = service.built_with(settings);
@@ -14312,7 +14312,7 @@ mod tests {
         let service = service();
         let settings = Settings {
             zones: zoned(),
-            forwards: ariadne_core::Forwards::of(vec![forward_to("home.lan", silent)]),
+            forwards: tadoru_core::Forwards::of(vec![forward_to("home.lan", silent)]),
             recursion: everybody(),
             forwarding: Forwarding {
                 resolution: Resolution::new(
@@ -14395,7 +14395,7 @@ mod tests {
         // The new entry is a name under the kept one, and it goes first. So `home.lan` moves from
         // place 0 to place 1, and a lookup for `iot.home.lan` matches both suffixes.
         let settings = Settings {
-            forwards: ariadne_core::Forwards::of(vec![
+            forwards: tadoru_core::Forwards::of(vec![
                 forward_to("iot.home.lan", added),
                 forward_to("home.lan", kept),
             ]),
@@ -14434,7 +14434,7 @@ mod tests {
 
         // The same suffix, a different destination.
         let settings = Settings {
-            forwards: ariadne_core::Forwards::of(vec![forward_to("home.lan", second)]),
+            forwards: tadoru_core::Forwards::of(vec![forward_to("home.lan", second)]),
             ..settings_of(&service)
         };
         service.reload(2, settings.clone());
@@ -14452,15 +14452,15 @@ mod tests {
     async fn changing_ecs_send_moves_the_cache_generation() {
         let service = DnsService::new().built_with(zoned_settings());
         let before = service.cache_generation();
-        let sending = |bits: Option<ariadne_core::SendBits>, trust: &str| Settings {
-            subnets: ariadne_core::SubnetPolicy::new(
+        let sending = |bits: Option<tadoru_core::SendBits>, trust: &str| Settings {
+            subnets: tadoru_core::SubnetPolicy::new(
                 bits,
                 true,
-                vec![ariadne_core::IpNet::parse(trust).expect("a range")],
+                vec![tadoru_core::IpNet::parse(trust).expect("a range")],
             ),
             ..settings_of(&service)
         };
-        let bits = Some(ariadne_core::SendBits { v4: 24, v6: 56 });
+        let bits = Some(tadoru_core::SendBits { v4: 24, v6: 56 });
         service.reload(2, sending(bits, "192.0.2.0/24"));
         let moved = service.cache_generation();
         assert_ne!(moved, before, "a subnet now goes out");
@@ -14473,7 +14473,7 @@ mod tests {
         service.reload(
             4,
             sending(
-                Some(ariadne_core::SendBits { v4: 16, v6: 56 }),
+                Some(tadoru_core::SendBits { v4: 16, v6: 56 }),
                 "192.0.2.0/24",
             ),
         );
@@ -14535,12 +14535,12 @@ mod tests {
     #[tokio::test]
     async fn the_dnssec_policy_and_the_note_reach_the_running_policy() {
         let (router, _keep) = fake_router([198, 51, 100, 42]).await;
-        let insecure = ariadne_core::Dnssec::parse("insecure")
+        let insecure = tadoru_core::Dnssec::parse("insecure")
             .and_then(|policy| policy.with_note(String::from("the vendor's chain is broken")))
             .expect("insecure takes a note");
         let service = forwarding_suffixes(
             zoned(),
-            vec![ariadne_core::Forward::new(
+            vec![tadoru_core::Forward::new(
                 Name::from_text("broken.example").expect("a name"),
                 router,
                 Vec::new(),
@@ -15261,7 +15261,7 @@ mod tests {
         // The failure is remembered, so the second query is answered from the
         // cache. With no upstream that works there is no observable difference
         // in the reply, so the cache is asked directly.
-        let key = ariadne_core::CacheKey::new(
+        let key = tadoru_core::CacheKey::new(
             Name::parse(b"\x07example\x03com\x00", 0)
                 .unwrap()
                 .0
@@ -15529,7 +15529,7 @@ mod tests {
             .unwrap()
             .0
             .into_owned();
-        let set = ariadne_core::RecordSet::new(vec![Record {
+        let set = tadoru_core::RecordSet::new(vec![Record {
             name: owner,
             class: Class::IN,
             ttl: Ttl::new(300).unwrap(),
@@ -15539,7 +15539,7 @@ mod tests {
         service.cache().insert(
             service.cache_generation(),
             set,
-            ariadne_core::Kept::UNCHECKED,
+            tadoru_core::Kept::UNCHECKED,
             Instant::now(),
         );
 
@@ -16391,14 +16391,14 @@ mod tests {
 
     /// A server that resolves for the house and nobody else, holding the test zone.
     ///
-    /// The list is [`ariadne_core::Recursion::default`], which is what a first start runs with:
+    /// The list is [`tadoru_core::Recursion::default`], which is what a first start runs with:
     /// loopback and the private ranges. So `10.0.0.5` is a client of the house and
     /// `198.51.100.7` is a stranger on the internet
     /// (`04-blocking-and-first-deploy/11-first-deploy-safety.md`).
     fn housebound(upstreams: Vec<Upstream>) -> DnsService {
         let service = service().with_upstreams(upstreams);
         let settings = Settings {
-            recursion: ariadne_core::Recursion::default(),
+            recursion: tadoru_core::Recursion::default(),
             zones: zoned(),
             ..settings_of(&service)
         };
@@ -16490,7 +16490,7 @@ mod tests {
     async fn a_stranger_asking_a_blocked_name_is_refused() {
         let service = blocking(&["ads.example.com"], &[], &[], &[]);
         let settings = Settings {
-            recursion: ariadne_core::Recursion::default(),
+            recursion: tadoru_core::Recursion::default(),
             ..settings_of(&service)
         };
         let service = service.built_with(settings);
@@ -16520,7 +16520,7 @@ mod tests {
     async fn a_stranger_reads_the_zone_and_meets_no_blocking() {
         let service = blocking(&["nas.example.test"], &[], &[], &[]);
         let settings = Settings {
-            recursion: ariadne_core::Recursion::default(),
+            recursion: tadoru_core::Recursion::default(),
             zones: zoned(),
             ..settings_of(&service)
         };
@@ -16818,7 +16818,7 @@ mod tests {
     ///
     /// The zones of every other test come with it, so a test can put a name this server holds
     /// against the rule (`04-blocking-and-first-deploy/11-first-deploy-safety.md`).
-    fn housed(check: ariadne_core::Rebinding, upstream: Upstream) -> DnsService {
+    fn housed(check: tadoru_core::Rebinding, upstream: Upstream) -> DnsService {
         let service = service();
         service.reload(
             1,
@@ -16875,7 +16875,7 @@ mod tests {
     async fn a_private_address_for_a_public_name_is_refused() {
         let (upstream, asked) =
             answering_upstream(vec![address_of("tracker.example.com", [192, 168, 1, 1])]).await;
-        let service = housed(ariadne_core::Rebinding::default(), upstream);
+        let service = housed(tadoru_core::Rebinding::default(), upstream);
 
         let message = answer_from(
             &service,
@@ -16899,7 +16899,7 @@ mod tests {
             address_of("cdn.example.net", [10, 0, 0, 5]),
         ])
         .await;
-        let service = housed(ariadne_core::Rebinding::default(), upstream);
+        let service = housed(tadoru_core::Rebinding::default(), upstream);
 
         let message = answer_from(
             &service,
@@ -16922,7 +16922,7 @@ mod tests {
     async fn a_refused_answer_never_reaches_the_cache() {
         let (upstream, asked) =
             answering_upstream(vec![address_of("tracker.example.com", [192, 168, 1, 1])]).await;
-        let service = housed(ariadne_core::Rebinding::default(), upstream);
+        let service = housed(tadoru_core::Rebinding::default(), upstream);
         let query = query_for(&wire_of("tracker.example.com"), RecordType::A);
 
         for _ in 0..2 {
@@ -16949,7 +16949,7 @@ mod tests {
             address_of("other.example.com", [10, 0, 0, 5]),
         ])
         .await;
-        let service = housed(ariadne_core::Rebinding::default(), upstream);
+        let service = housed(tadoru_core::Rebinding::default(), upstream);
 
         let message = answer_from(
             &service,
@@ -16987,7 +16987,7 @@ mod tests {
             address_of("www.example.com", [203, 0, 113, 6]),
         ])
         .await;
-        let service = housed(ariadne_core::Rebinding::default(), upstream);
+        let service = housed(tadoru_core::Rebinding::default(), upstream);
 
         let message = answer_from(
             &service,
@@ -17009,7 +17009,7 @@ mod tests {
             address_of("bank.example.com", [203, 0, 113, 10]),
         ])
         .await;
-        let service = housed(ariadne_core::Rebinding::default(), upstream);
+        let service = housed(tadoru_core::Rebinding::default(), upstream);
 
         let message = answer_from(
             &service,
@@ -17035,7 +17035,7 @@ mod tests {
             address_of("bank.example.com", [203, 0, 113, 11]),
         ])
         .await;
-        let service = housed(ariadne_core::Rebinding::default(), upstream);
+        let service = housed(tadoru_core::Rebinding::default(), upstream);
 
         let message = answer_from(
             &service,
@@ -17061,7 +17061,7 @@ mod tests {
             dname_record("example.com", "attacker.test"),
         ])
         .await;
-        let service = housed(ariadne_core::Rebinding::default(), upstream);
+        let service = housed(tadoru_core::Rebinding::default(), upstream);
 
         let message = answer_from(
             &service,
@@ -17098,7 +17098,7 @@ mod tests {
             signature_over("other.example.com", RecordType::A),
         ])
         .await;
-        let service = housed(ariadne_core::Rebinding::default(), upstream);
+        let service = housed(tadoru_core::Rebinding::default(), upstream);
 
         let message = answer_from(
             &service,
@@ -17183,7 +17183,7 @@ mod tests {
         };
 
         let plain = housed(
-            ariadne_core::Rebinding::default(),
+            tadoru_core::Rebinding::default(),
             denying_with(Rcode::NXDOMAIN, authorities.clone()).await,
         );
         let message = answer_from(
@@ -17199,7 +17199,7 @@ mod tests {
         );
 
         let signed = housed(
-            ariadne_core::Rebinding::default(),
+            tadoru_core::Rebinding::default(),
             denying_with(Rcode::NXDOMAIN, authorities).await,
         );
         let message = answer_from(
@@ -17229,7 +17229,7 @@ mod tests {
             signature_over("www.example.com", RecordType::A),
         ])
         .await;
-        let service = housed(ariadne_core::Rebinding::default(), upstream);
+        let service = housed(tadoru_core::Rebinding::default(), upstream);
 
         let message = answer_from(
             &service,
@@ -17263,7 +17263,7 @@ mod tests {
             signature_over("www.example.com", RecordType::AAAA),
         ])
         .await;
-        let service = housed(ariadne_core::Rebinding::default(), upstream);
+        let service = housed(tadoru_core::Rebinding::default(), upstream);
 
         let message = answer_from(
             &service,
@@ -17300,7 +17300,7 @@ mod tests {
             address_of("metrics.adtech.test", [203, 0, 113, 5]),
         ])
         .await;
-        let service = housed(ariadne_core::Rebinding::default(), upstream);
+        let service = housed(tadoru_core::Rebinding::default(), upstream);
 
         let message = answer_from(
             &service,
@@ -17336,7 +17336,7 @@ mod tests {
     async fn a_dname_question_is_answered_with_the_dname() {
         let (upstream, _) =
             answering_upstream(vec![dname_record("example.com", "adtech.test")]).await;
-        let service = housed(ariadne_core::Rebinding::default(), upstream);
+        let service = housed(tadoru_core::Rebinding::default(), upstream);
 
         let message = answer_from(
             &service,
@@ -17364,7 +17364,7 @@ mod tests {
             text_at("www.example.com", "v=spf1 -all"),
         ])
         .await;
-        let service = housed(ariadne_core::Rebinding::default(), upstream);
+        let service = housed(tadoru_core::Rebinding::default(), upstream);
 
         let message = answer_from(
             &service,
@@ -17386,7 +17386,7 @@ mod tests {
     async fn an_upstream_answering_zero_is_served() {
         let (upstream, _) =
             answering_upstream(vec![address_of("ads.example.com", [0, 0, 0, 0])]).await;
-        let service = housed(ariadne_core::Rebinding::default(), upstream);
+        let service = housed(tadoru_core::Rebinding::default(), upstream);
 
         let message = answer_from(
             &service,
@@ -17416,7 +17416,7 @@ mod tests {
         ] {
             let (upstream, _) =
                 answering_upstream(vec![address_of("tracker.example.com", inside)]).await;
-            let service = housed(ariadne_core::Rebinding::default(), upstream);
+            let service = housed(tadoru_core::Rebinding::default(), upstream);
 
             let message = answer_from(
                 &service,
@@ -17434,7 +17434,7 @@ mod tests {
         for text in ["::ffff:192.168.1.5", "::192.168.1.5"] {
             let (upstream, _) =
                 answering_upstream(vec![address6_of("tracker.example.com", text)]).await;
-            let service = housed(ariadne_core::Rebinding::default(), upstream);
+            let service = housed(tadoru_core::Rebinding::default(), upstream);
 
             let message = answer_from(
                 &service,
@@ -17457,7 +17457,7 @@ mod tests {
     async fn an_alias_from_outside_into_a_local_zone_is_refused() {
         let (upstream, asked) =
             answering_upstream(vec![alias("evil.example.com", "nas.example.test")]).await;
-        let service = housed(ariadne_core::Rebinding::default(), upstream);
+        let service = housed(tadoru_core::Rebinding::default(), upstream);
 
         let message = answer_from(
             &service,
@@ -17512,7 +17512,7 @@ mod tests {
              @   IN NS  ns.house.test.\n\
              nas IN AAAA 2001:db8:1234:5::10\n",
         )]);
-        let housed_here = |check: ariadne_core::Rebinding, upstream: Upstream| {
+        let housed_here = |check: tadoru_core::Rebinding, upstream: Upstream| {
             let service = service();
             service.reload(
                 1,
@@ -17525,10 +17525,10 @@ mod tests {
             );
             service
         };
-        let house = ariadne_core::Rebinding::new(
+        let house = tadoru_core::Rebinding::new(
             true,
             Vec::new(),
-            vec![ariadne_core::IpNet::parse(DELEGATED).expect("a prefix this test wrote")],
+            vec![tadoru_core::IpNet::parse(DELEGATED).expect("a prefix this test wrote")],
             Vec::new(),
         );
 
@@ -17541,7 +17541,7 @@ mod tests {
 
         // The same answer with no setting is served, so the prefix is what refused it.
         let (upstream, _) = answering_upstream(answer()).await;
-        let service = housed_here(ariadne_core::Rebinding::default(), upstream);
+        let service = housed_here(tadoru_core::Rebinding::default(), upstream);
         let message = answer_from(&service, &query).await;
         assert_eq!(message.rcode(), Rcode::NOERROR);
         assert_eq!(message.answers.len(), 1);
@@ -17560,7 +17560,7 @@ mod tests {
 
         // And the same alias with no setting is served, because the zone's AAAA is a public address.
         let (upstream, _) = answering_upstream(aliased()).await;
-        let service = housed_here(ariadne_core::Rebinding::default(), upstream);
+        let service = housed_here(tadoru_core::Rebinding::default(), upstream);
         assert_eq!(
             answer_from(&service, &alias_query).await.rcode(),
             Rcode::NOERROR,
@@ -17579,11 +17579,11 @@ mod tests {
     #[tokio::test]
     async fn a_nat64_answer_is_refused_by_the_address_it_carries() {
         let translated = || {
-            ariadne_core::Rebinding::new(
+            tadoru_core::Rebinding::new(
                 true,
                 Vec::new(),
                 Vec::new(),
-                vec![ariadne_core::IpNet::parse("64:ff9b::/96").expect("a prefix")],
+                vec![tadoru_core::IpNet::parse("64:ff9b::/96").expect("a prefix")],
             )
         };
         let query = query_for(&wire_of("tracker.example.com"), RecordType::AAAA);
@@ -17617,7 +17617,7 @@ mod tests {
             let (upstream, _) =
                 answering_upstream(vec![address6_of("tracker.example.com", text)]).await;
             let service = housed(
-                ariadne_core::Rebinding::new(true, Vec::new(), Vec::new(), Vec::new()),
+                tadoru_core::Rebinding::new(true, Vec::new(), Vec::new(), Vec::new()),
                 upstream,
             );
             assert_eq!(
@@ -17661,11 +17661,11 @@ mod tests {
         service.reload(
             2,
             Settings {
-                rebinding: ariadne_core::Rebinding::new(
+                rebinding: tadoru_core::Rebinding::new(
                     true,
                     Vec::new(),
                     vec![
-                        ariadne_core::IpNet::parse("2001:db8:1234::/56")
+                        tadoru_core::IpNet::parse("2001:db8:1234::/56")
                             .expect("a prefix this test wrote"),
                     ],
                     Vec::new(),
@@ -17715,12 +17715,12 @@ mod tests {
         service.reload(
             2,
             Settings {
-                rebinding: ariadne_core::Rebinding::new(
+                rebinding: tadoru_core::Rebinding::new(
                     true,
                     Vec::new(),
                     Vec::new(),
                     vec![
-                        ariadne_core::IpNet::parse("2001:db8:122::/48")
+                        tadoru_core::IpNet::parse("2001:db8:122::/48")
                             .expect("a prefix this test wrote"),
                     ],
                 ),
@@ -17745,7 +17745,7 @@ mod tests {
             alias("cdn.example.net", "nas.example.test"),
         ])
         .await;
-        let service = housed(ariadne_core::Rebinding::default(), upstream);
+        let service = housed(tadoru_core::Rebinding::default(), upstream);
 
         let message = answer_from(
             &service,
@@ -17767,7 +17767,7 @@ mod tests {
             address_of("cdn.example.net", [203, 0, 113, 9]),
         ])
         .await;
-        let service = housed(ariadne_core::Rebinding::default(), upstream);
+        let service = housed(tadoru_core::Rebinding::default(), upstream);
 
         let message = answer_from(
             &service,
@@ -17784,7 +17784,7 @@ mod tests {
     /// the same setting that excuses an address excuses the alias that leads to one.
     #[tokio::test]
     async fn rebind_allow_covers_an_alias_into_a_local_zone() {
-        let allowed = ariadne_core::Rebinding::new(
+        let allowed = tadoru_core::Rebinding::new(
             true,
             vec![name_of("mine.example.com")],
             Vec::new(),
@@ -17813,7 +17813,7 @@ mod tests {
         let (upstream, _) =
             answering_upstream(vec![alias("evil.example.com", "nas.example.test")]).await;
         let service = housed(
-            ariadne_core::Rebinding::new(false, Vec::new(), Vec::new(), Vec::new()),
+            tadoru_core::Rebinding::new(false, Vec::new(), Vec::new(), Vec::new()),
             upstream,
         );
 
@@ -17834,7 +17834,7 @@ mod tests {
     async fn asking_for_the_alias_itself_is_answered() {
         let (upstream, _) =
             answering_upstream(vec![alias("evil.example.com", "nas.example.test")]).await;
-        let service = housed(ariadne_core::Rebinding::default(), upstream);
+        let service = housed(tadoru_core::Rebinding::default(), upstream);
 
         let message = answer_from(
             &service,
@@ -17886,7 +17886,7 @@ mod tests {
     async fn a_bare_dname_that_rewrites_into_a_local_zone_is_refused() {
         let (upstream, _) =
             answering_upstream(vec![dname_record("evil.example.com", "example.test")]).await;
-        let service = housed(ariadne_core::Rebinding::default(), upstream);
+        let service = housed(tadoru_core::Rebinding::default(), upstream);
 
         let message = answer_from(
             &service,
@@ -17911,7 +17911,7 @@ mod tests {
             address_of("nas.adtech.test", [203, 0, 113, 4]),
         ])
         .await;
-        let service = housed(ariadne_core::Rebinding::default(), upstream);
+        let service = housed(tadoru_core::Rebinding::default(), upstream);
 
         let message = answer_from(
             &service,
@@ -17930,7 +17930,7 @@ mod tests {
     async fn an_alias_at_a_local_name_that_leads_out_is_answered() {
         let (upstream, _) =
             answering_upstream(vec![alias("evil.example.com", "away.example.test")]).await;
-        let service = housed(ariadne_core::Rebinding::default(), upstream);
+        let service = housed(tadoru_core::Rebinding::default(), upstream);
 
         let message = answer_from(
             &service,
@@ -17964,7 +17964,7 @@ mod tests {
         ] {
             let (upstream, _) =
                 answering_upstream(vec![alias("evil.example.com", "nas.example.test")]).await;
-            let service = housed(ariadne_core::Rebinding::default(), upstream);
+            let service = housed(tadoru_core::Rebinding::default(), upstream);
 
             let message =
                 answer_from(&service, &query_for(&wire_of("evil.example.com"), qtype)).await;
@@ -18007,7 +18007,7 @@ mod tests {
                 1,
                 Settings {
                     forwarding: Forwarding::to(vec![upstream]),
-                    rebinding: ariadne_core::Rebinding::default(),
+                    rebinding: tadoru_core::Rebinding::default(),
                     zones: Arc::clone(&zones),
                     ..settings()
                 },
@@ -18036,7 +18036,7 @@ mod tests {
     /// `rebind_allow` lets a named exception through, and only that name.
     #[tokio::test]
     async fn rebind_allow_covers_one_name() {
-        let allowed = ariadne_core::Rebinding::new(
+        let allowed = tadoru_core::Rebinding::new(
             true,
             vec![name_of("nas.example.com")],
             Vec::new(),
@@ -18080,7 +18080,7 @@ mod tests {
     /// asking the chain's target directly, which no exception names. Review found this open.
     #[tokio::test]
     async fn an_allowed_answer_is_cached_for_nobody() {
-        let allowed = ariadne_core::Rebinding::new(
+        let allowed = tadoru_core::Rebinding::new(
             true,
             vec![name_of("nas.example.com")],
             Vec::new(),
@@ -18125,7 +18125,7 @@ mod tests {
     #[tokio::test]
     async fn a_local_zone_answers_a_private_address() {
         let (upstream, asked) = answering_upstream(Vec::new()).await;
-        let service = housed(ariadne_core::Rebinding::default(), upstream);
+        let service = housed(tadoru_core::Rebinding::default(), upstream);
 
         let message = answer_from(
             &service,
@@ -18153,7 +18153,7 @@ mod tests {
 
         let (upstream, _) = answering_upstream(answer.clone()).await;
         let service = housed(
-            ariadne_core::Rebinding::new(false, Vec::new(), Vec::new(), Vec::new()),
+            tadoru_core::Rebinding::new(false, Vec::new(), Vec::new(), Vec::new()),
             upstream,
         );
         let message = answer_from(
@@ -18168,7 +18168,7 @@ mod tests {
         );
 
         let (upstream, _) = answering_upstream(answer).await;
-        let service = housed(ariadne_core::Rebinding::default(), upstream);
+        let service = housed(tadoru_core::Rebinding::default(), upstream);
         let message = answer_from(
             &service,
             &query_for(&wire_of("evil.example.com"), RecordType::A),
@@ -18189,7 +18189,7 @@ mod tests {
             vec![address_of("tracker.example.com", [192, 168, 1, 1])],
         )
         .await;
-        let service = housed(ariadne_core::Rebinding::default(), upstream);
+        let service = housed(tadoru_core::Rebinding::default(), upstream);
         let query = query_for(&wire_of("tracker.example.com"), RecordType::A);
 
         for _ in 0..2 {
@@ -18220,7 +18220,7 @@ mod tests {
                 address_of("box.example.net", [192, 168, 1, 5]),
             ])
             .await;
-            let service = housed(ariadne_core::Rebinding::default(), upstream);
+            let service = housed(tadoru_core::Rebinding::default(), upstream);
 
             let message =
                 answer_from(&service, &query_for(&wire_of("nas.example.com"), qtype)).await;
@@ -18239,7 +18239,7 @@ mod tests {
             answering_upstream(vec![address_of("tracker.example.com", [192, 168, 1, 1])]).await;
         let off = Settings {
             forwarding: Forwarding::to(vec![upstream]),
-            rebinding: ariadne_core::Rebinding::new(false, Vec::new(), Vec::new(), Vec::new()),
+            rebinding: tadoru_core::Rebinding::new(false, Vec::new(), Vec::new(), Vec::new()),
             ..settings()
         };
         let service = service();
@@ -18257,7 +18257,7 @@ mod tests {
         service.reload(
             2,
             Settings {
-                rebinding: ariadne_core::Rebinding::default(),
+                rebinding: tadoru_core::Rebinding::default(),
                 ..off
             },
         );
@@ -18280,7 +18280,7 @@ mod tests {
             answering_upstream(vec![address_of("www.example.com", [203, 0, 113, 5])]).await;
         let first = Settings {
             forwarding: Forwarding::to(vec![upstream]),
-            rebinding: ariadne_core::Rebinding::new(
+            rebinding: tadoru_core::Rebinding::new(
                 true,
                 vec![name_of("nas.example.com"), name_of("printer.example.com")],
                 Vec::new(),
@@ -18297,7 +18297,7 @@ mod tests {
         service.reload(
             2,
             Settings {
-                rebinding: ariadne_core::Rebinding::new(
+                rebinding: tadoru_core::Rebinding::new(
                     true,
                     vec![name_of("printer.example.com"), name_of("nas.example.com")],
                     Vec::new(),
@@ -18333,7 +18333,7 @@ mod tests {
                 let (upstream, _) =
                     answering_upstream(vec![address_of("tracker.example.com", [192, 168, 1, 1])])
                         .await;
-                let service = housed(ariadne_core::Rebinding::default(), upstream);
+                let service = housed(tadoru_core::Rebinding::default(), upstream);
                 let refused = answer_from(
                     &service,
                     &query_for(&wire_of("tracker.example.com"), RecordType::A),
@@ -18390,8 +18390,8 @@ mod tests {
             from_proxy().with_client_address(client.parse().expect("an address"))
         }
 
-        fn one(text: &str) -> ariadne_core::IpNet {
-            ariadne_core::IpNet::parse(text).expect("a range")
+        fn one(text: &str) -> tadoru_core::IpNet {
+            tadoru_core::IpNet::parse(text).expect("a range")
         }
 
         /// `service` with the encrypted list open, so a reader past the access list sees both
@@ -18447,8 +18447,8 @@ mod tests {
         #[tokio::test]
         async fn the_access_list_reads_the_claimed_client() {
             let service = DnsService::new().built_with(Settings {
-                recursion: ariadne_core::Recursion::of(Vec::new()),
-                encrypted_recursion: ariadne_core::Recursion::of(vec![one("198.51.100.7/32")]),
+                recursion: tadoru_core::Recursion::of(Vec::new()),
+                encrypted_recursion: tadoru_core::Recursion::of(vec![one("198.51.100.7/32")]),
                 ..zoned_settings()
             });
             let away = query_for(b"\x03www\x07example\x03com\x00", RecordType::A);
@@ -18471,7 +18471,7 @@ mod tests {
         #[tokio::test]
         async fn the_rate_limit_counts_the_claimed_client() {
             let service = opened(DnsService::new().built_with(Settings {
-                rates: ariadne_core::RateLimits::new(1, Vec::new()),
+                rates: tadoru_core::RateLimits::new(1, Vec::new()),
                 ..zoned_settings()
             }));
             let nas = query_for(b"\x03nas\x07example\x04test\x00", RecordType::A);
@@ -18519,11 +18519,11 @@ mod tests {
         /// forwards that client's request. A trusted option picks the client of its network.
         #[tokio::test]
         async fn the_subnet_trust_reads_the_claimed_client() {
-            let mut clients = ariadne_core::Clients::default();
+            let mut clients = tadoru_core::Clients::default();
             let id = clients
                 .add(
                     ClientName::new("branch").expect("a name"),
-                    ariadne_core::GroupId::DEFAULT,
+                    tadoru_core::GroupId::DEFAULT,
                 )
                 .expect("a name");
             clients
@@ -18534,7 +18534,7 @@ mod tests {
             let service = service()
                 .with_query_log(telemetry.log.clone())
                 .built_with(Settings {
-                    subnets: ariadne_core::SubnetPolicy::new(
+                    subnets: tadoru_core::SubnetPolicy::new(
                         None,
                         true,
                         vec![one("198.51.100.7/32")],
@@ -18603,10 +18603,10 @@ mod tests {
 
         fn trusting(sender: &str) -> DnsService {
             DnsService::new().built_with(Settings {
-                subnets: ariadne_core::SubnetPolicy::new(
+                subnets: tadoru_core::SubnetPolicy::new(
                     None,
                     true,
-                    vec![ariadne_core::IpNet::parse(sender).expect("a range")],
+                    vec![tadoru_core::IpNet::parse(sender).expect("a range")],
                 ),
                 ..zoned_settings()
             })
@@ -18693,7 +18693,7 @@ mod tests {
         /// minute.
         fn limited(limit: u32) -> DnsService {
             DnsService::new().built_with(Settings {
-                rates: ariadne_core::RateLimits::new(limit, Vec::new()),
+                rates: tadoru_core::RateLimits::new(limit, Vec::new()),
                 ..zoned_settings()
             })
         }
@@ -18757,8 +18757,8 @@ mod tests {
         #[tokio::test]
         async fn a_client_outside_the_list_is_refused_rather_than_dropped() {
             let service = DnsService::new().built_with(Settings {
-                rates: ariadne_core::RateLimits::new(1, Vec::new()),
-                recursion: ariadne_core::Recursion::of(Vec::new()),
+                rates: tadoru_core::RateLimits::new(1, Vec::new()),
+                recursion: tadoru_core::Recursion::of(Vec::new()),
                 ..zoned_settings()
             });
             let away = query_for(b"\x03www\x07example\x03com\x00", RecordType::A);
@@ -18773,9 +18773,9 @@ mod tests {
         #[tokio::test]
         async fn a_bypassed_client_is_never_dropped() {
             let service = DnsService::new().built_with(Settings {
-                rates: ariadne_core::RateLimits::new(
+                rates: tadoru_core::RateLimits::new(
                     2,
-                    vec![ariadne_core::IpNet::parse("192.0.2.0/24").expect("a range")],
+                    vec![tadoru_core::IpNet::parse("192.0.2.0/24").expect("a range")],
                 ),
                 ..zoned_settings()
             });
@@ -18786,15 +18786,15 @@ mod tests {
         }
 
         /// A service forwarding to `upstream`, held to `rates`.
-        fn forwarding(upstream: Upstream, rates: ariadne_core::RateLimits) -> DnsService {
+        fn forwarding(upstream: Upstream, rates: tadoru_core::RateLimits) -> DnsService {
             let service = service().with_upstreams(vec![upstream]);
             let running = settings_of(&service);
             service.built_with(Settings { rates, ..running })
         }
 
         /// No query limit, and these resolution limits.
-        fn resolutions(per_minute: u32, in_flight: u16) -> ariadne_core::RateLimits {
-            ariadne_core::RateLimits::new(0, Vec::new()).with_resolutions(per_minute, in_flight)
+        fn resolutions(per_minute: u32, in_flight: u16) -> tadoru_core::RateLimits {
+            tadoru_core::RateLimits::new(0, Vec::new()).with_resolutions(per_minute, in_flight)
         }
 
         fn named(text: &str) -> Vec<u8> {
@@ -19216,13 +19216,13 @@ mod tests {
             let service = recursing(root);
             let running = settings_of(&service);
             let allowed = match open {
-                true => vec![ariadne_core::IpNet::parse("192.0.2.10/32").expect("a range")],
+                true => vec![tadoru_core::IpNet::parse("192.0.2.10/32").expect("a range")],
                 false => Vec::new(),
             };
             service.reload(
                 2,
                 Settings {
-                    recursion: ariadne_core::Recursion::of(allowed),
+                    recursion: tadoru_core::Recursion::of(allowed),
                     zones: zoned(),
                     ..running
                 },
@@ -19242,9 +19242,9 @@ mod tests {
             service.reload(
                 2,
                 Settings {
-                    recursion: ariadne_core::Recursion::of(Vec::new()),
-                    encrypted_recursion: ariadne_core::Recursion::of(vec![
-                        ariadne_core::IpNet::parse("192.0.2.10/32").expect("a range"),
+                    recursion: tadoru_core::Recursion::of(Vec::new()),
+                    encrypted_recursion: tadoru_core::Recursion::of(vec![
+                        tadoru_core::IpNet::parse("192.0.2.10/32").expect("a range"),
                     ]),
                     ..running
                 },
@@ -19559,8 +19559,8 @@ mod tests {
                 1,
                 Settings {
                     recurse: Some(walk),
-                    subnets: ariadne_core::SubnetPolicy::new(
-                        Some(ariadne_core::SendBits { v4: 24, v6: 56 }),
+                    subnets: tadoru_core::SubnetPolicy::new(
+                        Some(tadoru_core::SendBits { v4: 24, v6: 56 }),
                         false,
                         Vec::new(),
                     ),
@@ -19646,7 +19646,7 @@ mod tests {
             trusted: &str,
             chain: bool,
             lifetime: u32,
-            prefetch: Option<ariadne_core::Prefetch>,
+            prefetch: Option<tadoru_core::Prefetch>,
         ) -> (DnsService, Arc<AtomicUsize>) {
             let root = referring_root().await;
             let (zone, asked) = tailoring_zone_lasting(scope, chain, lifetime).await;
@@ -19666,10 +19666,10 @@ mod tests {
                 1,
                 Settings {
                     recurse: Some(walk),
-                    subnets: ariadne_core::SubnetPolicy::new(
-                        Some(ariadne_core::SendBits { v4: 24, v6: 56 }),
+                    subnets: tadoru_core::SubnetPolicy::new(
+                        Some(tadoru_core::SendBits { v4: 24, v6: 56 }),
                         true,
-                        vec![ariadne_core::IpNet::parse(trusted).expect("a range")],
+                        vec![tadoru_core::IpNet::parse(trusted).expect("a range")],
                     ),
                     prefetch,
                     ..settings()
@@ -19739,7 +19739,7 @@ mod tests {
         /// (`06-advanced-cache/02-prefetch.md`, RFC 7871 section 7.1.1).
         #[tokio::test]
         async fn a_due_tailored_hit_refreshes_with_the_clients_request() {
-            let rule = ariadne_core::Prefetch::new(50, Ttl::new(1).unwrap());
+            let rule = tadoru_core::Prefetch::new(50, Ttl::new(1).unwrap());
             let (service, asked) =
                 tailoring_service_lasting(16, "192.0.2.0/24", false, 2, rule).await;
             let first = answer_as(&service, &query("www.example.test"), "93.184.216.34").await;
@@ -19849,8 +19849,8 @@ mod tests {
                 1,
                 Settings {
                     recurse: Some(walk),
-                    subnets: ariadne_core::SubnetPolicy::new(
-                        Some(ariadne_core::SendBits { v4: 24, v6: 56 }),
+                    subnets: tadoru_core::SubnetPolicy::new(
+                        Some(tadoru_core::SendBits { v4: 24, v6: 56 }),
                         false,
                         Vec::new(),
                     ),
@@ -19872,7 +19872,7 @@ mod tests {
             service.reload(
                 2,
                 Settings {
-                    rates: ariadne_core::RateLimits::new(0, Vec::new()).with_resolutions(1, 10),
+                    rates: tadoru_core::RateLimits::new(0, Vec::new()).with_resolutions(1, 10),
                     ..running
                 },
             );
@@ -19938,7 +19938,7 @@ mod tests {
             service.reload(
                 2,
                 Settings {
-                    forwards: ariadne_core::Forwards::of(vec![forward_to("x.gone.test", router)]),
+                    forwards: tadoru_core::Forwards::of(vec![forward_to("x.gone.test", router)]),
                     ..running
                 },
             );
@@ -19965,7 +19965,7 @@ mod tests {
             let reply = answer_as(&service, &query("www.example.test"), "192.0.2.10").await;
             assert_eq!(reply.rcode(), Rcode::SERVFAIL);
 
-            let key = ariadne_core::CacheKey::new(
+            let key = tadoru_core::CacheKey::new(
                 name("www.example.test"),
                 Class::IN,
                 service.cache_generation(),
@@ -20173,7 +20173,7 @@ mod tests {
             let (upstream, mode, asked) = switchable([192, 0, 2, 7]).await;
             let service = serving_stale(upstream, true);
             assert_eq!(ask(&service).await.rcode(), Rcode::NOERROR);
-            let key = ariadne_core::CacheKey::new(
+            let key = tadoru_core::CacheKey::new(
                 Name::from_text("www.example.com").unwrap(),
                 Class::IN,
                 service.cache_generation(),
@@ -20292,7 +20292,7 @@ mod tests {
 
         /// The longest wait with a short resolution deadline: the refresh ends at its own deadline
         /// and fails, so the stale answer goes out before the query's own deadline, which is the
-        /// resolution deadline plus the allowance of `ariadne/src/main.rs`. The design leans on
+        /// resolution deadline plus the allowance of `tadoru/src/main.rs`. The design leans on
         /// that allowance, and this holds it. Found by review.
         #[tokio::test]
         async fn the_longest_wait_ends_at_the_resolution_deadline() {
@@ -20417,11 +20417,7 @@ mod tests {
         }
 
         /// Due in the last half of a two second life, and serve-stale off so an expiry is plain.
-        fn prefetching(
-            upstream: Upstream,
-            on: bool,
-            rates: ariadne_core::RateLimits,
-        ) -> DnsService {
+        fn prefetching(upstream: Upstream, on: bool, rates: tadoru_core::RateLimits) -> DnsService {
             // One attempt, so a SERVFAIL ends a refresh rather than retrying it.
             let resolution = Resolution::new(
                 resolver::UpstreamClient::new().with_timeout(Duration::from_millis(200)),
@@ -20437,7 +20433,7 @@ mod tests {
                     ..Forwarding::to(vec![upstream])
                 },
                 prefetch: on
-                    .then(|| ariadne_core::Prefetch::new(50, Ttl::new(1).unwrap()))
+                    .then(|| tadoru_core::Prefetch::new(50, Ttl::new(1).unwrap()))
                     .flatten(),
                 rates,
                 ..settings()
@@ -20478,7 +20474,7 @@ mod tests {
         #[tokio::test]
         async fn a_due_hit_refreshes_behind_a_cached_answer() {
             let (upstream, asked) = counting(usize::MAX).await;
-            let service = prefetching(upstream, true, ariadne_core::RateLimits::off());
+            let service = prefetching(upstream, true, tadoru_core::RateLimits::off());
             assert_eq!(ask(&service, WWW).await.rcode(), Rcode::NOERROR);
             tokio::time::sleep(Duration::from_millis(1_200)).await;
 
@@ -20496,7 +20492,7 @@ mod tests {
         #[tokio::test]
         async fn a_second_due_hit_in_one_life_starts_nothing() {
             let (upstream, asked) = counting(1).await;
-            let service = prefetching(upstream, true, ariadne_core::RateLimits::off());
+            let service = prefetching(upstream, true, tadoru_core::RateLimits::off());
             assert_eq!(ask(&service, WWW).await.rcode(), Rcode::NOERROR);
             tokio::time::sleep(Duration::from_millis(1_100)).await;
 
@@ -20519,7 +20515,7 @@ mod tests {
         #[tokio::test]
         async fn with_prefetch_off_a_hit_asks_nothing() {
             let (upstream, asked) = counting(usize::MAX).await;
-            let service = prefetching(upstream, false, ariadne_core::RateLimits::off());
+            let service = prefetching(upstream, false, tadoru_core::RateLimits::off());
             assert_eq!(ask(&service, WWW).await.rcode(), Rcode::NOERROR);
             tokio::time::sleep(Duration::from_millis(1_200)).await;
             assert_eq!(ask(&service, WWW).await.rcode(), Rcode::NOERROR);
@@ -20530,7 +20526,7 @@ mod tests {
         #[tokio::test]
         async fn a_denial_is_not_prefetched() {
             let (upstream, asked) = counting(usize::MAX).await;
-            let service = prefetching(upstream, true, ariadne_core::RateLimits::off());
+            let service = prefetching(upstream, true, tadoru_core::RateLimits::off());
             let gone = b"\x04gone\x07example\x03com\x00";
             assert_eq!(ask(&service, gone).await.rcode(), Rcode::NXDOMAIN);
             tokio::time::sleep(Duration::from_millis(1_200)).await;
@@ -20542,7 +20538,7 @@ mod tests {
         #[tokio::test]
         async fn a_client_past_half_its_budget_starts_no_prefetch() {
             let (upstream, asked) = counting(usize::MAX).await;
-            let rates = ariadne_core::RateLimits::new(1_000, Vec::new()).with_resolutions(2, 10);
+            let rates = tadoru_core::RateLimits::new(1_000, Vec::new()).with_resolutions(2, 10);
             let service = prefetching(upstream, true, rates);
             assert_eq!(ask(&service, WWW).await.rcode(), Rcode::NOERROR);
             tokio::time::sleep(Duration::from_millis(1_200)).await;
@@ -20576,8 +20572,8 @@ mod tests {
             let other = identity::AnswerIdentity::of(&forwarding_to(upstream_at(54)));
             assert_ne!(one.to_bytes(), other.to_bytes(), "another upstream");
             let sending = identity::AnswerIdentity::of(&Settings {
-                subnets: ariadne_core::SubnetPolicy::new(
-                    Some(ariadne_core::SendBits { v4: 24, v6: 56 }),
+                subnets: tadoru_core::SubnetPolicy::new(
+                    Some(tadoru_core::SendBits { v4: 24, v6: 56 }),
                     false,
                     Vec::new(),
                 ),
@@ -20625,8 +20621,8 @@ mod tests {
                 "the minimisation mode"
             );
             let router = |port| SocketAddr::from(([192, 168, 1, 1], port));
-            let forwarding = |forwards: Vec<ariadne_core::Forward>| Settings {
-                forwards: ariadne_core::Forwards::of(forwards),
+            let forwarding = |forwards: Vec<tadoru_core::Forward>| Settings {
+                forwards: tadoru_core::Forwards::of(forwards),
                 ..base.clone()
             };
             let two = bytes(&forwarding(vec![
@@ -20650,7 +20646,7 @@ mod tests {
                 "a destination"
             );
             let off = Settings {
-                rebinding: ariadne_core::Rebinding::new(false, Vec::new(), Vec::new(), Vec::new()),
+                rebinding: tadoru_core::Rebinding::new(false, Vec::new(), Vec::new(), Vec::new()),
                 ..base.clone()
             };
             assert_ne!(bytes(&base), bytes(&off), "the rebinding switch");
@@ -20673,15 +20669,15 @@ mod tests {
                 filled.cache().insert(
                     filled.cache_generation(),
                     set,
-                    ariadne_core::Kept::UNCHECKED,
+                    tadoru_core::Kept::UNCHECKED,
                     Instant::now(),
                 );
             }
             let bytes = filled.cache_snapshot().expect("store_names is on");
             let ended = std::time::UNIX_EPOCH + Duration::from_secs(1);
             let settings = Settings {
-                negative_anchors: ariadne_core::NegativeAnchors::new(vec![
-                    ariadne_core::NegativeAnchor::new(
+                negative_anchors: tadoru_core::NegativeAnchors::new(vec![
+                    tadoru_core::NegativeAnchor::new(
                         Name::from_text("broken.example").unwrap(),
                         ended,
                         None,
@@ -20702,7 +20698,7 @@ mod tests {
             let generation = service.cache_generation();
             let at = |name: &str| {
                 service.cache().get(
-                    &ariadne_core::CacheKey::new(
+                    &tadoru_core::CacheKey::new(
                         Name::from_text(name).unwrap(),
                         Class::IN,
                         generation,
@@ -20722,8 +20718,8 @@ mod tests {
         #[tokio::test]
         async fn the_dnssec_word_of_a_forward_decides_the_answers() {
             let router = SocketAddr::from(([192, 168, 1, 1], 53));
-            let with = |dnssec: ariadne_core::Dnssec| Settings {
-                forwards: ariadne_core::Forwards::of(vec![ariadne_core::Forward::new(
+            let with = |dnssec: tadoru_core::Dnssec| Settings {
+                forwards: tadoru_core::Forwards::of(vec![tadoru_core::Forward::new(
                     Name::from_text("home.lan").unwrap(),
                     router,
                     Vec::new(),
@@ -20735,12 +20731,12 @@ mod tests {
                 ))),
                 ..forwarding_to(upstream_at(53))
             };
-            let insecure = with(ariadne_core::Dnssec::Insecure { note: None });
+            let insecure = with(tadoru_core::Dnssec::Insecure { note: None });
             let service = DnsService::new().built_with(insecure.clone());
             let before = service.cache_generation();
             let bytes = service.cache_snapshot().expect("store_names is on");
 
-            let noted = with(ariadne_core::Dnssec::Insecure {
+            let noted = with(tadoru_core::Dnssec::Insecure {
                 note: Some("a local zone".to_owned()),
             });
             assert_eq!(
@@ -20755,7 +20751,7 @@ mod tests {
                 "a note decides no answer"
             );
 
-            let validate = with(ariadne_core::Dnssec::Validate);
+            let validate = with(tadoru_core::Dnssec::Validate);
             service.reload(3, validate.clone());
             let validated = service.cache_generation();
             assert_ne!(validated, before, "insecure to validate");
@@ -20782,9 +20778,9 @@ mod tests {
             );
 
             // The word stays with its suffix. Two forwards that swap their words are another map.
-            let two = |first: ariadne_core::Dnssec, second: ariadne_core::Dnssec| {
+            let two = |first: tadoru_core::Dnssec, second: tadoru_core::Dnssec| {
                 let forward = |suffix: &str, dnssec| {
-                    ariadne_core::Forward::new(
+                    tadoru_core::Forward::new(
                         Name::from_text(suffix).unwrap(),
                         router,
                         Vec::new(),
@@ -20793,7 +20789,7 @@ mod tests {
                     )
                 };
                 identity::AnswerIdentity::of(&Settings {
-                    forwards: ariadne_core::Forwards::of(vec![
+                    forwards: tadoru_core::Forwards::of(vec![
                         forward("home.lan", first),
                         forward("iot.lan", second),
                     ]),
@@ -20801,10 +20797,10 @@ mod tests {
                 })
                 .to_bytes()
             };
-            let insecure_word = || ariadne_core::Dnssec::Insecure { note: None };
+            let insecure_word = || tadoru_core::Dnssec::Insecure { note: None };
             assert_ne!(
-                two(insecure_word(), ariadne_core::Dnssec::Validate),
-                two(ariadne_core::Dnssec::Validate, insecure_word()),
+                two(insecure_word(), tadoru_core::Dnssec::Validate),
+                two(tadoru_core::Dnssec::Validate, insecure_word()),
                 "the words swap between two suffixes"
             );
         }
@@ -20826,7 +20822,7 @@ mod tests {
                     )))
                     .clone()
                 })),
-                forwards: ariadne_core::Forwards::of(vec![forward_to("corp.example", router)]),
+                forwards: tadoru_core::Forwards::of(vec![forward_to("corp.example", router)]),
                 ..forwarding_to(upstream_at(53))
             };
             let links = |service: &DnsService| {
@@ -21101,24 +21097,24 @@ mod tests {
                 }),
             );
             let now = Instant::now();
-            let denial = |name: &str, rtype| ariadne_core::NegativeAnswer {
+            let denial = |name: &str, rtype| tadoru_core::NegativeAnswer {
                 name: Name::from_text(name).unwrap(),
                 class: Class::IN,
                 rtype,
-                denial: ariadne_core::Denial::new(soa.clone()),
+                denial: tadoru_core::Denial::new(soa.clone()),
                 ttl: Ttl::new(300).unwrap(),
             };
             assert!(first.cache.deny(
                 generation,
                 &denial("gone.example.com", None),
-                ariadne_core::Kept::UNCHECKED,
+                tadoru_core::Kept::UNCHECKED,
                 now
             ));
             // A NODATA and a positive answer, which the restore keeps. Found by review.
             assert!(first.cache.deny(
                 generation,
                 &denial("www.example.com", Some(RecordType::MX)),
-                ariadne_core::Kept::UNCHECKED,
+                tadoru_core::Kept::UNCHECKED,
                 now
             ));
             let set = RecordSet::new(vec![Record::new(
@@ -21131,7 +21127,7 @@ mod tests {
             assert!(
                 first
                     .cache
-                    .insert(generation, set, ariadne_core::Kept::UNCHECKED, now)
+                    .insert(generation, set, tadoru_core::Kept::UNCHECKED, now)
             );
             let bytes = first.cache_snapshot().expect("store_names is on");
             let second = DnsService::new().built_with(recursing);
@@ -21143,7 +21139,7 @@ mod tests {
                 restored.restored.filed, 1,
                 "the name with the set and the NODATA"
             );
-            let key = ariadne_core::CacheKey::new(
+            let key = tadoru_core::CacheKey::new(
                 Name::from_text("www.example.com").unwrap(),
                 Class::IN,
                 second.cache_generation(),
@@ -21238,7 +21234,7 @@ mod tests {
     /// (`06-advanced-cache/04-cache-api.md`).
     mod browsing {
         use super::*;
-        use ariadne_core::cached::{Flush, Label, Page};
+        use tadoru_core::cached::{Flush, Label, Page};
 
         fn at(text: &str) -> Name<'static> {
             Name::from_text(text).unwrap()
@@ -21261,7 +21257,7 @@ mod tests {
                 assert!(service.cache.insert(
                     service.cache_generation(),
                     addresses_at(text),
-                    ariadne_core::Kept::UNCHECKED,
+                    tadoru_core::Kept::UNCHECKED,
                     now
                 ));
             }
@@ -21274,10 +21270,10 @@ mod tests {
                 RecordType::A,
                 Class::IN,
                 service.cache_generation(),
-                ariadne_core::IpNet::parse("198.51.100.0/24").unwrap(),
+                tadoru_core::IpNet::parse("198.51.100.0/24").unwrap(),
                 scoped::Match::Inside,
                 vec![addresses_at(text)],
-                ariadne_core::Validation::Unchecked,
+                tadoru_core::Validation::Unchecked,
                 Instant::now(),
             );
         }
@@ -21391,13 +21387,13 @@ mod tests {
                     name: at("example.test"),
                     class: Class::IN,
                     rtype: None,
-                    denial: ariadne_core::Denial::new(soa),
+                    denial: tadoru_core::Denial::new(soa),
                     ttl: Ttl::new(300).unwrap(),
                 };
                 assert!(service.cache.deny(
                     service.cache_generation(),
                     &denied,
-                    ariadne_core::Kept::UNCHECKED,
+                    tadoru_core::Kept::UNCHECKED,
                     now
                 ));
             }
@@ -21684,7 +21680,7 @@ mod tests {
         async fn a_stranger_is_refused_with_code_18_over_a_connection() {
             let service = service();
             let settings = Settings {
-                recursion: ariadne_core::Recursion::default(),
+                recursion: tadoru_core::Recursion::default(),
                 ..settings_of(&service)
             };
             let service = service.built_with(settings);
@@ -21778,7 +21774,7 @@ mod tests {
         }
 
         /// A service that blocks `ads.example.com` with this mode, and with `block_report` set.
-        fn blocking_in(mode: ariadne_core::Blocked, report: bool) -> DnsService {
+        fn blocking_in(mode: tadoru_core::Blocked, report: bool) -> DnsService {
             blocking_with(&["ads.example.com"], report, |group| Group {
                 blocked: mode,
                 ..group
@@ -21804,7 +21800,7 @@ mod tests {
         }
 
         const ADS: &[u8] = b"\x03ads\x07example\x03com\x00";
-        const REPORT: &str = "blocked by ariadne: list ours, rule *.ads.example.com";
+        const REPORT: &str = "blocked by tadoru: list ours, rule *.ads.example.com";
 
         /// A blocked answer that holds records carries code 4, Forged Answer, with the report as
         /// its text. That is `zero` and `address` for a type they answer, and the TXT report.
@@ -21812,10 +21808,10 @@ mod tests {
         async fn a_blocked_answer_with_records_carries_code_4() {
             let four = std::net::Ipv4Addr::new(192, 0, 2, 99);
             let cases = [
-                (ariadne_core::Blocked::Zero, RecordType::A),
-                (ariadne_core::Blocked::Zero, RecordType::AAAA),
-                (ariadne_core::Blocked::V4(four), RecordType::A),
-                (ariadne_core::Blocked::NxDomain, RecordType::TXT),
+                (tadoru_core::Blocked::Zero, RecordType::A),
+                (tadoru_core::Blocked::Zero, RecordType::AAAA),
+                (tadoru_core::Blocked::V4(four), RecordType::A),
+                (tadoru_core::Blocked::NxDomain, RecordType::TXT),
             ];
             for (mode, qtype) in cases {
                 let service = blocking_in(mode, true);
@@ -21837,14 +21833,14 @@ mod tests {
             let four = std::net::Ipv4Addr::new(192, 0, 2, 99);
             let cases = [
                 (
-                    ariadne_core::Blocked::NxDomain,
+                    tadoru_core::Blocked::NxDomain,
                     RecordType::A,
                     Rcode::NXDOMAIN,
                 ),
-                (ariadne_core::Blocked::NoData, RecordType::A, Rcode::NOERROR),
-                (ariadne_core::Blocked::Zero, RecordType::MX, Rcode::NOERROR),
+                (tadoru_core::Blocked::NoData, RecordType::A, Rcode::NOERROR),
+                (tadoru_core::Blocked::Zero, RecordType::MX, Rcode::NOERROR),
                 (
-                    ariadne_core::Blocked::V4(four),
+                    tadoru_core::Blocked::V4(four),
                     RecordType::AAAA,
                     Rcode::NOERROR,
                 ),
@@ -21868,17 +21864,17 @@ mod tests {
         async fn with_the_report_off_a_blocked_code_carries_no_text() {
             let four = std::net::Ipv4Addr::new(192, 0, 2, 99);
             let cases = [
-                (ariadne_core::Blocked::Zero, 4),
-                (ariadne_core::Blocked::V4(four), 4),
-                (ariadne_core::Blocked::NoData, 15),
-                (ariadne_core::Blocked::NxDomain, 15),
+                (tadoru_core::Blocked::Zero, 4),
+                (tadoru_core::Blocked::V4(four), 4),
+                (tadoru_core::Blocked::NoData, 15),
+                (tadoru_core::Blocked::NxDomain, 15),
             ];
             for (mode, code) in cases {
                 let service = blocking_in(mode, false);
                 let (with, _) = asked_both_ways(&service, ADS, true, "192.0.2.1").await;
                 assert_eq!(explained(&with), [(code, String::new())], "{mode:?}");
             }
-            let service = blocking_in(ariadne_core::Blocked::Zero, false);
+            let service = blocking_in(tadoru_core::Blocked::Zero, false);
             let (with, _) =
                 asked_both_ways_for(&service, ADS, RecordType::TXT, true, "192.0.2.1").await;
             assert!(with.answers.is_empty(), "the report went out while off");
@@ -21895,11 +21891,11 @@ mod tests {
             let cases: [(&[u8], &str); 2] = [
                 (
                     b"\x13use-application-dns\x03net\x00",
-                    "blocked by ariadne: canary",
+                    "blocked by tadoru: canary",
                 ),
                 (
                     b"\x04mask\x06icloud\x03com\x00",
-                    "blocked by ariadne: private-relay",
+                    "blocked by tadoru: private-relay",
                 ),
             ];
             for (name, text) in cases {
@@ -21937,7 +21933,7 @@ mod tests {
 
             let (upstream, _) = counting_upstream([203, 0, 113, 7]).await;
             let service = blocking_with(&["outside.example.com"], true, |group| Group {
-                blocked: ariadne_core::Blocked::NxDomain,
+                blocked: tadoru_core::Blocked::NxDomain,
                 ..group
             })
             .with_upstreams(vec![upstream]);
@@ -22162,8 +22158,8 @@ mod tests {
             let validator = service.settings().dnssec.expect("the route validates");
             validator
                 .negative
-                .store(Arc::new(ariadne_core::NegativeAnchors::new(vec![
-                    ariadne_core::NegativeAnchor::new(
+                .store(Arc::new(tadoru_core::NegativeAnchors::new(vec![
+                    tadoru_core::NegativeAnchor::new(
                         Name::from_text("example").unwrap(),
                         std::time::SystemTime::now() + Duration::from_secs(3_600),
                         None,
@@ -22189,7 +22185,7 @@ mod tests {
             service.flush(&cached::Flush::Below(example.clone()));
             validator
                 .negative
-                .store(Arc::new(ariadne_core::NegativeAnchors::default()));
+                .store(Arc::new(tadoru_core::NegativeAnchors::default()));
             service.flush(&cached::Flush::Below(example));
             let reply = answer_from(&service, &query_with_edns(wire, RecordType::A, 1232)).await;
             assert_eq!(reply.rcode(), Rcode::SERVFAIL, "after the end");
@@ -22214,8 +22210,8 @@ mod tests {
                     let validator = service.settings().dnssec.expect("the route validates");
                     validator
                         .negative
-                        .store(Arc::new(ariadne_core::NegativeAnchors::new(vec![
-                            ariadne_core::NegativeAnchor::new(
+                        .store(Arc::new(tadoru_core::NegativeAnchors::new(vec![
+                            tadoru_core::NegativeAnchor::new(
                                 Name::from_text("example").unwrap(),
                                 std::time::SystemTime::now() + Duration::from_secs(3_600),
                                 None,
@@ -22281,7 +22277,7 @@ mod tests {
         #[tokio::test]
         async fn the_clock_gate_explains_what_it_did() {
             let (service, _) = unconfirmed_clock().await;
-            let unconfirmed = ariadne_core::Clock::Unconfirmed;
+            let unconfirmed = tadoru_core::Clock::Unconfirmed;
             let www = b"\x03www\x07example\x00";
             let refused = answer_from(&service, &query_with_edns(www, RecordType::A, 1232)).await;
             assert_eq!(refused.rcode(), Rcode::SERVFAIL);
@@ -22306,7 +22302,7 @@ mod tests {
         }
 
         /// A stale read of `www.example` in `state`, as `from_cache` builds it.
-        fn stale_read(state: ariadne_core::Validation) -> Answer<'static> {
+        fn stale_read(state: tadoru_core::Validation) -> Answer<'static> {
             from_cache(
                 resolver::CachedAnswer {
                     rcode: Rcode::NOERROR,
@@ -22342,8 +22338,8 @@ mod tests {
         fn a_stale_answer_carries_its_validation_code_first() {
             let service = service();
             let policy = service.policy.load_full();
-            let answer = stale_read(ariadne_core::Validation::Insecure(
-                ariadne_core::Unsigned::Algorithm,
+            let answer = stale_read(tadoru_core::Validation::Insecure(
+                tadoru_core::Unsigned::Algorithm,
             ));
             let question = question_of(&answer);
             let (answer, _) = written(answer, Some(&question), PLAIN, &policy);
@@ -22358,7 +22354,7 @@ mod tests {
         fn a_stale_secure_answer_sets_ad() {
             let service = service();
             let policy = service.policy.load_full();
-            let answer = stale_read(ariadne_core::Validation::Secure);
+            let answer = stale_read(tadoru_core::Validation::Secure);
             let question = question_of(&answer);
             let asked = Asked {
                 authentic_data: true,
@@ -22371,7 +22367,7 @@ mod tests {
         }
 
         /// A judged set whose proof holds the NSEC set at `w.example`.
-        fn proved_set(state: ariadne_core::Validation) -> resolver::Judged {
+        fn proved_set(state: tadoru_core::Validation) -> resolver::Judged {
             let nsec = RecordSet::new(vec![wildcard_proof()]).expect("a set");
             resolver::Judged {
                 owner: Name::from_text("www.example").expect("a name"),
@@ -22379,7 +22375,7 @@ mod tests {
                 rtype: Some(RecordType::A),
                 validation: state,
                 ttl: None,
-                proof: ariadne_core::Evidence::new(vec![nsec], Vec::new()).expect("a proof"),
+                proof: tadoru_core::Evidence::new(vec![nsec], Vec::new()).expect("a proof"),
                 spans: None,
                 negative: None,
             }
@@ -22393,7 +22389,7 @@ mod tests {
         fn a_judged_answer_keeps_the_proof_the_chase_used() {
             let service = service();
             let policy = service.policy.load_full();
-            let secure = ariadne_core::Validation::Secure;
+            let secure = tadoru_core::Validation::Secure;
             let unused = Record {
                 name: Name::from_text("a.example").unwrap(),
                 ..wildcard_proof()
@@ -22449,7 +22445,7 @@ mod tests {
             );
 
             // An opt-out answer keeps its proof too, and AD stays clear.
-            let opt_out = ariadne_core::Validation::Insecure(ariadne_core::Unsigned::OptOut);
+            let opt_out = tadoru_core::Validation::Insecure(tadoru_core::Unsigned::OptOut);
             let mut insecure = judged_answer(
                 vec![a_record("www.example")],
                 opt_out,
@@ -22466,7 +22462,7 @@ mod tests {
         /// Found by review.
         #[tokio::test]
         async fn a_verdict_the_gate_did_not_act_on_says_nothing_of_the_clock() {
-            use ariadne_core::{Undecided, Validation};
+            use tadoru_core::{Undecided, Validation};
             let (service, _) = unconfirmed_clock().await;
             let policy = service.policy.load_full();
             let mut answer = Answer::authoritative(vec![a_record("www.example")]);
@@ -22478,7 +22474,7 @@ mod tests {
                 rtype: Some(RecordType::A),
                 validation: state,
                 ttl: None,
-                proof: ariadne_core::Evidence::default(),
+                proof: tadoru_core::Evidence::default(),
                 spans: None,
                 negative: None,
             };
@@ -22509,8 +22505,8 @@ mod tests {
         }
 
         /// An entry that ends on 2100-01-01T00:00:00Z.
-        fn standing(suffix: &str, note: Option<&str>) -> ariadne_core::NegativeAnchor {
-            ariadne_core::NegativeAnchor::new(
+        fn standing(suffix: &str, note: Option<&str>) -> tadoru_core::NegativeAnchor {
+            tadoru_core::NegativeAnchor::new(
                 Name::from_text(suffix).expect("a name"),
                 std::time::UNIX_EPOCH + Duration::from_secs(4_102_444_800),
                 note.map(str::to_owned),
@@ -22519,13 +22515,13 @@ mod tests {
         }
 
         /// The policy of a route that validates under these entries, with the zone of `zoned`.
-        fn under_anchors(entries: Vec<ariadne_core::NegativeAnchor>) -> Arc<Policy> {
+        fn under_anchors(entries: Vec<tadoru_core::NegativeAnchor>) -> Arc<Policy> {
             let validator = validating(resolver::TrustAnchors::built_in(
                 std::time::SystemTime::now(),
             ));
             validator
                 .negative
-                .store(Arc::new(ariadne_core::NegativeAnchors::new(entries)));
+                .store(Arc::new(tadoru_core::NegativeAnchors::new(entries)));
             let service = DnsService::new().built_with(Settings {
                 dnssec: Some(validator),
                 zones: zoned(),
@@ -22538,7 +22534,7 @@ mod tests {
         /// or a resolution gives it.
         fn judged_answer(
             records: Vec<Record<'static>>,
-            validation: ariadne_core::Validation,
+            validation: tadoru_core::Validation,
             sets: Vec<resolver::Judged>,
         ) -> Answer<'static> {
             let mut answer = Answer::authoritative(records);
@@ -22581,7 +22577,7 @@ mod tests {
                 qtype: RecordType::A,
                 qclass: Class::IN,
             };
-            let operator = ariadne_core::Validation::Insecure(ariadne_core::Unsigned::Operator);
+            let operator = tadoru_core::Validation::Insecure(tadoru_core::Unsigned::Operator);
             let expected = vec![(
                 "example.com. until 2100-01-01T00:00:00Z: DS at the parent matches no key"
                     .to_owned(),
@@ -22601,7 +22597,7 @@ mod tests {
                     assert_eq!(anchor_codes(&answer), expected, "{rcode:?} {asked:?}");
                 }
             }
-            let secure = judged_answer(records, ariadne_core::Validation::Secure, Vec::new());
+            let secure = judged_answer(records, tadoru_core::Validation::Secure, Vec::new());
             let (answer, _) = written(secure, Some(&question), PLAIN, &policy);
             assert!(anchor_codes(&answer).is_empty(), "a Secure answer");
         }
@@ -22612,20 +22608,20 @@ mod tests {
         /// SERVFAIL names none, nor does one that was not validated.
         #[test]
         fn a_resolution_names_the_anchor_it_passed_once() {
-            use ariadne_core::{Fault, Unsigned, Validation};
+            use tadoru_core::{Fault, Unsigned, Validation};
             let policy = under_anchors(vec![
                 standing("example", Some("a note written after the resolution")),
                 standing("www.example", None),
             ]);
             let entry = standing("example", None);
             let set =
-                |validation, negative: Option<ariadne_core::NegativeAnchor>| resolver::Judged {
+                |validation, negative: Option<tadoru_core::NegativeAnchor>| resolver::Judged {
                     owner: Name::from_text("www.example").unwrap(),
                     class: Class::IN,
                     rtype: Some(RecordType::A),
                     validation,
                     ttl: None,
-                    proof: ariadne_core::Evidence::default(),
+                    proof: tadoru_core::Evidence::default(),
                     spans: None,
                     negative,
                 };
@@ -22735,7 +22731,7 @@ mod tests {
                 .expect("a runtime");
             metrics::with_local_recorder(&tally, || {
                 runtime.block_on(async {
-                    let service = blocking_in(ariadne_core::Blocked::NxDomain, true);
+                    let service = blocking_in(tadoru_core::Blocked::NxDomain, true);
                     let (with, _) = asked_both_ways(&service, ADS, true, "192.0.2.1").await;
                     assert_eq!(codes(&with), [15]);
                     // A refusal holds its code whether or not the query carried OPT.
@@ -22766,7 +22762,7 @@ mod tests {
         async fn the_row_holds_the_codes_the_client_received() {
             let dir = tempfile::tempdir().expect("a directory");
             let telemetry = query_log(dir.path());
-            let service = blocking_in(ariadne_core::Blocked::NxDomain, true)
+            let service = blocking_in(tadoru_core::Blocked::NxDomain, true)
                 .with_query_log(telemetry.log.clone());
             let (with, _) = asked_both_ways(&service, ADS, true, "192.0.2.1").await;
             assert_eq!(codes(&with), [15]);
@@ -22977,8 +22973,8 @@ mod tests {
         #[tokio::test]
         async fn a_probe_ignores_the_negative_anchors() {
             let (upstream, validator) = probed(tampered).await;
-            let entries = Arc::new(ariadne_core::NegativeAnchors::new(vec![
-                ariadne_core::NegativeAnchor::new(
+            let entries = Arc::new(tadoru_core::NegativeAnchors::new(vec![
+                tadoru_core::NegativeAnchor::new(
                     example(),
                     std::time::SystemTime::now() + Duration::from_secs(3_600),
                     None,
@@ -23046,11 +23042,11 @@ mod tests {
             let socket = upstream.addresses()[0].socket();
             let service = DnsService::new().built_with(Settings {
                 forwarding: Forwarding::to(vec![upstream]),
-                forwards: ariadne_core::Forwards::of(vec![ariadne_core::Forward::new(
+                forwards: tadoru_core::Forwards::of(vec![tadoru_core::Forward::new(
                     example(),
                     socket,
                     Vec::new(),
-                    ariadne_core::Dnssec::Insecure { note: None },
+                    tadoru_core::Dnssec::Insecure { note: None },
                     true,
                 )]),
                 dnssec: Some(validator),
@@ -23125,7 +23121,7 @@ mod tests {
         /// does not keep it. No state at all means that nothing was asked.
         #[test]
         fn the_outcome_needs_every_reply() {
-            use ariadne_core::{Fault, Undecided, Unsigned, Validation};
+            use tadoru_core::{Fault, Undecided, Unsigned, Validation};
             let bogus = Some(Validation::Bogus(Fault::RrsigsMissing));
             let insecure = Some(Validation::Insecure(Unsigned::Proved));
             let secure = Some(Validation::Secure);

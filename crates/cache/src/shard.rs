@@ -9,10 +9,10 @@ use std::collections::HashMap;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use ariadne_core::cached::BelowNames;
-use ariadne_core::{CacheKey, Denial, RecordSet, Validation};
 use dns_proto::{Class, Name, RecordType, Ttl};
 use metrics::counter;
+use tadoru_core::cached::BelowNames;
+use tadoru_core::{CacheKey, Denial, RecordSet, Validation};
 
 use crate::sketch::Sketch;
 use crate::{Cached, NameEntry, Stored, telemetry};
@@ -103,7 +103,7 @@ pub(crate) struct Failure {
     pub(crate) hash: u64,
     pub(crate) rtype: RecordType,
     /// `Failed`, or the whole answer that failed validation.
-    pub(crate) value: ariadne_core::Value,
+    pub(crate) value: tadoru_core::Value,
     pub(crate) validation: Validation,
     pub(crate) ttl: Ttl,
     pub(crate) expires_at: Instant,
@@ -210,7 +210,7 @@ impl Shard {
         self.store(key, hash, cost, at, |entry| match rtype {
             Some(rtype) => entry.put(
                 rtype,
-                ariadne_core::Value::NoRecordsOfThisType(Box::new(denial)),
+                tadoru_core::Value::NoRecordsOfThisType(Box::new(denial)),
                 stored,
             ),
             None => entry.deny(denial, stored),
@@ -373,7 +373,7 @@ impl Shard {
     /// write, which the idle time of each name is measured from.
     pub(crate) fn blocks(
         &self,
-        generation: ariadne_core::Generation,
+        generation: tadoru_core::Generation,
         out: &mut Vec<crate::snapshot::Block>,
         mut kept: impl FnMut(Option<RecordType>, &Cached) -> Option<crate::snapshot::Saved>,
         tick: u64,
@@ -413,7 +413,7 @@ impl Shard {
         hash: u64,
         values: Vec<(
             Option<RecordType>,
-            ariadne_core::Value,
+            tadoru_core::Value,
             Ttl,
             Instant,
             Validation,
@@ -511,7 +511,7 @@ impl Shard {
     pub(crate) fn count_below(
         &self,
         name: &Name<'_>,
-        generation: ariadne_core::Generation,
+        generation: tadoru_core::Generation,
         now: Instant,
         window: Duration,
         out: &mut BelowNames,
@@ -527,7 +527,7 @@ impl Shard {
     }
 
     /// How many names are of `generation`, and how many of another.
-    pub(crate) fn generations(&self, generation: ariadne_core::Generation) -> (usize, usize) {
+    pub(crate) fn generations(&self, generation: tadoru_core::Generation) -> (usize, usize) {
         let current = self
             .names
             .keys()

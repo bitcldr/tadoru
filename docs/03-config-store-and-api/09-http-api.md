@@ -1,6 +1,6 @@
 # The HTTP API
 
-Tracked in [#26](https://github.com/bitcldr/ariadne/issues/26).
+Tracked in [#26](https://github.com/bitcldr/tadoru/issues/26).
 
 ## What
 
@@ -142,7 +142,7 @@ config root is an editable checkout, so it can hold an edit nobody adopted (ADR-
 Every route wants a credential, and the configuration and revisions routes take one more
 thing: the peer credential of the connection. `SO_PEERCRED` says which uid connected, the
 server accepts its own uid and root, and that caller acts as an operator. It is for
-`ariadne config apply` against a running server, which cannot take the state root's lock
+`tadoru config apply` against a running server, which cannot take the state root's lock
 while the server holds it.
 
 A credential wins over the kernel's word. Somebody who sends a token means to act as that
@@ -322,7 +322,7 @@ sources are serving nothing. No account at all. That group is not the administra
 says so, and the first version of this paragraph claimed otherwise.
 
 It stays open, and here is the trade. A supervisor has to ask whether the server is up, and it
-has no account to ask with. `ariadne health` is a command inside a container image, with no
+has no account to ask with. `tadoru health` is a command inside a container image, with no
 credential in it (`04-blocking-and-first-deploy/13-packaging-basics.md`). The group is granted by
 an operator, one member at a time, to whoever runs the command line. Nothing secret is in the
 answer either way, because secrets are never in configuration (ADR-012). So the worst it carries
@@ -383,7 +383,7 @@ history must not delay a configuration change.
 - [x] Problem documents (RFC 9457) carrying the setting and the line.
 - [x] `manual/api.md`, rendered from the schema (ADR-024). `cargo test -p api` compares
       the committed page with what the build renders, and
-      `ARIADNE_WRITE_API_REFERENCE=1 cargo test -p api reference` writes it again.
+      `TADORU_WRITE_API_REFERENCE=1 cargo test -p api reference` writes it again.
 - [x] `utoipa` schema at `/api/openapi.json`, naming both ways to authenticate, the
       forgery, revision and idempotency headers, the entity tag on a read, and
       `application/problem+json` on every failure a handler raises.

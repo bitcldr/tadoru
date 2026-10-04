@@ -1,16 +1,16 @@
 [package]
-name = "ariadne"
+name = "tadoru"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
-description = "The Ariadne DNS and DHCP server. Reads the configuration, wires the crates together, and runs."
+description = "The Tadoru DNS and DHCP server. Reads the configuration, wires the crates together, and runs."
 
 # The clock floor of `07-dnssec-validation/05-clock-sanity-gate.md`, which a signature time is
 # judged against.
 build = "build.rs"
 
 [[bin]]
-name = "ariadne"
+name = "tadoru"
 path = "src/main.rs"
 
 [dependencies]
@@ -20,14 +20,14 @@ cache.workspace = true
 clap.workspace = true
 api.workspace = true
 state.workspace = true
-ariadne-core.workspace = true
+tadoru-core.workspace = true
 config.workspace = true
 metrics.workspace = true
 resolver.workspace = true
 tokio.workspace = true
 tracing.workspace = true
 tracing-subscriber.workspace = true
-# `ariadne config` talks to a running server over its socket, because the state root's
+# `tadoru config` talks to a running server over its socket, because the state root's
 # lock belongs to that server (`06-config-cli.md`).
 hyper.workspace = true
 hyper-util.workspace = true
@@ -36,7 +36,7 @@ http-body-util.workspace = true
 # the pointer the query path reads (`04-blocking-and-first-deploy/01-blocklist-engine.md`).
 blocklist-sources.workspace = true
 blocklist.workspace = true
-# `ariadne blocklist import` adds entries to `blocking.toml` and leaves the comments and the
+# `tadoru blocklist import` adds entries to `blocking.toml` and leaves the comments and the
 # layout somebody wrote, which is what a document tree is for.
 toml_edit.workspace = true
 # `trust-anchors.toml`, the RFC 5011 state of the root, which a person reads and this crate

@@ -6,8 +6,8 @@
 
 use std::collections::HashMap;
 
-use ariadne_core::{Evidence, RecordSet};
 use dns_proto::{Class, Message, Name, RData, Record, RecordType};
+use tadoru_core::{Evidence, RecordSet};
 
 /// The most NSEC and NSEC3 sets one reply gives as evidence. A proof names three at most; the rest is
 /// room for a zone with two chains during a change of salt. A reply past it keeps the first ones.

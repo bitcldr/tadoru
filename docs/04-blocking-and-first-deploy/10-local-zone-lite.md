@@ -1,6 +1,6 @@
 # Local Zone, Lite
 
-Tracked in [#41](https://github.com/bitcldr/ariadne/issues/41).
+Tracked in [#41](https://github.com/bitcldr/tadoru/issues/41).
 
 ## What
 

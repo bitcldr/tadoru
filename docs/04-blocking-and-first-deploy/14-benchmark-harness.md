@@ -1,6 +1,6 @@
 # Benchmark Harness
 
-Tracked in [#45](https://github.com/bitcldr/ariadne/issues/45).
+Tracked in [#45](https://github.com/bitcldr/tadoru/issues/45).
 
 ## What
 
@@ -154,7 +154,7 @@ A profile of an idle server shows an idle server, so the load runs while the pro
 ```bash
 # The load, and the profiler attached to the running server, both for one window.
 dnsperf -s 192.168.1.2 -d hot.txt -c 8 -T 8 -Q 120000 -q 512 -l 60 -e &
-flamegraph --pid "$(cat /tmp/ariadne-bench/under-test.pid)" --output flamegraph.svg &
+flamegraph --pid "$(cat /tmp/tadoru-bench/under-test.pid)" --output flamegraph.svg &
 sleep 60 && kill -INT %2
 ```
 
@@ -212,7 +212,7 @@ A directory of scripts, and one change inside a crate.
 | `bench/config/under-test/`   | The server being measured: three sources, three groups        |
 | `bench/config/upstream/`     | The fixture upstream, which holds the zone with the answers   |
 | `bench/README.md`            | What to install, what to run, and the three comparisons       |
-| `ariadne/tests/bench.rs`     | What the fixture and the record block must be true of         |
+| `tadoru/tests/bench.rs`     | What the fixture and the record block must be true of         |
 | `.github/workflows/bench.yml`| One tiny run, so the load side is not shipped unrun           |
 | `crates/blocklist/benches/`  | The `criterion` benchmark for the matcher                     |
 | `crates/zone/benches/`       | The `criterion` benchmark for the zone lookup                 |
@@ -280,7 +280,7 @@ a hash table and a binary search disagree about.
 - [x] `manual/benchmarks.md`, so whoever has the hardware can run this without reading a design file.
       It holds what to install, what to type on each machine, and how to read
       the block. It also holds the four ways a run is wrong, and a table for the numbers.
-      `ariadne/tests/bench.rs` holds it to `bench/run.sh`. A flag an operator runs, and a row of the
+      `tadoru/tests/bench.rs` holds it to `bench/run.sh`. A flag an operator runs, and a row of the
       record block, each fail the build without a page entry. `bench/README.md` lost the commands to it and keeps the fixture's own reasoning, because
       two copies of one command drift.
 - [ ] The first numbers, with the commit, for all three loads. It needs the hardware
@@ -315,7 +315,7 @@ a hash table and a binary search disagree about.
 
 ## Testing
 
-A tool like this is tested by being used, and `ariadne/tests/bench.rs` asserts what use alone does
+A tool like this is tested by being used, and `tadoru/tests/bench.rs` asserts what use alone does
 not catch:
 
 - The query files match their intent. `bench/queries.py --self-test` holds `mixed.txt` to the ratio
@@ -325,7 +325,7 @@ not catch:
 - The record block and the record agree. The row labels `run.sh` prints and the labels
   `benchmarks.md` documents are compared as two lists, in order. A number added on one side cannot
   go missing on the other.
-- Every fixture file validates, through `ariadne config validate`. A setting renamed in
+- Every fixture file validates, through `tadoru config validate`. A setting renamed in
   `crates/config/` leaves the fixture refused. A failed run on the day somebody wanted a number is a
   bad place to find that out.
 - One suffix runs through the whole fixture. The forward, the upstream's zone and `queries.py` all

@@ -239,7 +239,7 @@ Read both files before the server does. The argument is the directory, because n
 means anything alone:
 
 ```bash
-ariadne config validate zones/home-arpa
+tadoru config validate zones/home-arpa
 ```
 
 A zone with one of the two files is refused, and so is a file under `zones/` that is neither

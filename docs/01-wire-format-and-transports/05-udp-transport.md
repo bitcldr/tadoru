@@ -1,6 +1,6 @@
 # UDP Transport
 
-Tracked in [#6](https://github.com/bitcldr/ariadne/issues/6).
+Tracked in [#6](https://github.com/bitcldr/tadoru/issues/6).
 
 ## What
 

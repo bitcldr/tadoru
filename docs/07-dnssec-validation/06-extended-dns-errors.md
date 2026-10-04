@@ -1,6 +1,6 @@
 # Extended DNS Errors
 
-Tracked in [#64](https://github.com/bitcldr/ariadne/issues/64).
+Tracked in [#64](https://github.com/bitcldr/tadoru/issues/64).
 
 ## What
 
@@ -457,7 +457,7 @@ pushed on its own clone after the shared answer arrives.
 
 ### The validation codes
 
-`01-chain-of-trust.md` gives `ariadne_core::Validation` the states `Unchecked`, `Secure`,
+`01-chain-of-trust.md` gives `tadoru_core::Validation` the states `Unchecked`, `Secure`,
 `Insecure(Unsigned)`, `Bogus(Fault)` and `Indeterminate(Undecided)`. Each reason is a unit
 variant, so `Validation` stays `Copy` and small, and an entry of the cache does not grow. This file
 adds one method beside the enum:
@@ -474,7 +474,7 @@ impl Validation {
 }
 ```
 
-`Clock` is `ariadne_core::clock::Clock`, the reading of the clock gate that
+`Clock` is `tadoru_core::clock::Clock`, the reading of the clock gate that
 `05-clock-sanity-gate.md` defines: `Wrong`, `Unconfirmed`, `Synchronized` or `Assumed`. The pipeline
 reads it once per answer, the way the validator does. It picks the text of codes 5 and 14. The
 response code says which of the two the gate gave, by the rule of that file. For
@@ -544,7 +544,7 @@ to see what validation hides, and the code says what that was.
 ### Code 33
 
 `04-trust-anchors.md` makes an NTA an entry of `[[negative_trust_anchor]]` in `server.toml`, with a
-suffix, an end time `until`, a note and a probe. `ariadne_core::NegativeAnchors::covering` finds
+suffix, an end time `until`, a note and a probe. `tadoru_core::NegativeAnchors::covering` finds
 the entry for a name. The file says that the answer carries one code 33 for each distinct NTA that
 covered a link of the answer. It also says that no client receives the `note` of a `[[forward]]`.
 
@@ -614,11 +614,11 @@ a list. Code 17 (Filtered) is a filter the client asked for, and no client choos
 here.
 
 The extra text of both codes is the block report, which `report_of` builds for a TXT question:
-"blocked by ariadne: list hagezi-pro, rule ads.example.com". It follows `block_report`. With the
+"blocked by tadoru: list hagezi-pro, rule ads.example.com". It follows `block_report`. With the
 setting on, any client can already read that sentence with a TXT question, so the code discloses
 nothing new. With it off, the code goes out with no text, and discloses the block alone. The block
 is plain already, because the answer points at `0.0.0.0` or says NXDOMAIN. The two built-in answers
-use the text `blocked by ariadne: canary` and `blocked by ariadne: private-relay`, which are the
+use the text `blocked by tadoru: canary` and `blocked by tadoru: private-relay`, which are the
 labels of their origin in the query log.
 
 The report is a string, so the code allocates on the blocked path. That path answers from memory,
@@ -754,7 +754,7 @@ ended the work, as a unit value, and the text of code 6 names it too.
 **From `04-trust-anchors.md`:** `NegativeAnchors::covering`, and whether an entry is active now.
 The flush at the start and at the end of each NTA. An entry with its suffix, `until` and note.
 
-**From `05-clock-sanity-gate.md`:** `ariadne_core::clock::Clock`, read once per answer, and its
+**From `05-clock-sanity-gate.md`:** `tadoru_core::clock::Clock`, read once per answer, and its
 fixed texts: the grace text of code 5 and the refusal text of code 14, one of each for `Wrong` and
 for `Unconfirmed`. Its rule that a grace name answers with data and any other name answers
 SERVFAIL.

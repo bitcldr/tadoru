@@ -1,6 +1,6 @@
 # DNS Message Format
 
-Tracked in [#2](https://github.com/bitcldr/ariadne/issues/2).
+Tracked in [#2](https://github.com/bitcldr/tadoru/issues/2).
 
 ## What
 

@@ -32,7 +32,7 @@ pub(crate) fn zones() -> Arc<zone::Zones> {
 ///
 /// rcgen rather than a file, because a private key in the repository trips a secret scanner,
 /// and a transport test wants a real handshake rather than a real file. The certificate of
-/// `ariadne/tests/fixtures/tls` holds the file rules instead.
+/// `tadoru/tests/fixtures/tls` holds the file rules instead.
 struct Fixture {
     chain: Vec<rustls::pki_types::CertificateDer<'static>>,
     key: rustls::pki_types::PrivateKeyDer<'static>,

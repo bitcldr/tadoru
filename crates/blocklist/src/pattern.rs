@@ -20,10 +20,10 @@
 //! program (ADR-034).
 
 use crate::{BlocklistError, EscapedText};
-use ariadne_core::{Blocked, GroupName};
 use dns_proto::RecordType;
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
+use tadoru_core::{Blocked, GroupName};
 
 /// The most patterns one revision can hold.
 ///
@@ -133,7 +133,7 @@ pub struct RegexRule {
     ///
     /// An inverted block rule blocks the whole internet apart from what the pattern matches.
     /// That is a real policy for one machine in a walled garden, and a disaster by accident,
-    /// so nothing here refuses it and `ariadne regex-test` is what shows an operator what it
+    /// so nothing here refuses it and `tadoru regex-test` is what shows an operator what it
     /// does (`07-regex-rules.md`).
     pub invert: bool,
     /// What a blocked answer is for this rule, or `None` for the group's answer.
@@ -1413,7 +1413,7 @@ mod tests {
     #[test]
     fn an_allow_rule_that_answers_is_refused() {
         let mut answering = RegexRule::new(0, String::from(r"^ads\."), Action::Allow);
-        answering.mode = Some(ariadne_core::Blocked::NxDomain);
+        answering.mode = Some(tadoru_core::Blocked::NxDomain);
         let error = checked([Arc::new(answering)], Action::Allow);
         let text = error.to_string();
         assert!(text.contains("answers nothing"), "{text}");

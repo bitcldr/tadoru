@@ -6,14 +6,14 @@
 # See docs/04-blocking-and-first-deploy/13-packaging-basics.md.
 
 services:
-  ariadne:
+  tadoru:
     # Built from the checkout, because there is no published image yet. `context: ..` is the
     # repository root, one directory up from this file, and the Dockerfile is named from there.
     build:
       context: ..
       dockerfile: packaging/Dockerfile
     # When there is a release, this replaces the block above:
-    # image: ghcr.io/bitcldr/ariadne:latest
+    # image: ghcr.io/bitcldr/tadoru:latest
 
     # Host networking, because a bridge network does not answer yet. The server listens on
     # 127.0.0.1:5300 until you name an address, and a published port cannot reach loopback inside
@@ -42,7 +42,7 @@ services:
     # The second mount is the host's witness file. A container shares the host's clock, and
     # systemd-timesyncd on the host creates `synchronized` in this directory when it sets that
     # clock. The server reads the file at that path by default. On a host where chrony sets the
-    # clock, mount `/run/ariadne-clock` instead, and name its file in `clock_synchronized_file`.
+    # clock, mount `/run/tadoru-clock` instead, and name its file in `clock_synchronized_file`.
     # On a host with neither, delete the line. Docker then creates an empty directory there, and
     # each start waits out `clock_grace_minutes` for a file that never comes.
     volumes:

@@ -1,6 +1,6 @@
 # EDNS: Extension Mechanisms for DNS
 
-Tracked in [#5](https://github.com/bitcldr/ariadne/issues/5).
+Tracked in [#5](https://github.com/bitcldr/tadoru/issues/5).
 
 ## What
 
@@ -122,7 +122,7 @@ fragmentation of DNS over UDP. Section 3.1 is for a server that answers (R1 to R
 3.2 is for a client that asks (R5 to R7). The RFC is Informational. This file owns its row in the
 RFC index, at `partial`.
 
-| Rec | What it asks                                                     | Ariadne                                                   |
+| Rec | What it asks                                                     | Tadoru                                                   |
 | --- | ---------------------------------------------------------------- | --------------------------------------------------------- |
 | R1  | A server does not use IPv6 fragmentation.                         | Not done. No socket sets a "don't fragment" option.        |
 | R2  | A server stops its kernel from fragmenting a reply, where safe.   | Not done, for the same reason.                            |

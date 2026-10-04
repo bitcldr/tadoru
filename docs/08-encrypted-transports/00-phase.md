@@ -1,10 +1,10 @@
 # Phase 08: Encrypted Transports and ACME
 
-Milestone: [08 Encrypted transports and ACME](https://github.com/bitcldr/ariadne/milestone/8).
+Milestone: [08 Encrypted transports and ACME](https://github.com/bitcldr/tadoru/milestone/8).
 
 ## Goal
 
-Ariadne serves and consumes encrypted DNS: DoT (DNS over TLS), DoH (DNS over HTTPS),
+Tadoru serves and consumes encrypted DNS: DoT (DNS over TLS), DoH (DNS over HTTPS),
 DoQ (DNS over QUIC), with certificates managed automatically.
 
 ## Order inside the phase (review finding)
@@ -14,7 +14,7 @@ Stable first: DoT and DoH over HTTP/1.1 and HTTP/2. Then DoQ and DoH over HTTP/3
 
 ## Exit criteria
 
-- A phone uses Ariadne DoH/DoT as private DNS from outside the LAN.
+- A phone uses Tadoru DoH/DoT as private DNS from outside the LAN.
 - Forwarders work over Tls/Https/Quic protocols upstream.
 - Certificates issue and renew automatically via ACME HTTP-01 or TLS-ALPN-01.
 - PROXY protocol v1/v2 works for UDP and TCP behind a load balancer.

@@ -1,10 +1,10 @@
 # Phase 04: Blocking, Client Groups, Local Records, First Homelab Deploy
 
-Milestone: [04 Blocking, client groups, local records, first homelab deploy](https://github.com/bitcldr/ariadne/milestone/4).
+Milestone: [04 Blocking, client groups, local records, first homelab deploy](https://github.com/bitcldr/tadoru/milestone/4).
 
 ## Goal
 
-Ariadne replaces Pi-hole: ad and malware blocking with per-client group policies, plus
+Tadoru replaces Pi-hole: ad and malware blocking with per-client group policies, plus
 local name records, deployed for real in the homelab with basic packaging and a
 benchmark baseline.
 
@@ -29,7 +29,7 @@ benchmark baseline.
   run. The loading side needs `dnsperf`, and the numbers need the hardware the targets name: two
   machines on one switch, and eight cores. So this criterion waits on a run rather than on code
   (`14-benchmark-harness.md`).
-- Ariadne is the primary DNS server for the homelab.
+- Tadoru is the primary DNS server for the homelab.
 
 ## Features
 
@@ -57,7 +57,7 @@ benchmark baseline.
 7. `07-regex-rules.md` - regular expression rules as typed fields, not a string
    dialect: pattern plus optional query-type restriction, action, and negation.
    Pi-hole's `;querytype=`, `;reply=`, `;invert` modifiers are supported as an
-   **import format** that maps onto those fields. Includes `ariadne regex-test`.
+   **import format** that maps onto those fields. Includes `tadoru regex-test`.
 8. `08-cname-cloaking.md` - block domains whose CNAME chain resolves to a blocked
    name, recording the full chain in the decision log.
 9. `09-bypass-prevention.md` - answer the Mozilla DoH canary domain
@@ -73,10 +73,10 @@ benchmark baseline.
     DNS rebinding protection, and private reverse zone handling pulled forward from
     phase 05 (external review finding): a box on the LAN should be safe on day one.
 12. `12-reverse-forwarding.md` - conditional forwarding of a domain suffix and the
-    private reverse zones to the router, so LAN hostnames resolve before Ariadne runs
+    private reverse zones to the router, so LAN hostnames resolve before Tadoru runs
     DHCP in phase 13. **Stretch:** may slip to phase 05.
 13. `13-packaging-basics.md` - Dockerfile (multi-arch amd64 and arm64), systemd unit,
-    `CAP_NET_BIND_SERVICE` rather than privilege dropping, an `ariadne health` command for a
+    `CAP_NET_BIND_SERVICE` rather than privilege dropping, an `tadoru health` command for a
     container health check, and a draft installer that verifies a checksum rather than a piped
     one-liner.
 14. `14-benchmark-harness.md` - dnsperf workload, flamegraph workflow, the 100k qps

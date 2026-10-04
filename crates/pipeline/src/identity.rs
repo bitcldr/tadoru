@@ -8,7 +8,7 @@
 
 use std::net::{IpAddr, SocketAddr};
 
-use ariadne_core::{IpNet, SendBits};
+use tadoru_core::{IpNet, SendBits};
 
 use crate::Settings;
 

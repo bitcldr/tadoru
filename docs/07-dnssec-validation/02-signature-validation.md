@@ -1,6 +1,6 @@
 # Signature validation
 
-Tracked in [#60](https://github.com/bitcldr/ariadne/issues/60).
+Tracked in [#60](https://github.com/bitcldr/tadoru/issues/60).
 
 ## What
 
@@ -878,7 +878,7 @@ impl CryptoBudget {
     pub fn hash(&mut self, count: u32) -> Result<(), CryptoLimit>;
 }
 
-/// In `ariadne_core`, beside `Fault`.
+/// In `tadoru_core`, beside `Fault`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum CryptoLimit { PerSet, Calls, Failures, Hashes }
 ```
@@ -1204,7 +1204,7 @@ part named here, and the entry says what keeps it there. RFC 9905 is the excepti
       both `dnssec_sha1` words, so the RSA/SHA-1 keys reach the crypto. Found by review.
 - [x] `dnssec_sha1` in `server.toml`, read in `crates/config/src/raw.rs` with the two words, carried
       into `Support`, in `AnswerIdentity`, and moving the cache generation. A test for each. The
-      words are read by `ariadne_core::Dnssec::parse`, the parser of `[[forward]] dnssec`, so the
+      words are read by `tadoru_core::Dnssec::parse`, the parser of `[[forward]] dnssec`, so the
       two cannot spell one word two ways. `config::Sha1` is the setting and
       `resolver::Sha1` the rule, for the reason `config::Minimization` gives. The identity carries
       the word only where validation is on, and its byte form moved to 4. A validating

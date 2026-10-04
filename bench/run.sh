@@ -21,13 +21,13 @@ here=$(CDPATH='' cd -- "$(dirname -- "$0")" && pwd)
 repo=$(CDPATH='' cd -- "$here/.." && pwd)
 
 MODE=""
-SCRATCH="${TMPDIR:-/tmp}/ariadne-bench"
+SCRATCH="${TMPDIR:-/tmp}/tadoru-bench"
 LISTEN="127.0.0.1:5300"
 UPSTREAM="127.0.0.1:5301"
 SERVER=""
 GENERATOR="127.0.0.1"
 LISTS="$repo/crates/blocklist/tests/lists"
-BINARY="$repo/target/release/ariadne"
+BINARY="$repo/target/release/tadoru"
 GROUP="one"
 RATE=120000
 LENGTH=60
@@ -63,7 +63,7 @@ Options, and which mode reads each:
   --group NAME          serve  Which client group the generator is in: one, five or none
   --no-blocking         serve  Load no blocklist source, for the cost-of-blocking comparison
   --lists DIR           serve  Where the blocklist files are. Default the repository samples
-  --binary PATH         serve  The ariadne to run. Default target/release/ariadne
+  --binary PATH         serve  The tadoru to run. Default target/release/tadoru
 
   --server ADDR:PORT    load   The server to measure. Required unless --local
   --metrics URL         load   The server's Prometheus endpoint. Default: the server host at 9153
@@ -247,7 +247,7 @@ assemble() {
 
 	# The address of each side, written into the copy. Each rewrite is checked, because a `sed` that
 	# matched nothing leaves the template's own value and the run then measures the wrong thing
-	# quietly. The template is held to this shape by `ariadne/tests/bench.rs`, and these lines are
+	# quietly. The template is held to this shape by `tadoru/tests/bench.rs`, and these lines are
 	# what catch a template that drifted anyway.
 	rewrite "$under/node.toml" "^listen = " "listen = [\"$LISTEN\"]"
 	rewrite "$under/server.toml" "^to = " "to = [\"$UPSTREAM\"]"

@@ -115,7 +115,7 @@ pub struct Attempt {
     /// The body this server refused, so the same one is recognized next time.
     ///
     /// A source publishing the same refused body every hour is then one line in a report rather
-    /// than a mystery. It is also what `ariadne blocklist accept` names.
+    /// than a mystery. It is also what `tadoru blocklist accept` names.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub refused: Option<Checksum>,
     /// The source that already held this body, where two of them hold one list.
@@ -385,7 +385,7 @@ mod tests {
 
     /// A pass that could not reach the source keeps the body an earlier pass refused.
     ///
-    /// That body is what `ariadne blocklist accept` names, and a host being down for an hour is
+    /// That body is what `tadoru blocklist accept` names, and a host being down for an hour is
     /// not a reason to forget it.
     #[test]
     fn an_unreachable_pass_keeps_the_body_that_was_refused() {

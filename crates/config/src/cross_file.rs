@@ -24,8 +24,8 @@
 use std::collections::BTreeSet;
 use std::path::Path;
 
-use ariadne_core::GroupName;
 use blocklist::SourceId;
+use tadoru_core::GroupName;
 use zone::Zones;
 
 use crate::blocking::Blocking;
@@ -111,15 +111,15 @@ pub fn no_forward_points_here(
     let quic = with(node.quic_listen());
     for (at, forwarder) in server.forwarders().iter().enumerate() {
         let destinations: Vec<std::net::SocketAddr> = match forwarder {
-            ariadne_core::Forwarder::Plain(address) => vec![*address],
-            ariadne_core::Forwarder::Encrypted(entry) => entry.sockets().collect(),
+            tadoru_core::Forwarder::Plain(address) => vec![*address],
+            tadoru_core::Forwarder::Encrypted(entry) => entry.sockets().collect(),
         };
         let listeners = match forwarder {
-            ariadne_core::Forwarder::Plain(_) => &mine,
-            ariadne_core::Forwarder::Encrypted(entry) => match entry.protocol() {
-                ariadne_core::Encryption::Tls => &tls,
-                ariadne_core::Encryption::Https { .. } => &https,
-                ariadne_core::Encryption::Quic => &quic,
+            tadoru_core::Forwarder::Plain(_) => &mine,
+            tadoru_core::Forwarder::Encrypted(entry) => match entry.protocol() {
+                tadoru_core::Encryption::Tls => &tls,
+                tadoru_core::Encryption::Https { .. } => &https,
+                tadoru_core::Encryption::Quic => &quic,
             },
         };
         let Some(destination) = destinations
@@ -283,8 +283,8 @@ fn no_negative_anchor_lands_where_nothing_validates(
             }
         } else if let Some((number, forward)) = server.forwards().for_name(suffix) {
             match forward.dnssec() {
-                ariadne_core::Dnssec::Validate => continue,
-                ariadne_core::Dnssec::Insecure { .. } => format!(
+                tadoru_core::Dnssec::Validate => continue,
+                tadoru_core::Dnssec::Insecure { .. } => format!(
                     "goes to forward[{number}], whose suffix is {} and which sets \
                      dnssec = \"insecure\"",
                     forward.suffix()
@@ -426,7 +426,7 @@ mod tests {
     use super::*;
 
     fn root() -> &'static Path {
-        Path::new("/etc/ariadne")
+        Path::new("/etc/tadoru")
     }
 
     /// The name checks alone, for a test about `blocking.toml` and `clients.toml`.

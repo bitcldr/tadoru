@@ -7,8 +7,8 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use arc_swap::ArcSwap;
-use ariadne_core::{CryptoLimit, RecordSet};
 use dns_proto::{Algorithm, Class, Dnskey, DnskeyFlags, RData, RecordType, Ttl};
+use tadoru_core::{CryptoLimit, RecordSet};
 
 use crate::keys::{CandidateKeys, DsMatch, Support};
 use crate::serial_time::{SerialTime, Window};

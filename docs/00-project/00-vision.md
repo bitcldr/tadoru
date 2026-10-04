@@ -1,8 +1,8 @@
-# Ariadne: Vision
+# Tadoru: Vision
 
 ## What
 
-Ariadne is a DNS (Domain Name System) and DHCP (Dynamic Host Configuration Protocol) server
+Tadoru is a DNS (Domain Name System) and DHCP (Dynamic Host Configuration Protocol) server
 written in Rust from scratch. It is inspired by
 [Technitium DNS Server](https://github.com/TechnitiumSoftware/DnsServer/) and aims for feature
 parity with it, while being faster and lighter.
@@ -34,7 +34,7 @@ parity with it, while being faster and lighter.
 
 ## What we do better than Technitium
 
-| Area                 | Technitium                        | Ariadne                                                    |
+| Area                 | Technitium                        | Tadoru                                                    |
 | -------------------- | --------------------------------- | ---------------------------------------------------------- |
 | Runtime              | .NET                              | Single static Rust binary (~10 MB, musl)                   |
 | TLS certificates     | Manual PKCS #12 files             | Built-in ACME (Let's Encrypt), including DNS-01 self-solve |

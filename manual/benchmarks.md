@@ -57,7 +57,7 @@ On the machine that serves, where `192.168.1.2` is its own address and
 `192.168.1.3` is the other machine:
 
 ```bash
-cd /path/to/ariadne
+cd /path/to/tadoru
 cargo build --release
 ./bench/run.sh serve --listen 192.168.1.2:5300 --generator 192.168.1.3
 ```
@@ -69,7 +69,7 @@ which is the processor and the core count of that machine. Ctrl-C stops both.
 On the machine that sends:
 
 ```bash
-cd /path/to/ariadne
+cd /path/to/tadoru
 ./bench/run.sh load --server 192.168.1.2:5300 --generator 192.168.1.3
 ```
 

@@ -152,7 +152,7 @@ not a migration.
 
 ```bash
 # The server must be stopped for an import. Both directions are in cli.md.
-ariadne blocklist import allow ./allowlist.txt
+tadoru blocklist import allow ./allowlist.txt
 ```
 
 [cli.md](cli.md) has the rules an import follows, and what an export writes.
@@ -182,14 +182,14 @@ half is finished, and the allow patterns are the end of that half.
 Ask before you write the rule down:
 
 ```bash
-ariadne regex-test '^ad[sx]?[0-9]*\.' ads.example.com img.example.com
+tadoru regex-test '^ad[sx]?[0-9]*\.' ads.example.com img.example.com
 ```
 
 That reads no configuration file, so it answers about a pattern that is nowhere yet. Each name
 goes through the matcher a real query goes through.
 
 ```bash
-ariadne regex-test --running www.example.com
+tadoru regex-test --running www.example.com
 ```
 
 That asks the rules of the revision the server adopted, one answer per group. Both forms are
@@ -208,14 +208,14 @@ allow entry of yours still wins, and a `bypass` client never sees it.
 Nothing refuses such a rule, because it is a real policy. So look at one first:
 
 ```bash
-ariadne regex-test --invert '^school\.' school.example.com ads.example.com
+tadoru regex-test --invert '^school\.' school.example.com ads.example.com
 ```
 
 ### Reading in a Pi-hole regex list
 
 ```bash
 # The server must be stopped for an import.
-ariadne blocklist import regex ./regex.list
+tadoru blocklist import regex ./regex.list
 ```
 
 Every line that names a pattern becomes one rule, with its `;querytype=`, `;reply=` and `;invert`
@@ -402,7 +402,7 @@ The body's age and the last answer from the source are two numbers on purpose. A
 "your copy is current" for a month is answering every hour, and their file is a month old.
 
 On the machine this needs no token: the server takes the operating system's word for who connected on
-its own socket, the same as `ariadne config apply`. From anywhere else it needs a reader's
+its own socket, the same as `tadoru config apply`. From anywhere else it needs a reader's
 credentials, because the answer holds the addresses of your lists and the reasons a fetch failed.
 
 ## Reading a list now, and taking one this server refused
@@ -522,7 +522,7 @@ dig @127.0.0.1 -p 5300 ads.example.com TXT +short
 ```
 
 ```
-"blocked by ariadne: list hagezi-pro, rule *.ads.example.com"
+"blocked by tadoru: list hagezi-pro, rule *.ads.example.com"
 ```
 
 `block_report` turns this off. A TXT question then gets whatever `mode` says for a type it has
@@ -548,7 +548,7 @@ dig @127.0.0.1 -p 5300 ads.example.com A
 ```
 
 ```
-; EDE: 4 (Forged Answer): (blocked by ariadne: list hagezi-pro, rule *.ads.example.com)
+; EDE: 4 (Forged Answer): (blocked by tadoru: list hagezi-pro, rule *.ads.example.com)
 ```
 
 Code 4 (Forged Answer) goes on an answer that holds a record this server made up. That is `zero`
@@ -558,8 +558,8 @@ and Private Relay answers. An alias from a zone of your own can stand in front o
 The alias is your data, and the block made nothing up.
 
 The text of the code follows `block_report`. With the setting on, a block by a rule carries the
-sentence of the TXT report. The canary answer carries `blocked by ariadne: canary`, and the Private
-Relay answer carries `blocked by ariadne: private-relay`. With the setting off, the code goes out
+sentence of the TXT report. The canary answer carries `blocked by tadoru: canary`, and the Private
+Relay answer carries `blocked by tadoru: private-relay`. With the setting off, the code goes out
 with no text, and says that a block happened and nothing more. A query with no OPT record gets no
 code, because the code has nowhere to go.
 
@@ -615,7 +615,7 @@ Both answers are NXDOMAIN, for every query type, and neither carries a SOA recor
 in between holds the refusal after you turn the setting off. Neither name is a list entry, so an
 `allow` entry for it changes nothing.
 
-Anything that stops filtering stops these two answers as well. `ariadne blocking disable` turns
+Anything that stops filtering stops these two answers as well. `tadoru blocking disable` turns
 them off for as long as it lasts. A `bypass` address never gets them. A group with
 `blocking = false` gets them for none of its machines. A server that filters nothing must not tell
 Firefox that it does. A disable command also has to answer "is this server the cause", with no name
@@ -648,22 +648,22 @@ settings above the last case rather than the first.
 
 ```bash
 # Off for ten minutes, then on again with no further command.
-ariadne blocking disable 10m
+tadoru blocking disable 10m
 
 # Off until you say otherwise.
-ariadne blocking disable
+tadoru blocking disable
 
 # On again now.
-ariadne blocking enable
+tadoru blocking enable
 ```
 
 The switch lives in the memory of a running server, not in a file. A restart always starts
 with blocking on, whatever the switch said before the restart. [cli.md](cli.md) has the third
-command, `ariadne blocking status`.
+command, `tadoru blocking status`.
 
 A timed disable is bounded to 24 hours, and a duration past that is refused with the bound in
 the message. An untimed disable has no bound. It is meant for a device you are debugging right
-now, and it is safe because it is loud: `GET /api/health` names it, `ariadne blocking status`
+now, and it is safe because it is loud: `GET /api/health` names it, `tadoru blocking status`
 names it, and the metric below reads 1 while it holds.
 
 Every query that reaches the blocking test while the switch is off is logged the same as one

@@ -186,7 +186,7 @@ impl Roots {
     /// (`06-config-cli.md`).
     pub fn platform_defaults() -> Self {
         let (config, state, runtime) = if cfg!(target_os = "linux") {
-            ("/etc/ariadne", "/var/lib/ariadne", "/run/ariadne")
+            ("/etc/tadoru", "/var/lib/tadoru", "/run/tadoru")
         } else {
             ("./data/config", "./data/state", "./data/run")
         };

@@ -1,6 +1,6 @@
 # Configuration Files
 
-Tracked in [#19](https://github.com/bitcldr/ariadne/issues/19).
+Tracked in [#19](https://github.com/bitcldr/tadoru/issues/19).
 
 ## What
 
@@ -327,7 +327,7 @@ that can be called to write, however convenient it would be.
 - [x] `server.toml`: forwarders, the cache policy, the resolver settings phase
       02 left as constants (`alpha`, the timeouts and retries, the TTL limits,
       the cache budget).
-- [x] The server runs on these files. `ARIADNE_UPSTREAMS` and the listen
+- [x] The server runs on these files. `TADORU_UPSTREAMS` and the listen
       argument are gone, and the four constants phase 02 left behind take their
       value from `server.toml`.
 - [ ] `dhcp.toml`: the shape only, and **phase 13** brings it with the DHCP server, which is

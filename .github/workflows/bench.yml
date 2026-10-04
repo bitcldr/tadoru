@@ -2,7 +2,7 @@ name: Benchmark harness
 
 # Runs the harness, and measures nothing.
 #
-# `ariadne/tests/bench.rs` reads the scripts as text, and that catches a fixture that drifted from
+# `tadoru/tests/bench.rs` reads the scripts as text, and that catches a fixture that drifted from
 # the configuration reader. What it cannot catch is a `dnsperf` flag that does not exist, or an `awk`
 # that pulls the wrong field out of a summary. Those are only found by running the thing, and the
 # machine the harness was written on had no `dnsperf` at all.
@@ -19,7 +19,7 @@ on:
     paths:
       - "bench/**"
       - ".github/workflows/bench.yml"
-      - "ariadne/tests/bench.rs"
+      - "tadoru/tests/bench.rs"
 
 concurrency:
   group: bench-${{ github.ref }}
@@ -44,7 +44,7 @@ jobs:
       # `--release`, because the harness refuses to run a debug build for a reason: it makes this
       # server look 20 times slower than it is.
       - name: Build the binary
-        run: cargo build --release --bin ariadne
+        run: cargo build --release --bin tadoru
 
       # Small on purpose. The point is that every line runs, not that the numbers mean anything.
       - name: A whole run, all three loads

@@ -1,6 +1,6 @@
 # Prefetch
 
-Tracked in [#56](https://github.com/bitcldr/ariadne/issues/56).
+Tracked in [#56](https://github.com/bitcldr/tadoru/issues/56).
 
 ## What
 
@@ -127,7 +127,7 @@ No change to these three moves the cache generation. ADR-004 moves the generatio
 that alters what an answer means. Prefetch changes the moment an answer is fetched, and an
 answer means the same whichever trigger fetched it.
 
-The rule lives in `ariadne_core`, because `config` builds it and `pipeline` and `cache` read it:
+The rule lives in `tadoru_core`, because `config` builds it and `pipeline` and `cache` read it:
 
 ```rust
 /// When a cached answer is refreshed before it expires (`06-advanced-cache/02-prefetch.md`).
@@ -258,7 +258,7 @@ prefetch opens no slot. This file defines the permits of its two variants:
 | `Trigger::Prefetch { client }` | `Capacity::start`, half the cap | `RateTable::start_prefetch` for `client`      |
 | `Trigger::Auto`                | `Capacity::start`, half the cap | `Watch::start`, which answers an `AutoPermit` |
 
-`refresh` also reads the flush counter `ariadne_core::Flushes` of `04-cache-api.md` at its start,
+`refresh` also reads the flush counter `tadoru_core::Flushes` of `04-cache-api.md` at its start,
 and drops every write where a flush moved it since. A prefetch inherits that rule and adds nothing.
 A prefetch also resolves through `fetch`. The rebinding check and the scrub of volunteered records
 apply to it as they apply to a miss. So does the choice of the plain cache or the scoped store.
@@ -605,7 +605,7 @@ one sentence: a refresh writes no row, so the upstream sees more queries than th
 
 ## Tasks
 
-- [x] `ariadne_core::Prefetch` with the trigger share and the minimum TTL, and `Prefetch::due`
+- [x] `tadoru_core::Prefetch` with the trigger share and the minimum TTL, and `Prefetch::due`
       tested on milliseconds. `Settings` holds `Option<Prefetch>`, and `None` is off.
 - [ ] The auto switch on `Prefetch`, with `prefetch_auto`, which the measurement below gates.
 - [x] `prefetch_trigger_percent` in `server.toml`, 0 to 50 and 10 by default, with zero turning both

@@ -1,6 +1,6 @@
 # Phase 14: Authentication and Authorization
 
-Milestone: [14 Authentication and authorization](https://github.com/bitcldr/ariadne/milestone/14).
+Milestone: [14 Authentication and authorization](https://github.com/bitcldr/tadoru/milestone/14).
 
 ## Goal
 

@@ -7,7 +7,7 @@
 # installer takes, and the step that fetches and checks a tarball is the one that cannot be written
 # yet. Phase 16 owns the release, and until then you pass the binary you built.
 #
-#   sudo ./install.sh --binary ./target/release/ariadne
+#   sudo ./install.sh --binary ./target/release/tadoru
 #
 # There is no `curl | sh` form and there will not be one. A script piped from a URL runs whatever
 # answers that URL at that moment, with no checksum and no chance to read it first. manual/install.md
@@ -15,22 +15,22 @@
 #
 # Running it twice is safe, and it is not a no-op. It creates the account and the two roots only
 # where they are absent, and it keeps an existing root's own owner and mode. It always replaces
-# /usr/bin/ariadne and the unit file, which is what makes it the upgrade path as well. A running
+# /usr/bin/tadoru and the unit file, which is what makes it the upgrade path as well. A running
 # service keeps the old binary until you restart it.
 
 set -eu
 
-BINARY="./ariadne"
-CONFIG_ROOT="/etc/ariadne"
-STATE_ROOT="/var/lib/ariadne"
-UNIT="/etc/systemd/system/ariadne.service"
-ACCOUNT="ariadne"
+BINARY="./tadoru"
+CONFIG_ROOT="/etc/tadoru"
+STATE_ROOT="/var/lib/tadoru"
+UNIT="/etc/systemd/system/tadoru.service"
+ACCOUNT="tadoru"
 
 usage() {
 	cat <<'EOF'
 Usage: install.sh [--binary PATH]
 
-  --binary PATH   The ariadne binary to install. Default: ./ariadne
+  --binary PATH   The tadoru binary to install. Default: ./tadoru
 EOF
 }
 
@@ -67,8 +67,8 @@ if [ ! -f "$BINARY" ]; then
 fi
 
 script_dir=$(CDPATH='' cd -- "$(dirname -- "$0")" && pwd)
-if [ ! -f "$script_dir/ariadne.service" ]; then
-	echo "install.sh: ariadne.service is not beside this script. Run it from the packaging directory." >&2
+if [ ! -f "$script_dir/tadoru.service" ]; then
+	echo "install.sh: tadoru.service is not beside this script. Run it from the packaging directory." >&2
 	exit 1
 fi
 
@@ -111,7 +111,7 @@ for root in "$CONFIG_ROOT" "$STATE_ROOT"; do
 	fi
 done
 
-# The runtime directory is not made here. The unit's RuntimeDirectory= makes /run/ariadne at every
+# The runtime directory is not made here. The unit's RuntimeDirectory= makes /run/tadoru at every
 # start and systemd removes it at every stop, which is what keeps a stale socket from outliving a
 # stopped server.
 
@@ -119,11 +119,11 @@ done
 # a write to the file of a running process with `Text file busy`, so installing over a live service
 # fails halfway. A rename swaps the name instead, and the running process keeps the old file until
 # it stops.
-install -o root -g root -m 0755 "$BINARY" /usr/bin/ariadne.new
-mv -f /usr/bin/ariadne.new /usr/bin/ariadne
-echo "installed /usr/bin/ariadne"
+install -o root -g root -m 0755 "$BINARY" /usr/bin/tadoru.new
+mv -f /usr/bin/tadoru.new /usr/bin/tadoru
+echo "installed /usr/bin/tadoru"
 
-install -o root -g root -m 0644 "$script_dir/ariadne.service" "$UNIT"
+install -o root -g root -m 0644 "$script_dir/tadoru.service" "$UNIT"
 systemctl daemon-reload
 echo "installed $UNIT"
 
@@ -131,8 +131,8 @@ cat <<EOF
 
 Installed, and not started. Two commands start it:
 
-  systemctl enable ariadne
-  systemctl start ariadne
+  systemctl enable tadoru
+  systemctl start tadoru
 
 The first start writes the configuration files into $CONFIG_ROOT and adopts them as revision 1.
 It also writes a one-time setup token, because nobody can use the management API yet:

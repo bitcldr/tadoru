@@ -1,10 +1,10 @@
 # Phase 07: DNSSEC Validation
 
-Milestone: [07 DNSSEC validation](https://github.com/bitcldr/ariadne/milestone/7).
+Milestone: [07 DNSSEC validation](https://github.com/bitcldr/tadoru/milestone/7).
 
 ## Goal
 
-Ariadne is a validating resolver: forged answers are rejected, the AD (Authenticated
+Tadoru is a validating resolver: forged answers are rejected, the AD (Authenticated
 Data) bit is honest. This completes the resolver started in phase 05.
 
 ## Exit criteria
@@ -33,7 +33,7 @@ Data) bit is honest. This completes the resolver started in phase 05.
    before NTP (Network Time Protocol) sync. This is a **read-only sanity gate**: on a
    clearly implausible clock, report the condition on the health endpoint and in
    Extended DNS Errors, and apply the documented grace policy instead of validating
-   against a wrong time. Ariadne never sets the system clock and never runs an
+   against a wrong time. Tadoru never sets the system clock and never runs an
    embedded time client for this purpose - external review rejected that on privilege
    and unauthenticated-time grounds. Integration with chrony or systemd-timesyncd is
    documented instead, and DHCP option 42 (NTP servers) is handled in phase 13.

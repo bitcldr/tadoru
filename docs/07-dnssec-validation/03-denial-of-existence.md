@@ -1,6 +1,6 @@
 # Denial of existence
 
-Tracked in [#61](https://github.com/bitcldr/ariadne/issues/61).
+Tracked in [#61](https://github.com/bitcldr/tadoru/issues/61).
 
 ## What
 
@@ -802,7 +802,7 @@ struct Entry {
 }
 ```
 
-The plan named the record `Kept`. `ariadne_core::Kept` is the DNSSEC state of an answer, so the
+The plan named the record `Kept`. `tadoru_core::Kept` is the DNSSEC state of an answer, so the
 record is `Entry`, the name the shards of answers use.
 
 `Canonical` is a newtype over `Name<'static>` whose `Ord` is `Name::canonical_cmp`. A key of bytes
@@ -1230,7 +1230,7 @@ named here.
       two refusals. `UnknownRdata::new` refuses both types.
 - [x] Seeds for `rdata_parse` and `record_parse`, one per type, and a regression input per refused
       shape. A test that each regression input fails to parse and does not panic.
-- [x] `ariadne_core::Evidence`, with its constructor refusing other types and SOA signatures that do
+- [x] `tadoru_core::Evidence`, with its constructor refusing other types and SOA signatures that do
       not cover type SOA (needs the signatures field of `RecordSet` from `01-chain-of-trust.md`).
       `Denial` gains `evidence`. The flood test and the size of `NameEntry` measured before and
       after, and recorded in this task. Measured on 2026-09-27: `Denial` went from 112 to 152
@@ -1294,7 +1294,7 @@ named here.
       with the chase of `01-chain-of-trust.md`. A Secure one is believed and stored, and the
       fallback is not spent. The `relaxed` mode stores only a Secure one. An `OptOut` or unproven
       one runs the fallback as before.
-- [x] `ariadne_core::Via`, the type, in `crates/core/src/forward.rs`.
+- [x] `tadoru_core::Via`, the type, in `crates/core/src/forward.rs`.
 - [x] `Via` computed in `pipeline` from `Policy::route`. What was built: `Forwarder::via`, from
       the suffix of the forwarder that `Policy::route` picked. The fill is its first caller.
 - [x] The fill. The chase gives the sets, the zone and the lifetime of each `Proven` or `OptOut`
@@ -1313,7 +1313,7 @@ named here.
       `Cache::reload` setting the new bound.
 - [x] Synthesis for NSEC in `resolver`: NXDOMAIN, NODATA, and wildcard NODATA. What was built:
       `resolver::synthesis::synthesize` over the spans of one zone, and `Plan::recalled`. It gives
-      an `ariadne_core::Denial` with its lifetime, which the read of `assemble` turns into a reply.
+      an `tadoru_core::Denial` with its lifetime, which the read of `assemble` turns into a reply.
 - [x] Synthesis for NSEC3 in `resolver`, with a budget of 64 calls per lookup and no answer from an
       opt-out cover. What was built: `nsec3_evidence` in `resolver::synthesis`, with
       `nsec3::charged_hash`, `nsec3::top_down` and `Link::of` shared with the proof of a reply.
@@ -1322,7 +1322,7 @@ named here.
       hash costs 13 calls, so a lookup hashes four names at most.
 - [x] A Secure wildcard answer also stored under its source of synthesis, and the wildcard answer
       synthesized from it. A wildcard CNAME does not synthesize. What was built:
-      `RecordSet::into_source` and `RecordSet::expanded` in `ariadne_core`, the write in the plain
+      `RecordSet::into_source` and `RecordSet::expanded` in `tadoru_core`, the write in the plain
       cache loop of `pipeline`, and `Synthesis::Wildcard` with `Wildcard::answer` in `resolver`.
       The read of `assemble` that calls it is the next task.
 - [x] Synthesis in the read of `assemble` before `denial_above`, with the stop at a known cut and at

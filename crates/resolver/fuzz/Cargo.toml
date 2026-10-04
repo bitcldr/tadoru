@@ -20,7 +20,7 @@ path = "../../dns-proto"
 [dependencies.resolver]
 path = ".."
 
-[dependencies.ariadne-core]
+[dependencies.tadoru-core]
 path = "../../core"
 
 [[bin]]

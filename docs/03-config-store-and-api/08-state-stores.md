@@ -1,6 +1,6 @@
 # State Stores
 
-Tracked in [#25](https://github.com/bitcldr/ariadne/issues/25).
+Tracked in [#25](https://github.com/bitcldr/tadoru/issues/25).
 
 ## What
 

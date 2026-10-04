@@ -494,7 +494,7 @@ fn key_in<'b>(name: &Name<'_>, buffer: &'b mut [u8; KEY]) -> &'b [u8] {
 /// under it, and of no other name.
 ///
 /// Public because a zone at such a name is refused, and the config crate refuses it while it reads
-/// `zone.toml`. Review found `ariadne config validate` passing a zone that the write path then
+/// `zone.toml`. Review found `tadoru config validate` passing a zone that the write path then
 /// refused, because [`Zones::new`] was the only place that asked this.
 pub fn under_localhost(name: &Name<'_>) -> bool {
     name.labels()

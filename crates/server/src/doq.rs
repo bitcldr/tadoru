@@ -10,9 +10,9 @@ use std::net::SocketAddr;
 use std::sync::Arc;
 use std::time::Duration;
 
-use ariadne_core::Transport;
 use metrics::counter;
 use pipeline::{DnsService, QueryContext, Response, telemetry};
+use tadoru_core::Transport;
 use tracing::{Instrument, debug, trace_span};
 
 use crate::quic::{Admission, Protocol};
@@ -425,7 +425,7 @@ mod tests {
             1,
             pipeline::Settings {
                 zones: testing::zones(),
-                rates: ariadne_core::RateLimits::new(1, Vec::new())
+                rates: tadoru_core::RateLimits::new(1, Vec::new())
                     .with_resolutions(0, 0)
                     .with_connections(0),
                 ..pipeline::Settings::default()
@@ -919,9 +919,9 @@ mod tests {
         service.reload(
             1,
             pipeline::Settings {
-                recursion: ariadne_core::Recursion::of(Vec::new()),
-                encrypted_recursion: ariadne_core::Recursion::of(vec![
-                    ariadne_core::IpNet::parse("127.0.0.1/32").unwrap(),
+                recursion: tadoru_core::Recursion::of(Vec::new()),
+                encrypted_recursion: tadoru_core::Recursion::of(vec![
+                    tadoru_core::IpNet::parse("127.0.0.1/32").unwrap(),
                 ]),
                 forwarding: pipeline::Forwarding::to(vec![pipeline::Upstream::udp([upstream])]),
                 ..pipeline::Settings::default()

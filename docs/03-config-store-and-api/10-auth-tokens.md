@@ -1,6 +1,6 @@
 # Authentication and Tokens
 
-Tracked in [#27](https://github.com/bitcldr/ariadne/issues/27).
+Tracked in [#27](https://github.com/bitcldr/tadoru/issues/27).
 
 ## What
 
@@ -30,7 +30,7 @@ configuration.
 Two things prove a caller here, and a third arrived with the command line. A bearer
 token acts as the account that made it. A session cookie acts as the account that logged
 in, and a change with one echoes the session's forgery token. Neither is what
-`ariadne config apply` sends: on the socket, the kernel says which uid connected, and the
+`tadoru config apply` sends: on the socket, the kernel says which uid connected, and the
 server accepts its own uid as an operator for the configuration routes (ADR-025). That
 path has no account behind it and no secret in it, and the audit row records the uid.
 
@@ -84,7 +84,7 @@ What that ownership costs, which is the whole of what this phase has to know:
 - A node in a cluster mints and redeems no setup token of its own. A joining node holds
   no accounts, so without that rule the token a start writes hands somebody an
   administrator the cluster never made.
-- `ariadne accounts` writes one node's database, so in a cluster it is a way back into a
+- `tadoru accounts` writes one node's database, so in a cluster it is a way back into a
   node rather than a way to change the cluster. The way to change the cluster's accounts
   is the management API.
 
@@ -132,7 +132,7 @@ logs rather than only by somebody who can read a mode-0600 file.
 The Docker flow is therefore explicit rather than incidental:
 
 ```bash
-docker exec ariadne cat /data/state/setup-token
+docker exec tadoru cat /data/state/setup-token
 ```
 
 Presenting the token once creates the first administrator with a password the
@@ -333,7 +333,7 @@ credential exists left a server whose last administrator was demoted with no way
 in. Found by review.
 
 The way back has changed. There is no `users.toml` to hand-edit. It is
-`ariadne accounts`, which needs no credential and no stopped server, or the setup token
+`tadoru accounts`, which needs no credential and no stopped server, or the setup token
 that a start writes for a server nobody can administer.
 
 Both sides of that question are one function now. The start asked whether a verifier can
@@ -450,7 +450,7 @@ browser automatically, and a bearer token is not.
 - [x] `auth.sqlite` schema: the accounts, with the name, the role, the verifier, the
       tokens and the sessions in one place, keyed by an immutable identifier
       (ADR-021). `users.toml` was the first version of this and it is gone.
-- [x] `ariadne accounts list|add|role|password|remove`, for the recovery path and for
+- [x] `tadoru accounts list|add|role|password|remove`, for the recovery path and for
       a first account without the API. It takes no lock, so it runs beside the server
       and SQLite orders its statements against the server's own (ADR-026).
 - [x] The schema starts at version 1, holding the accounts as they are. This project

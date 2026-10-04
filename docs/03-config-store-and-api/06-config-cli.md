@@ -1,10 +1,10 @@
 # The Configuration Command Line
 
-Tracked in [#23](https://github.com/bitcldr/ariadne/issues/23).
+Tracked in [#23](https://github.com/bitcldr/tadoru/issues/23).
 
 ## What
 
-`ariadne config edit|apply|show|validate|rollback`: a way to change the configuration
+`tadoru config edit|apply|show|validate|rollback`: a way to change the configuration
 from a shell that goes through the same write path as everything else. `edit`
 opens your editor on a copy, validates what you save, and submits it as a
 command.
@@ -20,7 +20,7 @@ who saved it has already moved on. `edit` validates before the change reaches
 the server and puts you back in the editor with the message.
 
 The second is that two editors on one file lose each other's work. Nothing in a
-plain `vim /etc/ariadne/server.toml` says somebody else is editing it, or that
+plain `vim /etc/tadoru/server.toml` says somebody else is editing it, or that
 the API is about to write it. `edit` answers that two ways, and which one depends on
 whether a server is running. With none, it holds the config manager's lock for the whole
 session, and a second session is refused. With a server running, it carries the revision
@@ -50,10 +50,10 @@ pipeline before a deployment. `rollback` is the recovery one: a start refuses a 
 that no longer matches its record, so the API is not there to roll back with
 (`03-generations.md`).
 
-### `ariadne accounts` is beside them, and not one of them
+### `tadoru accounts` is beside them, and not one of them
 
 An account is not configuration (ADR-021). It has no file to validate, no generation
-to show, and no revision to apply. `ariadne accounts list|add|role|password|remove`
+to show, and no revision to apply. `tadoru accounts list|add|role|password|remove`
 writes to `auth.sqlite`, and it takes no lock: the state root's lock is about generations,
 which are files and one pointer, and a database orders its own writers. So these work
 beside a running server, and the four `config` commands are the ones with two paths.
@@ -109,12 +109,12 @@ mistake: the watcher exists precisely because a direct edit is allowed, and
 
 If the submission fails after the editor closed, the temporary file stays and
 the message says where. Losing somebody's typing because the server was busy is
-not acceptable, and "your edit is at /run/ariadne/edit-4823.toml" costs one
+not acceptable, and "your edit is at /run/tadoru/edit-4823.toml" costs one
 line.
 
 ## Design
 
-Crate: the `ariadne` binary, with `clap`. The subcommands are thin: everything
+Crate: the `tadoru` binary, with `clap`. The subcommands are thin: everything
 they do is a call into `config`.
 
 The command line talks to a **running** server through its Unix domain socket
@@ -222,7 +222,7 @@ argument, including what it refuses and the two limits it carries.
 
 ## Tasks
 
-- [x] `ariadne config` subcommand group under `clap`. The root flags are global,
+- [x] `tadoru config` subcommand group under `clap`. The root flags are global,
       so `--data-dir` reads the same before or after the subcommand.
 - [x] `validate <file>`: parse, validate, print the message, change nothing. No
       state root, so it runs where the server is not installed. The argument is a path or
@@ -249,7 +249,7 @@ argument, including what it refuses and the two limits it carries.
       kernel's peer credential is what proves the command, and the uid goes in the audit
       row (ADR-025).
 - [x] `--json` on `show` and `validate`, for scripts.
-- [x] `ariadne accounts list|add|role|password|remove`, with no lock at all. The state
+- [x] `tadoru accounts list|add|role|password|remove`, with no lock at all. The state
       root's lock is about configuration generations, which are files and a pointer that
       only one writer can flip. An account is a few statements in `auth.sqlite`, and
       SQLite orders those: each write takes the database's write lock for its whole
@@ -281,7 +281,7 @@ argument, including what it refuses and the two limits it carries.
 - **`apply` against a running server**: the change becomes a revision, and the same text
   again says so rather than making a second one.
 - **The same commands with no server**: they take the lock and do the work themselves,
-  which is what `ariadne/tests/online_config.rs` asserts alongside the other two.
+  which is what `tadoru/tests/online_config.rs` asserts alongside the other two.
 - **Offline goes through the manager.** Apply a change with no server running,
   and assert a new revision, an audit row, and the generation directory.
 - **Offline is refused while a server is running**, naming the socket.

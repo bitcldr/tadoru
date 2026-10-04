@@ -3,7 +3,7 @@
 //! Two layers, for the reason given in `crates/dns-proto/tests/regressions.rs`: a named test per
 //! fixture stating what it must do, and a replay of every file so a new crash file joins by being
 //! copied in. The first two files were written by the encoder rather than found by the fuzzer,
-//! because each needs a correct checksum: `ARIADNE_WRITE_FUZZ_SEEDS=1 cargo test -p cache seeds`.
+//! because each needs a correct checksum: `TADORU_WRITE_FUZZ_SEEDS=1 cargo test -p cache seeds`.
 
 // Tests panic on purpose: a fixture that will not load, or an assertion that does not hold, is a
 // failure and not something to recover from.

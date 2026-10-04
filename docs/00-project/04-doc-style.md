@@ -28,7 +28,7 @@ Rules for every file in `docs/`. These are hard rules, not suggestions.
 ```markdown
 # Feature name
 
-Tracked in [#N](https://github.com/bitcldr/ariadne/issues/N).
+Tracked in [#N](https://github.com/bitcldr/tadoru/issues/N).
 
 ## What
 

@@ -203,7 +203,7 @@ impl Entry {
 /// The operator's own entries arrive compiled, because a set that will not build has to fail
 /// the revision rather than the request. The entries are kept as well as compiled: a set
 /// answers a question about one name and cannot give the list back with its notes, and
-/// `ariadne blocklist export` needs the list. Found by review of a conversion that dropped
+/// `tadoru blocklist export` needs the list. Found by review of a conversion that dropped
 /// every entry.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Blocking {
@@ -215,13 +215,13 @@ pub struct Blocking {
     refresh: Duration,
     floor: Duration,
     thresholds: Thresholds,
-    blocked: ariadne_core::Blocked,
+    blocked: tadoru_core::Blocked,
     answer_ttl: u32,
     block_report: bool,
     cname_blocking: bool,
     canary: bool,
     private_relay_blocked: bool,
-    bypass: Vec<ariadne_core::IpNet>,
+    bypass: Vec<tadoru_core::IpNet>,
 }
 
 impl Default for Blocking {
@@ -239,7 +239,7 @@ impl Default for Blocking {
             refresh: Duration::from_secs(u64::from(REFRESH_HOURS) * 60 * 60),
             floor: Duration::from_secs(u64::from(MIN_REFRESH_MINUTES) * 60),
             thresholds: Thresholds::default(),
-            blocked: ariadne_core::Blocked::default(),
+            blocked: tadoru_core::Blocked::default(),
             answer_ttl: ANSWER_TTL_SECONDS,
             block_report: true,
             cname_blocking: true,
@@ -372,7 +372,7 @@ impl Blocking {
     }
 
     /// What to answer for a name a rule blocks.
-    pub fn blocked(&self) -> ariadne_core::Blocked {
+    pub fn blocked(&self) -> tadoru_core::Blocked {
         self.blocked
     }
 
@@ -413,7 +413,7 @@ impl Blocking {
     }
 
     /// A client address or subnet no rule blocks.
-    pub fn bypass(&self) -> &[ariadne_core::IpNet] {
+    pub fn bypass(&self) -> &[tadoru_core::IpNet] {
         &self.bypass
     }
 
@@ -535,7 +535,7 @@ impl Blocking {
 
     /// Parse and validate text that is this file, without reading a file.
     ///
-    /// `ariadne blocklist export` has the text already: it reads what is running out of the
+    /// `tadoru blocklist export` has the text already: it reads what is running out of the
     /// generation rather than off disk. The TOML stays in this crate, which owns the file's
     /// shape, rather than being parsed again by whoever holds the text.
     ///
@@ -622,7 +622,7 @@ impl Blocking {
         let bypass = bypass_text
             .iter()
             .map(|text| {
-                let net = ariadne_core::IpNet::parse(text).ok_or_else(|| {
+                let net = tadoru_core::IpNet::parse(text).ok_or_else(|| {
                     ConfigError::invalid(
                         file,
                         "bypass",
@@ -801,7 +801,7 @@ pub(crate) fn blocked_of(
     v4: Option<&str>,
     v6: Option<&str>,
     file: &Path,
-) -> Result<ariadne_core::Blocked, ConfigError> {
+) -> Result<tadoru_core::Blocked, ConfigError> {
     // The word is checked before either address is parsed, so a wrong mode is never hidden
     // behind an address error: one typo does not cost a second round trip to find the other.
     let mode = match mode {
@@ -856,14 +856,14 @@ pub(crate) fn blocked_of(
                 format!("is `{mode}`, and an address is only answered where it is `address`"),
             ))
         }
-        "zero" => Ok(ariadne_core::Blocked::Zero),
-        "nodata" => Ok(ariadne_core::Blocked::NoData),
-        "nxdomain" => Ok(ariadne_core::Blocked::NxDomain),
+        "zero" => Ok(tadoru_core::Blocked::Zero),
+        "nodata" => Ok(tadoru_core::Blocked::NoData),
+        "nxdomain" => Ok(tadoru_core::Blocked::NxDomain),
         // The one word left, checked above against the same four: `address`.
         _ => match (four, six) {
-            (Some(four), Some(six)) => Ok(ariadne_core::Blocked::Both(four, six)),
-            (Some(four), None) => Ok(ariadne_core::Blocked::V4(four)),
-            (None, Some(six)) => Ok(ariadne_core::Blocked::V6(six)),
+            (Some(four), Some(six)) => Ok(tadoru_core::Blocked::Both(four, six)),
+            (Some(four), None) => Ok(tadoru_core::Blocked::V4(four)),
+            (None, Some(six)) => Ok(tadoru_core::Blocked::V6(six)),
             // An address mode with no address answers nothing at all, which is `nodata` written the
             // long way round. A refusal says which key is missing instead.
             (None, None) => Err(ConfigError::invalid(
@@ -929,7 +929,7 @@ fn regex_of(raw: raw::Regex, at: usize, file: &Path) -> Result<RegexRule, Config
             names
                 .iter()
                 .map(|text| {
-                    ariadne_core::GroupName::new(text).map_err(|problem| {
+                    tadoru_core::GroupName::new(text).map_err(|problem| {
                         refuse("groups", format!("{text} is not a group name: {problem}"))
                     })
                 })
@@ -1525,7 +1525,7 @@ impl From<&Blocking> for raw::Blocking {
                 u32::try_from(checked.floor.as_secs() / 60).unwrap_or(MIN_REFRESH_MINUTES),
             ),
             // The word and the addresses from the value itself, so this file and the API
-            // answer one spelling of one setting (`ariadne_core::Blocked::mode`).
+            // answer one spelling of one setting (`tadoru_core::Blocked::mode`).
             mode: Some(String::from(checked.blocked.mode())),
             block_v4: checked.blocked.v4().map(|four| four.to_string()),
             block_v6: checked.blocked.v6().map(|six| six.to_string()),
@@ -1592,7 +1592,7 @@ mod tests {
 
     fn checked(text: &str) -> Result<Blocking, ConfigError> {
         let raw: raw::Blocking = toml::from_str(text).expect("valid TOML");
-        Blocking::validate(raw, Path::new("/etc/ariadne/blocking.toml"))
+        Blocking::validate(raw, Path::new("/etc/tadoru/blocking.toml"))
     }
 
     fn key(text: &str) -> Key {
@@ -1725,36 +1725,36 @@ url = "https://lists.example.com/l.txt"
     /// Each mode word answers a name the way its own name says.
     #[test]
     fn each_mode_word_answers_the_way_its_name_says() {
-        assert_eq!(checked("").unwrap().blocked(), ariadne_core::Blocked::Zero);
+        assert_eq!(checked("").unwrap().blocked(), tadoru_core::Blocked::Zero);
         assert_eq!(
             checked("mode = \"zero\"").unwrap().blocked(),
-            ariadne_core::Blocked::Zero
+            tadoru_core::Blocked::Zero
         );
         assert_eq!(
             checked("mode = \"nodata\"").unwrap().blocked(),
-            ariadne_core::Blocked::NoData
+            tadoru_core::Blocked::NoData
         );
         assert_eq!(
             checked("mode = \"nxdomain\"").unwrap().blocked(),
-            ariadne_core::Blocked::NxDomain
+            tadoru_core::Blocked::NxDomain
         );
         assert_eq!(
             checked("mode = \"address\"\nblock_v4 = \"10.0.0.1\"\n")
                 .unwrap()
                 .blocked(),
-            ariadne_core::Blocked::V4(std::net::Ipv4Addr::new(10, 0, 0, 1))
+            tadoru_core::Blocked::V4(std::net::Ipv4Addr::new(10, 0, 0, 1))
         );
         assert_eq!(
             checked("mode = \"address\"\nblock_v6 = \"fd00::1\"\n")
                 .unwrap()
                 .blocked(),
-            ariadne_core::Blocked::V6(std::net::Ipv6Addr::new(0xfd00, 0, 0, 0, 0, 0, 0, 1))
+            tadoru_core::Blocked::V6(std::net::Ipv6Addr::new(0xfd00, 0, 0, 0, 0, 0, 0, 1))
         );
         assert_eq!(
             checked("mode = \"address\"\nblock_v4 = \"10.0.0.1\"\nblock_v6 = \"fd00::1\"\n")
                 .unwrap()
                 .blocked(),
-            ariadne_core::Blocked::Both(
+            tadoru_core::Blocked::Both(
                 std::net::Ipv4Addr::new(10, 0, 0, 1),
                 std::net::Ipv6Addr::new(0xfd00, 0, 0, 0, 0, 0, 0, 1)
             )
@@ -2169,7 +2169,7 @@ name = "clicks.example.com"
         let raw: raw::Blocking =
             toml::from_str("[[source]]\nid = \"one\"\npath = \"lists/\\u0000ours.txt\"\n")
                 .expect("valid TOML");
-        let said = Blocking::validate(raw, Path::new("/etc/ariadne/blocking.toml"))
+        let said = Blocking::validate(raw, Path::new("/etc/tadoru/blocking.toml"))
             .expect_err("a control byte is refused")
             .to_string();
         assert!(said.contains("control character"), "{said}");
@@ -2346,7 +2346,7 @@ name = "clicks.example.com"
         }
 
         // And it reads back as the same value, so nothing was lost on the way out.
-        let again = Blocking::validate(raw, Path::new("/etc/ariadne/blocking.toml"))
+        let again = Blocking::validate(raw, Path::new("/etc/tadoru/blocking.toml"))
             .expect("the shape it wrote is a shape it reads");
         assert_eq!(again, blocking);
     }
@@ -2482,7 +2482,7 @@ block_v6 = "2001:db8::1"
         assert_eq!(third.action, Action::Block);
         assert_eq!(
             third.mode,
-            Some(ariadne_core::Blocked::Both(
+            Some(tadoru_core::Blocked::Both(
                 "192.0.2.1".parse().expect("an address"),
                 "2001:db8::1".parse().expect("an address")
             ))
@@ -2691,7 +2691,7 @@ block_v6 = "2001:db8::1"
     fn a_rule_with_a_key_this_server_does_not_read_is_refused() {
         let said = Blocking::from_text(
             "[[regex]]\npattern = \"^ads\\\\.\"\nqtypes = [\"A\"]\n",
-            Path::new("/etc/ariadne/blocking.toml"),
+            Path::new("/etc/tadoru/blocking.toml"),
         )
         .map(|_| ())
         .expect_err("`qtypes` is not a key")
@@ -2727,7 +2727,7 @@ note = "why"
         let file = checked(text).expect("a checked file");
         let written =
             toml::to_string(&raw::Blocking::from(&file)).expect("the file's shape writes as TOML");
-        let again = Blocking::from_text(&written, Path::new("/etc/ariadne/blocking.toml"))
+        let again = Blocking::from_text(&written, Path::new("/etc/tadoru/blocking.toml"))
             .unwrap_or_else(|error| panic!("{written}: {error}"));
         assert_eq!(again.patterns(), file.patterns());
 
@@ -2737,7 +2737,7 @@ note = "why"
         let none = checked("").expect("a file with nothing in it");
         let written = toml::to_string(&raw::Blocking::from(&none)).expect("it writes as TOML");
         assert!(
-            Blocking::from_text(&written, Path::new("/etc/ariadne/blocking.toml"))
+            Blocking::from_text(&written, Path::new("/etc/tadoru/blocking.toml"))
                 .unwrap_or_else(|error| panic!("{written}: {error}"))
                 .patterns()
                 .is_empty(),

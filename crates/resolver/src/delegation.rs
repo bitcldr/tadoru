@@ -7,8 +7,8 @@
 use std::net::IpAddr;
 use std::time::{Duration, Instant};
 
-use ariadne_core::{Evidence, RecordSet};
 use dns_proto::{Class, Name, RData, RecordType};
+use tadoru_core::{Evidence, RecordSet};
 
 /// The servers of one zone, and what is known about reaching them.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -269,9 +269,9 @@ pub(crate) fn address_of(rdata: &RData<'_>) -> Option<IpAddr> {
 }
 
 /// Whether the walk sends a query to `address`: a host somewhere on a network. The rule is in
-/// `ariadne_core::destination`, because the configuration reader holds a root hint to it as well.
+/// `tadoru_core::destination`, because the configuration reader holds a root hint to it as well.
 pub(crate) fn sendable(address: IpAddr) -> bool {
-    ariadne_core::destination::sendable(address)
+    tadoru_core::destination::sendable(address)
 }
 
 /// Whether `incoming` replaces `held` under the ranking of RFC 2181 section 5.4.1.

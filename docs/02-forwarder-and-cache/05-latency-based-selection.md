@@ -1,6 +1,6 @@
 # Latency-Based Upstream Selection
 
-Tracked in [#16](https://github.com/bitcldr/ariadne/issues/16).
+Tracked in [#16](https://github.com/bitcldr/tadoru/issues/16).
 
 ## What
 

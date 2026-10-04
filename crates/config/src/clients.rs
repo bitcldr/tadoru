@@ -19,7 +19,7 @@
 //! file where the lookup has two answers and no rule to pick one, and the message
 //! names both clients.
 //!
-//! The table itself is `ariadne_core::Clients`, because `pipeline` reads it and
+//! The table itself is `tadoru_core::Clients`, because `pipeline` reads it and
 //! cannot name a type inside this crate. This module is the file: the keys, the
 //! bounds and the refusals. `core` holds the lookup and refuses a key that is
 //! taken, and this module turns that refusal into a message with the file and both
@@ -31,10 +31,10 @@ use std::net::IpAddr;
 use std::path::Path;
 use std::sync::Arc;
 
-use ariadne_core::{
+use blocklist::{Compiler, Line, Reading, Rules, SourceId};
+use tadoru_core::{
     Blocked, ClientId, ClientName, Clients, GroupId, GroupName, IpNet, NotAdded, WrittenTwice,
 };
-use blocklist::{Compiler, Line, Reading, Rules, SourceId};
 
 use crate::error::ConfigError;
 use crate::raw;
@@ -145,7 +145,7 @@ pub struct GroupConfig {
 /// Two things in one value because they are one file, and because the link between them
 /// is checked here: a client's `group` key has to name a group this file declares.
 ///
-/// The client table is `ariadne_core::Clients`, which carries which group each client
+/// The client table is `tadoru_core::Clients`, which carries which group each client
 /// joined. The groups are this crate's, because a group holds compiled rules and a
 /// selection of sources, and `core` cannot name those types.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -257,7 +257,7 @@ pub fn from_text(text: &str, path: &Path) -> Result<Checked, ConfigError> {
 /// subnet which holds the whole of `fe80::/10` as well as one written inside it.
 /// The ninth is a client with no selector at all, which no query can ever be.
 ///
-/// Six of the nine are a key two clients want, and `ariadne_core::Clients` is what
+/// Six of the nine are a key two clients want, and `tadoru_core::Clients` is what
 /// notices: each `claim` answers with the client that holds the key. This function
 /// is where that answer becomes a message an operator reads.
 ///
@@ -868,10 +868,10 @@ fn name_of(table: &Clients, id: ClientId) -> &str {
 #[allow(clippy::unwrap_used, clippy::expect_used)]
 mod tests {
     use super::*;
-    use ariadne_core::{Observed, Transport};
+    use tadoru_core::{Observed, Transport};
 
     fn checked(text: &str) -> Checked {
-        from_text(text, Path::new("/etc/ariadne/clients.toml"))
+        from_text(text, Path::new("/etc/tadoru/clients.toml"))
             .unwrap_or_else(|error| panic!("{error}"))
     }
 
@@ -881,7 +881,7 @@ mod tests {
     }
 
     fn refused(text: &str) -> String {
-        from_text(text, Path::new("/etc/ariadne/clients.toml"))
+        from_text(text, Path::new("/etc/tadoru/clients.toml"))
             .expect_err("this file is refused")
             .to_string()
     }
@@ -1094,7 +1094,7 @@ subnets = ["2001:db8:20::/64"]
     ///
     /// So an id means a position in one revision's table and nothing outside it, which
     /// is why the query log carries the name. An id past the end of a table is
-    /// `ariadne-core`'s own test, because only that crate can build one.
+    /// `tadoru-core`'s own test, because only that crate can build one.
     #[test]
     fn the_ids_number_the_file_in_order_after_default() {
         let table = table_of(THREE);

@@ -97,7 +97,6 @@ name = "api"
 version = "0.1.0"
 dependencies = [
  "arc-swap",
- "ariadne-core",
  "axum",
  "blocklist",
  "blocklist-sources",
@@ -108,6 +107,7 @@ dependencies = [
  "serde",
  "serde_json",
  "state",
+ "tadoru-core",
  "tempfile",
  "thiserror",
  "tokio",
@@ -138,62 +138,6 @@ dependencies = [
  "blake2",
  "cpufeatures 0.3.1",
  "password-hash",
-]
-
-[[package]]
-name = "ariadne"
-version = "0.1.0"
-dependencies = [
- "api",
- "arc-swap",
- "ariadne-core",
- "blocklist",
- "blocklist-sources",
- "bytes",
- "cache",
- "clap",
- "config",
- "dns-proto",
- "http",
- "http-body-util",
- "hyper",
- "hyper-util",
- "metrics",
- "metrics-exporter-prometheus",
- "pipeline",
- "quinn",
- "rcgen",
- "resolver",
- "ring",
- "rustix",
- "rustls",
- "rustls-native-certs",
- "serde",
- "serde_json",
- "server",
- "sha2",
- "state",
- "tempfile",
- "thiserror",
- "tokio",
- "tokio-rustls",
- "toml",
- "toml_edit",
- "tracing",
- "tracing-subscriber",
- "x509-parser",
-]
-
-[[package]]
-name = "ariadne-core"
-version = "0.1.0"
-dependencies = [
- "argon2",
- "dns-proto",
- "rand 0.9.5",
- "sha2",
- "subtle",
- "thiserror",
 ]
 
 [[package]]
@@ -380,12 +324,12 @@ dependencies = [
 name = "blocklist"
 version = "0.1.0"
 dependencies = [
- "ariadne-core",
  "blake3",
  "criterion",
  "dns-proto",
  "regex",
  "serde",
+ "tadoru-core",
  "thiserror",
  "toml",
 ]
@@ -431,10 +375,10 @@ checksum = "fc652a48c352aef3ea3aed32080501cf3ef6ed5da78602a020c991775b0aff04"
 name = "cache"
 version = "0.1.0"
 dependencies = [
- "ariadne-core",
  "blake3",
  "dns-proto",
  "metrics",
+ "tadoru-core",
  "thiserror",
 ]
 
@@ -585,7 +529,6 @@ name = "config"
 version = "0.1.0"
 dependencies = [
  "arc-swap",
- "ariadne-core",
  "blake3",
  "blocklist",
  "dns-proto",
@@ -595,6 +538,7 @@ dependencies = [
  "serde_json",
  "sha2",
  "state",
+ "tadoru-core",
  "tempfile",
  "thiserror",
  "tokio",
@@ -1681,7 +1625,6 @@ name = "pipeline"
 version = "0.1.0"
 dependencies = [
  "arc-swap",
- "ariadne-core",
  "blocklist",
  "cache",
  "dns-proto",
@@ -1690,6 +1633,7 @@ dependencies = [
  "rustls",
  "serde_json",
  "state",
+ "tadoru-core",
  "tempfile",
  "thiserror",
  "tokio",
@@ -1975,7 +1919,6 @@ name = "resolver"
 version = "0.1.0"
 dependencies = [
  "arc-swap",
- "ariadne-core",
  "bytes",
  "cache",
  "criterion",
@@ -1991,6 +1934,7 @@ dependencies = [
  "rcgen",
  "ring",
  "rustls",
+ "tadoru-core",
  "thiserror",
  "tokio",
  "tokio-rustls",
@@ -2240,7 +2184,6 @@ name = "server"
 version = "0.1.0"
 dependencies = [
  "arc-swap",
- "ariadne-core",
  "bytes",
  "dns-proto",
  "h2",
@@ -2258,6 +2201,7 @@ dependencies = [
  "rustls",
  "socket2",
  "state",
+ "tadoru-core",
  "tempfile",
  "tokio",
  "tokio-rustls",
@@ -2340,7 +2284,6 @@ name = "state"
 version = "0.1.0"
 dependencies = [
  "argon2",
- "ariadne-core",
  "blake3",
  "chacha20poly1305",
  "flate2",
@@ -2349,6 +2292,7 @@ dependencies = [
  "rusqlite",
  "serde",
  "serde_json",
+ "tadoru-core",
  "tar",
  "tempfile",
  "thiserror",
@@ -2404,6 +2348,62 @@ dependencies = [
  "proc-macro2",
  "quote",
  "syn 2.0.119",
+]
+
+[[package]]
+name = "tadoru"
+version = "0.1.0"
+dependencies = [
+ "api",
+ "arc-swap",
+ "blocklist",
+ "blocklist-sources",
+ "bytes",
+ "cache",
+ "clap",
+ "config",
+ "dns-proto",
+ "http",
+ "http-body-util",
+ "hyper",
+ "hyper-util",
+ "metrics",
+ "metrics-exporter-prometheus",
+ "pipeline",
+ "quinn",
+ "rcgen",
+ "resolver",
+ "ring",
+ "rustix",
+ "rustls",
+ "rustls-native-certs",
+ "serde",
+ "serde_json",
+ "server",
+ "sha2",
+ "state",
+ "tadoru-core",
+ "tempfile",
+ "thiserror",
+ "tokio",
+ "tokio-rustls",
+ "toml",
+ "toml_edit",
+ "tracing",
+ "tracing-subscriber",
+ "x509-parser",
+]
+
+[[package]]
+name = "tadoru-core"
+version = "0.1.0"
+dependencies = [
+ "argon2",
+ "dns-proto",
+ "rand 0.9.5",
+ "sha2",
+ "subtle",
+ "thiserror",
 ]
 
 [[package]]

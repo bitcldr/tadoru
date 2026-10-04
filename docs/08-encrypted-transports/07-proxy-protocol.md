@@ -1,6 +1,6 @@
 # PROXY Protocol
 
-Tracked in [#71](https://github.com/bitcldr/ariadne/issues/71).
+Tracked in [#71](https://github.com/bitcldr/tadoru/issues/71).
 
 ## What
 
@@ -218,7 +218,7 @@ limit, the access list and the log then never read a claim that the policy no lo
 
 The check reads `pipeline::Settings`, because `Policy` holds those and no `config::Snapshot`.
 So `Settings` gains `proxy_protocol_from`, `http_trust` and `http_client_header`, and
-`build_settings` in `ariadne/src/main.rs` fills them from the snapshot.
+`build_settings` in `tadoru/src/main.rs` fills them from the snapshot.
 `DnsService::expects_proxy_header` reads the same fields, from the published policy.
 
 The check sits in `handle` because a check in the transport reads a different snapshot.
@@ -515,7 +515,7 @@ judged as itself.
 - [ ] A writer for both versions in `crates/server/src/testing.rs`, for the tests and the fuzz
       seeds. A test holds that `read` of a written header gives back what was written.
 - [ ] The `proxy_header` fuzz target in a new `crates/server/fuzz/` workspace, with seeds from
-      `ARIADNE_WRITE_FUZZ_SEEDS=1 cargo test -p server seeds`. It holds that `read` never panics,
+      `TADORU_WRITE_FUZZ_SEEDS=1 cargo test -p server seeds`. It holds that `read` never panics,
       never asks for octets past 512 in total, and that `Complete` never names a length past the
       input. The CI smoke fuzz, the nightly job, `AGENTS.md` and
       `01-wire-format-and-transports/08-fuzzing.md` gain the target.

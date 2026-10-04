@@ -1,6 +1,6 @@
 # Chain of trust
 
-Tracked in [#59](https://github.com/bitcldr/ariadne/issues/59).
+Tracked in [#59](https://github.com/bitcldr/tadoru/issues/59).
 
 ## What
 
@@ -297,7 +297,7 @@ stay `Unknown` until phase 11 signs zones, because no reader here needs them.
 
 ### The states in `core`
 
-`ariadne_core::Validation` has one variant today, `Unchecked`, reserved since phase 02 (ADR-009). It
+`tadoru_core::Validation` has one variant today, `Unchecked`, reserved since phase 02 (ADR-009). It
 gains the four states of RFC 4035 section 4.3, and each state that has a reason carries it:
 
 ```rust
@@ -889,7 +889,7 @@ DNSKEY, on a record of the root in class IN. An upstream that strips the keys' o
 leaves another one in the answer is still an upstream that strips it.
 
 The probe runs in a task of its own, after the commit installs the new upstreams. The commit holds
-the write lock, and a slow upstream must not hold it with the commit. `ariadne_core::Signatures`
+the write lock, and a slow upstream must not hold it with the commit. `tadoru_core::Signatures`
 carries the report, because the pipeline writes it and the API reads it. The question does not count
 as a chain question, because a reload is not validation work.
 
@@ -1221,7 +1221,7 @@ builds a new store of cuts is the model. A reload that moves no generation keeps
 what they proved.
 
 A flush of `06-advanced-cache/04-cache-api.md` removes the links at and below the name, in every
-chain store. `ariadne_core::cached::Flushed` gains a `links` count. An operator whose zone owner
+chain store. `tadoru_core::cached::Flushed` gains a `links` count. An operator whose zone owner
 fixed a broken DS set then has a way out that does not wait for `failure_ttl`.
 
 A flush of one name reaches the names below it here, unlike the answer cache, where a name is one

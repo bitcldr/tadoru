@@ -74,7 +74,7 @@ const ALT_SVC_AGE: u32 = 86_400;
 pub struct Http {
     pub(crate) path: String,
     pub(crate) client_header: HeaderName,
-    trust: Vec<ariadne_core::IpNet>,
+    trust: Vec<tadoru_core::IpNet>,
     /// The addresses of `http3_listen`, which an Alt-Svc header names to a client of HTTP/1.1 or
     /// HTTP/2 (RFC 7838).
     http3: Vec<SocketAddr>,
@@ -88,7 +88,7 @@ impl Http {
     pub fn new(
         path: String,
         client_header: &str,
-        trust: Vec<ariadne_core::IpNet>,
+        trust: Vec<tadoru_core::IpNet>,
     ) -> Result<Self, InvalidHeaderName> {
         Ok(Self {
             path,
@@ -863,7 +863,7 @@ mod tests {
             Arc::new(ArcSwap::from_pointee(server_config(certified()).unwrap()));
         let trust = trust
             .iter()
-            .map(|text| ariadne_core::IpNet::parse(text).unwrap())
+            .map(|text| tadoru_core::IpNet::parse(text).unwrap())
             .collect();
         let http = Arc::new(ArcSwap::from_pointee(
             Http::new(String::from("/dns-query"), "X-Forwarded-For", trust).unwrap(),
@@ -1084,7 +1084,7 @@ mod tests {
         service.reload(
             1,
             pipeline::Settings {
-                rates: ariadne_core::RateLimits::new(1, Vec::new()),
+                rates: tadoru_core::RateLimits::new(1, Vec::new()),
                 zones: zones(),
                 ..pipeline::Settings::default()
             },
@@ -1491,7 +1491,7 @@ mod tests {
         let address = bound.address();
         let trust = trust
             .iter()
-            .map(|text| ariadne_core::IpNet::parse(text).unwrap())
+            .map(|text| tadoru_core::IpNet::parse(text).unwrap())
             .collect();
         let http = Arc::new(ArcSwap::from_pointee(
             Http::new(String::from("/dns-query"), "X-Forwarded-For", trust).unwrap(),
@@ -1592,7 +1592,7 @@ mod tests {
             service.reload(
                 1,
                 pipeline::Settings {
-                    rates: ariadne_core::RateLimits::new(1000, Vec::new()).with_connections(1),
+                    rates: tadoru_core::RateLimits::new(1000, Vec::new()).with_connections(1),
                     zones: zones(),
                     ..pipeline::Settings::default()
                 },
@@ -1890,7 +1890,7 @@ mod tests {
             "https",
         );
         let trust = match proxy_only {
-            true => vec![ariadne_core::IpNet::parse("127.0.0.1").unwrap()],
+            true => vec![tadoru_core::IpNet::parse("127.0.0.1").unwrap()],
             false => Vec::new(),
         };
         let http = Arc::new(ArcSwap::from_pointee(

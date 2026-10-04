@@ -22,7 +22,7 @@ pub enum Switch {
     /// clock adjustment moves.
     OffUntil(Instant),
     /// Off until an `enable`, with no bound. Safe because it is loud: `/api/health`,
-    /// `ariadne blocking status` and a restart all say so.
+    /// `tadoru blocking status` and a restart all say so.
     OffUntilRestart,
 }
 

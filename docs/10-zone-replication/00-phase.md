@@ -1,17 +1,17 @@
 # Phase 10: Zone Replication
 
-Milestone: [10 Zone replication](https://github.com/bitcldr/ariadne/milestone/10).
+Milestone: [10 Zone replication](https://github.com/bitcldr/tadoru/milestone/10).
 
 ## Goal
 
-Standard zone transfer with the rest of the DNS world. Inside a future Ariadne cluster
+Standard zone transfer with the rest of the DNS world. Inside a future Tadoru cluster
 zones replicate through the cluster log; AXFR/IXFR exists for interoperating with
 external servers (ADR-007).
 
 ## Exit criteria
 
-- Ariadne as primary: BIND secondary stays in sync via AXFR/IXFR + NOTIFY.
-- Ariadne as secondary: syncs a zone from BIND, honors refresh/retry/expire, validates
+- Tadoru as primary: BIND secondary stays in sync via AXFR/IXFR + NOTIFY.
+- Tadoru as secondary: syncs a zone from BIND, honors refresh/retry/expire, validates
   with ZONEMD when present.
 - Transfers authenticate with TSIG and run over TLS (XoT).
 - A TSIG key signs and authenticates against BIND and against Technitium, with every

@@ -10,8 +10,8 @@ use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::{Duration, Instant};
 
-use ariadne_core::RateLimits;
 use dns_proto::{Name, Question, RecordType};
+use tadoru_core::RateLimits;
 
 /// How long one window lasts. Each key's window starts at its own first query, so windows are
 /// not aligned and a flood cannot time itself to a shared boundary.
@@ -1080,10 +1080,7 @@ mod tests {
     fn a_bypassed_client_is_never_counted() {
         let table = RateTable::default();
         let now = Instant::now();
-        let exempt = RateLimits::new(
-            10,
-            vec![ariadne_core::IpNet::parse("192.0.2.0/24").unwrap()],
-        );
+        let exempt = RateLimits::new(10, vec![tadoru_core::IpNet::parse("192.0.2.0/24").unwrap()]);
         for _ in 0..100 {
             assert!(table.charge_query(ip("192.0.2.1"), &exempt, now).is_ok());
         }

@@ -1,6 +1,6 @@
 # CNAME Cloaking
 
-Tracked in [#39](https://github.com/bitcldr/ariadne/issues/39).
+Tracked in [#39](https://github.com/bitcldr/tadoru/issues/39).
 
 ## What
 

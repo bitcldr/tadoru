@@ -6,9 +6,9 @@ license.workspace = true
 description = "Answers a question by asking somebody else: the upstream resolvers it is given, or the name servers of each zone from the root down. It keeps what it learns about zone cuts apart from the answer cache and serves none of it to a client. It checks DNSSEC signatures from the root's trust anchors down, proves each denial with the NSEC or NSEC3 records of the zone, and keeps the root keys current. ring is the only crypto it calls."
 
 # Rule: talks to upstream resolvers and to name servers, and nothing else. It depends on `dns-proto`
-# and `ariadne-core`, and never the reverse (`docs/00-project/01-architecture.md`).
+# and `tadoru-core`, and never the reverse (`docs/00-project/01-architecture.md`).
 [dependencies]
-ariadne-core.workspace = true
+tadoru-core.workspace = true
 arc-swap.workspace = true
 cache.workspace = true
 dns-proto.workspace = true

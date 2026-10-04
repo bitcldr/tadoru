@@ -1824,3 +1824,28 @@ The rest of ADR-035 stands: the binary never runs as root and never drops privil
   - Root inside the container was rejected because it breaks the promise of ADR-035 point 1.
     Dropping port 53 from containers was rejected because host networking is the deployment the
     manual tells an operator to use.
+
+## ADR-063: The project is named Tadoru
+
+Decided 2026-10-03, before the first release and with no install outside the maintainer's own.
+
+- **Context:** The project started as Ariadne. The name is common across software projects,
+  libraries and developer tools, and its link to DNS needs the story of the thread in the
+  labyrinth to explain it. A name is cheapest to change before a release, a crate on crates.io, or
+  an operator who has paths and a unit file under it.
+- **Decision:**
+  - The project, the binary, the crates and every path, unit, image and variable that carried
+    `ariadne` now carry `tadoru`. `ariadne-core` is `tadoru-core`, `/etc/ariadne` is `/etc/tadoru`,
+    and `ARIADNE_` variables are `TADORU_`.
+  - The GitHub repository is `bitcldr/tadoru`. GitHub redirects the old URL.
+  - The git history stays as it is. Commits before the rename say Ariadne.
+  - The ADRs before this one keep the names they were written with, because this log is only
+    appended to. `ariadne_core` there is `tadoru_core` now, and the `ariadne` command is
+    `tadoru`.
+- **Consequences:**
+  - 辿る (tadoru) is Japanese for following a path, step by step along a chain. That is what
+    recursive resolution does: from the root, to the top-level domain, to the authoritative server,
+    to the answer. The name says what the software does.
+  - `tadoru` is free on crates.io, and short for a command line: `tadoru reload`, `tadoru cache`.
+  - Nobody ran a build under the old name but the maintainer, so no migration of paths or units
+    ships. A machine that ran Ariadne moves its files by hand.
