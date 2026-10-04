@@ -39,11 +39,31 @@ impl Transport {
     pub const fn is_datagram(self) -> bool {
         matches!(self, Self::Udp)
     }
+
+    /// Whether the transport encrypts what it carries: DNS over TLS, HTTPS or QUIC. An answer on
+    /// one of them is padded, so its length says less about the name it answers (RFC 7830).
+    pub const fn is_encrypted(self) -> bool {
+        matches!(self, Self::Tls | Self::Https | Self::Quic)
+    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// TLS, HTTPS and QUIC encrypt, and plain UDP and TCP do not.
+    #[test]
+    fn the_three_encrypted_transports_say_so() {
+        for (transport, encrypted) in [
+            (Transport::Udp, false),
+            (Transport::Tcp, false),
+            (Transport::Tls, true),
+            (Transport::Https, true),
+            (Transport::Quic, true),
+        ] {
+            assert_eq!(transport.is_encrypted(), encrypted, "{transport:?}");
+        }
+    }
 
     /// A label is written once and read by every dashboard built on it, so it
     /// cannot follow a variant name that someone renames later.
