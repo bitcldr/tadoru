@@ -95,6 +95,24 @@ impl std::fmt::Display for IpNet {
 }
 
 /// The width of the family `address` belongs to, in bits.
+/// Whether `address` is an IPv6 address that holds an IPv4 one: the mapped form,
+/// `::ffff:192.0.2.1`, or the deprecated compatible form, `::192.0.2.1`.
+///
+/// `::` and `::1` sit in the compatible space and mean themselves, the unspecified address and
+/// loopback, so they are not counted. An IPv4 address is never counted.
+///
+/// The one rule for every reader that must keep one spelling per client: a list of client rules
+/// refuses such an entry, because a client of it arrives as an IPv4 address, and the client
+/// address that a proxy or a load balancer names is refused in the compatible form, which no
+/// client rule can name (`08-encrypted-transports/07-proxy-protocol.md`).
+pub fn embeds_ipv4_address(address: IpAddr) -> bool {
+    let IpAddr::V6(six) = address else {
+        return false;
+    };
+    six.to_ipv4_mapped().is_some()
+        || (six.to_ipv4().is_some() && !six.is_unspecified() && !six.is_loopback())
+}
+
 fn width_of(address: IpAddr) -> u8 {
     match address {
         IpAddr::V4(_) => 32,
@@ -267,5 +285,20 @@ mod tests {
             "192.168.10.0/24"
         );
         assert_eq!(IpNet::parse("::1").unwrap().to_string(), "::1");
+    }
+
+    /// The mapped and the compatible forms hold an IPv4 address. `::`, `::1`, a native IPv6
+    /// address and an IPv4 address do not.
+    #[test]
+    fn an_ipv6_address_that_holds_an_ipv4_one_is_found() {
+        let embeds = |text: &str| embeds_ipv4_address(text.parse().expect("an address"));
+        assert!(embeds("::ffff:192.0.2.1"));
+        assert!(embeds("::192.0.2.1"));
+        assert!(embeds("::0.0.0.2"));
+        assert!(!embeds("::"));
+        assert!(!embeds("::1"));
+        assert!(!embeds("2001:db8::1"));
+        assert!(!embeds("::1:0:0:1"));
+        assert!(!embeds("192.0.2.1"));
     }
 }
