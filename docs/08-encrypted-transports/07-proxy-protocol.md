@@ -617,7 +617,7 @@ judged as itself.
 - [ ] The UDP worker: a header per datagram, the larger buffer, and the answer to the peer with
       no header. Tests: a version 2 `DGRAM` header gets an answer. A version 1 header and a
       `STREAM` header on UDP are dropped.
-- [ ] The TLS listener: the header before the handshake, inside the one deadline. A test sends a
+- [x] The TLS listener: the header before the handshake, inside the one deadline. A test sends a
       version 2 header and then a TLS query (needs `crates/server/src/tls.rs` from file 01).
 - [ ] The DoH listener reads the header the same way, and checks `http_trust` against the source
       that the header named (needs the DoH listener from file 02). Tests: a load balancer in both
