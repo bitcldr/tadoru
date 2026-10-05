@@ -576,9 +576,8 @@ async fn serve_http<S>(
                 break;
             }
             () = activity.closing.notified(), if bound.is_none() => {
-                activity.gate.close();
+                bound = Some(drain_bound(&activity.gate));
                 connection.as_mut().graceful_shutdown();
-                bound = Some(Instant::now() + SHUTDOWN_BOUND);
             }
             () = tokio::time::sleep_until(wake) => {
                 if bound.is_some() {
@@ -586,9 +585,8 @@ async fn serve_http<S>(
                     break;
                 }
                 if activity.in_flight.load(Ordering::SeqCst) == 0 {
-                    activity.gate.close();
+                    bound = Some(drain_bound(&activity.gate));
                     connection.as_mut().graceful_shutdown();
-                    bound = Some(Instant::now() + SHUTDOWN_BOUND);
                 } else {
                     // A request is in flight, so the connection is not idle. The next look is a
                     // whole timeout later, rather than at once and again.
@@ -598,6 +596,12 @@ async fn serve_http<S>(
         }
     }
     drop(admission);
+}
+
+/// Close `gate`, and return the moment the shutdown that follows drops the connection.
+fn drain_bound(gate: &pipeline::ConnectionGate) -> Instant {
+    gate.close();
+    tokio::time::Instant::now() + SHUTDOWN_BOUND
 }
 
 /// A request that reached the pipeline after its connection started to shut down. hyper resets
@@ -1332,8 +1336,9 @@ mod tests {
     /// SETTINGS and never a PING.
     ///
     /// It keeps the error code of the last RST_STREAM, and the first octet of the last HEADERS
-    /// block, which is `0x88` for `:status: 200` from the static table of HPACK.
-    struct RawPeer(tokio::io::DuplexStream, Option<u32>, Option<u8>);
+    /// block, which is `0x88` for `:status: 200` from the static table of HPACK. Where the last
+    /// field is set, it acknowledges each PING too, so the server can end a graceful shutdown.
+    struct RawPeer(tokio::io::DuplexStream, Option<u32>, Option<u8>, bool);
 
     impl RawPeer {
         async fn open(mut client: tokio::io::DuplexStream) -> Self {
@@ -1343,7 +1348,13 @@ mod tests {
                 .await
                 .unwrap();
             client.write_all(&frame(4, 0, 0, &[])).await.unwrap();
-            Self(client, None, None)
+            Self(client, None, None, false)
+        }
+
+        /// The same peer, acknowledging each PING.
+        fn acking(mut self) -> Self {
+            self.3 = true;
+            self
         }
 
         async fn send(&mut self, octets: &[u8]) {
@@ -1367,6 +1378,9 @@ mod tests {
             let stream = u32::from_be_bytes([head[5], head[6], head[7], head[8]]) & 0x7fff_ffff;
             if head[3] == 1 {
                 self.2 = payload.first().copied();
+            }
+            if head[3] == 6 && head[4] & 1 == 0 && self.3 {
+                let _ = self.0.write_all(&frame(6, 1, 0, &payload)).await;
             }
             if head[3] == 3 {
                 self.1 = payload
@@ -1653,6 +1667,53 @@ mod tests {
         })
         .await;
         assert_eq!(after, Got::Answered, "after the revision");
+    }
+
+    /// A GET of `message` on `stream` from a trusted proxy that names `192.0.2.9`, which ends the
+    /// stream.
+    fn named_get(stream: u32, message: &[u8]) -> Vec<u8> {
+        let path = format!("/dns-query?dns={}", encoded(message));
+        raw_headers(
+            stream,
+            "GET",
+            &path,
+            &[("x-forwarded-for", "192.0.2.9")],
+            true,
+        )
+    }
+
+    /// The query of `slow.example.net`, which the slow upstream answers.
+    fn slow_query() -> Vec<u8> {
+        let mut out = vec![0, 0, 0x01, 0x00, 0, 1, 0, 0, 0, 0, 0, 0];
+        out.extend_from_slice(b"\x04slow\x07example\x03net\x00\x00\x01\x00\x01");
+        out
+    }
+
+    /// One HTTP/2 connection holds stream A, admitted and waiting on an upstream, and stream B,
+    /// paused in its body. A revision removes the sender from `http_trust`. B gets a reset, A
+    /// gets its answer, and the connection then closes
+    /// (`08-encrypted-transports/07-proxy-protocol.md`).
+    #[tokio::test]
+    async fn a_close_over_http2_lets_the_admitted_stream_answer() {
+        let upstream = crate::testing::slow_upstream(Duration::from_millis(600)).await;
+        let service = crate::testing::forwarding(upstream, Duration::from_millis(3000));
+        let (client, http) = serve_trusting(service.clone(), &["127.0.0.1"], false);
+        let mut peer = RawPeer::open(client).await.acking();
+        peer.send(&named_get(1, &slow_query())).await;
+        tokio::time::sleep(Duration::from_millis(100)).await;
+        let named = [("x-forwarded-for", "192.0.2.9")];
+        let b = paused_then(&mut peer, 3, &service, &http, &named, |settings| {
+            settings.http_trust = Vec::new();
+        })
+        .await;
+        assert_eq!(b, Got::Refused, "B was answered");
+        assert_eq!(
+            outcome(&mut peer, 1).await,
+            Got::Answered,
+            "A lost its answer"
+        );
+        let closed = tokio::time::timeout(Duration::from_secs(5), peer.rest()).await;
+        assert!(closed.is_ok(), "the connection never closed");
     }
 
     /// A peer that reads every answer and never acknowledges the shutdown PING is dropped at the
