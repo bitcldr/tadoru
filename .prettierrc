@@ -1,0 +1,6 @@
+{
+  "bracketSpacing": true,
+  "embeddedLanguageFormatting": "auto",
+  "printWidth": 120,
+  "proseWrap": "preserve"
+}
