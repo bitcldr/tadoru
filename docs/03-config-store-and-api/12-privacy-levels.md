@@ -77,7 +77,7 @@ The alternative, dropping the row, would make the log useless for the health
 questions as well as the privacy ones.
 
 One switch covers every column that holds the same fact. `store_clients` off leaves out the
-address, the name in `client_name` and the group in `block_group`. A row saying `kids-tablet`
+address, the name in `client_name`, the relay in `via` and the group in `block_group`. A row saying `kids-tablet`
 still says which machine asked, and a group of one machine is that name again
 (`04-blocking-and-first-deploy/05-client-identity.md`,
 `04-blocking-and-first-deploy/06-client-groups.md`). `store_names` off leaves

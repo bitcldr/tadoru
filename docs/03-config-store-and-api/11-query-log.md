@@ -74,6 +74,11 @@ text of each code is not stored, so neither privacy switch covers the column. Th
 nullable: an older row holds nothing, because the builds just before it sent codes and did not
 record them.
 
+Phase 08 adds `via`, migration 8: the peer that relayed the query, where a PROXY header or a trusted
+HTTP header named the client in `client` (`08-encrypted-transports/07-proxy-protocol.md`).
+`store_clients` covers it as it covers `client`. It is empty for a query that came from its client,
+and in every row an older build wrote.
+
 `policy` holds `applied`, `bypassed`, `disabled` or
 `group-off`.
 This file did not foresee that one. It says why a query was **not** blocked, and
