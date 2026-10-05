@@ -1503,7 +1503,7 @@ fn build_settings(snapshot: &config::Snapshot, walking: &Walking) -> pipeline::S
         http_client_header: Box::from(snapshot.node.http_client_header()),
         // The encrypted endpoints this node names at `_dns.resolver.arpa`, from its listeners
         // (`08-encrypted-transports/08-discovery-of-designated-resolvers.md`).
-        designation: designation::of(&snapshot.node),
+        designation: designation::of(snapshot),
         // The reload adds the flag of the listener set, which this function cannot reach.
         certificate_serves: None,
     }

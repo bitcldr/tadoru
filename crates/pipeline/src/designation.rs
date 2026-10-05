@@ -200,6 +200,45 @@ impl Designation {
     pub fn sets(&self) -> &[Set] {
         &self.sets
     }
+
+    /// The designation with the set of `address` alone, or `None` where that address has no set.
+    ///
+    /// A client that follows the records can look up the TargetName again through its plain
+    /// resolver, and use any address of that answer (RFC 9460 section 7.3). So the binary keeps
+    /// the set of the one address that this node answers for the name, and a client lands where it
+    /// asked.
+    #[must_use]
+    ///
+    /// The address must be the address of the set as written. An IPv4 address written as IPv6 in a
+    /// AAAA record does not select the IPv4 set, because the additional record would then give the
+    /// name an A record that the local zones do not hold.
+    pub fn keeping(&self, address: IpAddr) -> Option<Self> {
+        let set = self.sets.iter().find(|set| set.address == address)?.clone();
+        Some(Self { sets: vec![set] })
+    }
+}
+
+/// The addresses the local zones of this node answer for `name`, A and AAAA together, with no
+/// upstream asked. A public record of the name can give a WAN address, so nothing else is read.
+/// An alias gives no address here: the answer is not one address of the name.
+pub fn local_answer(zones: &zone::Zones, name: &Name<'_>) -> Vec<IpAddr> {
+    let Some(zone) = zones.covering(name) else {
+        return Vec::new();
+    };
+    let mut addresses = Vec::new();
+    for rtype in [RecordType::A, RecordType::AAAA] {
+        let records: Vec<Record<'static>> = match zone.look_up(name, rtype) {
+            zone::Found::Data(records) => records.to_vec(),
+            zone::Found::Made(records) => records,
+            _ => Vec::new(),
+        };
+        addresses.extend(records.iter().filter_map(|record| match record.rdata {
+            RData::A(four) => Some(IpAddr::V4(four)),
+            RData::Aaaa(six) => Some(IpAddr::V6(six)),
+            _ => None,
+        }));
+    }
+    addresses
 }
 
 /// The `dohpath` of a DoH record: `path` with `{?dns}` after it, or `None` where a client could
@@ -597,5 +636,60 @@ mod tests {
             designation.for_address(six).unwrap().additional().rdata,
             RData::Aaaa(Ipv6Addr::new(0x2001, 0xdb8, 0, 0, 0, 0, 0, 2))
         );
+    }
+
+    /// A zone set with one zone of `home.arpa` that holds `lines`.
+    fn zones_with(lines: &str) -> zone::Zones {
+        let text =
+            format!("$TTL 300\n@ IN SOA ns admin ( 1 3600 600 604800 300 )\n@ IN NS ns\n{lines}");
+        let one = zone::Zone::read(
+            zone::ZoneId::new("home").unwrap(),
+            Name::from_text("home.arpa").unwrap(),
+            &text,
+        )
+        .unwrap();
+        zone::Zones::new(vec![one], zone::Served::Locally).unwrap()
+    }
+
+    /// The local answer is the A and AAAA records of the name in the local zones, and nothing for
+    /// an alias or a name no zone holds.
+    #[test]
+    fn the_local_answer_reads_the_addresses_of_the_name() {
+        let name = Name::from_text("dns.home.arpa").unwrap();
+        let zones = zones_with("dns IN A 192.168.1.2\ndns IN AAAA 2001:db8::2\n");
+        assert_eq!(
+            local_answer(&zones, &name),
+            [
+                "192.168.1.2".parse::<IpAddr>().unwrap(),
+                "2001:db8::2".parse().unwrap()
+            ]
+        );
+        let alias = zones_with("dns IN CNAME nas\nnas IN A 192.168.1.2\n");
+        assert!(local_answer(&alias, &name).is_empty());
+        assert!(local_answer(&zones_with(""), &name).is_empty());
+        assert!(local_answer(&zones, &Name::from_text("dns.example.net").unwrap()).is_empty());
+    }
+
+    /// Keeping one address gives its set alone, and an address with no set gives none.
+    #[test]
+    fn keeping_an_address_drops_the_other_sets() {
+        let first = IpAddr::V4(Ipv4Addr::new(192, 168, 1, 2));
+        let second = IpAddr::V4(Ipv4Addr::new(192, 168, 1, 3));
+        let designation = Designation::new(
+            &target(),
+            &[listening(first, &[853]), listening(second, &[853])],
+            "/dns-query",
+        );
+        let kept = designation.keeping(first).unwrap();
+        assert!(kept.for_address(first).is_some());
+        assert!(kept.for_address(second).is_none());
+        assert!(
+            designation
+                .keeping(IpAddr::V4(Ipv4Addr::new(192, 168, 1, 9)))
+                .is_none()
+        );
+        // The mapped form of the first address is another address here.
+        let mapped = IpAddr::V6(Ipv4Addr::new(192, 168, 1, 2).to_ipv6_mapped());
+        assert!(designation.keeping(mapped).is_none());
     }
 }

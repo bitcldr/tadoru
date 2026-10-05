@@ -2415,6 +2415,7 @@ dependencies = [
  "tracing",
  "tracing-subscriber",
  "x509-parser",
+ "zone",
 ]
 
 [[package]]

@@ -81,5 +81,7 @@ rcgen.workspace = true
 # A DNS over HTTPS request, for the test that the HTTP listeners of the set answer.
 http.workspace = true
 bytes.workspace = true
+# A local zone that answers `tls_server_name`, for the tests of the designation.
+zone.workspace = true
 # The signed root of `resolver::testing`, for the tests of the anchor task.
 resolver = { workspace = true, features = ["test-signing"] }
