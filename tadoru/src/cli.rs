@@ -1774,7 +1774,7 @@ fn qtype_of(word: &str) -> Result<blocklist::RecordType, String> {
     blocklist::RecordType::parse(word).ok_or_else(|| {
         format!(
             "{word} is not a query type this build names. Write a type such as A or AAAA, or the \
-             number form such as TYPE65"
+             number form such as TYPE257"
         )
     })
 }
@@ -3034,13 +3034,13 @@ fn types_in(
         }
         match blocklist::RecordType::parse(word) {
             Some(qtype) => types.push(qtype),
-            // Two different words land here. `HTTPS` is a query type this build does not name,
+            // Two different words land here. `CAA` is a query type this build does not name,
             // and the number form takes it. `OTHER` is a blocker class rather than a type, and
             // nothing here writes it. The message covers both, because the line cannot say which.
             None => {
                 return Err(refuse(format!(
                     "names {word} as a query type, and this build does not read that word. Write \
-                     a type it names, or the number form such as `TYPE65`. A common blocker's `OTHER` is \
+                     a type it names, or the number form such as `TYPE257`. A common blocker's `OTHER` is \
                      not a query type, so nothing here writes it"
                 )));
             }
@@ -4845,18 +4845,18 @@ mod tests {
 
     /// A query type this build does not name is refused with the form that takes it.
     ///
-    /// `HTTPS` is a real type and `OTHER` is a blocker class, and one message covers both
+    /// `CAA` is a real type and `OTHER` is a blocker class, and one message covers both
     /// because the line cannot say which it meant (`07-regex-rules.md`).
     #[test]
     fn a_query_type_this_build_does_not_name_says_the_number_form() {
         let (dir, roots) = adopted();
         let list = dir.path().join("regex.list");
-        std::fs::write(&list, "^ads\\.;querytype=HTTPS\n").unwrap();
+        std::fs::write(&list, "^ads\\.;querytype=CAA\n").unwrap();
 
         let said = import(&roots, Place::Regex, list.to_str().unwrap())
             .expect_err("a type this build does not name");
         assert!(said.contains("line 1"), "{said}");
-        assert!(said.contains("TYPE65"), "{said}");
+        assert!(said.contains("TYPE257"), "{said}");
         assert!(said.contains("OTHER"), "{said}");
     }
 
@@ -5053,11 +5053,11 @@ mod tests {
     #[test]
     fn a_query_type_is_read_by_word_or_by_number() {
         let words = words(&[r"^ads\.", "ads.example.com"]);
-        let report = one_pattern(&words, "type65", false).unwrap();
-        assert!(report.contains("query type TYPE65"), "{report}");
+        let report = one_pattern(&words, "type257", false).unwrap();
+        assert!(report.contains("query type TYPE257"), "{report}");
 
-        let said = one_pattern(&words, "HTTPS", false).expect_err("a word this build lacks");
-        assert!(said.contains("TYPE65"), "{said}");
+        let said = one_pattern(&words, "CAA", false).expect_err("a word this build lacks");
+        assert!(said.contains("TYPE257"), "{said}");
     }
 
     /// The running form names the rule, the group and what the answer becomes.
