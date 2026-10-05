@@ -230,6 +230,25 @@ const NODE: &str = r#"#: node.toml - what this machine does.
 
 # quic_backlog = 256
 
+#: The host name that a client reaches the encrypted listeners of this node by.
+#: A client that asks plain DNS for _dns.resolver.arpa asks for the encrypted
+#: endpoints of this node, so that it can move to them. This build checks the
+#: setting and does not name the endpoints yet: the answer holds no record.
+#:
+#: A host name of two labels or more, with no final dot, such as
+#: dns.example.net. An IP address, a wildcard, and resolver.arpa or a name under
+#: it are refused. A name here needs an address in tls_listen, https_listen,
+#: quic_listen or http3_listen. None by default, so the setting is not written
+#: below, and the node names no endpoint. For example:
+#:
+#:     tls_server_name = "dns.example.net"
+
+#: Whether this node answers _dns.resolver.arpa with its encrypted endpoints,
+#: where tls_server_name names a host. Turn it off to keep every client on the
+#: transport it chose.
+
+# advertise_encrypted = true
+
 #: Which clients this server resolves for. An address or a subnet per entry, and
 #: a query from anywhere else is answered REFUSED with the RA bit clear.
 #:
@@ -1466,9 +1485,10 @@ mod tests {
         // added to a raw type and left `None` in `From` never reaches the text,
         // so it matches a file that never documents it. Counting the settings
         // makes adding one a deliberate act. Update the numbers when you do.
-        // `tls_certificate_file` and `tls_private_key_file` are not among the 33, for the reason
-        // `root_hints` gives below: they have no default, so the file names them in prose.
-        assert_eq!(keys(&uncomment(ConfigFile::Node.default_text())).len(), 33);
+        // `tls_certificate_file`, `tls_private_key_file` and `tls_server_name` are not among the
+        // 34, for the reason `root_hints` gives below: they have no default, so the file names them
+        // in prose.
+        assert_eq!(keys(&uncomment(ConfigFile::Node.default_text())).len(), 34);
         // `root_hints` is not among the 41. Its default is the list built into the server, which
         // has no spelling in the file, so the file documents it in prose and `From` leaves it out.
         // That is the blind spot above, taken on purpose, and the manual's row for it is held by
