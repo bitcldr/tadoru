@@ -426,7 +426,10 @@ the NODATA answer, and over UDP the source of a stranger can be forged. Here the
 same answer as for any other local zone.
 
 A client in the branch is inside the recursion list of its transport, and the rate limits charged
-its query. Three more conditions decide the answer. With all three, the pipeline answers with a set
+its query. A certificate must serve the encrypted listeners, because a client that moves fails its
+handshake otherwise: the first start under ACME serves none until the first order finishes. The
+listener set keeps a flag current between revisions, and the branch reads it. Three more conditions
+decide the answer. With all three, the pipeline answers with a set
 of the designation:
 
 1. The question is `_dns.resolver.arpa`, class IN, type SVCB.
@@ -530,7 +533,7 @@ apply, and the client does not upgrade. That is harmless, and nothing here detec
       give two records. HTTP/3 alone gives `h3` and no `h2`. HTTPS on the address of the local
       answer and HTTP/3 on another address give `h2` and no `h3`.
 - [x] The additional A or AAAA record of the TargetName, with the address of the set.
-- [ ] The pipeline branch. Tests: SVCB at `_dns.resolver.arpa` returns the set of the address
+- [x] The pipeline branch. Tests: SVCB at `_dns.resolver.arpa` returns the set of the address
       that the query arrived on. A of the same name returns NODATA. A client outside
       `encrypted_allow_recursion` gets NODATA. A client inside `encrypted_allow_recursion` and
       outside `allow_recursion` gets NODATA over UDP, and no rate limit is charged. A blocklist

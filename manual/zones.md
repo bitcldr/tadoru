@@ -198,7 +198,7 @@ server answers them itself.
 | `localhost`, and every name under   | `127.0.0.1` and `::1`. Any other type is NOERROR and empty |
 | `test`, `invalid`, `local`, `onion` | NXDOMAIN, the name itself included                         |
 | `home.arpa`                         | NOERROR and empty, until you write a zone for it           |
-| `resolver.arpa`, and every name under | NOERROR and empty for every type. The name itself holds its SOA and NS |
+| `resolver.arpa`, and every name under | NOERROR and empty, but for the encrypted listeners at `_dns.resolver.arpa`. The name itself holds its SOA and NS |
 | The private reverse ranges          | The same. `local_zones = false` sends these upstream       |
 
 Four names answer that the name is not there, the name itself included. `test` and `invalid` are
@@ -210,7 +210,9 @@ absent sends it to the right one.
 for the zone you write for it.
 
 `resolver.arpa` is where a client asks for the encrypted endpoints of the resolver it uses, which is
-this server. Every name under it is there and holds nothing.
+this server. A question for `_dns.resolver.arpa` of type SVCB names the encrypted listeners of this
+server, where `tls_server_name` names a host ([Configuration](configuration.md) says when). Every
+other question under the name finds a name that is there and holds nothing.
 
 Every negative answer here carries the SOA of the built-in zone, so a resolver knows how long the
 absence holds. None of these names sends a query off this machine, unless you point a forwarder at

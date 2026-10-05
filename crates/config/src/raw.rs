@@ -121,12 +121,10 @@ pub struct Node {
     /// `_dns.resolver.arpa`. A host name of two labels or more, in any case and with no final dot.
     /// An IP address, a wildcard, and `resolver.arpa` or a name under it are refused. None by
     /// default, which answers that question with no endpoint. A name here needs an address in
-    /// `tls_listen`, `https_listen`, `quic_listen` or `http3_listen`. This build checks the name
-    /// and does not answer with the endpoints yet.
+    /// `tls_listen`, `https_listen`, `quic_listen` or `http3_listen`.
     pub tls_server_name: Option<String>,
     /// Whether this node answers `_dns.resolver.arpa` with its encrypted endpoints, where
-    /// `tls_server_name` names it. `true` by default. This build reads the setting and does not
-    /// answer with the endpoints yet.
+    /// `tls_server_name` names it. `true` by default.
     pub advertise_encrypted: Option<bool>,
     /// Which clients this server resolves for. An address or a subnet per entry, and a query
     /// from anywhere else is answered REFUSED. The default is loopback and the private ranges.
