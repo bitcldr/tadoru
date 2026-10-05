@@ -366,6 +366,9 @@ pub struct Listeners {
     /// Told when a listener stops on its own, which is a failure of the promise
     /// the server makes rather than an ordinary event.
     stopped: tokio::sync::mpsc::UnboundedSender<String>,
+    /// Whether a certificate serves now, which every change of certificate writes and the
+    /// designation reads (`08-encrypted-transports/08-discovery-of-designated-resolvers.md`).
+    serves: Arc<std::sync::atomic::AtomicBool>,
 }
 
 impl Listeners {
@@ -393,6 +396,7 @@ impl Listeners {
                 runtime_dir,
                 runtime,
                 stopped,
+                serves: Arc::default(),
             }),
             stopping,
         )
@@ -866,6 +870,10 @@ impl Listeners {
     /// exporter has no way to drop one series. The health report is what says no certificate
     /// serves.
     fn report_on(&self, served: Option<&Served>) {
+        self.serves.store(
+            served.is_some_and(|served| served.current.is_some()),
+            std::sync::atomic::Ordering::Release,
+        );
         let report = served.and_then(|served| match (&served.acme, &served.current) {
             // A source of ACME has an entry before its first certificate, which says it waits.
             (Some(_), current) => Some(tadoru_core::CertificateReport {
@@ -905,6 +913,11 @@ impl Listeners {
     /// What the health report reads about the certificate, which this set keeps current.
     pub fn certificate_report(&self) -> Arc<ArcSwap<Vec<tadoru_core::CertificateReport>>> {
         Arc::clone(&self.report)
+    }
+
+    /// Whether a certificate serves now, which this set keeps current.
+    pub fn certificate_serves(&self) -> Arc<std::sync::atomic::AtomicBool> {
+        Arc::clone(&self.serves)
     }
 
     /// Read the certificate files of the running revision again, and serve them where their

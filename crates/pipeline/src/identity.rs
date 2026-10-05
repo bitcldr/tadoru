@@ -85,6 +85,7 @@ impl AnswerIdentity {
             http_trust: _,
             http_client_header: _,
             designation: _,
+            certificate_serves: _,
         } = settings;
         let upstreams = forwarding
             .upstreams
