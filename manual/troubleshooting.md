@@ -655,6 +655,38 @@ the three shapes. Ask the publisher of the name what their answer is for. To sen
 anyway, put `cname_blocking = false` in `blocking.toml`, which turns the second test off for every
 name. One group in `clients.toml` can carry that setting on its own.
 
+## A listed address that gets no answer
+
+A source in `proxy_protocol_from` must send a PROXY header on every DNS listener. A query from it
+without one gets no answer: the connection closes, or the datagram is dropped. So
+`dig @127.0.0.1` on a machine that lists `127.0.0.1` for a local load balancer gets nothing. Ask
+through the load balancer, or from another address. A query to a QUIC listener is the exception,
+because a QUIC listener never reads a header. `doh.sock` never reads one either.
+
+The counter `dns_proxy_header_failures_total` says why, with its `reason` label:
+
+| `reason`      | What happened                                                              |
+| ------------- | -------------------------------------------------------------------------- |
+| `missing`     | A listed source sent something other than a header                         |
+| `malformed`   | A listed source sent a header that breaks the format                       |
+| `unsupported` | A listed source sent a header form the server does not read                |
+| `too_long`    | A listed source sent a header past 512 octets, or a text line past 107     |
+| `timeout`     | A listed source sent no whole header in 10 seconds                         |
+| `untrusted`   | A source outside the list sent a header to `listen`                        |
+
+`missing` from a load balancer means that its configuration sends no header. In HAProxy, add
+`send-proxy-v2` to the `server` line. `untrusted` means that a load balancer sends a header and is
+not in the list. Add its address to `proxy_protocol_from`. Its clients get nothing until then,
+because the server reads no header from an address outside the list. The label counts on `listen`
+alone, over UDP and TCP. On `tls_listen` and `https_listen`, the header fails the TLS handshake, and
+`dns_tls_handshake_failures_total` counts it with the other failed handshakes. On `http_listen`, it
+fails the HTTP request. So behind such a load balancer, make sure that its address is in the list.
+
+`unsupported` covers a header that names a protocol other than the one it arrived on, such as a
+UDP header on TCP, and a version 1 header in a datagram. The counter `dns_proxy_headers_total`
+counts the headers that were read, by `version`: `1`, `2`, or `local` for a header that named no
+client, such as the health check of a load balancer.
+
 ## A client that stops getting answers, with no error
 
 A client that sends too many queries in a minute gets no answer over UDP until its minute
