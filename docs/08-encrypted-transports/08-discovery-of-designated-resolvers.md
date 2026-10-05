@@ -299,7 +299,10 @@ health report names the local answer and the reason.
 
 With one address, the designation holds the set of that address alone. A query on any other plain
 address gets NODATA. A set holds a concrete listener address. So a plain or encrypted listener
-bound to an unspecified address, such as `0.0.0.0`, gives no set.
+bound to an unspecified address, such as `0.0.0.0`, gives no set. `node.toml` already refuses a
+wildcard in every listener list, so no such listener exists. A listener with an IPv6 scope, such as
+`fe80::1%7`, gives no set either. A record and a local AAAA record carry no scope, and `fe80::1%7`
+and `fe80::1%8` are two listeners on two links.
 
 A client that follows the records connects to the address that it asked on. The hint, the
 additional record and the local answer all name that one address. So the client keeps its
@@ -542,10 +545,12 @@ apply, and the client does not upgrade. That is harmless, and nothing here detec
       the encrypted list. The same commit removes the sentences that say this build does not answer
       with the endpoints yet, from `tls_server_name` and `advertise_encrypted` in
       `crates/config/src/raw.rs`, `crates/config/src/defaults.rs` and `manual/configuration.md`.
-- [ ] The local answer of `tadoru/src/listeners.rs`. Tests: no local record of
+- [x] The local answer, in `pipeline::designation::local_answer` and `tadoru/src/designation.rs`.
+      Tests: no local record of
       `tls_server_name` gives no designation. So do two A records, one A and one AAAA record, and
       one address with no set. With a local answer of A, a query on the plain address B gets
-      NODATA. A plain or encrypted listener on `0.0.0.0` gives no set.
+      NODATA. A plain or encrypted listener on `0.0.0.0` gives no set: `node.toml` refuses a
+      wildcard in every listener list, and a test holds that refusal for the lists.
 - [ ] A test with the plain addresses A and B and a local answer of A. A client asks on A,
       follows the records, looks up the TargetName, and connects to A. It keeps its group, its
       blocking and its DNS.
