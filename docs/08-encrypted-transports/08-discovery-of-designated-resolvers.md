@@ -551,7 +551,7 @@ apply, and the client does not upgrade. That is harmless, and nothing here detec
       one address with no set. With a local answer of A, a query on the plain address B gets
       NODATA. A plain or encrypted listener on `0.0.0.0` gives no set: `node.toml` refuses a
       wildcard in every listener list, and a test holds that refusal for the lists.
-- [ ] A test with the plain addresses A and B and a local answer of A. A client asks on A,
+- [x] A test with the plain addresses A and B and a local answer of A. A client asks on A,
       follows the records, looks up the TargetName, and connects to A. It keeps its group, its
       blocking and its DNS.
 - [ ] Condition 4 and the dropped records. Tests: a group that blocks `tls_server_name` gets
