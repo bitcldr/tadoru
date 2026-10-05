@@ -565,8 +565,8 @@ judged as itself.
       policy that the query uses. Tests: a revision removes the load balancer while a connection
       is open, and its next query closes the connection with no answer. A revision adds a peer
       that has a plain connection open, and its next query closes the connection.
-- [ ] A revision removes the load balancer during the header read, and the connection closes
-      before the first query (needs the header read of the TCP task).
+- [x] A revision removes the load balancer during the header read, and the connection closes
+      before the first query.
 - [x] The trust check at the boundaries of a read. Tests hold a pause at each point and land a
       revision there: during the read of a TCP message, during the body of an HTTP/2 POST, and
       between the transport check and `handle`. Each refused query gets no answer. The last
