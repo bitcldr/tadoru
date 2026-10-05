@@ -514,7 +514,7 @@ judged as itself.
       and version 2 examples of the text.
 - [x] A writer for both versions in `crates/server/src/testing.rs`, for the tests and the fuzz
       seeds. A test holds that `read` of a written header gives back what was written.
-- [ ] The `proxy_header` fuzz target in a new `crates/server/fuzz/` workspace, with seeds from
+- [x] The `proxy_header` fuzz target in the `crates/server/fuzz/` workspace, with seeds from
       `TADORU_WRITE_FUZZ_SEEDS=1 cargo test -p server seeds`. It holds that `read` never panics,
       never asks for octets past 512 in total, and that `Complete` never names a length past the
       input. The CI smoke fuzz, the nightly job, `AGENTS.md` and
