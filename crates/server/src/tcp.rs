@@ -199,6 +199,46 @@ pub(crate) async fn read_proxy_header<S: AsyncRead + Unpin>(
     None
 }
 
+/// Whether a connection from a source outside `proxy_protocol_from` starts as plain DNS rather than
+/// with a PROXY header, read with `peek` so the octets stay in the socket for the DNS reader. A
+/// header is counted under `untrusted` (`08-encrypted-transports/07-proxy-protocol.md`).
+///
+/// No DNS message starts with those octets, so the check stops only a load balancer that is
+/// missing from the list, which would otherwise get a FORMERR, and the count tells the operator
+/// why its clients get nothing. A first octet that starts neither form answers at once. A client
+/// that sends nothing for the idle timeout is closed here, as the connection loop would close it,
+/// so the wait is not paid twice.
+async fn starts_as_dns(stream: &tokio::net::TcpStream, client: SocketAddr) -> bool {
+    let deadline = tokio::time::Instant::now() + IDLE_TIMEOUT;
+    let mut seen = [0u8; 12];
+    loop {
+        // The clock first: `peek` stays ready while octets wait, so a timeout around it alone
+        // would never fire for a client that sends one octet and stops. Found by review.
+        if tokio::time::Instant::now() >= deadline {
+            return false;
+        }
+        let read = match tokio::time::timeout_at(deadline, stream.peek(&mut seen)).await {
+            Ok(Ok(read)) if read > 0 => read,
+            // A connection that closed, failed or stayed silent has nothing to serve.
+            _ => return false,
+        };
+        match crate::proxy::start(&seen[..read]) {
+            crate::proxy::Start::Header => {
+                debug!(%client, "closed a connection: a PROXY header from a source outside the list");
+                counter!(telemetry::PROXY_HEADER_FAILURES, "reason" => "untrusted").increment(1);
+                return false;
+            }
+            // The two octets of the length prefix are in, so the connection loop reads them at
+            // once, and the wait for them stays inside this one idle timeout. Found by review.
+            crate::proxy::Start::NotAHeader if read >= 2 => return true,
+            // `peek` answers at once while octets wait, so the next look waits a moment for more.
+            crate::proxy::Start::NotAHeader | crate::proxy::Start::Unclear => {
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        }
+    }
+}
+
 /// Read the PROXY header of a connection from a listed source, and charge the connection to the
 /// client it names. `None` where the header was refused or that client is at its connection cap,
 /// and the connection then closes before any DNS octet is read. A header that names no client,
@@ -308,7 +348,12 @@ pub async fn serve_bound(
             let service = service.clone();
             async move {
                 let relayed = match listed {
-                    false => Relayed::default(),
+                    false => {
+                        if !starts_as_dns(&stream, client).await {
+                            return;
+                        }
+                        Relayed::default()
+                    }
                     true => {
                         let deadline = tokio::time::Instant::now() + PROXY_HEADER_TIMEOUT;
                         let Some(relayed) =
@@ -1790,6 +1835,61 @@ mod tests {
                 tally.of(telemetry::PROXY_HEADER_FAILURES, "reason", "missing"),
                 1
             );
+        }
+
+        /// A connection from a source outside the list that starts with a header is closed with no
+        /// answer, and counted under `untrusted`. A plain query from that source is answered.
+        #[test]
+        fn a_header_from_an_unlisted_source_is_closed() {
+            let tally = crate::testing::Tally::default();
+            let runtime = tokio::runtime::Builder::new_current_thread()
+                .enable_all()
+                .build()
+                .unwrap();
+            metrics::with_local_recorder(&tally, || {
+                runtime.block_on(async {
+                    let address = listening(DnsService::new().with_zones(zones()));
+                    let plain = query_bytes(0x1234, b"\x07example\x04test\x00");
+                    assert!(
+                        ask(address, &naming("198.51.100.7"), &plain)
+                            .await
+                            .is_none()
+                    );
+                    assert!(ask(address, b"", &plain).await.is_some(), "plain DNS");
+                });
+            });
+            assert_eq!(
+                tally.of(telemetry::PROXY_HEADER_FAILURES, "reason", "untrusted"),
+                1
+            );
+        }
+
+        /// A source outside the list that sends one octet and stops is closed at the idle timeout,
+        /// whether the octet could start a header or not. The peek is bounded by the clock, and
+        /// the connection loop adds no second wait.
+        #[tokio::test]
+        async fn one_octet_and_silence_is_closed_at_the_idle_timeout() {
+            let address = listening(DnsService::new().with_zones(zones()));
+            let waited = |first: &'static [u8]| async move {
+                let mut stream = tokio::net::TcpStream::connect(address).await.unwrap();
+                let start = tokio::time::Instant::now();
+                stream.write_all(first).await.unwrap();
+                let mut rest = Vec::new();
+                let _ = tokio::time::timeout(
+                    IDLE_TIMEOUT * 3,
+                    tokio::io::AsyncReadExt::read_to_end(&mut stream, &mut rest),
+                )
+                .await
+                .expect("the connection was held past three idle timeouts");
+                start.elapsed()
+            };
+            let (zero, p) = tokio::join!(waited(b"\x00"), waited(b"P"));
+            for (first, waited) in [("0x00", zero), ("P", p)] {
+                assert!(
+                    waited >= IDLE_TIMEOUT && waited < IDLE_TIMEOUT + Duration::from_secs(1),
+                    "{first} closed after {waited:?}"
+                );
+            }
         }
 
         /// A load balancer that sends nothing is closed at 10 seconds, and counted under `timeout`.

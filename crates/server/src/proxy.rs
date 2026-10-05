@@ -98,6 +98,33 @@ impl Refusal {
     }
 }
 
+/// How the start of what a source outside `proxy_protocol_from` sent compares with a PROXY header.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Start {
+    /// The input starts with the version 2 signature or with `PROXY `. No DNS message does: the
+    /// signature reads as a message with 0x0A51 answers and no question, and `PROXY ` as opcode
+    /// 9, which is unassigned.
+    Header,
+    /// The input is shorter than either start and could still become one.
+    Unclear,
+    /// The input starts neither way.
+    NotAHeader,
+}
+
+/// How `input` starts, for the check of a source that the list does not name
+/// (`08-encrypted-transports/07-proxy-protocol.md`). A datagram arrives whole, so `Unclear` means
+/// a datagram too short to be either.
+pub fn start(input: &[u8]) -> Start {
+    const V1: &[u8] = b"PROXY ";
+    if input.starts_with(&SIGNATURE) || input.starts_with(V1) {
+        return Start::Header;
+    }
+    if SIGNATURE.starts_with(input) || V1.starts_with(input) {
+        return Start::Unclear;
+    }
+    Start::NotAHeader
+}
+
 /// Read a header from the start of `input`, which arrived over `carrier`. `input` holds every
 /// octet read so far, and no more than the last call asked for.
 pub fn read(input: &[u8], carrier: Carrier) -> Result<Read, Refusal> {
@@ -820,5 +847,18 @@ mod tests {
             assert_eq!(feed(&seed[1..], over).unwrap().1, header.len(), "{label}");
         }
         assert_eq!(seeds[7].2.len(), LONGEST);
+    }
+
+    /// The start of what an unlisted source sent: a whole signature or `PROXY ` is a header, a
+    /// short prefix of either is unclear, and a DNS message is neither.
+    #[test]
+    fn the_start_of_a_header_is_told_apart_from_dns() {
+        assert_eq!(start(&SIGNATURE), Start::Header);
+        assert_eq!(start(b"PROXY TCP4"), Start::Header);
+        assert_eq!(start(&SIGNATURE[..5]), Start::Unclear);
+        assert_eq!(start(b"PRO"), Start::Unclear);
+        assert_eq!(start(b""), Start::Unclear);
+        assert_eq!(start(b"\x12\x34\x01\x00"), Start::NotAHeader);
+        assert_eq!(start(b"PROXX"), Start::NotAHeader);
     }
 }
