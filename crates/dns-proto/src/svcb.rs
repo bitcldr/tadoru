@@ -808,4 +808,22 @@ mod tests {
         drop(bytes);
         assert_eq!(ServiceBinding::parse(&written).unwrap(), owned);
     }
+
+    /// The seeds of the `svcb_parse` fuzz target are the vectors above:
+    /// `TADORU_WRITE_FUZZ_SEEDS=1 cargo test -p dns-proto seeds`.
+    #[test]
+    fn seeds_for_the_svcb_parse_target() {
+        let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("fuzz/seeds/svcb_parse");
+        for (label, bytes, _) in vectors() {
+            if std::env::var_os("TADORU_WRITE_FUZZ_SEEDS").is_some() {
+                std::fs::create_dir_all(&dir).unwrap();
+                std::fs::write(dir.join(label), &bytes).unwrap();
+            }
+            assert_eq!(
+                std::fs::read(dir.join(label)).unwrap(),
+                bytes,
+                "{label} is stale: TADORU_WRITE_FUZZ_SEEDS=1 cargo test -p dns-proto seeds"
+            );
+        }
+    }
 }
