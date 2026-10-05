@@ -14,6 +14,11 @@ Rules for every file in `docs/`. These are hard rules, not suggestions.
 4. **Expand every abbreviation on first use** and link to more details. Example:
    "EDNS (Extension Mechanisms for DNS, [RFC 6891](https://datatracker.ietf.org/doc/html/rfc6891))".
    For general terms link to Wikipedia, for protocol terms link to the RFC.
+5. **A link reads `[Title](target)`.** The text is the title of what the link opens: the
+   heading of the page or of its section, such as `[Configuration](configuration.md)` or
+   `[RFC 8555](https://datatracker.ietf.org/doc/html/rfc8555)`. A file name or a path is the
+   target, and stays in the parentheses. This holds in every Markdown file of the repository,
+   `manual/` and the READMEs included.
 
 ## File naming
 

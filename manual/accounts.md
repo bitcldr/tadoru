@@ -46,7 +46,7 @@ file at mode 0600 instead.
 ## Logging in
 
 A program sends `Authorization: Bearer <id>.<secret>`. A browser logs in and gets a cookie
-plus a forgery token. [api.md](api.md) has the whole sequence as commands you can run, and
+plus a forgery token. [API Reference](api.md) has the whole sequence as commands you can run, and
 every route that takes them.
 
 A change made with a cookie must echo the session's forgery token in the `x-csrf-token`
@@ -95,7 +95,7 @@ identifier never does. `GET /api/accounts` answers with both, so a person works 
 a program works by identifier.
 
 Or use `tadoru accounts`, which works whether or not the server is running.
-[cli.md](cli.md) has every subcommand and flag.
+[The command line](cli.md) has every subcommand and flag.
 
 ## Locked out
 

@@ -7,8 +7,8 @@ Extensions) is the system of keys and signatures that makes the check possible. 
 default, and it needs no entry in a file.
 
 This page says what a client sends, what it gets back, and what each answer means. The entries that
-change the check are in [configuration.md](configuration.md). The failures are in
-[troubleshooting.md](troubleshooting.md).
+change the check are in [Configuration](configuration.md). The failures are in
+[When something is refused](troubleshooting.md).
 
 ## What the server checks
 
@@ -30,14 +30,14 @@ is `insecure`.
 
 The server trusts its clock once a time client sets it. Before that, a signature whose times fail
 gives SERVFAIL, because a wrong clock and a wrong signature look the same. "Signed names fail, and
-the server does not trust the clock" in [troubleshooting.md](troubleshooting.md) covers that case.
+the server does not trust the clock" in [When something is refused](troubleshooting.md) covers that case.
 
 The server keeps the keys of the root current by itself. "DNSSEC" in
-[configuration.md](configuration.md) says how, and which metrics follow it. If every signed name
+[Configuration](configuration.md) says how, and which metrics follow it. If every signed name
 fails, read "Every name fails validation, because of the root keys" in
-[troubleshooting.md](troubleshooting.md).
+[When something is refused](troubleshooting.md).
 
-The query log writes the state of each answer in its `dnssec` column. [query-log.md](query-log.md)
+The query log writes the state of each answer in its `dnssec` column. [The query log](query-log.md)
 has the column. The column reads `unchecked` where the check is off, and it is empty for an answer
 that the server wrote itself. That is a zone of yours, a blocked name, or a refusal.
 
@@ -65,11 +65,11 @@ that no closer name exists. A client that checks signatures itself needs that re
 ## A SERVFAIL from a signature that failed
 
 A `bogus` answer is SERVFAIL with an Extended DNS Error code, which `dig` shows on an `EDE:` line.
-The code names the fault. "An `EDE:` line in `dig`" in [troubleshooting.md](troubleshooting.md)
+The code names the fault. "An `EDE:` line in `dig`" in [When something is refused](troubleshooting.md)
 lists each code and what to do about it.
 
 To see the records that failed, ask again with `dig +cd`. "One signed name answers SERVFAIL, and
-`dig +cd` answers it" in [troubleshooting.md](troubleshooting.md) shows the two queries. It also
+`dig +cd` answers it" in [When something is refused](troubleshooting.md) shows the two queries. It also
 says what to do about a zone that stays broken.
 
 ## The cache
@@ -100,4 +100,4 @@ where an upstream removes the signatures and you cannot replace it.
 To stop the check for one suffix, and keep it for the rest, use a `[[forward]]` with
 `dnssec = "insecure"`. That is for a zone on your network that has no chain to the root. To answer
 a public zone whose signatures are broken, use a `[[negative_trust_anchor]]`, which ends by itself.
-[configuration.md](configuration.md) has both entries.
+[Configuration](configuration.md) has both entries.
