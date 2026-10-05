@@ -5,6 +5,7 @@
 //! pki/acme/
 //!   accounts/<directory-id>/key.pem            the account key, PKCS #8 PEM
 //!   accounts/<directory-id>/account.toml       the directory URL, the account URL, its time
+//!   accounts/<directory-id>/key.next.pem       the new key of a rotation that did not finish
 //!   certificates/<serial>-<digest>/chain.pem   the chain the authority returned, leaf first
 //!   certificates/<serial>-<digest>/key.pem     the certificate key, PKCS #8 PEM
 //!   certificates/<serial>-<digest>/order.toml  the names, the directory, the order, the ARI state
@@ -28,6 +29,8 @@ use crate::der::{self, CertificateKey};
 const DIRECTORY_MODE: u32 = 0o700;
 /// The mode of every file of the tree.
 const FILE_MODE: u32 = 0o600;
+/// The account key a rotation wrote before it asked the authority, beside `key.pem`.
+const NEXT_KEY: &str = "key.next.pem";
 
 /// Why the store refused or failed.
 #[derive(Debug, thiserror::Error, PartialEq, Eq)]
@@ -251,6 +254,72 @@ impl Store {
             &dir.join("key.pem"),
             pem_encode(key, "PRIVATE KEY").as_bytes(),
         )
+    }
+
+    /// The key that a rotation of the account key of `directory` wrote before it asked the
+    /// authority, PKCS #8 DER, where one is left. A key here means a rotation that did not finish:
+    /// the authority may hold this key or the one in `key.pem`.
+    pub fn next_account_key(&self, directory: &str) -> Result<Option<Vec<u8>>, StoreError> {
+        let dir = self.account_dir(directory);
+        if !self.real_tree(&dir)? {
+            return Ok(None);
+        }
+        let path = dir.join(NEXT_KEY);
+        let Some(pem) = read_optional(&path)? else {
+            return Ok(None);
+        };
+        pem_decode(&pem, "PRIVATE KEY")
+            .map(Some)
+            .ok_or_else(|| StoreError::Unreadable {
+                path,
+                detail: String::from("no PKCS #8 key in PEM"),
+            })
+    }
+
+    /// Write the next account key of `directory`, before the rotation asks the authority. So a
+    /// key the authority takes is on the disk before it holds the account. The directory is
+    /// flushed, and a failed flush is an error: a power cut must not lose the entry of a key that
+    /// the authority may already hold.
+    pub fn save_next_account_key(&self, directory: &str, key: &[u8]) -> Result<(), StoreError> {
+        let dir = self.account_dir(directory);
+        self.make_dir(&dir)?;
+        write(
+            &dir.join(NEXT_KEY),
+            pem_encode(key, "PRIVATE KEY").as_bytes(),
+        )?;
+        sync_dir(&dir)
+    }
+
+    /// Make the next account key of `directory` the account key: write it to `key.pem`, then
+    /// delete `key.next.pem`. A crash between the two leaves both with the same key, and the next
+    /// rotation finishes the same way.
+    pub fn adopt_next_account_key(&self, directory: &str) -> Result<(), StoreError> {
+        let Some(key) = self.next_account_key(directory)? else {
+            return Err(StoreError::Unreadable {
+                path: self.account_dir(directory).join(NEXT_KEY),
+                detail: String::from("missing"),
+            });
+        };
+        self.save_account_key(directory, &key)?;
+        // `key.pem` holds the new key on the disk before `key.next.pem` goes, so no power cut
+        // leaves the old key alone.
+        sync_dir(&self.account_dir(directory))?;
+        self.discard_next_account_key(directory)?;
+        sync_dir(&self.account_dir(directory))
+    }
+
+    /// Delete the next account key of `directory`, after the authority refused it.
+    pub fn discard_next_account_key(&self, directory: &str) -> Result<(), StoreError> {
+        let dir = self.account_dir(directory);
+        if !self.real_tree(&dir)? {
+            return Ok(());
+        }
+        let path = dir.join(NEXT_KEY);
+        match std::fs::remove_file(&path) {
+            Ok(()) => Ok(()),
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(()),
+            Err(error) => Err(io(&path, &error)),
+        }
     }
 
     /// Write the record of the account of `record.directory`.
@@ -481,6 +550,13 @@ fn real_dir(path: &Path) -> Result<bool, StoreError> {
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(false),
         Err(error) => Err(io(path, &error)),
     }
+}
+
+/// Flush the entries of `dir` to the disk, and fail where that fails.
+fn sync_dir(dir: &Path) -> Result<(), StoreError> {
+    std::fs::File::open(dir)
+        .and_then(|handle| handle.sync_all())
+        .map_err(|error| io(dir, &error))
 }
 
 fn write(path: &Path, contents: &[u8]) -> Result<(), StoreError> {

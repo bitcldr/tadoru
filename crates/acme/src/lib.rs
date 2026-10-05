@@ -12,6 +12,7 @@ pub mod der;
 pub mod jws;
 pub mod order;
 pub mod responder;
+pub mod rotate;
 pub mod run;
 pub mod store;
 pub mod task;

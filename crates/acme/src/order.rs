@@ -19,7 +19,7 @@ use crate::jws::{self, AccountKey, Signer};
 
 /// How often a request is sent again after a `badNonce` answer (RFC 8555 section 6.5). The fourth
 /// `badNonce` ends the order.
-const BAD_NONCE_RETRIES: u8 = 3;
+pub(crate) const BAD_NONCE_RETRIES: u8 = 3;
 
 /// The longest wait that a `Retry-After` asks for inside one order. A longer one counts as this.
 const MAX_POLL_WAIT: Duration = Duration::from_secs(60);
@@ -33,10 +33,10 @@ const POLL_WAITS: [Duration; 4] = [
 ];
 
 /// The problem type of an answer that refuses a nonce.
-const BAD_NONCE: &str = "urn:ietf:params:acme:error:badNonce";
+pub(crate) const BAD_NONCE: &str = "urn:ietf:params:acme:error:badNonce";
 
 /// The problem type of a key that has no account yet (RFC 8555 section 7.3.1).
-const ACCOUNT_DOES_NOT_EXIST: &str = "urn:ietf:params:acme:error:accountDoesNotExist";
+pub(crate) const ACCOUNT_DOES_NOT_EXIST: &str = "urn:ietf:params:acme:error:accountDoesNotExist";
 
 /// The challenge this node answers.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -293,6 +293,23 @@ struct ProblemDocument {
     kind: Option<String>,
     #[serde(default)]
     detail: Option<String>,
+}
+
+/// The problem of an answer that is not a success, at `step` (RFC 8555 section 6.7). A body that is
+/// not a problem document gives the HTTP status as the type.
+pub(crate) fn problem_of(step: &'static str, answer: &Answer) -> Problem {
+    let document: Option<ProblemDocument> = serde_json::from_slice(&answer.body).ok();
+    Problem {
+        step,
+        kind: document
+            .as_ref()
+            .and_then(|document| document.kind.clone())
+            .unwrap_or_else(|| format!("http:{}", answer.status)),
+        detail: document
+            .and_then(|document| document.detail)
+            .unwrap_or_default(),
+        retry_after: answer.retry_after,
+    }
 }
 
 /// Where the machine is, and what the next answer is for.

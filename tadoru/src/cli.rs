@@ -176,6 +176,16 @@ pub enum BlockingCommand {
     Status,
 }
 
+/// What an ACME command asks for.
+#[derive(Debug, Clone, clap::Subcommand)]
+pub enum AcmeCommand {
+    /// Replace the key of the account at the ACME authority with a new one.
+    ///
+    /// It needs the server stopped, because the server's renewal task is the one writer of the
+    /// account. It asks the authority of `acme_directory` in the configuration that is running.
+    RotateAccountKey,
+}
+
 /// What a cache command asks for.
 #[derive(Debug, Clone, clap::Subcommand)]
 pub enum CacheCommand {
@@ -1089,6 +1099,76 @@ fn blocking_online(
 /// machine. With no server answering, `flush --all` deletes the snapshot on disk under the state
 /// root's lock, which is the cold start that command asks for. Every other form is refused, because
 /// no cache is in memory (`06-advanced-cache/04-cache-api.md`).
+/// Run an ACME command. The one there is needs the server stopped
+/// (`08-encrypted-transports/06-acme.md`).
+pub fn acme(command: AcmeCommand, roots: &Roots) -> std::process::ExitCode {
+    let outcome = match command {
+        AcmeCommand::RotateAccountKey => rotate_account_key(roots),
+    };
+    match outcome {
+        Ok(()) => std::process::ExitCode::SUCCESS,
+        Err(problem) => {
+            eprintln!("tadoru acme: {problem}");
+            std::process::ExitCode::FAILURE
+        }
+    }
+}
+
+/// What an ACME command says when something holds the state root.
+const ACME_WAY_OUT: &str = "Stop the server, run this again, and start the server afterwards. \
+                            The server's renewal task writes the account, so the two cannot run \
+                            together";
+
+/// Rotate the account key of the authority that the running configuration names, under the
+/// state root's lock.
+fn rotate_account_key(roots: &Roots) -> Result<(), String> {
+    let _claim = claim(roots, ACME_WAY_OUT)?;
+    let node = running_node(roots)?;
+    let Some(entries) = node.acme() else {
+        return Err(String::from(
+            "node.toml names no acme_names, so this server has no ACME account to rotate",
+        ));
+    };
+    let trust = crate::trust_store::TrustStore::load();
+    let client = acme::client::Client::new(trust.roots(), env!("CARGO_PKG_VERSION"));
+    let store = acme::store::Store::new(&roots.state.path);
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .map_err(|error| format!("this needs a runtime to reach the authority: {error}"))?;
+    match runtime.block_on(acme::rotate::rotate(&client, &store, entries.directory())) {
+        Ok(acme::rotate::Rotated::Rotated { account }) => {
+            println!("the account {account} has a new key, and the old one no longer signs for it");
+            Ok(())
+        }
+        Ok(acme::rotate::Rotated::Finished { account }) => {
+            println!(
+                "a rotation that stopped in the middle had reached the authority. The account \
+                 {account} keeps the key it made, and no new one was made"
+            );
+            Ok(())
+        }
+        Err(error) => Err(error.to_string()),
+    }
+}
+
+/// The `node.toml` of the running configuration: the active generation's, or the file in the
+/// config root where no generation exists yet.
+fn running_node(roots: &Roots) -> Result<config::Node, String> {
+    let manager = open(roots)?;
+    let file = roots.config.path.join(config::node::FILE);
+    match running_bytes(&manager, config::node::FILE)? {
+        Some(bytes) => {
+            let text = String::from_utf8(bytes)
+                .map_err(|_| String::from("the configuration that is running is not text"))?;
+            let raw: config::raw::Node =
+                toml::from_str(&text).map_err(|error| format!("{}: {error}", file.display()))?;
+            config::Node::validate(raw, &file).map_err(|error| error.to_string())
+        }
+        None => config::Node::read(&file).map_err(|error| error.to_string()),
+    }
+}
+
 pub fn cache(command: CacheCommand, roots: &Roots) -> std::process::ExitCode {
     let outcome = match answering(roots) {
         Ok(Some(server)) => cache_online(&server, command),
@@ -6213,5 +6293,20 @@ mod tests {
         assert!(cache_offline(&roots, &show).is_err());
         cache_offline(&roots, &all).expect("the lock is free");
         assert!(!file.exists());
+    }
+
+    /// A rotation of the ACME account key is refused while something holds the state root, and
+    /// the message says to stop the server. With the root free, a configuration that names no
+    /// ACME entries is refused before any request.
+    #[test]
+    fn a_key_rotation_needs_the_root_and_an_acme_source() {
+        let (_dir, roots) = adopted();
+        let held = Owner::take(&roots.state.path).unwrap();
+        let problem = rotate_account_key(&roots).expect_err("it is held");
+        assert!(problem.contains("Stop the server"), "{problem}");
+        drop(held);
+
+        let problem = rotate_account_key(&roots).expect_err("no ACME entries");
+        assert!(problem.contains("names no acme_names"), "{problem}");
     }
 }
