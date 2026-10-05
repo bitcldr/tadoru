@@ -117,7 +117,9 @@ fn version_1(input: &[u8], carrier: Carrier) -> Result<Read, Refusal> {
     if input[..checked] != PREFIX[..checked] {
         return Err(Refusal::Missing("the line does not start with PROXY"));
     }
-    if carrier == Carrier::Datagram {
+    // Only a whole prefix makes it a version 1 header, so a datagram that breaks the prefix later
+    // is missing a header, the same as when it is read whole. Found by the fuzz target.
+    if carrier == Carrier::Datagram && input.len() >= PREFIX.len() {
         return Err(Refusal::Unsupported("version 1 has no form for UDP"));
     }
     // The line ends at the first line feed, wherever the input ends, so octets after it never
@@ -661,6 +663,24 @@ mod tests {
                 .unwrap_err()
                 .label(),
             "malformed"
+        );
+    }
+
+    /// A datagram is a version 1 header only once its whole prefix is there, so the refusal of a
+    /// datagram does not depend on how many octets the reader saw.
+    #[test]
+    fn a_datagram_is_version_1_only_with_the_whole_prefix() {
+        assert_eq!(
+            read(b"P", Carrier::Datagram),
+            Ok(Read::Incomplete { more: 1 })
+        );
+        assert_eq!(
+            read(b"P\xffe", Carrier::Datagram).unwrap_err().label(),
+            "missing"
+        );
+        assert_eq!(
+            read(b"PROXY ", Carrier::Datagram).unwrap_err().label(),
+            "unsupported"
         );
     }
 
