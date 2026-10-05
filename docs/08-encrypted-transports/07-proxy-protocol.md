@@ -343,7 +343,10 @@ signature gives a message with 0x0A51 answers and no question. `PROXY ` gives op
 is unassigned.
 
 The server does not read such a header. The check only stops a FORMERR answer to a load balancer
-that is missing from the list. The counter tells the operator why a client behind it gets
+that is missing from the list. On TCP the listener reads the first octets with `peek`, so they stay
+in the socket for the DNS reader, and a first octet that starts neither form answers at once. A
+client that sends nothing is closed at the idle timeout there, as the connection loop would close
+it. The counter tells the operator why a client behind it gets
 nothing. Over TLS the check is not needed, because the handshake fails on the first octet.
 
 ### TCP and TLS
@@ -612,7 +615,7 @@ judged as itself.
       `missing`. A listed source that sends nothing is closed at 10 seconds. A load balancer with
       20 clients is not refused by the per-client cap. One IPv4 client named as `192.0.2.1` and
       as `::ffff:192.0.2.1` gets one client, with and without a subnet claim.
-- [ ] The check for a header from an unlisted source, on TCP and UDP. A test holds that each one
+- [x] The check for a header from an unlisted source, on TCP and UDP. A test holds that each one
       is dropped and counted under `untrusted`.
 - [x] The UDP worker: a header per datagram, the larger buffer, and the answer to the peer with
       no header. Tests: a version 2 `DGRAM` header gets an answer. A version 1 header and a

@@ -231,8 +231,10 @@ fn bind(address: SocketAddr, share_address: bool) -> io::Result<std::net::UdpSoc
 ///
 /// From a listed source the datagram must start with a header, which takes `Carrier::Datagram`:
 /// a version 1 header and a version 2 header for `STREAM` are refused. The answer goes back to the
-/// peer, the load balancer, with no header, because the load balancer knows its client. An answer
-/// to bad data from a load balancer helps nobody, so a refused header is dropped with no answer.
+/// peer, the load balancer, with no header, because the load balancer knows its client. From any
+/// other source a datagram that starts with a header is dropped and counted under `untrusted`, so
+/// a load balancer missing from the list gets no FORMERR back. An answer to bad data from a load
+/// balancer helps nobody, so a refused header is dropped with no answer too.
 fn unwrap_relay<'a>(
     datagram: &'a [u8],
     client: SocketAddr,
@@ -241,6 +243,11 @@ fn unwrap_relay<'a>(
     use metrics::counter;
     use pipeline::telemetry;
     if !service.expects_proxy_header(client.ip()) {
+        if crate::proxy::start(datagram) == crate::proxy::Start::Header {
+            debug!(%client, "dropped a datagram: a PROXY header from a source outside the list");
+            counter!(telemetry::PROXY_HEADER_FAILURES, "reason" => "untrusted").increment(1);
+            return None;
+        }
         return Some((datagram, crate::tcp::Relayed::default()));
     }
     let refused = match crate::proxy::read(datagram, crate::proxy::Carrier::Datagram) {
@@ -801,6 +808,33 @@ mod tests {
                     pipeline::telemetry::PROXY_HEADER_FAILURES,
                     "reason",
                     "missing"
+                ),
+                1
+            );
+        }
+
+        /// A datagram that starts with a header, from a source outside the list, is dropped and
+        /// counted under `untrusted`. A plain query from that source is answered.
+        #[test]
+        fn a_header_from_an_unlisted_source_is_dropped() {
+            let tally = counted(async {
+                let (socket, address, _running) = worker_with(served(false)).await;
+                assert!(
+                    ask(
+                        &socket,
+                        address,
+                        &proxy_v2(client(), Carrier::Datagram, b"")
+                    )
+                    .await
+                    .is_none()
+                );
+                assert!(ask(&socket, address, b"").await.is_some(), "plain DNS");
+            });
+            assert_eq!(
+                tally.of(
+                    pipeline::telemetry::PROXY_HEADER_FAILURES,
+                    "reason",
+                    "untrusted"
                 ),
                 1
             );
