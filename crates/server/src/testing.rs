@@ -237,3 +237,82 @@ impl metrics::Recorder for Tally {
         metrics::Histogram::noop()
     }
 }
+
+/// A PROXY header of version 1, the text form, as a load balancer writes it (section 2.1 of the
+/// text of HAProxy). `Header::Local` is the `UNKNOWN` line. Both addresses of a `Header::Proxied`
+/// must be of one family, because the line names one protocol for both.
+pub(crate) fn proxy_v1(header: crate::proxy::Header) -> Vec<u8> {
+    match header {
+        crate::proxy::Header::Local => b"PROXY UNKNOWN\r\n".to_vec(),
+        crate::proxy::Header::Proxied {
+            source,
+            destination,
+        } => {
+            let protocol = match (source, destination) {
+                (std::net::SocketAddr::V4(_), std::net::SocketAddr::V4(_)) => "TCP4",
+                (std::net::SocketAddr::V6(_), std::net::SocketAddr::V6(_)) => "TCP6",
+                _ => panic!("a version 1 header names one family for both addresses"),
+            };
+            format!(
+                "PROXY {protocol} {} {} {} {}\r\n",
+                source.ip(),
+                destination.ip(),
+                source.port(),
+                destination.port()
+            )
+            .into_bytes()
+        }
+    }
+}
+
+/// A PROXY header of version 2, the binary form, as a load balancer writes it (section 2.2).
+/// `Header::Local` is the `LOCAL` command with no address block. `tlvs` goes after the address
+/// block as it is, so a test can write entries of either shape, good or broken.
+pub(crate) fn proxy_v2(
+    header: crate::proxy::Header,
+    carrier: crate::proxy::Carrier,
+    tlvs: &[u8],
+) -> Vec<u8> {
+    let mut out = vec![
+        0x0D, 0x0A, 0x0D, 0x0A, 0x00, 0x0D, 0x0A, 0x51, 0x55, 0x49, 0x54, 0x0A,
+    ];
+    let mut body = Vec::new();
+    match header {
+        crate::proxy::Header::Local => {
+            out.extend([0x20, 0x00]);
+        }
+        crate::proxy::Header::Proxied {
+            source,
+            destination,
+        } => {
+            let transport = match carrier {
+                crate::proxy::Carrier::Stream => 1,
+                crate::proxy::Carrier::Datagram => 2,
+            };
+            let family = match (source.ip(), destination.ip()) {
+                (std::net::IpAddr::V4(from), std::net::IpAddr::V4(to)) => {
+                    body.extend(from.octets());
+                    body.extend(to.octets());
+                    1
+                }
+                (std::net::IpAddr::V6(from), std::net::IpAddr::V6(to)) => {
+                    body.extend(from.octets());
+                    body.extend(to.octets());
+                    2
+                }
+                _ => panic!("a version 2 header names one family for both addresses"),
+            };
+            body.extend(source.port().to_be_bytes());
+            body.extend(destination.port().to_be_bytes());
+            out.extend([0x21, family << 4 | transport]);
+        }
+    }
+    body.extend(tlvs);
+    out.extend(
+        u16::try_from(body.len())
+            .expect("a test header fits its length field")
+            .to_be_bytes(),
+    );
+    out.extend(body);
+    out
+}
