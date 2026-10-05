@@ -1,0 +1,46 @@
+# The crates
+
+The Tadoru workspace has 13 crates and one binary, and each one has one job. The binary, `tadoru`, wires the crates
+together. This page says what each crate holds.
+
+The direction of dependencies is a rule. A crate that parses or decides, such as `dns-proto`,
+depends on no crate that reads a socket or a file. That keeps the protocol code testable with
+plain bytes.
+
+## The crates
+
+| Crate                      | Holds                                                                                    |
+| -------------------------- | ---------------------------------------------------------------------------------------- |
+| `crates/dns-proto`         | The DNS wire format. No input or output, no async, and it never panics on network input  |
+| `crates/core`              | Shared types: cache keys, secrets, and password and token hashing                        |
+| `crates/cache`             | The bounded in-memory cache, sharded and synchronous                                     |
+| `crates/blocklist`         | Compiles lists, entries and pattern rules into what a query is tested against. Pure      |
+| `crates/blocklist-sources` | Fetches a source and keeps the sets current: HTTPS, files and the timer                  |
+| `crates/zone`              | The authoritative engine. It compiles a master file, then answers from it. Pure          |
+| `crates/resolver`          | The upstream client, retries and failover, the walk from the root, and DNSSEC validation |
+| `crates/config`            | The configuration manager: files, revisions, the watcher and the write path              |
+| `crates/state`             | The SQLite stores, and backup and restore                                                |
+| `crates/pipeline`          | The request pipeline that every transport shares                                         |
+| `crates/server`            | The transport adapters: UDP, TCP, DNS over TLS, DNS over HTTPS and DNS over QUIC         |
+| `crates/acme`              | The certificate client: orders, challenges and renewal                                   |
+| `crates/api`               | The management API. It turns requests into commands and writes nothing itself            |
+| `tadoru`                   | The binary. It wires the crates together, runs, and carries the command line             |
+
+A pure crate does no input or output. It takes values in and gives values back.
+
+## What comes from a library
+
+All protocol logic is written in this repository. That covers the DNS wire codec, the resolver,
+the cache, the zone engine, DNSSEC validation and the blocking engine.
+
+Proven libraries carry the rest. tokio runs the async work, rustls does TLS, quinn does QUIC, and
+hyper and axum serve HTTP. ring and RustCrypto give the cryptographic primitives. SQLite holds the
+state and the query log.
+
+## Who writes what
+
+One crate, `crates/config`, writes the configuration files. The API never writes a configuration file itself.
+A secret never lives in a configuration file.
+
+[install.md](install.md) says where each file lands. [backup.md](backup.md) says which files an
+archive holds.
