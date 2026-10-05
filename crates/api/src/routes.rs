@@ -147,6 +147,33 @@ pub struct Health {
     /// certificate files and no ACME names.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub certificates: Vec<CertificateHealth>,
+    /// The encrypted endpoints this node names to a client that asks plain DNS for
+    /// `_dns.resolver.arpa`, and why it names none where it does not
+    /// (`08-encrypted-transports/08-discovery-of-designated-resolvers.md`). Absent where
+    /// `node.toml` names no `tls_server_name`, or turns `advertise_encrypted` off.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub discovery: Option<DiscoveryHealth>,
+}
+
+/// What a client that asks for the encrypted endpoints of this node is told.
+///
+/// The answer names the encrypted listeners on one plain address: the one address that the local
+/// zones of the node give `tls_server_name`. A dashboard alerts on `ok` going false.
+#[derive(Debug, Serialize, utoipa::ToSchema)]
+pub struct DiscoveryHealth {
+    /// Whether `problems` is empty.
+    pub ok: bool,
+    /// `tls_server_name`.
+    pub name: String,
+    /// The addresses that the local zones of this node give the name.
+    pub local_answer: Vec<String>,
+    /// The plain address whose encrypted listeners the answer names. Empty where the answer names
+    /// none.
+    pub sets: Vec<String>,
+    /// Why an address, a listener or the whole answer is not named, one sentence each. Absent
+    /// where every encrypted listener on a plain address is named.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub problems: Vec<String>,
 }
 
 /// One certificate that the encrypted listeners serve, or wait for.
@@ -454,6 +481,10 @@ async fn health(State(state): State<ApiState>) -> axum::response::Response {
                         .map(|report| certificate_health(report, wall))
                         .collect()
                 }),
+            discovery: state
+                .discovery
+                .as_ref()
+                .and_then(|report| discovery_health(&report.load())),
             blocking_disabled: {
                 // One reading of the clock for the test and for the body. Two readings let a
                 // disable expire between them, which put `state: "on"` inside a field that is
@@ -464,6 +495,23 @@ async fn health(State(state): State<ApiState>) -> axum::response::Response {
             },
         }),
     )
+}
+
+/// The `discovery` object, or `None` where the node names no host.
+fn discovery_health(report: &tadoru_core::DiscoveryReport) -> Option<DiscoveryHealth> {
+    let strings = |addresses: &[std::net::IpAddr]| {
+        addresses
+            .iter()
+            .map(ToString::to_string)
+            .collect::<Vec<_>>()
+    };
+    Some(DiscoveryHealth {
+        ok: report.problems.is_empty(),
+        name: report.name.clone()?,
+        local_answer: strings(&report.local_answer),
+        sets: strings(&report.sets),
+        problems: report.problems.clone(),
+    })
 }
 
 /// One entry of the `certificates` list, judged at `now`.
@@ -4932,6 +4980,40 @@ mod tests {
     /// The DNSSEC part of the health answer names each route once, and it says nothing where every
     /// route answered with the signatures.
     ///
+    /// The `discovery` object is absent where the node names no host, says `ok` with no
+    /// `problems` where every listener is named, and names each problem otherwise.
+    #[test]
+    fn the_discovery_health_names_its_problems() {
+        assert!(discovery_health(&tadoru_core::DiscoveryReport::default()).is_none());
+        let address: std::net::IpAddr = "192.168.1.2".parse().expect("an address");
+        let named = tadoru_core::DiscoveryReport {
+            name: Some(String::from("dns.home.arpa")),
+            local_answer: vec![address],
+            sets: vec![address],
+            problems: Vec::new(),
+        };
+        assert_eq!(
+            serde_json::to_value(discovery_health(&named)).expect("a value"),
+            serde_json::json!({
+                "ok": true,
+                "name": "dns.home.arpa",
+                "local_answer": ["192.168.1.2"],
+                "sets": ["192.168.1.2"],
+            })
+        );
+        let none = tadoru_core::DiscoveryReport {
+            sets: Vec::new(),
+            problems: vec![String::from(
+                "the local zones answer dns.home.arpa with no address",
+            )],
+            ..named
+        };
+        let body = serde_json::to_value(discovery_health(&none)).expect("a value");
+        assert_eq!(body["ok"], false);
+        assert_eq!(body["sets"], serde_json::json!([]));
+        assert_eq!(body["problems"].as_array().map(Vec::len), Some(1));
+    }
+
     /// A dashboard alerts on a field appearing, so an empty list must not be in the answer. The
     /// value is tested rather than the route, because the state a test router carries has no probe
     /// behind it.

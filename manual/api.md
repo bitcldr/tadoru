@@ -1862,6 +1862,23 @@ How much the store of zone cuts holds.
 | `bytes` | integer | yes |  |
 | `cuts` | integer | yes |  |
 
+<a id="schema-discoveryhealth"></a>
+
+### DiscoveryHealth
+
+What a client that asks for the encrypted endpoints of this node is told.
+
+The answer names the encrypted listeners on one plain address: the one address that the local
+zones of the node give `tls_server_name`. A dashboard alerts on `ok` going false.
+
+| Field | Type | Required | Description |
+| --- | --- | --- | --- |
+| `local_answer` | array of string | yes | The addresses that the local zones of this node give the name. |
+| `name` | string | yes | `tls_server_name`. |
+| `ok` | boolean | yes | Whether `problems` is empty. |
+| `problems` | array of string | no | Why an address, a listener or the whole answer is not named, one sentence each. Absent where every encrypted listener on a plain address is named. |
+| `sets` | array of string | yes | The plain address whose encrypted listeners the answer names. Empty where the answer names none. |
+
 <a id="schema-dnssechealth"></a>
 
 ### DnssecHealth
@@ -1970,6 +1987,7 @@ Whether the server is answering, and what it is answering with.
 | `blocking_disabled` | [`BlockingState`](#schema-blockingstate) | no |  |
 | `certificates` | array of [`CertificateHealth`](#schema-certificatehealth) | no | Each certificate that the encrypted listeners serve, or wait for. Absent where `node.toml` names no certificate files and no ACME names. |
 | `clock` | [`ClockHealth`](#schema-clockhealth) | no |  |
+| `discovery` | [`DiscoveryHealth`](#schema-discoveryhealth) | no |  |
 | `dnssec` | [`DnssecHealth`](#schema-dnssechealth) | no |  |
 | `last_failure` | [`Failure`](#schema-failure) | no |  |
 | `listen` | array of string | yes | The addresses this node answers DNS on. |

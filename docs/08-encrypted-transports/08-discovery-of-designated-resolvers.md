@@ -561,8 +561,9 @@ apply, and the client does not upgrade. That is harmless, and nothing here detec
       NODATA, and so does a rule for the A type alone. A blocklist refresh that adds the name
       changes the next answer. A source in `http_trust` gets the DoT record and no DoH record.
       A source in `proxy_protocol_from` gets NODATA (needs files 02 and 07).
-- [ ] The health entry with the three parts of the certificate report, and the counter
-      `dns_designation_answers_total`. It names each set and record that the local answer dropped,
+- [x] The health entry, the `discovery` object of `GET /api/health`, and the counter
+      `dns_designation_answers_total`. The three parts of the certificate report join the object
+      with the certificate task. It names each set and record that the local answer dropped,
       with the reason. It also names a local answer that is not exactly one address with a set, and
       a path that gives no DoH record.
 - [ ] `manual/encrypted-dns.md` gains a section on discovery. It says what the three upgrade kinds
