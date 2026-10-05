@@ -760,7 +760,7 @@ after. It brings wildcard names and the client name of `01-dot.md`.
       problem types an operator meets.
       The page names the "Rate Limits" page of letsencrypt.org rather than linking it. Its URL
       holds `docs`, which `tadoru/tests/manual.rs` refuses in every page.
-- [ ] `docs/00-project/05-storage-layout.md`: the layout of `pki/acme/`, and the ACME task in the
+- [x] `docs/00-project/05-storage-layout.md`: the layout of `pki/acme/`, and the ACME task in the
       table of write ownership.
 - [ ] `docs/00-project/03-rfc-index.md`: RFC 8555 moves to `partial`, because DNS-01 waits for
       phase 09. RFC 8737, RFC 9773, RFC 7515, RFC 7638 and RFC 2986 gain rows.
