@@ -9,6 +9,7 @@ mod cache_routes;
 mod certificates;
 mod cli;
 mod clock;
+mod designation;
 mod listeners;
 mod negative;
 mod renewal;
@@ -1500,6 +1501,9 @@ fn build_settings(snapshot: &config::Snapshot, walking: &Walking) -> pipeline::S
         // (`08-encrypted-transports/07-proxy-protocol.md`).
         http_trust: snapshot.node.http_trust().to_vec(),
         http_client_header: Box::from(snapshot.node.http_client_header()),
+        // The encrypted endpoints this node names at `_dns.resolver.arpa`, from its listeners
+        // (`08-encrypted-transports/08-discovery-of-designated-resolvers.md`).
+        designation: designation::of(&snapshot.node),
     }
 }
 
