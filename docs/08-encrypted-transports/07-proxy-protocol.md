@@ -591,7 +591,7 @@ judged as itself.
       adds the sender to `http_trust`. The request gets a reset, without a header and with one.
 - [ ] The same test runs behind a PROXY header that names the sender (needs the header read of
       the DoH listener task).
-- [ ] `Relays::UnixSocket` and the header name in `Settings`. Tests: a request on `doh.sock`
+- [x] `Relays::UnixSocket` and the header name in `Settings`. Tests: a request on `doh.sock`
       gets its answer while `proxy_protocol_from` holds `127.0.0.1`, and after a revision adds
       it. A paused POST, then a revision that changes only `http_client_header`, gets a reset
       on `https_listen` and on `doh.sock`. A header name in other case still matches.
