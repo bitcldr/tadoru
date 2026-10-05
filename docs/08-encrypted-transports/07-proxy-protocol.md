@@ -567,9 +567,11 @@ judged as itself.
       that has a plain connection open, and its next query closes the connection.
 - [ ] A revision removes the load balancer during the header read, and the connection closes
       before the first query (needs the header read of the TCP task).
-- [ ] The trust check at the boundaries of a read. Tests hold a pause at each point and land a
+- [x] The trust check at the boundaries of a read. Tests hold a pause at each point and land a
       revision there: during the read of a TCP message, during the body of an HTTP/2 POST, and
-      between the transport check and `handle`. Each refused query gets no answer.
+      between the transport check and `handle`. Each refused query gets no answer. The last
+      point is a context that the transport built under the old policy, which reaches `handle`
+      after the revision, and the tests of `handle` hold it.
 - [x] The drain of `Response::Close`. One HTTP/2 connection holds stream A, admitted and waiting
       on an upstream, and stream B, paused in its body. A revision removes the sender. B gets a
       reset, A gets its answer, and the connection then closes. The same test runs on TCP with
