@@ -46,6 +46,15 @@ pub enum Endpoint {
 }
 
 impl Endpoint {
+    /// The name of the transport, for a sentence of the health report.
+    pub const fn word(self) -> &'static str {
+        match self {
+            Self::Dot => "DoT",
+            Self::Doh => "DoH",
+            Self::Doq => "DoQ",
+        }
+    }
+
     /// SvcPriority: lower is preferred (RFC 9460 section 2.4.1).
     const fn priority(self) -> u16 {
         match self {

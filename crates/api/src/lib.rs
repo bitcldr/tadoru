@@ -108,6 +108,11 @@ pub struct ApiState {
     /// each revision and each hourly read (`08-encrypted-transports/01-dot.md`). `None` where the
     /// state is built by hand, and then the `certificates` list is absent.
     pub certificates: Option<Arc<arc_swap::ArcSwap<Vec<tadoru_core::CertificateReport>>>>,
+    /// What the last commit knows about discovery: the encrypted endpoints this node names at
+    /// `_dns.resolver.arpa`, and why it names none where it does not
+    /// (`08-encrypted-transports/08-discovery-of-designated-resolvers.md`). `None` where the state
+    /// is built by hand, and then the `discovery` object is absent.
+    pub discovery: Option<Arc<arc_swap::ArcSwap<tadoru_core::DiscoveryReport>>>,
 }
 
 /// The two things a report about blocking reads, both without a lock.
@@ -645,6 +650,7 @@ pub(crate) mod testing {
             lifted: Arc::default(),
             anchors: None,
             certificates: None,
+            discovery: None,
         };
         (dir, state, manager, token)
     }
@@ -800,6 +806,7 @@ pub(crate) mod testing {
             lifted: Arc::default(),
             anchors: None,
             certificates: None,
+            discovery: None,
         };
         (dir, state, manager, whole.expose().to_string(), writer)
     }

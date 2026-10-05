@@ -632,6 +632,7 @@ fn start(args: &Args) -> Result<(), Box<dyn std::error::Error>> {
         signatures: Arc::clone(&signatures),
         runtime: runtime.handle().clone(),
         renewal: renewal::Renewal::new(&roots.state.path),
+        discovery: Arc::default(),
     });
 
     // Finish what the last run left half done, before anything else writes.
@@ -917,6 +918,7 @@ fn start(args: &Args) -> Result<(), Box<dyn std::error::Error>> {
             lifted: &lifted,
             anchors: &anchor_report,
             certificates: listeners.certificate_report(),
+            discovery: Arc::clone(&reload.discovery),
         },
         &roots.runtime.path,
         stopping,
@@ -1631,6 +1633,9 @@ struct Reload {
     metrics: std::sync::OnceLock<SocketAddr>,
     /// The ACME renewal task, which each commit wakes.
     renewal: renewal::Renewal,
+    /// The discovery part of the health report, which each commit writes
+    /// (`08-encrypted-transports/08-discovery-of-designated-resolvers.md`).
+    discovery: Arc<arc_swap::ArcSwap<tadoru_core::DiscoveryReport>>,
 }
 
 impl Reload {
@@ -1708,6 +1713,10 @@ impl Reload {
     /// tasks.
     fn commit(&self, snapshot: &config::Snapshot) {
         let settings = &snapshot.server;
+
+        // What the health report says about discovery, for the revision this commit serves.
+        self.discovery
+            .store(Arc::new(designation::built(snapshot).1));
 
         // The log's privacy first, before anything else reads the new generation. A query
         // that started under the old policy carries what that policy allowed, and it can
@@ -1852,6 +1861,8 @@ struct Serving<'a> {
     anchors: &'a Arc<arc_swap::ArcSwap<tadoru_core::AnchorReport>>,
     /// What the listener set knows about the TLS certificate, for the health report.
     certificates: Arc<arc_swap::ArcSwap<Vec<tadoru_core::CertificateReport>>>,
+    /// What each commit knows about discovery, for the health report.
+    discovery: Arc<arc_swap::ArcSwap<tadoru_core::DiscoveryReport>>,
 }
 
 async fn run(
@@ -1874,6 +1885,7 @@ async fn run(
         lifted,
         anchors,
         certificates,
+        discovery,
     } = serving;
     let snapshot = live.snapshot();
     let listen = snapshot
@@ -1962,6 +1974,7 @@ async fn run(
         lifted: Arc::clone(lifted),
         anchors: Some(Arc::clone(anchors)),
         certificates: Some(certificates),
+        discovery: Some(discovery),
     };
     // Outside the refresh-task block below, because the switch exists whether or not anything
     // is keeping a list current.
@@ -2595,6 +2608,7 @@ mod tests {
             signatures: Arc::default(),
             runtime: runtime.handle().clone(),
             renewal: renewal::Renewal::new(config_root),
+            discovery: Arc::default(),
         }
     }
 
