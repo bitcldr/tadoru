@@ -749,8 +749,11 @@ after. It brings wildcard names and the client name of `01-dot.md`.
 - [x] The health states and the two metrics. The task reports each order and its next planned
       attempt through `task::Event`, and the binary turns the events into the health report and the
       metrics, so `acme` depends on no metrics crate.
-- [ ] A test against Pebble, the test authority of Let's Encrypt, ignored unless `TADORU_PEBBLE`
-      names its directory. It issues with both challenges.
+- [x] A test against Pebble, the test authority of Let's Encrypt, ignored unless `TADORU_PEBBLE`
+      names its directory. It issues with both challenges. It ran against Pebble 2.10.1, built with
+      `go install` rather than the container of the plan, because no container runtime runs on
+      the machine that wrote it. `TADORU_PEBBLE_CA` came with it, because Pebble serves HTTPS with
+      a certificate of its own authority.
 - [ ] `manual/encrypted-dns.md` gains an ACME section: the entries, staging first, the router
       forwards of port 80 and 443, the limits link, and the cluster note. `manual/backup.md` says
       that ACME makes a passphrase necessary. `manual/troubleshooting.md` gains the refusals and the
@@ -789,12 +792,29 @@ cargo +nightly fuzz run certificate_read fuzz/corpus/certificate_read fuzz/seeds
 cargo +nightly fuzz run order_step fuzz/corpus/order_step fuzz/seeds/order_step
 ```
 
-**Against Pebble.** Pebble runs in a container and accepts both challenges.
+**Against Pebble.** Pebble checks both challenges on the loopback address. Its DNS helper,
+`pebble-challtestsrv`, answers every name with 127.0.0.1, so the test needs no real name. The test
+answers HTTP-01 on port 5002 and TLS-ALPN-01 on port 5001, the ports of the test configuration of
+Pebble. `TADORU_PEBBLE_CA` names the authority that signed the HTTPS certificate of Pebble. The
+test records each request of the authority, so a test passes only where Pebble reached both
+responders. Start the two servers in the Pebble source, where the configuration and the
+certificate are, and run the test in this repository:
 
 ```bash
-docker run -p 14000:14000 ghcr.io/letsencrypt/pebble
-TADORU_PEBBLE=https://localhost:14000/dir cargo test -p acme -- --ignored pebble
+go install github.com/letsencrypt/pebble/v2/cmd/pebble@latest
+go install github.com/letsencrypt/pebble/v2/cmd/pebble-challtestsrv@latest
+cd /path/to/pebble
+pebble-challtestsrv -defaultIPv4 127.0.0.1 -defaultIPv6 "" -dnsserver 127.0.0.1:8053 \
+  -http01 "" -https01 "" -tlsalpn01 "" -doh "" &
+PEBBLE_VA_NOSLEEP=1 pebble -config test/config/pebble-config.json -dnsserver 127.0.0.1:8053 &
+cd /path/to/tadoru
+TADORU_PEBBLE=https://localhost:14000/dir \
+  TADORU_PEBBLE_CA=/path/to/pebble/test/certs/pebble.minica.pem \
+  cargo test -p acme --test pebble -- --ignored
 ```
+
+The DNS helper turns off its own challenge servers, because the test serves the challenges on
+those ports.
 
 **Live.** With `acme_directory = "letsencrypt-staging"`, the health report reads `ok` after the
 first order. `openssl s_client -connect dns.example.net:853` shows the staging issuer. Then the
