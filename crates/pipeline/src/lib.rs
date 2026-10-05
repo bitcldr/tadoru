@@ -1500,6 +1500,40 @@ impl DnsService {
             .any(|range| range.contains(peer))
     }
 
+    /// Admit one connection that the load balancer at `peer` relays for `client`, from one load of
+    /// the policy: `None` where `peer` is no longer in `proxy_protocol_from`, or `client` is at its
+    /// connection cap (`08-encrypted-transports/07-proxy-protocol.md`).
+    ///
+    /// One load, so a revision that removes the load balancer cannot land between the check and the
+    /// charge. A charge counts against the client's minute even after its permit drops, and a
+    /// relay this server no longer trusts must not spend it. Found by review.
+    pub fn admit_relayed_connection(
+        &self,
+        peer: std::net::IpAddr,
+        client: std::net::IpAddr,
+    ) -> Option<rate::Permit> {
+        let policy = self.policy.load();
+        let peer = peer.to_canonical();
+        if !policy
+            .settings
+            .proxy_protocol_from
+            .iter()
+            .any(|range| range.contains(peer))
+        {
+            return None;
+        }
+        match self
+            .rates
+            .open_connection(client, &policy.settings.rates, Instant::now())
+        {
+            Ok(permit) => Some(permit),
+            Err(over) => {
+                note_limited(over);
+                None
+            }
+        }
+    }
+
     /// Read the compiled blocklists from this pointer.
     ///
     /// The refresh task owns the other end of it. A server with no task, which is every test
@@ -7642,6 +7676,50 @@ mod tests {
         assert!(!service.admits_connection(client));
         drop(permit);
         assert!(service.admits_connection(client));
+    }
+
+    /// A relayed connection is charged to the client its header names, and only while the load
+    /// balancer is listed. A relay that a revision removed spends nothing of the client's budget.
+    #[test]
+    fn a_relayed_connection_is_charged_to_its_client_while_listed() {
+        let service = service();
+        let balancer: std::net::IpAddr = "192.0.2.10".parse().unwrap();
+        let client: std::net::IpAddr = "198.51.100.7".parse().unwrap();
+        service.reload(
+            1,
+            Settings {
+                rates: tadoru_core::RateLimits::off().with_connections(1),
+                ..settings()
+            },
+        );
+        assert!(
+            service.admit_relayed_connection(balancer, client).is_none(),
+            "unlisted"
+        );
+        assert!(
+            service.admits_connection(client),
+            "the unlisted relay spent the budget"
+        );
+        service.reload(
+            2,
+            Settings {
+                rates: tadoru_core::RateLimits::off().with_connections(1),
+                proxy_protocol_from: vec![tadoru_core::IpNet::parse("192.0.2.10").unwrap()],
+                ..settings()
+            },
+        );
+        let permit = service
+            .admit_relayed_connection(balancer, client)
+            .expect("listed");
+        assert!(
+            !service.admits_connection(client),
+            "the client was not charged"
+        );
+        assert!(
+            service.admits_connection(balancer),
+            "the balancer was charged"
+        );
+        drop(permit);
     }
 
     /// The list of load balancers comes from the policy that runs now, so a revision that adds a

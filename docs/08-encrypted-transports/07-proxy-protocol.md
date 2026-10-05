@@ -606,7 +606,7 @@ judged as itself.
       send `::192.0.2.1` through each header: the PROXY
       connection closes as `unsupported`, and the HTTP request gets 400. A native IPv6 client,
       `::` and `::1` pass through each header unchanged.
-- [ ] The TCP accept loop: the new order for a listed source, the header deadline, and the client
+- [x] The TCP accept loop: the new order for a listed source, the header deadline, and the client
       cap on the named source. Tests: a listed source with a valid header gets an answer logged
       under the named client. A listed source with no header is closed and counted under
       `missing`. A listed source that sends nothing is closed at 10 seconds. A load balancer with
