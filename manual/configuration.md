@@ -694,10 +694,11 @@ Turning it off sends the reverse names of the shared address space out as well, 
 resolver holds an answer for those. If your provider gives you an address in `100.64.0.0/10`, leave
 this on, or the reverse lookups of your own connection leak to the internet.
 
-Six names are answered here whatever that setting says. `localhost` and every name under it
+Seven names are answered here whatever that setting says. `localhost` and every name under it
 answer `127.0.0.1` and `::1`. `test`, `invalid`, `home.arpa`, `local` and `onion` resolve to nothing.
-No server on the internet holds a true answer for any of the six, so there is nothing to send such a
-query out for.
+Every name under `resolver.arpa` exists and holds no record, which is the answer a client that asks
+about the encrypted endpoints of this server expects. No server on the internet holds a true answer
+for any of the seven, so there is nothing to send such a query out for.
 
 `local` belongs to the protocol your machines use to find each other on the wire, which this server
 does not speak. `onion` belongs to Tor. A client that uses either one does not ask this server,
