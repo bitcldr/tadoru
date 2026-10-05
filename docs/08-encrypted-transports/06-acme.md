@@ -605,8 +605,10 @@ wall clock runs ahead of the authority. The clock gate cannot see it, because th
 only a clock that is behind its floor. Without the rule, each new certificate would order the
 next one at once.
 
-A restart reads `current` and serves it. It orders nothing while the certificate is inside its
-renewal time. That is what keeps the server under the limit of 5 certificates per set of names.
+A restart reads `current` and serves it. The commit of each revision does this, where every slot
+waits for ACME and `current` holds a certificate for the names and the directory of the revision.
+So a revision back to the same entries serves at once as well. The task orders nothing while the
+certificate is inside its renewal time. That is what keeps the server under the limit of 5 certificates per set of names.
 
 The task reads the clock gate of ADR-053. While the gate says the wall clock is not trusted, the
 task waits. A clock that runs years ahead otherwise reads every certificate as expired, and orders
@@ -716,15 +718,20 @@ after. It brings wildcard names and the client name of `01-dot.md`.
       The tests run one turn of the task at a time against a canned authority, with a wall clock
       the test sets. The plan was a paused tokio clock, but a paused clock jumps while a real
       socket of the canned authority is idle, and the request timeout then fires.
-- [ ] The binary spawns the ACME task. The refusal of a non-empty `acme_names` in `node_refusals`
+- [x] The binary spawns the ACME task. The refusal of a non-empty `acme_names` in `node_refusals`
       goes, with its sentence in `manual/configuration.md`. Until a task orders a certificate, a
       listener on an empty slot refuses every handshake for good, so the refusal stays until here.
       `certificates.rs` gains a load from the issued bytes. The publish then builds its
       configurations before the lock, and writes no file before the generation check.
-      A test holds an order of a canned authority at its finalize step, changes the source to
-      files, and lets the order finish. It holds that every transport serves the file certificate
-      and that `current` in `pki/acme/` is unchanged: the end-to-end form of the test of the
-      source generation.
+      `tadoru/src/renewal.rs` builds the task, and each commit serves what `pki/acme/` holds where
+      the slots wait for it. The publish of each revision wakes the task, after the commit, so the
+      task never reads the old revision against the new slots. A test takes the generation of an ACME source,
+      changes the source to files, and then calls the publish of the task with an issued
+      certificate. It holds that every transport serves the file certificate and that the write
+      to `pki/acme/` never runs: the end-to-end form of the test of the source generation. The
+      plan held a canned authority at its finalize step for this. That authority lives in the
+      tests of `acme`, which the binary cannot reach, and the run tests of `acme` hold the order
+      side of the same check.
 - [ ] The health states and the two metrics.
 - [ ] A test against Pebble, the test authority of Let's Encrypt, ignored unless `TADORU_PEBBLE`
       names its directory. It issues with both challenges.
