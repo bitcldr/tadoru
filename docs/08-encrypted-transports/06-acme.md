@@ -283,12 +283,12 @@ The layout under the state root, all of it owned by the ACME task:
 
 ```
 pki/acme/
-  accounts/<directory-id>/key.pem          the account key, PKCS #8 PEM
-  accounts/<directory-id>/account.toml     the directory URL, the account URL, the time it was made
-  certificates/<serial>/chain.pem          the chain the authority returned, leaf first
-  certificates/<serial>/key.pem            the certificate key, PKCS #8 PEM
-  certificates/<serial>/order.toml         the names, the directory, the order URL, the ARI state
-  current                                  the serial that serves
+  accounts/<directory-id>/key.pem            the account key, PKCS #8 PEM
+  accounts/<directory-id>/account.toml       the directory URL, the account URL, the time it was made
+  certificates/<serial>-<digest>/chain.pem   the chain the authority returned, leaf first
+  certificates/<serial>-<digest>/key.pem     the certificate key, PKCS #8 PEM
+  certificates/<serial>-<digest>/order.toml  the names, the directory, the order URL, the ARI state
+  current                                    the name of the certificate directory that serves
 ```
 
 The code names a certificate directory `<serial>-<digest>`: the serial number, then 16 octets of
@@ -662,6 +662,39 @@ challenge is a token and a key authorization whatever the proof. The responder o
 TXT record at `_acme-challenge.<name>` through the command write path of ADR-005, and removes it
 after. It brings wildcard names and the client name of `01-dot.md`.
 
+### What is built against each RFC
+
+The RFC index marks these `partial` or `done`, and this section is what each mark means.
+
+- RFC 8555, `partial`. Built: the directory, the nonce, the account with `onlyReturnExisting`, the
+  order, the authorizations, HTTP-01, finalize with the poll, and the download of the default
+  chain. Not built: DNS-01 and wildcard names (phase 09), external account binding (an order to an
+  authority that requires it fails with a problem that says so), `keyChange` (its task is the last
+  of this file), `revokeCert`, the deactivation of an account or of an authorization, alternate
+  chains in `Link` fields, and pre-authorization through `newAuthz`. One deviation: a `Retry-After`
+  of more than 60 seconds inside one order counts as 60, so a slow authority cannot hold an order
+  past its 10 minutes.
+- RFC 8737, `done` for the client: the challenge certificate with the critical `acmeIdentifier`
+  extension, served with `acme-tls/1` alone on the TLS listeners of TCP.
+- RFC 9773, `partial`. Built: the certificate ID, the `renewalInfo` request, a moment in the
+  suggested window, and `replaces`. The client's own limits, which section 4.3 allows: the time to
+  ask again is clamped to between 1 hour and 24 hours, and a window is followed no later than five
+  sixths of the lifetime. Not built: `explanationURL` is not shown to the operator, and a failed
+  request asks again after a fixed 6 hours rather than after a wait that doubles.
+- RFC 7515, `partial`: the flattened JSON serialization with `ES256` alone, and the header
+  parameters `alg`, `nonce`, `url`, and `jwk` or `kid`, which RFC 8555 section 6.2 asks for.
+- RFC 7638, `partial`: the thumbprint of an EC P-256 key alone, the one key this client makes.
+- RFC 2986, `partial`: writes a certificate signing request with an ECDSA P-256 key, an empty
+  subject and a subject alternative name. It reads none.
+- RFC 7517, `partial`: the public JWK of an EC P-256 key, in the `jwk` header of the first request.
+- RFC 7518, `partial`: `ES256` alone, with the 64-octet signature of section 3.4.
+- RFC 5280, `partial`: reads the fields of an issued certificate that the client needs: the
+  serial number, the validity, the Authority Key Identifier, the subject public key and the subject
+  alternative names. It does not check the chain, which the client of a handshake does.
+- RFC 8259 is the JSON of the request bodies, and of the answer bodies the client reads: the
+  directory, the order, the authorization, the problem and the renewal information. `serde_json` reads and writes it, so the index lists it
+  without a mark of this crate.
+
 ## Tasks
 
 - [x] Create `crates/acme/` with its description, and add it to the crate map and rules of
@@ -762,7 +795,7 @@ after. It brings wildcard names and the client name of `01-dot.md`.
       holds `docs`, which `tadoru/tests/manual.rs` refuses in every page.
 - [x] `docs/00-project/05-storage-layout.md`: the layout of `pki/acme/`, and the ACME task in the
       table of write ownership.
-- [ ] `docs/00-project/03-rfc-index.md`: RFC 8555 moves to `partial`, because DNS-01 waits for
+- [x] `docs/00-project/03-rfc-index.md`: RFC 8555 moves to `partial`, because DNS-01 waits for
       phase 09. RFC 8737, RFC 9773, RFC 7515, RFC 7638 and RFC 2986 gain rows.
 - [ ] The live check: the server issues from the Let's Encrypt staging directory, then from
       production, and a phone on mobile data uses DoT with it (needs a public host name and the
