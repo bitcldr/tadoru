@@ -580,10 +580,10 @@ judged as itself.
 - [x] The hard bound of the drain. A raw HTTP/2 peer reads the admitted answers and never
       acknowledges the shutdown PING. A test holds that the connection closes at the bound and
       that its permit returns. A second revision during the drain does not move the bound.
-- [ ] `ConnectionGate`. Tests: two HTTP/2 streams pause in their bodies, and a revision changes
-      `http_client_header`. The stream with the old header gets a reset. The stream with the new
-      header then reaches `handle` and gets a reset too. A second revision restores the trust
-      during the drain, and a third stream still gets a reset.
+- [x] `ConnectionGate`. Tests: two HTTP/2 streams pause in their bodies, and a revision changes
+      `http_client_header`. The stream with the old header gets a reset. A stream opened after the
+      revision, with the new header, then gets a reset too. A second revision restores the trust
+      during the drain, and the other paused stream still gets a reset.
 - [x] `admit` and `close`. Unit tests: many tasks call `admit` while one calls `close`. Each
       admitted deadline is at or before the value that `close` returns, and every `admit` after
       `close` returns `None`. A revision shortens the deadline from 3000 to 1000 milliseconds, and
