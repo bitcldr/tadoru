@@ -1,0 +1,137 @@
+# Supported RFCs
+
+This page lists the RFCs (Requests for Comments) that Tadoru implements, with the state of each. Every RFC here is built
+in full or in part. An RFC with a state of Partial has parts that are not built yet.
+
+| State   | Means                              |
+| ------- | ---------------------------------- |
+| Done    | The server follows the whole RFC   |
+| Partial | The server follows part of the RFC |
+
+An RFC that is not listed is not built. The list changes as the server grows.
+
+## Core DNS
+
+The message format, the record types, and the transports of the base protocol.
+
+| RFC                                                       | What it defines                                                                                                               | State   |
+| --------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------- | ------- |
+| [RFC 1034](https://datatracker.ietf.org/doc/html/rfc1034) | Defines the concepts of the DNS: names, zones, and how resolvers and servers work together.                                   | Partial |
+| [RFC 1035](https://datatracker.ietf.org/doc/html/rfc1035) | Defines the DNS message format, the record formats, and the master file format.                                               | Partial |
+| [RFC 2181](https://datatracker.ietf.org/doc/html/rfc2181) | Clarifies points of RFC 1034 and RFC 1035, such as record set rules and answer ranking.                                       | Partial |
+| [RFC 3596](https://datatracker.ietf.org/doc/html/rfc3596) | Adds the AAAA record, which holds an IPv6 address.                                                                            | Partial |
+| [RFC 2782](https://datatracker.ietf.org/doc/html/rfc2782) | Defines the SRV record, which names the host and port of a service.                                                           | Partial |
+| [RFC 3597](https://datatracker.ietf.org/doc/html/rfc3597) | Says how a server handles record types it does not know, by keeping the data as it is.                                        | Partial |
+| [RFC 4343](https://datatracker.ietf.org/doc/html/rfc4343) | Says that DNS names match without regard to letter case, and that servers keep the case they receive.                         | Partial |
+| [RFC 1982](https://datatracker.ietf.org/doc/html/rfc1982) | Defines the arithmetic on zone serial numbers that wraps around.                                                              | Partial |
+| [RFC 7766](https://datatracker.ietf.org/doc/html/rfc7766) | Requires DNS over TCP, with a length prefix and connection reuse.                                                             | Done    |
+| [RFC 9715](https://datatracker.ietf.org/doc/html/rfc9715) | Gives advice on UDP message sizes that avoid IP fragmentation.                                                                | Partial |
+| [RFC 4697](https://datatracker.ietf.org/doc/html/rfc4697) | Describes misbehavior of other DNS servers that a resolver must expect.                                                       | Partial |
+| [RFC 5358](https://datatracker.ietf.org/doc/html/rfc5358) | Says to answer recursive queries only for the clients that you serve, so that an outsider cannot use the server in an attack. | Partial |
+
+## EDNS
+
+Extensions to the message format.
+
+| RFC                                                       | What it defines                                                                                  | State   |
+| --------------------------------------------------------- | ------------------------------------------------------------------------------------------------ | ------- |
+| [RFC 6891](https://datatracker.ietf.org/doc/html/rfc6891) | Defines EDNS(0), which adds options and a larger UDP size to a message.                          | Done    |
+| [RFC 7830](https://datatracker.ietf.org/doc/html/rfc7830) | Defines the padding option, which hides the length of an encrypted query.                        | Partial |
+| [RFC 8467](https://datatracker.ietf.org/doc/html/rfc8467) | Gives the policies for how much padding a query or an answer carries.                            | Partial |
+| [RFC 7871](https://datatracker.ietf.org/doc/html/rfc7871) | Defines the client subnet option, which passes part of the client address to an upstream server. | Partial |
+| [RFC 8914](https://datatracker.ietf.org/doc/html/rfc8914) | Defines extended DNS errors, which give the reason behind a failure code.                        | Partial |
+
+## Resolution and cache
+
+How the server asks upstream servers and keeps the answers.
+
+| RFC                                                       | What it defines                                                                                   | State   |
+| --------------------------------------------------------- | ------------------------------------------------------------------------------------------------- | ------- |
+| [RFC 2308](https://datatracker.ietf.org/doc/html/rfc2308) | Defines how a server caches the answer that a name or a record type does not exist.               | Partial |
+| [RFC 5452](https://datatracker.ietf.org/doc/html/rfc5452) | Lists measures against forged answers, such as random source ports and random query identifiers.  | Partial |
+| [RFC 8020](https://datatracker.ietf.org/doc/html/rfc8020) | Says that a name with nothing under it makes every name below it NXDOMAIN too.                    | Partial |
+| [RFC 8767](https://datatracker.ietf.org/doc/html/rfc8767) | Allows a cache to serve an expired answer when the upstream servers do not answer.                | Done    |
+| [RFC 9520](https://datatracker.ietf.org/doc/html/rfc9520) | Says that a resolver caches a failed resolution for a short time.                                 | Partial |
+| [RFC 9156](https://datatracker.ietf.org/doc/html/rfc9156) | Defines QNAME minimisation, which sends an upstream server only the part of a name that it needs. | Partial |
+| [RFC 7816](https://datatracker.ietf.org/doc/html/rfc7816) | The first definition of QNAME minimisation, replaced by RFC 9156.                                 | Partial |
+| [RFC 9609](https://datatracker.ietf.org/doc/html/rfc9609) | Says how a resolver starts with a priming query for the root name servers.                        | Done    |
+| [RFC 8109](https://datatracker.ietf.org/doc/html/rfc8109) | The first definition of priming queries, replaced by RFC 9609.                                    | Partial |
+| [RFC 9471](https://datatracker.ietf.org/doc/html/rfc9471) | Sets rules for glue records in a referral.                                                        | Partial |
+
+## DNSSEC
+
+Signed answers, and how the server checks them.
+
+| RFC                                                       | What it defines                                                                   | State   |
+| --------------------------------------------------------- | --------------------------------------------------------------------------------- | ------- |
+| [RFC 4033](https://datatracker.ietf.org/doc/html/rfc4033) | Introduces DNSSEC and the security services that it gives.                        | Partial |
+| [RFC 4034](https://datatracker.ietf.org/doc/html/rfc4034) | Defines the DNSSEC records: DNSKEY, RRSIG, NSEC and DS.                           | Partial |
+| [RFC 4035](https://datatracker.ietf.org/doc/html/rfc4035) | Defines how a resolver and a server use the DNSSEC records and check an answer.   | Partial |
+| [RFC 3225](https://datatracker.ietf.org/doc/html/rfc3225) | Defines the DO bit, with which a client asks for DNSSEC records.                  | Done    |
+| [RFC 3110](https://datatracker.ietf.org/doc/html/rfc3110) | Defines RSA with SHA-1 signatures in DNSSEC.                                      | Partial |
+| [RFC 4509](https://datatracker.ietf.org/doc/html/rfc4509) | Adds SHA-256 as a digest in DS records.                                           | Partial |
+| [RFC 5702](https://datatracker.ietf.org/doc/html/rfc5702) | Adds RSA signatures with SHA-2.                                                   | Partial |
+| [RFC 6605](https://datatracker.ietf.org/doc/html/rfc6605) | Adds ECDSA signatures.                                                            | Partial |
+| [RFC 8080](https://datatracker.ietf.org/doc/html/rfc8080) | Adds EdDSA signatures.                                                            | Partial |
+| [RFC 9905](https://datatracker.ietf.org/doc/html/rfc9905) | Deprecates SHA-1 in DNSSEC signatures.                                            | Done    |
+| [RFC 9904](https://datatracker.ietf.org/doc/html/rfc9904) | Sets the process that keeps the list of DNSSEC algorithms current.                | Partial |
+| [RFC 5155](https://datatracker.ietf.org/doc/html/rfc5155) | Defines NSEC3, which proves that a name does not exist without a list of names.   | Partial |
+| [RFC 9276](https://datatracker.ietf.org/doc/html/rfc9276) | Gives guidance on the parameters of NSEC3.                                        | Partial |
+| [RFC 7129](https://datatracker.ietf.org/doc/html/rfc7129) | Explains how DNSSEC proves that a name or a type does not exist.                  | Done    |
+| [RFC 9077](https://datatracker.ietf.org/doc/html/rfc9077) | Sets the TTL rules of NSEC and NSEC3 records and their use from the cache.        | Partial |
+| [RFC 8198](https://datatracker.ietf.org/doc/html/rfc8198) | Allows a resolver to answer from cached NSEC records without a new query.         | Done    |
+| [RFC 6840](https://datatracker.ietf.org/doc/html/rfc6840) | Clarifies and corrects points of the DNSSEC specifications.                       | Partial |
+| [RFC 5011](https://datatracker.ietf.org/doc/html/rfc5011) | Defines how a resolver keeps a trust anchor current as the zone changes its keys. | Partial |
+| [RFC 9718](https://datatracker.ietf.org/doc/html/rfc9718) | Says how the trust anchors of the root zone are published.                        | Partial |
+| [RFC 7646](https://datatracker.ietf.org/doc/html/rfc7646) | Defines negative trust anchors, which switch off validation for a broken zone.    | Partial |
+
+## Encrypted transports
+
+DNS over an encrypted connection.
+
+| RFC                                                       | What it defines                                                                       | State   |
+| --------------------------------------------------------- | ------------------------------------------------------------------------------------- | ------- |
+| [RFC 7858](https://datatracker.ietf.org/doc/html/rfc7858) | Defines DNS over TLS (DoT), on port 853.                                              | Done    |
+| [RFC 8310](https://datatracker.ietf.org/doc/html/rfc8310) | Gives the profiles that say how strict a client is with the identity of a DoT server. | Partial |
+| [RFC 8484](https://datatracker.ietf.org/doc/html/rfc8484) | Defines DNS over HTTPS (DoH), which carries a DNS message in an HTTP request.         | Done    |
+| [RFC 9250](https://datatracker.ietf.org/doc/html/rfc9250) | Defines DNS over QUIC (DoQ), which carries DNS over a QUIC connection.                | Partial |
+| [RFC 9000](https://datatracker.ietf.org/doc/html/rfc9000) | Defines QUIC, the encrypted transport that runs over UDP.                             | Partial |
+| [RFC 9001](https://datatracker.ietf.org/doc/html/rfc9001) | Defines how QUIC uses TLS.                                                            | Partial |
+| [RFC 9114](https://datatracker.ietf.org/doc/html/rfc9114) | Defines HTTP/3, which is HTTP over QUIC.                                              | Partial |
+| [RFC 9204](https://datatracker.ietf.org/doc/html/rfc9204) | Defines QPACK, the header compression of HTTP/3.                                      | Partial |
+| [RFC 9113](https://datatracker.ietf.org/doc/html/rfc9113) | Defines HTTP/2.                                                                       | Partial |
+| [RFC 9111](https://datatracker.ietf.org/doc/html/rfc9111) | Defines HTTP caching.                                                                 | Partial |
+| [RFC 7838](https://datatracker.ietf.org/doc/html/rfc7838) | Defines Alt-Svc, with which a server names another place to reach it.                 | Partial |
+| [RFC 7301](https://datatracker.ietf.org/doc/html/rfc7301) | Defines ALPN, with which a TLS client and server choose the protocol.                 | Partial |
+| [RFC 5077](https://datatracker.ietf.org/doc/html/rfc5077) | Defines TLS session resumption without state on the server.                           | Partial |
+| [RFC 9325](https://datatracker.ietf.org/doc/html/rfc9325) | Gives recommendations for the safe use of TLS.                                        | Partial |
+| [RFC 8555](https://datatracker.ietf.org/doc/html/rfc8555) | Defines ACME, with which a server orders and renews a certificate from an authority.  | Partial |
+| [RFC 4648](https://datatracker.ietf.org/doc/html/rfc4648) | Defines the Base16, Base32 and Base64 encodings.                                      | Partial |
+
+## Local zones and special names
+
+Names that need special handling, and zones that the server holds.
+
+| RFC                                                       | What it defines                                                          | State   |
+| --------------------------------------------------------- | ------------------------------------------------------------------------ | ------- |
+| [RFC 4592](https://datatracker.ietf.org/doc/html/rfc4592) | Defines how a wildcard record matches names.                             | Partial |
+| [RFC 6672](https://datatracker.ietf.org/doc/html/rfc6672) | Defines the DNAME record, which redirects a whole subtree of names.      | Partial |
+| [RFC 6303](https://datatracker.ietf.org/doc/html/rfc6303) | Lists the zones that a server answers itself for private address ranges. | Partial |
+| [RFC 6761](https://datatracker.ietf.org/doc/html/rfc6761) | Defines special-use domain names and how software treats them.           | Partial |
+| [RFC 6762](https://datatracker.ietf.org/doc/html/rfc6762) | Defines multicast DNS, which owns the `local` name.                      | Partial |
+| [RFC 7686](https://datatracker.ietf.org/doc/html/rfc7686) | Reserves the `onion` name.                                               | Partial |
+| [RFC 7793](https://datatracker.ietf.org/doc/html/rfc7793) | Adds the 100.64.0.0/10 range to the locally served zones.                | Partial |
+| [RFC 8375](https://datatracker.ietf.org/doc/html/rfc8375) | Reserves `home.arpa.` for the home network.                              | Partial |
+| [RFC 6052](https://datatracker.ietf.org/doc/html/rfc6052) | Defines the IPv6 addresses that translate IPv4 addresses.                | Partial |
+| [RFC 8215](https://datatracker.ietf.org/doc/html/rfc8215) | Reserves a local-use prefix for IPv4 and IPv6 translation.               | Partial |
+| [RFC 6724](https://datatracker.ietf.org/doc/html/rfc6724) | Defines how a client picks among several addresses.                      | Partial |
+| [RFC 6890](https://datatracker.ietf.org/doc/html/rfc6890) | Lists the special-purpose IP address ranges.                             | Partial |
+
+## Drafts
+
+These are Internet-Drafts, which are works in progress and not RFCs.
+
+| Draft                                                                                              | What it defines                                                                                 | State   |
+| -------------------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------- | ------- |
+| [draft-vixie-dnsext-dns0x20](https://datatracker.ietf.org/doc/html/draft-vixie-dnsext-dns0x20-00)  | Randomizes the letter case of a query name to make a forged answer harder. The draft expired.   | Done    |
+| [draft-farrokhi-dnsop-ede-nta](https://datatracker.ietf.org/doc/html/draft-farrokhi-dnsop-ede-nta) | Tells a client with an extended DNS error that a negative trust anchor switched validation off. | Partial |

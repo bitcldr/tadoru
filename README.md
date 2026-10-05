@@ -1,194 +1,90 @@
-# Tadoru: a DNS and DHCP server written in Rust from scratch
+# Tadoru
 
 [![CI](https://github.com/bitcldr/tadoru/actions/workflows/ci.yml/badge.svg)](https://github.com/bitcldr/tadoru/actions/workflows/ci.yml)
 
-Tadoru is a DNS (Domain Name System) server for a homelab, written in Rust with no
-protocol libraries. 辿る (tadoru) is Japanese for following a path step by step, which is what
-a recursive resolver does from the root down to the answer. Every byte of the wire format is parsed and built by hand. DHCP
-(Dynamic Host Configuration Protocol) joins it later.
+A DNS (Domain Name System) server for a home network, written in Rust. 辿る (tadoru) is Japanese for following a path
+step by step, which is what a recursive resolver does from the root down to the answer.
 
-What it is built to be: one static binary, TOML configuration you can edit over SSH,
-a management API on a local socket, and a Prometheus endpoint built in. It is small
-enough to read and to hold in your head, which is the other reason it exists.
+## Overview
 
-**Tadoru is early.** It answers real queries by forwarding them, it keeps them in a
-cache, and it can be configured while it runs. Read [Status](#status) before you use
-it for anything.
+Tadoru is one binary. It answers DNS queries for the devices on your network. It blocks the names you do not
+want, and it serves the names that you write yourself. It is built for a homelab, and it is small enough to read.
 
-## Status
+Tadoru parses and builds every byte of the DNS wire format itself, with no protocol library. Proven libraries carry the
+runtime, TLS, QUIC and HTTP.
 
-What works today:
+- Configuration is TOML text that you can edit over SSH. Every change is a revision with an audit trail, and a bad edit
+  never takes DNS down.
+- A management API runs on a local socket, with an OpenAPI schema, API tokens and three roles.
+- A Prometheus metrics endpoint is built in.
+- DHCP (Dynamic Host Configuration Protocol) is planned.
 
-- The full DNS message format of RFC 1035, plus EDNS (RFC 6891) and unknown record
-  types that survive a parse and a write unchanged (RFC 3597).
-- Typed records: A, AAAA, NS, CNAME, PTR, SOA, MX, TXT, SRV, MINFO, and the obsolete
-  mail names. Everything else passes through as opaque data.
-- UDP and TCP listeners, name compression, truncation with a TCP retry, and a
-  transport-neutral request pipeline.
-- Forwarding to a list of upstream resolvers over UDP and TCP, with source port
-  randomization, reply matching (RFC 5452), retries against a deadline, and failover
-  when an upstream fails or refuses.
-- A bounded in-memory cache, with negative caching (RFC 2308) and one upstream query
-  for many clients asking the same question at once.
-- TOML configuration files, every change a durable revision with an audit trail. An
-  edit made with an editor over SSH becomes a revision and takes effect with no
-  restart.
-- A management API over a Unix domain socket, with an OpenAPI schema, API tokens,
-  session cookies, and three roles.
-- A query log in SQLite, hourly aggregates read back over the API, and redaction
-  decided at write time.
+Tadoru is early. There is no release binary and no package yet. You build it from source.
+
+## Features
+
+- Forwarding to a list of upstream resolvers over UDP and TCP, with failover and retries.
 - Recursion from the root, as an alternative to forwarding.
-- DNSSEC validation of every forwarded and walked answer, with the root keys kept up to date
-  (RFC 5011), negative trust anchors, and extended DNS errors (RFC 8914).
-- `tadoru backup` and `tadoru restore`, with a checksum for every file and the
-  secrets encrypted under a passphrase.
-- A Prometheus metrics endpoint.
-- Blocking: published lists, allow entries, pattern rules, per-client groups, a choice
-  of what a blocked name answers, and a switch that turns it all off.
-- Local zones: a zone directory of two files, answered from this server with the AA bit
-  set, a chased alias, and NXDOMAIN told apart from NODATA.
+- DNSSEC validation of every answer, with the root keys kept up to date and negative trust anchors.
+- DNS over TLS, DNS over HTTPS, DNS over HTTP/3 and DNS over QUIC.
+- Certificates from files, or ordered and renewed through ACME (Automatic Certificate Management Environment).
+- A bounded in-memory cache with negative caching, stale answers, and one upstream query for many clients that ask the
+  same question at once.
+- Blocking with published lists, allow entries, pattern rules and per-client groups.
+- Local zones that this server answers itself, from a master file.
+- A query log in SQLite, with hourly aggregates and redaction decided at write time.
+- Configuration that changes while the server runs, with no restart.
+- Accounts with three roles, API tokens and session cookies.
+- Backup and restore, with a checksum for every file and the secrets encrypted under a passphrase.
+- A container image and a systemd unit.
 
-What does **not** exist yet: zone transfers, dynamic updates, DHCP,
-and a management API on a network address. There is no release binary and no package.
+Not built yet: zone transfers, dynamic updates, DHCP, and a management API on a network address.
 
-## Quick start
+## Supported RFCs
 
-Tadoru needs a recent stable Rust. The workspace uses edition 2024, which needs 1.85 or
-newer.
+Tadoru implements 75 RFCs (Requests for Comments), in full or in part. [Supported RFCs](manual/rfcs.md)
+lists each one with a link, what it defines, and its state.
 
-```bash
-git clone https://github.com/bitcldr/tadoru.git
-cd tadoru
-cargo build --release
+## Installation
 
-# The first start writes the configuration files, adopts them, and serves.
-./target/release/tadoru --data-dir ./data --runtime-dir ./data/run
-```
+You run Tadoru from a container, a systemd unit, or a checkout. [manual/install.md](manual/install.md) has the steps for
+each, the first start, and where every file lands. `packaging/` holds the container image, the systemd unit and an
+example compose file.
 
-Out of the box the server answers on `127.0.0.1:5300`, holds no name and forwards nothing, so
-every name gets NXDOMAIN. [manual/install.md](manual/install.md) takes it from here. It has the
-zone that gives the server a name of its own, and where the files land. It also has the
-upstream list, the setup token, and the metrics endpoint.
+## Build Instructions
 
-To keep it running after a power cut, install it as a container or as a systemd service.
-`packaging/` holds the image, the unit, an example compose file, and a draft install script, and
-[manual/install.md](manual/install.md) says which to pick.
+Tadoru builds with `cargo` on a recent stable Rust. [manual/building.md](manual/building.md) has the toolchain, the
+tests, the lints and the fuzz targets. [manual/crates.md](manual/crates.md) says what each crate holds.
 
-## The manual
+## Documentation
 
-Everything about running the server is in [manual/](manual/README.md). This file does not
-repeat it.
+The [manual](manual/README.md) covers everything about running the server.
 
-| Page                                                  | Read it for                                              |
-| ----------------------------------------------------- | -------------------------------------------------------- |
-| [install.md](manual/install.md)                        | A container, the systemd unit, a checkout, and where files land |
-| [configuration.md](manual/configuration.md)            | Every setting, its default and its range                  |
-| [cli.md](manual/cli.md)                                | Every command and flag                                    |
-| [accounts.md](manual/accounts.md)                      | Roles, the setup token, passwords, tokens, sessions       |
-| [api.md](manual/api.md)                                | Every route, with a call you can run                      |
-| [blocking.md](manual/blocking.md)                      | Name a blocklist, allow a name, read the counts           |
-| [clients.md](manual/clients.md)                        | Name a client, and which entry wins                       |
-| [zones.md](manual/zones.md)                            | Write a zone this server answers itself                   |
-| [dnssec.md](manual/dnssec.md)                          | What AD, CD and a failed signature mean to a client       |
-| [encrypted-dns.md](manual/encrypted-dns.md)            | DNS over TLS and HTTPS, a certificate, and a reverse proxy |
-| [query-log.md](manual/query-log.md)                    | Reading the query log, privacy, retention                 |
-| [backup.md](manual/backup.md)                          | Backup, restore, and what a restore replaces              |
-| [benchmarks.md](manual/benchmarks.md)                  | Measure how fast your hardware answers                    |
-| [troubleshooting.md](manual/troubleshooting.md)        | What a refusal means, and what to do                      |
-
-## Development
-
-```bash
-cargo build              # build everything
-cargo test               # run all tests
-cargo test -p dns-proto  # tests for one crate
-cargo clippy --all-targets
-cargo fmt --all
-```
-
-Run all three of `cargo test`, `cargo clippy --all-targets`, and
-`cargo fmt --all -- --check` before you send a change. CI runs the same three, plus a
-one-minute smoke fuzz per target. A longer run per target is scheduled nightly.
-
-The parser is fuzzed with [cargo-fuzz](https://github.com/rust-fuzz/cargo-fuzz), which
-needs a nightly toolchain. Targets live in the crate that owns them.
-
-```bash
-cd crates/dns-proto
-cargo +nightly fuzz run name_parse fuzz/corpus/name_parse fuzz/seeds/name_parse \
-  fuzz/regressions/name_parse -- -max_total_time=300
-```
-
-Every input that ever crashed a target is kept in `fuzz/regressions/` and replayed by
-`cargo test`, so a fixed bug cannot come back quietly.
-See [docs/01-wire-format-and-transports/08-fuzzing.md](docs/01-wire-format-and-transports/08-fuzzing.md).
-
-## Crates
-
-The workspace splits by concern, and the dependency direction is a rule rather than a
-habit. The rules are in the architecture page, and no rule of theirs makes a cycle.
-
-| Crate               | Holds                                                          |
-| ------------------- | -------------------------------------------------------------- |
-| `crates/dns-proto`  | The DNS wire format. No IO, no async, and it never panics on network input |
-| `crates/core`       | Shared domain types: cache keys, secrets, password and token hashing |
-| `crates/cache`      | The bounded in-memory cache, sharded and synchronous            |
-| `crates/blocklist`  | Compiles lists, entries and pattern rules into what a query is tested against. Pure |
-| `crates/blocklist-sources` | Fetches a source and keeps the sets current: HTTPS, files, the timer |
-| `crates/zone`       | The authoritative engine: it compiles a master file, then answers from it. Pure |
-| `crates/resolver`   | The upstream client, retries and failover, and the walk from the root to the zone that holds a name |
-| `crates/config`     | The configuration manager: files, generations, the watcher, the write path |
-| `crates/state`      | The SQLite stores, and backup and restore                       |
-| `crates/pipeline`   | The transport-neutral request pipeline                          |
-| `crates/server`     | Transport adapters only: UDP and TCP today                      |
-| `crates/api`        | The management API. It turns requests into commands and writes nothing itself |
-| `tadoru`           | The binary. It wires the crates together, runs, and carries the command line |
-
-More crates arrive with the features that need them. The target shape is in
-[01-architecture.md](docs/00-project/01-architecture.md).
-
-## What is hand-rolled
-
-All protocol logic: the DNS and DHCP wire codecs, the resolver, the cache, the zone
-engine, DNSSEC validation and signing, zone transfers, and the blocking engine.
-
-Proven crates carry the rest. tokio runs the async work, rustls does TLS, quinn does
-QUIC, and hyper and axum serve HTTP. ring and RustCrypto give the crypto primitives,
-and SQLite holds the state and the telemetry. The line is drawn in
-[ADR-001](docs/00-project/02-decisions.md).
-
-Two workspace lints are denied and stay that way: `unsafe_code` and
-`clippy::unwrap_used`.
-
-## The design tree
-
-To run the server, read [manual/](manual/README.md), above. To change the server, read
-`docs/`. It is the source of truth for what to build: it says what, why, and in what order.
-Code follows the documentation, not the other way around.
-
-- [docs/README.md](docs/README.md): the map of the design tree, and where the work
-  stands.
-- [docs/00-project/00-vision.md](docs/00-project/00-vision.md): what Tadoru is for,
-  and what it refuses to be.
-- [docs/00-project/01-architecture.md](docs/00-project/01-architecture.md): the crate
-  map and the dependency rules between crates.
-- [docs/00-project/02-decisions.md](docs/00-project/02-decisions.md): the decision log
-  (ADRs). Append-only: a decision is superseded, never edited.
-- [docs/00-project/03-rfc-index.md](docs/00-project/03-rfc-index.md): every RFC that
-  applies, with what is implemented.
-- [docs/00-project/05-storage-layout.md](docs/00-project/05-storage-layout.md): every
-  file and database, what is replicated, and what the server rebuilds for itself.
-- [docs/03-config-store-and-api/](docs/03-config-store-and-api/): the configuration
-  files, the write path, the API, authentication, the query log, and backup.
-- [docs/99-reference/glossary.md](docs/99-reference/glossary.md): the terms, expanded.
+| Page                                                   | Read it for                                                     |
+| ------------------------------------------------------ | --------------------------------------------------------------- |
+| [Install and run](manual/install.md)                   | A container, the systemd unit, a checkout, and where files land |
+| [Configuration](manual/configuration.md)               | Every setting, its default and its range                        |
+| [The command line](manual/cli.md)                      | Every command and flag                                          |
+| [Accounts](manual/accounts.md)                         | Roles, the setup token, passwords, tokens and sessions          |
+| [API Reference](manual/api.md)                         | Every route, with a call you can run                            |
+| [Blocking](manual/blocking.md)                         | Name a blocklist, allow a name, and read the counts             |
+| [Clients](manual/clients.md)                           | Name a client, and which entry wins                             |
+| [Local Zones](manual/zones.md)                         | Write a zone this server answers itself                         |
+| [DNSSEC](manual/dnssec.md)                             | What AD, CD and a failed signature mean to a client             |
+| [Encrypted DNS](manual/encrypted-dns.md)               | DNS over TLS and HTTPS, a certificate, and a reverse proxy      |
+| [The query log](manual/query-log.md)                   | Reading the query log, privacy and retention                    |
+| [Backup and restore](manual/backup.md)                 | Backup, restore, and what a restore replaces                    |
+| [Measure how fast it answers](manual/benchmarks.md)    | Measure how fast your own hardware answers                      |
+| [When something is refused](manual/troubleshooting.md) | What a refusal means, and what to do                            |
+| [Supported RFCs](manual/rfcs.md)                       | Every RFC that the server follows, and how much of it           |
+| [Build and test from source](manual/building.md)       | Build from source, tests, lints and fuzzing                     |
+| [The crates](manual/crates.md)                         | What each crate of the workspace holds                          |
 
 ## Contributing
 
-Read `AGENTS.md` first. It carries the work order, and the commit message format, which is
-[Conventional Commits](https://www.conventionalcommits.org/en/v1.0.0/) with the crate as
-the scope. It carries one more rule: a documentation update ships in the same commit as
-the code that makes it necessary. Stale documentation is a bug.
+Whoever changes the code reads [docs/README.md](docs/README.md) first. It maps the design, the decisions and the work
+order. A change to behavior that an operator sees ships with its manual page in the same commit.
 
 ## License
 
-MIT. See [LICENSE](LICENSE).
+[MIT](LICENSE)
