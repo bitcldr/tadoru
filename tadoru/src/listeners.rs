@@ -104,6 +104,7 @@ enum Certificate {
     New {
         content: [u8; 32],
         validity: tadoru_core::Validity,
+        leaf: rustls::pki_types::CertificateDer<'static>,
         configurations: Configurations,
     },
     /// The certificate comes from ACME, for these entries. Where the entries are the ones served,
@@ -255,6 +256,9 @@ struct Current {
     file: std::path::PathBuf,
     /// When its leaf starts and expires.
     validity: tadoru_core::Validity,
+    /// The leaf, which the discovery part of the health report checks for the name and the
+    /// addresses (`08-encrypted-transports/08-discovery-of-designated-resolvers.md`).
+    leaf: rustls::pki_types::CertificateDer<'static>,
     /// Why the last hourly read of the files failed. `None` after a read that worked.
     problem: Option<String>,
 }
@@ -322,6 +326,17 @@ struct Running {
     quic: Option<(quinn::Endpoint, server::quic::Protocol)>,
 }
 
+/// The certificate parts of `report`, from the leaf that `served` serves, or `None` where none
+/// serves.
+fn fit_of(
+    served: Option<&Served>,
+    report: &tadoru_core::DiscoveryReport,
+) -> Option<tadoru_core::CertificateFit> {
+    served
+        .and_then(|served| served.current.as_ref())
+        .and_then(|current| certificates::fit(&current.leaf, report))
+}
+
 /// The file the health report names for a certificate from ACME, under the state root.
 const ACME_CURRENT: &str = "pki/acme/current";
 
@@ -346,6 +361,10 @@ pub struct Listeners {
     /// What the health report reads about the certificate, which every change above writes.
     /// Empty while no revision names the files.
     report: Arc<ArcSwap<Vec<tadoru_core::CertificateReport>>>,
+    /// The discovery part of the health report: what each commit knows, with the certificate parts
+    /// that every change of certificate writes again, because a certificate changes without a
+    /// revision (`08-encrypted-transports/08-discovery-of-designated-resolvers.md`).
+    discovery: Arc<ArcSwap<tadoru_core::DiscoveryReport>>,
     /// The tokens of the pending HTTP-01 challenges, which the ACME task writes and the responder
     /// reads.
     http01: acme::responder::Http01Tokens,
@@ -390,6 +409,7 @@ impl Listeners {
                 running: Mutex::new(HashMap::new()),
                 certificate: Mutex::new(Slots::default()),
                 report: Arc::default(),
+                discovery: Arc::default(),
                 http01: acme::responder::Http01Tokens::default(),
                 challenges: server::tls::Challenges::default(),
                 http: Arc::new(ArcSwap::from_pointee(http)),
@@ -579,6 +599,7 @@ impl Listeners {
         Ok(Certificate::New {
             content: loaded.content,
             validity: loaded.validity,
+            leaf: loaded.leaf(),
             configurations: Configurations::of(loaded.key)?,
         })
     }
@@ -842,6 +863,7 @@ impl Listeners {
                 Certificate::New {
                     content,
                     validity,
+                    leaf,
                     configurations,
                 },
                 Some(file),
@@ -856,6 +878,7 @@ impl Listeners {
                     content,
                     file,
                     validity,
+                    leaf,
                     problem: None,
                 });
             }
@@ -899,6 +922,27 @@ impl Listeners {
             metrics::gauge!(pipeline::telemetry::TLS_CERTIFICATE_EXPIRY).set(seconds as f64);
         }
         self.report.store(Arc::new(report.into_iter().collect()));
+        self.refit(served);
+    }
+
+    /// Fill the certificate parts of the discovery report from what serves now.
+    fn refit(&self, served: Option<&Served>) {
+        let mut report = tadoru_core::DiscoveryReport::clone(&self.discovery.load());
+        report.certificate = fit_of(served, &report);
+        self.discovery.store(Arc::new(report));
+    }
+
+    /// Publish what a commit knows about discovery, with the certificate parts of what serves, in
+    /// one store, so a health read never sees the report without them.
+    pub fn publish_discovery(&self, mut report: tadoru_core::DiscoveryReport) {
+        let slots = self.slots();
+        report.certificate = fit_of(slots.served.as_ref(), &report);
+        self.discovery.store(Arc::new(report));
+    }
+
+    /// What the health report reads about discovery, which this set keeps current.
+    pub fn discovery_report(&self) -> Arc<ArcSwap<tadoru_core::DiscoveryReport>> {
+        Arc::clone(&self.discovery)
     }
 
     /// The slots and the generation, locked. A poisoned lock still holds a value that every write
@@ -975,14 +1019,18 @@ impl Listeners {
             let outcome = match read {
                 Err(problem) => Err(problem),
                 Ok(loaded) if loaded.content == content => Ok(false),
-                Ok(loaded) => Configurations::of(loaded.key).map(|configurations| {
-                    target.store(configurations);
-                    if let Some(current) = target.current.as_mut() {
-                        current.content = loaded.content;
-                        current.validity = loaded.validity;
-                    }
-                    true
-                }),
+                Ok(loaded) => {
+                    let leaf = loaded.leaf();
+                    Configurations::of(loaded.key).map(|configurations| {
+                        target.store(configurations);
+                        if let Some(current) = target.current.as_mut() {
+                            current.content = loaded.content;
+                            current.validity = loaded.validity;
+                            current.leaf = leaf;
+                        }
+                        true
+                    })
+                }
             };
             if let Some(current) = target.current.as_mut() {
                 current.problem = outcome.as_ref().err().cloned();
@@ -1159,6 +1207,7 @@ impl Listeners {
         };
         // Built before the write, so a certificate that cannot serve never becomes `current`, and
         // stored after it, so `current` names what serves whenever the slots hold it.
+        let leaf = loaded.leaf();
         let configurations = Configurations::of(loaded.key)?;
         write()?;
         served.store(configurations);
@@ -1167,6 +1216,7 @@ impl Listeners {
             content: loaded.content,
             file,
             validity: loaded.validity,
+            leaf,
             problem: None,
         });
         let served = slots.served.as_ref();
@@ -1771,6 +1821,46 @@ mod tests {
             .await
             .ok()
             .flatten()
+    }
+
+    /// The discovery report takes its certificate parts from the certificate that serves: none
+    /// before a certificate serves, and the parts of the served leaf after the commit.
+    #[tokio::test]
+    async fn the_discovery_report_reads_the_certificate_that_serves() {
+        let (listeners, _stopping) = Listeners::new(
+            1232,
+            tokio::runtime::Handle::current(),
+            std::env::temp_dir(),
+        );
+        let service = DnsService::new();
+        let plain = free_address();
+        let report = tadoru_core::DiscoveryReport {
+            name: Some(String::from("dns.example.test")),
+            plain: vec![plain.ip()],
+            sets: vec![plain.ip()],
+            opportunistic: vec![plain.ip()],
+            ..tadoru_core::DiscoveryReport::default()
+        };
+        listeners.publish_discovery(report.clone());
+        assert_eq!(listeners.discovery_report().load().certificate, None);
+
+        let dir = tempfile::tempdir().unwrap();
+        let (chain, key) = placed_pair(dir.path(), 0);
+        let snapshot = serving_tls(1, plain, &[free_address()], &chain, &key);
+        listeners.bind_for(&snapshot, loaded(&snapshot)).unwrap();
+        listeners.commit(&snapshot, &service);
+        listeners.publish_discovery(report);
+        let fitted = listeners
+            .discovery_report()
+            .load()
+            .certificate
+            .clone()
+            .expect("a certificate serves");
+        assert!(fitted.for_name);
+        assert_eq!(
+            fitted.upgrades,
+            [(plain.ip(), tadoru_core::Upgrade::Opportunistic)]
+        );
     }
 
     /// An address in `tls_listen` answers DNS over TLS after the commit, with the certificate

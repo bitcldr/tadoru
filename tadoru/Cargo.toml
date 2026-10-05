@@ -68,6 +68,9 @@ rustix.workspace = true
 thiserror.workspace = true
 # The expiry date of the leaf, for the health report and the expiry gauge (ADR-061).
 x509-parser.workspace = true
+# Whether the leaf holds the host name and the addresses that discovery names
+# (`08-encrypted-transports/08-discovery-of-designated-resolvers.md`).
+webpki.workspace = true
 
 [lints]
 workspace = true

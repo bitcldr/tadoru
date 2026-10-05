@@ -1883,3 +1883,26 @@ Decided 2026-10-04, with the padding task of `08-encrypted-transports/05-padding
   - Leaving the gap open was rejected, because the control exists. Closing the connection for a
     query with no OPT record was rejected, because RFC 9250 allows such a query, and a client
     that sends it gets no answer.
+
+## ADR-065: The certificate report of discovery asks `rustls-webpki` (extends ADR-061)
+
+Decided 2026-10-05, with the certificate task of
+`08-encrypted-transports/08-discovery-of-designated-resolvers.md`.
+
+- **Context:** Discovery tells a client to move to the encrypted listeners. The health report then
+  says whether the certificate holds `tls_server_name`, and whether it holds each plain address,
+  because a client that found the server by its address checks the address (RFC 9462 section
+  4.2). ADR-061 keeps rustls as the only code that judges a certificate, and `x509-parser` reads
+  one field. A name check by hand needs the wildcard rules of RFC 6125 and the IP address rules of
+  RFC 5280, and it can disagree with the check that a client makes.
+- **Decision:**
+  - The binary depends on `rustls-webpki`, as `webpki`, with the `alloc` feature and no crypto.
+    `EndEntityCert::verify_is_valid_for_subject_name` answers each name and each address.
+  - It is the verifier that rustls itself runs, at the version that rustls locks. So the report
+    and a rustls client judge a name the same way.
+  - The report is never a refusal. A certificate that holds the address and not the name is
+    correct for discovery by address.
+- **Consequences:**
+  - The build gains no new crate. rustls already brings `rustls-webpki` into the lock.
+  - The report checks names alone. It does not check the chain or the dates, which the load of
+    the files and the expiry gauge already cover.
