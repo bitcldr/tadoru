@@ -577,7 +577,7 @@ judged as itself.
       reset, A gets its answer, and the connection then closes. The same test runs on TCP with
       two pipelined queries. A third test holds an admitted query for 1500 milliseconds under a
       deadline of 3000, and a revision shortens the deadline to 300. The query gets its answer.
-- [ ] The hard bound of the drain. A raw HTTP/2 peer reads the admitted answers and never
+- [x] The hard bound of the drain. A raw HTTP/2 peer reads the admitted answers and never
       acknowledges the shutdown PING. A test holds that the connection closes at the bound and
       that its permit returns. A second revision during the drain does not move the bound.
 - [ ] `ConnectionGate`. Tests: two HTTP/2 streams pause in their bodies, and a revision changes

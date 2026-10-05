@@ -53,9 +53,10 @@ const IDLE_TIMEOUT: Duration = Duration::from_secs(30);
 /// message.
 pub(crate) const BODY_TIMEOUT: Duration = Duration::from_secs(10);
 
-/// How long a shutdown waits for the peer before the connection is dropped. h2 sends its final
-/// GOAWAY only after the peer acknowledges a PING, so a peer that never does would hold the
-/// connection for ever. The `WRITE_TIMEOUT` of `tcp.rs`.
+/// How long a shutdown waits for the peer, after the later of its start and the latest deadline of
+/// a request the connection admitted, before the connection is dropped. h2 sends its final GOAWAY
+/// only after the peer acknowledges a PING, so a peer that never does would hold the connection for
+/// ever. The `WRITE_TIMEOUT` of `tcp.rs`, which an admitted answer gets to go out.
 const SHUTDOWN_BOUND: Duration = Duration::from_secs(10);
 
 /// Streams at once on one HTTP/2 connection, the `MAX_IN_FLIGHT` of `tcp.rs`. A client past it
@@ -598,10 +599,15 @@ async fn serve_http<S>(
     drop(admission);
 }
 
-/// Close `gate`, and return the moment the shutdown that follows drops the connection.
+/// Close `gate`, and return the hard bound of the drain that follows: `SHUTDOWN_BOUND` after the
+/// later of now and the latest deadline the gate admitted. Each admitted request ends at its own
+/// deadline and then writes its answer, so none outlives the bound, and no request enters after
+/// the close to move it (`08-encrypted-transports/07-proxy-protocol.md`). A fixed time after the
+/// shutdown cut off a request that its policy still let run.
 fn drain_bound(gate: &pipeline::ConnectionGate) -> Instant {
-    gate.close();
-    tokio::time::Instant::now() + SHUTDOWN_BOUND
+    let now = tokio::time::Instant::now();
+    let latest = gate.close().map_or(now, |latest| latest.max(now));
+    latest + SHUTDOWN_BOUND
 }
 
 /// A request that reached the pipeline after its connection started to shut down. hyper resets
@@ -1480,6 +1486,21 @@ mod tests {
         trust: &[&str],
         on_socket: bool,
     ) -> (tokio::io::DuplexStream, LiveHttp) {
+        let (client, http, _, _) = serve_counted(service, trust, on_socket);
+        (client, http)
+    }
+
+    /// The same, with the semaphore whose permit the connection holds and the task that serves it.
+    fn serve_counted(
+        service: DnsService,
+        trust: &[&str],
+        on_socket: bool,
+    ) -> (
+        tokio::io::DuplexStream,
+        LiveHttp,
+        Arc<tokio::sync::Semaphore>,
+        tokio::task::JoinHandle<()>,
+    ) {
         let trust: Vec<tadoru_core::IpNet> = trust
             .iter()
             .map(|text| tadoru_core::IpNet::parse(text).unwrap())
@@ -1494,14 +1515,14 @@ mod tests {
         let slots = Arc::new(tokio::sync::Semaphore::new(1));
         let admission = Admission::new(
             pipeline::rate::Permit::uncounted_connection(),
-            slots.try_acquire_owned().unwrap(),
+            Arc::clone(&slots).try_acquire_owned().unwrap(),
             "https",
         );
         let http = Arc::new(ArcSwap::from_pointee(
             Http::new(String::from("/dns-query"), "X-Forwarded-For", trust).unwrap(),
         ));
         let (client, server) = tokio::io::duplex(64 * 1024);
-        tokio::spawn(serve_http(
+        let task = tokio::spawn(serve_http(
             server,
             admission,
             peer,
@@ -1509,7 +1530,7 @@ mod tests {
             service,
             1232,
         ));
-        (client, http)
+        (client, http, slots, task)
     }
 
     /// The HEADERS of a POST of the test query on `stream`, which leaves the body to come.
@@ -1716,6 +1737,41 @@ mod tests {
         assert!(closed.is_ok(), "the connection never closed");
     }
 
+    /// The hard bound of the drain. A query admitted at the start holds the latest deadline, 4
+    /// seconds. A second stream is refused at 1 second, which starts the drain, and a second
+    /// revision at 5 seconds restores the trust. A peer that reads the answers and never
+    /// acknowledges the shutdown PING is dropped 10 seconds after the latest deadline, and the
+    /// permit of the connection returns.
+    #[tokio::test(start_paused = true)]
+    async fn the_drain_ends_at_its_hard_bound() {
+        let service = service();
+        let (client, http, slots, task) = serve_counted(service.clone(), &["127.0.0.1"], false);
+        let start = Instant::now();
+        let mut peer = RawPeer::open(client).await;
+        peer.send(&named_get(1, &query())).await;
+        assert_eq!(outcome(&mut peer, 1).await, Got::Answered);
+        tokio::time::sleep(Duration::from_secs(1)).await;
+        let named = [("x-forwarded-for", "192.0.2.9")];
+        let refused = paused_then(&mut peer, 3, &service, &http, &named, |settings| {
+            settings.http_trust = Vec::new();
+        })
+        .await;
+        assert_eq!(refused, Got::Refused);
+        tokio::time::sleep_until(start + Duration::from_secs(5)).await;
+        revise(&service, &http, |settings| {
+            settings.http_trust = vec![tadoru_core::IpNet::parse("127.0.0.1").unwrap()];
+        });
+        let (_, ended) = peer.rest().await;
+        task.await.unwrap();
+        let bound = pipeline::DnsService::DEFAULT_DEADLINE + SHUTDOWN_BOUND;
+        let waited = ended - start;
+        assert!(
+            waited >= bound && waited < bound + Duration::from_secs(1),
+            "closed after {waited:?}"
+        );
+        assert_eq!(slots.available_permits(), 1, "the permit came back");
+    }
+
     /// A peer that reads every answer and never acknowledges the shutdown PING is dropped at the
     /// bound, 10 seconds after the idle shutdown started, and the connection's permit returns.
     #[tokio::test(start_paused = true)]
@@ -1751,7 +1807,8 @@ mod tests {
     }
 
     /// The same bound after `AnsweredThenClose`: the rate-limited answer arrives, the shutdown
-    /// starts, and a peer that never acknowledges its PING is dropped 10 seconds later.
+    /// starts, and a peer that never acknowledges its PING is dropped 10 seconds after the latest
+    /// deadline the connection admitted, the 4 seconds of the default deadline from the start.
     #[tokio::test(start_paused = true)]
     async fn a_close_after_a_limited_answer_ends_at_the_bound() {
         let (client, served, slots) = serve_in_memory(limited());
@@ -1772,8 +1829,9 @@ mod tests {
             "both answers arrived: {:?}",
             seen.kinds
         );
+        let bound = pipeline::DnsService::DEFAULT_DEADLINE + SHUTDOWN_BOUND;
         assert!(
-            waited >= SHUTDOWN_BOUND && waited < SHUTDOWN_BOUND + Duration::from_secs(1),
+            waited >= bound && waited < bound + Duration::from_secs(1),
             "closed after {waited:?}"
         );
         assert_eq!(slots.available_permits(), 1, "the permit came back");
