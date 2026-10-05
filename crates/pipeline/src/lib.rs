@@ -19894,6 +19894,116 @@ mod tests {
             );
         }
 
+        /// A query that a load balancer at `203.0.113.1` relays over TCP, with `claimed` as the
+        /// client its PROXY header named (`08-encrypted-transports/07-proxy-protocol.md`).
+        async fn answer_behind(
+            service: &DnsService,
+            query: &[u8],
+            claimed: &str,
+        ) -> Message<'static> {
+            let mut out = Vec::new();
+            let ctx = QueryContext {
+                client: "203.0.113.1:40000".parse().expect("an address"),
+                ..context(Transport::Tcp)
+            }
+            .with_client_address(claimed.parse().expect("an address"));
+            let outcome = service.handle(query, ctx, &mut out).await;
+            assert_eq!(outcome, Response::Answered, "it answered nothing");
+            Message::parse(&out)
+                .expect("a response this server wrote")
+                .into_owned()
+        }
+
+        /// The hold after a costly failure reads the client behind the load balancer. Two
+        /// clients in different prefixes sit behind one balancer: the first is held, and the
+        /// second still walks. A hold that read the balancer would hold both.
+        #[tokio::test]
+        async fn a_costly_failure_holds_the_claimed_prefix_alone() {
+            let (root, asked) = fake_root().await;
+            let service = recursing_within(
+                root,
+                resolver::Limits {
+                    queries: 4,
+                    ..resolver::Limits::default()
+                },
+            );
+
+            let first = answer_behind(&service, &query("www.example.test"), "192.0.2.10").await;
+            assert_eq!(first.rcode(), Rcode::SERVFAIL, "priming spent the budget");
+            let before = asked.load(Ordering::SeqCst);
+            answer_behind(&service, &query("www.example.test"), "192.0.2.77").await;
+            assert_eq!(
+                asked.load(Ordering::SeqCst),
+                before,
+                "the first client's prefix was not held"
+            );
+            answer_behind(&service, &query("www.example.test"), "198.51.100.10").await;
+            assert!(
+                asked.load(Ordering::SeqCst) > before,
+                "the second client was held with the first"
+            );
+        }
+
+        /// A root that never answers, and counts every datagram it receives.
+        async fn silent_root() -> (SocketAddr, Arc<AtomicUsize>) {
+            let socket = tokio::net::UdpSocket::bind(("127.0.0.1", 0)).await.unwrap();
+            let local = socket.local_addr().unwrap();
+            let received = Arc::new(AtomicUsize::new(0));
+            let counted = Arc::clone(&received);
+            tokio::spawn(async move {
+                let mut buffer = vec![0u8; 4096];
+                while socket.recv_from(&mut buffer).await.is_ok() {
+                    counted.fetch_add(1, Ordering::SeqCst);
+                }
+            });
+            (local, received)
+        }
+
+        /// The hold after the query deadline reads the client behind the load balancer too. The
+        /// root never answers, so the walk outlasts a deadline of 200 milliseconds. The test reads
+        /// the hold table, because a resolver that met a silent root sends nothing to it for a
+        /// while, so the root cannot tell a held client from a free one.
+        #[tokio::test]
+        async fn the_deadline_hold_holds_the_claimed_prefix_alone() {
+            let (root, received) = silent_root().await;
+            let walk = resolver::Iteration::new(
+                resolver::UpstreamClient::new().with_timeout(Duration::from_millis(300)),
+                Arc::new(resolver::Delegations::default()),
+                resolver::Limits::default(),
+            )
+            .with_hints(vec![std::net::IpAddr::V4(ROOT)])
+            .with_route(std::net::IpAddr::V4(ROOT), root);
+            let service = DnsService::new();
+            service.reload(
+                1,
+                Settings {
+                    recurse: Some(walk),
+                    deadline: Duration::from_millis(200),
+                    ..settings()
+                },
+            );
+
+            let wire = query("www.example.test");
+            let first = answer_behind(&service, &wire, "192.0.2.10").await;
+            assert_eq!(first.rcode(), Rcode::SERVFAIL, "the deadline cut the walk");
+            assert!(
+                received.load(Ordering::SeqCst) > 0,
+                "the walk never reached the root"
+            );
+            let request = Message::parse(&wire).expect("a query this test wrote");
+            let question = &request.questions[0];
+            let held = |client: &str| {
+                service.suppressed.holds(
+                    client.parse().expect("an address"),
+                    question,
+                    Instant::now(),
+                )
+            };
+            assert!(held("192.0.2.77"), "the first client's prefix was not held");
+            assert!(!held("198.51.100.10"), "another client behind it was held");
+            assert!(!held("203.0.113.1"), "the hold read the load balancer");
+        }
+
         /// The hold lasts one second. The same prefix walks again after it.
         #[tokio::test]
         async fn a_costly_failure_is_held_for_one_second_alone() {
