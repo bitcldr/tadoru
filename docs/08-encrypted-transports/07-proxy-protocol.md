@@ -584,8 +584,9 @@ judged as itself.
 - [ ] `QueryContext::with_client_address` and the canonical form. Tests send one IPv4 client as
       `192.0.2.1` and as `::ffff:192.0.2.1`, through each header. Each form gets the same
       client, access rule and rate key, and both holds of a failed walk.
-- [ ] `ip_net::embeds_ipv4_address` in `core`, read by the setter and by
-      `check::not_a_mapped_client`. Tests send `::192.0.2.1` through each header: the PROXY
+- [x] `ip_net::embeds_ipv4_address` in `core`, read by the setter and by
+      `check::not_a_mapped_client`, the PROXY reader and the reader of the HTTP header. Tests
+      send `::192.0.2.1` through each header: the PROXY
       connection closes as `unsupported`, and the HTTP request gets 400. A native IPv6 client,
       `::` and `::1` pass through each header unchanged.
 - [ ] The TCP accept loop: the new order for a listed source, the header deadline, and the client
