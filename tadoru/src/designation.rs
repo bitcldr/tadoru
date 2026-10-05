@@ -15,7 +15,7 @@ pub(crate) fn of(node: &config::Node) -> Option<Designation> {
     if !node.advertise_encrypted() {
         return None;
     }
-    Some(Designation::new(target, &listening(node)))
+    Some(Designation::new(target, &listening(node), node.http_path()))
 }
 
 /// What each plain address has: the ports of every encrypted listener on that same address.
@@ -29,6 +29,12 @@ fn listening(node: &config::Node) -> Vec<Listening> {
             address,
             dot: node
                 .tls_listen()
+                .iter()
+                .filter(|listener| listener.ip() == address)
+                .map(|listener| listener.port())
+                .collect(),
+            https: node
+                .https_listen()
                 .iter()
                 .filter(|listener| listener.ip() == address)
                 .map(|listener| listener.port())

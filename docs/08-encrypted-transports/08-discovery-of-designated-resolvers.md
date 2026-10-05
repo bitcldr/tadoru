@@ -257,6 +257,9 @@ Any other character gives no DoH record. That includes `%`, because normalizatio
 paths, and a client of feature 02 that has the URI still reaches them. The health report names
 the path, and the DoT and DoQ records stay.
 
+A path longer than 1000 octets gives no DoH record either, so the record stays far inside the 65535
+octets of its data. The health report names such a path with the others.
+
 Two more shapes give no DoH record, although each character passes. A path that starts with `//`
 reads as a reference to another host by RFC 3986 section 4.2. RFC 3986 section 5.2.4 removes
 each segment that is `.` or `..` from the URI that the client resolves. The client then asks for
@@ -514,14 +517,14 @@ apply, and the client does not upgrade. That is harmless, and nothing here detec
       records back with `ServiceBinding` and checks each key. Two plain addresses and a DoT
       listener on one of them give one set. The test that a query to the other address gets
       NODATA belongs to the pipeline branch, which answers the query.
-- [ ] The DoH record, with `alpn` `h2` and `dohpath` (needs the listener and the path from
+- [x] The DoH record, with `alpn` `h2` and `dohpath` (needs the listener and the path from
       file 02). A test sends a DoH request with the IP address as the URI host and no server
       name, and gets an answer. A test expands the template of `/dns-query`, `/resolve`, `/v1/dns`
       and `/a~b_c.d`. It resolves and normalizes each result by RFC 3986 sections 5.2 and 6.2.2,
       then sends the request and gets an answer. These paths give no DoH record: `/dns-{dns}`,
       `/a|b`, `/it's`, `/résolve`, `/a%zz`, `/%64ns-query`, `/a%7Eb`, `/a!b`, `/a;b`, `/a:b` and
       `/a@b`. The paths `//other.example/dns-query`, `/./dns-query` and `/a/../dns-query` also
-      give none. The health report names each of them.
+      give none. The health task names each of them in the health report.
 - [ ] The DoQ record with `alpn` `doq`, and `h3` on the DoH record (needs file 03). Tests: HTTPS
       and HTTP/3 on the same address and port give one record with `h2` and `h3`. Different ports
       give two records. HTTP/3 alone gives `h3` and no `h2`. HTTPS on the address of the local
