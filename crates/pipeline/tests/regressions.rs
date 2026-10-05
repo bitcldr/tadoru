@@ -80,6 +80,8 @@ fn context(control: &[u8]) -> QueryContext {
         max_udp_payload: u16::from_be_bytes([control[1], control[2]]),
         received_at: Instant::now(),
         client_address: None,
+        relays: pipeline::Relays::PLAIN,
+        gate: None,
     }
 }
 
@@ -110,6 +112,7 @@ async fn a_failure_answer_stays_inside_the_udp_budget() {
         // RFC 6891 section 6.2.5 sets as the floor.
         Response::Answered => assert!(out.len() <= 512, "wrote {} bytes into 512", out.len()),
         Response::AnsweredThenClose => unreachable!("a datagram never ends a connection"),
+        Response::Close => unreachable!("a plain datagram carries no claim"),
     }
 }
 

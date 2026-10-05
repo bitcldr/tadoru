@@ -1495,6 +1495,11 @@ fn build_settings(snapshot: &config::Snapshot, walking: &Walking) -> pipeline::S
         // The load balancers that must send a PROXY protocol header, from `node.toml`, because
         // they are neighbours of this machine (`08-encrypted-transports/07-proxy-protocol.md`).
         proxy_protocol_from: snapshot.node.proxy_protocol_from().to_vec(),
+        // The proxies whose HTTP header names the client, and the header. The listeners read them
+        // to decide, and `handle` checks each decision against the policy that admits the query
+        // (`08-encrypted-transports/07-proxy-protocol.md`).
+        http_trust: snapshot.node.http_trust().to_vec(),
+        http_client_header: Box::from(snapshot.node.http_client_header()),
     }
 }
 
