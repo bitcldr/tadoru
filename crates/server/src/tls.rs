@@ -188,7 +188,9 @@ pub async fn serve_bound(
         "tls",
         admitting,
         |_| false,
-        move |stream, admission, client, arrived_on| {
+        // The TLS listener reads no PROXY header yet, so it charges every peer as before.
+        false,
+        move |stream, admission, client, arrived_on, _listed| {
             let service = service.clone();
             let certificate = Arc::clone(&certificate);
             let challenges = Arc::clone(&challenges);
@@ -401,8 +403,7 @@ pub(crate) async fn serve_handshaken<S>(
     crate::tcp::serve_admitted(
         stream,
         admission,
-        client,
-        arrived_on,
+        (client, arrived_on),
         service,
         max_udp_payload,
         Profile {
@@ -410,6 +411,7 @@ pub(crate) async fn serve_handshaken<S>(
             idle_timeout: IDLE_TIMEOUT,
             close: close_in_order::<S>,
         },
+        crate::tcp::Relayed::default(),
     )
     .await;
 }

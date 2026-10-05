@@ -143,6 +143,15 @@ pub const ACME_NEXT_ATTEMPT: &str = "dns_acme_next_attempt_seconds";
 /// TCP connections refused because the server is at its limit.
 pub const TCP_REFUSED: &str = "dns_tcp_connections_refused_total";
 
+/// PROXY protocol headers read, by `version`: `1` or `2`, and `local` for a header that named no
+/// client (`08-encrypted-transports/07-proxy-protocol.md`).
+pub const PROXY_HEADERS: &str = "dns_proxy_headers_total";
+
+/// PROXY protocol headers refused, by `reason`: `missing` for a listed source that sent something
+/// else, `malformed`, `unsupported`, `too_long`, `timeout`, and `untrusted` for a header from a
+/// source outside `proxy_protocol_from`.
+pub const PROXY_HEADER_FAILURES: &str = "dns_proxy_header_failures_total";
+
 /// Reads and accepts that failed, by `transport`.
 ///
 /// A listener goes on after one of these, so nothing else says they happened. A
@@ -248,6 +257,8 @@ mod tests {
         PADDED,
         TCP_CONNECTIONS,
         TCP_REFUSED,
+        PROXY_HEADERS,
+        PROXY_HEADER_FAILURES,
         TLS_HANDSHAKE_FAILURES,
         TLS_CERTIFICATE_EXPIRY,
         ACME_ORDERS,
@@ -285,6 +296,8 @@ mod tests {
         TRUNCATED,
         PADDED,
         TCP_REFUSED,
+        PROXY_HEADERS,
+        PROXY_HEADER_FAILURES,
         TLS_HANDSHAKE_FAILURES,
         HTTPS_RESPONSES,
         QUIC_REFUSED,
