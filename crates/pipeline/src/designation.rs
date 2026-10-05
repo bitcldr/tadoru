@@ -106,6 +106,7 @@ impl Listening {
 pub struct Set {
     address: IpAddr,
     records: Vec<(Endpoint, Record<'static>)>,
+    additional: Record<'static>,
 }
 
 impl Set {
@@ -117,6 +118,13 @@ impl Set {
     /// The records, each with its transport, in the order of their priority.
     pub fn records(&self) -> &[(Endpoint, Record<'static>)] {
         &self.records
+    }
+
+    /// The A or AAAA record of the TargetName, with the address of the set, for the additional
+    /// section (RFC 9462 section 4). A client that holds it prefers it over the hints (RFC 9460
+    /// section 7.3), so a public record of the name does not send it to another address.
+    pub fn additional(&self) -> &Record<'static> {
+        &self.additional
     }
 }
 
@@ -169,9 +177,13 @@ impl Designation {
                         .map(|made| (endpoint, made))
                     })
                     .collect();
-                (!records.is_empty()).then_some(Set {
+                if records.is_empty() {
+                    return None;
+                }
+                Some(Set {
                     address: each.address,
                     records,
+                    additional: address_of(target, each.address)?,
                 })
             })
             .collect();
@@ -251,6 +263,19 @@ fn record(
         class: Class::IN,
         ttl: Ttl::new(TTL)?,
         rdata: RData::Unknown(rdata),
+    })
+}
+
+/// The A or AAAA record that gives `target` the address `address`.
+fn address_of(target: &Name<'static>, address: IpAddr) -> Option<Record<'static>> {
+    Some(Record {
+        name: target.clone(),
+        class: Class::IN,
+        ttl: Ttl::new(TTL)?,
+        rdata: match address {
+            IpAddr::V4(four) => RData::A(four),
+            IpAddr::V6(six) => RData::Aaaa(six),
+        },
     })
 }
 
@@ -550,6 +575,27 @@ mod tests {
         assert_eq!(
             shapes(&designation, first),
             [(2, vec![b"h2".to_vec()], None)]
+        );
+    }
+
+    /// The additional record names the TargetName with the address of the set, A for IPv4 and
+    /// AAAA for IPv6, for 300 seconds.
+    #[test]
+    fn the_additional_record_gives_the_target_the_address_of_the_set() {
+        let four = IpAddr::V4(Ipv4Addr::new(192, 168, 1, 2));
+        let six = IpAddr::V6(Ipv6Addr::new(0x2001, 0xdb8, 0, 0, 0, 0, 0, 2));
+        let designation = Designation::new(
+            &target(),
+            &[listening(four, &[853]), listening(six, &[853])],
+            "/dns-query",
+        );
+        let additional = designation.for_address(four).unwrap().additional();
+        assert_eq!(additional.name, target());
+        assert_eq!(additional.ttl, Ttl::new(300).unwrap());
+        assert_eq!(additional.rdata, RData::A(Ipv4Addr::new(192, 168, 1, 2)));
+        assert_eq!(
+            designation.for_address(six).unwrap().additional().rdata,
+            RData::Aaaa(Ipv6Addr::new(0x2001, 0xdb8, 0, 0, 0, 0, 0, 2))
         );
     }
 }
