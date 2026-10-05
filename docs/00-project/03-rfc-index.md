@@ -96,8 +96,9 @@ Status values: `planned`, `in-progress`, `done`, `partial`.
 | [9250](https://datatracker.ietf.org/doc/html/rfc9250)                                              | DNS over Dedicated QUIC (DoQ)                          | 08, 10     | partial |
 | [9276](https://datatracker.ietf.org/doc/html/rfc9276)                                              | NSEC3 Parameter Guidance                               | 07, 11     | partial |
 | [9432](https://datatracker.ietf.org/doc/html/rfc9432)                                              | DNS Catalog Zones                                      | 10         | planned |
-| [9460](https://datatracker.ietf.org/doc/html/rfc9460)                                              | SVCB and HTTPS Records                                 | 09         | planned |
-| [9462](https://datatracker.ietf.org/doc/html/rfc9462)                                              | Discovery of Designated Resolvers (DDR)                | 08         | planned |
+| [9460](https://datatracker.ietf.org/doc/html/rfc9460)                                              | SVCB and HTTPS Records                                 | 08, 09     | partial |
+| [9461](https://datatracker.ietf.org/doc/html/rfc9461)                                              | Service Binding Mapping for DNS Servers                | 08         | partial |
+| [9462](https://datatracker.ietf.org/doc/html/rfc9462)                                              | Discovery of Designated Resolvers (DDR)                | 08         | partial |
 | [9471](https://datatracker.ietf.org/doc/html/rfc9471)                                              | DNS Glue Requirements in Referral Responses            | 05         | partial |
 | [9520](https://datatracker.ietf.org/doc/html/rfc9520)                                              | Negative Caching of DNS Resolution Failures            | 02, 05, 06, 07 | partial |
 | [9609](https://datatracker.ietf.org/doc/html/rfc9609)                                              | Initializing a Resolver with Priming Queries           | 05, 07     | done    |
