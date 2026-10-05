@@ -226,6 +226,53 @@ fn bind(address: SocketAddr, share_address: bool) -> io::Result<std::net::UdpSoc
 /// its own task, at the cost of one copy of the datagram and one task per
 /// query. The number in flight is bounded, and the bound is what keeps a flood
 /// from turning into memory.
+/// The DNS message of one datagram from `client`, and what its PROXY header said, or `None` where
+/// the datagram is dropped (`08-encrypted-transports/07-proxy-protocol.md`).
+///
+/// From a listed source the datagram must start with a header, which takes `Carrier::Datagram`:
+/// a version 1 header and a version 2 header for `STREAM` are refused. The answer goes back to the
+/// peer, the load balancer, with no header, because the load balancer knows its client. An answer
+/// to bad data from a load balancer helps nobody, so a refused header is dropped with no answer.
+fn unwrap_relay<'a>(
+    datagram: &'a [u8],
+    client: SocketAddr,
+    service: &DnsService,
+) -> Option<(&'a [u8], crate::tcp::Relayed)> {
+    use metrics::counter;
+    use pipeline::telemetry;
+    if !service.expects_proxy_header(client.ip()) {
+        return Some((datagram, crate::tcp::Relayed::default()));
+    }
+    let refused = match crate::proxy::read(datagram, crate::proxy::Carrier::Datagram) {
+        Ok(crate::proxy::Read::Complete { header, length }) => {
+            let version = match (header, datagram.first()) {
+                (crate::proxy::Header::Local, _) => "local",
+                (_, Some(b'P')) => "1",
+                _ => "2",
+            };
+            counter!(telemetry::PROXY_HEADERS, "version" => version).increment(1);
+            let client_address = match header {
+                crate::proxy::Header::Proxied { source, .. } => Some(source.ip()),
+                crate::proxy::Header::Local => None,
+            };
+            let relayed = crate::tcp::Relayed {
+                proxy_header: true,
+                client_address,
+            };
+            return Some((&datagram[length..], relayed));
+        }
+        // A datagram arrives whole, so a header that wants more octets was cut short.
+        Ok(crate::proxy::Read::Incomplete { .. }) => match datagram.is_empty() {
+            true => "missing",
+            false => "malformed",
+        },
+        Err(refusal) => refusal.label(),
+    };
+    debug!(%client, reason = refused, "dropped a datagram: its PROXY header was refused");
+    counter!(telemetry::PROXY_HEADER_FAILURES, "reason" => refused).increment(1);
+    None
+}
+
 async fn worker(socket: UdpSocket, service: DnsService, max_udp_payload: u16) -> io::Result<()> {
     // The same for every datagram this worker reads, because the socket is bound
     // to one address and a wildcard bind is refused. A wildcard socket would need
@@ -233,8 +280,10 @@ async fn worker(socket: UdpSocket, service: DnsService, max_udp_payload: u16) ->
     // reads (`05-client-identity.md`).
     let arrived_on = socket.local_addr()?;
     // One byte more than the limit, so a datagram that fills the buffer is
-    // recognized as oversized rather than silently cut.
-    let mut query = vec![0u8; MAX_DATAGRAM + 1];
+    // recognized as oversized rather than silently cut. A datagram from a load balancer carries a
+    // PROXY header in front of its DNS message, so the buffer has room for the largest header too
+    // (`08-encrypted-transports/07-proxy-protocol.md`).
+    let mut query = vec![0u8; MAX_DATAGRAM + crate::proxy::LONGEST + 1];
     let socket = Arc::new(socket);
     let in_flight = Arc::new(Semaphore::new(MAX_IN_FLIGHT));
     // The query tasks belong to this worker. A `JoinSet` aborts what it holds
@@ -270,27 +319,42 @@ async fn worker(socket: UdpSocket, service: DnsService, max_udp_payload: u16) ->
             }
         };
 
-        if len > MAX_DATAGRAM {
+        // A source in `proxy_protocol_from` puts a PROXY header in front of each datagram, and a
+        // source outside it never has one read (`08-encrypted-transports/07-proxy-protocol.md`).
+        let Some((dns, relayed)) = unwrap_relay(&query[..len], client, &service) else {
+            continue;
+        };
+        if dns.len() > MAX_DATAGRAM {
             debug!(%client, len, "dropped an oversized datagram");
             continue;
         }
 
-        let context = QueryContext {
+        let mut context = QueryContext {
             client,
             arrived_on,
             transport: Transport::Udp,
             max_udp_payload,
             received_at: std::time::Instant::now(),
             client_address: None,
-            relays: pipeline::Relays::PLAIN,
+            relays: pipeline::Relays::Ip {
+                proxy_header: relayed.proxy_header,
+                http: None,
+            },
             gate: None,
         };
+        // The reader refused a source that no client rule can name, so this holds.
+        if let Some(address) = relayed.client_address {
+            let Some(claimed) = context.with_client_address(address) else {
+                continue;
+            };
+            context = claimed;
+        }
 
         // The query is copied because the task outlives this iteration and the
         // read buffer is reused by the next one. One allocation per query is
         // the price of not blocking the worker, and a pool would remove it once
         // a measurement says it matters.
-        let bytes = query[..len].to_vec();
+        let bytes = dns.to_vec();
         let socket = Arc::clone(&socket);
         let service = service.clone();
 
@@ -637,5 +701,109 @@ mod tests {
         assert!(!crate::is_peer_error(&io::Error::from(
             io::ErrorKind::AddrInUse
         )));
+    }
+
+    /// A load balancer on loopback in front of the UDP worker, with a PROXY header in front of each
+    /// datagram (`08-encrypted-transports/07-proxy-protocol.md`).
+    mod behind_a_load_balancer {
+        use super::*;
+        use crate::proxy::{Carrier, Header};
+        use crate::testing::{proxy_v1, proxy_v2};
+
+        /// `service` with `127.0.0.1` in `proxy_protocol_from` where `listed` holds.
+        fn served(listed: bool) -> DnsService {
+            let service = DnsService::new().with_zones(zones());
+            if listed {
+                let running = service.settings();
+                service.reload(
+                    1,
+                    pipeline::Settings {
+                        proxy_protocol_from: vec![tadoru_core::IpNet::parse("127.0.0.1").unwrap()],
+                        ..running
+                    },
+                );
+            }
+            service
+        }
+
+        fn client() -> Header {
+            Header::Proxied {
+                source: "198.51.100.7:40000".parse().unwrap(),
+                destination: "203.0.113.1:53".parse().unwrap(),
+            }
+        }
+
+        /// Send `header` and the test query in one datagram, and wait a moment for an answer.
+        async fn ask(socket: &UdpSocket, to: SocketAddr, header: &[u8]) -> Option<Vec<u8>> {
+            let mut datagram = header.to_vec();
+            datagram.extend_from_slice(&query_bytes(b"\x07example\x04test\x00"));
+            socket.send_to(&datagram, to).await.unwrap();
+            let mut buffer = [0u8; MAX_DATAGRAM];
+            let received =
+                tokio::time::timeout(Duration::from_millis(300), socket.recv_from(&mut buffer))
+                    .await
+                    .ok()?
+                    .unwrap();
+            assert_eq!(received.1, to, "the answer came from another address");
+            Some(buffer[..received.0].to_vec())
+        }
+
+        /// Run `test` on a runtime of this thread, under a recorder of its metrics.
+        fn counted(test: impl std::future::Future<Output = ()>) -> crate::testing::Tally {
+            let tally = crate::testing::Tally::default();
+            let runtime = tokio::runtime::Builder::new_current_thread()
+                .enable_all()
+                .build()
+                .unwrap();
+            metrics::with_local_recorder(&tally, || runtime.block_on(test));
+            tally
+        }
+
+        /// A version 2 header for `DGRAM` gets an answer, sent back to the load balancer with no
+        /// header. A version 1 header and a version 2 header for `STREAM` are dropped and counted
+        /// under `unsupported`.
+        #[test]
+        fn a_datagram_header_is_answered_and_the_other_forms_dropped() {
+            let tally = counted(async {
+                let (socket, address, _running) = worker_with(served(true)).await;
+                let answer = ask(
+                    &socket,
+                    address,
+                    &proxy_v2(client(), Carrier::Datagram, b""),
+                )
+                .await
+                .expect("the DGRAM header was not answered");
+                let parsed = Message::parse(&answer).expect("an answer with no header in front");
+                assert_eq!(parsed.id, 0x1234);
+                assert_eq!(parsed.rcode(), Rcode::NOERROR);
+                assert!(ask(&socket, address, &proxy_v1(client())).await.is_none());
+                assert!(
+                    ask(&socket, address, &proxy_v2(client(), Carrier::Stream, b""))
+                        .await
+                        .is_none()
+                );
+                assert!(ask(&socket, address, b"").await.is_none(), "no header");
+            });
+            assert_eq!(
+                tally.of(pipeline::telemetry::PROXY_HEADERS, "version", "2"),
+                1
+            );
+            assert_eq!(
+                tally.of(
+                    pipeline::telemetry::PROXY_HEADER_FAILURES,
+                    "reason",
+                    "unsupported"
+                ),
+                2
+            );
+            assert_eq!(
+                tally.of(
+                    pipeline::telemetry::PROXY_HEADER_FAILURES,
+                    "reason",
+                    "missing"
+                ),
+                1
+            );
+        }
     }
 }
