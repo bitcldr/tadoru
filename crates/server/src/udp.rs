@@ -282,6 +282,8 @@ async fn worker(socket: UdpSocket, service: DnsService, max_udp_payload: u16) ->
             max_udp_payload,
             received_at: std::time::Instant::now(),
             client_address: None,
+            relays: pipeline::Relays::PLAIN,
+            gate: None,
         };
 
         // The query is copied because the task outlives this iteration and the
@@ -309,7 +311,9 @@ async fn worker(socket: UdpSocket, service: DnsService, max_udp_payload: u16) ->
                 // Silence is the whole response to a packet we cannot read, and to a client
                 // over its rate limit. A reply to a forged source address turns this server
                 // into an amplifier.
-                if outcome == Response::Drop {
+                // A query the policy closes on gets the same silence: a datagram has no
+                // connection to close (`08-encrypted-transports/07-proxy-protocol.md`).
+                if matches!(outcome, Response::Drop | Response::Close) {
                     debug!(%client, "dropped a datagram");
                     return;
                 }

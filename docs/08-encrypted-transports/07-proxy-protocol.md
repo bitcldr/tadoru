@@ -201,6 +201,13 @@ pub struct HttpClaim {
 }
 ```
 
+A peer of a QUIC listener, DoQ or DoH over HTTP/3, gets a third variant, `Relays::Quic`, with
+the HTTP claim of an HTTP/3 request. A header in front of a QUIC packet breaks QUIC, so that peer
+never sends one, and the check never reads `proxy_protocol_from` for it. The plan had two variants,
+and the code found that HTTP/3 reports `Transport::Https`, the transport of DoH over TCP, so the
+transport alone cannot tell the check whether a header was possible. `Relays` holds a `Box<str>`,
+so `QueryContext` is `Clone` and no longer `Copy`.
+
 A peer on `doh.sock` has no address, and feature 02 reports it as `127.0.0.1:0`. That value
 must never meet `proxy_protocol_from`, because a list that holds `127.0.0.1` then refuses every
 request on the socket. So the variant says where the peer came from, and only `Relays::Ip`
@@ -294,6 +301,10 @@ of 2 seconds. It cut off a query that its policy still allowed to run.
   code hyper sends for a refused stream is a reading of the hyper API to make sure of at
   implementation.
 - DoH over HTTP/1.1: the connection holds one request at a time, so it closes with no answer.
+- DoH over HTTP/3: the refused request gets 503, and the connection stays open. Its gate refuses
+  every later request the same way, and the requests it admitted before finish. The close path of
+  an answer that ends an HTTP/3 connection cuts every request but the one that asked for it, so
+  it is not used here. QUIC is outside this file, so the idle timeout of QUIC ends the connection.
 - UDP: the datagram is dropped.
 
 The client of a refused query asks again. Rejected: an abort of the whole connection. Over
@@ -550,11 +561,12 @@ judged as itself.
       order. A pipeline test holds that one client address gives one client over DoH and over
       TCP, the transports of the two headers, with and without a subnet claim. The listener
       tasks send it through each header.
-- [ ] `Relays`, `Response::Close` and the trust check in `DnsService::handle`, against the
+- [x] `Relays`, `Response::Close` and the trust check in `DnsService::handle`, against the
       policy that the query uses. Tests: a revision removes the load balancer while a connection
-      is open, and its next query closes the connection with no answer. A revision removes it
-      during the header read, and the connection closes before the first query. A revision adds a
-      peer that has a plain connection open, and its next query closes the connection.
+      is open, and its next query closes the connection with no answer. A revision adds a peer
+      that has a plain connection open, and its next query closes the connection.
+- [ ] A revision removes the load balancer during the header read, and the connection closes
+      before the first query (needs the header read of the TCP task).
 - [ ] The trust check at the boundaries of a read. Tests hold a pause at each point and land a
       revision there: during the read of a TCP message, during the body of an HTTP/2 POST, and
       between the transport check and `handle`. Each refused query gets no answer.

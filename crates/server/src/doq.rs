@@ -140,6 +140,10 @@ async fn serve_within(
                     max_udp_payload,
                     received_at: std::time::Instant::now(),
                     client_address: None,
+                    // A header in front of a QUIC packet breaks QUIC, so no PROXY header is read
+                    // here (`08-encrypted-transports/07-proxy-protocol.md`).
+                    relays: pipeline::Relays::Quic { http: None },
+                    gate: None,
                 };
                 streams.spawn(answer(
                     send,
@@ -245,7 +249,9 @@ async fn answer(
             Ended::Close
         }
         // On a stream, silence holds the slot until the client's own timeout. A reset frees both.
-        Response::Drop => {
+        // A query the policy closes on gets the reset too. A QUIC peer carries no claim that a
+        // revision withdraws, so this is for completeness.
+        Response::Drop | Response::Close => {
             let _ = send.reset(UNSPECIFIED_ERROR);
             Ended::Done
         }
