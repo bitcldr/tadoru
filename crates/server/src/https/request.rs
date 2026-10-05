@@ -143,13 +143,10 @@ fn named_client(headers: &HeaderMap, name: &HeaderName) -> Option<IpAddr> {
     let field = headers.get_all(name).iter().next_back()?;
     let entry = field.to_str().ok()?.rsplit(',').next()?.trim();
     let address: IpAddr = entry.parse().ok()?;
-    if let IpAddr::V6(v6) = address {
-        let segments = v6.segments();
-        let compatible =
-            segments[..6] == [0; 6] && segments[6..] != [0, 0] && segments[6..] != [0, 1];
-        if compatible {
-            return None;
-        }
+    // The mapped form is the IPv4 address, so only the compatible form is left to refuse after
+    // it. The rule is `core`'s, which the PROXY reader reads too.
+    if tadoru_core::ip_net::embeds_ipv4_address(address.to_canonical()) {
+        return None;
     }
     Some(address)
 }

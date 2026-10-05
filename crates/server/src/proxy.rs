@@ -308,11 +308,9 @@ fn v2_addresses<const N: usize>(rest: &[u8]) -> Result<Header, Refusal> {
 /// deprecated compatible form, `::192.0.2.1`, is in a space that no rule names, because the
 /// configuration refuses both IPv6 spellings of an IPv4 address. `::` and `::1` mean themselves.
 fn proxied(source: SocketAddr, destination: SocketAddr) -> Result<Header, Refusal> {
-    if let IpAddr::V6(six) = source.ip()
-        && six.to_ipv4().is_some()
-        && !six.is_unspecified()
-        && !six.is_loopback()
-    {
+    // The source is unmapped already, so only the compatible form is left. The rule is `core`'s,
+    // which the HTTP header reads too.
+    if tadoru_core::ip_net::embeds_ipv4_address(source.ip()) {
         return Err(Refusal::Unsupported(
             "a source in the IPv4-compatible IPv6 form",
         ));
@@ -645,8 +643,16 @@ mod tests {
             feed(line, Carrier::Stream).unwrap_err().label(),
             "unsupported"
         );
-        let line = b"PROXY TCP6 ::1 2001:db8::2 1 2\r\n";
-        assert!(feed(line, Carrier::Stream).is_ok());
+        // `::1`, `::` and a native IPv6 source pass through unchanged.
+        for source in ["::1", "::", "2001:db8::1"] {
+            let line = format!("PROXY TCP6 {source} 2001:db8::2 1 2\r\n");
+            let (header, _) = feed(line.as_bytes(), Carrier::Stream).unwrap();
+            assert_eq!(
+                header,
+                proxied(&format!("[{source}]:1"), "[2001:db8::2]:2"),
+                "{source}"
+            );
+        }
         let mut body = Vec::new();
         body.extend("::192.0.2.1".parse::<Ipv6Addr>().unwrap().octets());
         body.extend("2001:db8::2".parse::<Ipv6Addr>().unwrap().octets());
