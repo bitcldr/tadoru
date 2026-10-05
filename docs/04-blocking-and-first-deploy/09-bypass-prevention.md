@@ -252,8 +252,9 @@ One test asserts the two timings, so the control in every other test means somet
 - **`private_relay = "block"` answers NXDOMAIN** for both names and for every type.
 - **The log names the origin.** The row is found by the name asked for, then its origin is checked,
   so a row carrying the other origin fails. Neither carries a list, a rule or a chain.
-- **`resolver.arpa` is untouched.** A query for it is forwarded like any other name, which is
-  what phase 08 needs. So is `_dns.resolver.arpa`, which is the name RFC 9462 uses.
+- **`resolver.arpa` is untouched.** No rule of the built-in table blocks it. It is a local zone
+  of its own, and a name under it answers NODATA, `_dns.resolver.arpa` included
+  (`08-encrypted-transports/08-discovery-of-designated-resolvers.md`).
 - **`_esni` is untouched**, which is a test that nobody added a rule for it later.
 - **Neither counter label is a source id**, and no two labels of the four are the same string.
 - **A bad `private_relay` word is refused**, in `blocking.toml` and in a group. The group's refusal
