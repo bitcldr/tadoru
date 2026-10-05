@@ -666,7 +666,11 @@ async fn answer(
         client_address: None,
     };
     if let Some(client) = query.client {
-        context = context.with_client_address(client);
+        // The reader of the header refuses an address that no rule can name, so this holds.
+        match context.with_client_address(client) {
+            Some(claimed) => context = claimed,
+            None => return Ok(refused(request::Refusal::NoClient)),
+        }
     }
     // The gate: a request that reaches the pipeline after the shutdown started gets a reset. A
     // request already inside the pipeline is answered, because the shutdown lets it finish.

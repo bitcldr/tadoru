@@ -393,7 +393,8 @@ The field holds one form of each address. `QueryContext::with_client_address` is
 fill it, and it returns `Option<Self>`. It calls `IpAddr::to_canonical`, so `::ffff:192.0.2.1`
 becomes `192.0.2.1`. It refuses the deprecated compatible form, `::192.0.2.1`, with `None`.
 `::` and `::1` are not refused, because they mean themselves. The PROXY reader and the HTTP
-header of feature 02 both go through it. Without that step, an IPv4 selector misses the mapped
+header of feature 02 both go through it. The field stays public, so `QueryContext::claimed_address`
+reads it in the same form: a mapped address as IPv4, and a compatible one as no claim. Without that step, an IPv4 selector misses the mapped
 form (`IpNet::contains` compares the family). The rate limit then puts mapped addresses from
 unrelated IPv4 networks in one IPv6 prefix.
 
@@ -581,9 +582,10 @@ judged as itself.
       gets its answer while `proxy_protocol_from` holds `127.0.0.1`, and after a revision adds
       it. A paused POST, then a revision that changes only `http_client_header`, gets a reset
       on `https_listen` and on `doh.sock`. A header name in other case still matches.
-- [ ] `QueryContext::with_client_address` and the canonical form. Tests send one IPv4 client as
-      `192.0.2.1` and as `::ffff:192.0.2.1`, through each header. Each form gets the same
-      client, access rule and rate key, and both holds of a failed walk.
+- [x] `QueryContext::with_client_address` and the canonical form. Pipeline tests name one IPv4
+      client as `192.0.2.1` and as `::ffff:192.0.2.1`, over DoH and over TCP. Each form gets the
+      same client, access rule and rate key, and the same `client_ip`, which both holds of a
+      failed walk read. The listener tasks send both forms through each header.
 - [x] `ip_net::embeds_ipv4_address` in `core`, read by the setter and by
       `check::not_a_mapped_client`, the PROXY reader and the reader of the HTTP header. Tests
       send `::192.0.2.1` through each header: the PROXY
@@ -593,7 +595,8 @@ judged as itself.
       cap on the named source. Tests: a listed source with a valid header gets an answer logged
       under the named client. A listed source with no header is closed and counted under
       `missing`. A listed source that sends nothing is closed at 10 seconds. A load balancer with
-      20 clients is not refused by the per-client cap.
+      20 clients is not refused by the per-client cap. One IPv4 client named as `192.0.2.1` and
+      as `::ffff:192.0.2.1` gets one client, with and without a subnet claim.
 - [ ] The check for a header from an unlisted source, on TCP and UDP. A test holds that each one
       is dropped and counted under `untrusted`.
 - [ ] The UDP worker: a header per datagram, the larger buffer, and the answer to the peer with
@@ -607,8 +610,9 @@ judged as itself.
       `X-Forwarded-For`, and the query is judged as that client. A source in `http_trust` behind
       the load balancer has its HTTP header read. Thirty connections through a reverse proxy in
       `http_trust` behind the load balancer are all admitted. A named source outside
-      `http_trust` is refused at its 21st connection. Every listener then reads the header, so
-      the refusal of a non-empty `proxy_protocol_from` in `node_refusals` goes.
+      `http_trust` is refused at its 21st connection. One IPv4 client named in either form gets
+      one client through the HTTP header and through the PROXY header. Every listener then reads
+      the header, so the refusal of a non-empty `proxy_protocol_from` in `node_refusals` goes.
 - [ ] The `via` column of the query log, as a migration, on each path of "The query log". Tests:
       a row with and without a header. A database from before the migration opens. A row queued
       before `store_clients` turns off reaches the disk with no `via`. A row whose only client
