@@ -519,7 +519,7 @@ judged as itself.
       never asks for octets past 512 in total, and that `Complete` never names a length past the
       input. The CI smoke fuzz, the nightly job, `AGENTS.md` and
       `01-wire-format-and-transports/08-fuzzing.md` gain the target.
-- [ ] `crates/server/tests/regressions.rs` replays `fuzz/regressions/proxy_header/`.
+- [x] `crates/server/tests/regressions.rs` replays `fuzz/regressions/proxy_header/`.
 - [ ] `proxy_protocol_from` in `node.toml`, with the 64-entry bound, the mapped-address check and
       the `/0` refusal. A test holds each refusal. `manual/configuration.md` gains the row in the
       same commit.
