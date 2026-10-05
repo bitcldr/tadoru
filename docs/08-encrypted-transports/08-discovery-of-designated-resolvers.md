@@ -485,6 +485,14 @@ The answer is the same on every transport. A client that already uses DoT and as
 same records. The query log row has no `block_origin`, as for any zone answer. One counter,
 `dns_designation_answers_total`, with the `transport` label, counts the answers that carry records.
 
+### What is not built
+
+Discovery by the name of a resolver, RFC 9462 section 5, is not built. There a client that knows the
+resolver by name asks for `_dns.<name>` SVCB. That record belongs in the zone of the name, and this
+server serves SVCB from a zone in phase 09 at the earliest. RFC 9461 is built for the one use this
+file has, the answer at `_dns.resolver.arpa`, and not for an SVCB record of a resolver by name. RFC
+9462 and RFC 9461 stay `partial` in the RFC index until then.
+
 ### What a client does next
 
 A client that upgrades connects to the address of its set, from the additional record or the
@@ -582,10 +590,12 @@ apply, and the client does not upgrade. That is harmless, and nothing here detec
       and its settings. `manual/blocking.md` changes its paragraph on `resolver.arpa`, which says the
       name is forwarded. `manual/troubleshooting.md` gains the refusals of a zone and a forward
       at `resolver.arpa`.
-- [ ] `docs/00-project/03-rfc-index.md`: RFC 9462 moves to `partial` with the DoT record, and to
-      `done` with the DoQ record. RFC 9461 gains a row, phase 08, with the same status. RFC 9460
-      moves to `partial`, because this file writes SVCB and serves none from a zone. RFC 6303 and
-      RFC 6761 keep their status.
+- [x] `docs/00-project/03-rfc-index.md`: RFC 9462 moves to `partial`. RFC 9461 gains a row, phase
+      08, with the same status. The plan said `done` with the DoQ record, but discovery by the name
+      of a resolver is not built ("What is not built" below says why), so both stay `partial`. RFC 9460
+      moves to `partial`, because this file writes SVCB and serves none from a zone. Its phases
+      read 08 and 09, because phase 09 serves SVCB from zone files. RFC 6303 and RFC 6761 keep
+      their status.
 - [x] `04-blocking-and-first-deploy/09-bypass-prevention.md`: its test line says that
       `_dns.resolver.arpa` is forwarded. That line now points at this file.
 - [ ] The live check of verified discovery. A certificate from a private authority that the client
