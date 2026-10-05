@@ -213,6 +213,43 @@ pub(crate) fn load(files: &TlsFiles) -> Result<Loaded, Refusal> {
     })
 }
 
+/// Build the key that a handshake signs with from a certificate an ACME order issued: the chain in
+/// PEM, leaf first, and the PKCS #8 key in DER. No file is read, so the publish builds this before
+/// it takes the lock of the slots, and writes no file before the check of the source generation
+/// (`08-encrypted-transports/06-acme.md`).
+///
+/// The `acme` store already checked that the leaf is for this key and for the names of the order.
+/// The check of the key here is the one rustls makes, so a pair that cannot sign never serves.
+pub(crate) fn issued(chain_text: &[u8], key_der: &[u8]) -> Result<Loaded, String> {
+    let chain = CertificateDer::pem_slice_iter(chain_text)
+        .collect::<Result<Vec<_>, _>>()
+        .map_err(|error| format!("the issued chain is not PEM: {error}"))?;
+    if chain.is_empty() {
+        return Err(String::from("the issued chain holds no certificate"));
+    }
+    let private_key = PrivateKeyDer::Pkcs8(key_der.to_vec().into());
+    let signing = rustls::crypto::ring::sign::any_supported_type(&private_key)
+        .map_err(|error| format!("the issued key does not sign: {error}"))?;
+    let certified = CertifiedKey::new(chain, signing);
+    certified
+        .keys_match()
+        .map_err(|error| format!("the issued key is not the key of the leaf: {error}"))?;
+    let expires = expiry(&certified)?;
+    // The same digest as the files, over the chain and the key, so two issuances compare as the
+    // files do.
+    let content = Sha256::new()
+        .chain_update((chain_text.len() as u64).to_be_bytes())
+        .chain_update(chain_text)
+        .chain_update(key_der)
+        .finalize()
+        .into();
+    Ok(Loaded {
+        key: certified,
+        content,
+        expires,
+    })
+}
+
 /// When the leaf expires, its `notAfter`, read by `x509-parser` (ADR-061). The server parses no
 /// DER itself. An expired leaf is not refused: rustls serves it and the client refuses it, and the
 /// health report names it.
