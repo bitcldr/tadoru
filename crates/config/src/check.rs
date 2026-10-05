@@ -233,16 +233,11 @@ pub fn not_a_mapped_client(
     written: &str,
     address: IpAddr,
 ) -> Result<(), ConfigError> {
-    let IpAddr::V6(six) = address else {
-        return Ok(());
-    };
-    // Both spellings. `::ffff:192.168.1.10` is the mapped form, and `::192.168.1.10` the
-    // deprecated compatible one, which `server::embeds_ipv4` also reads as IPv4 space. `::`
-    // and `::1` live in that second space and mean themselves: `::1` is loopback and is in
-    // the default `allow_recursion`. So they are named here rather than caught. Review found
-    // the compatible form walking past the first version of this.
-    let compatible = six.to_ipv4().is_some() && !six.is_unspecified() && !six.is_loopback();
-    if six.to_ipv4_mapped().is_none() && !compatible {
+    // Both spellings: `::ffff:192.168.1.10` is the mapped form, and `::192.168.1.10` the
+    // deprecated compatible one. `::` and `::1` mean themselves, and `::1` is in the default
+    // `allow_recursion`. The rule is `core`'s, which the client address of a proxy reads too.
+    // Review found the compatible form walking past the first version of this.
+    if !tadoru_core::ip_net::embeds_ipv4_address(address) {
         return Ok(());
     }
     Err(ConfigError::invalid(
