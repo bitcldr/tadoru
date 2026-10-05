@@ -361,6 +361,17 @@ That sender is the named source, or the peer after `Header::Local`. A sender in 
 a reverse proxy that carries many clients, so `admit_connection` does not run for it. The cap of
 the listener still applies. Any other named source is a client, and its address is charged.
 
+A connection admitted for a sender in `http_trust` serves that sender alone. `Admission` records
+the decision where it is made: at the accept for a peer, and in `relay` for a named source. A
+revision can remove the sender from `http_trust` while the connection is open. Its next request
+then gets no answer, and the connection shuts down as for `Response::Close`. The sender comes back
+on a new connection, which the client cap counts. Before this rule, `answer` read `http_trust`
+again for each request and served the removed sender as an ordinary client, on a connection that
+its cap never counted. On `http_listen` it got 403 for each request, and the connection never
+closed. Rejected: closing such a connection when the revision lands. That needs a registry of
+open connections by sender. An idle connection stays open until its idle timeout and the
+shutdown bound, 40 seconds at most, in one slot of the listener cap.
+
 The header read and, on a TLS listener, the TLS handshake share one deadline of 10 seconds. That
 is the handshake deadline of `01-dot.md`. A load balancer that sends nothing holds a slot for 10
 seconds at most, the same as a client that sends nothing. A header that is refused closes the
@@ -655,6 +666,10 @@ judged as itself.
 - [x] `docs/00-project/03-rfc-index.md`: the PROXY protocol row moves to `partial` with the TCP
       path, and to `done` with UDP and TLS. Its link moves to the current text in the HAProxy
       repository.
+- [x] A revision that removes a sender from `http_trust` closes the connections admitted for it
+      with no client cap, at their next request. Tests: a trusted proxy is answered, loses its
+      connection after the revision, and is answered on a new connection. A proxy that a PROXY
+      header named loses its connection the same way.
 - [ ] The live check: HAProxy in TCP mode with `send-proxy-v2` relays port 853 to `tls_listen`. A
       phone on mobile data gets answers. The query log names the phone in `client` and HAProxy
       in `via` (needs a public host name and its certificate).

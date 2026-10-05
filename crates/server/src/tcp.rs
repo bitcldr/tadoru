@@ -114,6 +114,8 @@ pub(crate) struct Admission {
     _client: pipeline::rate::Permit,
     /// Dropped with this value, which gives the slot and the gauge back.
     _slot: Counted,
+    /// The connection was admitted as a trusted reverse proxy, which no client cap counts.
+    exempt: bool,
 }
 
 impl Admission {
@@ -127,7 +129,20 @@ impl Admission {
         Self {
             _client: client,
             _slot: Counted::new(slot, transport),
+            exempt: false,
         }
+    }
+
+    /// Mark the connection as admitted for a trusted reverse proxy, which no client cap counts. The
+    /// connection then serves that proxy alone: a revision that withdraws the trust closes it, so
+    /// the sender comes back on a connection that is charged (`08-encrypted-transports/02-doh.md`).
+    pub(crate) const fn exempt(&mut self) {
+        self.exempt = true;
+    }
+
+    /// Whether the connection was admitted for a trusted reverse proxy.
+    pub(crate) const fn is_exempt(&self) -> bool {
+        self.exempt
     }
 
     /// Hold `client` as the client's place, in place of the one taken at the accept. A connection
@@ -454,7 +469,8 @@ where
         // clients: the listener's cap comes first, and the connection task charges the client
         // the header names (`08-encrypted-transports/07-proxy-protocol.md`).
         let listed = headers && service.expects_proxy_header(client.ip());
-        let admitted = match listed || exempt(client.ip()) {
+        let exempted = !listed && exempt(client.ip());
+        let admitted = match listed || exempted {
             true => Some(pipeline::rate::Permit::uncounted_connection()),
             false => service.admit_connection(client.ip()),
         };
@@ -475,7 +491,10 @@ where
         // The gauge and the two permits are held by one value and released when it
         // drops. A cancelled connection runs no more code, so a release written
         // after the await would not happen at all.
-        let admission = Admission::new(admitted, permit, transport);
+        let mut admission = Admission::new(admitted, permit, transport);
+        if exempted {
+            admission.exempt();
+        }
         // Finished connections are reaped here rather than awaited. Without this
         // the set grows for the life of the listener, which is the leak a
         // `JoinSet` introduces if nothing ever takes from it.

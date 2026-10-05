@@ -209,6 +209,7 @@ pub async fn serve_bound(
                     proxy_only: false,
                     on_socket: false,
                     relay,
+                    exempt: false,
                 };
                 serve_http(stream, admission, peer, http, service, max_udp_payload).await;
             }
@@ -271,6 +272,7 @@ pub async fn serve_plain_bound(
                     proxy_only: true,
                     on_socket: false,
                     relay,
+                    exempt: false,
                 };
                 // The listener answers the HTTP sender in `http_trust` alone: the peer, or the
                 // source a PROXY header named.
@@ -449,6 +451,7 @@ pub async fn serve_socket_bound(
             proxy_only: true,
             on_socket: true,
             relay: None,
+            exempt: false,
         };
         while serving.try_join_next().is_some() {}
         serving.spawn(serve_http(
@@ -506,6 +509,9 @@ struct Peer {
     /// What the PROXY header in front of the connection said, where the peer is a load balancer
     /// in `proxy_protocol_from` (`08-encrypted-transports/07-proxy-protocol.md`).
     relay: Option<Relay>,
+    /// The connection was admitted for a trusted reverse proxy, so no client cap counts it, and it
+    /// serves that proxy alone. Set from the admission when the connection starts.
+    exempt: bool,
 }
 
 impl Peer {
@@ -552,6 +558,7 @@ async fn relay<S: AsyncRead + Unpin>(
         if !service.expects_proxy_header(peer.ip()) {
             return None;
         }
+        admission.exempt();
     } else {
         let Some(permit) = service.admit_relayed_connection(peer.ip(), sender) else {
             debug!(%peer, %sender, "refused a relayed connection: its source left the list, or its client is at its limit");
@@ -628,6 +635,10 @@ async fn serve_http<S>(
 ) where
     S: AsyncRead + AsyncWrite + Send + Unpin + 'static,
 {
+    let peer = Peer {
+        exempt: admission.is_exempt(),
+        ..peer
+    };
     let activity = Arc::new(Activity {
         in_flight: AtomicUsize::new(0),
         last: Mutex::new(Instant::now()),
@@ -762,6 +773,15 @@ async fn answer(
     activity: &Activity,
 ) -> Result<Response<Full<Bytes>>, Closed> {
     let trusted = peer.on_socket || http.trusts(peer.sender());
+    // A connection that no client cap counts serves a trusted proxy alone. After a revision that
+    // removes the proxy from `http_trust`, a request on it gets no answer and the connection
+    // shuts down, as for `Response::Close`. Served as an ordinary client instead, the sender kept
+    // a connection that its cap never counted, for as long as it kept asking. Found by review.
+    if peer.exempt && !trusted {
+        activity.gate.close();
+        activity.closing.notify_one();
+        return Err(Closed::new());
+    }
     let (parts, body) = request.into_parts();
     // The body of a POST to the path, from a peer the listener serves, and nothing else. A
     // request the first rows refuse costs no read.
@@ -1038,6 +1058,11 @@ mod tests {
 
     /// The same, trusting the proxies of `trust`.
     fn listening_trusting(service: DnsService, trust: &[&str]) -> SocketAddr {
+        listening_live(service, trust).0
+    }
+
+    /// The same, with the listener settings and the service, so a test can revise both.
+    fn listening_live(service: DnsService, trust: &[&str]) -> (SocketAddr, LiveHttp, DnsService) {
         let bound = bind("127.0.0.1:0".parse().unwrap()).unwrap();
         let address = bound.address();
         let certificate: Live = Arc::new(arc_swap::ArcSwapOption::from_pointee(
@@ -1055,11 +1080,11 @@ mod tests {
             bound,
             certificate,
             crate::tls::Challenges::default(),
-            http,
-            service,
+            Arc::clone(&http),
+            service.clone(),
             1232,
         ));
-        address
+        (address, http, service)
     }
 
     /// A proxy in `http_trust` is trusted when a dual-stack socket reports it in the mapped form,
@@ -1256,6 +1281,7 @@ mod tests {
                 proxy_only: false,
                 on_socket: false,
                 relay: None,
+                exempt: false,
             };
             let slots = Arc::new(tokio::sync::Semaphore::new(1));
             let admission = Admission::new(
@@ -1580,6 +1606,7 @@ mod tests {
             proxy_only: false,
             on_socket: false,
             relay: None,
+            exempt: false,
         };
         let slots = Arc::new(tokio::sync::Semaphore::new(1));
         let admission = Admission::new(
@@ -1657,9 +1684,10 @@ mod tests {
             proxy_only: on_socket,
             on_socket,
             relay,
+            exempt: false,
         };
         let slots = Arc::new(tokio::sync::Semaphore::new(1));
-        let admission = Admission::new(
+        let mut admission = Admission::new(
             pipeline::rate::Permit::uncounted_connection(),
             Arc::clone(&slots).try_acquire_owned().unwrap(),
             "https",
@@ -1667,6 +1695,10 @@ mod tests {
         let http = Arc::new(ArcSwap::from_pointee(
             Http::new(String::from("/dns-query"), "X-Forwarded-For", trust).unwrap(),
         ));
+        // As the accept does: a sender in `http_trust` is admitted as a proxy, uncounted.
+        if !on_socket && http.load().trusts(peer.sender()) {
+            admission.exempt();
+        }
         let (client, server) = tokio::io::duplex(64 * 1024);
         let task = tokio::spawn(serve_http(
             server,
@@ -2257,6 +2289,45 @@ mod tests {
         );
     }
 
+    /// A revision removes a trusted proxy from `http_trust` while its connection is open. The
+    /// connection was admitted with no client cap, so it serves that proxy alone: the next request
+    /// on it gets no answer and the connection ends. A new connection from the same address is an
+    /// ordinary client, which the cap counts, and it is answered.
+    #[tokio::test]
+    async fn a_proxy_removed_from_the_trust_list_loses_its_connection() {
+        let (address, http, service) = listening_live(service(), &["127.0.0.1"]);
+        let open = || async move {
+            let (sender, connection) = hyper::client::conn::http1::handshake::<_, Empty<Bytes>>(
+                TokioIo::new(tls(address, &[b"http/1.1"]).await),
+            )
+            .await
+            .unwrap();
+            let ended = tokio::spawn(connection);
+            (sender, ended)
+        };
+        let (mut proxy, ended) = open().await;
+        let answered = proxy
+            .send_request(forwarded(Some("198.51.100.7")))
+            .await
+            .unwrap();
+        assert_eq!(answered.status(), StatusCode::OK);
+
+        revise(&service, &http, |settings| settings.http_trust = Vec::new());
+        assert!(
+            proxy.send_request(forwarded(None)).await.is_err(),
+            "the removed proxy was answered on its uncounted connection"
+        );
+        tokio::time::timeout(Duration::from_secs(5), ended)
+            .await
+            .expect("the connection ended")
+            .unwrap()
+            .ok();
+
+        let (mut client, _) = open().await;
+        let answered = client.send_request(forwarded(None)).await.unwrap();
+        assert_eq!(answered.status(), StatusCode::OK, "a new connection");
+    }
+
     /// A short directory for a socket. macOS caps the path of a socket near 104 octets, and its
     /// own temporary directories are long.
     fn socket_dir() -> tempfile::TempDir {
@@ -2509,6 +2580,7 @@ mod tests {
             proxy_only,
             on_socket: false,
             relay: None,
+            exempt: false,
         };
         let slots = Arc::new(tokio::sync::Semaphore::new(1));
         let admission = Admission::new(
@@ -2698,6 +2770,23 @@ mod tests {
                     .iter()
                     .all(|client| *client == Some("198.51.100.7".parse().unwrap())),
                 "a row named another client: {clients:?}"
+            );
+        }
+
+        /// The PROXY header names a reverse proxy in `http_trust`, so `relay` admits the connection
+        /// with no client cap. A revision removes the proxy from `http_trust`, and its next request,
+        /// with no client header, gets no answer: the connection serves the trusted proxy alone.
+        #[tokio::test]
+        async fn a_relayed_proxy_removed_from_the_trust_list_loses_its_connection() {
+            let (address, http, service) = listening_live(listed(service()), &["198.51.100.50"]);
+            let (status, mut sender) = ask(address, &naming("198.51.100.50"), Some("192.0.2.66"))
+                .await
+                .expect("the server closed");
+            assert_eq!(status, StatusCode::OK);
+            revise(&service, &http, |settings| settings.http_trust = Vec::new());
+            assert!(
+                sender.send_request(get()).await.is_err(),
+                "the removed proxy was answered on its uncounted connection"
             );
         }
 
