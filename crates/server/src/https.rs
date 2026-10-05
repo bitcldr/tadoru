@@ -1620,7 +1620,21 @@ mod tests {
         serve_with(service, trust, on_socket, None)
     }
 
-    /// One in-memory connection, as the one above describes it, behind `relay` where it is set.
+    /// The same, behind a load balancer whose PROXY header said `relay`.
+    fn serve_relayed(
+        service: DnsService,
+        trust: &[&str],
+        relay: Relay,
+    ) -> (
+        tokio::io::DuplexStream,
+        LiveHttp,
+        Arc<tokio::sync::Semaphore>,
+        tokio::task::JoinHandle<()>,
+    ) {
+        serve_with(service, trust, false, Some(relay))
+    }
+
+    /// One in-memory connection, as the two above describe it.
     fn serve_with(
         service: DnsService,
         trust: &[&str],
@@ -2714,6 +2728,31 @@ mod tests {
                 ask(address, &naming("198.51.100.7"), None).await.is_none(),
                 "the client's 21st connection was admitted"
             );
+        }
+
+        /// A paused POST from a source that a PROXY header named and `http_trust` does not hold,
+        /// then a revision adds the source to `http_trust`. The transport answered it as the
+        /// source's own, so the request gets a reset, without a client header and with one.
+        #[tokio::test]
+        async fn a_named_source_trusted_mid_request_gets_a_reset() {
+            for extra in [&[][..], &[("x-forwarded-for", "192.0.2.9")][..]] {
+                let service = listed(service());
+                let (client, http, _, _) = serve_relayed(
+                    service.clone(),
+                    &["127.0.0.1"],
+                    Relay {
+                        sender: "198.51.100.7".parse().unwrap(),
+                        named: Some("198.51.100.7".parse().unwrap()),
+                    },
+                );
+                let reset = reset_after((client, http), &service, extra, |settings| {
+                    settings
+                        .http_trust
+                        .push(tadoru_core::IpNet::parse("198.51.100.7").unwrap());
+                })
+                .await;
+                assert!(reset, "the request was answered, header {extra:?}");
+            }
         }
     }
 }
