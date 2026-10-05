@@ -231,9 +231,8 @@ const NODE: &str = r#"#: node.toml - what this machine does.
 # quic_backlog = 256
 
 #: The host name that a client reaches the encrypted listeners of this node by.
-#: A client that asks plain DNS for _dns.resolver.arpa asks for the encrypted
-#: endpoints of this node, so that it can move to them. This build checks the
-#: setting and does not name the endpoints yet: the answer holds no record.
+#: A client that asks plain DNS for _dns.resolver.arpa gets the encrypted
+#: endpoints of this node, with this name, and can move to them.
 #:
 #: A host name of two labels or more, with no final dot, such as
 #: dns.example.net. An IP address, a wildcard, and resolver.arpa or a name under
@@ -795,7 +794,9 @@ const SERVER: &str = r#"#: server.toml - how this server resolves.
 #: local and onion answer that the name does not exist, the four names themselves
 #: included. home.arpa answers with a start-of-authority record and nothing else,
 #: and every name under it does not exist. resolver.arpa answers with a
-#: start-of-authority record, and every name under it exists and holds nothing.
+#: start-of-authority record, and every name under it exists and holds nothing,
+#: but for the encrypted endpoints that tls_server_name names at
+#: _dns.resolver.arpa.
 #: No server on the internet holds a true answer for any of the seven.
 #: local belongs to multicast DNS and onion to Tor, and a client that uses either
 #: one does not ask this server. home.arpa is the one you are likely to write a

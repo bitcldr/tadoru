@@ -52,6 +52,19 @@ $TTL 3600
 @ IN NS @
 ";
 
+/// The master file of `resolver.arpa`: the empty zone, with the lifetime of the records of
+/// discovery, 300 seconds, in place of an hour.
+///
+/// A NODATA under the name lives as long as the SOA minimum says (RFC 2308 section 5). A client
+/// that asks while no endpoint is named, such as before the first ACME certificate, then sees the
+/// endpoints within five minutes of their arrival, as a revision that removes one reaches it
+/// within five minutes (`08-encrypted-transports/08-discovery-of-designated-resolvers.md`).
+const DISCOVERY: &str = "\
+$TTL 300
+@ IN SOA @ nobody.invalid. 1 300 300 300 300
+@ IN NS @
+";
+
 /// The master file of `localhost`: the two loopback addresses beside the empty zone's records.
 ///
 /// Every name under the apex answers these addresses as well, which [`Shape::Addresses`] does.
@@ -195,7 +208,12 @@ pub(crate) fn special() -> Result<Vec<Zone>, ZoneError> {
         one("home.arpa", id_of("home.arpa"), EMPTY, Shape::Written)?,
         one("local", id_of("local"), EMPTY, Shape::Nothing)?,
         one("onion", id_of("onion"), EMPTY, Shape::Nothing)?,
-        one("resolver.arpa", id_of("resolver.arpa"), EMPTY, Shape::Empty)?,
+        one(
+            "resolver.arpa",
+            id_of("resolver.arpa"),
+            DISCOVERY,
+            Shape::Empty,
+        )?,
     ])
 }
 

@@ -245,10 +245,8 @@ moment later.
 
 ### Telling a client about the encrypted listeners
 
-A client that asks plain DNS for `_dns.resolver.arpa` is asking for the encrypted listeners of this
-server, so that it can move to them. Two settings name what the answer says. This build reads and
-checks both, and it does not name the listeners yet: every name under `resolver.arpa` answers that
-it holds no record.
+A client that asks plain DNS for `_dns.resolver.arpa` gets the encrypted listeners on the address
+it asked, and can move to them. Two settings name what the answer says.
 
 | Setting               | Default | Range                    | What it does                                                    |
 | --------------------- | ------- | ------------------------ | --------------------------------------------------------------- |
@@ -714,8 +712,9 @@ this on, or the reverse lookups of your own connection leak to the internet.
 
 Seven names are answered here whatever that setting says. `localhost` and every name under it
 answer `127.0.0.1` and `::1`. `test`, `invalid`, `home.arpa`, `local` and `onion` resolve to nothing.
-Every name under `resolver.arpa` exists and holds no record, which is the answer a client that asks
-about the encrypted endpoints of this server expects. No server on the internet holds a true answer
+Every name under `resolver.arpa` exists and holds no record. The one exception is the question a
+client asks about the encrypted endpoints of this server, `_dns.resolver.arpa` of type SVCB, which
+names them where `tls_server_name` names a host. No server on the internet holds a true answer
 for any of the seven, so there is nothing to send such a query out for.
 
 `local` belongs to the protocol your machines use to find each other on the wire, which this server
