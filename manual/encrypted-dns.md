@@ -622,6 +622,78 @@ $ dig +tls +padding=128 @192.168.1.2 example.com A
 
 The OPT pseudosection of the answer shows the padding option and its length.
 
+## Behind a load balancer
+
+A load balancer that relays TCP, such as HAProxy, hides the address of the client: the server sees
+the load balancer as the peer. The PROXY protocol gives the address back. The load balancer puts a
+short header in front of what it relays, and the header names the client. The server reads it from
+the sources in `proxy_protocol_from` in `node.toml`, and from nobody else.
+
+```toml
+listen = ["192.168.1.2:53"]
+tls_listen = ["192.168.1.2:853"]
+proxy_protocol_from = ["192.168.1.3"]
+```
+
+A source in the list must send the header on every DNS listener: `listen` on UDP and TCP,
+`tls_listen`, `https_listen` and `http_listen`. A connection from it without a header is closed with no answer,
+and a datagram from it without one is dropped. A source outside the list never has a header read.
+A header from such a source closes the connection, or drops the datagram. The QUIC listeners,
+`quic_listen` and `http3_listen`, never read a header, because a header in front of a QUIC packet
+breaks QUIC.
+
+Where the header names the client itself, that client is the client for
+`encrypted_allow_recursion`, for the rate limits, for the connection limit and for the query log.
+"A proxy behind the load balancer" below covers a header that names a proxy. The log holds the client in `client` and the load
+balancer in `via`. [Clients](clients.md) says how the server names the client behind a load
+balancer.
+
+### HAProxy
+
+HAProxy relays TLS without opening it, so the server keeps its own certificate. Put
+`send-proxy-v2` on each `server` line. This `haproxy.cfg` relays plain DNS over TCP and DoT:
+
+```haproxy
+frontend dns_tcp
+    bind :53
+    mode tcp
+    default_backend tadoru_tcp
+
+backend tadoru_tcp
+    mode tcp
+    server tadoru 192.168.1.2:53 send-proxy-v2
+
+frontend dot
+    bind :853
+    mode tcp
+    default_backend tadoru_dot
+
+backend tadoru_dot
+    mode tcp
+    server tadoru 192.168.1.2:853 send-proxy-v2
+```
+
+`send-proxy` sends the older text form of the header, and the server reads it too. DoH on port 443
+works the same way, with a third pair that relays to an address of `https_listen`. The open source
+HAProxy relays no UDP, so plain DNS over UDP does not go through it.
+
+A load balancer that relays UDP with a header can be listed too. Anybody who can forge the source
+address of that load balancer can then choose the client address of a datagram. List a UDP load
+balancer only where nobody outside can forge its address, and prefer TCP otherwise.
+
+### A proxy behind the load balancer
+
+A reverse proxy for DoH can sit behind the load balancer. The load balancer names the proxy in its
+header, and the proxy names the client in `X-Forwarded-For`. Put the load balancer in
+`proxy_protocol_from` and the proxy in `http_trust`. The server reads the HTTP header only from a
+proxy in `http_trust`, and it reads that list against the source that the PROXY header named, not
+against the load balancer.
+
+The client in `X-Forwarded-For` is then the client for `encrypted_allow_recursion`, for the rate
+limits and for the query log. The proxy carries many clients, so the limit on connections per
+client does not count its connections. A source that the PROXY header names and that is not in
+`http_trust` is a client: the server counts its connections and reads no HTTP header from it.
+
 ## What a stranger gets
 
 With `encrypted_allow_recursion` open to everybody, anybody who finds the address and the name can
@@ -662,3 +734,6 @@ network.
   port, or the address is missing from `quic_listen` or `http3_listen`. [A QUIC listener the server
   will not take](troubleshooting.md#a-quic-listener-the-server-will-not-take) covers the refusals of
   the two lists.
+- Nothing answers through a load balancer, or a machine in `proxy_protocol_from` gets no answer
+  of its own. [A listed address that gets no answer](troubleshooting.md#a-listed-address-that-gets-no-answer)
+  gives the causes.
