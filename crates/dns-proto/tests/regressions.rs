@@ -4,6 +4,9 @@
 //! every build instead, so a bug we have already fixed once cannot come back
 //! quietly.
 //!
+//! A target with no crash yet replays its seeds instead, so its assertions still
+//! run on every build.
+//!
 //! There are two layers, and both are needed:
 //!
 //! - **A named test per fixture**, stating what that input must do now. This is
@@ -33,7 +36,7 @@ use std::net::Ipv4Addr;
 
 use dns_proto::{
     Class, Edns, ExtendedError, InfoCode, Kept, Message, Name, PADDING, Padded, Padding,
-    ProtoError, RData, Record, RecordType, Ttl,
+    ProtoError, RData, Record, RecordType, ServiceBinding, Ttl,
 };
 
 /// The targets that have a replay below. A regression directory for anything
@@ -48,14 +51,31 @@ fn regressions_root() -> PathBuf {
 }
 
 /// Every file in `fuzz/regressions/<target>/`, in a stable order.
+fn inputs(target: &str) -> Vec<(String, Vec<u8>)> {
+    files_in(&regressions_root().join(target))
+}
+
+/// Every file in `fuzz/seeds/<target>/`, in a stable order.
+///
+/// A target with no crash yet has no regression directory. Its seeds then run here, so the
+/// assertions of the target hold under `cargo test` between fuzz runs.
+fn seeds(target: &str) -> Vec<(String, Vec<u8>)> {
+    files_in(
+        &PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .join("fuzz")
+            .join("seeds")
+            .join(target),
+    )
+}
+
+/// Every file in `dir`, in a stable order.
 ///
 /// Every failure is loud. A directory that cannot be read, a file that cannot
 /// be read, and a directory holding nothing are all ways for this to test less
 /// than it looks like it tests.
-fn inputs(target: &str) -> Vec<(String, Vec<u8>)> {
-    let dir = regressions_root().join(target);
-    let entries = std::fs::read_dir(&dir)
-        .unwrap_or_else(|error| panic!("reading {}: {error}", dir.display()));
+fn files_in(dir: &Path) -> Vec<(String, Vec<u8>)> {
+    let entries =
+        std::fs::read_dir(dir).unwrap_or_else(|error| panic!("reading {}: {error}", dir.display()));
 
     let mut found = Vec::new();
     for entry in entries {
@@ -73,7 +93,7 @@ fn inputs(target: &str) -> Vec<(String, Vec<u8>)> {
 
     assert!(
         !found.is_empty(),
-        "no regression inputs in {}; an empty directory tests nothing",
+        "no inputs in {}; an empty directory tests nothing",
         dir.display()
     );
     found.sort_by(|a, b| a.0.cmp(&b.0));
@@ -488,5 +508,25 @@ fn every_message_regression_round_trips_and_writes_the_same_bytes_twice() {
             .write(&mut again)
             .unwrap_or_else(|error| panic!("{file}: rewriting must succeed: {error:?}"));
         assert_eq!(again, written, "{file}: writing is not idempotent");
+    }
+}
+
+/// Mirrors `svcb_parse` over its seeds, the vectors of RFC 9460 Appendix D: data that reads writes
+/// back unchanged, and its parameters build the same value.
+#[test]
+fn every_svcb_seed_writes_back_unchanged_and_builds_the_same_value() {
+    for (file, bytes) in seeds("svcb_parse") {
+        let binding = ServiceBinding::parse(&bytes)
+            .unwrap_or_else(|error| panic!("{file}: a seed must read: {error}"));
+        let mut written = Vec::new();
+        binding.write(&mut written);
+        assert_eq!(written, bytes, "{file}: the data changed on the way back");
+        let built = ServiceBinding::new(
+            binding.priority(),
+            binding.target().clone(),
+            binding.params().to_vec(),
+        )
+        .unwrap_or_else(|error| panic!("{file}: the parameters must build: {error}"));
+        assert_eq!(built, binding, "{file}");
     }
 }

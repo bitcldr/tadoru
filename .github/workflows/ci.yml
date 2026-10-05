@@ -87,6 +87,7 @@ jobs:
           - { crate: dns-proto, target: extended_error_parse }
           - { crate: dns-proto, target: canonical_write }
           - { crate: dns-proto, target: freshness }
+          - { crate: dns-proto, target: svcb_parse }
           - { crate: pipeline, target: pipeline }
           - { crate: server, target: doh_request }
           - { crate: server, target: proxy_header }

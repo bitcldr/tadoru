@@ -482,7 +482,7 @@ apply, and the client does not upgrade. That is harmless, and nothing here detec
 - [x] `crates/dns-proto/src/svcb.rs`: `ServiceBinding` and `SvcParam`, the writer and the reader.
       Tests: the RFC 9460 Appendix D vectors read and write back to the same bytes. A key twice,
       keys out of order, and a length past the end are each refused.
-- [ ] The fuzz target `svcb_parse`, with seeds from the test vectors. It runs under `cargo test`
+- [x] The fuzz target `svcb_parse`, with seeds from the test vectors. It runs under `cargo test`
       through `crates/dns-proto/tests/regressions.rs`, and `AGENTS.md` lists it.
 - [ ] `Shape::Empty` in `zone`. A test holds NODATA for every type at three names under the apex,
       and the SOA at the apex.
