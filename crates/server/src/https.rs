@@ -178,8 +178,14 @@ pub async fn serve_bound(
             let challenges = Arc::clone(&challenges);
             let http = Arc::clone(&http);
             async move {
-                let Some(stream) =
-                    crate::tls::accept_tls(stream, &certificate, &challenges, client).await
+                let Some(stream) = crate::tls::accept_tls(
+                    stream,
+                    &certificate,
+                    &challenges,
+                    client,
+                    tokio::time::Instant::now() + crate::tls::HANDSHAKE_TIMEOUT,
+                )
+                .await
                 else {
                     return;
                 };

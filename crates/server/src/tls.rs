@@ -32,7 +32,7 @@ use crate::tcp::{Admission, Bound, Profile};
 ///
 /// A client that opens the connection and then sends nothing holds a slot for this long at most,
 /// and so does a plain client that sends half a message.
-const HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(10);
+pub(crate) const HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(10);
 
 /// How long an encrypted connection can sit between queries before it closes.
 ///
@@ -188,9 +188,8 @@ pub async fn serve_bound(
         "tls",
         admitting,
         |_| false,
-        // The TLS listener reads no PROXY header yet, so it charges every peer as before.
-        false,
-        move |stream, admission, client, arrived_on, _listed| {
+        true,
+        move |stream, admission, client, arrived_on, listed| {
             let service = service.clone();
             let certificate = Arc::clone(&certificate);
             let challenges = Arc::clone(&challenges);
@@ -198,8 +197,7 @@ pub async fn serve_bound(
                 serve_handshake(
                     stream,
                     admission,
-                    client,
-                    arrived_on,
+                    (client, arrived_on, listed),
                     service,
                     max_udp_payload,
                     (certificate, challenges),
@@ -217,18 +215,35 @@ pub async fn serve_bound(
 /// costs no handshake. A handshake that fails closes the connection, and nothing plain is ever
 /// read from it: a TLS stream returns no octet until the handshake is done, which is the rule of
 /// RFC 7858 section 3.1.
+///
+/// A source in `proxy_protocol_from` sends its PROXY header before the handshake, because a load
+/// balancer that relays TLS does not open it. The header and the handshake share one deadline, so
+/// a load balancer that sends nothing holds a slot for 10 seconds at most
+/// (`08-encrypted-transports/07-proxy-protocol.md`).
 async fn serve_handshake<S>(
-    stream: S,
-    admission: Admission,
-    client: SocketAddr,
-    arrived_on: SocketAddr,
+    mut stream: S,
+    mut admission: Admission,
+    (client, arrived_on, listed): (SocketAddr, SocketAddr, bool),
     service: DnsService,
     max_udp_payload: u16,
     (certificate, challenges): (Live, Challenges),
 ) where
     S: AsyncRead + AsyncWrite + Send + Unpin + 'static,
 {
-    let Some(handshaken) = accept_tls(stream, &certificate, &challenges, client).await else {
+    let deadline = tokio::time::Instant::now() + HANDSHAKE_TIMEOUT;
+    let relayed = match listed {
+        false => crate::tcp::Relayed::default(),
+        true => {
+            let Some(relayed) =
+                crate::tcp::relay(&mut stream, &mut admission, &service, client, deadline).await
+            else {
+                return;
+            };
+            relayed
+        }
+    };
+    let Some(handshaken) = accept_tls(stream, &certificate, &challenges, client, deadline).await
+    else {
         return;
     };
 
@@ -239,6 +254,7 @@ async fn serve_handshake<S>(
         arrived_on,
         service,
         max_udp_payload,
+        relayed,
     )
     .await;
 }
@@ -256,11 +272,12 @@ pub(crate) async fn accept_tls<S>(
     certificate: &Live,
     challenges: &Challenges,
     client: SocketAddr,
+    deadline: tokio::time::Instant,
 ) -> Option<TlsStream<S>>
 where
     S: AsyncRead + AsyncWrite + Unpin,
 {
-    match handshake(stream, certificate, challenges).await {
+    match handshake(stream, certificate, challenges, deadline).await {
         Ok(handshaken) if handshaken.get_ref().1.alpn_protocol() == Some(ACME_TLS_ALPN) => {
             debug!(%client, "answered a TLS-ALPN-01 challenge");
             close_in_order(handshaken).await;
@@ -317,13 +334,14 @@ async fn handshake<S>(
     stream: S,
     certificate: &Live,
     challenges: &Challenges,
+    deadline: tokio::time::Instant,
 ) -> Result<TlsStream<S>, Failure>
 where
     S: AsyncRead + AsyncWrite + Unpin,
 {
     // One deadline for both halves, so a client that sends its ClientHello slowly does not get
-    // the rest of the handshake for free.
-    let deadline = tokio::time::Instant::now() + HANDSHAKE_TIMEOUT;
+    // the rest of the handshake for free. The caller fixed it before a PROXY header, where there
+    // is one, so the header spends the same 10 seconds.
     let acceptor = LazyConfigAcceptor::new(rustls::server::Acceptor::default(), stream);
     tokio::pin!(acceptor);
     let started = match tokio::time::timeout_at(deadline, acceptor.as_mut()).await {
@@ -397,6 +415,7 @@ pub(crate) async fn serve_handshaken<S>(
     arrived_on: SocketAddr,
     service: DnsService,
     max_udp_payload: u16,
+    relayed: crate::tcp::Relayed,
 ) where
     S: AsyncRead + AsyncWrite + Send + Unpin + 'static,
 {
@@ -411,7 +430,7 @@ pub(crate) async fn serve_handshaken<S>(
             idle_timeout: IDLE_TIMEOUT,
             close: close_in_order::<S>,
         },
-        crate::tcp::Relayed::default(),
+        relayed,
     )
     .await;
 }
@@ -726,6 +745,49 @@ mod tests {
         listener.abort();
     }
 
+    /// A load balancer that relays TLS unopened sends its version 2 header before the handshake.
+    /// The handshake runs after it, and the query on the session is answered
+    /// (`08-encrypted-transports/07-proxy-protocol.md`).
+    #[tokio::test]
+    async fn a_header_before_the_handshake_is_read() {
+        let service = DnsService::new().with_zones(zones());
+        let running = service.settings();
+        service.reload(
+            1,
+            pipeline::Settings {
+                proxy_protocol_from: vec![tadoru_core::IpNet::parse("127.0.0.1").unwrap()],
+                ..running
+            },
+        );
+        let (address, listener) = listening(service);
+        let mut socket = TcpStream::connect(address).await.unwrap();
+        let header = crate::testing::proxy_v2(
+            crate::proxy::Header::Proxied {
+                source: "198.51.100.7:4000".parse().unwrap(),
+                destination: "203.0.113.1:853".parse().unwrap(),
+            },
+            crate::proxy::Carrier::Stream,
+            b"",
+        );
+        tokio::io::AsyncWriteExt::write_all(&mut socket, &header)
+            .await
+            .unwrap();
+        let connector = tokio_rustls::TlsConnector::from(client_config(&[b"dot"]));
+        let mut stream = connector.connect(server_name(), socket).await.unwrap();
+        write_message(
+            &mut stream,
+            &query_bytes(0x4242, b"\x07example\x04test\x00"),
+        )
+        .await
+        .unwrap();
+        let answer = tokio::time::timeout(Duration::from_secs(5), read_message(&mut stream))
+            .await
+            .expect("the TLS connection was answered")
+            .unwrap();
+        assert_eq!(Message::parse(&answer).unwrap().id, 0x4242);
+        listener.abort();
+    }
+
     /// A query over TLS gets the answer a query over TCP gets, through a real handshake.
     #[tokio::test]
     async fn answers_a_query_over_tls() {
@@ -791,9 +853,14 @@ mod tests {
     #[tokio::test(start_paused = true)]
     async fn a_failed_handshake_names_its_reason() {
         let (client, server) = tokio::io::duplex(64 * 1024);
-        let silent = handshake(server, &served(), &Challenges::default())
-            .await
-            .map(drop);
+        let silent = handshake(
+            server,
+            &served(),
+            &Challenges::default(),
+            tokio::time::Instant::now() + HANDSHAKE_TIMEOUT,
+        )
+        .await
+        .map(drop);
         drop(client);
         assert_eq!(silent, Err(Failure::Timeout));
 
@@ -802,9 +869,14 @@ mod tests {
         plain.extend_from_slice(&query_bytes(0x4242, b"\x07example\x04test\x00"));
         client.write_all(&plain).await.unwrap();
         assert_eq!(
-            handshake(server, &served(), &Challenges::default())
-                .await
-                .map(drop),
+            handshake(
+                server,
+                &served(),
+                &Challenges::default(),
+                tokio::time::Instant::now() + HANDSHAKE_TIMEOUT
+            )
+            .await
+            .map(drop),
             Err(Failure::Protocol)
         );
 
@@ -816,9 +888,14 @@ mod tests {
             .unwrap();
         drop(client);
         assert_eq!(
-            handshake(server, &served(), &Challenges::default())
-                .await
-                .map(drop),
+            handshake(
+                server,
+                &served(),
+                &Challenges::default(),
+                tokio::time::Instant::now() + HANDSHAKE_TIMEOUT
+            )
+            .await
+            .map(drop),
             Err(Failure::Eof)
         );
     }
@@ -841,8 +918,7 @@ mod tests {
         let task = tokio::spawn(serve_handshake(
             server,
             admission,
-            client_address,
-            "192.0.2.53:853".parse().unwrap(),
+            (client_address, "192.0.2.53:853".parse().unwrap(), false),
             service,
             1232,
             (served(), Challenges::default()),
@@ -924,8 +1000,7 @@ mod tests {
         let task = tokio::spawn(serve_handshake(
             server,
             admission,
-            client_address,
-            "192.0.2.53:853".parse().unwrap(),
+            (client_address, "192.0.2.53:853".parse().unwrap(), false),
             service.clone(),
             1232,
             (served(), Challenges::default()),
@@ -1107,8 +1182,7 @@ mod tests {
         let task = tokio::spawn(serve_handshake(
             server,
             admission,
-            client_address,
-            "192.0.2.53:853".parse().unwrap(),
+            (client_address, "192.0.2.53:853".parse().unwrap(), false),
             service,
             1232,
             (served(), Challenges::default()),
@@ -1154,8 +1228,7 @@ mod tests {
         let task = tokio::spawn(serve_handshake(
             server,
             admission,
-            client_address,
-            "192.0.2.53:853".parse().unwrap(),
+            (client_address, "192.0.2.53:853".parse().unwrap(), false),
             service,
             1232,
             (served(), Challenges::default()),
