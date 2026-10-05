@@ -13,6 +13,7 @@
 //!
 //! See `docs/01-wire-format-and-transports/07-request-pipeline.md`.
 
+pub mod designation;
 mod gate;
 mod identity;
 pub mod rate;
@@ -468,6 +469,9 @@ pub struct Settings {
     pub http_trust: Vec<tadoru_core::IpNet>,
     /// The name of that header, `http_client_header`, compared without case.
     pub http_client_header: Box<str>,
+    /// The SVCB records this node answers for `_dns.resolver.arpa`, or `None` where it advertises
+    /// no encrypted endpoint (`08-encrypted-transports/08-discovery-of-designated-resolvers.md`).
+    pub designation: Option<designation::Designation>,
 }
 
 impl Settings {
@@ -698,6 +702,7 @@ impl Default for Settings {
             proxy_protocol_from: Vec::new(),
             http_trust: Vec::new(),
             http_client_header: Box::from("X-Forwarded-For"),
+            designation: None,
         }
     }
 }
