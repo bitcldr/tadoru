@@ -170,22 +170,36 @@ pub async fn serve_bound(
         "https",
         admitting,
         exempt,
-        // The DoH listener reads no PROXY header yet, so it charges every peer as before.
-        false,
-        move |stream, admission, client, arrived_on, _listed| {
+        true,
+        move |mut stream, mut admission, client, arrived_on, listed| {
             let service = service.clone();
             let certificate = Arc::clone(&certificate);
             let challenges = Arc::clone(&challenges);
             let http = Arc::clone(&http);
             async move {
-                let Some(stream) = crate::tls::accept_tls(
-                    stream,
-                    &certificate,
-                    &challenges,
-                    client,
-                    tokio::time::Instant::now() + crate::tls::HANDSHAKE_TIMEOUT,
-                )
-                .await
+                // The header comes before the handshake, inside its one deadline, as on DoT.
+                let deadline = tokio::time::Instant::now() + crate::tls::HANDSHAKE_TIMEOUT;
+                let relay = match listed {
+                    false => None,
+                    true => {
+                        let Some(relay) = relay(
+                            &mut stream,
+                            &mut admission,
+                            &service,
+                            &http,
+                            client,
+                            deadline,
+                        )
+                        .await
+                        else {
+                            return;
+                        };
+                        Some(relay)
+                    }
+                };
+                let Some(stream) =
+                    crate::tls::accept_tls(stream, &certificate, &challenges, client, deadline)
+                        .await
                 else {
                     return;
                 };
@@ -194,6 +208,7 @@ pub async fn serve_bound(
                     arrived_on,
                     proxy_only: false,
                     on_socket: false,
+                    relay,
                 };
                 serve_http(stream, admission, peer, http, service, max_udp_payload).await;
             }
@@ -225,23 +240,45 @@ pub async fn serve_plain_bound(
         "https",
         admitting,
         exempt,
-        // The DoH listener reads no PROXY header yet, so it charges every peer as before.
-        false,
-        move |stream, admission, client, arrived_on, _listed| {
+        true,
+        move |mut stream, mut admission, client, arrived_on, listed| {
             let service = service.clone();
             let http = Arc::clone(&http);
             async move {
-                if !http.load().trusts(client.ip()) {
-                    debug!(%client, "refused a peer on a proxy listener: it is not in http_trust");
-                    forbid(stream).await;
-                    return;
-                }
+                let relay = match listed {
+                    false => None,
+                    true => {
+                        let deadline =
+                            tokio::time::Instant::now() + crate::tcp::PROXY_HEADER_TIMEOUT;
+                        let Some(relay) = relay(
+                            &mut stream,
+                            &mut admission,
+                            &service,
+                            &http,
+                            client,
+                            deadline,
+                        )
+                        .await
+                        else {
+                            return;
+                        };
+                        Some(relay)
+                    }
+                };
                 let peer = Peer {
                     client,
                     arrived_on,
                     proxy_only: true,
                     on_socket: false,
+                    relay,
                 };
+                // The listener answers the HTTP sender in `http_trust` alone: the peer, or the
+                // source a PROXY header named.
+                if !http.load().trusts(peer.sender()) {
+                    debug!(%client, "refused a peer on a proxy listener: it is not in http_trust");
+                    forbid(stream).await;
+                    return;
+                }
                 serve_http(stream, admission, peer, http, service, max_udp_payload).await;
             }
         },
@@ -411,6 +448,7 @@ pub async fn serve_socket_bound(
             arrived_on: SOCKET_PEER,
             proxy_only: true,
             on_socket: true,
+            relay: None,
         };
         while serving.try_join_next().is_some() {}
         serving.spawn(serve_http(
@@ -465,6 +503,63 @@ struct Peer {
     /// Whether the peer came through `doh.sock`. The file mode of the socket decides who can
     /// connect, so whoever connected is the proxy.
     on_socket: bool,
+    /// What the PROXY header in front of the connection said, where the peer is a load balancer
+    /// in `proxy_protocol_from` (`08-encrypted-transports/07-proxy-protocol.md`).
+    relay: Option<Relay>,
+}
+
+impl Peer {
+    /// The machine that spoke HTTP: the source a PROXY header named, or the peer. `http_trust` is
+    /// checked against it, because a load balancer relays TLS unopened and never writes an HTTP
+    /// header.
+    fn sender(&self) -> std::net::IpAddr {
+        self.relay.map_or(self.client.ip(), |relay| relay.sender)
+    }
+}
+
+/// What the PROXY header of a DoH connection said.
+#[derive(Debug, Clone, Copy)]
+struct Relay {
+    /// The HTTP sender: the source the header named, or the load balancer after `LOCAL`.
+    sender: std::net::IpAddr,
+    /// The source the header named, which is the client where the sender is not in `http_trust`.
+    named: Option<std::net::IpAddr>,
+}
+
+/// Read the PROXY header of a DoH connection from the load balancer at `peer`, before `deadline`,
+/// and charge the connection to the HTTP sender it gives (`08-encrypted-transports/07-proxy-protocol.md`).
+///
+/// A sender in `http_trust` is a reverse proxy behind the load balancer, which carries the
+/// connections of many clients, so it is not charged; the cap of the listener still holds. Any
+/// other sender is a client, and its address is charged from one load of the policy with the
+/// check of the list. `None` where the header was refused, the load balancer left the list, or
+/// the client is at its cap.
+async fn relay<S: AsyncRead + Unpin>(
+    stream: &mut S,
+    admission: &mut Admission,
+    service: &DnsService,
+    http: &LiveHttp,
+    peer: SocketAddr,
+    deadline: tokio::time::Instant,
+) -> Option<Relay> {
+    let header = crate::tcp::read_proxy_header(stream, deadline, peer).await?;
+    let named = match header {
+        crate::proxy::Header::Proxied { source, .. } => Some(source.ip()),
+        crate::proxy::Header::Local => None,
+    };
+    let sender = named.unwrap_or(peer.ip());
+    if http.load().trusts(sender) {
+        if !service.expects_proxy_header(peer.ip()) {
+            return None;
+        }
+    } else {
+        let Some(permit) = service.admit_relayed_connection(peer.ip(), sender) else {
+            debug!(%peer, %sender, "refused a relayed connection: its source left the list, or its client is at its limit");
+            return None;
+        };
+        admission.charge(permit);
+    }
+    Some(Relay { sender, named })
 }
 
 /// What the requests of one connection share with the task that drives it.
@@ -666,7 +761,7 @@ async fn answer(
     max_udp_payload: u16,
     activity: &Activity,
 ) -> Result<Response<Full<Bytes>>, Closed> {
-    let trusted = peer.on_socket || http.trusts(peer.client.ip());
+    let trusted = peer.on_socket || http.trusts(peer.sender());
     let (parts, body) = request.into_parts();
     // The body of a POST to the path, from a peer the listener serves, and nothing else. A
     // request the first rows refuse costs no read.
@@ -707,14 +802,23 @@ async fn answer(
                 header: Box::from(http.client_header.as_str()),
             },
             false => pipeline::Relays::Ip {
-                proxy_header: false,
-                http: Some(http.claim(peer.client.ip(), trusted)),
+                proxy_header: peer.relay.is_some(),
+                http: Some(http.claim(peer.sender(), trusted)),
             },
         },
         gate: Some(Arc::clone(&activity.gate)),
     };
-    if let Some(client) = query.client {
-        // The reader of the header refuses an address that no rule can name, so this holds.
+    // The client: the one a trusted sender named in its HTTP header, or, behind a load balancer,
+    // the source the PROXY header named where that source is not in `http_trust`. That source is
+    // the client, and `https_listen` ignores an HTTP header it sends, so a forged
+    // `X-Forwarded-For` through the load balancer names nobody (`07-proxy-protocol.md`).
+    let named = match (query.client, peer.relay) {
+        (Some(client), _) => Some(client),
+        (None, Some(relay)) if !trusted => relay.named,
+        (None, _) => None,
+    };
+    if let Some(client) = named {
+        // The readers of both headers refuse an address that no rule can name, so this holds.
         match context.with_client_address(client) {
             Some(claimed) => context = claimed,
             None => return Ok(refused(request::Refusal::NoClient)),
@@ -1151,6 +1255,7 @@ mod tests {
                 arrived_on: "192.0.2.53:443".parse().unwrap(),
                 proxy_only: false,
                 on_socket: false,
+                relay: None,
             };
             let slots = Arc::new(tokio::sync::Semaphore::new(1));
             let admission = Admission::new(
@@ -1474,6 +1579,7 @@ mod tests {
             arrived_on: "127.0.0.1:443".parse().unwrap(),
             proxy_only: false,
             on_socket: false,
+            relay: None,
         };
         let slots = Arc::new(tokio::sync::Semaphore::new(1));
         let admission = Admission::new(
@@ -1511,6 +1617,21 @@ mod tests {
         Arc<tokio::sync::Semaphore>,
         tokio::task::JoinHandle<()>,
     ) {
+        serve_with(service, trust, on_socket, None)
+    }
+
+    /// One in-memory connection, as the one above describes it, behind `relay` where it is set.
+    fn serve_with(
+        service: DnsService,
+        trust: &[&str],
+        on_socket: bool,
+        relay: Option<Relay>,
+    ) -> (
+        tokio::io::DuplexStream,
+        LiveHttp,
+        Arc<tokio::sync::Semaphore>,
+        tokio::task::JoinHandle<()>,
+    ) {
         let trust: Vec<tadoru_core::IpNet> = trust
             .iter()
             .map(|text| tadoru_core::IpNet::parse(text).unwrap())
@@ -1521,6 +1642,7 @@ mod tests {
             arrived_on: "127.0.0.1:443".parse().unwrap(),
             proxy_only: on_socket,
             on_socket,
+            relay,
         };
         let slots = Arc::new(tokio::sync::Semaphore::new(1));
         let admission = Admission::new(
@@ -2372,6 +2494,7 @@ mod tests {
             arrived_on: arrived_on.parse().unwrap(),
             proxy_only,
             on_socket: false,
+            relay: None,
         };
         let slots = Arc::new(tokio::sync::Semaphore::new(1));
         let admission = Admission::new(
@@ -2441,6 +2564,155 @@ mod tests {
                 alt_svc_of(http2, "192.0.2.53:8053", true, &["192.0.2.53:443"]).await,
                 None,
                 "a plain listener, http2 {http2}"
+            );
+        }
+    }
+
+    /// A load balancer on loopback in front of the DoH listener, with a PROXY header in front of
+    /// each connection (`08-encrypted-transports/07-proxy-protocol.md`).
+    mod behind_a_load_balancer {
+        use super::*;
+        use crate::proxy::{Carrier, Header};
+        use crate::testing::{proxy_v1, proxy_v2};
+
+        /// `service` with `127.0.0.1` in `proxy_protocol_from`.
+        fn listed(service: DnsService) -> DnsService {
+            let running = service.settings();
+            service.reload(
+                1,
+                pipeline::Settings {
+                    proxy_protocol_from: vec![tadoru_core::IpNet::parse("127.0.0.1").unwrap()],
+                    ..running
+                },
+            );
+            service
+        }
+
+        fn naming(client: &str) -> Vec<u8> {
+            proxy_v2(
+                Header::Proxied {
+                    source: SocketAddr::new(client.parse().unwrap(), 40000),
+                    destination: "203.0.113.1:443".parse().unwrap(),
+                },
+                Carrier::Stream,
+                b"",
+            )
+        }
+
+        type Sender = hyper::client::conn::http1::SendRequest<Empty<Bytes>>;
+
+        /// Connect through the load balancer: send `header`, run the TLS handshake, and send a GET
+        /// that names `xff` in `X-Forwarded-For`. The status, and the sender that holds the
+        /// connection open, or `None` where the server closed the connection.
+        async fn ask(
+            address: SocketAddr,
+            header: &[u8],
+            xff: Option<&str>,
+        ) -> Option<(StatusCode, Sender)> {
+            use tokio::io::AsyncWriteExt;
+            let mut socket = TcpStream::connect(address).await.unwrap();
+            socket.write_all(header).await.ok()?;
+            let connector = tokio_rustls::TlsConnector::from(client_config(&[b"http/1.1"]));
+            let stream = connector.connect(server_name(), socket).await.ok()?;
+            let (mut sender, connection) =
+                hyper::client::conn::http1::handshake(TokioIo::new(stream))
+                    .await
+                    .ok()?;
+            tokio::spawn(connection);
+            let mut request = get();
+            if let Some(xff) = xff {
+                request
+                    .headers_mut()
+                    .insert("x-forwarded-for", HeaderValue::from_str(xff).unwrap());
+            }
+            let answered = sender.send_request(request).await.ok()?;
+            let status = answered.status();
+            answered.into_body().collect().await.ok()?;
+            Some((status, sender))
+        }
+
+        /// The clients of the rows the query log holds once `want` arrived.
+        fn clients(store: &state::TelemetryStore, want: usize) -> Vec<Option<std::net::IpAddr>> {
+            for _ in 0..40 {
+                let rows = store
+                    .reader()
+                    .unwrap()
+                    .between(0, i64::MAX, None, 100)
+                    .unwrap()
+                    .rows;
+                if rows.len() >= want {
+                    return rows.into_iter().map(|row| row.client).collect();
+                }
+                std::thread::sleep(Duration::from_millis(50));
+            }
+            panic!("the query log never held {want} rows");
+        }
+
+        /// A load balancer in both `proxy_protocol_from` and `http_trust` relays a client that
+        /// sends a forged `X-Forwarded-For`, and the query is judged as the client the PROXY header
+        /// named. A reverse proxy in `http_trust` behind it has its HTTP header read. One IPv4
+        /// client named as `198.51.100.7` or as `::ffff:198.51.100.7`, through either header, is
+        /// one client.
+        #[tokio::test]
+        async fn the_http_sender_is_the_source_the_header_named() {
+            let dir = tempfile::tempdir().unwrap();
+            let telemetry =
+                state::TelemetryStore::open(dir.path(), state::telemetry::Retention::default())
+                    .unwrap();
+            telemetry
+                .store
+                .reload(state::telemetry::Retention::default(), true, true);
+            let service = listed(service().with_query_log(telemetry.log.clone()));
+            let address = listening_trusting(service, &["127.0.0.1", "198.51.100.50"]);
+            let mapped = proxy_v1(Header::Proxied {
+                source: "[::ffff:198.51.100.7]:40000".parse().unwrap(),
+                destination: "[2001:db8::1]:443".parse().unwrap(),
+            });
+            let cases = [
+                (naming("198.51.100.7"), Some("192.0.2.66")),
+                (mapped, Some("192.0.2.66")),
+                (naming("198.51.100.50"), Some("198.51.100.7")),
+                (naming("198.51.100.50"), Some("::ffff:198.51.100.7")),
+            ];
+            for (header, xff) in &cases {
+                let (status, _) = ask(address, header, *xff).await.expect("the server closed");
+                assert_eq!(status, StatusCode::OK, "{xff:?}");
+            }
+            let clients = clients(&telemetry.store, cases.len());
+            assert!(
+                clients
+                    .iter()
+                    .all(|client| *client == Some("198.51.100.7".parse().unwrap())),
+                "a row named another client: {clients:?}"
+            );
+        }
+
+        /// Thirty connections through a reverse proxy in `http_trust` behind the load balancer are
+        /// all admitted, because the proxy carries many clients. A named source outside
+        /// `http_trust` is a client, and it is refused at its 21st connection.
+        #[tokio::test]
+        async fn a_trusted_proxy_is_uncounted_and_a_client_is_capped() {
+            let address = listening_trusting(listed(service()), &["127.0.0.1", "198.51.100.50"]);
+            let mut held = Vec::new();
+            for connection in 1..=30 {
+                let asked = ask(address, &naming("198.51.100.50"), Some("192.0.2.66")).await;
+                assert!(
+                    asked.is_some(),
+                    "connection {connection} of the proxy was refused"
+                );
+                held.push(asked);
+            }
+            for connection in 1..=20 {
+                let asked = ask(address, &naming("198.51.100.7"), None).await;
+                assert!(
+                    asked.is_some(),
+                    "connection {connection} of the client was refused"
+                );
+                held.push(asked);
+            }
+            assert!(
+                ask(address, &naming("198.51.100.7"), None).await.is_none(),
+                "the client's 21st connection was admitted"
             );
         }
     }

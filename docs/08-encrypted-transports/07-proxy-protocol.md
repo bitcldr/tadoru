@@ -622,7 +622,7 @@ judged as itself.
       `STREAM` header on UDP are dropped.
 - [x] The TLS listener: the header before the handshake, inside the one deadline. A test sends a
       version 2 header and then a TLS query (needs `crates/server/src/tls.rs` from file 01).
-- [ ] The DoH listener reads the header the same way, and checks `http_trust` against the source
+- [x] The DoH listener reads the header the same way, and checks `http_trust` against the source
       that the header named (needs the DoH listener from file 02). Tests: a load balancer in both
       `proxy_protocol_from` and `http_trust` relays a client that sends a forged
       `X-Forwarded-For`, and the query is judged as that client. A source in `http_trust` behind
