@@ -614,7 +614,7 @@ judged as itself.
       as `::ffff:192.0.2.1` gets one client, with and without a subnet claim.
 - [ ] The check for a header from an unlisted source, on TCP and UDP. A test holds that each one
       is dropped and counted under `untrusted`.
-- [ ] The UDP worker: a header per datagram, the larger buffer, and the answer to the peer with
+- [x] The UDP worker: a header per datagram, the larger buffer, and the answer to the peer with
       no header. Tests: a version 2 `DGRAM` header gets an answer. A version 1 header and a
       `STREAM` header on UDP are dropped.
 - [x] The TLS listener: the header before the handshake, inside the one deadline. A test sends a
