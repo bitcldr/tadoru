@@ -130,7 +130,16 @@ Status values: `planned`, `in-progress`, `done`, `partial`.
 | [RFC 6724](https://datatracker.ietf.org/doc/html/rfc6724)                     | Default Address Selection for IPv6                  | 05     | partial |
 | [RFC 6890](https://datatracker.ietf.org/doc/html/rfc6890)                     | Special-Purpose IP Address Registries               | 05     | partial |
 | [PROXY protocol](https://www.haproxy.org/download/1.8/doc/proxy-protocol.txt) | HAProxy PROXY protocol v1 and v2                    | 08     | planned |
-| [RFC 8555](https://datatracker.ietf.org/doc/html/rfc8555)                     | ACME (Automatic Certificate Management Environment) | 08, 09 | planned |
+| [RFC 8555](https://datatracker.ietf.org/doc/html/rfc8555)                     | ACME (Automatic Certificate Management Environment) | 08, 09 | partial |
+| [RFC 8737](https://datatracker.ietf.org/doc/html/rfc8737)                     | ACME TLS Application-Layer Protocol Negotiation (ALPN) Challenge Extension | 08 | done |
+| [RFC 9773](https://datatracker.ietf.org/doc/html/rfc9773)                     | ACME Renewal Information (ARI) Extension            | 08     | partial |
+| [RFC 7515](https://datatracker.ietf.org/doc/html/rfc7515)                     | JSON Web Signature (JWS)                            | 08     | partial |
+| [RFC 7638](https://datatracker.ietf.org/doc/html/rfc7638)                     | JSON Web Key (JWK) Thumbprint                       | 08     | partial |
+| [RFC 2986](https://datatracker.ietf.org/doc/html/rfc2986)                     | PKCS #10: Certification Request Syntax              | 08     | partial |
+| [RFC 7517](https://datatracker.ietf.org/doc/html/rfc7517)                     | JSON Web Key (JWK)                                  | 08     | partial |
+| [RFC 7518](https://datatracker.ietf.org/doc/html/rfc7518)                     | JSON Web Algorithms (JWA)                           | 08     | partial |
+| [RFC 5280](https://datatracker.ietf.org/doc/html/rfc5280)                     | Internet X.509 Public Key Infrastructure Certificate and CRL Profile | 08 | partial |
+| [RFC 8259](https://datatracker.ietf.org/doc/html/rfc8259)                     | The JavaScript Object Notation (JSON) Data Interchange Format | 08 | done |
 | [RFC 5077](https://datatracker.ietf.org/doc/html/rfc5077)                     | TLS Session Resumption without Server-Side State    | 08     | partial |
 | [RFC 7250](https://datatracker.ietf.org/doc/html/rfc7250)                     | Using Raw Public Keys in TLS and DTLS               | 08     | planned |
 | [RFC 7301](https://datatracker.ietf.org/doc/html/rfc7301)                     | TLS Application-Layer Protocol Negotiation (ALPN)   | 08     | partial |
