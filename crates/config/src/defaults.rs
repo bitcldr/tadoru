@@ -303,7 +303,8 @@ const NODE: &str = r#"#: node.toml - what this machine does.
 #: address cannot ask plain DNS. An address or a subnet per entry. Entries that
 #: together hold every address of a family, such as 0.0.0.0/0, are refused.
 #:
-#: Up to 64 entries. Empty by default.
+#: Up to 64 entries. Empty by default. Refused today unless empty: no listener
+#: of this build reads the header yet.
 
 # proxy_protocol_from = []
 
