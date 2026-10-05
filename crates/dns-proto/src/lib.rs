@@ -29,6 +29,7 @@ mod rcode;
 mod rdata;
 mod record;
 mod record_type;
+mod svcb;
 mod ttl;
 
 pub use class::Class;
@@ -50,4 +51,5 @@ pub use rcode::Rcode;
 pub use rdata::{MailName, RData, Soa, TxtData, TxtStrings, UnknownRdata};
 pub use record::Record;
 pub use record_type::RecordType;
+pub use svcb::{ServiceBinding, SvcParam, SvcbError};
 pub use ttl::Ttl;
