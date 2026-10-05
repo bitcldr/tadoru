@@ -11,7 +11,7 @@ addresses = ["192.168.1.42"]
 ```
 
 The watcher notices the save, and a query a moment later carries the name. There is no restart.
-[configuration.md](configuration.md) has every key this file takes, with its range.
+[Configuration](configuration.md) has every key this file takes, with its range.
 
 A name also decides what this server blocks for that machine. The entry joins a group, and a
 group is a blocking policy. "Groups" below has the two machines on two policies.
@@ -105,7 +105,7 @@ every enabled source with the blocked answer `blocking.toml` gives. Write a `[[g
 
 A group can also write `cname_blocking = false` and keep every list it names. Then the names inside
 an answer are not tested for those machines, and the name asked for still is.
-[configuration.md](configuration.md) has the key.
+[Configuration](configuration.md) has the key.
 
 ## Which lists a group uses
 
@@ -124,7 +124,7 @@ tomorrow, and a group that names ids keeps the set you tuned. The key is require
 A group carries its own `block` and `allow` names too, up to 1000 of each, and each name covers
 the names under it. `mode`, `block_v4` and `block_v6` say what this group answers for a blocked
 name. A group that writes none of those three takes the answer `blocking.toml` gives.
-[configuration.md](configuration.md) has every group key with its bounds.
+[Configuration](configuration.md) has every group key with its bounds.
 
 `blocking = false` and `sources = []` are two different switches. `blocking = false` tests
 nothing: no list, no entry at the top of `blocking.toml`, and none of the group's own names.
@@ -139,7 +139,7 @@ Six steps, in this order. The first step that answers ends the test.
 2. The `bypass` list of `blocking.toml`, by the address that asked.
 3. The client's group. A group with `blocking = false` answers normally.
 4. The two names this server answers about itself, which `canary` and `private_relay` turn on and
-   off. [blocking.md](blocking.md) has both.
+   off. [Blocking](blocking.md) has both.
 5. Allow, narrowest first: the group's own `allow` names, then the `[[allow]]` entries at the top
    of `blocking.toml`, then the allow rules inside the group's sources that carry
    `exceptions = "global"`, then the `[[regex]]` rules with `action = "allow"`.
@@ -154,7 +154,7 @@ rule the log row names, and your own entry comes before a list. A pattern rule i
 order, so a row names a pattern only where no name blocked first.
 
 A blocked row names the group whose policy applied, and `default` where no `[[group]]` claimed
-the client. [query-log.md](query-log.md) has that column and the three beside it.
+the client. [The query log](query-log.md) has that column and the three beside it.
 
 ## Renaming a source
 
@@ -166,7 +166,7 @@ Two files name one source, so a rename takes three steps in this order.
 
 The watcher makes one revision per file it sees change. Delete the old id first, and one
 revision has a group naming an id that is gone, which the server refuses.
-[troubleshooting.md](troubleshooting.md) has that refusal and what it prints.
+[When something is refused](troubleshooting.md) has that refusal and what it prints.
 
 ## Reading the policy back
 
@@ -182,7 +182,7 @@ curl -s --unix-socket $S -H "$A" http://localhost/api/clients | jq
 Each client answers its name and its group. Each group answers `sources` as you wrote it, which
 is `all` or `named`, beside `resolved_sources`, which is the ids it uses right now. Those two
 differ for a group on `all`, because that group follows the next source you add. Any role reads
-this route, because it answers policy and no query. [api.md](api.md) has the answer field by
+this route, because it answers policy and no query. [API Reference](api.md) has the answer field by
 field.
 
 ## Reading the name back
@@ -199,14 +199,14 @@ curl -s --unix-socket $S -H "$A" "http://localhost/api/queries?limit=20" \
 
 The row carries the name and not a number, so it reads the same after you rewrite the file. A
 row written before this column existed carries no name at all, because nothing recorded one.
-[query-log.md](query-log.md) has the rest of a row and how to narrow the range.
+[The query log](query-log.md) has the rest of a row and how to narrow the range.
 
 The `client` parameter of that route takes an address and not a name. So you narrow by name in
 whatever reads the rows, the way `jq` does above.
 
 `store_clients = false` in `server.toml` leaves out the name with the address. A row saying
 `kids-tablet` still says which machine asked, so that setting takes both columns or neither.
-It changes new rows only, and [query-log.md](query-log.md) has how to clear the rows already
+It changes new rows only, and [The query log](query-log.md) has how to clear the rows already
 written.
 
 ## An `arrived_on` entry names a listen address
@@ -271,6 +271,6 @@ Read the file before the server does:
 tadoru config validate clients.toml
 ```
 
-[configuration.md](configuration.md) has each key with its bounds, and
-[troubleshooting.md](troubleshooting.md) has the refusals you meet most, with what to do about
+[Configuration](configuration.md) has each key with its bounds, and
+[When something is refused](troubleshooting.md) has the refusals you meet most, with what to do about
 them.

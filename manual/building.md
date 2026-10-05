@@ -1,7 +1,7 @@
 # Build and test from source
 
 You build Tadoru with `cargo`, and you test it with three commands. This page has the build, the tests, the lints and
-the fuzz targets. [crates.md](crates.md) says what each crate holds.
+the fuzz targets. [The crates](crates.md) says what each crate holds.
 
 ## What you need
 
@@ -21,7 +21,7 @@ cargo build --release
 The binary lands in `target/release/tadoru`. `cargo build` with no flag makes a debug build in `target/debug/tadoru`. It
 is slower, and it builds faster while you change the code.
 
-To run the binary, read [install.md](install.md).
+To run the binary, read [Install and run](install.md).
 
 ## Test
 
@@ -31,7 +31,7 @@ cargo test -p dns-proto  # the tests of one crate
 ```
 
 Two tests hold the written pages of this manual to the code. If a setting or a command has no entry on its page, the
-build fails. The section "What is generated" in [README.md](README.md) says which pages they cover.
+build fails. The section "What is generated" in [The Tadoru Manual](README.md) says which pages they cover.
 
 ## Lints and format
 

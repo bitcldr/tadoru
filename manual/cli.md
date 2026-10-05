@@ -25,7 +25,7 @@ tadoru [--data-dir DIR] [--config-dir DIR] [--state-dir DIR] [--runtime-dir DIR]
 
 They are global, so they read the same before or after a subcommand.
 `tadoru config show --data-dir ./data` means what `tadoru --data-dir ./data config show`
-means. [install.md](install.md) says what each root holds and what the defaults are.
+means. [Install and run](install.md) says what each root holds and what the defaults are.
 
 `--version` prints the version. `--help` prints this, and `tadoru <command> --help` prints
 one command's own.
@@ -126,7 +126,7 @@ worse than no check at all.
 `rollback` writes the old content as a new revision rather than moving a pointer
 backwards. The history keeps going forwards, so it loses nothing about which revision ran.
 It is also the way out of a damaged generation, which
-[troubleshooting.md](troubleshooting.md) covers.
+[When something is refused](troubleshooting.md) covers.
 
 It reaches the ten revisions before the one running now. Their content stays on disk, and
 each change deletes what is older than that. The history is longer than the content, because
@@ -146,7 +146,7 @@ revisions.
 ## `tadoru accounts`
 
 An account is not configuration, so these are commands rather than settings in a file.
-[accounts.md](accounts.md) has the roles and the rules about names and passwords.
+[Accounts](accounts.md) has the roles and the rules about names and passwords.
 
 ```bash
 # Who has an account, and what they may do.
@@ -183,7 +183,7 @@ the recovery path. Over the API, changing your own password takes the current on
 ## `tadoru blocklist`
 
 Your own allowed and blocked names, as a plain file of names.
-[blocking.md](blocking.md) says what those names do and how a published list fits beside
+[Blocking](blocking.md) says what those names do and how a published list fits beside
 them.
 
 ```bash
@@ -238,7 +238,7 @@ refused body is printed with the command that accepts it, so you can copy the li
 new schedule. One pass runs at a time, so a refresh asked for while the server is reading its
 lists is refused and says so.
 
-`accept` passes the continuity gate and nothing else. [blocking.md](blocking.md) says which
+`accept` passes the continuity gate and nothing else. [Blocking](blocking.md) says which
 gate refuses what, and which setting changes it. The checksum is required: it names one body
 rather than "whatever arrives next", so this cannot become a habit that turns the gate off. If
 the list refused a different body while you were reading, the answer says which one it holds
@@ -344,13 +344,13 @@ one of them. An allow rule that matches cancels a block from either. The kill sw
 A query type is a word such as `A` or `AAAA`. For a type this build does not name by word, write
 the number form `TYPE65`. An unknown word is refused and the message names the number form.
 
-[blocking.md](blocking.md) says where a pattern sits in the order, and why an inverted rule is
+[Blocking](blocking.md) says where a pattern sits in the order, and why an inverted rule is
 the one to look at first.
 
 ## `tadoru blocking`
 
 Turn blocking off for a while, or on again, on a server that is running.
-[blocking.md](blocking.md) says what the switch is and why an untimed disable is safe.
+[Blocking](blocking.md) says what the switch is and why an untimed disable is safe.
 
 ```bash
 # Off for ten minutes, then on again with no further command.
@@ -505,7 +505,7 @@ health check runs, since there is no `curl` in the image.
 
 ## `tadoru backup` and `tadoru restore`
 
-[backup.md](backup.md) says what the archive holds and what a restore replaces.
+[Backup and restore](backup.md) says what the archive holds and what a restore replaces.
 
 ```bash
 # Write an archive. The passphrase encrypts the secrets and is not stored.
@@ -528,7 +528,7 @@ tadoru restore tadoru-backup.tar.gz --data-dir ./data \
 
 `backup` without `--output` writes a name with the date in the current directory. It works with the
 server running and says so in its output. Such an archive carries the revisions it
-checked, rather than every one on disk. [backup.md](backup.md) has the difference.
+checked, rather than every one on disk. [Backup and restore](backup.md) has the difference.
 
 `restore` without `--yes` lists the files it replaces and the files it deletes, and
 replaces nothing. That is the preview, and reading it is the point of having one. It does

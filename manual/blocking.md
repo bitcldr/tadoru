@@ -18,7 +18,7 @@ dig @127.0.0.1 -p 5300 ads.example.com A +short
 0.0.0.0
 ```
 
-`0.0.0.0` means blocked. [configuration.md](configuration.md) has every key this file takes,
+`0.0.0.0` means blocked. [Configuration](configuration.md) has every key this file takes,
 with its default and its range.
 
 ## What a source is
@@ -45,7 +45,7 @@ The server reads every source at a start and at every change to this file. After
 source has its own interval. A publisher declares how long their file stays current, and a
 declaration shorter than `refresh_hours` shortens that source's interval, down to
 `min_refresh_minutes`. So a list that says one hour is read hourly beside one that says eight
-hours. [configuration.md](configuration.md) has both settings and the `refresh_hours` you can put
+hours. [Configuration](configuration.md) has both settings and the `refresh_hours` you can put
 on one source, which wins over the other two.
 
 An interval carries up to a tenth of itself as jitter, so every server does not ask its publisher
@@ -132,7 +132,7 @@ becomes visible. `format = "auto"` is the default and reads all of the above.
 Put it in the same file. Your own entries beat every list, in both directions.
 
 A group can allow a name you block here. Every allow name is read before every block name, so
-an allow wins wherever you write it. [configuration.md](configuration.md) has the group keys.
+an allow wins wherever you write it. [Configuration](configuration.md) has the group keys.
 
 ```toml
 [[allow]]
@@ -155,7 +155,7 @@ not a migration.
 tadoru blocklist import allow ./allowlist.txt
 ```
 
-[cli.md](cli.md) has the rules an import follows, and what an export writes.
+[The command line](cli.md) has the rules an import follows, and what an export writes.
 
 ## Blocking by shape instead of by name
 
@@ -168,7 +168,7 @@ pattern = "^ad[sx]?[0-9]*\\."
 note = "the advertiser that numbers its hosts"
 ```
 
-Save the file and apply it, the same as any other change. [configuration.md](configuration.md)
+Save the file and apply it, the same as any other change. [Configuration](configuration.md)
 has every key of a rule: the query types it applies to, the answer it carries, the groups it
 covers, and the limits one revision holds them all to.
 
@@ -193,7 +193,7 @@ tadoru regex-test --running www.example.com
 ```
 
 That asks the rules of the revision the server adopted, one answer per group. Both forms are
-read-only and both work while the server answers queries. [cli.md](cli.md) has the options, the
+read-only and both work while the server answers queries. [The command line](cli.md) has the options, the
 moment after an apply where the two differ, and what the second form leaves out.
 
 ### `invert = true` is the sharp one
@@ -296,7 +296,7 @@ no answer of its own. A group in `clients.toml` can write its own `cname_blockin
 of its rules, either way round: `false` in one group with the test on everywhere else, or `true` in
 one group with it off everywhere else. That is the answer for one group that has to tolerate one
 vendor's aliases. Where the test is off, only the name in the question is tested for that group.
-[configuration.md](configuration.md) has both settings.
+[Configuration](configuration.md) has both settings.
 
 ## What the counts mean
 
@@ -336,7 +336,7 @@ source had. The log line names the numbers, so you can see which gate and by how
 
 Each of those six is a setting in `blocking.toml` and a key on one source, and a source's own
 number wins. So a publisher who lists forty names gets `min_rules = 40` on their own source and
-everybody else keeps the hundred. [configuration.md](configuration.md) has the defaults and the
+everybody else keeps the hundred. [Configuration](configuration.md) has the defaults and the
 ranges.
 
 A rule line is any line the reader was meant to make a rule of, so a comment and a blank line
@@ -396,7 +396,7 @@ hold, when the body it came from arrived, and the six counts of that body. `last
 last pass did: what it ended as, when, when the source itself last answered, the numbers a gate
 refused it with, and the checksum of the refused body. `interval_minutes` is how often the list is
 read. `state` is `ok` while it is serving, `refused` where a gate refused the body it read, and
-`empty` for every other way of serving nothing. [api.md](api.md) has every field.
+`empty` for every other way of serving nothing. [API Reference](api.md) has every field.
 
 The body's age and the last answer from the source are two numbers on purpose. A publisher who says
 "your copy is current" for a month is answering every hour, and their file is a month old.
@@ -437,7 +437,7 @@ gate off.
 An accept passes the continuity gate and nothing else. A body that holds too few rules, or too many
 lines that are not names, or far fewer than its own header declares, is refused again: those are not
 questions about a baseline you can disagree with. Change the setting for those, which
-[configuration.md](configuration.md) lists.
+[Configuration](configuration.md) lists.
 
 What you accept is one body, not an address. The body that arrives has to hash to the checksum you
 named. A publisher who changed their file in between gets the ordinary gates. If the server refused a
@@ -448,7 +448,7 @@ Both of these change what the server serves, so they need an operator's credenti
 itself the server takes the operating system's word for who connected on its own socket, for the
 account it runs as and for root. Every other local user needs credentials like anybody else.
 
-Five metrics carry the same thing over time, at the endpoint [install.md](install.md) names:
+Five metrics carry the same thing over time, at the endpoint [Install and run](install.md) names:
 
 | Metric                            | Is                                                             |
 | --------------------------------- | -------------------------------------------------------------- |
@@ -658,7 +658,7 @@ tadoru blocking enable
 ```
 
 The switch lives in the memory of a running server, not in a file. A restart always starts
-with blocking on, whatever the switch said before the restart. [cli.md](cli.md) has the third
+with blocking on, whatever the switch said before the restart. [The command line](cli.md) has the third
 command, `tadoru blocking status`.
 
 A timed disable is bounded to 24 hours, and a duration past that is refused with the bound in
@@ -695,12 +695,12 @@ its name, because a body read leniently turns a ten-minute disable into one with
 `disabled: false` is refused as well. There is no length to turn blocking on for.
 
 `dns_blocking_disabled` is 1 while the switch is off and 0 while it is on, at the endpoint
-[install.md](install.md) names.
+[Install and run](install.md) names.
 
 ## Reading what was blocked
 
 The query log holds a row per query, and a blocked row names the list, the rule and the
-group. [query-log.md](query-log.md) says how to read them back and what a privacy setting
+group. [The query log](query-log.md) says how to read them back and what a privacy setting
 takes out.
 
 ```bash
@@ -710,7 +710,7 @@ curl -s --unix-socket ./data/run/api.sock -H "authorization: Bearer $TOK" \
 ```
 
 `from` and `to` narrow that to a span of time, in milliseconds since the epoch.
-[api.md](api.md) has both.
+[API Reference](api.md) has both.
 
 A row's `block_rule` is the rule as this server holds it, which is `*.ads.example.com` for a
 name that covers the names under it. A pattern rule puts the pattern there, as you wrote it. Its
