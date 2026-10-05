@@ -10,8 +10,12 @@ use rustls::pki_types::CertificateDer;
 
 /// What the trust store of this machine gave.
 pub(crate) enum TrustStore {
-    /// At least one root this build can use, and the clients built on them.
-    Loaded(TlsClients),
+    /// At least one root this build can use, and the clients built on them. The roots stay for
+    /// the client of the ACME authority.
+    Loaded {
+        clients: TlsClients,
+        roots: rustls::RootCertStore,
+    },
     /// No root this build can use. `unparsed` counts the certificates that did not parse, and
     /// `errors` holds what went wrong reading the store.
     Empty {
@@ -35,8 +39,8 @@ impl TrustStore {
         if roots.is_empty() {
             return Self::Empty { unparsed, errors };
         }
-        match TlsClients::new(roots) {
-            Ok(clients) => Self::Loaded(clients),
+        match TlsClients::new(roots.clone()) {
+            Ok(clients) => Self::Loaded { clients, roots },
             // The `ring` provider has both versions the clients ask for, so this does not happen.
             // A store it cannot use is still no store.
             Err(error) => Self::Empty {
@@ -49,8 +53,17 @@ impl TrustStore {
     /// The clients, or `None` where the store gave no root.
     pub(crate) fn clients(&self) -> Option<&TlsClients> {
         match self {
-            Self::Loaded(clients) => Some(clients),
+            Self::Loaded { clients, .. } => Some(clients),
             Self::Empty { .. } => None,
+        }
+    }
+
+    /// The roots, empty where the store gave none. An ACME order then fails at its first
+    /// handshake, and the warning of the failed order says so.
+    pub(crate) fn roots(&self) -> rustls::RootCertStore {
+        match self {
+            Self::Loaded { roots, .. } => roots.clone(),
+            Self::Empty { .. } => rustls::RootCertStore::empty(),
         }
     }
 

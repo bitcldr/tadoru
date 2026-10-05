@@ -120,9 +120,10 @@ makes an open resolver on UDP.
 Six settings read a certificate from an ACME authority, such as Let's Encrypt, in place of the two
 files above. The certificate serves every encrypted listener.
 
-This build reads and checks the six settings, but it does not order a certificate yet. A revision
-that names a name in `acme_names` is refused when the server applies it. Until then, use
-`tls_certificate_file` and `tls_private_key_file`.
+The server orders the certificate when it applies a revision with names in `acme_names`, and it
+renews the certificate before it expires. Until the first certificate arrives, the encrypted
+listeners refuse the handshakes of clients. A restart serves the certificate that the server
+already holds, and orders a new one only when that one is due for renewal.
 
 | Setting             | Default         | Range                                          | What it does                                          |
 | ------------------- | --------------- | ---------------------------------------------- | ----------------------------------------------------- |

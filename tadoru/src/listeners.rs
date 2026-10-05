@@ -318,6 +318,9 @@ struct Running {
     quic: Option<(quinn::Endpoint, server::quic::Protocol)>,
 }
 
+/// The file the health report names for a certificate from ACME, under the state root.
+const ACME_CURRENT: &str = "pki/acme/current";
+
 /// The listeners this server runs.
 pub struct Listeners {
     max_udp_payload: u16,
@@ -991,18 +994,112 @@ impl Listeners {
         self.slots().generation
     }
 
+    /// The source generation, where the source in force is the ACME source that `node` names.
+    /// `None` where it is another source, or where the commit of `node` has not run yet. The
+    /// renewal task reads the generation and its plan from one `node` this way, so an order never
+    /// runs under the generation of another source.
+    pub fn acme_generation(&self, node: &config::Node) -> Option<u64> {
+        let key = SourceKey::of(node).filter(|key| matches!(key, SourceKey::Acme(_)))?;
+        let slots = self.slots();
+        (slots.source.as_ref() == Some(&key)).then_some(slots.generation)
+    }
+
+    /// Whether every slot waits for its first ACME certificate.
+    pub fn acme_waiting(&self) -> bool {
+        self.slots()
+            .served
+            .as_ref()
+            .is_some_and(|served| served.acme.is_some() && served.current.is_none())
+    }
+
+    /// What the renewal task writes to: the HTTP-01 tokens, the TLS-ALPN-01 table, and the publish
+    /// of an issued certificate under the source generation.
+    pub fn acme_sinks(self: &Arc<Self>) -> acme::run::Sinks {
+        let inserts = Arc::clone(&self.challenges);
+        let removes = Arc::clone(&self.challenges);
+        let listeners = Arc::clone(self);
+        acme::run::Sinks {
+            http01: self.http01.clone(),
+            insert_tls_alpn01: Arc::new(move |name: &str, certificate, key| {
+                let config = server::tls::challenge_config(
+                    certificate.into(),
+                    rustls::pki_types::PrivateKeyDer::Pkcs8(key.into()),
+                )
+                .map_err(|error| error.to_string())?;
+                let config = Arc::new(config);
+                inserts.rcu(|table| {
+                    let mut table = HashMap::clone(table);
+                    table.insert(name.to_owned(), Arc::clone(&config));
+                    table
+                });
+                Ok(())
+            }),
+            remove_tls_alpn01: Arc::new(move |name: &str| {
+                removes.rcu(|table| {
+                    let mut table = HashMap::clone(table);
+                    table.remove(name);
+                    table
+                });
+            }),
+            publish: Arc::new(
+                move |generation: u64,
+                      issuance: &acme::run::Issuance,
+                      write: &mut dyn FnMut() -> Result<(), String>| {
+                    // Built from the bytes before the lock, so the write to the store runs only
+                    // after the check of the generation.
+                    let loaded = certificates::issued(&issuance.chain, &issuance.key)?;
+                    listeners.publish_issued(generation, loaded, ACME_CURRENT.into(), write)
+                },
+            ),
+        }
+    }
+
+    /// Serve the certificate that `pki/acme/` holds, where every slot waits for ACME and the
+    /// stored certificate is for the names and the directory of `node`. A restart then serves at
+    /// once, and orders nothing while the certificate is inside its renewal time. Returns whether
+    /// it served.
+    pub fn serve_stored(&self, node: &config::Node, store: &acme::store::Store) -> bool {
+        let (Some(generation), Some(acme)) = (self.acme_generation(node), node.acme()) else {
+            return false;
+        };
+        if !self.acme_waiting() {
+            return false;
+        }
+        let stored = match store.current() {
+            Ok(Some(stored)) => stored,
+            Ok(None) => return false,
+            Err(error) => {
+                tracing::warn!(%error, "the stored ACME certificate could not be read");
+                return false;
+            }
+        };
+        let mut stored_names = stored.order.names.clone();
+        let mut names = acme.names().to_vec();
+        stored_names.sort();
+        names.sort();
+        if stored.order.directory != acme.directory() || stored_names != names {
+            return false;
+        }
+        let loaded = match certificates::issued(&stored.chain, &stored.key) {
+            Ok(loaded) => loaded,
+            Err(error) => {
+                tracing::warn!(%error, "the stored ACME certificate cannot serve");
+                return false;
+            }
+        };
+        // `current` already names it, so there is nothing to write.
+        self.publish_issued(generation, loaded, ACME_CURRENT.into(), || Ok(()))
+            .unwrap_or_else(|error| {
+                tracing::warn!(%error, "the stored ACME certificate cannot serve");
+                false
+            })
+    }
+
     /// Serve `loaded`, the certificate an ACME order issued, where the source is still the ACME
     /// source of `generation`. `write` runs first, under the same lock: the write of `current` in
     /// `pki/acme/`. Returns `Ok(false)` and calls nothing where the source changed after the order
     /// started, so an order that started under ACME never overwrites a certificate that a later
     /// revision published (`08-encrypted-transports/06-acme.md`).
-    #[cfg_attr(
-        not(test),
-        expect(
-            dead_code,
-            reason = "the renewal task of 06-acme.md is its caller, and it comes later"
-        )
-    )]
     pub fn publish_issued(
         &self,
         generation: u64,
@@ -1037,12 +1134,7 @@ impl Listeners {
     #[cfg(test)]
     fn store_issued(&self, loaded: certificates::Loaded) {
         let generation = self.source_generation();
-        let stored = self.publish_issued(
-            generation,
-            loaded,
-            std::path::PathBuf::from("pki/acme/current"),
-            || Ok(()),
-        );
+        let stored = self.publish_issued(generation, loaded, ACME_CURRENT.into(), || Ok(()));
         assert_eq!(stored, Ok(true), "the test stores under the running source");
     }
 
@@ -2901,5 +2993,184 @@ mod tests {
         let mut sorted = addresses.to_vec();
         sorted.sort_unstable();
         sorted
+    }
+
+    /// The PKCS #8 DER of the key of certificate `which`, as an ACME order holds it.
+    fn key_der(which: usize) -> Vec<u8> {
+        use rustls::pki_types::pem::PemObject;
+        rustls::pki_types::PrivatePkcs8KeyDer::from_pem_slice(made(which).key.as_bytes())
+            .unwrap()
+            .secret_pkcs8_der()
+            .to_vec()
+    }
+
+    /// Write certificate `which` into `store` as an ACME order of `names` and `directory`, and make
+    /// it current.
+    fn stored(store: &acme::store::Store, which: usize, names: &[&str], directory: &str) {
+        let order = acme::store::OrderRecord {
+            names: names.iter().map(|name| (*name).to_owned()).collect(),
+            directory: directory.to_owned(),
+            order: String::from("https://ca.test/order/1"),
+            renewal: None,
+        };
+        let serial = store
+            .write_certificate(made(which).chain.as_bytes(), &key_der(which), &order)
+            .unwrap();
+        store.make_current(&serial).unwrap();
+    }
+
+    /// The certificate that `pki/acme/` holds serves at once on every transport, where every slot
+    /// waits for ACME and the certificate is for the names and the directory of the revision. A
+    /// certificate of another directory does not serve. The store refuses a certificate for other
+    /// names than its order, which its own test holds.
+    #[tokio::test]
+    async fn the_stored_acme_certificate_serves_at_once() {
+        let (listeners, _stopping) = Listeners::new(
+            1232,
+            tokio::runtime::Handle::current(),
+            std::env::temp_dir(),
+        );
+        let service = DnsService::new();
+        let encrypted = Encrypted::free();
+        let to_acme = serving_all(1, free_address(), &encrypted, ACME);
+        listeners.bind_for(&to_acme, None).unwrap();
+        listeners.commit(&to_acme, &service);
+        let directory = to_acme.node.acme().unwrap().directory().to_owned();
+
+        let dir = tempfile::tempdir().unwrap();
+        let store = acme::store::Store::new(dir.path());
+        assert!(
+            !listeners.serve_stored(&to_acme.node, &store),
+            "an empty store served"
+        );
+        stored(
+            &store,
+            1,
+            &["dns.example.test"],
+            "https://other.test/directory",
+        );
+        assert!(
+            !listeners.serve_stored(&to_acme.node, &store),
+            "a certificate of another directory served"
+        );
+        assert_eq!(encrypted.served().await, [false; 4]);
+
+        stored(&store, 1, &["dns.example.test"], &directory);
+        assert!(listeners.serve_stored(&to_acme.node, &store));
+        assert_eq!(
+            leaf_over_tls(encrypted.tls).await,
+            Some(made(1).leaf.clone())
+        );
+        assert_eq!(encrypted.served().await, [true; 4]);
+        assert!(
+            !listeners.serve_stored(&to_acme.node, &store),
+            "a slot that serves was served again"
+        );
+    }
+
+    /// The publish of the renewal task, end to end. An order that started under ACME and finished
+    /// after a revision changed the source to files serves nothing and writes nothing to
+    /// `pki/acme/`: DoT and DoQ keep the file certificate, and all four transports answer.
+    /// Without the revision, the order serves, and `current` names its certificate.
+    #[tokio::test]
+    async fn an_issued_certificate_serves_only_under_its_source() {
+        for changed in [true, false] {
+            let (listeners, _stopping) = Listeners::new(
+                1232,
+                tokio::runtime::Handle::current(),
+                std::env::temp_dir(),
+            );
+            let service = DnsService::new();
+            let dir = tempfile::tempdir().unwrap();
+            let (file_chain, file_key) = placed_pair(dir.path(), 0);
+            let encrypted = Encrypted::free();
+            let plain = free_address();
+            let to_acme = serving_all(1, plain, &encrypted, ACME);
+            listeners.bind_for(&to_acme, None).unwrap();
+            listeners.commit(&to_acme, &service);
+            let sinks = listeners.acme_sinks();
+            let generation = listeners.acme_generation(&to_acme.node).unwrap();
+            if changed {
+                let from_files = serving_all(2, plain, &encrypted, &files(&file_chain, &file_key));
+                listeners
+                    .bind_for(&from_files, loaded(&from_files))
+                    .unwrap();
+                listeners.commit(&from_files, &service);
+                assert_eq!(listeners.acme_generation(&from_files.node), None);
+            }
+
+            let issuance = acme::run::Issuance {
+                chain: made(1).chain.clone().into_bytes(),
+                key: key_der(1),
+            };
+            // The write of the run: the certificate directory, then `current`.
+            let store = acme::store::Store::new(dir.path());
+            let order = acme::store::OrderRecord {
+                names: vec![String::from("dns.example.test")],
+                directory: to_acme.node.acme().unwrap().directory().to_owned(),
+                order: String::from("https://ca.test/order/1"),
+                renewal: None,
+            };
+            let mut write = || {
+                let serial = store
+                    .write_certificate(&issuance.chain, &issuance.key, &order)
+                    .map_err(|error| error.to_string())?;
+                store
+                    .make_current(&serial)
+                    .map_err(|error| error.to_string())
+            };
+            let served = (sinks.publish)(generation, &issuance, &mut write);
+            assert_eq!(served, Ok(!changed));
+            assert_eq!(
+                store.current().unwrap().is_some(),
+                !changed,
+                "the write ran under the wrong source"
+            );
+            assert_eq!(
+                dir.path().join("pki/acme/certificates").exists(),
+                !changed,
+                "a stale order wrote its certificate"
+            );
+            let expected = made(usize::from(!changed)).leaf.clone();
+            assert_eq!(leaf_over_tls(encrypted.tls).await, Some(expected.clone()));
+            assert_eq!(
+                leaf_over_quic_offering(encrypted.quic, b"doq").await,
+                Some(expected)
+            );
+            assert_eq!(encrypted.served().await, [true; 4]);
+        }
+    }
+
+    /// The TLS-ALPN-01 sinks put the challenge configuration of a name into the table that the
+    /// accept loops read, and take it out.
+    #[tokio::test]
+    async fn the_tls_alpn01_sinks_fill_and_empty_the_table() {
+        let (listeners, _stopping) = Listeners::new(
+            1232,
+            tokio::runtime::Handle::current(),
+            std::env::temp_dir(),
+        );
+        let sinks = listeners.acme_sinks();
+        let (certificate, key) =
+            acme::der::challenge_certificate("dns.example.test", "tok_1.thumbprint", 1_767_225_600)
+                .unwrap();
+        (sinks.insert_tls_alpn01)("dns.example.test", certificate, key).unwrap();
+        assert!(listeners.challenges.load().contains_key("dns.example.test"));
+        (sinks.remove_tls_alpn01)("dns.example.test");
+        assert!(listeners.challenges.load().is_empty());
+        assert!(
+            (sinks.insert_tls_alpn01)("dns.example.test", vec![1, 2], vec![3]).is_err(),
+            "a key that does not read went in"
+        );
+    }
+
+    /// An issued pair loads from its bytes, and a key that is not the key of the leaf, or a chain
+    /// with no certificate, is refused.
+    #[test]
+    fn an_issued_pair_loads_from_its_bytes() {
+        let chain = made(1).chain.as_bytes();
+        assert!(certificates::issued(chain, &key_der(1)).is_ok());
+        assert!(certificates::issued(chain, &key_der(0)).is_err());
+        assert!(certificates::issued(b"no chain", &key_der(1)).is_err());
     }
 }

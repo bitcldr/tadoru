@@ -11,6 +11,7 @@ mod cli;
 mod clock;
 mod listeners;
 mod negative;
+mod renewal;
 mod snapshots;
 mod socket;
 mod trust_store;
@@ -604,6 +605,7 @@ fn start(args: &Args) -> Result<(), Box<dyn std::error::Error>> {
         clock: Arc::clone(&clock),
         signatures: Arc::clone(&signatures),
         runtime: runtime.handle().clone(),
+        renewal: renewal::Renewal::new(&roots.state.path),
     });
 
     // Finish what the last run left half done, before anything else writes.
@@ -790,6 +792,17 @@ fn start(args: &Args) -> Result<(), Box<dyn std::error::Error>> {
     // certbot renews the certificate without telling anybody, so the files are read again every
     // hour (`08-encrypted-transports/01-dot.md`).
     reload_certificates(runtime.handle(), Arc::clone(&listeners), Arc::clone(&live));
+
+    // The ACME task, after the first commit, which served what `pki/acme/` holds. It orders while
+    // the source is ACME and no certificate serves, and renews before the end of the one that does
+    // (`08-encrypted-transports/06-acme.md`).
+    reload.renewal.spawn(
+        runtime.handle(),
+        &listeners,
+        Arc::clone(&live),
+        Arc::clone(&clock),
+        reload.trust.roots(),
+    );
 
     // The cache snapshot, loaded after the first commit and beside live queries, and written on its
     // own clock (`06-advanced-cache/03-persistent-cache.md`). A load that held the listeners back
@@ -1519,16 +1532,6 @@ pub(crate) fn node_refusals(
         return Err(api::refuse_tcp_without_authentication(address));
     }
     not_held(node.outbound_addresses())?;
-    // `node.toml` reads the ACME entries, and this build does not order a certificate yet. A TLS
-    // listener with no certificate to serve would fail every handshake, so the revision is refused
-    // until the empty slot of `08-encrypted-transports/06-acme.md` lands.
-    if let Some(acme) = node.acme() {
-        return Err(format!(
-            "node.toml: acme_names names {}, and this build does not order a certificate yet. Name \
-             tls_certificate_file and tls_private_key_file, and leave acme_names empty",
-            acme.names().join(", ")
-        ));
-    }
     config::cross_file::no_forward_points_here(config_root, server, node)
         .map_err(|refused| refused.to_string())
 }
@@ -1587,6 +1590,8 @@ struct Reload {
     /// refused with a line saying a restart is needed, rather than silently
     /// ignored.
     metrics: std::sync::OnceLock<SocketAddr>,
+    /// The ACME renewal task, which each commit wakes.
+    renewal: renewal::Renewal,
 }
 
 impl Reload {
@@ -1703,6 +1708,9 @@ impl Reload {
         // list until the abort below, which is the operator asking for both. Review raised it, and
         // this is the order that protects the direction worth protecting.
         self.listeners.commit(snapshot, &self.service);
+        // After the listeners, so the slots of an ACME source exist to serve the stored
+        // certificate in, and the task wakes to the new revision.
+        self.renewal.after_commit(&self.listeners, &snapshot.node);
 
         // Installed before the gauge below is set, or the first value of it goes
         // to a recorder that is not there yet and the metric appears only after
@@ -2082,17 +2090,13 @@ mod tests {
             "api_listen is refused whatever it says"
         );
 
-        // ACME is read by the configuration and refused here, until the server orders a
-        // certificate.
+        // ACME passes, because the server orders the certificate.
         let (node, server) = checked(
             "tls_listen = [\"192.168.1.2\"]\nacme_names = [\"dns.example.net\"]\n\
              acme_terms_agreed = true\nacme_http_listen = [\"192.168.1.2\"]\n",
             "# nothing\n",
         );
-        let refused =
-            node_refusals(root, &server, &node).expect_err("no certificate is ordered yet");
-        assert!(refused.contains("dns.example.net"), "{refused}");
-        assert!(refused.contains("tls_certificate_file"), "{refused}");
+        assert!(node_refusals(root, &server, &node).is_ok());
 
         // An encrypted forwarder passes, because the transports exist. The trust store decides
         // whether its certificate can be checked.
@@ -2538,6 +2542,7 @@ mod tests {
             clock: clock::gate(std::time::Duration::ZERO),
             signatures: Arc::default(),
             runtime: runtime.handle().clone(),
+            renewal: renewal::Renewal::new(config_root),
         }
     }
 
