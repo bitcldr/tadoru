@@ -10089,6 +10089,153 @@ mod tests {
         assert_nodata(&outside, "a client outside the encrypted list");
     }
 
+    /// A client asks on the plain address A, follows the records, looks up the TargetName, and
+    /// connects to A. It keeps its group, its blocking and its DNS.
+    ///
+    /// Two plain addresses, A and B, each with a DoT listener, and a local answer of A. An
+    /// `arrived_on` selector puts A in the group `kids`, which blocks `ads.example`, and B in the
+    /// default group, which blocks nothing. Every address the client meets on its way names A.
+    #[tokio::test]
+    async fn a_client_that_follows_the_records_keeps_its_group() {
+        let a: std::net::IpAddr = "192.0.2.53".parse().unwrap();
+        let b: std::net::IpAddr = "192.0.2.54".parse().unwrap();
+        let service = grouped(&["ads.example"], &[], |key| {
+            vec![Group {
+                name: group("kids"),
+                sources: vec![key],
+                ..Group::default()
+            }]
+        })
+        .with_upstreams(vec![fake_upstream([203, 0, 113, 7]).await]);
+        let mut clients = tadoru_core::Clients::default();
+        let on_a = clients
+            .add(
+                ClientName::new("lan-a").unwrap(),
+                tadoru_core::GroupId::at(1).unwrap(),
+            )
+            .unwrap();
+        clients.claim_arrived_on(a, on_a).unwrap();
+        let zones = served_zones_from(&[(
+            "home",
+            "home.arpa",
+            "$TTL 300\n@ IN SOA ns admin ( 1 3600 600 604800 300 )\n@ IN NS ns\n\
+             dns IN A 192.0.2.53\n",
+        )]);
+        let target = Name::from_text("dns.home.arpa").unwrap();
+        let listening = |address| designation::Listening {
+            address,
+            dot: vec![853],
+            https: Vec::new(),
+            doq: Vec::new(),
+            http3: Vec::new(),
+        };
+        let [answered] = designation::local_answer(&zones, &target)[..] else {
+            panic!("one local address");
+        };
+        let built = designation::Designation::new(&target, &[listening(a), listening(b)], "/")
+            .keeping(answered);
+        service.reload(
+            2,
+            Settings {
+                designation: built,
+                encrypted_recursion: everybody(),
+                clients: Arc::new(clients),
+                zones,
+                ..settings_of(&service)
+            },
+        );
+        let ask = |arrived_on: &str, transport, name: &'static [u8], qtype| {
+            let ctx = QueryContext {
+                arrived_on: arrived_on.parse().unwrap(),
+                ..context(transport)
+            };
+            let service = &service;
+            async move {
+                let mut out = Vec::new();
+                service.handle(&query_for(name, qtype), ctx, &mut out).await;
+                Message::parse(&out).unwrap().into_owned()
+            }
+        };
+
+        // The records, asked on A: the hint and the additional record name A.
+        let records = ask(
+            "192.0.2.53:53",
+            Transport::Udp,
+            DESIGNATION,
+            RecordType::SVCB,
+        )
+        .await;
+        let RData::Unknown(data) = &records.answers[0].rdata else {
+            panic!("an SVCB record");
+        };
+        let read = dns_proto::ServiceBinding::parse(data.data()).unwrap();
+        assert_eq!(read.target(), &target);
+        assert!(read.params().contains(&dns_proto::SvcParam::Ipv4Hint(vec![
+            "192.0.2.53".parse().unwrap()
+        ])));
+        assert_eq!(
+            records.additionals[0].rdata,
+            RData::A("192.0.2.53".parse().unwrap())
+        );
+
+        // The TargetName, looked up again on A, answers A.
+        let looked_up = ask(
+            "192.0.2.53:53",
+            Transport::Udp,
+            b"\x03dns\x04home\x04arpa\x00",
+            RecordType::A,
+        )
+        .await;
+        assert_eq!(
+            looked_up.answers[0].rdata,
+            RData::A("192.0.2.53".parse().unwrap())
+        );
+
+        // Over DoT on A, the group is the same: the blocked name stays blocked, and the rest
+        // resolves.
+        let blocked = ask(
+            "192.0.2.53:853",
+            Transport::Tls,
+            b"\x03ads\x07example\x00",
+            RecordType::A,
+        )
+        .await;
+        assert_eq!(
+            blocked.answers[0].rdata,
+            RData::A(std::net::Ipv4Addr::UNSPECIFIED)
+        );
+        let resolved = ask(
+            "192.0.2.53:853",
+            Transport::Tls,
+            b"\x03www\x07example\x00",
+            RecordType::A,
+        )
+        .await;
+        assert_eq!(resolved.answers[0].rdata, RData::A([203, 0, 113, 7].into()));
+
+        // On B, the records name nothing, and the group there blocks nothing: that move is the one
+        // the local answer of one address stops.
+        let none = ask(
+            "192.0.2.54:53",
+            Transport::Udp,
+            DESIGNATION,
+            RecordType::SVCB,
+        )
+        .await;
+        assert!(none.answers.is_empty());
+        let unblocked = ask(
+            "192.0.2.54:853",
+            Transport::Tls,
+            b"\x03ads\x07example\x00",
+            RecordType::A,
+        )
+        .await;
+        assert_eq!(
+            unblocked.answers[0].rdata,
+            RData::A([203, 0, 113, 7].into())
+        );
+    }
+
     /// A built-in row names the kind of answer and nothing else.
     ///
     /// No list, because no list holds the name. No rule, because nobody wrote one. That is what
