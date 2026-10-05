@@ -915,6 +915,25 @@ mod tests {
         task.await.unwrap();
     }
 
+    /// A revision lands while a TCP message is half read: the length and part of the body
+    /// arrived, and the rest comes after it. The query gets no answer, and the connection closes.
+    #[tokio::test]
+    async fn a_revision_during_the_read_of_a_message_refuses_it() {
+        let service = DnsService::new().with_zones(zones());
+        let (mut client, task) = connected_to(service.clone());
+        let framed = frame(&query_bytes(0xA, b"\x07example\x04test\x00")).unwrap();
+        tokio::io::AsyncWriteExt::write_all(&mut client, &framed[..6])
+            .await
+            .unwrap();
+        tokio::time::sleep(Duration::from_millis(100)).await;
+        list_the_peer(&service, |_| {});
+        tokio::io::AsyncWriteExt::write_all(&mut client, &framed[6..])
+            .await
+            .unwrap();
+        assert!(ids_until_closed(&mut client).await.is_empty());
+        task.await.unwrap();
+    }
+
     /// A query admitted under a deadline of 3000 milliseconds waits 1500 on its upstream. A
     /// revision shortens the deadline to 300 and lists the peer, which closes the connection.
     /// The admitted query keeps its own deadline, and its answer is the upstream's.
