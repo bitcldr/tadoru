@@ -558,7 +558,7 @@ apply, and the client does not upgrade. That is harmless, and nothing here detec
       `done` with the DoQ record. RFC 9461 gains a row, phase 08, with the same status. RFC 9460
       moves to `partial`, because this file writes SVCB and serves none from a zone. RFC 6303 and
       RFC 6761 keep their status.
-- [ ] `04-blocking-and-first-deploy/09-bypass-prevention.md`: its test line says that
+- [x] `04-blocking-and-first-deploy/09-bypass-prevention.md`: its test line says that
       `_dns.resolver.arpa` is forwarded. That line now points at this file.
 - [ ] The live check of verified discovery. A certificate from a private authority that the client
       trusts holds the plain address. The check names the client, its version, and the settings
