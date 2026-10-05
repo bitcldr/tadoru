@@ -1330,7 +1330,10 @@ mod tests {
 
     /// A peer that speaks HTTP/2 by hand, one frame at a time. It acknowledges the server's
     /// SETTINGS and never a PING.
-    struct RawPeer(tokio::io::DuplexStream, Option<u32>);
+    ///
+    /// It keeps the error code of the last RST_STREAM, and the first octet of the last HEADERS
+    /// block, which is `0x88` for `:status: 200` from the static table of HPACK.
+    struct RawPeer(tokio::io::DuplexStream, Option<u32>, Option<u8>);
 
     impl RawPeer {
         async fn open(mut client: tokio::io::DuplexStream) -> Self {
@@ -1340,7 +1343,7 @@ mod tests {
                 .await
                 .unwrap();
             client.write_all(&frame(4, 0, 0, &[])).await.unwrap();
-            Self(client, None)
+            Self(client, None, None)
         }
 
         async fn send(&mut self, octets: &[u8]) {
@@ -1362,6 +1365,9 @@ mod tests {
                 let _ = self.0.write_all(&frame(4, 1, 0, &[])).await;
             }
             let stream = u32::from_be_bytes([head[5], head[6], head[7], head[8]]) & 0x7fff_ffff;
+            if head[3] == 1 {
+                self.2 = payload.first().copied();
+            }
             if head[3] == 3 {
                 self.1 = payload
                     .get(..4)
@@ -1459,7 +1465,7 @@ mod tests {
         service: DnsService,
         trust: &[&str],
         on_socket: bool,
-    ) -> tokio::io::DuplexStream {
+    ) -> (tokio::io::DuplexStream, LiveHttp) {
         let trust: Vec<tadoru_core::IpNet> = trust
             .iter()
             .map(|text| tadoru_core::IpNet::parse(text).unwrap())
@@ -1481,51 +1487,107 @@ mod tests {
             Http::new(String::from("/dns-query"), "X-Forwarded-For", trust).unwrap(),
         ));
         let (client, server) = tokio::io::duplex(64 * 1024);
-        tokio::spawn(serve_http(server, admission, peer, http, service, 1232));
-        client
+        tokio::spawn(serve_http(
+            server,
+            admission,
+            peer,
+            Arc::clone(&http),
+            service,
+            1232,
+        ));
+        (client, http)
     }
 
-    /// The HEADERS of a POST of the test query on stream 1, which leaves the body to come.
-    fn paused_post(extra: &[(&str, &str)]) -> Vec<u8> {
+    /// The HEADERS of a POST of the test query on `stream`, which leaves the body to come.
+    fn paused_post(stream: u32, extra: &[(&str, &str)]) -> Vec<u8> {
         let mut fields = vec![("content-type", "application/dns-message")];
         fields.extend_from_slice(extra);
-        raw_headers(1, "POST", "/dns-query", &fields, false)
+        raw_headers(stream, "POST", "/dns-query", &fields, false)
     }
 
     /// The body of that POST, which ends the stream.
-    fn the_body() -> Vec<u8> {
-        frame(0, 0x1, 1, &query())
+    fn the_body(stream: u32) -> Vec<u8> {
+        frame(0, 0x1, stream, &query())
     }
 
-    /// Put `change` in force on `service`, as a revision does.
-    fn revise(service: &DnsService, change: impl FnOnce(&mut pipeline::Settings)) {
+    /// Put `change` in force on `service` and on the listener's `http`, as a revision does: the
+    /// binary builds both from one revision. A request whose handler had not started yet then
+    /// reads the new listener settings and is answered, so a test that wants a reset holds the
+    /// pause too.
+    fn revise(service: &DnsService, http: &LiveHttp, change: impl FnOnce(&mut pipeline::Settings)) {
         let mut settings = service.settings();
         change(&mut settings);
+        http.store(Arc::new(
+            Http::new(
+                String::from("/dns-query"),
+                &settings.http_client_header,
+                settings.http_trust.clone(),
+            )
+            .unwrap(),
+        ));
         service.reload(2, settings);
     }
 
-    /// Send a POST that pauses in its body, apply `change` while it waits, and send the body.
-    /// Answers whether the stream got a reset with `REFUSED_STREAM` rather than an answer.
+    /// What a stream got.
+    #[derive(Debug, PartialEq, Eq)]
+    enum Got {
+        /// A reset with `REFUSED_STREAM`.
+        Refused,
+        /// A response with status 200.
+        Answered,
+        /// Anything else: another status, another reset, or the end of the connection.
+        Other,
+    }
+
+    /// Read until `stream` gets a response or a reset.
+    async fn outcome(peer: &mut RawPeer, stream: u32) -> Got {
+        loop {
+            match peer.next().await {
+                Some((3, _, on)) if on == stream => {
+                    return match peer.1 == Some(REFUSED_STREAM) {
+                        true => Got::Refused,
+                        false => Got::Other,
+                    };
+                }
+                Some((1, _, on)) if on == stream => {
+                    return match peer.2 == Some(0x88) {
+                        true => Got::Answered,
+                        false => Got::Other,
+                    };
+                }
+                Some(_) => {}
+                None => return Got::Other,
+            }
+        }
+    }
+
+    /// Send a POST on `stream` that pauses in its body, apply `change` while it waits, and send
+    /// the body. Says what the stream got.
+    async fn paused_then(
+        peer: &mut RawPeer,
+        stream: u32,
+        service: &DnsService,
+        http: &LiveHttp,
+        extra: &[(&str, &str)],
+        change: impl FnOnce(&mut pipeline::Settings),
+    ) -> Got {
+        peer.send(&paused_post(stream, extra)).await;
+        // The server reads the head and waits in the body.
+        tokio::time::sleep(Duration::from_millis(100)).await;
+        revise(service, http, change);
+        peer.send(&the_body(stream)).await;
+        outcome(peer, stream).await
+    }
+
+    /// The same, on a new connection, on stream 1.
     async fn reset_after(
-        client: tokio::io::DuplexStream,
+        (client, http): (tokio::io::DuplexStream, LiveHttp),
         service: &DnsService,
         extra: &[(&str, &str)],
         change: impl FnOnce(&mut pipeline::Settings),
     ) -> bool {
         let mut peer = RawPeer::open(client).await;
-        peer.send(&paused_post(extra)).await;
-        // The server reads the head and waits in the body.
-        tokio::time::sleep(Duration::from_millis(100)).await;
-        revise(service, change);
-        peer.send(&the_body()).await;
-        loop {
-            match peer.next().await {
-                Some((3, _, 1)) => return peer.1 == Some(REFUSED_STREAM),
-                Some((1, _, 1)) => return false,
-                Some(_) => {}
-                None => return false,
-            }
-        }
+        paused_then(&mut peer, 1, service, &http, extra, change).await == Got::Refused
     }
 
     /// A paused POST from a sender that the listener does not trust, then a revision adds the
@@ -1543,6 +1605,54 @@ mod tests {
             .await;
             assert!(trusted, "the request was answered, header {extra:?}");
         }
+    }
+
+    /// A revision that changes only `http_client_header` refuses a paused POST whose client the
+    /// old header named, on `https_listen` and on `doh.sock`.
+    #[tokio::test]
+    async fn a_new_header_name_refuses_a_claim_of_the_old_one() {
+        for on_socket in [false, true] {
+            let service = service();
+            let client = serve_trusting(service.clone(), &["127.0.0.1"], on_socket);
+            let reset = reset_after(
+                client,
+                &service,
+                &[("x-forwarded-for", "192.0.2.9")],
+                |settings| settings.http_client_header = Box::from("X-Real-IP"),
+            )
+            .await;
+            assert!(
+                reset,
+                "the old header still named the client, socket {on_socket}"
+            );
+        }
+    }
+
+    /// A request on `doh.sock` is answered while `proxy_protocol_from` holds `127.0.0.1`, the
+    /// placeholder address of the socket, and after a revision widens it. A header name in another
+    /// case still matches.
+    #[tokio::test]
+    async fn the_socket_never_meets_the_proxy_list() {
+        let service = service();
+        let (client, http) = serve_trusting(service.clone(), &[], true);
+        revise(&service, &http, |settings| {
+            settings.proxy_protocol_from = vec![tadoru_core::IpNet::parse("127.0.0.1").unwrap()];
+            settings.http_client_header = Box::from("x-FORWARDED-for");
+        });
+        let mut peer = RawPeer::open(client).await;
+        let named = [("x-forwarded-for", "192.0.2.9")];
+        peer.send(&paused_post(1, &named)).await;
+        peer.send(&the_body(1)).await;
+        assert_eq!(
+            outcome(&mut peer, 1).await,
+            Got::Answered,
+            "before the revision"
+        );
+        let after = paused_then(&mut peer, 3, &service, &http, &named, |settings| {
+            settings.proxy_protocol_from = vec![tadoru_core::IpNet::parse("127.0.0.0/8").unwrap()];
+        })
+        .await;
+        assert_eq!(after, Got::Answered, "after the revision");
     }
 
     /// A peer that reads every answer and never acknowledges the shutdown PING is dropped at the
