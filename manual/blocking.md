@@ -634,8 +634,11 @@ which device features are on rather than what somebody read.
 
 This server leaves three related things alone. `_esni` was part of an older way to hide which site
 a connection asks for, and nothing asks for it now. The names under `resolver.arpa` are how a
-client finds the encrypted addresses of the resolver it already uses, which is this server.
-Refusing either breaks clients that use this server correctly. Chrome upgrades only to a resolver
+client finds the encrypted addresses of the resolver it already uses, which is this server. This
+server answers those names itself, and no list or rule blocks them. A rule that blocks the name of
+`tls_server_name` does change one answer: the encrypted listeners are not named to a client whose
+group blocks that name ([Encrypted DNS](encrypted-dns.md) says why). Refusing either breaks clients that use this
+server correctly. Chrome upgrades only to a resolver
 on its own list, and a home address is never on it, so there is nothing to stop.
 
 None of this is a firewall rule. A television with `8.8.8.8` compiled in never asks this server at
