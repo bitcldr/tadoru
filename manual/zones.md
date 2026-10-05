@@ -216,8 +216,8 @@ Every negative answer here carries the SOA of the built-in zone, so a resolver k
 absence holds. None of these names sends a query off this machine, unless you point a forwarder at
 one of them yourself.
 
-Your own zone takes over any of them except two. You cannot write a zone for `localhost`, and you
-cannot write one for `onion`. [When something is refused](troubleshooting.md) says why for each.
+Your own zone takes over any of them except three. You cannot write a zone for `localhost`, for
+`onion`, or for `resolver.arpa`. [When something is refused](troubleshooting.md) says why for each.
 
 ## A blocked name stays blocked
 
