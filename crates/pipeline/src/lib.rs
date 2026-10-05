@@ -18954,6 +18954,60 @@ mod tests {
             );
         }
 
+        /// One client address gives one client, whether an HTTP header named it over DoH or a
+        /// PROXY header named it over TCP. A trusted subnet claim from that client comes first in
+        /// both.
+        #[tokio::test]
+        async fn one_address_is_one_client_through_either_header() {
+            let mut clients = tadoru_core::Clients::default();
+            let laptop = clients
+                .add(
+                    ClientName::new("laptop").expect("a name"),
+                    tadoru_core::GroupId::DEFAULT,
+                )
+                .expect("a name");
+            clients
+                .claim_address("198.51.100.7".parse().expect("an address"), laptop)
+                .expect("an address");
+            let branch = clients
+                .add(
+                    ClientName::new("branch").expect("a name"),
+                    tadoru_core::GroupId::DEFAULT,
+                )
+                .expect("a name");
+            clients
+                .claim_subnet(one("203.0.113.0/24"), branch)
+                .expect("a subnet");
+            let clients = Arc::new(clients);
+            let plain = query_for(b"\x07example\x04test\x00", RecordType::A);
+            let with_subnet = subnets::carrying(&[0, 1, 24, 0, 203, 0, 113]);
+            for transport in [Transport::Https, Transport::Tcp] {
+                for (query, want) in [(&plain, "laptop"), (&with_subnet, "branch")] {
+                    let dir = tempfile::tempdir().unwrap();
+                    let telemetry = query_log(dir.path());
+                    let service =
+                        service()
+                            .with_query_log(telemetry.log.clone())
+                            .built_with(Settings {
+                                clients: Arc::clone(&clients),
+                                subnets: tadoru_core::SubnetPolicy::new(
+                                    None,
+                                    true,
+                                    vec![one("198.51.100.7/32")],
+                                ),
+                                ..zoned_settings()
+                            });
+                    let ctx = QueryContext {
+                        transport,
+                        ..claiming("198.51.100.7")
+                    };
+                    ask(&service, query, ctx).await;
+                    let rows = wait_for_rows(&telemetry.store, 1);
+                    assert_eq!(rows[0].client_name.as_deref(), Some(want), "{transport:?}");
+                }
+            }
+        }
+
         /// The group of the client decides what is blocked. `192.0.2.10` is in the group that
         /// names the source, and the load balancer is in `default`, which names none.
         #[tokio::test]

@@ -453,6 +453,11 @@ in this order, which feature 02 uses too:
 The claim that sits closest to the real client comes first. The subnet claim comes from a sender
 that is already a claimed client, so it sits closer than that client.
 
+Feature 02 built the claimed address as a second pass of `Clients::of` with the claimed address
+in place of the peer. A claimed address that the table did not hold then went to `arrived_on` and
+skipped the peer, step 3. `of_identity` now reads the order above, with the exact address and the
+subnets of a claim in `Clients::of_address`.
+
 Rejected: a separate `proxied` field beside the address of feature 02. Two fields for one claim
 let two transports give the same client two identities.
 
@@ -538,11 +543,12 @@ judged as itself.
 - [x] Both holds of a failed walk read `client_ip`. Two claimed clients in different prefixes sit
       behind one peer. Tests: after a failed resolution, the first client is held and the second
       client still starts a resolution. The same test runs for the hold after the query deadline.
-- [ ] `Delegated::with_client_address` and `Delegated::client_address`, shared with feature 02,
+- [x] `Delegated::with_client_address` and `Delegated::client_address`, shared with feature 02,
       and the rename of `claiming` to `with_client_subnet`. The pipeline keeps both claims in one
       `Delegated`. `Clients::of_identity` follows the order above. A test holds each step of the
-      order. A test holds that one client address gives one client through the HTTP header and
-      through the PROXY header, with and without a subnet claim.
+      order. A pipeline test holds that one client address gives one client over DoH and over
+      TCP, the transports of the two headers, with and without a subnet claim. The listener
+      tasks send it through each header.
 - [ ] `Relays`, `Response::Close` and the trust check in `DnsService::handle`, against the
       policy that the query uses. Tests: a revision removes the load balancer while a connection
       is open, and its next query closes the connection with no answer. A revision removes it
