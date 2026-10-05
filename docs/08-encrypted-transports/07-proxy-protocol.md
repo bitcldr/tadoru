@@ -535,7 +535,7 @@ judged as itself.
       `client_ip`. A pipeline test per rule sends a query whose claimed client is inside a list and
       whose peer is outside it: recursion, both rate limits, `rate_bypass`, `ecs_trust` and
       blocking.
-- [ ] Both holds of a failed walk read `client_ip`. Two claimed clients in different prefixes sit
+- [x] Both holds of a failed walk read `client_ip`. Two claimed clients in different prefixes sit
       behind one peer. Tests: after a failed resolution, the first client is held and the second
       client still starts a resolution. The same test runs for the hold after the query deadline.
 - [ ] `Delegated::with_client_address` and `Delegated::client_address`, shared with feature 02,
