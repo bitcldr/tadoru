@@ -732,4 +732,67 @@ mod tests {
             }
         }
     }
+
+    /// The seeds of the `proxy_header` fuzz target, written by the writer of `testing.rs`:
+    /// `TADORU_WRITE_FUZZ_SEEDS=1 cargo test -p server seeds`. The first octet of a seed is the
+    /// carrier the target reads it over, 0 for a stream and 1 for a datagram. A DNS query follows
+    /// each header, so the target sees octets past the header that it must leave unread.
+    #[test]
+    fn seeds_for_the_proxy_header_target() {
+        use crate::testing::{proxy_v1, proxy_v2};
+        let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("fuzz/seeds/proxy_header");
+        let query = b"\x12\x34\x01\x00\x00\x01\x00\x00\x00\x00\x00\x00\
+                      \x07example\x04test\x00\x00\x01\x00\x01";
+        let four = proxied("192.0.2.1:56324", "198.51.100.7:853");
+        let six = proxied("[2001:db8::1]:4000", "[2001:db8::2]:53");
+        // A NOOP entry (type 0x04) that fills the header to exactly 512 octets.
+        let mut filler = vec![0x04];
+        filler.extend(
+            u16::try_from(LONGEST - V2_FIXED - 12 - 3)
+                .unwrap()
+                .to_be_bytes(),
+        );
+        filler.resize(LONGEST - V2_FIXED - 12, 0);
+        let seeds: [(&str, u8, Vec<u8>); 8] = [
+            ("v1_tcp4", 0, proxy_v1(four)),
+            ("v1_tcp6", 0, proxy_v1(six)),
+            ("v1_unknown", 0, proxy_v1(Header::Local)),
+            ("v2_inet_stream", 0, proxy_v2(four, Carrier::Stream, b"")),
+            (
+                "v2_inet6_datagram",
+                1,
+                proxy_v2(six, Carrier::Datagram, b""),
+            ),
+            ("v2_local", 0, proxy_v2(Header::Local, Carrier::Stream, b"")),
+            (
+                "v2_tlvs",
+                0,
+                proxy_v2(four, Carrier::Stream, b"\x04\x00\x03abc\x01\x00\x02h2"),
+            ),
+            ("v2_longest", 1, proxy_v2(four, Carrier::Datagram, &filler)),
+        ];
+        for (label, carrier, header) in &seeds {
+            let mut seed = vec![*carrier];
+            seed.extend(header);
+            seed.extend(query);
+            if std::env::var_os("TADORU_WRITE_FUZZ_SEEDS").is_some() {
+                std::fs::create_dir_all(&dir).unwrap();
+                std::fs::write(dir.join(label), &seed).unwrap();
+            }
+            // The checked-in seeds hold the layout: a writer and a reader that change together
+            // pass the round trip, and they fail here.
+            assert_eq!(
+                std::fs::read(dir.join(label)).unwrap(),
+                seed,
+                "{label} is stale: TADORU_WRITE_FUZZ_SEEDS=1 cargo test -p server seeds"
+            );
+            let over = if *carrier == 0 {
+                Carrier::Stream
+            } else {
+                Carrier::Datagram
+            };
+            assert_eq!(feed(&seed[1..], over).unwrap().1, header.len(), "{label}");
+        }
+        assert_eq!(seeds[7].2.len(), LONGEST);
+    }
 }
