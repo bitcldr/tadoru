@@ -3,12 +3,12 @@
 //!
 //! ```text
 //! pki/acme/
-//!   accounts/<directory-id>/key.pem          the account key, PKCS #8 PEM
-//!   accounts/<directory-id>/account.toml     the directory URL, the account URL, when it was made
-//!   certificates/<serial>/chain.pem          the chain the authority returned, leaf first
-//!   certificates/<serial>/key.pem            the certificate key, PKCS #8 PEM
-//!   certificates/<serial>/order.toml         the names, the directory, the order URL
-//!   current                                  the serial that serves
+//!   accounts/<directory-id>/key.pem            the account key, PKCS #8 PEM
+//!   accounts/<directory-id>/account.toml       the directory URL, the account URL, its time
+//!   certificates/<serial>-<digest>/chain.pem   the chain the authority returned, leaf first
+//!   certificates/<serial>-<digest>/key.pem     the certificate key, PKCS #8 PEM
+//!   certificates/<serial>-<digest>/order.toml  the names, the directory, the order, the ARI state
+//!   current                                    the name of the certificate directory that serves
 //! ```
 //!
 //! Every directory is mode 0700 and every file 0600, because the tree holds keys. A file goes in
