@@ -594,7 +594,7 @@ judged as itself.
       `latest`, and the bound of the drain follows the first query.
 - [x] `HttpClaim` with no header. Tests: a paused POST from an untrusted sender, then a revision
       adds the sender to `http_trust`. The request gets a reset, without a header and with one.
-- [ ] The same test runs behind a PROXY header that names the sender (needs the header read of
+- [x] The same test runs behind a PROXY header that names the sender (needs the header read of
       the DoH listener task).
 - [x] `Relays::UnixSocket` and the header name in `Settings`. Tests: a request on `doh.sock`
       gets its answer while `proxy_protocol_from` holds `127.0.0.1`, and after a revision adds
