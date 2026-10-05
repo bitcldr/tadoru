@@ -574,12 +574,12 @@ apply, and the client does not upgrade. That is harmless, and nothing here detec
       with the certificate task. It names each set and record that the local answer dropped,
       with the reason. It also names a local answer that is not exactly one address with a set, and
       a path that gives no DoH record.
-- [ ] `manual/encrypted-dns.md` gains a section on discovery. It says what the three upgrade kinds
+- [x] `manual/encrypted-dns.md` gains a section on discovery. It says what the three upgrade kinds
       mean and why a private address reads `opportunistic`. It says that `tls_server_name` must
       resolve, in a local zone, to exactly one plain listener address. It says that an
-      `arrived_on` group is no access control, and that the recursion access lists are. It names
-      the clients that the live checks proved, with their versions and their settings, and no
-      other client. `manual/blocking.md` changes its paragraph on `resolver.arpa`, which says the
+      `arrived_on` group is no access control, and that the recursion access lists are. It names no
+      client yet, and says so: each live check below adds the client it proved, with its version
+      and its settings. `manual/blocking.md` changes its paragraph on `resolver.arpa`, which says the
       name is forwarded. `manual/troubleshooting.md` gains the refusals of a zone and a forward
       at `resolver.arpa`.
 - [ ] `docs/00-project/03-rfc-index.md`: RFC 9462 moves to `partial` with the DoT record, and to
@@ -590,7 +590,7 @@ apply, and the client does not upgrade. That is harmless, and nothing here detec
       `_dns.resolver.arpa` is forwarded. That line now points at this file.
 - [ ] The live check of verified discovery. A certificate from a private authority that the client
       trusts holds the plain address. The check names the client, its version, and the settings
-      that turn on its discovery. The query log shows `tls` or `https` for its queries after the
+      that turn on its discovery, and adds them to `manual/encrypted-dns.md`. The query log shows `tls` or `https` for its queries after the
       first (needs a host name and a certificate from file 01).
 - [ ] The live check of opportunistic discovery, on a private address, with a public certificate.
       No client is known to do this. Review cited an Apple talk (WWDC22 session 10079) that
