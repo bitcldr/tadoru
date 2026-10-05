@@ -525,7 +525,7 @@ apply, and the client does not upgrade. That is harmless, and nothing here detec
       `/a|b`, `/it's`, `/résolve`, `/a%zz`, `/%64ns-query`, `/a%7Eb`, `/a!b`, `/a;b`, `/a:b` and
       `/a@b`. The paths `//other.example/dns-query`, `/./dns-query` and `/a/../dns-query` also
       give none. The health task names each of them in the health report.
-- [ ] The DoQ record with `alpn` `doq`, and `h3` on the DoH record (needs file 03). Tests: HTTPS
+- [x] The DoQ record with `alpn` `doq`, and `h3` on the DoH record (needs file 03). Tests: HTTPS
       and HTTP/3 on the same address and port give one record with `h2` and `h3`. Different ports
       give two records. HTTP/3 alone gives `h3` and no `h2`. HTTPS on the address of the local
       answer and HTTP/3 on another address give `h2` and no `h3`.
