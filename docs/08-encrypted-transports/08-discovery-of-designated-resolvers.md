@@ -152,6 +152,17 @@ order cannot exist, and the writer cannot send one. The reader refuses the same 
 wire, and keeps a key it does not know as `Unknown`. A record read and written again is the same
 bytes, which is the rule for unknown data (RFC 3597).
 
+Each fault has a variant of `SvcbError`. The reader also refuses a TargetName with a compression
+pointer, because section 2.2 writes it uncompressed. It refuses a typed value that does not have the
+format of its key. Examples are an empty `alpn`, an `alpn` identifier of zero octets, a `port` that
+is not two octets, a hint that is empty or not a whole number of addresses, and a `dohpath` that is
+not UTF-8. The constructor refuses the values that the writer would write as such bytes. It also
+refuses `Unknown` with a key that has a typed variant, because its bytes read back as another value.
+The keys `mandatory` (0) and `no-default-alpn` (2) stay `Unknown`, because this file never sends
+them. Their values are still held to their formats: `mandatory` is a rising list of other keys that
+the record holds, and `no-default-alpn` is empty and needs an `alpn` beside it (RFC 9460 sections
+7.1.1 and 8).
+
 Naming the two types changes one more place. `HTTPS` was the example of a query type that the
 blocklist import does not read by word, and it now reads. The example is now `CAA`, with the
 number form `TYPE257`.
@@ -468,7 +479,7 @@ apply, and the client does not upgrade. That is harmless, and nothing here detec
 
 - [x] `RecordType::SVCB` and `RecordType::HTTPS` as constants. A test holds their values to 64 and
       65.
-- [ ] `crates/dns-proto/src/svcb.rs`: `ServiceBinding` and `SvcParam`, the writer and the reader.
+- [x] `crates/dns-proto/src/svcb.rs`: `ServiceBinding` and `SvcParam`, the writer and the reader.
       Tests: the RFC 9460 Appendix D vectors read and write back to the same bytes. A key twice,
       keys out of order, and a length past the end are each refused.
 - [ ] The fuzz target `svcb_parse`, with seeds from the test vectors. It runs under `cargo test`
