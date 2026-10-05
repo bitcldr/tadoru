@@ -14,15 +14,19 @@
 //!
 //! The two lists are separate here, because `local_zones` governs one of them and not the other.
 //! A reverse zone has a legitimate upstream answer: a router that knows the names of the
-//! addresses it handed out. A special name has none, so the six of them are answered here whatever
-//! the setting says.
+//! addresses it handed out. A special name has none, so the seven of them are answered here
+//! whatever the setting says.
 //!
 //! [RFC 8375](https://datatracker.ietf.org/doc/html/rfc8375) adds `home.arpa`, and section 4 says a
 //! query for a name inside it must not be forwarded. A home network that writes no zone there gets
 //! an empty one, which is the answer that does not leak. One that writes its own wins, because an
 //! operator's zone beats a zone this build serves.
 //!
-//! That section carries one exception, which [`crate::ds_goes_upstream`] holds: a DS query for
+//! [RFC 9462](https://datatracker.ietf.org/doc/html/rfc9462) section 6.4 adds `resolver.arpa`, the
+//! name a client asks to find the encrypted endpoints of its resolver. A resolver that answers that
+//! question must serve the name as a local zone, and answer NODATA for every name under it.
+//!
+//! That section of RFC 8375 carries one exception, which [`crate::ds_goes_upstream`] holds: a DS query for
 //! `home.arpa` with the DNSSEC OK bit set must get the real answer from the global tree.
 //!
 //! Each zone is a compiled [`Zone`], the same type an operator's own master file becomes. So the
@@ -94,9 +98,9 @@ pub(crate) const DELEGATED_GLOBALLY: [&str; 1] = ["home.arpa"];
 /// How many zones this build can add to an operator's own.
 ///
 /// For the bound on a lookup, which walks every zone in the set. 33 reverse zones of RFC 6303, the
-/// 64 of RFC 7793, and six special names. `the_count_is_the_list` holds it to what [`reverse`] and
-/// [`special`] build.
-pub(crate) const SERVED_ZONES: usize = 33 + 64 + 6;
+/// 64 of RFC 7793, and seven special names. `the_count_is_the_list` holds it to what [`reverse`]
+/// and [`special`] build.
+pub(crate) const SERVED_ZONES: usize = 33 + 64 + 7;
 
 /// The reverse zones of RFC 6303, as an apex and the id that names it.
 fn reverse() -> Vec<(String, ZoneId)> {
@@ -165,9 +169,14 @@ pub(crate) fn reverse_zones() -> Result<Vec<Zone>, ZoneError> {
 /// `localhost` is loopback to every program on every client, and `test` and `invalid` resolve
 /// nowhere by definition (RFC 6761). `home.arpa` is the name a home network uses for itself, and
 /// RFC 8375 section 4 says a query inside it must not be forwarded. `local` belongs to multicast DNS
-/// and `onion` to Tor, and neither is a name this server can resolve. No upstream holds a true
-/// answer for any of the six, so the setting that sends a reverse query to a router has nothing to
-/// say about them.
+/// and `onion` to Tor, and neither is a name this server can resolve. `resolver.arpa` asks about this
+/// server itself, and RFC 9462 section 6.4 makes it a local zone. No upstream holds a true answer
+/// for any of the seven, so the setting that sends a reverse query to a router has nothing to say
+/// about them.
+///
+/// `resolver.arpa` is [`Shape::Empty`]: every name under it answers NODATA. The SVCB records of
+/// `_dns.resolver.arpa` depend on the listeners and on the client that asks, so the pipeline builds
+/// them and this zone holds none.
 ///
 /// `local` and `onion` are the other two, and both RFCs say what to answer. RFC 6762 section 22.1
 /// item 4 says a caching server should answer NXDOMAIN for a name under `local` rather than ask
@@ -175,7 +184,7 @@ pub(crate) fn reverse_zones() -> Result<Vec<Zone>, ZoneError> {
 /// section 2 item 4 is stronger for `onion`: a caching server that is not adapted to Tor must answer
 /// NXDOMAIN. A client with a Tor resolver never asks this server, because Tor takes the name first.
 ///
-/// `home.arpa` is the one of the six an operator commonly writes a zone for, and that zone wins.
+/// `home.arpa` is the one of the seven an operator commonly writes a zone for, and that zone wins.
 /// The empty one here is what a network that wrote none gets, in place of a query walking to the
 /// root servers.
 pub(crate) fn special() -> Result<Vec<Zone>, ZoneError> {
@@ -186,6 +195,7 @@ pub(crate) fn special() -> Result<Vec<Zone>, ZoneError> {
         one("home.arpa", id_of("home.arpa"), EMPTY, Shape::Written)?,
         one("local", id_of("local"), EMPTY, Shape::Nothing)?,
         one("onion", id_of("onion"), EMPTY, Shape::Nothing)?,
+        one("resolver.arpa", id_of("resolver.arpa"), EMPTY, Shape::Empty)?,
     ])
 }
 
@@ -313,7 +323,8 @@ mod tests {
                 "invalid.",
                 "home.arpa.",
                 "local.",
-                "onion."
+                "onion.",
+                "resolver.arpa."
             ]
         );
     }

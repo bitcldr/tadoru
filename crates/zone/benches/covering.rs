@@ -152,7 +152,7 @@ fn operator_hits(count: usize) -> Vec<Name<'static>> {
 
 /// Names a zone this build serves really holds, for whichever set is served.
 ///
-/// The six special names are there whatever `local_zones` says, and the private reverse zones are
+/// The seven special names are there whatever `local_zones` says, and the private reverse zones are
 /// there only with it on. A first version asked for reverse names in both, so the case labelled a
 /// built-in hit was a miss in the smaller set, and the two groups were not measuring the same thing.
 /// Review found that.
