@@ -27,7 +27,8 @@ certbot, the forward on your router, and a phone. Each setting has its row in "D
 - A host name that resolves to your home address from outside, such as `dns.example.net`. A phone
   checks that the certificate names the host name it was given, so an address alone does not work.
 - A certificate for that name, and its private key, as two PEM files. certbot makes both, and the
-  next part shows how.
+  next part shows how. The server can also get the certificate itself, as "A certificate from
+  ACME" below shows.
 - Port 853 over TCP forwarded from your router to the machine that runs the server.
 
 ## The settings
@@ -106,6 +107,82 @@ The container runs as uid 65532, so the owner rule passes through root, which ow
 same right as port 53. The binary in the image carries it, and `--cap-add` keeps it allowed where a
 setup drops the rest.
 
+## A certificate from ACME
+
+The server can get its certificate from Let's Encrypt itself, and renew it before it expires. Then
+you need no certbot and no certificate files. ACME is the protocol that Let's Encrypt speaks. Put
+these settings in `node.toml` in place of `tls_certificate_file` and `tls_private_key_file`:
+
+```toml
+tls_listen = ["192.168.1.2:853"]
+encrypted_allow_recursion = ["0.0.0.0/0", "::/0"]
+acme_names = ["dns.example.net"]
+acme_directory = "letsencrypt-staging"
+acme_terms_agreed = true
+acme_contact = ["mailto:admin@example.net"]
+acme_http_listen = ["192.168.1.2:80"]
+```
+
+`acme_terms_agreed = true` says that you read the terms of Let's Encrypt and agree to them. The
+server does not agree for you. `acme_contact` is optional. Let's Encrypt sends no expiry mail, so
+the address is for a problem with your account.
+
+Start with `letsencrypt-staging`. A staging certificate is not trusted by a phone, but staging has
+higher limits, so a mistake in your setup does not use up the real ones. When the health report
+reads `ok`, change `acme_directory` to `letsencrypt`. The server then stops serving the staging
+certificate and orders a real one at once. Until that order finishes, the encrypted listeners
+refuse handshakes again, and the health report reads `waiting_for_acme`. Each directory keeps its
+own account under the state root.
+
+```bash
+sudo tadoru health --json
+```
+
+Before the first certificate, the encrypted listeners refuse the handshakes of clients, and the
+health report reads `waiting_for_acme`. An order takes a few seconds. A restart serves the
+certificate the server already holds, and orders a new one only when that one is due. The server
+renews at two thirds of the lifetime of the certificate. Where Let's Encrypt suggests a time
+through its renewal information, the server renews at that time instead, which can be earlier or
+later, but planned no later than five sixths of the lifetime. A random delay of up to an hour comes
+before each scheduled renewal, so servers do not all ask at the same moment. A first order, or an
+order after a change of `acme_names` or `acme_directory`, starts at once.
+
+### The challenge
+
+Let's Encrypt checks that the name is yours before it issues. It connects to the name from several
+networks of the Internet, so the port it checks must answer from the whole Internet. Two
+challenges are built:
+
+- `http-01`, the default, on port 80. Forward TCP port 80 from your router to an address in
+  `acme_http_listen`. The server answers one path there, the token of an order, and only while the
+  order runs.
+- `tls-alpn-01`, on port 443. Set `acme_challenge = "tls-alpn-01"`, and forward TCP port 443 from
+  your router to an address in `tls_listen` or `https_listen`. Choose this one where port 80 is
+  taken or closed.
+
+A wildcard name, such as `*.example.net`, needs a third challenge over DNS, which the server does
+not answer yet.
+
+### The limits
+
+Let's Encrypt limits how many certificates it issues. The numbers change, so read them on the
+page "Rate Limits" of letsencrypt.org. The one you meet first is 5
+certificates for the same set of names in 7 days. A renewal does not count where Let's Encrypt gave
+renewal information for the old certificate, because the order then names the certificate it
+replaces. The server keeps its certificate across a restart for this reason. A server that loses `pki/acme/` orders again at its next start, so five
+restores without a backup in a week use up the limit.
+
+### Where it lives
+
+The account and the certificates live under `pki/acme/` in the state root, and only the server
+writes there. A backup carries them encrypted, so a backup of a server that uses ACME needs a
+passphrase ([backup.md](backup.md)). A restore then serves the certificate it carried.
+
+### More than one server
+
+Each server orders its own certificate. Two servers behind one name both receive the checks of
+Let's Encrypt, and a check that reaches the wrong one fails. Give each server a name of its own.
+
 ## The router
 
 Forward TCP port 853 from the outside to the address in `tls_listen`. DoT uses TCP alone, so
@@ -114,6 +191,9 @@ there is no UDP rule to add.
 Do not forward port 53. A forward of plain DNS turns the server into an open resolver. Anybody can
 then use it to flood a third party with answers, because nothing proves where a UDP query came from.
 `encrypted_allow_recursion` stays out of that, and only while port 53 stays closed to the outside.
+
+A certificate from ACME needs one more forward: TCP port 80 for `http-01`, or TCP port 443 for
+`tls-alpn-01`. "A certificate from ACME" above says which.
 
 ## The phone
 
