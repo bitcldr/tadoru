@@ -509,6 +509,10 @@ column, as the manual rule asks.
   source that sent something else, `malformed`, `unsupported`, `too_long`, `timeout` and
   `untrusted`.
 
+The TCP reader counts both, and the UDP worker counts both for a datagram. One test in
+`crates/server/src/tcp.rs` gives one input for each label. Each label counts once, and each total
+equals the number of its labels, so no input counts under a second label.
+
 ### Two claims on one DoH connection
 
 A PROXY header and an HTTP client header are two claims, and each one has its own sender. The
@@ -642,7 +646,7 @@ judged as itself.
       a row with and without a header. A database from before the migration opens. A row queued
       before `store_clients` turns off reaches the disk with no `via`. A row whose only client
       column is `via` counts in `carrying` and is cleared by the redaction.
-- [ ] The two metrics, with a test that reads each label once.
+- [x] The two metrics, with a test that reads each label once.
 - [ ] Manual pages. `manual/encrypted-dns.md` gains a section on a load balancer in front, with an
       HAProxy example for TCP and TLS (needs the page from file 01). `manual/clients.md` gains the
       order of selection behind a load balancer.

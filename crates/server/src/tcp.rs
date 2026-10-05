@@ -1837,6 +1837,88 @@ mod tests {
             );
         }
 
+        /// Each label of the two metrics, read once: the three versions of a header that was read,
+        /// and the six reasons of one that was refused. Each input gives its own label and no
+        /// other, so the totals match the counts of the cases.
+        #[test]
+        fn each_label_of_the_two_metrics_is_counted_once() {
+            let tally = crate::testing::Tally::default();
+            let runtime = tokio::runtime::Builder::new_current_thread()
+                .enable_all()
+                .build()
+                .unwrap();
+            let signature = &proxy_v2(Header::Local, Carrier::Stream, b"")[..12];
+            let mut unsupported = signature.to_vec();
+            unsupported.extend([0x31, 0x11, 0x00, 0x00]);
+            let mut too_long = signature.to_vec();
+            too_long.extend([0x21, 0x11]);
+            too_long.extend(497u16.to_be_bytes());
+            let read = [
+                proxy_v1(Header::Proxied {
+                    source: "198.51.100.7:40000".parse().unwrap(),
+                    destination: "203.0.113.1:53".parse().unwrap(),
+                }),
+                naming("198.51.100.7"),
+                proxy_v2(Header::Local, Carrier::Stream, b""),
+            ];
+            let refused = [
+                // The peer closed before the first octet.
+                Vec::new(),
+                // The peer closed in the middle of a header.
+                b"PROXY TCP4 198.51".to_vec(),
+                unsupported,
+                too_long,
+            ];
+            metrics::with_local_recorder(&tally, || {
+                runtime.block_on(async {
+                    let client: SocketAddr = "203.0.113.1:40000".parse().unwrap();
+                    let deadline = || tokio::time::Instant::now() + Duration::from_secs(5);
+                    for input in &read {
+                        let mut stream = input.as_slice();
+                        let header = read_proxy_header(&mut stream, deadline(), client).await;
+                        assert!(header.is_some(), "{input:?}");
+                    }
+                    for input in &refused {
+                        let mut stream = input.as_slice();
+                        let header = read_proxy_header(&mut stream, deadline(), client).await;
+                        assert!(header.is_none(), "{input:?}");
+                    }
+                    // A peer that keeps the connection open and sends nothing.
+                    let (_open, mut silent) = tokio::io::duplex(64);
+                    let soon = tokio::time::Instant::now() + Duration::from_millis(50);
+                    assert!(read_proxy_header(&mut silent, soon, client).await.is_none());
+                    // A header from a source outside the list.
+                    let address = listening(DnsService::new().with_zones(zones()));
+                    let plain = query_bytes(0x1234, b"\x07example\x04test\x00");
+                    let unlisted = ask(address, &naming("198.51.100.7"), &plain).await;
+                    assert!(unlisted.is_none(), "an unlisted header was answered");
+                });
+            });
+            for version in ["1", "2", "local"] {
+                assert_eq!(
+                    tally.of(telemetry::PROXY_HEADERS, "version", version),
+                    1,
+                    "{version}"
+                );
+            }
+            assert_eq!(tally.total(telemetry::PROXY_HEADERS), 3);
+            for reason in [
+                "missing",
+                "malformed",
+                "unsupported",
+                "too_long",
+                "timeout",
+                "untrusted",
+            ] {
+                assert_eq!(
+                    tally.of(telemetry::PROXY_HEADER_FAILURES, "reason", reason),
+                    1,
+                    "{reason}"
+                );
+            }
+            assert_eq!(tally.total(telemetry::PROXY_HEADER_FAILURES), 6);
+        }
+
         /// A connection from a source outside the list that starts with a header is closed with no
         /// answer, and counted under `untrusted`. A plain query from that source is answered.
         #[test]
