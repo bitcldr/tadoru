@@ -22,6 +22,7 @@ use tracing::{debug, warn};
 pub mod doq;
 pub mod http3;
 pub mod https;
+pub mod proxy;
 pub mod quic;
 pub mod tcp;
 #[cfg(test)]
