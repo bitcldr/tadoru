@@ -509,7 +509,7 @@ judged as itself.
 
 ## Tasks
 
-- [ ] `crates/server/src/proxy.rs`: `read`, `Header`, `Read`, `Carrier` and `Refusal`, with a
+- [x] `crates/server/src/proxy.rs`: `read`, `Header`, `Read`, `Carrier` and `Refusal`, with a
       unit test for each rule of "What the reader accepts". Test vectors include the version 1
       and version 2 examples of the text.
 - [ ] A writer for both versions in `crates/server/src/testing.rs`, for the tests and the fuzz
