@@ -135,7 +135,11 @@ async fn answer(
         Err(refusal) => return (refused(refusal), false),
     };
     if let Some(client) = query.client {
-        context = context.with_client_address(client);
+        // The reader of the header refuses an address that no rule can name, so this holds.
+        match context.with_client_address(client) {
+            Some(claimed) => context = claimed,
+            None => return (refused(request::Refusal::NoClient), false),
+        }
     }
     let mut out = Vec::new();
     match service.handle(&query.message, context, &mut out).await {
