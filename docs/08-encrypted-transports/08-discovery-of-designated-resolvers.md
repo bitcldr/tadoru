@@ -110,14 +110,17 @@ on section 4.3, which needs an encrypted listener on the same address as the pla
 
 ### Where the code lives
 
-Four crates take one part each, and no crate takes a new dependency.
+Six crates take one part each. The build gains no new crate: the binary names `rustls-webpki`,
+which `rustls` already brings, as a direct dependency (ADR-065).
 
-| Crate       | Part                                                                         |
-| ----------- | ---------------------------------------------------------------------------- |
-| `dns-proto` | `svcb.rs`: the SVCB value, its writer and its reader                          |
-| `zone`      | `resolver.arpa` joins the special names, with a new shape                     |
-| `pipeline`  | The answer for `_dns.resolver.arpa` SVCB, read from the settings              |
-| `tadoru`   | Builds the designation from `node.toml`, and checks it against the certificate |
+| Crate         | Part                                                                           |
+| ------------- | ------------------------------------------------------------------------------ |
+| `dns-proto`   | `svcb.rs`: the SVCB value, its writer and its reader                            |
+| `zone`        | `resolver.arpa` joins the special names, with a new shape                       |
+| `pipeline`    | `designation.rs`: the records and the local answer, and the answer in `decide`   |
+| `tadoru-core` | `DiscoveryReport`, the plain data of the health report                          |
+| `api`         | The `discovery` object of `GET /api/health`                                     |
+| `tadoru`      | Reads the listeners from `node.toml`, and checks the report against the certificate |
 
 `server` does not change. The answer is the same on every transport, and the adapters stay about
 bytes and sockets.
@@ -382,7 +385,9 @@ nobody gets.
 ### The certificate check
 
 `tadoru/src/certificates.rs` (from `01-dot.md`) gains a report on the leaf certificate. It uses
-`rustls-webpki`, which `rustls` already depends on. `EndEntityCert` parses the leaf, and
+`rustls-webpki`, which `rustls` already depends on (ADR-065). The listener set keeps the leaf
+that serves and fills the report again at each change of certificate, because the hourly read
+and ACME change the certificate without a revision. `EndEntityCert` parses the leaf, and
 `verify_is_valid_for_subject_name` tests one name or one address. The report is never a refusal.
 
 A client that found this server by its address checks the address and not the TargetName
@@ -397,10 +402,13 @@ The report has three parts. The first says whether the certificate is valid for
 whether this node answers the name with the address of the set. The third gives one of three
 values per plain address:
 
-- `verified`: the certificate holds this address. Section 4.2 then passes.
-- `opportunistic`: an encrypted listener is at this address, and the certificate does not hold it.
-  Section 4.3 then applies.
-- `none`: neither. A client that asks here finds the records, and then does not upgrade.
+- `verified`: the answer names the encrypted listeners at this address, and the certificate holds
+  the address. Section 4.2 then passes.
+- `opportunistic`: the answer names a DoT or a DoQ listener at this address, and the certificate
+  does not hold it. Section 4.3 then applies. It defines that profile for DoT and DoQ, and not for
+  DoH, so a set of DoH records alone reads `none` here.
+- `none`: the answer names no listener at this address, or names DoH alone and the certificate does
+  not hold the address. A client that asks here has nothing it can move to.
 
 The health report gains this list. A homelab with a public certificate and its listeners on one
 private address reads `opportunistic` for that address, which is the expected case.
@@ -515,7 +523,7 @@ apply, and the client does not upgrade. That is harmless, and nothing here detec
 - [x] `node.toml` reads `tls_server_name` and `advertise_encrypted`, with the refusals of the host
       name part. A named test refuses `resolver.arpa`, `Resolver.ARPA` and `x.resolver.arpa`.
       `manual/configuration.md` gains both in the same commit.
-- [ ] `tadoru/src/certificates.rs` reports the three parts of the certificate report. A fixture
+- [x] `tadoru/src/certificates.rs` reports the three parts of the certificate report. A fixture
       certificate that holds `127.0.0.1` gives `verified`, and one that does not gives
       `opportunistic`. A trusted fixture that holds `127.0.0.1` and no DNS name is accepted.
       Its report says that it is not valid for `tls_server_name` (needs `certificates.rs` and the

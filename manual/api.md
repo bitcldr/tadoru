@@ -1862,6 +1862,29 @@ How much the store of zone cuts holds.
 | `bytes` | integer | yes |  |
 | `cuts` | integer | yes |  |
 
+<a id="schema-discoveryanswered"></a>
+
+### DiscoveryAnswered
+
+One plain address with encrypted listeners, and whether the local zones give the name it.
+
+| Field | Type | Required | Description |
+| --- | --- | --- | --- |
+| `address` | string | yes |  |
+| `answers` | boolean | yes |  |
+
+<a id="schema-discoverycertificate"></a>
+
+### DiscoveryCertificate
+
+The three parts of the certificate report of discovery.
+
+| Field | Type | Required | Description |
+| --- | --- | --- | --- |
+| `addresses` | array of [`DiscoveryUpgrade`](#schema-discoveryupgrade) | yes | Each plain address, and what a client that asks there can do: `verified` where the answer names the encrypted listeners at the address and the certificate holds the address, `opportunistic` where the answer names a DoT or DoQ listener there and the certificate does not hold the address, and `none` otherwise. DoH has no opportunistic profile. A public certificate on a private address reads `opportunistic`, which is the common case at home. |
+| `answered` | array of [`DiscoveryAnswered`](#schema-discoveryanswered) | yes | Each plain address with encrypted listeners beside it, and whether the local zones give `name` that address. |
+| `valid_for_name` | boolean | yes | Whether the certificate holds `name`, which a client set up with the name by hand checks. |
+
 <a id="schema-discoveryhealth"></a>
 
 ### DiscoveryHealth
@@ -1873,11 +1896,23 @@ zones of the node give `tls_server_name`. A dashboard alerts on `ok` going false
 
 | Field | Type | Required | Description |
 | --- | --- | --- | --- |
+| `certificate` | [`DiscoveryCertificate`](#schema-discoverycertificate) | no |  |
 | `local_answer` | array of string | yes | The addresses that the local zones of this node give the name. |
 | `name` | string | yes | `tls_server_name`. |
-| `ok` | boolean | yes | Whether `problems` is empty. |
+| `ok` | boolean | yes | Whether `problems` is empty and a certificate serves. The answer names no listener while no certificate serves, such as before the first ACME order finishes. |
 | `problems` | array of string | no | Why an address, a listener or the whole answer is not named, one sentence each. Absent where every encrypted listener on a plain address is named. |
 | `sets` | array of string | yes | The plain address whose encrypted listeners the answer names. Empty where the answer names none. |
+
+<a id="schema-discoveryupgrade"></a>
+
+### DiscoveryUpgrade
+
+One plain address, and what a client that found the server by it can do.
+
+| Field | Type | Required | Description |
+| --- | --- | --- | --- |
+| `address` | string | yes |  |
+| `upgrade` | string | yes | `verified`, `opportunistic` or `none`. |
 
 <a id="schema-dnssechealth"></a>
 

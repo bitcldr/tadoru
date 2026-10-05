@@ -14,7 +14,7 @@ use config::TlsFiles;
 use rustix::fs::{Mode, OFlags};
 use rustls::SignatureAlgorithm;
 use rustls::pki_types::pem::PemObject;
-use rustls::pki_types::{CertificateDer, PrivateKeyDer};
+use rustls::pki_types::{CertificateDer, PrivateKeyDer, ServerName};
 use rustls::sign::CertifiedKey;
 use sha2::{Digest, Sha256};
 
@@ -124,6 +124,18 @@ pub(crate) struct Loaded {
     pub(crate) content: [u8; 32],
     /// When the leaf starts and expires, for the health report and the expiry gauge.
     pub(crate) validity: tadoru_core::Validity,
+}
+
+impl Loaded {
+    /// The leaf certificate, the first of the chain. The load refuses a chain with no
+    /// certificate, so the empty fallback holds no name and no address, and is never reached.
+    pub(crate) fn leaf(&self) -> CertificateDer<'static> {
+        self.key
+            .cert
+            .first()
+            .cloned()
+            .unwrap_or_else(|| CertificateDer::from(Vec::new()))
+    }
 }
 
 /// Read both files and build the key that a handshake signs with.
@@ -372,6 +384,58 @@ fn rsa_bits(key: &PrivateKeyDer<'_>) -> Option<usize> {
     let significant = components.n.get(first..)?;
     let top = significant.first()?;
     Some(significant.len() * 8 - top.leading_zeros() as usize)
+}
+
+/// What the leaf `leaf` gives discovery, in the three parts of
+/// `08-encrypted-transports/08-discovery-of-designated-resolvers.md`, or `None` where `report`
+/// names no host.
+///
+/// The verifier that rustls runs answers each name and each address (ADR-065). A leaf that does
+/// not parse holds nothing, so every check reads false. Never a refusal: a certificate that holds
+/// the address and not the name is correct for a client that found the server by its address.
+pub(crate) fn fit(
+    leaf: &CertificateDer<'_>,
+    report: &tadoru_core::DiscoveryReport,
+) -> Option<tadoru_core::CertificateFit> {
+    let name = report.name.as_deref()?;
+    let parsed = webpki::EndEntityCert::try_from(leaf).ok();
+    let holds = |server: &ServerName<'_>| {
+        parsed
+            .as_ref()
+            .is_some_and(|cert| cert.verify_is_valid_for_subject_name(server).is_ok())
+    };
+    let for_name = ServerName::try_from(name).is_ok_and(|server| holds(&server));
+    let answered = report
+        .candidates
+        .iter()
+        .map(|address| (*address, report.local_answer.contains(address)))
+        .collect();
+    let upgrades = report
+        .plain
+        .iter()
+        .map(|address| {
+            // A set names the encrypted listeners on its own plain address alone, and the answer
+            // names one set at most. An address it does not name is `none` whatever the
+            // certificate holds, because a client that asks there gets no record.
+            // The opportunistic profile covers DoT and DoQ alone (RFC 9462 section 4.3), so a set of
+            // DoH records whose address the certificate does not hold offers nothing.
+            let upgrade = if !report.sets.contains(address) {
+                tadoru_core::Upgrade::None
+            } else if holds(&ServerName::IpAddress((*address).into())) {
+                tadoru_core::Upgrade::Verified
+            } else if report.opportunistic.contains(address) {
+                tadoru_core::Upgrade::Opportunistic
+            } else {
+                tadoru_core::Upgrade::None
+            };
+            (*address, upgrade)
+        })
+        .collect();
+    Some(tadoru_core::CertificateFit {
+        for_name,
+        answered,
+        upgrades,
+    })
 }
 
 #[cfg(test)]
@@ -638,5 +702,136 @@ pub(crate) mod tests {
         assert_eq!(rsa_bits(&key("rsa-2048-pkcs1.key")), Some(2048));
         assert_eq!(rsa_bits(&key("rsa-2047.key")), Some(2047));
         assert_eq!(rsa_bits(&key("p256.key")), None);
+    }
+
+    /// A self-signed leaf for `names`, each a DNS name or an IP address, with its key as PEM.
+    fn leaf_for(names: &[&str]) -> (rcgen::Certificate, rcgen::KeyPair) {
+        let key = rcgen::KeyPair::generate().unwrap();
+        let params = rcgen::CertificateParams::new(
+            names
+                .iter()
+                .map(|name| (*name).to_owned())
+                .collect::<Vec<_>>(),
+        )
+        .unwrap();
+        (params.self_signed(&key).unwrap(), key)
+    }
+
+    /// The discovery report of a node named `dns.home.arpa`, with plain listeners on 127.0.0.1
+    /// and 127.0.0.2, an encrypted listener on 127.0.0.1 alone, and a local answer of 127.0.0.1,
+    /// whose set the answer names.
+    fn discovery() -> tadoru_core::DiscoveryReport {
+        let one: std::net::IpAddr = "127.0.0.1".parse().unwrap();
+        let two: std::net::IpAddr = "127.0.0.2".parse().unwrap();
+        tadoru_core::DiscoveryReport {
+            name: Some(String::from("dns.home.arpa")),
+            local_answer: vec![one],
+            sets: vec![one],
+            plain: vec![one, two],
+            candidates: vec![one],
+            opportunistic: vec![one],
+            ..tadoru_core::DiscoveryReport::default()
+        }
+    }
+
+    /// A leaf that holds 127.0.0.1 gives `verified` there. A leaf that does not gives
+    /// `opportunistic` where the answer names a set. An address whose set the answer does not
+    /// name is `none`, even where the leaf holds it, because a client that asks there gets no
+    /// record.
+    #[test]
+    fn the_address_in_the_certificate_decides_the_upgrade() {
+        let one: std::net::IpAddr = "127.0.0.1".parse().unwrap();
+        let two: std::net::IpAddr = "127.0.0.2".parse().unwrap();
+        let (with, _) = leaf_for(&["dns.home.arpa", "127.0.0.1", "127.0.0.2"]);
+        let fitted = fit(with.der(), &discovery()).expect("a report");
+        assert!(fitted.for_name);
+        assert_eq!(
+            fitted.upgrades,
+            [
+                (one, tadoru_core::Upgrade::Verified),
+                (two, tadoru_core::Upgrade::None)
+            ]
+        );
+        assert_eq!(fitted.answered, [(one, true)]);
+
+        let (without, _) = leaf_for(&["dns.home.arpa"]);
+        let fitted = fit(without.der(), &discovery()).expect("a report");
+        assert!(fitted.for_name);
+        assert_eq!(
+            fitted.upgrades,
+            [
+                (one, tadoru_core::Upgrade::Opportunistic),
+                (two, tadoru_core::Upgrade::None)
+            ]
+        );
+    }
+
+    /// A trusted certificate that holds 127.0.0.1 and no DNS name is accepted by the load, and its
+    /// report says that it is not valid for `tls_server_name`. A client that found the server by
+    /// its address checks the address alone (RFC 9462 section 4.2).
+    #[test]
+    fn a_certificate_of_the_address_alone_is_accepted() {
+        let (certificate, key) = leaf_for(&["127.0.0.1"]);
+        let dir = tempfile::tempdir().unwrap();
+        let chain = placed(dir.path(), "a.crt", certificate.pem().as_bytes(), 0o644);
+        let key = placed(dir.path(), "a.key", key.serialize_pem().as_bytes(), 0o600);
+        let loaded = load(&files(&chain, &key)).expect("a certificate of an address loads");
+        let fitted = fit(&loaded.leaf(), &discovery()).expect("a report");
+        assert!(!fitted.for_name, "the certificate holds no name");
+        assert_eq!(fitted.upgrades[0].1, tadoru_core::Upgrade::Verified);
+    }
+
+    /// Each candidate set says whether the local answer gives the name its address.
+    #[test]
+    fn each_candidate_says_whether_the_name_answers_it() {
+        let one: std::net::IpAddr = "127.0.0.1".parse().unwrap();
+        let two: std::net::IpAddr = "127.0.0.2".parse().unwrap();
+        let report = tadoru_core::DiscoveryReport {
+            candidates: vec![one, two],
+            ..discovery()
+        };
+        let (leaf, _) = leaf_for(&["dns.home.arpa"]);
+        let fitted = fit(leaf.der(), &report).expect("a report");
+        assert_eq!(fitted.answered, [(one, true), (two, false)]);
+    }
+
+    /// An address with an encrypted listener and a matching certificate is still `none` where the
+    /// answer names no set, such as where the local zones give the name no address.
+    #[test]
+    fn an_address_the_answer_does_not_name_is_none() {
+        let one: std::net::IpAddr = "127.0.0.1".parse().unwrap();
+        let report = tadoru_core::DiscoveryReport {
+            local_answer: Vec::new(),
+            sets: Vec::new(),
+            ..discovery()
+        };
+        let (leaf, _) = leaf_for(&["dns.home.arpa", "127.0.0.1"]);
+        let fitted = fit(leaf.der(), &report).expect("a report");
+        assert_eq!(fitted.upgrades[0], (one, tadoru_core::Upgrade::None));
+    }
+
+    /// A set of DoH records alone, whose address the certificate does not hold, is `none`: the
+    /// opportunistic profile covers DoT and DoQ. The same set reads `verified` where the
+    /// certificate holds the address.
+    #[test]
+    fn a_doh_set_is_opportunistic_for_nobody() {
+        let one: std::net::IpAddr = "127.0.0.1".parse().unwrap();
+        let report = tadoru_core::DiscoveryReport {
+            opportunistic: Vec::new(),
+            ..discovery()
+        };
+        let (named, _) = leaf_for(&["dns.home.arpa"]);
+        let fitted = fit(named.der(), &report).expect("a report");
+        assert_eq!(fitted.upgrades[0], (one, tadoru_core::Upgrade::None));
+        let (address, _) = leaf_for(&["dns.home.arpa", "127.0.0.1"]);
+        let fitted = fit(address.der(), &report).expect("a report");
+        assert_eq!(fitted.upgrades[0], (one, tadoru_core::Upgrade::Verified));
+    }
+
+    /// A report that names no host has no certificate part.
+    #[test]
+    fn no_name_gives_no_certificate_part() {
+        let (leaf, _) = leaf_for(&["dns.home.arpa"]);
+        assert!(fit(leaf.der(), &tadoru_core::DiscoveryReport::default()).is_none());
     }
 }
