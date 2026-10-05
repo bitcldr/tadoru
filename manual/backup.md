@@ -87,6 +87,10 @@ A passphrase encrypts the secrets. Give one, and the signing keys, the node key 
 credentials database travel encrypted. Leave it out, and a state root holding signing keys
 is refused, so those never leave in the clear.
 
+A server that gets its certificate through ACME holds the key of its account and the key of its
+certificate under `pki/acme/`. The server writes the account key when it starts its first order,
+whether the order works or not. From then on, a backup without a passphrase is refused.
+
 The credentials database is the one exception. Without a passphrase it travels in the clear,
 because a backup nobody can take is a backup nobody has. It holds password verifiers and
 token hashes, not keys.

@@ -754,10 +754,12 @@ after. It brings wildcard names and the client name of `01-dot.md`.
       `go install` rather than the container of the plan, because no container runtime runs on
       the machine that wrote it. `TADORU_PEBBLE_CA` came with it, because Pebble serves HTTPS with
       a certificate of its own authority.
-- [ ] `manual/encrypted-dns.md` gains an ACME section: the entries, staging first, the router
+- [x] `manual/encrypted-dns.md` gains an ACME section: the entries, staging first, the router
       forwards of port 80 and 443, the limits link, and the cluster note. `manual/backup.md` says
       that ACME makes a passphrase necessary. `manual/troubleshooting.md` gains the refusals and the
       problem types an operator meets.
+      The page names the "Rate Limits" page of letsencrypt.org rather than linking it. Its URL
+      holds `docs`, which `tadoru/tests/manual.rs` refuses in every page.
 - [ ] `docs/00-project/05-storage-layout.md`: the layout of `pki/acme/`, and the ACME task in the
       table of write ownership.
 - [ ] `docs/00-project/03-rfc-index.md`: RFC 8555 moves to `partial`, because DNS-01 waits for
