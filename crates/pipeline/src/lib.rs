@@ -18838,6 +18838,149 @@ mod tests {
         }
     }
 
+    /// A query that a load balancer relays over plain TCP, with the client that its PROXY header
+    /// named (`08-encrypted-transports/07-proxy-protocol.md`). The header fills the same field as
+    /// the HTTP header of `behind_a_proxy`, so these tests hold the rules that module leaves out:
+    /// the plain access list, the resolution limit, `rate_bypass` and the client group. Each one
+    /// fails where the rule reads the load balancer.
+    mod behind_a_load_balancer {
+        use super::*;
+        use std::sync::atomic::Ordering;
+
+        /// The load balancer, which sends every query, and the client its header names.
+        const BALANCER: &str = "203.0.113.1";
+        const CLAIMED: &str = "192.0.2.10";
+
+        fn from_balancer() -> QueryContext {
+            QueryContext {
+                client: SocketAddr::new(BALANCER.parse().expect("an address"), 40000),
+                ..context(Transport::Tcp)
+            }
+        }
+
+        fn claiming(client: &str) -> QueryContext {
+            from_balancer().with_client_address(client.parse().expect("an address"))
+        }
+
+        fn one(text: &str) -> tadoru_core::IpNet {
+            tadoru_core::IpNet::parse(text).expect("a range")
+        }
+
+        fn named(text: &str) -> Vec<u8> {
+            let mut wire = Vec::new();
+            Name::from_text(text).expect("a name").write(&mut wire);
+            query_for(&wire, RecordType::A)
+        }
+
+        async fn ask(service: &DnsService, query: &[u8], ctx: QueryContext) -> (Response, Vec<u8>) {
+            let mut out = Vec::new();
+            let response = service.handle(query, ctx, &mut out).await;
+            (response, out)
+        }
+
+        fn rcode(out: &[u8]) -> Rcode {
+            Message::parse(out).expect("an answer").rcode()
+        }
+
+        /// The plain access list, which a query over TCP reads, holds the client and not the load
+        /// balancer.
+        #[tokio::test]
+        async fn the_plain_access_list_reads_the_claimed_client() {
+            let service = DnsService::new().built_with(Settings {
+                recursion: tadoru_core::Recursion::of(vec![one("192.0.2.10/32")]),
+                ..zoned_settings()
+            });
+            let away = named("www.example.com");
+            let (_, refused) = ask(&service, &away, from_balancer()).await;
+            assert_eq!(rcode(&refused), Rcode::REFUSED, "the balancer is outside");
+            let (_, answered) = ask(&service, &away, claiming(CLAIMED)).await;
+            assert_ne!(rcode(&answered), Rcode::REFUSED, "the client is inside");
+        }
+
+        /// The resolution limit counts each client behind the load balancer on its own.
+        #[tokio::test]
+        async fn the_resolution_limit_counts_the_claimed_client() {
+            let (upstream, asked) = counting_upstream([203, 0, 113, 5]).await;
+            let service = service().with_upstreams(vec![upstream]);
+            let running = settings_of(&service);
+            let service = service.built_with(Settings {
+                recursion: everybody(),
+                rates: tadoru_core::RateLimits::new(0, Vec::new()).with_resolutions(1, 10),
+                ..running
+            });
+            let (_, first) = ask(&service, &named("a.example.com"), claiming(CLAIMED)).await;
+            assert_eq!(rcode(&first), Rcode::NOERROR);
+            let (_, second) = ask(&service, &named("b.example.com"), claiming(CLAIMED)).await;
+            assert_eq!(
+                rcode(&second),
+                Rcode::REFUSED,
+                "the client spent its budget"
+            );
+            assert_eq!(asked.load(Ordering::SeqCst), 1);
+            let (_, other) = ask(&service, &named("c.example.com"), claiming("198.51.100.7")).await;
+            assert_eq!(
+                rcode(&other),
+                Rcode::NOERROR,
+                "another client keeps its own"
+            );
+            assert_eq!(asked.load(Ordering::SeqCst), 2);
+        }
+
+        /// `rate_bypass` reads the client: a listed client behind the load balancer is never
+        /// limited, and the load balancer itself is.
+        #[tokio::test]
+        async fn the_rate_bypass_reads_the_claimed_client() {
+            let service = DnsService::new().built_with(Settings {
+                recursion: everybody(),
+                rates: tadoru_core::RateLimits::new(1, vec![one("192.0.2.10/32")]),
+                ..zoned_settings()
+            });
+            let nas = named("nas.example.test");
+            for _ in 0..3 {
+                let (response, _) = ask(&service, &nas, claiming(CLAIMED)).await;
+                assert_eq!(
+                    response,
+                    Response::Answered,
+                    "the bypassed client was limited"
+                );
+            }
+            let (first, _) = ask(&service, &nas, from_balancer()).await;
+            assert_eq!(first, Response::Answered);
+            let (second, _) = ask(&service, &nas, from_balancer()).await;
+            assert_eq!(
+                second,
+                Response::AnsweredThenClose,
+                "the balancer is not bypassed"
+            );
+        }
+
+        /// The group of the client decides what is blocked. `192.0.2.10` is in the group that
+        /// names the source, and the load balancer is in `default`, which names none.
+        #[tokio::test]
+        async fn the_group_of_the_claimed_client_blocks() {
+            let service = grouped(&["example.test"], &[], |key| {
+                vec![Group {
+                    name: group("kids"),
+                    sources: vec![key],
+                    ..Group::default()
+                }]
+            });
+            let query = query_for(b"\x07example\x04test\x00", RecordType::A);
+            let (_, blocked) = ask(&service, &query, claiming(CLAIMED)).await;
+            assert_eq!(
+                Message::parse(&blocked).expect("an answer").answers[0].rdata,
+                RData::A(std::net::Ipv4Addr::UNSPECIFIED),
+                "the client's group was not applied"
+            );
+            let (_, open) = ask(&service, &query, from_balancer()).await;
+            assert_eq!(
+                Message::parse(&open).expect("an answer").answers[0].rdata,
+                RData::A(std::net::Ipv4Addr::new(192, 168, 1, 1)),
+                "the balancer's own group blocks nothing"
+            );
+        }
+    }
+
     mod subnets {
         use super::*;
 
