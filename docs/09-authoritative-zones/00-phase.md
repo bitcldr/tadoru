@@ -10,58 +10,52 @@ authoritative engine.
 ## Exit criteria
 
 - [ ] A real public domain is served by Tadoru with correct SOA/NS/glue.
-- [ ] Wildcards, DNAME, and ANAME behave per spec (verified against BIND with the same
-      zone data).
+- [ ] Wildcards and DNAME behave per spec, verified against BIND with the same zone data. ANAME
+      answers as `03-aname.md` defines it, because BIND has no ANAME to compare with.
 - [ ] Zone files import and export in RFC 1035 master file format.
 - [ ] Dynamic updates (RFC 2136) work with security policies.
 - [ ] ACME DNS-01 self-solve issues a certificate using our own hosted zone.
 
 ## Features
 
-1. `01-zone-lookup.md` - the RFC 1034 section 4.3.2 algorithm: exact match, wildcard
-   (RFC 4592), delegation, CNAME/DNAME processing, NXDOMAIN vs NODATA. The wildcard part
-   landed early in phase 04's `zone` crate (ADR-056), because that engine has no
-   delegation for RFC 4592's delegation rule to apply to. This feature inherits
-   `Zone::wildcard_look_up` rather than writing its own, and adds the delegation rule
-   once a zone here can hold one.
-2. `02-record-catalog.md` - remaining RR types: NAPTR, APL, CAA, TLSA (with automatic
-   hash generation from PEM certificates), SSHFP, SVCB/HTTPS, URI, DNAME.
-3. `03-aname.md` - proprietary ANAME (CNAME flattening at apex and subdomains,
-   multiple ANAME records).
-4. `04-zone-files.md` - RFC 1035 master file parser and writer. These files are the
-   **source of truth** for unsigned primary zones (ADR-012), not an import format, so
-   the parser must handle the full grammar: `$ORIGIN`, `$TTL`, `$INCLUDE` (with depth
-   and path-traversal limits), parentheses, comments, and the RFC 3597 generic
-   `\# <len> <hex>` form. Round-trip fidelity matters: a rewrite must not destroy a
-   user's comments or layout more than necessary.
-5. `05-dynamic-updates.md` - RFC 2136 through the command write path (ADR-007),
-   security policies, record aging (auto-remove expired records).
-   Updates append to a per-zone journal (`updates.jnl`) with checksums and transaction
-   boundaries; an incomplete tail is discarded, never half-applied. The master file is
-   checkpointed before the journal is truncated - the BIND journal model.
-   A security policy names a TSIG key, and under it the names and record types that key
-   can write, which is what Technitium offers. TSIG itself arrives in phase 10. So this
-   feature lands with address policies first. Once phase 10 makes a key real, the key-name
-   policies follow (`10-zone-replication/00-phase.md`).
-6. `06-freeze-thaw.md` - hand-editing a zone whose journal has unapplied transactions
-   creates ambiguous history. `tadoru zone freeze <zone>` flushes the journal and
-   marks the master editable; `thaw` validates, requires the SOA serial to have moved
-   forward, and resumes dynamic updates. External review flagged this as mandatory,
-   not optional.
-7. `07-zone-types.md` - Primary, Stub, Conditional Forwarder zones; static stub via
-   NS records; enable/disable zones and records; wildcard subdomains. Zone metadata
-   lives in `zones/<zone-id>/zone.toml` (type, ACLs, update and DNSSEC policy),
-   separate from the record data.
-8. `08-zone-defaults.md` - default record/NS/SOA TTLs, responsible person, SOA serial
-   date scheme (YYYYMMDDNN), per-zone query ACL (Technitium audit).
-9. `09-acme-dns01.md` - self-solving DNS-01: publish the challenge TXT record into our
-   own zone, complete issuance without port 80.
+1. `01-zone-lookup.md` - the RFC 1034 section 4.3.2 algorithm: cuts and referrals with glue
+   (RFC 9471), DS at a cut, DNAME (RFC 6672), wildcards across a cut, and the additional section.
+   The exact match, the CNAME, NXDOMAIN against NODATA and the wildcard landed in phase 04
+   (ADR-056). The limits of a zone grow for a public domain. A cut answers a referral to a client
+   that asks for no recursion, and a client that has recursion gets the answer (ADR-067).
+2. `02-record-catalog.md` - MX, SRV, HINFO, RP, NAPTR, APL, CAA, TLSA (with a command that makes the
+   record from a PEM certificate), SSHFP, SVCB, HTTPS, URI and DHCID, and the generic form of RFC 3597 for
+   any other type. The text form of each type lives in `dns-proto` (ADR-066). DNAME and DS come with
+   feature 1.
+3. `03-aname.md` - ANAME, the flattening of a name at the apex and below it, with several targets per
+   name. A task of its own resolves the targets, and a query reads the last result (ADR-068).
+4. `04-zone-files.md` - the full master file grammar: `$ORIGIN`, `$TTL`, `$INCLUDE` with its limits,
+   parentheses, comments, escapes and the generic form. These files are the source of truth of a
+   primary zone (ADR-012). The checkpoint rewrites only the lines that changed, and an export and an
+   import move a zone to and from other servers.
+5. `05-dynamic-updates.md` - RFC 2136 through the command write path, with policies by address and
+   record aging. Each change is a transaction of the zone's journal, `updates.jnl`, with a checksum.
+   An incomplete tail is discarded, never half-applied. The journal is the store of the dynamic
+   changes, and a change makes no generation (ADR-070). A policy by address is trust in a network.
+   It takes updates over a connection, and over UDP only where a rule says so (ADR-071). TSIG arrives in phase 10, and the
+   policies by key name follow it (`10-zone-replication/00-phase.md`).
+6. `06-freeze-thaw.md` - `tadoru zone freeze <zone>` writes the journal into the master file and
+   stops the dynamic changes. `thaw` checks the edited file, requires the SOA serial to move forward,
+   and starts them again. A hand edit of a dynamic zone without a freeze is refused.
+7. `07-zone-types.md` - primary and stub zones, a static stub, zones and records turned off, and the
+   zone routes of the API. A conditional forwarder is a `[[forward]]`, which now takes encrypted
+   destinations (ADR-072). Zone metadata lives in `zones/<zone-id>/zone.toml`, apart from the
+   records.
+8. `08-zone-defaults.md` - the default lifetime, the SOA of a created zone, the serial schemes
+   `increment`, `unixtime` and `date`, and the query list of a zone.
+9. `09-acme-dns01.md` - DNS-01 through a zone of this server: the challenge record, the wait for the
+   name servers, and wildcard names, with no port 80.
 
 ## Key design notes
 
-- The zone engine consumes immutable compiled zone snapshots; the config manager
-  compiles them from master file plus journal on change (crate rule from architecture
-  doc). The engine itself never opens a file.
+- The zone engine answers from immutable compiled zones. The config manager compiles them from the
+  master file and the journal on each change (crate rule from the architecture doc). The engine
+  itself never opens a file.
 - Authoritative answers bypass the recursive cache entirely (ADR-004).
-- DNSSEC re-signing never rewrites the unsigned source file; signed output is a
-  generated artifact in the state root (ADR-012).
+- DNSSEC re-signing never rewrites the unsigned source file. Signed output is a generated artifact
+  in the state root (ADR-012).

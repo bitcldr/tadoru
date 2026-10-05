@@ -673,8 +673,10 @@ manual says this.
 
 ### What phase 09 adds
 
-DNS-01 is a third variant of the challenge enum. The order machine does not change, because a
-challenge is a token and a key authorization whatever the proof. The responder of phase 09 writes a
+DNS-01 is a third variant of the challenge enum. A challenge is a token and a key authorization
+whatever the proof. The order machine changes in one place: for DNS-01 it adds the records of every
+authorization before it posts any challenge, because a name and its wildcard share one record name
+(`09-authoritative-zones/09-acme-dns01.md`). The responder of phase 09 writes a
 TXT record at `_acme-challenge.<name>` through the command write path of ADR-005, and removes it
 after. It brings wildcard names and the client name of `01-dot.md`.
 

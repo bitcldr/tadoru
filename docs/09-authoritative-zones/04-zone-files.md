@@ -1,0 +1,305 @@
+# Zone Files
+
+Tracked in [#187](https://github.com/bitcldr/tadoru/issues/187).
+
+## What
+
+The RFC 1035 master file, read in full and written back. `records.zone` is the source of truth of a
+primary zone (ADR-012), so the reader takes the whole grammar that other servers write: `$ORIGIN`,
+`$TTL`, `$INCLUDE`, a lifetime and a class in either order, parentheses, comments, escapes, and the
+generic form of RFC 3597. Three writers produce text:
+
+- The export writes a zone as clean text that any server reads: `tadoru zone export`.
+- The import reads a file from another server and makes a zone of it: `tadoru zone import`.
+- The checkpoint of a journal changes the lines of the records that changed, and leaves every other
+  line of the file as it was (`05-dynamic-updates.md`).
+
+## Why
+
+The third exit criterion of the phase is a zone that goes in and out in RFC 1035 format. A domain
+moves here from BIND, from Technitium or from a registrar's export, and it moves out the same way.
+The reader of phase 04 takes the part of the grammar that a homelab writes, and a file from another
+server uses the rest.
+
+The writer matters as much as the reader. A server that rewrites a file that a person also edits
+must keep their comments and their order. A rewrite that turns a commented file into a dump of
+records teaches the operator never to edit the file again. Then the file is no longer the source of
+truth.
+
+## Spec
+
+### The grammar (RFC 1035 section 5.1)
+
+- An entry is one line, or several lines inside parentheses.
+- A comment starts at `;` outside a quoted string and runs to the end of the line.
+- `$ORIGIN <name>` sets the name that relative names end in.
+- `$INCLUDE <file> [<origin>]` reads another file in place. An origin given here applies to the
+  included file alone. After it, the origin of the including file is what it was (section 5.1).
+- `$TTL <lifetime>` sets the default lifetime of the records after it
+  ([RFC 2308](https://datatracker.ietf.org/doc/html/rfc2308) section 4).
+- A record line is `<owner> [<ttl>] [<class>] <type> <data>`, and the lifetime and the class can
+  come in either order.
+- A line that starts with a space or a tab takes the owner of the entry before it.
+- `@` is the origin.
+- `\X` is the character `X`, and `\DDD` is the octet with that decimal value.
+- `\# <length> <hex>` is the data of any type in the generic form
+  ([RFC 3597](https://datatracker.ietf.org/doc/html/rfc3597) section 5).
+
+### Lifetimes with units
+
+BIND, Knot and Technitium write lifetimes such as `1h30m` and `2d`. No RFC defines the units, and
+every common server reads them, so the reader takes them: `w`, `d`, `h`, `m` and `s`, in any case,
+each at most once, largest first. The writer writes seconds.
+
+The same units hold in the four timer fields of the SOA: REFRESH, RETRY, EXPIRE and MINIMUM, as in
+`( 2024010101 1d 2h 4w 1h )`. The SOA is read by `RData::from_text` in `dns-proto`. So the reader of
+units lives there, in `dns_proto::text`, and `zone` calls it for the lifetime column.
+
+### What stays refused
+
+- `$GENERATE` and every other directive that is not in RFC 1035 or RFC 2308. The message names the
+  directive. A file that uses `$GENERATE` is expanded first, with
+  `named-compilezone -o - <zone> <file>`.
+- A class other than IN. Phase 04 refuses it, and nothing in this phase needs another class.
+- Two identical records in one set. RFC 2181 section 5 says that a set holds no duplicates. A
+  duplicate in a file is a mistake, and it makes the line of a record ambiguous for the checkpoint.
+- The rules of phase 04 for the shape of a line: a quoted owner name, a quoted string that does not
+  end on its line, two words with no space between them, and a line of more words than any record
+  takes. One form is not two words: a bare word that ends in `=`, followed at once by a quoted
+  string. That is a value of an SVCB or HTTPS key, such as `alpn="h3,h2"`. RFC 9460 section 2.1
+  allows it, and BIND and `dig` print it. The tokenizer reads it as one word, and `Word` keeps the
+  part that was quoted. These are the limits of "the whole grammar" above. The quoted string across lines is the
+  one that a file from another server can meet. Phase 04 refuses it on purpose, because one missing
+  quote then turns the rest of the file into one string that still reads. BIND refuses it as well.
+  A long TXT value is written as several strings inside parentheses instead.
+
+### `$INCLUDE`
+
+- The file named by `$INCLUDE` is a file of the same zone directory, with a name that ends in
+  `.zone`. A path with a `/` in it, an absolute path, and a name that starts with a dot are refused.
+- Includes nest four deep at most, and one zone reads 64 files at most.
+- A file included twice in one chain is a loop, and it is refused.
+- The bytes of all files of one zone together count against one limit.
+- A zone that takes dynamic updates or record changes through the API is one file. `$INCLUDE` there
+  is refused, because the checkpoint rewrites the zone. A record in another file makes that rewrite
+  touch a file that the operator did not expect.
+
+### The limits of the text
+
+| Limit                               | Value  | Because                                                    |
+| ----------------------------------- | ------ | ---------------------------------------------------------- |
+| One file                            | 16 MiB | Room for 100,000 records with comments                     |
+| All files of one zone               | 32 MiB | Includes cannot multiply the first limit                    |
+| Files of one zone                   | 64     | A zone split by subdomain, with room                        |
+| Depth of `$INCLUDE`                 | 4      | Deeper nesting is a layout nobody edits by hand            |
+
+The limits of records and names are in `01-zone-lookup.md`.
+
+The code holds three caps that are smaller today. `MAX_FILE_BYTES` in `crates/config/src/lib.rs`
+bounds every configuration file at 4 MiB. The command path bounds a whole generation at 64 MiB, and
+the API bounds a request body at 8 MiB. A `*.zone` file gets its own cap of 16 MiB, and the generation
+cap rises to 256 MiB. The routes that carry a zone take a body of 32 MiB. One million records of
+about 50 octets each fit in that generation cap, with room for the rest of the configuration.
+
+## Design
+
+### `config` reads the files, and `zone` reads the text
+
+`zone` never opens a file (`00-project/01-architecture.md`). `config` reads every `*.zone` file of a
+zone directory into memory while it checks a generation. It opens each file without following a
+symbolic link, and it refuses one that is not a regular file. So no path is checked at one moment and
+opened at another. `zone` gets the files as a map:
+
+```rust
+/// The files of one zone, by file name. `records.zone` is the one the reader starts from.
+pub struct Files<'a> {
+    files: BTreeMap<&'a str, &'a str>,
+}
+
+impl Zone {
+    pub fn read(id: ZoneId, apex: Name<'static>, files: &Files<'_>) -> Result<Self, ZoneError>;
+}
+```
+
+An `$INCLUDE` looks its file up in the map. A name that the map does not hold is a refusal that names
+the line. The watcher and `placement_of` in `crates/config/src/zones.rs` accept `*.zone` files beside
+`zone.toml`, so an included file is part of the generation like `records.zone`.
+
+### The document keeps the text
+
+The reader builds the records, and beside them a `Document`: the source text of `records.zone`, with
+the span of each entry and the record that each entry made.
+
+```rust
+/// A master file as it was written, with each record mapped to the lines that hold it.
+pub struct Document {
+    text: String,
+    entries: Vec<Entry>,
+}
+
+struct Entry {
+    /// The byte range of the entry, from the start of its first line to the end of its last.
+    span: Range<usize>,
+    /// Whether the entry named its owner, or took the owner of the entry before it.
+    owner_written: bool,
+    held: Held,
+}
+
+/// What one entry of the file holds.
+enum Held {
+    /// A record that the zone serves.
+    Record(Record<'static>),
+    /// A record turned off: an `;off` line (`07-zone-types.md`).
+    Off(Record<'static>),
+    /// An ANAME, which has no wire form (`03-aname.md`).
+    Aname { owner: Name<'static>, ttl: Ttl, target: Name<'static> },
+}
+
+impl Document {
+    /// Apply a change and return the new text. Untouched lines come back byte for byte.
+    pub fn apply(&self, change: &Change) -> Result<String, Rewrite>;
+}
+```
+
+`apply` follows eight rules:
+
+1. A removed record loses its entry: the lines of its span go. A comment on a line of its own above
+   the entry stays, because it can describe the next entry as well.
+2. An entry that took its owner from the removed entry gets the owner written out. Otherwise the next
+   record moves to another owner at the moment the line above it goes.
+3. An added record goes after the last entry of its owner and type, or after the last entry of its
+   owner, or at the end of the file. It is written in the text form of `RData::write_text`, with a
+   name relative to the origin in force at that place.
+4. A changed SOA serial changes the serial word in place, inside its parentheses.
+5. A refresh of a record changes its `;refreshed=` comment in place, or adds one at the end of the
+   last line of its entry. `Change` carries a refresh as its own kind, never as an add of a record
+   that the zone holds. So rule 3 never writes a second line for it.
+6. A new lifetime of a set changes the lifetime word of each entry of the set. An entry that took
+   its lifetime from `$TTL` or from the line above gets one written after its owner. `Change` carries
+   it as its own kind too.
+7. A file without `$TTL` gives a record without a lifetime the last lifetime that a record stated
+   (RFC 2308 section 4). So an entry that rules 1, 3 or 6 add, remove or change can move the lifetime
+   of the entries after it. Before it applies such a change, `apply` writes the inherited lifetime
+   out on each later entry that takes it from the changed place. It stops at the next entry that
+   states one. An added record always states its own lifetime. A line turned off by `;off` follows the same
+   rule, because the reader skips it as it counts lifetimes.
+8. An `;off` entry never passes its owner on. BIND reads a line that starts with a space as the owner
+   of the record above it, skips blank and comment lines on the way, and reads `;off` as a comment.
+   So the next record entry after an `;off` line names its owner, whatever blank and comment lines
+   come between. The reader refuses an inherited owner there. `apply` writes the owner out on that
+   entry whenever it turns a record off, as rule 2 does for a removal.
+
+A change that `apply` cannot map returns `Rewrite::Canonical`. The caller then writes the zone with
+the export writer and logs a warning that the layout of the file was not kept. Duplicates are refused, so each
+record of a checked zone has one entry. The fallback is for a file that `$INCLUDE` reaches, and a
+dynamic zone cannot use `$INCLUDE`.
+
+### The export writer
+
+`Zone::export` writes text that BIND and Knot read without a warning, for a zone without ANAME. ANAME
+is a type of this server alone (`03-aname.md`). The export of a zone that holds one writes the ANAME
+lines, which this server reads back. It prints a warning that names them, because another server
+refuses them. The comparison with BIND covers zones without ANAME. The rest of the export:
+
+- `$ORIGIN` the apex, then `$TTL` with the most common lifetime of the zone.
+- The SOA first, in parentheses with one field per line, then the NS set of the apex.
+- Every other name in the canonical order of RFC 4034 section 6.1, with its records grouped by
+  type.
+- Names relative to the apex where they are below it, and absolute otherwise.
+- A lifetime written only where it differs from `$TTL`.
+- The generic form for a type that this build holds as opaque data.
+- The disabled records of `07-zone-types.md` as `;off` lines, and the refresh times of
+  `05-dynamic-updates.md` as comments (ADR-069).
+
+### The commands
+
+- `tadoru zone export <zone-id>` writes the zone at its head, with the journal applied, to standard
+  output.
+- `tadoru zone import <zone-id> --name <apex> <file>` reads a file, checks it as a zone, and sends a
+  `Batch` that creates `zone.toml` and `records.zone` together (`04-command-write-path.md`). The file
+  must hold all its records: an `$INCLUDE` in it is refused, because the files it names are on
+  another machine.
+- `tadoru zone import <zone-id> --replace <file>` replaces the records of an existing zone. It follows
+  the rule of `06-freeze-thaw.md` for a zone with a journal.
+
+Both commands run against the running server through the socket, as `tadoru config edit` does
+(ADR-025). `/api/zones/{id}/export` serves the same text (`07-zone-types.md`).
+
+### Large files and generations
+
+A generation stages the whole configuration (ADR-013), and phase 04 zones were small. A zone of
+16 MiB staged for each change of `server.toml` costs a copy of 16 MiB. The stage step learns to make
+a hard link to the file of the parent generation where the hash of the file is unchanged. A file of
+a generation is never written after it is staged, so a link shares nothing that changes.
+
+## Tasks
+
+- [ ] The cap of a `*.zone` file at 16 MiB, the cap of a generation at 256 MiB, and a body of 32 MiB
+      on the zone routes, each with a test at its edge.
+- [ ] Lifetimes with units, read in any case and written as seconds, in the lifetime column and in the
+      four timer fields of the SOA, through one reader in `dns_proto::text`.
+- [ ] The tokenizer reads `key="value"` as one word, and `Word` keeps the quoted part.
+- [ ] The lifetime and the class in either order.
+- [ ] `\DDD` and `\X` in every word, the owner included, through `Name::from_text` and
+      `RData::from_text`.
+- [ ] The generic form in the reader (with `02-record-catalog.md`).
+- [ ] Two identical records in one set refused.
+- [ ] `$GENERATE` and every unknown directive refused by name.
+- [ ] `Files`, and `$INCLUDE` with its origin, its depth, its count, its loop check and the limit of
+      all files together.
+- [ ] `config` reads every `*.zone` file of a zone directory without following a link, and
+      `placement_of` accepts them.
+- [ ] `Document` and `apply`, with the eight rules and the canonical fallback.
+- [ ] `Zone::export`.
+- [ ] `tadoru zone export` and `tadoru zone import`, with `manual/cli.md`.
+- [ ] The stage step of `03-config-store-and-api/03-generations.md` links an unchanged file.
+- [ ] The fuzz target `zone_read` takes several files and `$INCLUDE`, and a new target
+      `zone_rewrite` holds `apply` to the rule that the result reads as the changed zone.
+- [ ] `manual/zones.md`: the directives, the units, the includes, the limits and the commands. Its
+      tests hold it to the lists of the reader.
+
+## Testing
+
+- **An HTTPS record as `dig` prints it imports.** `@ HTTPS 1 . alpn="h3,h2" ipv4hint=192.0.2.1`
+  reads.
+- **A SOA with units reads.** `( 2024010101 1d 2h 4w 1h )` gives 86400, 7200, 2419200 and 3600.
+- **A file from BIND reads.** The example zone of the BIND manual, with `$TTL 1h`, parentheses and a
+  class before a lifetime, reads into the same records as its canonical form.
+- **An include reads with its own origin**, and the origin of the including file comes back after it.
+- **An include loop is refused**, and so are a fifth level, a path with a `/`, and a name that starts
+  with a dot.
+- **The export reads in BIND.** `named-checkzone` accepts the export of every zone in the test set,
+  and `named` answers each question of the differential test the same way.
+- **The export of a zone with an ANAME warns**, and this server imports it back.
+- **A round trip is stable.** Export, import and export again give the same text.
+- **A removed record leaves the rest of the file.** A file with comments and blank lines loses the
+  lines of one record, and every other byte stays.
+- **A removed owner line moves its owner down.** Removing the first record of a name whose next line
+  starts with a space gives that line the owner.
+- **An added record lands beside its owner**, with a relative name.
+- **A serial change keeps the parentheses** and the comments of the SOA.
+- **Turning a record off writes the owner of the next entry**, also where a comment line sits between
+  them.
+- **A refresh moves the comment** of one record and adds no line, and the file reads.
+- **A new lifetime changes every entry of the set**, an entry without its own lifetime included.
+- **A change keeps the lifetime of the entries after it.** In a file without `$TTL`, with
+  `nas 60 IN A` above `printer IN A`, an added `nas 300 TXT`, the removal of `nas`, and a new
+  lifetime for `nas` each leave `printer` at 60.
+- **A checkpoint keeps an ANAME and an `;off` line.** An update in a zone that holds both writes its
+  record, and the two lines stay as they were.
+- **A zone with a journal and an `$INCLUDE` is refused.**
+- **An import with an `$INCLUDE` is refused**, and one without makes a zone in one revision.
+- **An unchanged zone file is linked.** Two generations that differ in `server.toml` share the inode
+  of `records.zone`.
+
+## References
+
+- `04-blocking-and-first-deploy/10-local-zone-lite.md` - the reader of phase 04 and its refusals.
+- `03-config-store-and-api/03-generations.md` - staging, which learns to link.
+- `03-config-store-and-api/04-command-write-path.md` - `Batch`, which makes a zone in one revision.
+- `05-dynamic-updates.md` - the checkpoint, which calls `apply`.
+- [RFC 1035](https://datatracker.ietf.org/doc/html/rfc1035) section 5 - the master file.
+- [RFC 2308](https://datatracker.ietf.org/doc/html/rfc2308) section 4 - `$TTL`.
+- [RFC 3597](https://datatracker.ietf.org/doc/html/rfc3597) section 5 - the generic form.
+- [RFC 4034](https://datatracker.ietf.org/doc/html/rfc4034) section 6.1 - the canonical order of
+  names.

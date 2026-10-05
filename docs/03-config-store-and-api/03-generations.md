@@ -115,6 +115,11 @@ about scope, which would have replicated a node's listeners to its peers.
 
 ### Zone journals are marked, not copied
 
+ADR-070 changes this section. A generation records two marks per zone, the base and the head, and a
+rollback appends a transaction rather than truncating the journal. A dynamic change makes no
+generation. `09-authoritative-zones/05-dynamic-updates.md` holds the design that replaces the
+paragraphs below, which stay as the record of the first plan.
+
 `updates.jnl` is replicated zone state that lives outside the generation,
 because it is append-only and can be large. That leaves a hole the first version
 of this file did not see: rolling `records.zone` back to an older revision
@@ -520,7 +525,8 @@ about the manifest changed.
       transaction (needs the zone engine, phase 09).
 - [ ] Restoring a generation truncates each journal to its mark, through the
       zone engine, and refuses when a mark cannot be found (needs the zone
-      engine, phase 09).
+      engine, phase 09). ADR-070 replaces the truncation with a transaction of the journal, and
+      `09-authoritative-zones/05-dynamic-updates.md` owns the task.
 - [x] `stage`: write into a temporary directory, `fsync` each file, rename.
       It reads every file back against the manifest before returning, because a
       full disk truncates without saying so and a generation first checked at

@@ -306,7 +306,8 @@ original outcome, so a retry gets the same answer as the attempt it is retrying.
       meant to be written and nothing about whether it parses.
 - [x] `CreateFile` and `DeleteFile`, the second becoming a generation deletion.
 - [ ] `ZoneUpdate`, carrying the journal mark. Needs the zone engine and its
-      journal, which is phase 09.
+      journal, which is phase 09. ADR-070 makes it a command that appends to the journal and makes
+      no revision. `09-authoritative-zones/05-dynamic-updates.md` owns the task.
 - [x] `Rollback`, as a new revision copying an old one's content, checked against
       the manifest that revision was recorded with. A generation that has grown or
       lost a file since is refused rather than restored. ADR-019 records why a
