@@ -91,14 +91,27 @@ impl AccountKey {
     ) -> Result<String, JwsError> {
         let mut protected = json!({ "alg": "ES256", "nonce": nonce, "url": url });
         match signer {
-            Signer::Jwk => {
-                // The canonical JWK is JSON this function wrote, so it always reads back.
-                let jwk: serde_json::Value =
-                    serde_json::from_str(&self.jwk()).map_err(|_| JwsError::Unspecified)?;
-                protected["jwk"] = jwk;
-            }
+            Signer::Jwk => protected["jwk"] = self.jwk_value()?,
             Signer::Kid(account) => protected["kid"] = json!(account),
         }
+        self.flattened(&protected, payload)
+    }
+
+    /// The inner JWS of a key change, signed by the new key: `jwk` and `url` in the protected
+    /// header and no nonce (RFC 8555 section 7.3.5). The outer request carries it as its payload.
+    pub fn sign_key_change(&self, url: &str, payload: &[u8]) -> Result<String, JwsError> {
+        let protected = json!({ "alg": "ES256", "jwk": self.jwk_value()?, "url": url });
+        self.flattened(&protected, payload)
+    }
+
+    /// The public JWK as a JSON value, for a protected header or the `oldKey` of a key change.
+    pub fn jwk_value(&self) -> Result<serde_json::Value, JwsError> {
+        // The canonical JWK is JSON that `jwk` wrote, so it always reads back.
+        serde_json::from_str(&self.jwk()).map_err(|_| JwsError::Unspecified)
+    }
+
+    /// The flattened JWS of `payload` under `protected`, signed by this key.
+    fn flattened(&self, protected: &serde_json::Value, payload: &[u8]) -> Result<String, JwsError> {
         let protected = base64url(protected.to_string().as_bytes());
         let payload = base64url(payload);
         let signing_input = format!("{protected}.{payload}");

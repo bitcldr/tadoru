@@ -48,13 +48,15 @@ one command's own.
 | `regex-test`        | Works. Both forms read only, and neither takes a lock           |
 | `cache show`        | Needs it. The cache is in the server's memory                   |
 | `cache flush`       | Needs it, except `--all`, which then deletes the snapshot       |
+| `acme rotate-account-key` | Refused. The server writes the ACME account itself       |
 | `health`            | Needs it. It reads the running server over the socket           |
 | `backup`            | Works. With the lock where it is free, and live where it is not |
 | `restore`           | Refused. It replaces what the server is reading                 |
 
-Two commands need the server stopped. `restore` replaces the files the server is reading,
+Three commands need the server stopped. `restore` replaces the files the server is reading,
 so it takes the state root's lock. `blocklist import` writes a configuration file, and the
 socket serves `server.toml` and `node.toml` and no others yet, so it takes the lock as well.
+`acme rotate-account-key` writes the account key, which the running server writes too.
 
 A `config` command asks the socket first. A configuration change writes files and flips
 one pointer, and only one writer at a time can do that. A server that answers does the
@@ -415,6 +417,34 @@ and zone cuts went.
 With no server running, `cache show` and `cache flush NAME` are refused, because no cache is in
 memory. `cache flush --all` then takes the state root's lock and deletes the snapshot on disk, so
 the next start begins with an empty cache.
+
+## `tadoru acme`
+
+Replace the key of the ACME account with a new one. The server makes the account key at its first
+order and keeps it. Rotate it where you think somebody copied it, for example from an old backup
+that was not encrypted.
+
+```bash
+sudo systemctl stop tadoru
+sudo -u tadoru tadoru acme rotate-account-key
+sudo systemctl start tadoru
+```
+
+| Command                   | Argument | Options |
+| ------------------------- | -------- | ------- |
+| `acme rotate-account-key` | None     | None    |
+
+The command asks the authority that `acme_directory` names in the configuration that is running.
+It needs the server stopped, and it refuses where `node.toml` names no `acme_names`, or where the
+server has made no account yet. The authority checks the new key with the old one, so after it
+answers, the old key signs nothing for the account.
+
+The new key is written to the disk before the authority is asked. A refusal of the authority
+deletes it, and the old key keeps signing. If the command stops in the middle, or the authority
+answers with a server error, the new key stays beside the old one. Then run the command again
+before you start the server. It first asks the authority whether the new key holds the account.
+Where it does, the new key becomes the account key and the command ends. Where it does not, the
+command deletes it and rotates again with the old key.
 
 ## `tadoru health`
 

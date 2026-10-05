@@ -137,6 +137,16 @@ enum Command {
         #[command(subcommand)]
         what: cli::CacheCommand,
     },
+    /// Work with the account at the ACME authority that orders the certificate.
+    ///
+    /// The server orders and renews the certificate itself. These commands are for what an
+    /// operator does by hand, and they need the server stopped.
+    // The design is `08-encrypted-transports/06-acme.md`. It is not in the doc comment above,
+    // because that comment is what `--help` prints.
+    Acme {
+        #[command(subcommand)]
+        what: cli::AcmeCommand,
+    },
     /// Say what a pattern matches, before you write it or after it is running.
     ///
     /// With a pattern first, it tests that pattern against the names after it, and the
@@ -309,6 +319,20 @@ fn main() -> std::process::ExitCode {
         return cli::cache(what, &roots);
     }
 
+    // The ACME account, which the renewal task of a running server writes, so the command takes
+    // the state root's lock (`08-encrypted-transports/06-acme.md`).
+    if let Some(Command::Acme { what }) = args.command.clone() {
+        let bootstrap = match Bootstrap::read(&Roots::bootstrap_path(&args.roots())) {
+            Ok(bootstrap) => bootstrap,
+            Err(error) => {
+                eprintln!("tadoru acme: {error}");
+                return std::process::ExitCode::FAILURE;
+            }
+        };
+        let roots = Roots::resolve(&args.roots(), &bootstrap);
+        return cli::acme(what, &roots);
+    }
+
     // What a pattern matches. The first form reads no root at all, and the second reads
     // the active generation the way `config show` does, so neither takes the lock
     // (`07-regex-rules.md`).
@@ -400,6 +424,7 @@ fn archive_command(command: Command) -> Option<cli::ArchiveCommand> {
         | Command::Blocklist { .. }
         | Command::Blocking { .. }
         | Command::Cache { .. }
+        | Command::Acme { .. }
         | Command::RegexTest { .. }
         | Command::Health { .. } => None,
         Command::Backup {
