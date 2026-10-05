@@ -316,3 +316,73 @@ pub(crate) fn proxy_v2(
     out.extend(body);
     out
 }
+
+/// An upstream on loopback that answers each question with `192.0.2.80`, `delay` after it was
+/// asked, so a query waits in the pipeline for that long. Returns its address.
+pub(crate) async fn slow_upstream(delay: std::time::Duration) -> std::net::SocketAddr {
+    let socket = Arc::new(
+        tokio::net::UdpSocket::bind("127.0.0.1:0")
+            .await
+            .expect("a loopback socket"),
+    );
+    let address = socket.local_addr().expect("a bound socket");
+    tokio::spawn(async move {
+        let mut buffer = vec![0u8; 4096];
+        while let Ok((length, from)) = socket.recv_from(&mut buffer).await {
+            let asked = buffer[..length].to_vec();
+            let socket = Arc::clone(&socket);
+            tokio::spawn(async move {
+                tokio::time::sleep(delay).await;
+                let Ok(query) = dns_proto::Message::parse(&asked) else {
+                    return;
+                };
+                let mut reply = dns_proto::Message::response_to(&query, 1232).into_owned();
+                if let Some(question) = query.questions.first() {
+                    reply.answers.push(dns_proto::Record::new(
+                        question.name.clone().into_owned(),
+                        dns_proto::Class::IN,
+                        dns_proto::Ttl::new(60).expect("a TTL"),
+                        dns_proto::RData::A(std::net::Ipv4Addr::new(192, 0, 2, 80)),
+                    ));
+                }
+                let mut out = Vec::new();
+                if reply.write(&mut out).is_ok() {
+                    let _ = socket.send_to(&out, from).await;
+                }
+            });
+        }
+    });
+    address
+}
+
+/// A service that forwards to `upstream`, resolves for every client, and gives a query
+/// `deadline`.
+pub(crate) fn forwarding(
+    upstream: std::net::SocketAddr,
+    deadline: std::time::Duration,
+) -> pipeline::DnsService {
+    let service =
+        pipeline::DnsService::new().with_upstreams(vec![pipeline::Upstream::udp([upstream])]);
+    let running = service.settings();
+    service.reload(
+        1,
+        pipeline::Settings {
+            deadline,
+            zones: zones(),
+            recursion: everybody(),
+            encrypted_recursion: everybody(),
+            ..running
+        },
+    );
+    service
+}
+
+/// A recursion access list that holds every client, of either family.
+pub(crate) fn everybody() -> tadoru_core::Recursion {
+    tadoru_core::Recursion::of(
+        ["0.0.0.0/0", "::/0"]
+            .iter()
+            .map(|text| tadoru_core::IpNet::parse(text).expect("a range"))
+            .collect(),
+    )
+}

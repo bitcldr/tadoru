@@ -570,11 +570,11 @@ judged as itself.
 - [ ] The trust check at the boundaries of a read. Tests hold a pause at each point and land a
       revision there: during the read of a TCP message, during the body of an HTTP/2 POST, and
       between the transport check and `handle`. Each refused query gets no answer.
-- [ ] The drain of `Response::Close`. One HTTP/2 connection holds stream A, admitted and waiting
+- [x] The drain of `Response::Close`. One HTTP/2 connection holds stream A, admitted and waiting
       on an upstream, and stream B, paused in its body. A revision removes the sender. B gets a
       reset, A gets its answer, and the connection then closes. The same test runs on TCP with
-      two pipelined queries. A third test holds an admitted query for 2500 milliseconds under a
-      deadline of 3000, and a revision shortens the deadline to 1000. The query gets its answer.
+      two pipelined queries. A third test holds an admitted query for 1500 milliseconds under a
+      deadline of 3000, and a revision shortens the deadline to 300. The query gets its answer.
 - [ ] The hard bound of the drain. A raw HTTP/2 peer reads the admitted answers and never
       acknowledges the shutdown PING. A test holds that the connection closes at the bound and
       that its permit returns. A second revision during the drain does not move the bound.
