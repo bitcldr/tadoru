@@ -81,6 +81,8 @@ impl AnswerIdentity {
             dnssec,
             negative_anchors: _,
             proxy_protocol_from: _,
+            http_trust: _,
+            http_client_header: _,
         } = settings;
         let upstreams = forwarding
             .upstreams

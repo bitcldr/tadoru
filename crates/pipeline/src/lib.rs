@@ -53,7 +53,7 @@ pub use tadoru_core::Transport;
 pub use gate::ConnectionGate;
 
 /// What a transport knows about a query before anything parses it.
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone)]
 pub struct QueryContext {
     pub client: SocketAddr,
     /// The local address the query was sent to, which names the listener.
@@ -70,6 +70,96 @@ pub struct QueryContext {
     /// (`08-encrypted-transports/02-doh.md`). `None` where nobody claimed one, and then `client` is
     /// the client. Set through [`QueryContext::with_client_address`].
     pub client_address: Option<std::net::IpAddr>,
+    /// The claims the transport acted on, so that `handle` can check them against the policy that
+    /// admits this query (`08-encrypted-transports/07-proxy-protocol.md`).
+    pub relays: Relays,
+    /// The gate of the connection this query came on, or `None` for a datagram.
+    pub gate: Option<Arc<ConnectionGate>>,
+}
+
+/// The claims a transport acted on, so that `handle` can check them against its own policy
+/// (`08-encrypted-transports/07-proxy-protocol.md`).
+///
+/// A revision can change `proxy_protocol_from`, `http_trust` or `http_client_header` while a
+/// connection is open. The transport decided under the policy it read, and `handle` reads the
+/// policy that admits the query. Where the two disagree, the query is refused with
+/// [`Response::Close`], so no rule ever reads a claim that the running policy does not trust.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Relays {
+    /// A peer on an IP socket of a TCP or UDP listener, which can send a PROXY header.
+    Ip {
+        /// The transport read a PROXY header from the peer.
+        proxy_header: bool,
+        /// The HTTP sender and what the transport did with its header. `None` for plain DNS.
+        http: Option<HttpClaim>,
+    },
+    /// A peer of a QUIC listener. A header in front of a QUIC packet breaks QUIC, so this peer
+    /// never sends one, and `proxy_protocol_from` is not read for it.
+    Quic {
+        /// The HTTP sender of a request over HTTP/3. `None` for DNS over QUIC.
+        http: Option<HttpClaim>,
+    },
+    /// A peer on `doh.sock`. The file mode trusts it, and it never sends a PROXY header.
+    UnixSocket {
+        /// The name of the HTTP header that named the client.
+        header: Box<str>,
+    },
+}
+
+impl Relays {
+    /// A peer that sent no PROXY header and spoke plain DNS.
+    pub const PLAIN: Self = Self::Ip {
+        proxy_header: false,
+        http: None,
+    };
+}
+
+/// The HTTP sender of a DoH request on an IP socket, with the header decision of the transport.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct HttpClaim {
+    /// The machine that spoke HTTP: the peer, or the source that a PROXY header named.
+    pub sender: std::net::IpAddr,
+    /// The name of the header that named the client. `None` where the transport did not trust the
+    /// sender and so read no header.
+    pub header: Option<Box<str>>,
+}
+
+impl Relays {
+    /// Whether `settings` still trusts every claim the transport acted on for a query from `peer`.
+    ///
+    /// The PROXY header: the peer must be in `proxy_protocol_from` exactly where the transport read
+    /// a header. The HTTP header: the sender must be in `http_trust` exactly where the transport
+    /// read the header, and the header the transport read must be `http_client_header`, compared
+    /// without case as HTTP does. So a revision that removes a trusted sender refuses a claim
+    /// made under the old policy, and a revision that adds one refuses a request that the
+    /// transport answered as the sender's own.
+    fn trusted_by(&self, peer: std::net::IpAddr, settings: &Settings) -> bool {
+        let header_matches =
+            |header: &str| header.eq_ignore_ascii_case(&settings.http_client_header);
+        let http_matches = |claim: &HttpClaim| {
+            let sender = claim.sender.to_canonical();
+            let trusted = settings
+                .http_trust
+                .iter()
+                .any(|range| range.contains(sender));
+            match &claim.header {
+                Some(header) => trusted && header_matches(header),
+                None => !trusted,
+            }
+        };
+        match self {
+            Self::Ip { proxy_header, http } => {
+                let peer = peer.to_canonical();
+                let listed = settings
+                    .proxy_protocol_from
+                    .iter()
+                    .any(|range| range.contains(peer));
+                listed == *proxy_header && http.as_ref().is_none_or(http_matches)
+            }
+            Self::Quic { http } => http.as_ref().is_none_or(http_matches),
+            Self::UnixSocket { header } => header_matches(header),
+        }
+    }
 }
 
 impl QueryContext {
@@ -141,6 +231,13 @@ pub enum Response {
     /// its own timeout (`05-recursive-resolver/07-rate-limiting.md`). A datagram transport never
     /// gets this, because a limited datagram is dropped.
     AnsweredThenClose,
+    /// Nothing was written. Send nothing, stop reading the connection, and let the queries it
+    /// admitted before finish.
+    ///
+    /// For a query whose transport acted on a claim that the running policy no longer trusts, or
+    /// that reached a connection whose gate drains (`08-encrypted-transports/07-proxy-protocol.md`).
+    /// Over HTTP/2 the stream gets a reset, and a datagram is dropped.
+    Close,
 }
 
 /// The pipeline.
@@ -365,6 +462,12 @@ pub struct Settings {
     /// `node.toml` (`08-encrypted-transports/07-proxy-protocol.md`). A transport reads it through
     /// [`DnsService::expects_proxy_header`], for each connection and for each datagram.
     pub proxy_protocol_from: Vec<tadoru_core::IpNet>,
+    /// The reverse proxies whose HTTP client header names the client, from `http_trust` in
+    /// `node.toml` (`08-encrypted-transports/02-doh.md`). `handle` checks the claim of each DoH
+    /// request against it, beside the list the transport read.
+    pub http_trust: Vec<tadoru_core::IpNet>,
+    /// The name of that header, `http_client_header`, compared without case.
+    pub http_client_header: Box<str>,
 }
 
 impl Settings {
@@ -593,6 +696,8 @@ impl Default for Settings {
             dnssec: None,
             negative_anchors: tadoru_core::NegativeAnchors::default(),
             proxy_protocol_from: Vec::new(),
+            http_trust: Vec::new(),
+            http_client_header: Box::from("X-Forwarded-For"),
         }
     }
 }
@@ -1945,8 +2050,9 @@ impl DnsService {
         self
     }
 
-    /// The settings in force, as a value a caller can change one field of.
-    fn settings(&self) -> Settings {
+    /// The settings in force, as a value a caller can change one field of and put in force with
+    /// [`DnsService::reload`], as a transport test does to revise a list.
+    pub fn settings(&self) -> Settings {
         self.policy.load().settings.clone()
     }
 
@@ -2102,7 +2208,42 @@ impl DnsService {
         // configurations (`07-hot-reload.md`). The rate check reading one and the rest another was
         // that bug. Found by review.
         let policy = self.policy.load_full();
+
+        // The claims the transport acted on, against the policy that admits this query, before
+        // anything reads a claim (`08-encrypted-transports/07-proxy-protocol.md`). A revision
+        // between the transport's read of the lists and this one would otherwise let a revoked
+        // claim pass under the new policy. The connection stops admitting, and the queries it
+        // admitted before finish under the policy they started with.
+        if !ctx.relays.trusted_by(ctx.client.ip(), &policy.settings) {
+            if let Some(gate) = &ctx.gate {
+                gate.close();
+            }
+            tracing::debug!(
+                client = %ctx.client,
+                "refused a query: its transport acted on a claim the policy no longer trusts"
+            );
+            return Response::Close;
+        }
+
+        // The deadline of this query, from the policy captured above. A connection admits it
+        // through its gate, which keeps the latest deadline it gave, so the drain of the
+        // connection knows when the last admitted query can still answer. A gate that drains
+        // admits nothing. The deadline starts before the parse, which the parse spends from it.
+        // It is fixed before `decide` runs too, so the time `decide` spends leaves the resolution
+        // less of the budget rather than adding to it. Found by review.
+        let deadline = match &ctx.gate {
+            Some(gate) => match gate.admit(policy.settings.deadline) {
+                Some(deadline) => deadline,
+                None => return Response::Close,
+            },
+            None => tokio::time::Instant::now() + policy.settings.deadline,
+        };
+
         if let Some(response) = self.limited(query, &ctx, &policy, out) {
+            // An answer that ends the connection ends its admission too.
+            if let (Response::AnsweredThenClose, Some(gate)) = (response, &ctx.gate) {
+                gate.close();
+            }
             return response;
         }
 
@@ -2135,12 +2276,6 @@ impl DnsService {
         // a guard, because the second test runs after an await (`08-cname-cloaking.md`). Found by
         // review.
         let held = self.sources.load_full();
-
-        // Fixed before `decide` runs, so the time `decide` spends leaves the resolution below
-        // less of the budget rather than adding to it. A relative timeout here started counting
-        // after the decision and gave a slow query the whole budget on top. This does not bound
-        // `decide` itself, which awaits nothing and answers from memory. Found by review.
-        let deadline = tokio::time::Instant::now() + policy.settings.deadline;
 
         // Whether this server does work on this client's behalf, read once for the whole query
         // from the same snapshot as everything else (`11-first-deploy-safety.md`). It decides two
@@ -7264,6 +7399,8 @@ mod tests {
             max_udp_payload: Edns::DEFAULT_PAYLOAD_SIZE,
             received_at: Instant::now(),
             client_address: None,
+            relays: Relays::PLAIN,
+            gate: None,
         }
     }
 
@@ -7645,6 +7782,7 @@ mod tests {
                 assert_eq!(message.rcode(), Rcode::FORMERR);
             }
             Response::AnsweredThenClose => unreachable!("a datagram never ends a connection"),
+            Response::Close => unreachable!("a plain datagram carries no claim"),
         }
     }
 
@@ -8128,7 +8266,7 @@ mod tests {
                 .with_switch(Arc::new(ArcSwap::from_pointee(switch)));
 
             let mut out = Vec::new();
-            service.handle(&query, outside, &mut out).await;
+            service.handle(&query, outside.clone(), &mut out).await;
             let message = Message::parse(&out).unwrap();
 
             assert_eq!(message.rcode(), Rcode::NOERROR, "{switch:?}");
@@ -18854,6 +18992,152 @@ mod tests {
         }
     }
 
+    /// `handle` checks the claims a transport acted on against the policy that admits the query
+    /// (`08-encrypted-transports/07-proxy-protocol.md`).
+    mod relays {
+        use super::*;
+
+        const BALANCER: &str = "203.0.113.1";
+
+        fn trust(text: &str) -> Vec<tadoru_core::IpNet> {
+            vec![tadoru_core::IpNet::parse(text).expect("a range")]
+        }
+
+        fn claim(sender: &str, header: Option<&str>) -> Option<HttpClaim> {
+            Some(HttpClaim {
+                sender: sender.parse().expect("an address"),
+                header: header.map(Box::from),
+            })
+        }
+
+        /// Each claim against each list: the PROXY header where the peer is listed, the HTTP
+        /// header where the sender is trusted, and the header name without case. A QUIC peer
+        /// never reads `proxy_protocol_from`, and `doh.sock` reads the header name alone.
+        #[test]
+        fn each_claim_is_held_to_its_list() {
+            let peer: std::net::IpAddr = BALANCER.parse().expect("an address");
+            let listed = Settings {
+                proxy_protocol_from: trust("203.0.113.0/24"),
+                http_trust: trust("198.51.100.7"),
+                ..Settings::default()
+            };
+            let ip =
+                |proxy_header: bool, http: Option<HttpClaim>| Relays::Ip { proxy_header, http };
+            assert!(ip(true, None).trusted_by(peer, &listed));
+            assert!(
+                !ip(false, None).trusted_by(peer, &listed),
+                "a listed peer sent none"
+            );
+            assert!(
+                !ip(true, None).trusted_by(peer, &Settings::default()),
+                "an unlisted peer sent one"
+            );
+            assert!(Relays::PLAIN.trusted_by(peer, &Settings::default()));
+            let mapped: std::net::IpAddr = "::ffff:203.0.113.1".parse().expect("an address");
+            assert!(
+                ip(true, None).trusted_by(mapped, &listed),
+                "a mapped peer missed its entry"
+            );
+
+            let trusted_sender = claim("198.51.100.7", Some("X-Forwarded-For"));
+            assert!(ip(true, trusted_sender.clone()).trusted_by(peer, &listed));
+            let other_case = claim("198.51.100.7", Some("x-forwarded-FOR"));
+            assert!(
+                ip(true, other_case).trusted_by(peer, &listed),
+                "case decided"
+            );
+            let other_header = claim("198.51.100.7", Some("X-Real-IP"));
+            assert!(
+                !ip(true, other_header).trusted_by(peer, &listed),
+                "another header passed"
+            );
+            let untrusted = claim("192.0.2.9", Some("X-Forwarded-For"));
+            assert!(
+                !ip(true, untrusted).trusted_by(peer, &listed),
+                "an untrusted sender's header"
+            );
+            let unread = claim("198.51.100.7", None);
+            assert!(
+                !ip(true, unread).trusted_by(peer, &listed),
+                "a sender the policy trusts, answered as its own"
+            );
+            assert!(ip(true, claim("192.0.2.9", None)).trusted_by(peer, &listed));
+
+            let quic = Relays::Quic { http: None };
+            assert!(quic.trusted_by(peer, &listed), "QUIC read the PROXY list");
+            let socket = Relays::UnixSocket {
+                header: Box::from("x-forwarded-for"),
+            };
+            assert!(socket.trusted_by("127.0.0.1".parse().expect("an address"), &listed));
+            let socket = Relays::UnixSocket {
+                header: Box::from("X-Real-IP"),
+            };
+            assert!(!socket.trusted_by("127.0.0.1".parse().expect("an address"), &listed));
+            let socket = Relays::UnixSocket {
+                header: Box::from("X-Forwarded-For"),
+            };
+            let loopback_listed = Settings {
+                proxy_protocol_from: trust("127.0.0.1"),
+                ..Settings::default()
+            };
+            assert!(
+                socket.trusted_by("127.0.0.1".parse().expect("an address"), &loopback_listed),
+                "the placeholder address of doh.sock met the PROXY list"
+            );
+        }
+
+        /// A revision removes the load balancer while its connection is open. The next query
+        /// gets `Close` and no answer, and the gate of the connection drains, so a revision that
+        /// restores the trust admits nothing more on it.
+        #[tokio::test]
+        async fn a_revoked_claim_closes_the_connection_with_no_answer() {
+            let service = DnsService::new().built_with(Settings {
+                proxy_protocol_from: trust("203.0.113.0/24"),
+                ..zoned_settings()
+            });
+            let gate = Arc::new(ConnectionGate::default());
+            let relayed = || QueryContext {
+                client: SocketAddr::new(BALANCER.parse().expect("an address"), 40000),
+                relays: Relays::Ip {
+                    proxy_header: true,
+                    http: None,
+                },
+                gate: Some(Arc::clone(&gate)),
+                ..context(Transport::Tcp)
+            };
+            let query = query_for(b"\x07example\x04test\x00", RecordType::A);
+            let mut out = Vec::new();
+            assert_eq!(
+                service.handle(&query, relayed(), &mut out).await,
+                Response::Answered
+            );
+
+            let running = service.settings();
+            service.reload(
+                2,
+                Settings {
+                    proxy_protocol_from: Vec::new(),
+                    ..running.clone()
+                },
+            );
+            let mut out = Vec::new();
+            assert_eq!(
+                service.handle(&query, relayed(), &mut out).await,
+                Response::Close
+            );
+            assert!(out.is_empty(), "the refused query wrote an answer");
+            assert!(gate.is_draining());
+
+            service.reload(3, running);
+            let mut out = Vec::new();
+            assert_eq!(
+                service.handle(&query, relayed(), &mut out).await,
+                Response::Close,
+                "a drained gate admitted a query"
+            );
+        }
+    }
+
     /// A query that a load balancer relays over plain TCP, with the client that its PROXY header
     /// named (`08-encrypted-transports/07-proxy-protocol.md`). The header fills the same field as
     /// the HTTP header of `behind_a_proxy`, so these tests hold the rules that module leaves out:
@@ -19081,7 +19365,7 @@ mod tests {
                     ..claiming("::ffff:192.0.2.10")
                 };
                 assert_eq!(plain.client_ip(), mapped.client_ip());
-                let (_, out) = ask(&service, &away, mapped).await;
+                let (_, out) = ask(&service, &away, mapped.clone()).await;
                 assert_ne!(
                     rcode(&out),
                     Rcode::REFUSED,

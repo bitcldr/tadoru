@@ -73,6 +73,8 @@ fuzz_target!(|data: &[u8]| {
         max_udp_payload: server_limit,
         received_at: Instant::now(),
         client_address: None,
+        relays: pipeline::Relays::PLAIN,
+        gate: None,
     };
 
     // `handle` writes into an empty buffer. The transports give it a fresh one,

@@ -52,6 +52,10 @@ pub async fn serve(
     // Told by the request whose answer asks for the close, before that answer goes out. The loop
     // then takes no more requests.
     let closing = Arc::new(tokio::sync::Notify::new());
+    // The one point of admission for the requests of this connection, as on the other connections
+    // (`08-encrypted-transports/07-proxy-protocol.md`). Once a request closes it, every later
+    // request is refused, and the requests it admitted before finish.
+    let gate = Arc::new(pipeline::ConnectionGate::default());
     loop {
         tokio::select! {
             () = closing.notified() => {
@@ -82,6 +86,9 @@ pub async fn serve(
                     max_udp_payload,
                     received_at: std::time::Instant::now(),
                     client_address: None,
+                    // The HTTP claim is set in `answer`, where the trust of the sender is read.
+                    relays: pipeline::Relays::Quic { http: None },
+                    gate: Some(Arc::clone(&gate)),
                 };
                 let service = service.clone();
                 let http = http.load_full();
@@ -113,6 +120,10 @@ async fn answer(
 ) -> (Response<Full<Bytes>>, bool) {
     let (parts, ()) = request.into_parts();
     let trusted = http.trusts(context.client.ip());
+    // `handle` checks the claim against its own policy. A QUIC peer sends no PROXY header.
+    context.relays = pipeline::Relays::Quic {
+        http: Some(http.claim(context.client.ip(), trusted)),
+    };
     // The body of a POST to the path, and nothing else. A request the first rows refuse costs no
     // read.
     let wanted = parts.method == Method::POST && parts.uri.path() == http.path;
@@ -148,6 +159,12 @@ async fn answer(
         // The pipeline drops what it cannot read. Over HTTP a dropped stream is a client that
         // waits for its own timeout, so it gets 400 instead.
         pipeline::Response::Drop => (status(StatusCode::BAD_REQUEST), false),
+        // A claim the running policy no longer trusts, or a gate that drains. The request gets no
+        // answer from the pipeline. The connection stays, so the requests it admitted before
+        // finish, and the gate refuses every request after this one
+        // (`08-encrypted-transports/07-proxy-protocol.md`). Found by review: the close path of
+        // this loop cuts every request but the one that asked for it.
+        pipeline::Response::Close => (status(StatusCode::SERVICE_UNAVAILABLE), false),
     }
 }
 

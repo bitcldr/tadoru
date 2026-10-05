@@ -11,7 +11,7 @@ pub mod request;
 
 use std::io;
 use std::net::SocketAddr;
-use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -117,7 +117,21 @@ impl Http {
         HeaderValue::from_str(&format!("h3=\":{}\"; ma={ALT_SVC_AGE}", http3.port())).ok()
     }
 
+    /// The HTTP claim of a request from `sender`, as `handle` checks it: the name of the header
+    /// where the sender is trusted and its header is read, and none where it is not
+    /// (`08-encrypted-transports/07-proxy-protocol.md`).
+    pub(crate) fn claim(&self, sender: std::net::IpAddr, trusted: bool) -> pipeline::HttpClaim {
+        pipeline::HttpClaim {
+            sender,
+            header: trusted.then(|| Box::from(self.client_header.as_str())),
+        }
+    }
+
+    /// Whether `peer` is a proxy in `http_trust`. A dual-stack socket reports an IPv4 peer as
+    /// `::ffff:192.0.2.1`, and the list holds IPv4 entries in the IPv4 form, so the peer is read in
+    /// its canonical form, as `handle` reads it. Found by review.
     pub(crate) fn trusts(&self, peer: std::net::IpAddr) -> bool {
+        let peer = peer.to_canonical();
         self.trust.iter().any(|range| range.contains(peer))
     }
 }
@@ -450,10 +464,11 @@ struct Activity {
     last: Mutex<Instant>,
     /// Told when an answer asks for the connection to close.
     closing: Notify,
-    /// Set when a shutdown starts. A request that has not reached the pipeline by then gets a
-    /// reset rather than an answer, so a peer that withholds the PING acknowledgment cannot keep
-    /// asking on new streams. The `ConnectionGate` of feature 07 takes this job over.
-    closed: AtomicBool,
+    /// The gate of the connection, which `handle` admits each request through. A shutdown closes
+    /// it, and a request that has not reached the pipeline by then gets a reset rather than an
+    /// answer, so a peer that withholds the PING acknowledgment cannot keep asking on new streams
+    /// (`08-encrypted-transports/07-proxy-protocol.md`).
+    gate: Arc<pipeline::ConnectionGate>,
 }
 
 impl Activity {
@@ -511,7 +526,7 @@ async fn serve_http<S>(
         in_flight: AtomicUsize::new(0),
         last: Mutex::new(Instant::now()),
         closing: Notify::new(),
-        closed: AtomicBool::new(false),
+        gate: Arc::default(),
     });
     let handler = {
         let activity = Arc::clone(&activity);
@@ -561,7 +576,7 @@ async fn serve_http<S>(
                 break;
             }
             () = activity.closing.notified(), if bound.is_none() => {
-                activity.closed.store(true, Ordering::SeqCst);
+                activity.gate.close();
                 connection.as_mut().graceful_shutdown();
                 bound = Some(Instant::now() + SHUTDOWN_BOUND);
             }
@@ -571,7 +586,7 @@ async fn serve_http<S>(
                     break;
                 }
                 if activity.in_flight.load(Ordering::SeqCst) == 0 {
-                    activity.closed.store(true, Ordering::SeqCst);
+                    activity.gate.close();
                     connection.as_mut().graceful_shutdown();
                     bound = Some(Instant::now() + SHUTDOWN_BOUND);
                 } else {
@@ -664,6 +679,19 @@ async fn answer(
         max_udp_payload,
         received_at: std::time::Instant::now(),
         client_address: None,
+        // What `handle` checks against its own policy: the header name on `doh.sock`, and on an IP
+        // socket the sender with the header decision. No PROXY header is read on this listener
+        // yet (`08-encrypted-transports/07-proxy-protocol.md`).
+        relays: match peer.on_socket {
+            true => pipeline::Relays::UnixSocket {
+                header: Box::from(http.client_header.as_str()),
+            },
+            false => pipeline::Relays::Ip {
+                proxy_header: false,
+                http: Some(http.claim(peer.client.ip(), trusted)),
+            },
+        },
+        gate: Some(Arc::clone(&activity.gate)),
     };
     if let Some(client) = query.client {
         // The reader of the header refuses an address that no rule can name, so this holds.
@@ -674,7 +702,7 @@ async fn answer(
     }
     // The gate: a request that reaches the pipeline after the shutdown started gets a reset. A
     // request already inside the pipeline is answered, because the shutdown lets it finish.
-    if activity.closed.load(Ordering::SeqCst) {
+    if activity.gate.is_draining() {
         if parts.version >= Version::HTTP_2 {
             return Err(Closed::new());
         }
@@ -693,7 +721,7 @@ async fn answer(
                 // connection task starts the shutdown, which lets the streams in flight finish. The
                 // gate closes here rather than in that task, so a request that reaches the pipeline a
                 // moment from now cannot slip in before the task wakes.
-                activity.closed.store(true, Ordering::SeqCst);
+                activity.gate.close();
                 activity.closing.notify_one();
                 let mut response = message(out);
                 if parts.version < Version::HTTP_2 {
@@ -706,6 +734,14 @@ async fn answer(
             // The pipeline drops what it cannot read. Over HTTP a dropped stream is a client that waits
             // for its own timeout, so it gets 400 instead.
             pipeline::Response::Drop => status(StatusCode::BAD_REQUEST),
+            // A claim the running policy no longer trusts, or a gate that drains. The request gets
+            // no answer: a reset over HTTP/2, and the end of the connection over HTTP/1.1, which
+            // serves one request at a time. The connection shuts down, and the requests it
+            // admitted before finish (`08-encrypted-transports/07-proxy-protocol.md`).
+            pipeline::Response::Close => {
+                activity.closing.notify_one();
+                return Err(Closed::new());
+            }
         },
     )
 }
@@ -862,6 +898,20 @@ mod tests {
         listening_trusting(service, &[])
     }
 
+    /// `service` with `trust` in its policy as well, as the binary builds both from one revision.
+    /// `handle` checks every HTTP claim against the policy (`07-proxy-protocol.md`).
+    fn trusting(service: DnsService, trust: &[tadoru_core::IpNet]) -> DnsService {
+        let running = service.settings();
+        service.reload(
+            1,
+            pipeline::Settings {
+                http_trust: trust.to_vec(),
+                ..running
+            },
+        );
+        service
+    }
+
     /// The same, trusting the proxies of `trust`.
     fn listening_trusting(service: DnsService, trust: &[&str]) -> SocketAddr {
         let bound = bind("127.0.0.1:0".parse().unwrap()).unwrap();
@@ -869,10 +919,11 @@ mod tests {
         let certificate: Live = Arc::new(arc_swap::ArcSwapOption::from_pointee(
             server_config(certified()).unwrap(),
         ));
-        let trust = trust
+        let trust: Vec<tadoru_core::IpNet> = trust
             .iter()
             .map(|text| tadoru_core::IpNet::parse(text).unwrap())
             .collect();
+        let service = trusting(service, &trust);
         let http = Arc::new(ArcSwap::from_pointee(
             Http::new(String::from("/dns-query"), "X-Forwarded-For", trust).unwrap(),
         ));
@@ -887,6 +938,21 @@ mod tests {
         address
     }
 
+    /// A proxy in `http_trust` is trusted when a dual-stack socket reports it in the mapped form,
+    /// as `handle` reads it.
+    #[test]
+    fn a_mapped_peer_is_trusted_as_its_ipv4_address() {
+        let http = Http::new(
+            String::from("/dns-query"),
+            "X-Forwarded-For",
+            vec![tadoru_core::IpNet::parse("192.0.2.1").unwrap()],
+        )
+        .unwrap();
+        assert!(http.trusts("192.0.2.1".parse().unwrap()));
+        assert!(http.trusts("::ffff:192.0.2.1".parse().unwrap()));
+        assert!(!http.trusts("::ffff:192.0.2.2".parse().unwrap()));
+    }
+
     /// What the same query gets over plain TCP, from the same pipeline.
     async fn over_tcp() -> Vec<u8> {
         let mut out = Vec::new();
@@ -897,6 +963,8 @@ mod tests {
             max_udp_payload: 1232,
             received_at: std::time::Instant::now(),
             client_address: None,
+            relays: pipeline::Relays::PLAIN,
+            gate: None,
         };
         service().handle(&query(), context, &mut out).await;
         out
@@ -1537,10 +1605,11 @@ mod tests {
     fn plain_listening(service: DnsService, trust: &[&str]) -> SocketAddr {
         let bound = bind("127.0.0.1:0".parse().unwrap()).unwrap();
         let address = bound.address();
-        let trust = trust
+        let trust: Vec<tadoru_core::IpNet> = trust
             .iter()
             .map(|text| tadoru_core::IpNet::parse(text).unwrap())
             .collect();
+        let service = trusting(service, &trust);
         let http = Arc::new(ArcSwap::from_pointee(
             Http::new(String::from("/dns-query"), "X-Forwarded-For", trust).unwrap(),
         ));
@@ -1941,6 +2010,7 @@ mod tests {
             true => vec![tadoru_core::IpNet::parse("127.0.0.1").unwrap()],
             false => Vec::new(),
         };
+        let service = trusting(service, &trust);
         let http = Arc::new(ArcSwap::from_pointee(
             Http::new(String::from("/dns-query"), "X-Forwarded-For", trust)
                 .unwrap()
