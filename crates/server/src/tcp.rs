@@ -459,9 +459,25 @@ async fn serve_connection<S, C, F>(
     // The one point of admission for the queries of this connection. `handle` admits each query
     // through it, and closes it on a claim the policy no longer trusts or on an answer that ends
     // the connection (`08-encrypted-transports/07-proxy-protocol.md`).
+    // Once it is closed, by `handle` or by the check before a read, the loop drains rather than
+    // cancels: the queries the gate admitted finish, inside a hard bound. The gate decides, rather
+    // than a flag of the query that closed it, so the reader cannot leave on the closed gate before
+    // that query sets the flag. Found by review.
     let gate = std::sync::Arc::new(pipeline::ConnectionGate::default());
 
     loop {
+        // The check before each read, from the policy that runs now. It saves the read of a query
+        // that `handle` would refuse, and it guarantees nothing: `handle` decides. No PROXY header
+        // is read on this loop yet, so a peer that the list names now must not be read as plain
+        // DNS (`08-encrypted-transports/07-proxy-protocol.md`).
+        if gate.is_draining() {
+            break;
+        }
+        if service.expects_proxy_header(client.ip()) {
+            gate.close();
+            break;
+        }
+
         // A connection with nothing to say is closed rather than held open.
         let mut length = [0u8; 2];
         tokio::select! {
@@ -537,6 +553,48 @@ async fn serve_connection<S, C, F>(
         // Reap finished queries so the set does not grow for a long-lived
         // connection.
         while queries.try_join_next().is_some() {}
+    }
+
+    // A connection whose gate closed drains. Each query the gate admitted ends at the deadline
+    // that `admit` gave it, and its answer then goes out under `WRITE_TIMEOUT`. So the drain ends
+    // at the hard bound: `WRITE_TIMEOUT` after the later of now and the latest admitted deadline.
+    // No query enters after the close, so nothing moves the bound. At the bound the connection is
+    // dropped, and its permit returns (`08-encrypted-transports/07-proxy-protocol.md`).
+    //
+    // An answer that ends the connection for a rate limit closes the gate too. It is the last
+    // answer: the writer ends after it, and the drain ends with the writer, so the queries behind
+    // it are cancelled as before, and the refusal itself is never cut. Found by review.
+    if gate.is_draining() {
+        let now = tokio::time::Instant::now();
+        let bound = gate.close().map_or(now, |latest| latest.max(now)) + WRITE_TIMEOUT;
+        let mut ended = None;
+        let _ = tokio::time::timeout_at(bound, async {
+            loop {
+                tokio::select! {
+                    joined = queries.join_next() => if joined.is_none() {
+                        break;
+                    },
+                    writer = write_side.join_next() => {
+                        ended = Some(writer);
+                        break;
+                    }
+                }
+            }
+        })
+        .await;
+        queries.shutdown().await;
+        drop(responses);
+        let ended = match ended {
+            Some(writer) => writer,
+            None => tokio::time::timeout_at(bound, write_side.join_next())
+                .await
+                .ok()
+                .flatten(),
+        };
+        if let Some(Ok(Some(writer))) = ended {
+            let _ = tokio::time::timeout_at(bound, close(reader.unsplit(writer))).await;
+        }
+        return;
     }
 
     // Cancel anything still running, then let the writer drain what was already
@@ -795,6 +853,96 @@ mod tests {
         .expect("the server closed the connection");
         assert!(read.is_ok());
         assert!(rest.is_empty(), "the refused query was answered");
+        task.await.unwrap();
+    }
+
+    /// Serve one in-memory connection from `192.0.2.1` with `service`.
+    fn connected_to(service: DnsService) -> (DuplexStream, tokio::task::JoinHandle<()>) {
+        let (client, server) = tokio::io::duplex(64 * 1024);
+        let task = tokio::spawn(async move {
+            serve_connection(
+                server,
+                "192.0.2.1:53535".parse().unwrap(),
+                "192.0.2.53:53".parse().unwrap(),
+                service,
+                1232,
+                plain(),
+            )
+            .await;
+        });
+        (client, task)
+    }
+
+    /// List the peer in `proxy_protocol_from`, and change the rest of the settings as `change`
+    /// says, as one revision does.
+    fn list_the_peer(service: &DnsService, change: impl FnOnce(&mut pipeline::Settings)) {
+        let mut settings = service.settings();
+        settings.proxy_protocol_from = vec![tadoru_core::IpNet::parse("192.0.2.1").unwrap()];
+        change(&mut settings);
+        service.reload(2, settings);
+    }
+
+    /// Every answer until the server closes the connection, and the ids they carry.
+    async fn ids_until_closed(client: &mut DuplexStream) -> Vec<u16> {
+        let mut ids = Vec::new();
+        let ended = tokio::time::timeout(Duration::from_secs(5), async {
+            while let Ok(answer) = read_message(client).await {
+                ids.push(u16::from_be_bytes([answer[0], answer[1]]));
+            }
+        })
+        .await;
+        assert!(ended.is_ok(), "the connection never closed");
+        ids
+    }
+
+    /// Two pipelined queries on one connection: A waits on a slow upstream, and B arrives after a
+    /// revision lists the peer. B gets no answer, A gets its answer, and the connection then
+    /// closes (`08-encrypted-transports/07-proxy-protocol.md`).
+    #[tokio::test]
+    async fn a_close_lets_the_admitted_query_answer() {
+        let upstream = crate::testing::slow_upstream(Duration::from_millis(600)).await;
+        let service = crate::testing::forwarding(upstream, Duration::from_millis(3000));
+        let (mut client, task) = connected_to(service.clone());
+
+        let slow = query_bytes(0xA, b"\x04slow\x07example\x03net\x00");
+        write_message(&mut client, &slow).await.unwrap();
+        tokio::time::sleep(Duration::from_millis(100)).await;
+        list_the_peer(&service, |_| {});
+        let plain = query_bytes(0xB, b"\x07example\x04test\x00");
+        write_message(&mut client, &plain).await.unwrap();
+
+        assert_eq!(ids_until_closed(&mut client).await, [0xA]);
+        task.await.unwrap();
+    }
+
+    /// A query admitted under a deadline of 3000 milliseconds waits 1500 on its upstream. A
+    /// revision shortens the deadline to 300 and lists the peer, which closes the connection.
+    /// The admitted query keeps its own deadline, and its answer is the upstream's.
+    #[tokio::test]
+    async fn a_shorter_deadline_spares_the_admitted_query() {
+        let upstream = crate::testing::slow_upstream(Duration::from_millis(1500)).await;
+        let service = crate::testing::forwarding(upstream, Duration::from_millis(3000));
+        let (mut client, task) = connected_to(service.clone());
+
+        let slow = query_bytes(0xA, b"\x04slow\x07example\x03net\x00");
+        write_message(&mut client, &slow).await.unwrap();
+        tokio::time::sleep(Duration::from_millis(100)).await;
+        list_the_peer(&service, |settings| {
+            settings.deadline = Duration::from_millis(300)
+        });
+        let plain = query_bytes(0xB, b"\x07example\x04test\x00");
+        write_message(&mut client, &plain).await.unwrap();
+
+        let answer = read_message(&mut client).await.unwrap();
+        let parsed = Message::parse(&answer).unwrap();
+        assert_eq!(u16::from_be_bytes([answer[0], answer[1]]), 0xA);
+        assert_eq!(
+            parsed.rcode(),
+            Rcode::NOERROR,
+            "the admitted query was cut short"
+        );
+        assert_eq!(parsed.answers.len(), 1);
+        assert!(ids_until_closed(&mut client).await.is_empty());
         task.await.unwrap();
     }
 
