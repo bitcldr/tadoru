@@ -386,6 +386,13 @@ pub struct QueryRow {
     /// The name and not the id, because an id is where a name sits in one revision's
     /// table and a row outlives that revision. `default` is a name like any other.
     pub client_name: Option<String>,
+    /// The peer that relayed the query, where a header named the client in `client`: a load
+    /// balancer with a PROXY header, or a proxy with an HTTP header. `None` for a query that came
+    /// from its client.
+    ///
+    /// `store_clients` covers it as it covers `client`, because the address of a relay can name
+    /// one machine as well (`08-encrypted-transports/07-proxy-protocol.md`).
+    pub via: Option<IpAddr>,
     pub name: Option<String>,
     pub qtype: u16,
     pub rcode: u16,
@@ -434,6 +441,7 @@ impl QueryRow {
             at,
             client: None,
             client_name: None,
+            via: None,
             name: None,
             qtype,
             rcode,
@@ -650,6 +658,18 @@ const MIGRATIONS: &[Migration] = &[
         -- this migration sent codes and did not record them, so an empty default says `none`
         -- about rows that carried some. Review found it: nothing written is the truth.
         ALTER TABLE queries ADD COLUMN extended_errors TEXT;
+    ",
+    },
+    Migration {
+        version: 8,
+        statements: "
+        -- The peer that relayed the query, where a header named the client in `client`
+        -- (`08-encrypted-transports/07-proxy-protocol.md`). `store_clients` covers it as it
+        -- covers `client`.
+        --
+        -- Nullable, because a query that came from its client has no relay, and because every
+        -- row written before this migration has none to give.
+        ALTER TABLE queries ADD COLUMN via TEXT;
     ",
     },
 ];
@@ -1110,6 +1130,7 @@ impl TelemetryStore {
                 "SELECT COUNT(*) FROM queries
                   WHERE client IS NOT NULL
                      OR client_name IS NOT NULL
+                     OR via IS NOT NULL
                      OR block_group IS NOT NULL"
             }
         };
@@ -1230,7 +1251,7 @@ impl Reader {
                         "SELECT at, client, name, qtype, rcode, answers, elapsed_us, source,
                                 upstream, dnssec, block_group, block_list, block_rule,
                                 block_name, chain, policy, client_name, block_origin,
-                                extended_errors
+                                extended_errors, via
                          FROM queries
                          WHERE client = ?1 AND at >= ?2 AND at <= ?3
                          ORDER BY at DESC, rowid DESC LIMIT ?4",
@@ -1255,7 +1276,7 @@ impl Reader {
                         "SELECT at, client, name, qtype, rcode, answers, elapsed_us, source,
                                 upstream, dnssec, block_group, block_list, block_rule,
                                 block_name, chain, policy, client_name, block_origin,
-                                extended_errors
+                                extended_errors, via
                          FROM queries
                          WHERE at >= ?1 AND at <= ?2
                          ORDER BY at DESC, rowid DESC LIMIT ?3",
@@ -1503,7 +1524,8 @@ fn redact_column(
     // an operator asked to be gone readable in another column. Found by review.
     //
     // Clearing the client clears the name of the client for the same reason. An address gone
-    // and `kids-tablet` left behind still says which machine asked. The group goes with them,
+    // and `kids-tablet` left behind still says which machine asked. The relay in `via` goes too,
+    // because its address can name one machine as well. The group goes with them,
     // because a group of one machine is that machine's name
     // (`04-blocking-and-first-deploy/06-client-groups.md`). Found by review: the write path
     // held the group to `store_clients` and these two did not.
@@ -1518,9 +1540,10 @@ fn redact_column(
         }
         Column::Client => {
             "UPDATE queries
-                SET client = NULL, client_name = NULL, block_group = NULL
+                SET client = NULL, client_name = NULL, via = NULL, block_group = NULL
               WHERE client IS NOT NULL
                  OR client_name IS NOT NULL
+                 OR via IS NOT NULL
                  OR block_group IS NOT NULL"
         }
     };
@@ -1639,9 +1662,9 @@ fn write_batch(
             "INSERT INTO queries
                  (at, client, name, qtype, rcode, answers, elapsed_us, source,
                   upstream, dnssec, block_group, block_list, block_rule, block_name, chain,
-                  policy, client_name, block_origin, extended_errors)
+                  policy, client_name, block_origin, extended_errors, via)
              VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16,
-                     ?17, ?18, ?19)",
+                     ?17, ?18, ?19, ?20)",
         )?;
         for row in rows {
             // One read for the whole row rather than one per column. A switch covers
@@ -1694,6 +1717,11 @@ fn write_batch(
                 // Under neither switch, like the origin. A code is a number, and neither the
                 // machine that asked nor the name it asked for.
                 row.extended_errors.as_deref().map(codes_text),
+                // The relay follows the same switch as the address, because the address of a
+                // load balancer can name one machine as well.
+                row.via
+                    .filter(|_| clients)
+                    .map(|address| address.to_string()),
             ])?;
         }
         Ok(())
@@ -1904,6 +1932,7 @@ fn now_millis() -> i64 {
 fn read_query_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<Result<QueryRow, StoreError>> {
     let at: i64 = row.get(0)?;
     let client: Option<String> = row.get(1)?;
+    let via: Option<String> = row.get(19)?;
     let label: String = row.get(7)?;
     let Some(source) = Source::from_label(&label) else {
         return Ok(Err(StoreError::unreadable(
@@ -1960,6 +1989,8 @@ fn read_query_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<Result<QueryRow, 
         // it beats losing the interval.
         client: client.and_then(|text| text.parse().ok()),
         client_name: row.get(16)?,
+        // Left out where it does not parse, for the reason `client` gives.
+        via: via.and_then(|text| text.parse().ok()),
         name: row.get(2)?,
         qtype: row.get(3)?,
         rcode: row.get(4)?,
@@ -2817,6 +2848,35 @@ mod tests {
         );
     }
 
+    /// A row from before the column reads with no relay, and a new row beside it keeps one.
+    #[test]
+    fn a_database_from_before_the_via_column_upgrades() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join(FILE);
+        {
+            // Migration 8 is the one that adds `via`.
+            let connection = open(&path, Durability::Relaxed, &MIGRATIONS[..7]).unwrap();
+            connection
+                .execute(
+                    "INSERT INTO queries (at, client, qtype, rcode, answers, elapsed_us, source)
+                     VALUES (1000, '192.0.2.10', 1, 0, 0, 0, 'forwarded')",
+                    [],
+                )
+                .unwrap();
+        }
+
+        let telemetry = opened(dir.path(), Retention::default());
+        telemetry.log.record(QueryRow {
+            via: Some(std::net::IpAddr::from([10, 0, 0, 5])),
+            ..row(1_500, "192.0.2.10", "www.example.com")
+        });
+        let reader = telemetry.store.reader().unwrap();
+        wait_for_rows(&reader, 2);
+        let rows = reader.between(0, 2_000, None, 10).unwrap().rows;
+        assert_eq!(rows[1].via, None, "the row from before the migration");
+        assert_eq!(rows[0].via, Some(std::net::IpAddr::from([10, 0, 0, 5])));
+    }
+
     /// The codes read back in the order they were written, through both SELECTs, and with both
     /// privacy switches off. The column holds the numbers as `6,3,15`.
     #[test]
@@ -3081,6 +3141,74 @@ mod tests {
             .rows;
         assert_eq!(rows.len(), 1, "the row stays, and only who asked goes");
         assert_eq!(rows[0].client_name, None);
+    }
+
+    /// The relay in `via` follows `store_clients` on each path the address follows: the read of
+    /// both SELECTs, the writer of a row queued before the switch went off, the count and the
+    /// redaction (`08-encrypted-transports/07-proxy-protocol.md`).
+    #[test]
+    fn the_relay_follows_the_switch_that_the_client_follows() {
+        let dir = tempfile::tempdir().unwrap();
+        let telemetry = opened(dir.path(), Retention::default());
+        let balancer = std::net::IpAddr::from([10, 0, 0, 5]);
+        telemetry.log.record(QueryRow {
+            via: Some(balancer),
+            ..row(1_000, "192.0.2.10", "www.example.com")
+        });
+        telemetry
+            .log
+            .record(row(1_100, "192.0.2.11", "www.example.com"));
+        let reader = telemetry.store.reader().unwrap();
+        wait_for_rows(&reader, 2);
+        let rows = reader.between(0, 2_000, None, 10).unwrap().rows;
+        assert_eq!(rows[1].via, Some(balancer), "the relay was not kept");
+        assert_eq!(rows[0].via, None, "a query from its client gained a relay");
+        let filtered = reader
+            .between(0, 2_000, "192.0.2.10".parse().ok(), 10)
+            .unwrap()
+            .rows;
+        assert_eq!(filtered[0].via, Some(balancer), "the client SELECT lost it");
+
+        // A row whose only client column is `via` still names a machine.
+        telemetry.log.record(QueryRow {
+            via: Some(balancer),
+            ..QueryRow::new(1_200, 1, 0, Source::Cache)
+        });
+        wait_for_rows(&reader, 3);
+        telemetry
+            .log
+            .redact(Column::Client, false, "alice", 3000)
+            .unwrap();
+        telemetry.log.record(QueryRow {
+            via: Some(balancer),
+            ..QueryRow::new(1_300, 1, 0, Source::Cache)
+        });
+        wait_for_rows(&reader, 4);
+        // Counted after the redaction, so the one row it counts is the one written since.
+        assert_eq!(
+            telemetry.store.carrying(Column::Client).unwrap(),
+            1,
+            "a row with the relay alone counted as one that names nobody"
+        );
+        telemetry
+            .log
+            .redact(Column::Client, false, "alice", 4000)
+            .unwrap();
+        assert_eq!(telemetry.store.carrying(Column::Client).unwrap(), 0);
+
+        // Clients off, then a row made while they were on.
+        telemetry.store.reload(Retention::default(), true, false);
+        telemetry.log.record(QueryRow {
+            via: Some(balancer),
+            ..QueryRow::new(1_400, 1, 0, Source::Cache)
+        });
+        drop(telemetry.writer);
+        let rows = reader.between(0, 2_000, None, 10).unwrap().rows;
+        assert_eq!(rows.len(), 5, "a row went with its relay");
+        assert!(
+            rows.iter().all(|row| row.via.is_none()),
+            "a relay outlived the redaction or the switch: {rows:?}"
+        );
     }
 
     /// A redaction clears the column in the rows already written, leaves the rows,

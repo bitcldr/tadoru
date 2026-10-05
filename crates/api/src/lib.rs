@@ -764,6 +764,8 @@ pub(crate) mod testing {
                 // client column is a test about both columns the switch covers. Without
                 // it, a redaction that left the name behind still passed. Found by review.
                 client_name: Some(String::from("kids-tablet")),
+                // The load balancer that relayed it, the third column of who asked.
+                via: Some(std::net::IpAddr::from([10, 0, 0, 5])),
                 name: Some(name.to_string()),
                 answers: 1,
                 block_origin: blocked.then_some(state::telemetry::Origin::Group),
