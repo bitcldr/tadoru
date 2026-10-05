@@ -497,7 +497,7 @@ apply, and the client does not upgrade. That is harmless, and nothing here detec
 - [x] `Policy::route` sends every name under `resolver.arpa` to the built-in zone, ahead of the
       forwards. A test with a `[[forward]]` for `arpa` to a counting upstream holds that the
       upstream hears nothing.
-- [ ] `node.toml` reads `tls_server_name` and `advertise_encrypted`, with the refusals of the host
+- [x] `node.toml` reads `tls_server_name` and `advertise_encrypted`, with the refusals of the host
       name part. A named test refuses `resolver.arpa`, `Resolver.ARPA` and `x.resolver.arpa`.
       `manual/configuration.md` gains both in the same commit.
 - [ ] `tadoru/src/certificates.rs` reports the three parts of the certificate report. A fixture
@@ -529,7 +529,9 @@ apply, and the client does not upgrade. That is harmless, and nothing here detec
       outside `allow_recursion` gets NODATA over UDP, and no rate limit is charged. A blocklist
       that holds `resolver.arpa` changes no answer. That test runs with each of four cases:
       `advertise_encrypted = false`, no designation, a type other than SVCB, and a client outside
-      the encrypted list.
+      the encrypted list. The same commit removes the sentences that say this build does not answer
+      with the endpoints yet, from `tls_server_name` and `advertise_encrypted` in
+      `crates/config/src/raw.rs`, `crates/config/src/defaults.rs` and `manual/configuration.md`.
 - [ ] The local answer of `tadoru/src/listeners.rs`. Tests: no local record of
       `tls_server_name` gives no designation. So do two A records, one A and one AAAA record, and
       one address with no set. With a local answer of A, a query on the plain address B gets

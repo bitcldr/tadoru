@@ -132,6 +132,8 @@ pub struct Node {
     quic_idle_timeout_seconds: u32,
     quic_max_streams: u32,
     quic_backlog: u32,
+    tls_server_name: Option<dns_proto::Name<'static>>,
+    advertise_encrypted: bool,
     recursion: tadoru_core::Recursion,
     encrypted_recursion: tadoru_core::Recursion,
     rate_bypass: Vec<tadoru_core::IpNet>,
@@ -281,6 +283,19 @@ impl Node {
     /// How many connection attempts wait for the accept loop of a QUIC listener. At least 16.
     pub fn quic_backlog(&self) -> u32 {
         self.quic_backlog
+    }
+
+    /// The host name that this node names as the target of its encrypted endpoints, at
+    /// `_dns.resolver.arpa` (`08-encrypted-transports/08-discovery-of-designated-resolvers.md`).
+    /// `None` where the file names none.
+    pub fn tls_server_name(&self) -> Option<&dns_proto::Name<'static>> {
+        self.tls_server_name.as_ref()
+    }
+
+    /// Whether this node answers `_dns.resolver.arpa` with its encrypted endpoints. It does so
+    /// only where [`Node::tls_server_name`] names a host as well.
+    pub fn advertise_encrypted(&self) -> bool {
+        self.advertise_encrypted
     }
 
     /// Which clients this server resolves for when a query arrives encrypted.
@@ -551,6 +566,10 @@ impl Node {
                 check::in_range(file, "quic_backlog", backlog, Self::QUIC_BACKLOG, "")?
             }
         };
+        let tls_server_name = match raw.tls_server_name {
+            None => defaults.tls_server_name,
+            Some(text) => Some(server_name(file, &text)?),
+        };
         let http_path = match raw.http_path {
             None => defaults.http_path,
             Some(path) => url_path(file, path)?,
@@ -632,6 +651,23 @@ impl Node {
                     ),
                 ));
             }
+        }
+
+        // A host name with no encrypted listener names nothing a client can reach, so the entry
+        // would do nothing.
+        if tls_server_name.is_some()
+            && tls_listen.is_empty()
+            && https_listen.is_empty()
+            && quic_listen.is_empty()
+            && http3_listen.is_empty()
+        {
+            return Err(ConfigError::invalid(
+                file,
+                "tls_server_name",
+                "names a host, and this node has no encrypted listener for a client to reach by \
+                 it. Add an address to tls_listen, https_listen, quic_listen or http3_listen, or \
+                 delete the entry",
+            ));
         }
 
         // An empty list is a decision and a missing line is not, the same rule the two
@@ -813,6 +849,10 @@ impl Node {
             quic_idle_timeout_seconds,
             quic_max_streams,
             quic_backlog,
+            tls_server_name,
+            advertise_encrypted: raw
+                .advertise_encrypted
+                .unwrap_or(defaults.advertise_encrypted),
             recursion,
             encrypted_recursion,
             rate_bypass,
@@ -858,6 +898,10 @@ impl Default for Node {
             // `MAX_IN_FLIGHT` of the TCP listener, so one QUIC client holds what one TCP client does.
             quic_max_streams: 100,
             quic_backlog: 256,
+            // No host name, so no endpoint is named until the operator names one.
+            tls_server_name: None,
+            // A node with a host name and an encrypted listener wants clients to use them.
+            advertise_encrypted: true,
             // Loopback and the private ranges, which is the house and nothing outside it.
             recursion: tadoru_core::Recursion::default(),
             // The same as the plain list. Opening it to a phone outside the house is a decision,
@@ -1075,6 +1119,47 @@ fn listener_addresses(
         addresses.push(address);
     }
     Ok(addresses)
+}
+
+/// `tls_server_name`, checked: a host name of two labels or more, in lower case.
+///
+/// A final dot is refused rather than dropped, because the file writes every other name of this
+/// kind without one, and the entry reads back as it was written. An address and a wildcard are not
+/// host names, and `resolver.arpa` is the name a client asks about, so no endpoint can carry it
+/// (RFC 9462 section 4).
+fn server_name(file: &Path, text: &str) -> Result<dns_proto::Name<'static>, ConfigError> {
+    let refuse = |why: String| ConfigError::invalid(file, "tls_server_name", why);
+    if text.ends_with('.') {
+        return Err(refuse(format!(
+            "{text:?} ends in a dot. Write the host name with no final dot"
+        )));
+    }
+    if text.parse::<IpAddr>().is_ok() {
+        return Err(refuse(format!(
+            "{text:?} is an IP address, and a client looks for a host name here"
+        )));
+    }
+    if text.starts_with("*.") {
+        return Err(refuse(format!(
+            "{text:?} is a wildcard, and a client connects to one host"
+        )));
+    }
+    let lower = text.to_ascii_lowercase();
+    if !crate::certificate::is_host_name(&lower) {
+        return Err(refuse(format!(
+            "{text:?} is not a host name: two labels or more, of letters, digits and hyphens, 1 \
+             to 63 characters each, and no hyphen at either end"
+        )));
+    }
+    let name = dns_proto::Name::from_text(&lower)
+        .ok_or_else(|| refuse(format!("{text:?} is not a name")))?;
+    if zone::under_resolver_arpa(&name) {
+        return Err(refuse(format!(
+            "{text:?} is resolver.arpa or a name under it, which is the name a client asks about \
+             rather than a host it can reach"
+        )));
+    }
+    Ok(name)
 }
 
 /// `http_path`, checked: a path that starts with `/` and holds no `?`, `#` or space, which would
@@ -1379,6 +1464,12 @@ impl From<&Node> for raw::Node {
             quic_idle_timeout_seconds: Some(node.quic_idle_timeout_seconds),
             quic_max_streams: Some(node.quic_max_streams),
             quic_backlog: Some(node.quic_backlog),
+            // Written with no final dot, which is how the file says it.
+            tls_server_name: node
+                .tls_server_name
+                .as_ref()
+                .map(|name| name.to_string().trim_end_matches('.').to_owned()),
+            advertise_encrypted: Some(node.advertise_encrypted),
             encrypted_allow_recursion: Some(
                 node.encrypted_recursion
                     .allowed()
@@ -1460,6 +1551,92 @@ mod tests {
     fn parse(text: &str) -> Result<Node, ConfigError> {
         let raw: raw::Node = toml::from_str(text).expect("the test wrote valid TOML");
         Node::validate(raw, Path::new("node.toml"))
+    }
+
+    /// `tls_server_name` reads a host name in any case, and refuses everything else by name.
+    #[test]
+    fn the_server_name_is_a_host_name() {
+        let tls = "tls_listen = [\"127.0.0.1:853\"]\n\
+                   tls_certificate_file = \"/etc/tadoru/cert.pem\"\n\
+                   tls_private_key_file = \"/etc/tadoru/key.pem\"\n";
+        let node = parse(&format!("{tls}tls_server_name = \"DNS.Example.net\"\n")).unwrap();
+        assert_eq!(
+            node.tls_server_name(),
+            Some(&dns_proto::Name::from_text("dns.example.net").unwrap())
+        );
+        assert!(node.advertise_encrypted());
+        assert_eq!(parse("").unwrap().tls_server_name(), None);
+        assert!(
+            !parse("advertise_encrypted = false")
+                .unwrap()
+                .advertise_encrypted()
+        );
+        for (text, says) in [
+            ("dns.example.net.", "final dot"),
+            ("192.168.1.2", "IP address"),
+            ("2001:db8::1", "IP address"),
+            ("*.example.net", "wildcard"),
+            ("dns", "not a host name"),
+            ("dns_1.example.net", "not a host name"),
+            ("-dns.example.net", "not a host name"),
+            ("", "not a host name"),
+        ] {
+            let refused =
+                parse(&format!("{tls}tls_server_name = {text:?}\n")).expect_err("not a host name");
+            assert_eq!(
+                refused.setting.as_deref(),
+                Some("tls_server_name"),
+                "{text}"
+            );
+            assert!(refused.to_string().contains(says), "{text}: {refused}");
+        }
+    }
+
+    /// `resolver.arpa` and every name under it, in any case, is the name a client asks about,
+    /// and RFC 9462 section 4 forbids it as the target of an endpoint.
+    #[test]
+    fn the_server_name_is_not_under_resolver_arpa() {
+        let tls = "tls_listen = [\"127.0.0.1:853\"]\n\
+                   tls_certificate_file = \"/etc/tadoru/cert.pem\"\n\
+                   tls_private_key_file = \"/etc/tadoru/key.pem\"\n";
+        for text in ["resolver.arpa", "Resolver.ARPA", "x.resolver.arpa"] {
+            let refused = parse(&format!("{tls}tls_server_name = {text:?}\n"))
+                .expect_err("resolver.arpa is not a host");
+            assert_eq!(
+                refused.setting.as_deref(),
+                Some("tls_server_name"),
+                "{text}"
+            );
+            assert!(
+                refused.to_string().contains("resolver.arpa"),
+                "{text}: {refused}"
+            );
+        }
+    }
+
+    /// A host name needs an encrypted listener, and any of the four is one. `http_listen` is not:
+    /// it is plain HTTP.
+    #[test]
+    fn the_server_name_needs_an_encrypted_listener() {
+        let refused =
+            parse("tls_server_name = \"dns.example.net\"\n").expect_err("no encrypted listener");
+        assert_eq!(refused.setting.as_deref(), Some("tls_server_name"));
+        assert!(
+            refused.to_string().contains("no encrypted listener"),
+            "{refused}"
+        );
+        let files = "tls_certificate_file = \"/etc/tadoru/cert.pem\"\n\
+                     tls_private_key_file = \"/etc/tadoru/key.pem\"\n\
+                     tls_server_name = \"dns.example.net\"\n";
+        for listener in [
+            "tls_listen = [\"127.0.0.1:853\"]",
+            "https_listen = [\"127.0.0.1:443\"]",
+            "quic_listen = [\"127.0.0.1:853\"]",
+            "http3_listen = [\"127.0.0.1:443\"]",
+        ] {
+            assert!(parse(&format!("{listener}\n{files}")).is_ok(), "{listener}");
+        }
+        assert!(parse(&format!("http_listen = [\"127.0.0.1:8080\"]\n{files}")).is_err());
     }
 
     /// A missing value and a written-out default take one path, so an empty
