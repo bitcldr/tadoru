@@ -1884,5 +1884,94 @@ mod tests {
                 "another client was refused"
             );
         }
+
+        /// A stream that counts the octets it hands to its reader, so a test knows how far a read got.
+        struct Counting<R> {
+            inner: R,
+            read: Arc<std::sync::atomic::AtomicUsize>,
+        }
+
+        impl<R: AsyncRead + Unpin> AsyncRead for Counting<R> {
+            fn poll_read(
+                mut self: std::pin::Pin<&mut Self>,
+                context: &mut std::task::Context<'_>,
+                buffer: &mut tokio::io::ReadBuf<'_>,
+            ) -> std::task::Poll<io::Result<()>> {
+                let before = buffer.filled().len();
+                let polled = std::pin::Pin::new(&mut self.inner).poll_read(context, buffer);
+                let taken = buffer.filled().len() - before;
+                self.read
+                    .fetch_add(taken, std::sync::atomic::Ordering::SeqCst);
+                polled
+            }
+        }
+
+        /// A revision removes the load balancer while its header is read. The connection task
+        /// waits in the middle of the header when the revision lands, and the header then charges
+        /// nobody and admits nothing, so the connection closes before the first query. An
+        /// in-memory stream that counts what it hands over shows that the task took the first 8
+        /// octets before the revision, with no timing to rely on.
+        #[tokio::test(flavor = "current_thread")]
+        async fn a_revision_during_the_header_read_closes_the_connection() {
+            let service = DnsService::new().with_zones(zones());
+            let running = service.settings();
+            service.reload(
+                1,
+                pipeline::Settings {
+                    rates: tadoru_core::RateLimits::off().with_connections(1),
+                    ..running
+                },
+            );
+            let service = listed(service);
+            let (mut client, server) = tokio::io::duplex(1024);
+            let read = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+            let mut server = Counting {
+                inner: server,
+                read: Arc::clone(&read),
+            };
+            let slots = Arc::new(Semaphore::new(1));
+            let mut admission = Admission::new(
+                pipeline::rate::Permit::uncounted_connection(),
+                Arc::clone(&slots).try_acquire_owned().unwrap(),
+                "tcp",
+            );
+            let reading = service.clone();
+            let task = tokio::spawn(async move {
+                relay(
+                    &mut server,
+                    &mut admission,
+                    &reading,
+                    "127.0.0.1:40000".parse().unwrap(),
+                    tokio::time::Instant::now() + PROXY_HEADER_TIMEOUT,
+                )
+                .await
+            });
+            let header = naming("198.51.100.7");
+            client.write_all(&header[..8]).await.unwrap();
+            // The task takes the 8 octets and waits in the read for the rest of the fixed part.
+            tokio::time::timeout(Duration::from_secs(5), async {
+                while read.load(std::sync::atomic::Ordering::SeqCst) < 8 {
+                    assert!(!task.is_finished(), "the relay ended before the header");
+                    tokio::task::yield_now().await;
+                }
+            })
+            .await
+            .expect("the relay never took the first 8 octets");
+            assert!(!task.is_finished(), "the read did not wait for the header");
+            let running = service.settings();
+            service.reload(
+                2,
+                pipeline::Settings {
+                    proxy_protocol_from: Vec::new(),
+                    ..running
+                },
+            );
+            client.write_all(&header[8..]).await.unwrap();
+            assert_eq!(task.await.unwrap(), None, "the relay was admitted");
+            assert!(
+                service.admits_connection("198.51.100.7".parse().unwrap()),
+                "the revoked relay spent the named client's budget"
+            );
+        }
     }
 }
