@@ -331,6 +331,66 @@ The warning comes again every hour until the file is right.
 certbot names the pair `fullchain.pem` and `privkey.pem`. `cert.pem` holds the leaf alone and
 works too. `chain.pem` holds no leaf, and its key never matches.
 
+## An ACME setting the server will not take
+
+The settings that start with `acme_` are checked when a revision is applied, as every setting is.
+The refusal names `node.toml` and the setting. The old revision keeps serving.
+
+| The refusal says                                   | What to change                                                  |
+| -------------------------------------------------- | --------------------------------------------------------------- |
+| `acme_names` `names a certificate to order, and tls_certificate_file names one to read` | Keep the files or `acme_names`, not both |
+| `acme_terms_agreed` `is not true`                  | Read the terms of the authority, and set it to `true`           |
+| `acme_names` `no encrypted listener would serve it` | Name an address in `tls_listen`, `https_listen`, `quic_listen` or `http3_listen` |
+| `acme_http_listen` `is empty`                      | Name the address for port 80, or set `acme_challenge = "tls-alpn-01"` |
+| `acme_challenge` `is not a challenge`              | Write `"http-01"` or `"tls-alpn-01"`                             |
+| `acme_challenge` `is "tls-alpn-01"`                | Name an address in `tls_listen` or `https_listen`. The check runs over TCP |
+| `is an IP address`                                 | Name a host name. The server orders certificates for names alone |
+| `is a wildcard`                                    | Name each host. A wildcard needs a challenge over DNS, which is not built |
+| `is not a host name`                               | The name. Labels of letters, digits and hyphens                 |
+| `is named twice`                                   | Remove the second entry, in `acme_names`, `acme_contact` or `acme_http_listen` |
+| `one certificate holds 100 at most`                | Split the names across two servers, or remove some              |
+| `acme_directory` `is not "letsencrypt"`            | Write `letsencrypt`, `letsencrypt-staging` or an `https://` URL  |
+| `acme_contact` `is not a mailto: address`          | Write `mailto:` and the address                                 |
+| `acme_http_listen` `is also in`                    | Choose another address or port. One TCP port serves one protocol |
+
+## An ACME order that fails
+
+A failed order leaves the old certificate serving, where there is one. The health report reads
+`renewal_failing`, or `expired` where the old certificate expired, and `problem` says why. The log shows the warning `an ACME order failed`, with
+the same text. The server tries again after 1 hour, then after 2, 4 and so on, up to once a day. A renewal adds its
+random delay of up to an hour to that wait. A
+change of `acme_names`, `acme_directory`, `acme_challenge` or `acme_contact` ends the wait, and the
+server decides again at once. After you fix the router, or `acme_http_listen`, restart the server
+to try again at once.
+
+A refusal of the authority reads `the <step> step failed with <type>: <detail>`. The type is a name
+that RFC 8555 defines, such as `urn:ietf:params:acme:error:connection`. The detail is the text of
+the authority, and it usually names the address it tried.
+
+| The type ends in        | What it means, and what to do                                                    |
+| ----------------------- | -------------------------------------------------------------------------------- |
+| `connection`            | The authority did not reach the server. Forward port 80, or 443 for `tls-alpn-01`, to this server, and open the firewall |
+| `unauthorized`          | Another server answered the check. The forward or the name points somewhere else, such as a reverse proxy on port 80 |
+| `dns`                   | The name did not resolve at the authority. Check the public record of the name   |
+| `caa`                   | A CAA record of the domain does not allow this authority. Add the authority to it, or remove the record |
+| `tls`                   | The `tls-alpn-01` handshake failed. Port 443 reaches another server              |
+| `rejectedIdentifier`    | The authority does not issue for this name, such as a name under `.local`        |
+| `rateLimited`           | A limit of the authority. The server waits for the time the authority names, where that is longer than its own wait, up to 7 days |
+
+Other failures name what went wrong on the way:
+
+| The problem says                                   | What to do                                                       |
+| -------------------------------------------------- | ---------------------------------------------------------------- |
+| `the authority could not be reached`               | Check the network of the server, and that the directory URL is right |
+| `requires external account binding`                | The authority needs a key from you, which the server does not support. Use another authority |
+| `the order took longer than 10 minutes`            | The authority did not finish. The next attempt starts over      |
+| `the store failed`                                 | The server failed to write `pki/acme/`. Check the disk and the owner of the state root |
+
+The health report can also stay at `waiting_for_acme` with no warning in the log. Then the server
+does not trust its clock yet, and it orders nothing until it does, because a wrong clock reads
+every certificate as expired. The clock entry of the health report says why. The server looks at
+the clock again every minute.
+
 ## An HTTP error from DNS over HTTPS
 
 A DoH request that the server cannot answer gets an HTTP status other than 200, and no DNS
