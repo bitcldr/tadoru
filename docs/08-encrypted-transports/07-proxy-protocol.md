@@ -570,7 +570,7 @@ judged as itself.
       `http_client_header`. The stream with the old header gets a reset. The stream with the new
       header then reaches `handle` and gets a reset too. A second revision restores the trust
       during the drain, and a third stream still gets a reset.
-- [ ] `admit` and `close`. Unit tests: many tasks call `admit` while one calls `close`. Each
+- [x] `admit` and `close`. Unit tests: many tasks call `admit` while one calls `close`. Each
       admitted deadline is at or before the value that `close` returns, and every `admit` after
       `close` returns `None`. A revision shortens the deadline from 3000 to 1000 milliseconds, and
       a query admitted before it keeps 3000. A second query admitted after it does not lower
