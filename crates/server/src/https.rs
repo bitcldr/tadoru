@@ -1453,6 +1453,98 @@ mod tests {
         (client, served, slots)
     }
 
+    /// Serve one in-memory connection from `127.0.0.1`, trusting `trust` in the listener and in
+    /// the policy, on `doh.sock` where `on_socket` holds. Hands back the peer's end.
+    fn serve_trusting(
+        service: DnsService,
+        trust: &[&str],
+        on_socket: bool,
+    ) -> tokio::io::DuplexStream {
+        let trust: Vec<tadoru_core::IpNet> = trust
+            .iter()
+            .map(|text| tadoru_core::IpNet::parse(text).unwrap())
+            .collect();
+        let service = trusting(service, &trust);
+        let peer = Peer {
+            client: "127.0.0.1:53535".parse().unwrap(),
+            arrived_on: "127.0.0.1:443".parse().unwrap(),
+            proxy_only: on_socket,
+            on_socket,
+        };
+        let slots = Arc::new(tokio::sync::Semaphore::new(1));
+        let admission = Admission::new(
+            pipeline::rate::Permit::uncounted_connection(),
+            slots.try_acquire_owned().unwrap(),
+            "https",
+        );
+        let http = Arc::new(ArcSwap::from_pointee(
+            Http::new(String::from("/dns-query"), "X-Forwarded-For", trust).unwrap(),
+        ));
+        let (client, server) = tokio::io::duplex(64 * 1024);
+        tokio::spawn(serve_http(server, admission, peer, http, service, 1232));
+        client
+    }
+
+    /// The HEADERS of a POST of the test query on stream 1, which leaves the body to come.
+    fn paused_post(extra: &[(&str, &str)]) -> Vec<u8> {
+        let mut fields = vec![("content-type", "application/dns-message")];
+        fields.extend_from_slice(extra);
+        raw_headers(1, "POST", "/dns-query", &fields, false)
+    }
+
+    /// The body of that POST, which ends the stream.
+    fn the_body() -> Vec<u8> {
+        frame(0, 0x1, 1, &query())
+    }
+
+    /// Put `change` in force on `service`, as a revision does.
+    fn revise(service: &DnsService, change: impl FnOnce(&mut pipeline::Settings)) {
+        let mut settings = service.settings();
+        change(&mut settings);
+        service.reload(2, settings);
+    }
+
+    /// Send a POST that pauses in its body, apply `change` while it waits, and send the body.
+    /// Answers whether the stream got a reset with `REFUSED_STREAM` rather than an answer.
+    async fn reset_after(
+        client: tokio::io::DuplexStream,
+        service: &DnsService,
+        extra: &[(&str, &str)],
+        change: impl FnOnce(&mut pipeline::Settings),
+    ) -> bool {
+        let mut peer = RawPeer::open(client).await;
+        peer.send(&paused_post(extra)).await;
+        // The server reads the head and waits in the body.
+        tokio::time::sleep(Duration::from_millis(100)).await;
+        revise(service, change);
+        peer.send(&the_body()).await;
+        loop {
+            match peer.next().await {
+                Some((3, _, 1)) => return peer.1 == Some(REFUSED_STREAM),
+                Some((1, _, 1)) => return false,
+                Some(_) => {}
+                None => return false,
+            }
+        }
+    }
+
+    /// A paused POST from a sender that the listener does not trust, then a revision adds the
+    /// sender to `http_trust`. The transport answered it as the sender's own and read no header,
+    /// so the policy refuses the request with a reset, without a header and with one
+    /// (`08-encrypted-transports/07-proxy-protocol.md`).
+    #[tokio::test]
+    async fn a_sender_trusted_after_its_request_started_gets_a_reset() {
+        for extra in [&[][..], &[("x-forwarded-for", "192.0.2.9")][..]] {
+            let service = service();
+            let client = serve_trusting(service.clone(), &[], false);
+            let trusted = reset_after(client, &service, extra, |settings| {
+                settings.http_trust = vec![tadoru_core::IpNet::parse("127.0.0.1").unwrap()];
+            })
+            .await;
+            assert!(trusted, "the request was answered, header {extra:?}");
+        }
+    }
+
     /// A peer that reads every answer and never acknowledges the shutdown PING is dropped at the
     /// bound, 10 seconds after the idle shutdown started, and the connection's permit returns.
     #[tokio::test(start_paused = true)]
