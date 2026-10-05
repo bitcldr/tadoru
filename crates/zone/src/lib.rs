@@ -514,6 +514,24 @@ pub fn under_localhost(name: &Name<'_>) -> bool {
         .is_some_and(|label| label.eq_ignore_ascii_case(b"localhost"))
 }
 
+/// Whether this name is `resolver.arpa` or a name under it.
+///
+/// The last two labels, for the reason [`under_localhost`] reads the last one. The query path asks
+/// this for every question, ahead of the forwards, because RFC 9462 section 6.1 keeps these names
+/// on this server even where a `[[forward]]` for `arpa` covers them
+/// (`08-encrypted-transports/08-discovery-of-designated-resolvers.md`).
+pub fn under_resolver_arpa(name: &Name<'_>) -> bool {
+    let count = name.label_count();
+    let mut last = name.labels().skip(count.saturating_sub(2));
+    count >= 2
+        && last
+            .next()
+            .is_some_and(|label| label.eq_ignore_ascii_case(b"resolver"))
+        && last
+            .next()
+            .is_some_and(|label| label.eq_ignore_ascii_case(b"arpa"))
+}
+
 /// The same key, owned, for the map to hold.
 fn key_of(name: &Name<'_>) -> Vec<u8> {
     let mut buffer = [0u8; KEY];
@@ -2343,6 +2361,24 @@ files   IN CNAME nas
                 Found::Missing,
                 "{outside} is not under localhost"
             );
+        }
+    }
+
+    /// `resolver.arpa` and every name under it, in any case, and no other name.
+    #[test]
+    fn under_resolver_arpa_reads_the_last_two_labels() {
+        for text in ["resolver.arpa", "_dns.resolver.arpa", "a.b.RESOLVER.Arpa"] {
+            assert!(under_resolver_arpa(&name(text)), "{text}");
+        }
+        for text in [
+            ".",
+            "arpa",
+            "resolver",
+            "xresolver.arpa",
+            "resolver.arpa.example",
+            "home.arpa",
+        ] {
+            assert!(!under_resolver_arpa(&name(text)), "{text}");
         }
     }
 
