@@ -134,6 +134,10 @@ ring = { version = "0.17", default-features = false, features = ["alloc"] }
 # no DER itself, and rcgen already brings this reader into the lock (ADR-061,
 # `08-encrypted-transports/01-dot.md`). No feature: the server reads a field and verifies nothing.
 x509-parser = { version = "0.18", default-features = false }
+# Whether the DoT certificate holds the host name and each address that discovery names
+# (`08-encrypted-transports/08-discovery-of-designated-resolvers.md`). The version `rustls` locks,
+# so the build holds one. No crypto feature: the report reads names and verifies no signature.
+webpki = { package = "rustls-webpki", version = "0.103", default-features = false, features = ["alloc"] }
 # A certificate for the tests of that fetch, which need a server they can trust. Development
 # only.
 rcgen = "0.14"

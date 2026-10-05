@@ -161,7 +161,8 @@ pub struct Health {
 /// zones of the node give `tls_server_name`. A dashboard alerts on `ok` going false.
 #[derive(Debug, Serialize, utoipa::ToSchema)]
 pub struct DiscoveryHealth {
-    /// Whether `problems` is empty.
+    /// Whether `problems` is empty and a certificate serves. The answer names no listener while
+    /// no certificate serves, such as before the first ACME order finishes.
     pub ok: bool,
     /// `tls_server_name`.
     pub name: String,
@@ -174,6 +175,42 @@ pub struct DiscoveryHealth {
     /// where every encrypted listener on a plain address is named.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub problems: Vec<String>,
+    /// What the certificate that serves gives a client that moves. Absent while no certificate
+    /// serves. None of it changes `ok`: a certificate that holds the address and not the name is
+    /// correct for a client that found the server by its address.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub certificate: Option<DiscoveryCertificate>,
+}
+
+/// The three parts of the certificate report of discovery.
+#[derive(Debug, Serialize, utoipa::ToSchema)]
+pub struct DiscoveryCertificate {
+    /// Whether the certificate holds `name`, which a client set up with the name by hand checks.
+    pub valid_for_name: bool,
+    /// Each plain address with encrypted listeners beside it, and whether the local zones give
+    /// `name` that address.
+    pub answered: Vec<DiscoveryAnswered>,
+    /// Each plain address, and what a client that asks there can do: `verified` where the answer
+    /// names the encrypted listeners at the address and the certificate holds the address,
+    /// `opportunistic` where the answer names a DoT or DoQ listener there and the certificate does
+    /// not hold the address, and `none` otherwise. DoH has no opportunistic profile. A public certificate
+    /// on a private address reads `opportunistic`, which is the common case at home.
+    pub addresses: Vec<DiscoveryUpgrade>,
+}
+
+/// One plain address with encrypted listeners, and whether the local zones give the name it.
+#[derive(Debug, Serialize, utoipa::ToSchema)]
+pub struct DiscoveryAnswered {
+    pub address: String,
+    pub answers: bool,
+}
+
+/// One plain address, and what a client that found the server by it can do.
+#[derive(Debug, Serialize, utoipa::ToSchema)]
+pub struct DiscoveryUpgrade {
+    pub address: String,
+    /// `verified`, `opportunistic` or `none`.
+    pub upgrade: String,
 }
 
 /// One certificate that the encrypted listeners serve, or wait for.
@@ -506,11 +543,30 @@ fn discovery_health(report: &tadoru_core::DiscoveryReport) -> Option<DiscoveryHe
             .collect::<Vec<_>>()
     };
     Some(DiscoveryHealth {
-        ok: report.problems.is_empty(),
+        ok: report.problems.is_empty() && report.certificate.is_some(),
         name: report.name.clone()?,
         local_answer: strings(&report.local_answer),
         sets: strings(&report.sets),
         problems: report.problems.clone(),
+        certificate: report.certificate.as_ref().map(|fit| DiscoveryCertificate {
+            valid_for_name: fit.for_name,
+            answered: fit
+                .answered
+                .iter()
+                .map(|(address, answers)| DiscoveryAnswered {
+                    address: address.to_string(),
+                    answers: *answers,
+                })
+                .collect(),
+            addresses: fit
+                .upgrades
+                .iter()
+                .map(|(address, upgrade)| DiscoveryUpgrade {
+                    address: address.to_string(),
+                    upgrade: String::from(upgrade.word()),
+                })
+                .collect(),
+        }),
     })
 }
 
@@ -4980,8 +5036,8 @@ mod tests {
     /// The DNSSEC part of the health answer names each route once, and it says nothing where every
     /// route answered with the signatures.
     ///
-    /// The `discovery` object is absent where the node names no host, says `ok` with no
-    /// `problems` where every listener is named, and names each problem otherwise.
+    /// The `discovery` object is absent where the node names no host. It says `ok` where every
+    /// listener is named and a certificate serves, and names each problem otherwise.
     #[test]
     fn the_discovery_health_names_its_problems() {
         assert!(discovery_health(&tadoru_core::DiscoveryReport::default()).is_none());
@@ -4991,23 +5047,45 @@ mod tests {
             local_answer: vec![address],
             sets: vec![address],
             problems: Vec::new(),
+            ..tadoru_core::DiscoveryReport::default()
         };
         assert_eq!(
             serde_json::to_value(discovery_health(&named)).expect("a value"),
             serde_json::json!({
-                "ok": true,
+                "ok": false,
                 "name": "dns.home.arpa",
                 "local_answer": ["192.168.1.2"],
                 "sets": ["192.168.1.2"],
-            })
+            }),
+            "no certificate serves"
         );
         let none = tadoru_core::DiscoveryReport {
             sets: Vec::new(),
             problems: vec![String::from(
                 "the local zones answer dns.home.arpa with no address",
             )],
-            ..named
+            ..named.clone()
         };
+        let fitted = tadoru_core::DiscoveryReport {
+            certificate: Some(tadoru_core::CertificateFit {
+                for_name: false,
+                answered: vec![(address, true)],
+                upgrades: vec![(address, tadoru_core::Upgrade::Opportunistic)],
+            }),
+            ..named.clone()
+        };
+        assert_eq!(
+            serde_json::to_value(discovery_health(&fitted)).expect("a value")["ok"],
+            true
+        );
+        assert_eq!(
+            serde_json::to_value(discovery_health(&fitted)).expect("a value")["certificate"],
+            serde_json::json!({
+                "valid_for_name": false,
+                "answered": [{"address": "192.168.1.2", "answers": true}],
+                "addresses": [{"address": "192.168.1.2", "upgrade": "opportunistic"}],
+            })
+        );
         let body = serde_json::to_value(discovery_health(&none)).expect("a value");
         assert_eq!(body["ok"], false);
         assert_eq!(body["sets"], serde_json::json!([]));

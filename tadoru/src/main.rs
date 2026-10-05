@@ -632,7 +632,6 @@ fn start(args: &Args) -> Result<(), Box<dyn std::error::Error>> {
         signatures: Arc::clone(&signatures),
         runtime: runtime.handle().clone(),
         renewal: renewal::Renewal::new(&roots.state.path),
-        discovery: Arc::default(),
     });
 
     // Finish what the last run left half done, before anything else writes.
@@ -918,7 +917,7 @@ fn start(args: &Args) -> Result<(), Box<dyn std::error::Error>> {
             lifted: &lifted,
             anchors: &anchor_report,
             certificates: listeners.certificate_report(),
-            discovery: Arc::clone(&reload.discovery),
+            discovery: listeners.discovery_report(),
         },
         &roots.runtime.path,
         stopping,
@@ -1633,9 +1632,6 @@ struct Reload {
     metrics: std::sync::OnceLock<SocketAddr>,
     /// The ACME renewal task, which each commit wakes.
     renewal: renewal::Renewal,
-    /// The discovery part of the health report, which each commit writes
-    /// (`08-encrypted-transports/08-discovery-of-designated-resolvers.md`).
-    discovery: Arc<arc_swap::ArcSwap<tadoru_core::DiscoveryReport>>,
 }
 
 impl Reload {
@@ -1714,10 +1710,6 @@ impl Reload {
     fn commit(&self, snapshot: &config::Snapshot) {
         let settings = &snapshot.server;
 
-        // What the health report says about discovery, for the revision this commit serves.
-        self.discovery
-            .store(Arc::new(designation::built(snapshot).1));
-
         // The log's privacy first, before anything else reads the new generation. A query
         // that started under the old policy carries what that policy allowed, and it can
         // finish at any moment during this function. The writer is the last thing before the
@@ -1765,6 +1757,10 @@ impl Reload {
         // list until the abort below, which is the operator asking for both. Review raised it, and
         // this is the order that protects the direction worth protecting.
         self.listeners.commit(snapshot, &self.service);
+        // What the health report says about discovery, for the revision this commit serves. The
+        // listener set adds what the certificate that serves gives it.
+        self.listeners
+            .publish_discovery(designation::built(snapshot).1);
         // After the listeners, so the slots of an ACME source exist to serve the stored
         // certificate in, and the task wakes to the new revision.
         self.renewal.after_commit(&self.listeners, &snapshot.node);
@@ -2608,7 +2604,6 @@ mod tests {
             signatures: Arc::default(),
             runtime: runtime.handle().clone(),
             renewal: renewal::Renewal::new(config_root),
-            discovery: Arc::default(),
         }
     }
 
