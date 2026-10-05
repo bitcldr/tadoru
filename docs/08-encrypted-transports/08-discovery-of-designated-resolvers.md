@@ -449,7 +449,9 @@ Condition 4 holds the TargetName that the client looks up later. That lookup goe
 blocking test before the zone lookup, so a group that blocks the name gets no listener address.
 The disable switch and the bypass subnets apply as for any other question.
 
-Two kinds of record drop from the set for one client. The test reads `QueryContext::origin()`:
+Two kinds of record drop from the set for one client. The test reads `QueryContext::client_ip()`,
+the address the query is answered for, which is the client that follows the records. The plan named
+`QueryContext::origin()`, which does not exist:
 
 - Where the address is in `http_trust`, the DoH records drop. Feature 02 wants a client header
   from that sender, and a standard DoH client sends none.
@@ -554,7 +556,7 @@ apply, and the client does not upgrade. That is harmless, and nothing here detec
 - [x] A test with the plain addresses A and B and a local answer of A. A client asks on A,
       follows the records, looks up the TargetName, and connects to A. It keeps its group, its
       blocking and its DNS.
-- [ ] Condition 4 and the dropped records. Tests: a group that blocks `tls_server_name` gets
+- [x] Condition 4 and the dropped records. Tests: a group that blocks `tls_server_name` gets
       NODATA, and another group gets the set. A rule that blocks the AAAA type alone gives
       NODATA, and so does a rule for the A type alone. A blocklist refresh that adds the name
       changes the next answer. A source in `http_trust` gets the DoT record and no DoH record.

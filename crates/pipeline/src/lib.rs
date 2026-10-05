@@ -2824,9 +2824,26 @@ impl DnsService {
         // (`08-encrypted-transports/08-discovery-of-designated-resolvers.md`). A client outside
         // the recursion list never reaches here: the gate above sends it to the zone.
         if zone::under_resolver_arpa(&question.name) {
+            // The row says what the blocking test of the TargetName met, as for any other
+            // question: the switch, the bypass subnets and the group come before the lists.
+            let standing = if self.switch_is_off() {
+                state::telemetry::Policy::Disabled
+            } else if policy
+                .settings
+                .blocking
+                .bypass
+                .iter()
+                .any(|net| net.contains(ctx.client_ip()))
+            {
+                state::telemetry::Policy::Bypassed
+            } else if !asker.group.blocking {
+                state::telemetry::Policy::GroupOff
+            } else {
+                state::telemetry::Policy::Applied
+            };
             return (
-                designated(question, ctx, policy),
-                state::telemetry::Policy::Applied,
+                self.designated(question, ctx, policy, asker.group, held),
+                standing,
             );
         }
 
@@ -3338,6 +3355,97 @@ impl DnsService {
             // way it would have without any list.
             None => (None, state::telemetry::Policy::Applied),
         }
+    }
+
+    /// The answer at `_dns.resolver.arpa` that names the encrypted endpoints of this node, or
+    /// `None` where the built-in zone answers NODATA instead.
+    ///
+    /// Four conditions, beside the recursion gate that the caller already passed
+    /// (`08-encrypted-transports/08-discovery-of-designated-resolvers.md`):
+    ///
+    /// 1. The question is `_dns.resolver.arpa` of type SVCB, in class IN, which the caller holds.
+    /// 2. The settings hold a designation with a set for the address the query arrived on.
+    /// 3. The client is inside `encrypted_allow_recursion`. A client that the encrypted listeners
+    ///    refuse loses its DNS after it follows the records.
+    /// 4. The blocking test lets the TargetName through for this client, for type A and for type
+    ///    AAAA. The client looks up both later (RFC 9460 section 7.3), and that lookup meets the
+    ///    test before the zone does, so a group that blocks either type would get no listener
+    ///    address. The test runs per query, so a blocklist refresh reaches the next answer. The
+    ///    switch and the bypass subnets apply as for any other question.
+    ///
+    /// Two kinds of record then drop for one client, read by the address it is answered for. A
+    /// client in `http_trust` loses the DoH records, because the DoH listener wants a client header
+    /// from it, and a standard DoH client sends none. A client in `proxy_protocol_from` loses every
+    /// record, because every listener wants a PROXY header from it. A set with no record left is
+    /// NODATA.
+    fn designated<'a>(
+        &self,
+        question: &Question<'_>,
+        ctx: &QueryContext,
+        policy: &Arc<Policy>,
+        group: &Group,
+        held: &blocklist::Sources,
+    ) -> Option<Answer<'a>> {
+        if question.qtype != RecordType::SVCB
+            || Name::from_text("_dns.resolver.arpa")? != question.name
+        {
+            return None;
+        }
+        let settings = &policy.settings;
+        let set = settings
+            .designation
+            .as_ref()?
+            .for_address(ctx.arrived_on.ip())?;
+        let client = ctx.client_ip().to_canonical();
+        if !settings.encrypted_recursion.allows(client) {
+            return None;
+        }
+        // No certificate serves yet, so a client that moved would fail its handshake.
+        if settings
+            .certificate_serves
+            .as_ref()
+            .is_some_and(|serves| !serves.load(std::sync::atomic::Ordering::Acquire))
+        {
+            return None;
+        }
+        let target = &set.additional().name;
+        if !self.switch_is_off() {
+            for qtype in [RecordType::A, RecordType::AAAA] {
+                let lookup = Question {
+                    name: target.clone(),
+                    qtype,
+                    qclass: Class::IN,
+                };
+                if self
+                    .blocked(&lookup, client, group, policy, held, false)
+                    .0
+                    .is_some()
+                {
+                    return None;
+                }
+            }
+        }
+        let listed =
+            |ranges: &[tadoru_core::IpNet]| ranges.iter().any(|range| range.contains(client));
+        if listed(&settings.proxy_protocol_from) {
+            return None;
+        }
+        let without_doh = listed(&settings.http_trust);
+        let records: Vec<Record<'a>> = set
+            .records()
+            .iter()
+            .filter(|(endpoint, _)| !(without_doh && *endpoint == designation::Endpoint::Doh))
+            .map(|(_, record)| record.clone())
+            .collect();
+        if records.is_empty() {
+            return None;
+        }
+        let mut answer = Answer::code(Rcode::NOERROR);
+        answer.records = records;
+        answer.additionals = vec![set.additional().clone()];
+        // This server serves `resolver.arpa` as a local zone, so the claim is true.
+        answer.authoritative = true;
+        Some(answer)
     }
 
     /// The second blocking test: the names inside the answer rather than the name in the question.
@@ -6138,52 +6246,6 @@ struct Answer<'a> {
     /// Empty for nearly every answer, so it costs no allocation there. Each code is pushed where
     /// the fact that causes it is known, and `handle` writes the list into the OPT record.
     extended: Vec<ExtendedError<'static>>,
-}
-
-/// The answer at `_dns.resolver.arpa` that names the encrypted endpoints of this node, or `None`
-/// where the built-in zone answers NODATA instead.
-///
-/// Three conditions, beside the recursion gate that the caller already passed. The question is
-/// `_dns.resolver.arpa` of type SVCB, in class IN, which the caller already holds. The settings
-/// hold a designation with a set for the address the query arrived on. And the client is inside
-/// `encrypted_allow_recursion`, because a client that the encrypted listeners refuse loses its DNS
-/// after it follows the records (`08-encrypted-transports/08-discovery-of-designated-resolvers.md`).
-fn designated<'a>(
-    question: &Question<'_>,
-    ctx: &QueryContext,
-    policy: &Policy,
-) -> Option<Answer<'a>> {
-    if question.qtype != RecordType::SVCB || Name::from_text("_dns.resolver.arpa")? != question.name
-    {
-        return None;
-    }
-    let set = policy
-        .settings
-        .designation
-        .as_ref()?
-        .for_address(ctx.arrived_on.ip())?;
-    if !policy.settings.encrypted_recursion.allows(ctx.client_ip()) {
-        return None;
-    }
-    // No certificate serves yet, so a client that moved would fail its handshake.
-    if policy
-        .settings
-        .certificate_serves
-        .as_ref()
-        .is_some_and(|serves| !serves.load(std::sync::atomic::Ordering::Acquire))
-    {
-        return None;
-    }
-    let mut answer = Answer::code(Rcode::NOERROR);
-    answer.records = set
-        .records()
-        .iter()
-        .map(|(_, record)| record.clone())
-        .collect();
-    answer.additionals = vec![set.additional().clone()];
-    // This server serves `resolver.arpa` as a local zone, so the claim is true.
-    answer.authoritative = true;
-    Some(answer)
 }
 
 /// What a blocked answer tells the query log.
@@ -10233,6 +10295,186 @@ mod tests {
         assert_eq!(
             unblocked.answers[0].rdata,
             RData::A([203, 0, 113, 7].into())
+        );
+    }
+
+    /// The transports of the records `message` answers with.
+    fn alpns(message: &Message<'_>) -> Vec<Vec<u8>> {
+        message
+            .answers
+            .iter()
+            .map(|record| {
+                let RData::Unknown(data) = &record.rdata else {
+                    panic!("an SVCB record");
+                };
+                let read = dns_proto::ServiceBinding::parse(data.data()).unwrap();
+                match &read.params()[0] {
+                    dns_proto::SvcParam::Alpn(ids) => ids[0].to_vec(),
+                    other => panic!("alpn first: {other:?}"),
+                }
+            })
+            .collect()
+    }
+
+    /// A discovery query is logged with the policy the blocking test of its TargetName met: the
+    /// switch off reads `disabled`, a client in the bypass list reads `bypassed`, and the rest read
+    /// `applied`.
+    #[tokio::test]
+    async fn a_discovery_row_names_the_policy_it_met() {
+        let dir = tempfile::tempdir().unwrap();
+        let telemetry = query_log(dir.path());
+        let switch = Arc::new(ArcSwap::from_pointee(tadoru_core::Switch::OffUntilRestart));
+        let service = designating(
+            blocking(&["ads.example.com"], &[], &[], &["192.0.2.9"])
+                .with_switch(Arc::clone(&switch))
+                .with_query_log(telemetry.log.clone()),
+        );
+        let query = query_for(DESIGNATION, RecordType::SVCB);
+        answer_from(&service, &query).await;
+        switch.store(Arc::new(tadoru_core::Switch::On));
+        answer_from(&service, &query).await;
+        answer_as(&service, &query, "192.0.2.9").await;
+        // Newest first.
+        let rows = wait_for_rows(&telemetry.store, 3);
+        let policies: Vec<_> = rows.iter().map(|row| row.policy).collect();
+        assert_eq!(
+            policies,
+            [
+                state::telemetry::Policy::Bypassed,
+                state::telemetry::Policy::Applied,
+                state::telemetry::Policy::Disabled,
+            ]
+        );
+    }
+
+    /// A group that blocks the TargetName gets NODATA, and another group gets the set.
+    #[tokio::test]
+    async fn a_group_that_blocks_the_target_gets_nodata() {
+        let service = designating(grouped(&["dns.example.net"], &[], |key| {
+            vec![Group {
+                name: group("kids"),
+                sources: vec![key],
+                ..Group::default()
+            }]
+        }));
+        let query = query_for(DESIGNATION, RecordType::SVCB);
+        assert_nodata(&answer_as(&service, &query, "192.0.2.10").await, "kids");
+        assert_eq!(
+            answer_as(&service, &query, "192.0.2.1").await.answers.len(),
+            2
+        );
+    }
+
+    /// A rule that blocks the TargetName for AAAA alone gives NODATA, and so does one for A alone,
+    /// because the client looks up both.
+    #[tokio::test]
+    async fn a_rule_for_one_address_type_of_the_target_gives_nodata() {
+        for qtype in [RecordType::AAAA, RecordType::A] {
+            let kids = group("kids");
+            let service = designating(grouped(&[], &[], |_| {
+                let mut only = rule(r"^dns\.example\.net$", blocklist::Action::Block);
+                only.qtype = Some(vec![qtype]);
+                vec![Group {
+                    name: kids.clone(),
+                    patterns: patterns_of(&[only], &kids),
+                    ..Group::default()
+                }]
+            }));
+            let answer = answer_as(
+                &service,
+                &query_for(DESIGNATION, RecordType::SVCB),
+                "192.0.2.10",
+            )
+            .await;
+            assert_nodata(&answer, &format!("a rule for {qtype}"));
+        }
+    }
+
+    /// A blocklist refresh that adds the TargetName changes the next answer.
+    #[tokio::test]
+    async fn a_refresh_that_adds_the_target_changes_the_next_answer() {
+        let id = blocklist::SourceId::new("ours").unwrap();
+        let inputs = blocklist::Checksum::new([7u8; 32]);
+        let compiled = |names: &[&str]| {
+            let (rules, counts) = rules_of(names, &[]);
+            Arc::new(
+                blocklist::Sources::empty().with(Arc::new(blocklist::Compiled {
+                    id: id.clone(),
+                    rules,
+                    scope: blocklist::Exceptions::Source,
+                    counts,
+                    inputs,
+                })),
+            )
+        };
+        let held = Arc::new(ArcSwap::new(compiled(&["ads.example"])));
+        let service = service().with_sources(Arc::clone(&held));
+        service.reload(
+            1,
+            Settings {
+                groups: Arc::new(Groups::new(
+                    Group {
+                        sources: vec![blocklist::SourceKey::new(id.clone(), inputs)],
+                        ..Group::default()
+                    },
+                    Vec::new(),
+                )),
+                ..settings()
+            },
+        );
+        let service = designating(service);
+        let query = query_for(DESIGNATION, RecordType::SVCB);
+        assert_eq!(answer_from(&service, &query).await.answers.len(), 2);
+        held.store(compiled(&["ads.example", "dns.example.net"]));
+        assert_nodata(&answer_from(&service, &query).await, "after the refresh");
+    }
+
+    /// A client in `http_trust` gets the DoT record and no DoH record. A client in
+    /// `proxy_protocol_from` gets NODATA, because every listener wants a PROXY header from it.
+    #[tokio::test]
+    async fn a_relay_loses_the_records_it_cannot_follow() {
+        let service = designating(service());
+        service.reload(
+            3,
+            Settings {
+                http_trust: vec![tadoru_core::IpNet::parse("192.0.2.1").unwrap()],
+                ..settings_of(&service)
+            },
+        );
+        let query = query_for(DESIGNATION, RecordType::SVCB);
+        assert_eq!(
+            alpns(&answer_from(&service, &query).await),
+            [b"dot".to_vec()]
+        );
+        assert_eq!(
+            alpns(&answer_as(&service, &query, "192.0.2.2").await),
+            [b"dot".to_vec(), b"h2".to_vec()]
+        );
+
+        // A load balancer at 192.0.2.40 names a client that is itself in the list.
+        service.reload(
+            4,
+            Settings {
+                http_trust: Vec::new(),
+                proxy_protocol_from: vec![tadoru_core::IpNet::parse("192.0.2.0/24").unwrap()],
+                ..settings_of(&service)
+            },
+        );
+        let ctx = QueryContext {
+            client: "192.0.2.40:4000".parse().unwrap(),
+            relays: Relays::Ip {
+                proxy_header: true,
+                http: None,
+            },
+            ..context(Transport::Udp)
+        }
+        .with_client_address("192.0.2.41".parse().unwrap())
+        .unwrap();
+        let mut out = Vec::new();
+        service.handle(&query, ctx, &mut out).await;
+        assert_nodata(
+            &Message::parse(&out).unwrap(),
+            "a client in proxy_protocol_from",
         );
     }
 
