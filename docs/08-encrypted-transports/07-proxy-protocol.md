@@ -161,9 +161,11 @@ entry. It goes in `node.toml` because it names neighbours of this machine, as `e
 | `proxy_protocol_from` | `[]`    | Sources that must send a PROXY header, on every DNS listener    |
 
 The list goes through `client_ranges` and `check::not_a_mapped_client`, the same as every list of
-client rules. It holds 64 entries at most. A `/0` entry is refused, because it lets every client
-on the internet choose its own address. The list changes with a revision, and a transport reads
-it for each connection and for each datagram from the published snapshot. `DnsService` gains
+client rules. It holds 64 entries at most. Entries that together hold every address of a family
+are refused, because they let every client on the internet choose its own address. A `/0` entry is
+the plain case, and `0.0.0.0/1` with `128.0.0.0/1` is the same list written another way. The list
+changes with a revision, and a transport reads it for each connection and for each datagram from
+the published snapshot. `DnsService` gains
 `expects_proxy_header(peer)` for that, beside `admit_connection`.
 
 A revision can change the list while a connection is open, and `listeners.rs` keeps a connection
@@ -520,9 +522,9 @@ judged as itself.
       input. The CI smoke fuzz, the nightly job, `AGENTS.md` and
       `01-wire-format-and-transports/08-fuzzing.md` gain the target.
 - [x] `crates/server/tests/regressions.rs` replays `fuzz/regressions/proxy_header/`.
-- [ ] `proxy_protocol_from` in `node.toml`, with the 64-entry bound, the mapped-address check and
-      the `/0` refusal. A test holds each refusal. `manual/configuration.md` gains the row in the
-      same commit.
+- [x] `proxy_protocol_from` in `node.toml`, with the 64-entry bound, the mapped-address check and
+      the refusal of entries that hold every address of a family. A test holds each refusal.
+      `manual/configuration.md` gains the row in the same commit.
 - [ ] `DnsService::expects_proxy_header`, read from the published snapshot. A test holds that a
       revision that adds a source changes the next connection.
 - [ ] `QueryContext::client_address` and `QueryContext::origin`. Every per-client rule reads

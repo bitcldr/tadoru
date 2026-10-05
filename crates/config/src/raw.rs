@@ -133,6 +133,12 @@ pub struct Node {
     /// `"trusted"`. A resolver in front of this one, whose own clients the option names. An
     /// address or a subnet per entry, up to 64, and empty by default.
     pub ecs_trust: Option<Vec<String>>,
+    /// Load balancers that put a PROXY protocol header in front of what they relay, to name the
+    /// client behind them. A source in the list must send the header on every DNS listener, and a
+    /// source outside it never has one read. An address or a subnet per entry, up to 64, and empty
+    /// by default. Entries that together hold every address of a family, such as `0.0.0.0/0`, are
+    /// refused.
+    pub proxy_protocol_from: Option<Vec<String>>,
     /// Where Prometheus reads, as one address, or an empty string to turn it off. The
     /// default is `127.0.0.1:9153`. Turning it on takes effect at once, and an address
     /// that cannot be bound is logged rather than refused: the revision still stands.

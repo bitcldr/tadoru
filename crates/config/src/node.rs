@@ -136,6 +136,7 @@ pub struct Node {
     encrypted_recursion: tadoru_core::Recursion,
     rate_bypass: Vec<tadoru_core::IpNet>,
     ecs_trust: Vec<tadoru_core::IpNet>,
+    proxy_protocol_from: Vec<tadoru_core::IpNet>,
     metrics_listen: Option<SocketAddr>,
     api_listen: Option<SocketAddr>,
     udp_workers: Workers,
@@ -314,6 +315,14 @@ impl Node {
     /// Node-local for the reason the recursion list is: it names this machine's own neighbours.
     pub fn ecs_trust(&self) -> &[tadoru_core::IpNet] {
         &self.ecs_trust
+    }
+
+    /// The load balancers that must send a PROXY protocol header
+    /// (`08-encrypted-transports/07-proxy-protocol.md`).
+    ///
+    /// Node-local for the reason the recursion list is: it names this machine's own neighbours.
+    pub fn proxy_protocol_from(&self) -> &[tadoru_core::IpNet] {
+        &self.proxy_protocol_from
     }
 
     /// Where the metrics endpoint listens, or `None` when it is turned off.
@@ -650,6 +659,10 @@ impl Node {
             None => defaults.ecs_trust,
             Some(entries) => client_ranges(file, "ecs_trust", &entries)?,
         };
+        let proxy_protocol_from = match raw.proxy_protocol_from {
+            None => defaults.proxy_protocol_from,
+            Some(entries) => proxy_sources(file, &entries)?,
+        };
 
         // An empty string turns the endpoint off. That is a value rather than a
         // missing setting: leaving the line out means "the default", and writing
@@ -804,6 +817,7 @@ impl Node {
             encrypted_recursion,
             rate_bypass,
             ecs_trust,
+            proxy_protocol_from,
             metrics_listen,
             api_listen,
             udp_workers,
@@ -851,6 +865,7 @@ impl Default for Node {
             encrypted_recursion: tadoru_core::Recursion::default(),
             rate_bypass: Vec::new(),
             ecs_trust: Vec::new(),
+            proxy_protocol_from: Vec::new(),
             metrics_listen: Some(SocketAddr::from(([127, 0, 0, 1], 9153))),
             // The socket alone. An address here is the operator's decision and it
             // needs authentication to be one this server will act on.
@@ -1231,6 +1246,63 @@ fn source_addresses(file: &Path, entries: &[String]) -> Result<Vec<IpAddr>, Conf
     Ok(addresses)
 }
 
+/// `proxy_protocol_from`, read as every list of client rules is, with one more refusal: entries
+/// that together hold every address of a family. A header from a source in the list chooses the
+/// client address, so such a list lets any machine on the internet choose its own
+/// (`08-encrypted-transports/07-proxy-protocol.md`). One `/0` entry is the plain case, and two `/1`
+/// entries are the same list written another way. Found by review.
+fn proxy_sources(file: &Path, entries: &[String]) -> Result<Vec<tadoru_core::IpNet>, ConfigError> {
+    let setting = "proxy_protocol_from";
+    let ranges = client_ranges(file, setting, entries)?;
+    for (family, v4) in [("IPv4", true), ("IPv6", false)] {
+        if holds_every_address(&ranges, v4) {
+            return Err(ConfigError::invalid(
+                file,
+                setting,
+                format!(
+                    "the entries together hold every {family} address, so any machine could name \
+                     its own client address. Name the load balancers, by address or by their own \
+                     subnet"
+                ),
+            ));
+        }
+    }
+    Ok(ranges)
+}
+
+/// Whether the entries of `ranges` of one family, IPv4 where `v4` holds, together hold every
+/// address of it. Each entry is a span of numbers, and the sorted spans must leave no gap from the
+/// first address to the last.
+fn holds_every_address(ranges: &[tadoru_core::IpNet], v4: bool) -> bool {
+    let mut spans: Vec<(u128, u128)> = ranges
+        .iter()
+        .filter_map(|range| {
+            let (first, width) = match range.address() {
+                IpAddr::V4(four) if v4 => (u128::from(u32::from(four)), 32),
+                IpAddr::V6(six) if !v4 => (u128::from(six), 128),
+                _ => return None,
+            };
+            let host_bits = width - u32::from(range.prefix());
+            let hosts = u128::MAX.checked_shr(128 - host_bits).unwrap_or(0);
+            Some((first, first | hosts))
+        })
+        .collect();
+    spans.sort_unstable();
+    let last = if v4 { u128::from(u32::MAX) } else { u128::MAX };
+    // The first address that no span seen so far holds.
+    let mut uncovered = 0u128;
+    for (first, end) in spans {
+        if first > uncovered {
+            return false;
+        }
+        if end >= last {
+            return true;
+        }
+        uncovered = uncovered.max(end + 1);
+    }
+    false
+}
+
 fn client_ranges(
     file: &Path,
     setting: &str,
@@ -1323,6 +1395,12 @@ impl From<&Node> for raw::Node {
             ),
             rate_bypass: Some(node.rate_bypass.iter().map(ToString::to_string).collect()),
             ecs_trust: Some(node.ecs_trust.iter().map(ToString::to_string).collect()),
+            proxy_protocol_from: Some(
+                node.proxy_protocol_from
+                    .iter()
+                    .map(ToString::to_string)
+                    .collect(),
+            ),
             // Off is written as the empty string, which is how the file says it.
             metrics_listen: Some(
                 node.metrics_listen
@@ -2028,6 +2106,42 @@ mod tests {
         assert!(parse(r#"rate_bypass = ["10.0.5.0/24", "10.0.5.0/24"]"#).is_err());
         assert!(parse(r#"rate_bypass = ["10.0.5.1/24"]"#).is_err());
         assert!(parse("").unwrap().rate_bypass().is_empty());
+    }
+
+    /// `proxy_protocol_from` reads like every list of client rules, and also refuses entries that
+    /// together hold every address of a family. The list holds 64 entries at most.
+    #[test]
+    fn the_proxy_list_refuses_every_address_and_the_mapped_form() {
+        let node = parse(r#"proxy_protocol_from = ["192.168.1.2", "2001:db8::/64"]"#).unwrap();
+        assert_eq!(node.proxy_protocol_from().len(), 2);
+        assert!(parse("").unwrap().proxy_protocol_from().is_empty());
+        for refused in [
+            r#"proxy_protocol_from = ["0.0.0.0/0"]"#,
+            r#"proxy_protocol_from = ["10.0.0.1", "::/0"]"#,
+            r#"proxy_protocol_from = ["0.0.0.0/1", "128.0.0.0/1"]"#,
+            r#"proxy_protocol_from = ["128.0.0.0/2", "0.0.0.0/1", "192.0.0.0/2"]"#,
+            r#"proxy_protocol_from = ["::/1", "8000::/1"]"#,
+            r#"proxy_protocol_from = ["::ffff:10.0.0.1"]"#,
+            r#"proxy_protocol_from = ["::10.0.0.1"]"#,
+            r#"proxy_protocol_from = ["10.0.0.1", "10.0.0.1"]"#,
+            r#"proxy_protocol_from = ["lb.lan"]"#,
+        ] {
+            let error = parse(refused).unwrap_err().to_string();
+            assert!(error.contains("proxy_protocol_from"), "{refused}: {error}");
+        }
+        let every = parse(r#"proxy_protocol_from = ["0.0.0.0/0"]"#)
+            .unwrap_err()
+            .to_string();
+        assert!(every.contains("hold every IPv4 address"), "{every}");
+        // Most of a family, with a gap, is a list of load balancers that an operator can mean.
+        assert!(parse(r#"proxy_protocol_from = ["0.0.0.0/1", "128.0.0.0/2"]"#).is_ok());
+        assert!(parse(r#"proxy_protocol_from = ["0.0.0.0/1", "::/1"]"#).is_ok());
+        let entries = |count: u8| {
+            let list: Vec<String> = (0..count).map(|n| format!("\"10.0.0.{n}\"")).collect();
+            format!("proxy_protocol_from = [{}]", list.join(", "))
+        };
+        assert!(parse(&entries(64)).is_ok());
+        assert!(parse(&entries(65)).is_err());
     }
 
     #[test]
