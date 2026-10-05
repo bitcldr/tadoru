@@ -29,7 +29,7 @@ columns can tell you different things. A query no entry names reads `client_name
 `default`, which
 is the client every other query falls back to. The name and not a number, so a row still
 reads the same after you rewrite the file. A row written before this column existed has no
-name at all, because nothing recorded one. [clients.md](clients.md) has the entries that give
+name at all, because nothing recorded one. [Clients](clients.md) has the entries that give
 a name, and the order they are read in.
 
 A blocked row carries four more things. The kind of rule that matched, the list that holds it, the
@@ -44,7 +44,7 @@ as the name: a rule is a name, and a server told not to store one must not store
 Two more kinds name no rule at all. `canary` is the Firefox canary domain, and `private-relay` is
 an Apple Private Relay start-up name. This server answers both from a table of its own rather
 than from a list. The list, the rule and the name are all empty on such a row.
-[blocking.md](blocking.md) has the two settings that turn them on and off. These two kinds stay in
+[Blocking](blocking.md) has the two settings that turn them on and off. These two kinds stay in
 the row with `store_names` off, and each of them names its name. Every Firefox and every Apple
 device asks these names on every network it joins. So the row says which device features are on
 rather than what somebody read.
@@ -82,7 +82,7 @@ that failed its signature check. The list is empty where the answer carried no c
 query with no OPT record, because the codes go in that record. A row that an older build wrote
 has no such field, because that build did not record its codes. The text that goes with each
 code is not kept. Neither privacy setting clears the numbers, because a number names neither a machine
-nor a name. [troubleshooting.md](troubleshooting.md) says what each code means, under "An `EDE:` line
+nor a name. [When something is refused](troubleshooting.md) says what each code means, under "An `EDE:` line
 in `dig`".
 
 There is a column for the upstream that answered, and nothing fills it in yet. The reply
@@ -113,9 +113,9 @@ curl -s --unix-socket $S -H "$A" "http://localhost/api/stats/top?kind=domains&li
 ```
 
 Those eight fields answer "why was this name blocked for that machine". `block_group` is the
-policy that ran, and [clients.md](clients.md) has what each group tests against.
+policy that ran, and [Clients](clients.md) has what each group tests against.
 
-Every role reads the log and the statistics. [api.md](api.md) has each parameter, its
+Every role reads the log and the statistics. [API Reference](api.md) has each parameter, its
 range, and what the answer carries.
 
 The answer says how many rows were dropped inside the range, so an incomplete answer says
@@ -166,5 +166,5 @@ Only an operator or an administrator clears a column.
 
 `retention_days` is 30 by default, and it takes 1 to 3650. Pruning has a size bound as
 well, fixed at 512 MiB, so a busy server does not fill a disk before the days run out.
-That bound is not a setting. [configuration.md](configuration.md) has the settings that
+That bound is not a setting. [Configuration](configuration.md) has the settings that
 are.

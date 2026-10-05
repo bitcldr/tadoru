@@ -15,7 +15,7 @@ other way round. No rule of the file system can prevent that.
 
 `tadoru config edit` is the way round it. It edits a copy, and it sends the revision it
 started from. A change that arrives while you are typing is refused rather than
-replaced. [cli.md](cli.md) has it, and it works whether or not the server is running.
+replaced. [The command line](cli.md) has it, and it works whether or not the server is running.
 
 ## `node.toml`: what this machine does
 
@@ -487,7 +487,7 @@ entry encrypted, or every entry plain.
 
 The server checks each certificate against the trust store of the machine, which it reads at
 start. A revision with an encrypted entry is refused where that store holds no certificate. The
-part on encrypted forwarders in [encrypted-dns.md](encrypted-dns.md) has the entries of the four
+part on encrypted forwarders in [Encrypted DNS](encrypted-dns.md) has the entries of the four
 large services and the steps for a private root.
 
 ### DNSSEC
@@ -606,7 +606,7 @@ What each one is strongest at, and what that costs you:
 
 Cloudflare, Google, Quad9 and AdGuard validate DNSSEC. This server also checks the signatures
 of each answer, with `dnssec_validation`. The upstream must keep the signatures, and
-[troubleshooting.md](troubleshooting.md) says what happens where it removes them.
+[When something is refused](troubleshooting.md) says what happens where it removes them.
 
 Every address above answers plain DNS on port 53, with no encryption. The service you name
 reads every question your house asks, and so can anybody on the path to it. Cloudflare, Google,
@@ -642,7 +642,7 @@ choosing one.
 For an alias that leaves your own zone, that is the target rather than the name your client
 typed. The log line for a refusal names it, so copy the name from there. A name under an entry
 is not covered by it, and an allowed answer is served without being cached.
-[troubleshooting.md](troubleshooting.md) has the refusal and the ranges it covers.
+[When something is refused](troubleshooting.md) has the refusal and the ranges it covers.
 
 `rebind_inside` is for the addresses on your network that look global. A provider that
 delegates an IPv6 prefix to your house puts your own machines on global addresses. No default
@@ -711,7 +711,7 @@ the built-in one. `localhost` is the exception. A zone of yours at `localhost`, 
 under it, is refused, and loopback addresses do not make it allowed. `tadoru config validate` says
 so before you apply anything. Every program on every client takes that name as itself, and it takes
 every name under it the same way.
-[troubleshooting.md](troubleshooting.md) has the refusal a `localhost` zone gets.
+[When something is refused](troubleshooting.md) has the refusal a `localhost` zone gets.
 
 ### Walking from the root instead
 
@@ -823,7 +823,7 @@ zone of yours, or for a name inside one, is refused.
 `rebind_protection` on a forward is the setting of that name, for one suffix. Your router
 answers private addresses for the names it handed out. That setting refuses exactly those, so
 a forward to a router needs it off. Without that line every name under the suffix
-answers SERVFAIL, and [troubleshooting.md](troubleshooting.md) has the refusal.
+answers SERVFAIL, and [When something is refused](troubleshooting.md) has the refusal.
 
 Off covers the names of that suffix and no others. A name outside the suffix, in the same
 answer from the same destination, is still refused. So a destination cannot answer one query
@@ -859,7 +859,7 @@ JSON body of a change to one setting cannot carry a table, so it cannot carry on
 That is true of every `[[table]]` in these files.
 
 `store_names`, `store_clients` and `retention_days` are about the query log.
-[query-log.md](query-log.md) says what they do to the rows you already have.
+[The query log](query-log.md) says what they do to the rows you already have.
 
 ### Taking a broken name out of validation
 
@@ -1087,7 +1087,7 @@ Apple device starts Private Relay through. The device then sends its queries her
 Neither setting is a firewall rule. A device that carries a resolver address of its own, such as a
 television with `8.8.8.8` compiled in, goes around this server whatever these say. Block outbound
 port 53 and port 853 on the router for everything except this server.
-[blocking.md](blocking.md) has the rest of that, including the resolvers that answer on port 443.
+[Blocking](blocking.md) has the rest of that, including the resolvers that answer on port 443.
 
 Six more settings decide whether a body that arrived is worth serving. A body that fails one is
 not served and the source keeps what it had, so these are what stop a maintenance page or a
@@ -1151,7 +1151,7 @@ dig @127.0.0.1 -p 5300 ads.example.com A +short
 
 This server caches nothing here. Turning a rule off, or changing `mode`, takes effect at once.
 The query log row for a blocked query says which list and which rule, which
-[query-log.md](query-log.md) shows.
+[The query log](query-log.md) shows.
 
 An `address` mode with both families set looks like this:
 
@@ -1205,7 +1205,7 @@ config root, with no leading slash, no `..`, and no symbolic link along it. A so
 `format = "auto"` reads each line as what it is: a plain name, a hosts line, or an Adblock Plus
 rule. That reads a list published in Adblock syntax without being told. `format = "abp"` reads
 only the Adblock forms and counts everything else, which is how you notice a list that changed
-shape. [blocking.md](blocking.md) says which forms are read.
+shape. [Blocking](blocking.md) says which forms are read.
 
 `subtree` on means an entry for `example.com` blocks `example.com` and
 `subdomain.example.com`, and does not block `thiseexample.com`. That is what both publishers
@@ -1304,7 +1304,7 @@ past one of the limits above. A pattern rule is refused for any of these:
 
 Each refusal names the source, the entry, or the rule by its position. The last one in the list
 above names no rule, because it is about every pattern of the file together. It says how many
-patterns there were and the limit. [troubleshooting.md](troubleshooting.md) has what to do about
+patterns there were and the limit. [When something is refused](troubleshooting.md) has what to do about
 one.
 
 A `path` source is read from the config root, so the list is part of every revision and every
@@ -1317,7 +1317,7 @@ yourself.
 This file gives a name to a client. One query is one client. A query that matches nothing is
 the client `default`, which every server has and no entry declares. The name goes in the query
 log, so a row says `kids-tablet` beside the address. A name changes no answer yet, which is
-what a later release adds. [clients.md](clients.md) is the page about naming one.
+what a later release adds. [Clients](clients.md) is the page about naming one.
 
 ```toml
 [[client]]
@@ -1471,7 +1471,7 @@ on its own, so nothing is refused along the way:
 Delete the old id first and you get a revision where a group names an id that is gone. That
 revision is refused, and the last good configuration keeps serving.
 
-[troubleshooting.md](troubleshooting.md) has what to do about a refusal.
+[When something is refused](troubleshooting.md) has what to do about a refusal.
 
 A `/0` subnet is refused because `default` already means every query. It also hides every
 `arrived_on` entry, because a subnet is read first.
@@ -1487,7 +1487,7 @@ A local zone is a directory under `zones/`, and it holds two files. `zone.toml` 
 zone is called. `records.zone` holds the records, as a master file of the kind BIND reads.
 
 This server answers from a zone it holds, and a zone that does not read is a refused revision.
-[zones.md](zones.md) has the record format, the lookup and what this build leaves out. This
+[Local Zones](zones.md) has the record format, the lookup and what this build leaves out. This
 section is the two files and their keys.
 
 ```
@@ -1544,19 +1544,19 @@ limit while the file looks small.
 Edit it, save it, and the watcher notices. A file that validates becomes the next
 revision, and the running server uses it without a restart. A file that does not validate
 is refused, the last good configuration keeps serving, and the refusal goes in the audit
-trail. [troubleshooting.md](troubleshooting.md) shows what a refusal looks like.
+trail. [When something is refused](troubleshooting.md) shows what a refusal looks like.
 
 Each file you save is its own change, and the zones are the exception. Every zone change waiting
 to be applied is one change, for the reason the zone section above gives.
 
 The command line can check a file before the server sees it, and can submit one whether or
-not the server is running. [cli.md](cli.md) has both.
+not the server is running. [The command line](cli.md) has both.
 
 ## Changing a file over the API
 
 `GET /api/server` and `GET /api/node` answer with what is running. `PATCH` changes the
 settings a JSON object names and keeps your comments. `PUT` replaces the whole file with
-the text in the body. [api.md](api.md) has every parameter and every answer.
+the text in the body. [API Reference](api.md) has every parameter and every answer.
 
 ```bash
 S=./data/run/api.sock

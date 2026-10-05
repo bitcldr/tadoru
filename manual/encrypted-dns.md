@@ -20,7 +20,7 @@ leave it encrypted. "Encrypted forwarders" below sets that up.
 
 This page sets up DoT end to end first: three settings and a choice of clients, a certificate from
 certbot, the forward on your router, and a phone. Each setting has its row in "DNS over TLS" in
-[configuration.md](configuration.md).
+[Configuration](configuration.md).
 
 ## What you need
 
@@ -176,7 +176,7 @@ restores without a backup in a week use up the limit.
 
 The account and the certificates live under `pki/acme/` in the state root, and only the server
 writes there. A backup carries them encrypted, so a backup of a server that uses ACME needs a
-passphrase ([backup.md](backup.md)). A restore then serves the certificate it carried.
+passphrase ([Backup and restore](backup.md)). A restore then serves the certificate it carried.
 
 ### More than one server
 
@@ -260,7 +260,7 @@ this one needs its own values in both places for `PayloadIdentifier` and for `Pa
 knows a profile by its `PayloadIdentifier`, so a second profile with the same one replaces this
 one. `uuidgen` prints a new UUID.
 
-The query log names the phone's queries with the transport `tls`. [query-log.md](query-log.md) says
+The query log names the phone's queries with the transport `tls`. [The query log](query-log.md) says
 how to read it back.
 
 ## Check it
@@ -298,7 +298,7 @@ open connections by `transport`, `tcp` or `tls`.
 
 DoH carries the same queries as DoT, inside HTTP requests. A client asks one URL: the host name of
 the certificate, then the path in `http_path`, `/dns-query` by default. Every setting has its row
-in "DNS over HTTPS" in [configuration.md](configuration.md). A query over DoH reads
+in "DNS over HTTPS" in [Configuration](configuration.md). A query over DoH reads
 `encrypted_allow_recursion`, the same list as DoT.
 
 Choose one of two ways. Port 443 serves one program, so a machine that runs a reverse proxy on
@@ -454,7 +454,7 @@ DoQ carries each query on its own QUIC stream, on UDP port 853. DoH3 carries the
 on HTTP/3, on UDP port 443. QUIC keeps a connection when a phone moves from Wi-Fi to mobile data,
 and a TCP connection breaks there. Both read the certificate of DoT, from the same two files, and
 `encrypted_allow_recursion` decides who gets answers. Every setting has its row in "DNS over QUIC"
-in [configuration.md](configuration.md).
+in [Configuration](configuration.md).
 
 ### The settings
 
@@ -529,7 +529,7 @@ forwarders = [
 
 The part before the parentheses is the name on the upstream's certificate. The parentheses hold
 the addresses the server connects to, because it never looks the name up. "Encrypted forwarders"
-in [configuration.md](configuration.md) gives every form and every refusal.
+in [Configuration](configuration.md) gives every form and every refusal.
 
 ### The four large services
 

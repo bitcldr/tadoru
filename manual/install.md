@@ -176,7 +176,7 @@ rebuild drops it again.
 The first start also writes a one-time setup token, because nobody can use the management
 API yet. It goes to a file at mode 0600 in the state root, and the server prints it to a
 terminal only. A secret printed to a log lives in `journalctl` and in `docker logs` for as
-long as those are kept. [accounts.md](accounts.md) says what to do with it.
+long as those are kept. [Accounts](accounts.md) says what to do with it.
 
 Where the file is depends on which way you installed, because each one puts the state root
 somewhere else.
@@ -191,7 +191,7 @@ sudo cat /var/lib/tadoru/setup-token   # the systemd unit
 
 The server resolves names for the machine it runs on and for the private ranges. Every other
 client gets REFUSED. The list is `allow_recursion` in `node.toml`, and
-[configuration.md](configuration.md) holds it.
+[Configuration](configuration.md) holds it.
 
 Where it listens is the other half, and it is a separate setting. A new install listens on
 `127.0.0.1:5300`, which no other machine can reach. To answer the rest of your network, add this
@@ -266,7 +266,7 @@ name needs an entry too.
 Do not make the server wait for the time. Do not add `After=time-sync.target` to its unit. The
 server can be the resolver that the time client asks, and then each of the two waits for the
 other. `tadoru health` says what the server thinks of the clock, and
-[troubleshooting.md](troubleshooting.md) says what each state means.
+[When something is refused](troubleshooting.md) says what each state means.
 
 ## Ask it something
 
@@ -311,9 +311,9 @@ Both writes together are one change. A zone needs both files, so the server can 
 directory between the two commands and refuse that revision. The second write fixes it, and
 the log line from the first one is not a fault in your zone.
 
-[zones.md](zones.md) has the record format and what a refusal means. Every other name stays
+[Local Zones](zones.md) has the record format and what a refusal means. Every other name stays
 NXDOMAIN until you name an upstream, because the forwarder list starts empty.
-[configuration.md](configuration.md) shows how, and then
+[Configuration](configuration.md) shows how, and then
 `dig @127.0.0.1 -p 5300 example.com A` reaches that upstream.
 
 ## Where every file lands
@@ -375,9 +375,9 @@ Set `metrics_listen` to move the endpoint, or set it to an empty string to turn 
 Both take effect at the next start, because the exporter takes one address for the life of
 the process. The log records the change.
 
-`dns_blocklist_` and `dns_blocked_total` are the blocking half, and [blocking.md](blocking.md) says
+`dns_blocklist_` and `dns_blocked_total` are the blocking half, and [Blocking](blocking.md) says
 which of those to alert on.
 
 The metrics report what is happening now. The hourly aggregates in
-[query-log.md](query-log.md) report what happened, on disk, by range. Neither replaces the
+[The query log](query-log.md) report what happened, on disk, by range. Neither replaces the
 other: the metrics have no history, and the aggregates have no immediacy.

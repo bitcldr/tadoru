@@ -41,7 +41,7 @@ Save both files. Write both before you save either, because a directory with one
 files is a refused revision. The server notices the change and applies it, usually at once. If
 the file notification is lost, a check every 30 seconds finds the change instead.
 Then `dig @127.0.0.1 -p 5300 nas.home.arpa A +short` answers `192.168.1.10`, with no restart.
-[configuration.md](configuration.md) has the two keys of `zone.toml` with their ranges, and the
+[Configuration](configuration.md) has the two keys of `zone.toml` with their ranges, and the
 port this server listens on.
 
 ## A record line
@@ -213,13 +213,13 @@ absence holds. None of these names sends a query off this machine, unless you po
 one of them yourself.
 
 Your own zone takes over any of them except two. You cannot write a zone for `localhost`, and you
-cannot write one for `onion`. [troubleshooting.md](troubleshooting.md) says why for each.
+cannot write one for `onion`. [When something is refused](troubleshooting.md) says why for each.
 
 ## A blocked name stays blocked
 
 The blocking test runs before the zone lookup, so a name your lists block is blocked even
 where a zone holds it. The query log row names the rule, as long as the log stores names.
-[blocking.md](blocking.md) has the lists and the allow entries, and an allow entry for that
+[Blocking](blocking.md) has the lists and the allow entries, and an allow entry for that
 name gives the zone its answer back.
 
 ## What this build does not do
@@ -274,5 +274,5 @@ aliases. A `records.zone` file holds 4 MiB at most, and one record's data holds 
 The name limit is the one to know about, because a zone names more than it lists. A record for
 `a.b.c.home.arpa` names `b.c.home.arpa` and `c.home.arpa` as well.
 
-[troubleshooting.md](troubleshooting.md) has the refusals you meet most, with what to do about
+[When something is refused](troubleshooting.md) has the refusals you meet most, with what to do about
 them.
