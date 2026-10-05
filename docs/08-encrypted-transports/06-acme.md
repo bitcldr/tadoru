@@ -276,8 +276,23 @@ certbot does with `--reuse-key`. A new key costs one call to `ring`, and it ends
 that leaked unnoticed.
 
 The account key is not rotated on a timer. Nothing exposes it except this file tree. A rotation
-through `keyChange` (RFC 8555 section 7.3.5) is a command for the operator, and the Tasks section
-holds it last.
+through `keyChange` (RFC 8555 section 7.3.5) is a command for the operator:
+`tadoru acme rotate-account-key`, in `crates/acme/src/rotate.rs`. It needs the server stopped,
+because the renewal task is the one writer of `pki/acme/`, and it takes the lock of the state
+root. It rotates the account of the `acme_directory` that the running configuration names.
+
+The new key goes to `accounts/<directory-id>/key.next.pem` before the authority is asked. On a
+success answer it becomes `key.pem`. On a refusal of the authority it is deleted. A failure on the
+way or a 5xx answer leaves it, because the authority may hold either key then. The next run sees
+it first and asks with `onlyReturnExisting` and the new key. Where the authority finds the
+account, the new key becomes `key.pem` and the run ends. Otherwise the new key is deleted, and
+the rotation starts again. The renewal task never reads `key.next.pem`, so the manual says to run
+the command again before the server starts.
+
+Rejected: a rotation through the API of a running server. The task holds the account key in an
+order that runs, and a change under it fails that order in the middle. Rejected: the new key in
+memory alone. An authority that takes it while the process dies leaves an account that no key on
+the disk can sign for.
 
 The layout under the state root, all of it owned by the ACME task:
 
@@ -285,6 +300,7 @@ The layout under the state root, all of it owned by the ACME task:
 pki/acme/
   accounts/<directory-id>/key.pem            the account key, PKCS #8 PEM
   accounts/<directory-id>/account.toml       the directory URL, the account URL, the time it was made
+  accounts/<directory-id>/key.next.pem       the new key of a rotation that did not finish
   certificates/<serial>-<digest>/chain.pem   the chain the authority returned, leaf first
   certificates/<serial>-<digest>/key.pem     the certificate key, PKCS #8 PEM
   certificates/<serial>-<digest>/order.toml  the names, the directory, the order URL, the ARI state
@@ -667,13 +683,13 @@ after. It brings wildcard names and the client name of `01-dot.md`.
 The RFC index marks these `partial` or `done`, and this section is what each mark means.
 
 - RFC 8555, `partial`. Built: the directory, the nonce, the account with `onlyReturnExisting`, the
-  order, the authorizations, HTTP-01, finalize with the poll, and the download of the default
-  chain. Not built: DNS-01 and wildcard names (phase 09), external account binding (an order to an
-  authority that requires it fails with a problem that says so), `keyChange` (its task is the last
-  of this file), `revokeCert`, the deactivation of an account or of an authorization, alternate
-  chains in `Link` fields, and pre-authorization through `newAuthz`. One deviation: a `Retry-After`
-  of more than 60 seconds inside one order counts as 60, so a slow authority cannot hold an order
-  past its 10 minutes.
+  order, the authorizations, HTTP-01, finalize with the poll, the download of the default chain, and
+  `keyChange` through `tadoru acme rotate-account-key`. Not built: DNS-01 and wildcard names (phase
+  09), external account binding (an order to an authority that requires it fails with a problem that
+  says so), `revokeCert`, the deactivation of an account or of an authorization, alternate chains in
+  `Link` fields, and pre-authorization through `newAuthz`. One deviation: a `Retry-After` of more
+  than 60 seconds inside one order counts as 60, so a slow authority cannot hold an order past its
+  10 minutes.
 - RFC 8737, `done` for the client: the challenge certificate with the critical `acmeIdentifier`
   extension, served with `acme-tls/1` alone on the TLS listeners of TCP.
 - RFC 9773, `partial`. Built: the certificate ID, the `renewalInfo` request, a moment in the
@@ -800,7 +816,7 @@ The RFC index marks these `partial` or `done`, and this section is what each mar
 - [ ] The live check: the server issues from the Let's Encrypt staging directory, then from
       production, and a phone on mobile data uses DoT with it (needs a public host name and the
       router forwards).
-- [ ] `tadoru acme rotate-account-key`, through `keyChange`. `manual/cli.md` gains it. A test runs
+- [x] `tadoru acme rotate-account-key`, through `keyChange`. `manual/cli.md` gains it. A test runs
       it against the canned authority.
 
 ## Testing

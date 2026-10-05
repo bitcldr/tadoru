@@ -127,6 +127,7 @@ unencrypted.
 | `trust-anchors.toml.damaged`     | The last file that a start refused as damaged, kept for the operator | No | Nothing. The server never opens it | No |
 | `secrets/dnssec/<zone-id>/`      | Zone signing keys                                                 | Yes                                         | The zone cannot be signed, and the parent's DS record changes | Yes    |
 | `pki/acme/accounts/<directory-id>/key.pem` | The ACME account key of one directory, PKCS #8 PEM | No | The next order makes a new account. The old one can no longer revoke what it ordered | Yes |
+| `pki/acme/accounts/<directory-id>/key.next.pem` | The new account key of a rotation that did not finish | No | The authority may hold this key alone, and then no order can sign for the account. Run the rotation again before it goes | Yes |
 | `pki/acme/accounts/<directory-id>/account.toml` | The directory URL, the account URL, the time it was made | No | The next order finds the account again with the key | No, but 0600 in its 0700 directory |
 | `pki/acme/certificates/<serial>-<digest>/chain.pem` | One issued chain, leaf first | No | The listeners keep serving what they loaded. A restart cannot serve it, and the task orders a new one where it was current | No, but 0600 |
 | `pki/acme/certificates/<serial>-<digest>/key.pem` | The key of that certificate, PKCS #8 PEM | No | As for its chain | Yes |
@@ -247,7 +248,7 @@ One writer per file, with one exception at the end of this section:
 | `telemetry.sqlite` | the telemetry writer task (batched)                                       |
 | `cache/snapshot.bin` | the snapshot task of the binary, one job at a time                      |
 | `trust-anchors.toml` | the binary: the start, then the anchor task                             |
-| `pki/acme/`        | the ACME renewal task of the binary, one order at a time. `current` is written under the lock of the certificate slots of the listeners |
+| `pki/acme/`        | the ACME renewal task of the binary, one order at a time. `current` is written under the lock of the certificate slots of the listeners. `tadoru acme rotate-account-key` writes the account key with the server stopped, under the state root's lock |
 | `auth.sqlite`      | the auth manager                                                          |
 | `control.sqlite`   | the command applier                                                       |
 
