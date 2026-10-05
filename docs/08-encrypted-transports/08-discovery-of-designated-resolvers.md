@@ -529,7 +529,7 @@ apply, and the client does not upgrade. That is harmless, and nothing here detec
       and HTTP/3 on the same address and port give one record with `h2` and `h3`. Different ports
       give two records. HTTP/3 alone gives `h3` and no `h2`. HTTPS on the address of the local
       answer and HTTP/3 on another address give `h2` and no `h3`.
-- [ ] The additional A or AAAA record of the TargetName, with the address of the set.
+- [x] The additional A or AAAA record of the TargetName, with the address of the set.
 - [ ] The pipeline branch. Tests: SVCB at `_dns.resolver.arpa` returns the set of the address
       that the query arrived on. A of the same name returns NODATA. A client outside
       `encrypted_allow_recursion` gets NODATA. A client inside `encrypted_allow_recursion` and
