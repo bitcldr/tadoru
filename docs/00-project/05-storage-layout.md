@@ -107,7 +107,7 @@ unencrypted.
 | Path                             | Holds                                                             | Same on every node                          | If it goes                                                    | Secret |
 | -------------------------------- | ----------------------------------------------------------------- | ------------------------------------------- | ------------------------------------------------------------- | ------ |
 | `owner.sqlite`                   | The lock that says which process owns this root                   | No                                          | Nothing. It holds no data                                     | No     |
-| `control.sqlite`                 | Revisions, the command log, audit metadata                        | No                                          | The history goes, and a restore is the way back               | No     |
+| `control.sqlite`                 | Revisions, the command log, audit metadata. A command of a dynamic update or of ACME stays while the journal holds its transaction | No | The history goes, and a restore is the way back               | No     |
 | `auth.sqlite`                    | The accounts: name, role, verifier, API tokens, and the sessions  | The accounts, not the sessions              | Nobody can log in, and a start writes a setup token           | Yes    |
 | `setup-token`                    | The one-time token that makes the first administrator (ADR-008)   | No                                          | A start writes another while nobody can log in                | Yes    |
 | `restore-unfinished`             | The mark a restore leaves while it replaces files                 | No                                          | A half-restored root starts, so leave this one alone          | No     |
@@ -116,9 +116,11 @@ unencrypted.
 | `generations/<revision>/`        | One staged configuration generation (ADR-013)                     | The shared files in it, not this node's own | That revision cannot be served or rolled back to              | No     |
 | `generations/current`            | Which generation is active                                        | No                                          | A start refuses: the marker is gone (ADR-022 rule 1)          | No     |
 | `projected.toml`                 | A hash per file of what was last written into the config root     | No                                          | A start refuses unless the config root matches the generation | No     |
-| `zones/<zone-id>/updates.jnl`    | Durable dynamic-update transactions                               | Yes                                         | The updates since the last checkpoint go                      | No     |
+| `zones/<zone-id>/updates.jnl`    | Durable dynamic-update transactions                               | Yes                                         | The updates since the last checkpoint go, and so does a freeze. A start makes a new journal, with a new id, above every sequence number it knows | No     |
+| `zones/<zone-id>/pending.jnl`    | The encoded transaction of a rollback, a thaw or a base, between the activation of its generation and its append | Yes, with the journal | The start cannot finish that transaction, and the zone takes the path of a lost journal | No     |
 | `zones/<zone-id>/signed.zone`    | DNSSEC-signed output                                              | No                                          | The server signs the zone again from the keys here            | No     |
 | `zones/<zone-id>/secondary.zone` | Data received by zone transfer                                    | No                                          | It comes back from the primary, and not before                | No     |
+| `zones/<zone-id>/stub.zone`      | The NS set and the server addresses that a stub zone learned     | No                                          | The stub asks its primaries again, and resolves nothing until one answers | No     |
 | `blocklists/<source-id>.bin`     | One source's compiled set, and the record of the body it came from | No                                          | The source is fetched again: nothing else says what the body beside it is | No     |
 | `blocklists/<source-id>.body`    | That body, as this server read it                                 | No                                          | It is fetched again from the source URL                       | No     |
 | `blocklists/attempts.toml`       | Per source: when it was last asked, what happened, and which body a gate refused | No | Every source reads as never checked until the next pass, and the history goes: the time of the last success and the checksum an `accept` would name | No     |
@@ -132,6 +134,7 @@ unencrypted.
 | `pki/acme/certificates/<serial>-<digest>/chain.pem` | One issued chain, leaf first | No | The listeners keep serving what they loaded. A restart cannot serve it, and the task orders a new one where it was current | No, but 0600 |
 | `pki/acme/certificates/<serial>-<digest>/key.pem` | The key of that certificate, PKCS #8 PEM | No | As for its chain | Yes |
 | `pki/acme/certificates/<serial>-<digest>/order.toml` | The names, the directory, the order URL, and the renewal information state | No | As for its chain | No, but 0600 |
+| `pki/acme/challenges.toml`       | The DNS-01 challenge records that a zone still holds, until each removal commits | No | A record stays in its zone until an operator deletes it | No, but 0600 |
 | `pki/acme/current`               | Which certificate directory serves                                 | No                                          | The listeners keep serving what they loaded. A restart serves nothing and orders at once, which spends one of the limits of the authority | No, but 0600 |
 | `cluster/node-key.pem`           | This node's identity                                              | No                                          | The node joins the cluster again as a new member              | Yes    |
 
@@ -243,7 +246,8 @@ One writer per file, with one exception at the end of this section:
 | Data               | Sole writer                                                               |
 | ------------------ | ------------------------------------------------------------------------- |
 | Config files       | the config manager (API, CLI, watcher, and cluster all funnel through it) |
-| Zone journals      | the zone engine                                                           |
+| Zone journals      | the command applier of `config`, with the format from `zone` (ADR-070)   |
+| `zones/<zone-id>/stub.zone` | the refresh task of the stub zone                                |
 | `leases.sqlite`    | the DHCP engine                                                           |
 | `telemetry.sqlite` | the telemetry writer task (batched)                                       |
 | `cache/snapshot.bin` | the snapshot task of the binary, one job at a time                      |

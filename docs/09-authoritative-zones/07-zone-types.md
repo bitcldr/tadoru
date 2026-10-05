@@ -1,0 +1,331 @@
+# Zone Types
+
+Tracked in [#190](https://github.com/bitcldr/tadoru/issues/190).
+
+## What
+
+What `zone.toml` says about a zone, and the routes and commands that manage zones. A zone has a kind:
+
+- `primary`: the records are here, in `records.zone`. This is the zone of phase 04.
+- `stub`: the zone is somewhere else, and this server knows its name servers. A name under it is
+  resolved by asking those servers. The servers are learned from primaries of the zone, or written by
+  the operator as a static stub (ADR-072).
+
+A conditional forwarder, in the words of the reference server, is a `[[forward]]` here. This file lets
+`[[forward]]` take the encrypted destinations that `forwarders` already takes.
+
+A zone can be turned off without being deleted, and so can one record. The API gains the zone routes
+that phase 03 planned. The portal and a script can then create a zone, change its records and delete
+it.
+
+## Why
+
+A stub zone answers a need that a homelab meets: an internal domain served by another server, such
+as an Active Directory domain or a lab, whose servers change. A `[[forward]]` names fixed addresses,
+and a stub follows the NS set of the zone.
+
+The API routes close a gap that phase 03 left open on purpose: `/api/zones` waited for the phase that
+owns zones (`03-config-store-and-api/09-http-api.md`). Until they exist, the portal cannot edit a
+zone, and the admin portal list of gaps carries this as a blocker.
+
+Turning a zone or a record off is a test that every operator runs: does the network still work
+without it. A delete loses the record, and an operator who wants it back must remember it.
+
+## Spec
+
+No RFC defines kinds of zones. A stub zone follows BIND and the reference server: it holds the SOA, the NS set
+of the apex and the addresses of the servers. It refreshes them on the timers of the SOA, as a
+secondary does ([RFC 1034](https://datatracker.ietf.org/doc/html/rfc1034) section 4.3.5):
+
+- **refresh**: how long the copy is good before the server asks the primary again.
+- **retry**: how long to wait after a failed refresh.
+- **expire**: how long the copy stays usable without a successful refresh.
+
+A stub zone is not authoritative. Its data is a starting point for resolution, and the server never
+answers a question with the AA bit from it.
+
+## Design
+
+### `zone.toml`
+
+```toml
+name = "corp.example"
+kind = "stub"            # "primary" or "stub". "secondary" is refused until phase 10
+enabled = true           # false: the zone is checked and not served
+
+# For a stub, one of the two:
+primaries = ["10.0.0.53", "[2001:db8::53]:53"]   # learned from these servers
+# or the NS set and the addresses in records.zone: a static stub
+
+dnssec = "validate"      # or "insecure", as in [[forward]]
+rebind_protection = true # as in [[forward]]
+```
+
+The keys of other files follow in their own features: `[update]` in `05-dynamic-updates.md`,
+`query_from` in `08-zone-defaults.md`, transfers in phase 10, signing in phase 11. `config` refuses a
+key that it does not know, as it does today.
+
+### Primary
+
+The zone of phase 04, with the lookup of `01-zone-lookup.md`. Wildcard names, which the reference server lists
+as a feature of its own, exist since ADR-056.
+
+### Stub (ADR-072)
+
+**Learned.** With `primaries`, the server asks a primary for the SOA of the apex and then for the NS
+set. Then it asks for the addresses of each server inside the zone. It asks the next primary where one fails. The
+addresses of a server outside the zone come from the ordinary path. The result goes to
+`STATE_ROOT/zones/<zone-id>/stub.zone`, written by temporary file, `fsync`, rename, and a sync of the directory. Its first line
+is a comment with the time of the refresh and the timers of that SOA:
+`;refreshed=<RFC 3339 time> refresh=<s> retry=<s> expire=<s>`. A start loads the file, so a restart
+does not wait for a primary. A file past its expire at the start is loaded as expired, and a file
+without the line is not loaded.
+
+The timers come from the SOA of the primary, held between bounds: refresh between 5 minutes and one
+day, retry between 1 minute and one hour, and expire at least the refresh. A stub past its expire
+answers SERVFAIL to the walk until a refresh succeeds, because its servers can be gone. The expire
+touches only the clients that take the walk. A client without recursion gets the answer of the route
+below, expired or not.
+
+**Static.** Without `primaries`, `records.zone` holds the NS set of the apex and the addresses of the
+servers, and nothing else. It needs no SOA, and it never refreshes.
+
+A zone with `primaries` and a `records.zone` is refused, because the server reads only one of the two.
+
+**The route.** A stub is an operator's zone in the order of `12-reverse-forwarding.md`. The longest
+apex wins between a primary, a stub and a forward. A stub at or below a cut of a primary zone is
+allowed. A stub at a name that a primary holds as data is refused (ADR-067). A stub and a
+`[[forward]]` for one apex are refused.
+
+The walk of `resolver` resolves a question under a stub for a client that has recursion and sets RD.
+The walk starts at the servers of the stub rather than at the root. Every other client gets one of
+two answers:
+
+- A stub at or below a cut of a primary zone: the referral of that cut, as ADR-067 promises. The
+  route asks the parent zone before it answers REFUSED.
+- A stub with no primary zone above it: REFUSED, because this server holds no data of the zone to
+  answer with.
+
+**The walk from a stub.** `resolver` gains a start point:
+
+```rust
+impl Iteration {
+    /// Resolve a name below a stub zone, starting from its servers rather than from the closest
+    /// zone of the delegation store.
+    pub async fn resolve_from(&self, start: &StubStart, question: &Question<'_>) -> Resolution;
+}
+```
+
+The delegations that the walk learns below a stub stay in a store of that route. They never enter the
+public tree, because a private `corp.example` and a public one are different zones. This is the
+route key of ADR-049, applied to delegations.
+
+The answers follow the same rule. The cache key of an answer under a stub carries the route of the
+stub. So does the key of every alias that its chase stores. A lookup under the stub reads entries
+of its route alone, and the public route never reads them. Today the key is the name, the class and
+the generation, and `12-reverse-forwarding.md` records that an answer can cross routes under a
+suffix. A stub cannot accept that, because the private and the public answers for one name differ by
+design. The cache snapshot of `06-advanced-cache/03-persistent-cache.md` has no field for a route,
+so it leaves the entries of a stub route out. They come back after a restart through the walk.
+
+The spans of aggressive NSEC (ADR-049) are keyed by zone and `Via`, and `Via` has two variants today:
+`Upstream` and `Forward(suffix)`. A stub gets a third, `Via::Stub(apex)`. Without it, a span that the
+public root proves for `local.` answers NXDOMAIN for `_ldap._tcp.dc._msdcs.corp.local`. That name
+sits under a stub of an Active Directory domain, and its domain controllers never hear the question.
+
+The cache moves its generation where a forward changes `rebind_protection` or `dnssec`
+(`Policy::cache_generation_after`, through `AnswerIdentity` in `crates/pipeline/src/identity.rs`).
+`AnswerIdentity` skips the zones today, so a stub falls outside it. It gains each stub: the apex, the
+primaries or the static servers, `rebind_protection` and the `dnssec` word, sorted. The snapshot form
+moves with it.
+
+A server in forward mode has no walk today. It builds the walk for the stub zones alone. That walk
+never goes above the apex of a stub, so it needs no root hints.
+
+A stub is a route that offers recursion. `Policy::offers_recursion` in `crates/pipeline/src/lib.rs`
+counts the forwarders and the `[[forward]]` entries today, and it counts the stub zones as well. So
+the RA bit and the recursion gate hold for a server whose only route is a stub.
+
+**Rebinding.** The rebinding check asks whether an alias from upstream leads into this network
+(`04-blocking-and-first-deploy/11-first-deploy-safety.md`). A name whose recursive query goes to a
+stub is read by the stub's setting. That holds where `Policy::local_answer` finds the stub as the
+longest apex. It also holds where the name sits below a cut of a primary zone inside the stub
+(`01-zone-lookup.md`). The stub holds no data for that name. So the check reads it the way it reads a
+forwarded suffix: `rebind_protection = false` makes it inside
+this network, and `true` makes it outside. Without that rule, `evil.com CNAME dc1.corp.example`
+passes the check for a stub of an Active Directory domain. A client that follows the alias then gets
+the private address of the domain controller.
+
+**DNSSEC.** `dnssec = "validate"` checks the answers under the stub against the chain of trust. A
+stub at or below a cut of a primary zone reads as Insecure instead. The unsigned zone above it
+carries no chain (`01-zone-lookup.md`).
+`dnssec = "insecure"` is the insecure route of a forward: a lasting setting of the route, for a private
+zone whose parent proves that it does not exist (ADR-051).
+
+### Conditional forwarders (ADR-072)
+
+`[[forward]]` stays the one way to send a suffix to a resolver. Its destinations now take the forms
+of `forwarders`: a plain address, `tls://`, `https://` and `quic://`, with the certificate check of
+`08-encrypted-transports/04-encrypted-forwarders.md`. `tadoru_core::Forward` holds a list of
+`Forwarder` values rather than socket addresses. The self-loop check, the rebinding setting and the
+DNSSEC setting of a forward apply to every form.
+
+An override of one name inside a forwarded suffix is a primary zone for that name. It beats the
+forward, as an operator's zone always does.
+
+### Turning a zone off
+
+`enabled = false` keeps the zone in the configuration and out of the set that answers. The reader
+still checks the zone, so a zone turned on again is a zone that reads. A name of a zone that is off
+goes to the next class of the route: a forward, a built-in zone or the upstream.
+
+### Turning a record off (ADR-069)
+
+A record turned off is a line `;off <record>` in the master file. The reader reads the record after
+the mark and keeps it in a list beside the zone. It does not exist for the lookup: it makes no empty
+non-terminal, it satisfies no rule, and it is no cut, no wildcard and no alias. The reader still
+checks its syntax, so a record turned on again reads.
+
+Turning a record off or on through the API is a transaction of the journal
+(`05-dynamic-updates.md`). Turning it off is a removed record with the flag "turned off". Replay
+moves the record from the served set to the list of records turned off. The checkpoint writes the
+`;off` line in place of the record. Turning it on is an added record with the flag "turned on". Replay
+moves the record back from that list, and the checkpoint writes the record in place of its `;off`
+line through `Document::apply`. An added record without the flag never touches an `;off` line. An update or an API change that adds
+a record that is off changes nothing: the operator turned it off on purpose, and only "turned on"
+brings it back. The reader refuses a file that holds one record both as served and as off. Two more flags cover the list
+itself: "added as off" puts a record straight into the list, and "deleted while off" removes it from
+the list. A deletion of a record that is off goes through the API with the second, and a rollback
+uses both.
+
+### The routes
+
+| Route                                  | Does                                                         | Role     |
+| -------------------------------------- | ------------------------------------------------------------ | -------- |
+| `GET /api/zones`                       | Each zone: id, name, kind, enabled, state, serial, records   | Viewer   |
+| `POST /api/zones`                      | Create a zone: one `Batch` of `zone.toml` and `records.zone` | Operator |
+| `GET /api/zones/{id}`                  | One zone, with its stub state or its ANAME states            | Viewer   |
+| `PATCH /api/zones/{id}`                | Change `zone.toml`                                           | Operator |
+| `DELETE /api/zones/{id}`               | Delete the zone                                              | Operator |
+| `GET /api/zones/{id}/records`          | The records at the head, in text form, in pages              | Viewer   |
+| `POST /api/zones/{id}/records`         | One change: records to add, remove, turn off and turn on     | Operator |
+| `GET /api/zones/{id}/export`           | The zone as a master file (`04-zone-files.md`)               | Viewer   |
+| `POST /api/zones/{id}/freeze` and `thaw` | `06-freeze-thaw.md`                                         | Operator |
+
+What a zone directory holds depends on the kind. A primary and a static stub hold `zone.toml` and
+`records.zone`. A learned stub holds `zone.toml` alone. `config` reads the pair by kind, and refuses a
+learned stub with a `records.zone` and a primary or a static stub without one.
+
+A record change through the API follows the rules of an update, with one difference. RFC 2136 lets
+an update ignore a record and still answer NOERROR: a CNAME beside data, data at a CNAME owner, a
+DNAME at a CNAME owner, a SOA with a serial that is not larger. A DNS client expects that. An
+operator in the portal does not. So for the origin `Api` each ignored record is a `422` problem that
+names the record and the rule, and nothing changes.
+
+`POST /api/zones` follows the same rule. A primary without a `records.zone` in the request gets one
+with the SOA and the NS set of the defaults (`08-zone-defaults.md`). A static stub needs its NS set
+and its addresses in the request. A learned stub writes `zone.toml` alone, in a `Batch` of one. A record change is a `ZoneUpdate` command with origin `Api`, so it takes the
+lock of the zone and the journal like an update. A change of a static stub, or of a primary with
+`$INCLUDE`, is refused, because those zones take hand edits alone. A change that adds, removes or
+turns off an ANAME is refused too. ANAME has no wire form for the journal, and the flattening task
+follows the revisions of the configuration (`03-aname.md`). An ANAME changes through a hand edit of
+the file.
+
+`If-Match` carries the revision for the routes that change files, as for every other file. A record
+change carries the version of the records instead: the revision and the journal sequence of the
+head, which `GET /api/zones/{id}/records` returns. The serial is not that version, because a hand edit
+of a static zone can change records and keep the serial. A change against a version that is no longer
+current is a `409`, because the records it started from moved.
+
+The commands follow the routes: `tadoru zone list`, `create`, `delete`, `records`, `change`,
+`enable` and `disable`.
+
+## Tasks
+
+- [ ] `kind`, `enabled` and the stub keys in `zone.toml`, read and checked by `config`. `secondary`
+      refused with a message that names phase 10's feature, without the number.
+- [ ] A zone that is off: checked, not served, and its names routed to the next class.
+- [ ] The `;off` line in the reader, the list of records turned off, and the rules they do not
+      satisfy.
+- [ ] The flag of a removed record in the journal transaction, and the `;off` line in the checkpoint.
+- [ ] The static stub: a `records.zone` with the NS set and the addresses alone.
+- [ ] The learned stub: the refresh, the timers and their bounds, `stub.zone`, and SERVFAIL past the
+      expire.
+- [ ] The route of a stub, and the refusals beside a primary and a forward.
+- [ ] `Iteration::resolve_from`, the delegation store per route, and the walk of a forward-mode
+      server for the stub zones alone.
+- [ ] `dnssec` and `rebind_protection` of a stub.
+- [ ] `Policy::local_answer` and `LeadsTo::of` read a name under a stub by its `rebind_protection`,
+      as for a forwarded suffix.
+- [ ] The route of the stub in the cache key of its answers and of its chased aliases, and the cache
+      snapshot leaving the entries of a stub route out.
+- [ ] `Via::Stub(apex)` for the spans of aggressive NSEC under a stub.
+- [ ] Each stub in `AnswerIdentity`, so a change of its `rebind_protection` or `dnssec` moves the
+      cache generation, and the snapshot form moves.
+- [ ] The files of a zone by kind, in `config` and in `POST /api/zones`.
+- [ ] `Policy::offers_recursion` counts the stub zones, for the RA bit and the recursion gate.
+- [ ] `tadoru_core::Forward` holds `Forwarder` values, and `[[forward]]` reads `tls://`, `https://`
+      and `quic://`. This closes the open task of `08-encrypted-transports/04-encrypted-forwarders.md`.
+- [ ] The routes of the table, with the `Batch` of `POST /api/zones`. This closes the three open
+      tasks of `03-config-store-and-api/09-http-api.md`.
+- [ ] The commands, with `manual/cli.md`.
+- [ ] `docs/00-project/05-storage-layout.md`: the row of `stub.zone`.
+- [ ] `manual/zones.md`: the kinds, turning a zone or a record off, and stub zones.
+      `manual/configuration.md`: the encrypted destinations of `[[forward]]`. `manual/api.md` is
+      generated.
+- [ ] `docs/99-reference/admin-portal-gaps.md`: C2 is designed and built.
+
+## Testing
+
+- **A zone that is off is not answered.** Its name goes to the upstream, and turning it on answers it
+  again.
+- **A record turned off is not served**, makes no empty non-terminal, and does not satisfy the apex NS
+  rule.
+- **A tool that strips the mark leaves the record off.** The `;off` line read as a comment by
+  `named-checkzone` leaves the record out of BIND's zone.
+- **A record turned on through the API** leaves no `;off` line after the checkpoint, and it answers
+  after a restart.
+- **A record turned off through the API** comes back as an `;off` line after the checkpoint.
+- **A learned stub resolves.** A stub of a test zone on a local test server resolves a name below a
+  further cut inside that zone, for a recursive client.
+- **A client without recursion gets REFUSED** under a stub that no primary zone holds.
+- **A stub at a cut keeps the referral.** A client with RD clear, and a client outside the recursion
+  list, get the referral of the parent's cut.
+- **An outside alias into a stub is dropped.** With a stub for `corp.example` and
+  `rebind_protection = false`, an upstream answer `evil.com CNAME dc1.corp.example` is dropped by the
+  rebinding check.
+- **A public span does not answer under a stub.** A span from the root over `local.` leaves a question
+  under the stub `corp.local` to the stub's servers.
+- **Turning on the protection of a stub moves the cache generation.**
+- **A stub answer and a public answer do not meet.** With a stub for `corp.example` and a public
+  answer for `www.corp.example` in the cache, a recursive client under the stub gets the stub's
+  answer. A query on the public route gets the public one.
+- **A learned stub is created by the API** with `zone.toml` alone, and a static stub with both files.
+- **A server whose only route is a stub** sets RA and resolves under the stub for a recursive client.
+- **A stub survives a restart without its primary**, from `stub.zone`.
+- **A refresh survives a crash after its rename.** The start reads the new `stub.zone`.
+- **A stub past its expire stays expired across a restart.** With the primaries gone, the start reads
+  the time in `stub.zone` and answers SERVFAIL under the stub.
+- **A stub past its expire answers SERVFAIL** to a recursive client, and a later refresh brings it
+  back. A client with RD clear still gets the referral of the parent's cut, or REFUSED.
+- **The walk of a stub does not enter the public tree.** After a walk below the stub, the delegation
+  store of the public route holds nothing of the stub's zone.
+- **A `[[forward]]` with `tls://`** reaches a DoT server and checks its certificate.
+- **`POST /api/zones` makes one revision** with both files, and the zone answers.
+- **An ignored record is a `422` through the API.** A CNAME added beside an A record through
+  `POST /api/zones/{id}/records` answers `422` and names the rule.
+- **A record change against an old version is a `409`**, also after a hand edit that kept the
+  serial.
+- **A record change that touches an ANAME is refused**, and the problem names the hand edit.
+
+## References
+
+- `04-blocking-and-first-deploy/12-reverse-forwarding.md` - the routing classes and `[[forward]]`.
+- `08-encrypted-transports/04-encrypted-forwarders.md` - the encrypted destinations.
+- `03-config-store-and-api/09-http-api.md` - the routes that waited for this phase.
+- `05-recursive-resolver/01-iterative-resolution.md` - the walk that a stub starts.
+- `04-blocking-and-first-deploy/12-reverse-forwarding.md` and ADR-051 - an insecure route, which is not
+  a negative trust anchor.
+- `05-dynamic-updates.md` - the journal that carries a record change.
+- [RFC 1034](https://datatracker.ietf.org/doc/html/rfc1034) section 4.3.5 - the timers of a copy of a
+  zone.

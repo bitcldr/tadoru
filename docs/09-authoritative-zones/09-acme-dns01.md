@@ -1,0 +1,219 @@
+# ACME DNS-01
+
+Tracked in [#192](https://github.com/bitcldr/tadoru/issues/192).
+
+## What
+
+The ACME client of `08-encrypted-transports/06-acme.md` proves control of a name with a TXT record
+in a zone that this server holds. `acme_challenge = "dns-01"` in `node.toml` turns it on. The server
+writes the record, waits until the name servers of the zone answer it, asks the authority to check
+it, and removes it after. No port 80 and no port 443 have to be open to the authority.
+
+DNS-01 also brings wildcard names, such as `*.example.com`. An authority issues a wildcard name only
+through DNS-01.
+
+## Why
+
+The fifth exit criterion of the phase is a certificate issued through a zone that this server hosts.
+HTTP-01 and TLS-ALPN-01 need the authority to reach this machine on port 80 or 443. A homelab behind
+a router with no forwarded port cannot meet either. A cluster of two nodes behind one name meets
+them on one node alone (`06-acme.md`, "A cluster"). DNS-01 needs only the zone, which this server
+already serves to the internet.
+
+## Spec
+
+### The challenge ([RFC 8555](https://datatracker.ietf.org/doc/html/rfc8555) section 8.4)
+
+- The record is a TXT record at `_acme-challenge.<name>`. For a wildcard name `*.example.com`, the
+  name is `_acme-challenge.example.com`, because the authorization names the base name with the
+  `wildcard` field (sections 7.1.4 and 8.4).
+- Its value is the base64url encoding, without padding, of the SHA-256 digest of the key
+  authorization. The key authorization is the token, a dot, and the thumbprint of the account key
+  (section 8.1).
+- The client tells the authority that the record is ready with a POST of `{}` to the URL of the
+  challenge. The authority then queries the name through the DNS, from several places.
+- An authority issues a wildcard name only through DNS-01. That rule comes from the Baseline
+  Requirements of the CA/Browser Forum and from the policy of each authority, such as Let's Encrypt,
+  not from RFC 8555.
+- The name and its wildcard share one record name. Both TXT records stand there at the same time, one
+  value per authorization.
+
+### What the authority sees
+
+The authority asks the name servers of the zone through the public DNS. So the record must be on
+every name server of the zone before the POST, and the zone must answer the public internet. A
+lifetime of 60 seconds keeps a resolver from holding a stale value of an earlier attempt.
+
+## Design
+
+### Configuration
+
+`acme_challenge` takes a third value, `dns-01`. `config` checks the pair of `node.toml` and the zones
+while it checks a generation:
+
+- Each name of `acme_names`, or the name below a wildcard, must sit in a primary zone of this server.
+  A name elsewhere is refused, and the message names it.
+- `_acme-challenge.<name>` can be a CNAME in that zone to a name in another primary zone of this
+  server. The server writes the record at the target, because the authority follows the alias. This
+  is the common way to keep a challenge out of a zone that changes rarely.
+- The zone that receives the record must answer every address: its `query_from` holds every address
+  (`08-zone-defaults.md`). With a CNAME, the zone that holds the alias must answer every address as
+  well, because the authority reads the alias first. A zone narrowed to a network cannot answer the authority. Without this check the
+  order fails after ten minutes rather than at once.
+- A zone with `$INCLUDE` cannot take the record (`04-zone-files.md`), and is refused here.
+- A zone with `enabled = false` answers nothing (`07-zone-types.md`), so it is refused as well, for
+  the zone of the name and for the zone of the alias.
+- The owner of the record, after the CNAME where there is one, must be a name that the zone can hold
+  as data. An owner at or below a cut, or below a DNAME owner, is refused (`01-zone-lookup.md`). So is
+  an owner that holds a CNAME other than the alias of the rule above.
+- A wildcard name with `http-01` or `tls-alpn-01` is refused.
+- `dns-01` on a server with no forwarders and no recursion is refused where a name server of the
+  zone lies outside every zone of this server. The wait resolves the address of each name server
+  through the ordinary path, and such a server has none.
+
+### The responder
+
+`ChallengeKind` in `crates/acme/src/order.rs` gains `Dns01`. A challenge is a token and a key
+authorization, whatever the proof (`06-acme.md`). The order machine changes in one place. Today
+`on_authorization` answers one authorization, polls it until it is valid, and only then reads the
+next. A name and its wildcard share one record name. Answered in turn, the second value appears while
+a resolver of the authority can still hold the first set for its 60 seconds. The second challenge
+then fails with "incorrect TXT record". So for DNS-01 the machine first reads every authorization of
+the order and adds every record. It waits for the name servers once, and then posts each challenge.
+It removes every record at the end of the order, whatever the result.
+
+The task of `acme` cannot write a zone, because the command applier of `config` owns the journal. It
+sends a request over a channel to the binary, which submits a `ZoneUpdate` command with the new
+origin `ChangeOrigin::Acme`. The request adds one TXT record and names it. The removal deletes that
+one record, with class NONE, so two values at one name come and go one at a time
+(`05-dynamic-updates.md`).
+
+The order of the steps for one order:
+
+1. Write the record name, the value and the zone into `pki/acme/challenges.toml`, and sync it. An
+   order in progress has no certificate directory yet, because `Store::write_certificate` makes that
+   directory after the issue. So the pending challenges get a file of their own.
+2. Add the record through the command, and wait for its outcome.
+3. Wait until every name server of the zone answers it (below).
+4. POST to the challenge, and poll the authorization as for HTTP-01.
+5. Remove the record through a command, whatever the result. Remove its line from
+   `challenges.toml` only after the command commits.
+
+The wait of step 3 is a check of propagation to the name servers. It proves nothing about the cache
+of a resolver that the authority uses. A resolver that asked before the record existed can hold the
+denial for the negative lifetime of the zone (RFC 2308 section 5). So a retry after a failed
+challenge waits at least that lifetime before it adds the next record, and the warning says so.
+
+A refused removal, such as one against a frozen zone, keeps the line. The task tries the removal
+again every 10 minutes, and a start tries every line of `challenges.toml`, whatever became of the
+order. So a record leaves the zone once the zone takes the removal, and no record outlives its
+line. A removal answered NOTAUTH or NOTZONE means that no zone holds the record any more, after a
+zone was deleted or its apex changed. The line then goes, with one line in the log.
+
+A frozen zone refuses the command (`06-freeze-thaw.md`). The order then fails with a problem that
+names the freeze, and the next attempt follows the timer of `06-acme.md`.
+
+### The wait for the name servers
+
+With a CNAME of `_acme-challenge`, the step runs twice. It first asks the name servers of the zone
+that holds the alias for the CNAME, because the authority reads the alias before the record. It then
+asks the name servers of the zone that holds the record for the TXT. A server of the first zone that
+still answers an old alias, or none, fails the wait like a server that lacks the record.
+
+A server often cannot reach its own public address. A router without NAT loopback, which is also
+called hairpinning, drops a query from inside to its public address. `acme_dns01_skip` in `node.toml`
+lists addresses that the wait does not ask, for that case. The default is empty, and the warning of a
+wait that timed out on an address of this network names NAT loopback as a cause.
+
+The step asks each name server of the NS set at the apex of the zone:
+
+1. Resolve the addresses of the server name through the ordinary path.
+2. Ask each address with RD clear, over UDP, with a retry over TCP for a truncated answer. The step
+   asks a server of the alias's zone for the CNAME of `_acme-challenge.<name>`. It asks a server of
+   the record's zone for the TXT records of the record name.
+3. An address passes where its answer has AA set and holds what the step expects: the CNAME with the
+   exact target, or a TXT record with the exact value at the exact owner. An answer without AA comes
+   from a resolver rather than from the zone, and it does not pass. An address of this server is asked like any other.
+   The authority asks the address that the NS set names. So the check proves that the address answers
+   on port 53, and not only that the record is in memory.
+4. Ask again every 10 seconds until every address passes, for at most 5 minutes. Past that, the
+   authorization fails, the record goes, and the warning names the servers that never answered.
+
+In phase 09 the server is the only name server of most zones, and the wait ends at once. Phase 10
+brings secondaries, and the wait then covers NOTIFY and the transfer.
+
+The step does not check the NS set of the parent zone. A parent that names other servers than the zone
+does is a broken delegation, and the authority's failure says so.
+
+### What the operator sees
+
+- `dns_acme_orders_total` keeps its labels. A failed DNS-01 wait counts as `failed`.
+- The warning of a failed order names the record, the zone and the servers that did not answer.
+- The audit log has one row for each record that ACME adds and removes, with the origin `acme`.
+
+## Tasks
+
+- [ ] `dns-01` in `acme_challenge`, and the checks of the pair of `node.toml` and the zones.
+- [ ] Wildcard names in `acme_names`, refused without `dns-01`.
+- [ ] `acme_dns01_skip` in `node.toml`, with `manual/configuration.md`, and the warning that names NAT
+      loopback.
+- [ ] `ChallengeKind::Dns01` and the record value of section 8.4.
+- [ ] The order machine answers DNS-01 per order rather than per authorization: every record added,
+      one wait, then each challenge posted. `06-acme.md` says the machine changes.
+- [ ] Wildcard names in the order machine: `on_authorization` in `crates/acme/src/order.rs` reads the
+      `wildcard` field and matches `*.example.com` in the plan against the base name, and
+      `der::is_host_name` accepts a leading `*.` label in the CSR. Today both refuse a wildcard.
+- [ ] `ChangeOrigin::Acme`, and the channel from the task of `acme` to the command applier.
+- [ ] The CNAME of `_acme-challenge` into another zone of this server.
+- [ ] The five steps, with the record in `pki/acme/challenges.toml` before it is added, and a row for
+      that file in `docs/00-project/05-storage-layout.md`.
+- [ ] The removal at the start of every record that an unfinished order still names.
+- [ ] The wait for the name servers, with its interval and its limit.
+- [ ] `manual/encrypted-dns.md`: DNS-01, wildcard names, and the zone that must answer the internet.
+      `manual/configuration.md`: the third value.
+- [ ] `docs/00-project/03-rfc-index.md`: RFC 8555 stays `partial`, and `06-acme.md` moves DNS-01 and
+      wildcard names from "not built" to "built".
+      `manual/rfcs.md` gets the same change for the operator.
+- [ ] The live check: a certificate for a name and its wildcard from the staging directory of Let's
+      Encrypt, through a public zone that this server hosts.
+
+## Testing
+
+- **The value matches section 8.4.** A fixed token and account key give the digest that the test vector
+  of the order tests gives.
+- **The record name of a wildcard** is the name below it.
+- **A name and its wildcard keep two records** at one name, and the removal of one leaves the other.
+- **A name outside every zone is refused** while the generation is checked.
+- **A zone that is turned off is refused** for `dns-01`.
+- **A zone narrowed by `query_from` is refused**, and so is a narrowed zone that holds only the CNAME
+  of the challenge.
+- **A challenge owner below a cut is refused**, and so is one below a DNAME owner.
+- **A CNAME of `_acme-challenge` sends the record** to its target.
+- **A retry after a failed challenge waits the negative lifetime** of the zone.
+- **A line for a deleted zone goes** at the next attempt, with one line in the log.
+- **A refused removal is tried again.** Freeze the zone during an order, thaw it, and the record goes
+  at the next attempt.
+- **A crash after the add leaves no record.** A test stops the task after step 2, starts again, and the
+  record is gone.
+- **A lagging server of the alias's zone fails the wait**, though every server of the record's zone
+  answers the TXT.
+- **An address in `acme_dns01_skip` is not asked**, and the wait passes on the other addresses.
+- **The wait passes on the first query** for a zone whose only name server is this server.
+- **The wait fails for an address of this server that does not answer on port 53**, such as a name
+  server whose address has no listener.
+- **The wait fails after its limit** for a name server that never answers, and the record goes.
+- **A frozen zone fails the order** with a problem that names the freeze.
+- **A name and its wildcard post their challenges after both records stand.** The test holds the
+  order of the requests, because Pebble caches nothing and cannot show the failure.
+- **An order against Pebble issues a wildcard certificate**, with the DNS of Pebble's validator pointed
+  at this server.
+
+## References
+
+- `08-encrypted-transports/06-acme.md` - the ACME client, and its section "What phase 09 adds".
+- `05-dynamic-updates.md` - the command that adds and removes the record.
+- `06-freeze-thaw.md` - the freeze that refuses it.
+- `08-zone-defaults.md` - `query_from`.
+- [RFC 8555](https://datatracker.ietf.org/doc/html/rfc8555) sections 7.1.4, 8.1 and 8.4 - wildcard
+  names, the key authorization and DNS-01.
+- [Pebble](https://github.com/letsencrypt/pebble) - the test authority of Let's Encrypt.

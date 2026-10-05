@@ -1,0 +1,301 @@
+# ANAME
+
+Tracked in [#186](https://github.com/bitcldr/tadoru/issues/186).
+
+## What
+
+An ANAME record says that a name has the addresses of another name. `example.com. ANAME
+lb.provider.net.` makes `example.com` answer A and AAAA questions with the addresses of
+`lb.provider.net`, owned by `example.com`. It works at the apex, where a CNAME cannot stand, and it
+works beside other records at the same name.
+
+No RFC defines ANAME. The reference server, PowerDNS and several hosted services offer the same idea under the
+names ANAME, ALIAS and CNAME flattening. This server keeps ANAME inside the zone (ADR-068). A task of
+the server looks up each target on its own timer, and a query reads the last result. No question can
+ask for an ANAME, and no answer carries one.
+
+## Why
+
+A domain behind a content delivery network or a load balancer gets a host name from the provider.
+The provider changes the addresses behind that name. A CNAME follows those changes, but a
+CNAME cannot sit at the apex: the apex holds the SOA and the NS set, and a CNAME owner holds nothing
+else (RFC 1034 section 3.6.2). So `www.example.com` can follow the provider and `example.com` cannot.
+
+Without ANAME, an operator copies the provider's addresses into an A record, and the domain breaks
+the day the provider moves.
+
+## Spec
+
+There is no RFC. The IETF draft `draft-ietf-dnsop-aname` expired in 2020 without a type number. So
+this file is the definition, and the manual says that the record is particular to this server.
+
+### What the master file holds
+
+- The type is written `ANAME`, and the data is one name: `@ IN ANAME lb.provider.net.`
+- ANAME has no type number. The generic form of RFC 3597 cannot express it, so it is refused there.
+- A name can hold several ANAME records. Their targets form one address set.
+- A name with an ANAME holds no A and no AAAA record. The ANAME is the source of both.
+- A name with an ANAME holds no CNAME, as with any other data (RFC 1034 section 3.6.2).
+- An ANAME at a cut, below a cut, or below a DNAME owner is refused, like any data there
+  (`01-zone-lookup.md`).
+- An ANAME at a wildcard owner is allowed. The flattened set answers every name that the wildcard
+  covers.
+- A server with no route for a target is refused: a zone with an ANAME whose target lies outside
+  every zone of this server, on a server with no forwarders and no recursion. Such an owner
+  answers SERVFAIL forever.
+- A target at or below a cut of a zone of this server resolves like a name of a client that has
+  recursion and sets RD (`01-zone-lookup.md`): through the route that a name of no zone takes. That
+  is a `[[forward]]` or a stub that covers the target, at, below or above the cut, and otherwise the
+  forwarders or the walk. The task asks as the server, so it passes the first step of
+  that rule. A server with no such forward or stub, no forwarders and no recursion has no route
+  for it. The rule above refuses such a target.
+- One name holds at most eight ANAME records, and all zones together hold at most 1,000 ANAME owners.
+- A target whose route is a `[[forward]]` or a stub can be read only by clients on the recursion
+  list. Such a target is refused unless the `query_from` of the owner's zone lies inside each
+  recursion list of a transport that this node listens on: `allow_recursion`, and
+  `encrypted_allow_recursion` where an encrypted listener exists. In practice that is the narrower of
+  the two. Otherwise a public owner hands the private answers of that route to everybody.
+- A target in a zone of this server must be readable by every client that can read the owner. The
+  `query_from` of the target's zone must cover the `query_from` of the owner's zone
+  (`08-zone-defaults.md`). The rule holds for every zone of this server that the chain from the
+  target reaches through a CNAME or a DNAME. The first zone alone is not enough. Otherwise the flattened set hands the addresses of a narrowed zone to
+  clients that the zone refuses. Such a target is refused.
+- A target never leads to an ANAME owner. A target that is an ANAME owner of a zone of this server,
+  that a wildcard ANAME owner covers, or that reaches one through a local CNAME or DNAME, is refused
+  while the set of zones is checked. So `*.example. ANAME foo.example.` is refused. A lookup of the
+  task that meets an ANAME owner on its chain at run time fails. An outside alias that changed to
+  point at one is the case. A lookup never reads another flattened set. Without the rule, two owners
+  that point at each other feed each other the last good set, and the old addresses never leave.
+
+### What a question at the owner gets
+
+- **A or AAAA.** The addresses of that family from the flattened set, owned by the name that was
+  asked for, with AA set.
+- **ANY.** The records of the name and the flattened addresses of both families. Never an ANAME.
+- **Any other type.** The ordinary answer of the zone: the records of that type, or NODATA.
+- **A family with no address.** The targets resolved, and none has an address of that family. The
+  answer is NODATA with the SOA, the same as a name with no record of that type.
+- **No set.** No lookup succeeded within the stale limit. The answer is SERVFAIL with the Extended
+  DNS Error 14, "Not Ready" ([RFC 8914](https://datatracker.ietf.org/doc/html/rfc8914) section 4.15).
+
+### The lifetime
+
+The lifetime of a set is the smallest of these numbers: the TTL of the ANAME records, and the time
+left on each record of each target's chain at the moment the task read it. The chain counts every
+CNAME and every DNAME on the way, not only the address records at its end. A short-lived alias over a
+long-lived address then gives a short lifetime. A family that answered NODATA counts too, with the
+lifetime of that negative answer (RFC 2308 section 5). So an AAAA record added at the target appears
+within the negative lifetime, not at the next lookup of the A records. One set has one lifetime, whatever the
+number of targets (RFC 2181 section 5.2).
+
+The set is fresh until its lifetime ends. The lifetime of an answer is the time left until then, so
+no client holds the set past the lifetime of its sources. The task looks up again at nine tenths of
+the lifetime (below). A lookup that succeeds before the end replaces the set while it is still fresh,
+however long the lookup takes. So a set goes stale only where a lookup failed.
+
+A set past its own lifetime and inside the stale limit answers with a lifetime of 30 seconds. That
+is the figure of [RFC 8767](https://datatracker.ietf.org/doc/html/rfc8767) section 4 for a stale
+answer. The lifetime never reaches past the stale limit: a query a few seconds before the limit gets
+those few seconds.
+
+## Design
+
+### The zone holds the targets, and the query path holds the result
+
+`Zone` keeps ANAME records in a map of their own, by owner key. They are not in `names`, so the
+lookup never answers one. The owner is a name of the zone. It is in `names` with its other records, or
+in a set of owners that hold an ANAME alone. The lookup reads that set as names that exist.
+
+`Found` gains one answer:
+
+```rust
+pub enum Found<'a> {
+    // ...
+    /// An A, AAAA or ANY question at an ANAME owner. The query path reads the flattened set.
+    Flattened { owner: &'a Name<'static>, data: &'a [Record<'static>] },
+}
+```
+
+`data` holds the other records of the owner for an ANY question, and is empty for A and AAAA. For
+a wildcard owner, the records are named `*.<something>`. So the pipeline renames each one to the
+question name, as `Found::Made` does for a wildcard.
+
+`pipeline` holds the results:
+
+```rust
+/// The last good address set of each ANAME owner, written by the flattening task and read by a
+/// query. One pointer for the whole map, swapped whole, as the snapshot is.
+pub struct Flattened(ArcSwap<HashMap<OwnerKey, FlatSet>>);
+
+pub struct FlatSet {
+    a: Vec<Ipv4Addr>,
+    aaaa: Vec<Ipv6Addr>,
+    /// When the set stops being fresh.
+    fresh_until: Instant,
+    /// When the set is dropped.
+    stale_until: Instant,
+}
+```
+
+`OwnerKey` is the id of the zone and the key of the owner, so two zones never share a set. A query
+reads the map once and never waits.
+
+### The flattening task
+
+The binary runs one task, in `tadoru/src/aname.rs`. It holds a timer per owner:
+
+1. For each owner, it asks for A and AAAA of each target through the query path, as the server
+   itself. The question goes through the zones first, then the cache and the resolver, so a target in
+   a local zone answers from that zone.
+2. The question is not a client's question. It has no client group, so no blocklist applies, and no
+   recursion list applies. The operator wrote the target, and the task is the only thing that can ask
+   for it.
+3. The task checks the `query_from` rule again at each lookup, for every zone of this server that the
+   chain of that lookup reached. An outside alias can change after the configuration was checked,
+   and point into a narrower zone. A lookup that reached such a zone fails, and the set keeps its last
+   good value.
+4. An answer from outside goes through the rebinding check, with the setting of the route that
+   answered it (`04-blocking-and-first-deploy/11-first-deploy-safety.md`). A target in a local zone
+   is local data, and the check does not apply to it.
+5. The task joins the addresses of all targets, removes duplicates, and sorts them, so the same
+   addresses make the same set.
+6. The next lookup is at nine tenths of the lifetime of the set after the read, at most one hour
+   after it. A lifetime of less than two seconds, zero included, gets the next lookup one second
+   after the read. Such a set stays fresh until that lookup ends, and it answers with a lifetime of
+   zero, so no client caches it. A set goes stale only where a lookup failed. The background budget
+   bounds what a target with a short lifetime costs. A failed lookup tries again after 30 seconds,
+   then after a time that doubles up to five minutes.
+7. The stale limit is one day after the last success. A set past it is dropped.
+
+A set is failed where any target fails, rather than where all of them fail. A partial set answers
+with the addresses of some targets and hides the failure of the rest, which an operator cannot see
+from outside.
+
+A new configuration revision changes the list of owners and the zones. Each set records the zones of
+this server that its last lookup reached. The task keeps a set under two conditions. The owner's
+targets did not change. And the `query_from` rule still holds under the new revision, for the
+owner's zone and for every zone that the set recorded. It drops every other set at once, and it starts a lookup at once.
+So a zone that narrows its list, and an owner zone that widens its own, take effect with the
+revision.
+
+Each lookup carries the revision that it started under. `Flattened` refuses a result from a revision
+older than the newest one that the commit step handed it, and the task starts that lookup again. A
+lookup that started before a narrowing revision and ended after the drop therefore stores nothing.
+
+A revision also drops a set where the rebinding configuration of the route of a target changed:
+`rebind_protection` of a forward or a stub, `rebind_inside` or `rebind_nat64`. The comparison is the
+one that moves the generation of the cache (`Policy::cache_generation_after`). Without it, a failed
+lookup keeps the last good set, which the new setting forbids, for up to a day.
+
+The check runs before the new snapshot is published, not after. The commit step of the binary hands
+the new revision to `Flattened` first, and `Flattened` drops the sets that fail under it. Then the
+step publishes the snapshot. No query reads a new snapshot beside a set that the new revision forbids. The lookups that
+the drop starts run after the publication, on the timer of the task. It also starts a lookup at once for a new owner, and it drops
+the set of an owner that is gone.
+
+The lookups spend from the background budget of ADR-039, the same budget as prefetch. So a zone with
+many ANAME owners cannot starve the clients.
+
+### What the operator sees
+
+- `dns_aname_refreshes_total`, a counter with a `result` label: `ok` and `failed`.
+- `dns_aname_sets`, a gauge with a `state` label: `fresh`, `stale` and `missing`.
+- A warning in the log for each failed lookup, with the owner, the target and the reason.
+- `GET /api/zones/{id}` lists each ANAME owner with its state and the time of the last success
+  (`07-zone-types.md` owns the route).
+
+### Transfers and signing (ADR-068)
+
+Phase 10 refuses to transfer a zone that holds an ANAME, and phase 11 refuses to sign one. A transfer
+gives an external secondary the ANAME, which it cannot read, or a flattened set. That set goes stale
+without a change of serial. Signing needs a new signature at each refresh. Each phase can lift
+its refusal with a design of its own. `10-zone-replication/00-phase.md` and
+`11-dnssec-signing/00-phase.md` carry the note.
+
+## Tasks
+
+- [ ] `ANAME` in the master file reader, with the refusals of the spec. A target never leads to an
+      ANAME owner, and the generic form of the type is refused.
+- [ ] The ANAME map and the set of ANAME-only owners in `Zone`, and `Found::Flattened`.
+- [ ] `LeadsTo::of` reads `Found::Flattened` through the addresses of `pipeline::Flattened`, so the
+      rebinding check sees where an ANAME owner leads.
+- [ ] `pipeline::Flattened`, and the answers of the spec: A, AAAA, ANY, NODATA and SERVFAIL with
+      Extended DNS Error 14.
+- [ ] The lifetime rule, and the 30 seconds of a stale set.
+- [ ] The flattening task in `tadoru/src/aname.rs`: the timers, the join of the targets, the rebinding
+      check, the stale limit and the background budget.
+- [ ] The task follows a new revision: it keeps, starts and drops sets.
+- [ ] The two metrics and the warning.
+- [ ] The notes in `10-zone-replication/00-phase.md` and `11-dnssec-signing/00-phase.md`.
+- [ ] `manual/zones.md`: ANAME, what it answers, and that only this server reads it.
+
+## Testing
+
+- **The apex answers the target's addresses.** A zone with `@ ANAME target.test.` and a stub upstream
+  that answers `target.test` with two addresses answers A at the apex with those two, owned by the
+  apex, with AA set.
+- **Two targets make one set**, without a duplicate, with the smallest lifetime.
+- **ANY at the owner carries the SOA, the NS set and the addresses**, and no ANAME.
+- **A question for MX at the owner is unchanged** by the ANAME.
+- **An A record beside an ANAME is refused**, and so is a CNAME.
+- **A short-lived alias decides the lifetime.** A target whose CNAME has a lifetime of 5 seconds over
+  an A record of one hour gives a set of 5 seconds.
+- **A target of lifetime zero answers with zero**, right after the lookup and a second later, and
+  never with the 30 seconds of a stale set while lookups succeed.
+- **A target of lifetime one** answers with zero until the next lookup ends.
+- **A new AAAA record appears within the negative lifetime.** A target with A records of one hour and
+  AAAA NODATA of 30 seconds is looked up again within 30 seconds.
+- **A target in a narrower zone is refused**, also where a public alias leads into that zone. A
+  public zone whose ANAME points into a zone with `query_from` of one network does not read.
+- **An outside alias that turns to a narrower zone fails the lookup.** An outside CNAME that changes
+  after the start to point into a private zone of this server leaves the set at its last good value.
+- **A target that leads to an ANAME owner is refused**: another owner, `*.example. ANAME
+  foo.example.`, and an owner reached through a CNAME in another zone.
+- **An outside alias that turns to an ANAME owner fails the lookup**, and the set keeps its last good
+  value until the stale limit.
+- **No query meets a forbidden set.** A query sent at the moment a narrowing revision is published
+  gets SERVFAIL or the old answer under the old snapshot, never the old set under the new one.
+- **A narrowed zone on the chain drops the set at once.** Narrow the `query_from` of a zone that the
+  chain of an owner reaches, and the next query at the owner answers SERVFAIL until a lookup passes.
+- **An ANAME target below a cut** resolves through the route of a name of no zone. Any forward or
+  stub that covers the target takes it, at, below or above the cut. A stub below the cut and a
+  forward for `in-addr.arpa` above it are two such cases. Only where none covers the target do the forwarders or the
+  walk take it. A test covers a forward at the cut, a stub below it, a forward above it, and none.
+- **The rebinding check reads a flattened set.** An upstream alias to an ANAME owner whose set points
+  into this network is dropped, because `LeadsTo::of` reads the addresses of the set.
+- **A lookup across a narrowing revision stores nothing.**
+- **A new rebinding rule drops the set.** Turn on `rebind_protection` for the forward of a target,
+  and the owner answers SERVFAIL until a lookup passes.
+- **A target behind a forward is refused for a public owner**, also where `encrypted_allow_recursion`
+  holds every address and `allow_recursion` does not.
+- **ANY at a name under a wildcard ANAME** carries every record under the question name.
+- **A widened `query_from` drops the set.** Widen the zone of an owner, and the next query answers
+  SERVFAIL until the new lookup ends.
+- **A wildcard ANAME** answers a name under it with the addresses owned by that name.
+- **No lookup yet answers SERVFAIL** with Extended DNS Error 14.
+- **A target with a lifetime of 5 seconds** is looked up again after 4.5 seconds, and its set never
+  answers as stale while the lookups succeed.
+- **The lifetime of an answer counts down to the end of the set.** With a set of lifetime 100, an
+  answer at the read carries 100, and an answer 60 seconds later carries 40.
+- **A slow lookup that succeeds** leaves no stale answer: the old set answers fresh until the new one
+  replaces it.
+- **A stale answer stops at the limit.** A query 10 seconds before the stale limit carries a lifetime
+  of 10.
+- **A failed refresh keeps the set** with a lifetime of 30 seconds, and a day later the owner answers
+  SERVFAIL.
+- **A target that points into this network is dropped** by the rebinding check, and a target in a
+  local zone is not.
+- **A query never waits for a lookup.** With an upstream that never answers, an A question at an owner
+  with a fresh set answers at once.
+- **A new revision keeps an unchanged set** and looks up a new owner at once.
+
+## References
+
+- `04-blocking-and-first-deploy/11-first-deploy-safety.md` - the rebinding check.
+- `06-advanced-cache/02-prefetch.md` - the background budget of ADR-039.
+- `06-advanced-cache/01-serve-stale.md` - the 30 seconds of a stale answer.
+- [RFC 1034](https://datatracker.ietf.org/doc/html/rfc1034) section 3.6.2 - why a CNAME cannot sit at
+  the apex.
+- [RFC 8767](https://datatracker.ietf.org/doc/html/rfc8767) - serving stale data.
+- [RFC 8914](https://datatracker.ietf.org/doc/html/rfc8914) - Extended DNS Errors.
+- `draft-ietf-dnsop-aname` - the idea, without a type number. The draft expired in 2020.

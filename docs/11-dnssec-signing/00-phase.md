@@ -48,3 +48,6 @@ Zones hosted on Tadoru are signed and validate publicly.
   a config file (ADR-012). In a cluster they replicate only through explicit secret
   commands, not as part of an ordinary config generation. Key material handling is
   documented in the secrets plan (phase 14).
+- A zone that holds an ANAME is not signed (ADR-068). Its flattened set changes on a timer of its
+  own, and each change needs a new signature. This phase can lift the refusal with a design of its
+  own.

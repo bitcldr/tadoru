@@ -1906,3 +1906,199 @@ Decided 2026-10-05, with the certificate task of
   - The build gains no new crate. rustls already brings `rustls-webpki` into the lock.
   - The report checks names alone. It does not check the chain or the dates, which the load of
     the files and the expiry gauge already cover.
+
+## ADR-066: The text form of record data lives in `dns-proto`, and the generic form of a known type obeys that type
+
+Decided 2026-10-05, with the design of `09-authoritative-zones/02-record-catalog.md`.
+
+- **Context:** Phase 04 read the data of seven record types inside `zone/src/master.rs`. Phase 09
+  holds about twenty types, and writes them back as text for an export and for the checkpoint of a
+  journal. `dns-proto` already reads a name written as text (`Name::from_text`) and holds the wire
+  codec of every type. A text reader in `zone` and a wire codec in `dns-proto` are two places that
+  must agree about one layout. RFC 3597 section 5 also lets a file write any type in the generic
+  form `\# <length> <hex>`, the known types included.
+- **Decision:**
+  - Each type that has a text form gets a pair of functions in `dns-proto`, beside its wire codec:
+    one reads the words of the data, and one writes them. A test per type holds the two to a round
+    trip through the wire form.
+  - The master file syntax stays in `zone`: the words, `$ORIGIN`, `$TTL`, `$INCLUDE`, the
+    parentheses, the comments and the owner rules. `zone` hands `dns-proto` the words of the data
+    and the origin.
+  - A known type written in the generic form is decoded by the wire codec of that type, and the zone
+    holds it to the same rules as the text form. A `TYPE5` record is a CNAME. A `TYPE2` record below
+    the apex is a cut.
+  - A type that `dns-proto` does not know is held as opaque data, from the generic form alone.
+  - A primary zone refuses the meta types, OPT, and the DNSSEC types that a signer makes: RRSIG,
+    NSEC, NSEC3, NSEC3PARAM and DNSKEY. It refuses them in both forms. Phase 11 makes them, in a
+    generated file beside the source. DS is accepted at a cut, because it is the data of the parent.
+- **Consequences:**
+  - The text reader of `zone` loses the per-type code that phase 04 put in it.
+  - `dns-proto` gains text, which is still no IO, no async and no panic on input.
+  - A record that a generic tool wrote in the generic form cannot step around a rule of its type.
+
+## ADR-067: A cut answers a referral to a client that asks for no recursion, and a client that has recursion gets the answer (supersedes part of `04-blocking-and-first-deploy/12-reverse-forwarding.md`)
+
+Decided 2026-10-05, with the design of `09-authoritative-zones/01-zone-lookup.md`.
+
+- **Context:** A zone of phase 09 can hold an NS set below its apex, which is a cut. The first plan
+  resolved a name below a cut for a client that has recursion and sets RD, from the servers of the
+  cut. Review found three faults. A public authoritative server then answers one question two ways,
+  according to who asks. The forward mode has no way to start a walk from an NS set. And the plan
+  guessed a resolver route from authoritative data that the operator wrote for the parent side
+  alone. The second plan gave a referral to every client. A later review found that it breaks RFC
+  1034 section 4.3.1: a client that asks for recursion, where recursion is offered, gets an answer, a
+  name error or a temporary error, never a referral. A stub resolver reads a referral as NODATA, so
+  the laptops of a house could not open `www.example.com CNAME www.cdn.example.com` below a
+  delegated `cdn`. `12-reverse-forwarding.md` refused a `[[forward]]` for a name inside an
+  operator's zone, because no delegation existed to make sense of one.
+- **Decision:**
+  - A question at or below a cut from a client without recursion, or with RD clear, gets a referral.
+    A DS question at the cut is the exception, and the parent answers it.
+  - A client that has recursion and sets RD gets the answer, through the route that a name of no
+    zone takes: a `[[forward]]` or a stub zone (`09-authoritative-zones/07-zone-types.md`) that covers
+    the name, at, below or above the cut, and otherwise the forwarders or the walk from the root.
+    That is what BIND does, and it is what a public delegation is for.
+  - The ordinary route cannot see a private delegation, so a cut to a server inside the network needs
+    a `[[forward]]` or a stub. The manual says so.
+  - A `[[forward]]` inside an operator's zone is refused unless its suffix is at or below a cut of
+    that zone. A forward at a name that the zone holds as data stays refused, for the reason that
+    file gave.
+- **Consequences:**
+  - A client without recursion gets the authoritative answer of the data alone, the referral. A
+    client with recursion gets resolution, as RFC 1034 section 4.3.1 asks. The two differ by design,
+    the way RD and RA always make them differ.
+  - `12-reverse-forwarding.md` keeps its order of four classes. Its refusal of a nested forward
+    narrows to names that are not below a cut.
+
+## ADR-068: ANAME is a zone-only record, flattened by a task of its own, and never sent or transferred
+
+Decided 2026-10-05, with the design of `09-authoritative-zones/03-aname.md`.
+
+- **Context:** ANAME puts the addresses of another name at a name that cannot hold a CNAME, such as
+  the apex. No RFC defines it, and no IANA number belongs to it. The first plan resolved the target
+  while a client waited, for any client. Review found three faults. A public query then starts an
+  outbound lookup. Two clients with different rights can see two answers. The zone engine answers
+  from compiled snapshots, and a lookup in flight does not fit them.
+- **Decision:**
+  - ANAME is a record type of the master file alone. It has no number on the wire, so no question
+    asks for it and no answer carries it.
+  - A task of the server resolves each ANAME target on its own timer, as the server rather than as a
+    client. It hands the result to the query path as a flattened address set per owner. A query
+    reads the last good set and never starts a lookup.
+  - Several ANAME records at one name are one set: the union of the targets, without duplicates,
+    with one lifetime.
+  - A set older than its limit is dropped, and the owner answers SERVFAIL for A and AAAA until a
+    lookup succeeds again. The start of the server answers SERVFAIL until the first lookup ends.
+  - Phase 10 refuses to transfer a zone that holds an ANAME, and phase 11 refuses to sign one,
+    until each phase designs how a flattened set changes a serial or a signature.
+- **Consequences:**
+  - A query costs a map read, the same as any zone answer.
+  - The answer is the same for every client at one moment.
+  - A zone with an ANAME is a zone of this server alone. The manual says so.
+
+## ADR-069: A disabled record is a record written as a comment, and the aging time is a comment beside a record
+
+Decided 2026-10-05, with the design of `09-authoritative-zones/05-dynamic-updates.md` and
+`09-authoritative-zones/07-zone-types.md`.
+
+- **Context:** An operator turns a record off without deleting it, and a record that a dynamic update
+  added carries the time of its last refresh, so that aging can remove it. Both facts belong to one
+  record. The master file is the source of truth of a zone (ADR-012). A sidecar file must commit with
+  the master file under one marker (ADR-022). It also has to name a record by its text. Review asked for a parsed extension rather than a free comment, and for a disabled
+  record that cannot satisfy a rule of the zone.
+- **Decision:**
+  - A disabled record is a whole record written after the comment mark `;off ` on a line of its
+    own, such as `;off www IN A 192.0.2.1`. The reader reads the text after the mark as a record and
+    keeps it in a list beside the zone. The line after it names its owner, because a tool that
+    reads the mark as a comment would give that line the owner of the line above. A disabled record does not exist for the lookup. It makes no
+    empty non-terminal, it does not satisfy the apex NS rule, and it is no cut and no wildcard.
+  - The refresh time is the comment `;refreshed=<RFC 3339 time>` after the last word of a record,
+    on the line where the record ends.
+  - Both marks are exact text at the start of a comment. Any other comment is a comment.
+- **Consequences:**
+  - A tool that knows nothing about the marks reads a disabled record as a comment, so the record
+    stays off. A tool that drops the time leaves a record that never ages. Both failures are safe.
+  - The marks are the only extension of the file format, and `manual/zones.md` names them.
+
+## ADR-070: The journal of a zone is the store of its dynamic changes, and a change makes no generation (supersedes part of `03-config-store-and-api/03-generations.md` and `04-command-write-path.md`)
+
+Decided 2026-10-05, with the design of `09-authoritative-zones/05-dynamic-updates.md` and
+`09-authoritative-zones/06-freeze-thaw.md`.
+
+- **Context:** Phase 03 planned `Payload::ZoneUpdate` as a command that makes a revision, and a
+  generation that records the mark of each journal. A generation stages the whole file set, and
+  updates can arrive every few seconds from DHCP. A revision per update also pushes the ten kept
+  generations out within a minute. Phase 03 also planned a rollback that truncates a journal to a
+  mark, which destroys transactions that a later generation still needs. Review found both.
+- **Decision:**
+  - `STATE_ROOT/zones/<zone-id>/updates.jnl` is the store of the dynamic changes of one zone. Its
+    commit marker is its last whole transaction, after `fsync`. An update, a record change through
+    the API and a challenge record of ACME each append one transaction. They are commands of the
+    ordered log (ADR-005), with the id of the command in the transaction, and they make no
+    generation.
+  - A transaction holds a sequence number, the SOA serial before and after, the records removed,
+    the records added, the time, and a checksum. A start reads the journal and drops a tail that
+    never finished: a short last frame that no outcome and no generation names. Any other bad frame
+    is damage, and the zone stops (`09-authoritative-zones/05-dynamic-updates.md`).
+  - A generation records two marks per zone: the base, which is the transaction that its
+    `records.zone` already holds, and the head, which is the last transaction at the moment the
+    generation was made. A checkpoint is a generation whose `records.zone` holds the zone at the head, so its
+    base and its head are the same.
+  - A rollback commits as a generation. Where the zone stays one file with the same apex, a
+    transaction holds the difference between the zone now and the zone at the head of the generation
+    it restores. Where the zone is written out, or restored from the files of that generation, a base
+    transaction marks the file. The journal is never truncated by a rollback.
+  - A transaction is dropped only where no kept generation needs it: its sequence number is at or
+    below the base of every kept generation.
+  - Freeze and thaw are transactions of the journal that change no record
+    (`09-authoritative-zones/06-freeze-thaw.md`).
+- **Consequences:**
+  - An update makes no generation. A checkpoint does, after 1,000 transactions or 4 MiB of them, so
+    the ten kept generations stay mostly configuration changes.
+  - A rollback reaches as far back as the kept generations, for zones as for files.
+  - `Payload::ZoneUpdate` becomes a command that writes the journal, not a file.
+
+## ADR-071: An update policy by address is a policy of a trusted network, and it accepts updates over a connection, and over UDP where a rule says so
+
+Decided 2026-10-05, with the design of `09-authoritative-zones/05-dynamic-updates.md`.
+
+- **Context:** RFC 2136 lets anybody send an update. TSIG arrives in phase 10, and a DHCP server of
+  the home network needs updates before that. A source address proves nothing over UDP, because a
+  sender can forge it. Over TCP the handshake proves that a reply reached the address. That is
+  still not the identity of the sender: any program on that machine, or behind that NAT, can send.
+- **Decision:**
+  - Updates are refused until `zone.toml` names a policy.
+  - A policy by address names networks, and under them the names and the types they can change. It
+    covers every name and type that the update section touches, deletions included.
+  - Such a policy accepts an update over TCP, DoT or DoQ. Over UDP it accepts one only where the
+    rule says `udp = true`.
+  - A policy by address never changes the SOA record or the NS set at the apex.
+  - The manual calls this policy what it is: trust in a network, not proof of a sender.
+- **Consequences:**
+  - `nsupdate -v` works, and a plain `nsupdate` works where an operator allowed UDP on purpose.
+  - Policies by key name follow TSIG in phase 10.
+
+## ADR-072: A stub zone resolves through a walk that starts at its servers, and a conditional forwarder zone is a `[[forward]]`
+
+Decided 2026-10-05, with the design of `09-authoritative-zones/07-zone-types.md`.
+
+- **Context:** The reference server has stub zones and conditional forwarder zones. This server already has
+  `[[forward]]`, which is a conditional forwarder without local records. A zone of local records
+  whose misses go elsewhere cannot tell its misses apart: NXDOMAIN, NODATA, an empty non-terminal,
+  a wildcard miss and a cut each mean something different. Review found that forwarding every miss
+  leaks private names and contradicts the zone.
+- **Decision:**
+  - A conditional forwarder zone is a `[[forward]]`. An override of one name inside a forwarded
+    suffix is an operator's zone for that name, which beats the forward already
+    (`04-blocking-and-first-deploy/12-reverse-forwarding.md`).
+  - `[[forward]]` takes the encrypted destinations of `forwarders`, with the same check of the
+    certificate. That closes the open task of `08-encrypted-transports/04-encrypted-forwarders.md`.
+  - A stub zone holds the NS set of a zone and the addresses of its servers. It learns them from
+    its primaries on the timers of their SOA record and keeps them in
+    `STATE_ROOT/zones/<zone-id>/stub.zone`, or an operator writes them as a static stub. One stub
+    zone is one or the other, never both.
+  - A name under a stub zone resolves through the walk of `resolver`, which starts at the servers of
+    the stub rather than at the root. This works in both modes.
+- **Consequences:**
+  - One way to forward a suffix, as before.
+  - A stub zone needs the walk, so a forward-mode server builds one for the stub zones alone.

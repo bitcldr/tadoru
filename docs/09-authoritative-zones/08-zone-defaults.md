@@ -1,0 +1,222 @@
+# Zone Defaults
+
+Tracked in [#191](https://github.com/bitcldr/tadoru/issues/191).
+
+## What
+
+This file sets the values that a zone gets where nobody wrote one. It says how the serial of a zone
+moves, and which clients can ask a zone at all.
+
+- `server.toml` gains a `[zones]` table: the lifetime of a record that the API adds without one, the
+  SOA of a zone that the API creates, and the scheme of the serial.
+- A zone overrides each of them in its `zone.toml`.
+- `query_from` lists the networks that get answers from a zone. Every other client gets REFUSED.
+
+## Why
+
+`POST /api/zones` creates a zone from a name alone (`07-zone-types.md`). The server then writes a
+SOA and an NS set, and it needs the values for them. Without defaults, every call carries ten fields
+that are the same for every zone of the operator.
+
+The server moves the serial of a zone on each update, each record change and each challenge of ACME.
+How it moves is a choice that operators care about. A serial that reads as a date tells them the day of
+the last change. A counter never runs out of room within a day. BIND offers the same three schemes
+under the same names.
+
+A zone for `home.arpa` on a server that also answers the internet must not answer the internet. The
+recursion list of phase 04 keeps strangers from recursion, and nothing keeps them from the zones.
+The reference server has a query list per zone, and this is the same list.
+
+## Spec
+
+### The SOA (RFC 1035 section 3.3.13, RFC 1912 section 2.2, RFC 2308)
+
+| Field   | Means                                                       |
+| ------- | ----------------------------------------------------------- |
+| MNAME   | The primary name server of the zone                         |
+| RNAME   | The mailbox of the person responsible, with `.` for the `@` |
+| SERIAL  | The version of the zone, compared by RFC 1982 arithmetic    |
+| REFRESH | How often a secondary checks the serial                     |
+| RETRY   | How long a secondary waits after a failed check             |
+| EXPIRE  | How long a secondary serves the zone without a check        |
+| MINIMUM | The lifetime of a negative answer (RFC 2308 section 4)      |
+
+[RFC 2142](https://datatracker.ietf.org/doc/html/rfc2142) section 7 names `hostmaster` as the mailbox
+for DNS. A dot in the local part of RNAME is escaped as `\.` (RFC 1035 section 8).
+
+### The serial (RFC 1982)
+
+A new serial must be larger than the old one by RFC 1982 arithmetic. In practice that means a step of
+at least 1 and less than 2^31.
+
+| Scheme      | Next serial                                                      |
+| ----------- | ---------------------------------------------------------------- |
+| `increment` | The old serial plus 1                                            |
+| `unixtime`  | The current Unix time where it is ahead of the old serial, or the old serial plus 1 |
+| `date`      | `YYYYMMDD00` for today in UTC where it is ahead of the old serial, or the old serial plus 1 |
+
+"Ahead" is RFC 1982 arithmetic, not the order of plain numbers. The clock value is ahead of the old
+serial where the difference, modulo 2^32, is between 1 and 2^31 - 1. A clock value further away is not
+ahead, even where it is a larger number. Take an old serial of 4294967295 and a Unix time of
+2147483648: the time is a smaller serial under RFC 1982, so the scheme writes 0, the old serial plus 1.
+
+The fallback "the old serial plus 1" keeps every scheme correct after the first change of a day.
+For `date`, the hundredth change of a day gives a serial that reads as the next day. The serial is
+still correct, and the date it shows runs ahead. A zone with many updates a day keeps `increment`,
+and the manual says so.
+
+A serial is a 32-bit number, and plus 1 wraps from 4294967295 to 0, which RFC 1982 reads as larger.
+
+## Design
+
+### The table in `server.toml`
+
+```toml
+[zones]
+default_ttl = 3600               # a record that the API adds without a lifetime
+serial = "increment"             # "increment", "unixtime" or "date"
+name_server = "ns1.example.net"  # MNAME and the NS set of a created zone
+responsible = "hostmaster"       # RNAME: a local part, or a whole address
+soa_ttl = 3600
+refresh = 3600
+retry = 900
+expire = 1209600
+minimum = 300
+query_from = ["0.0.0.0/0", "::/0"]
+```
+
+| Setting       | Default              | Because                                                           |
+| ------------- | -------------------- | ----------------------------------------------------------------- |
+| `default_ttl` | 3600                 | An hour is the common lifetime of a record that rarely changes   |
+| `serial`      | `increment`          | It never runs ahead of a date, whatever the number of changes    |
+| `name_server` | none                 | No value is right for every network. See below                    |
+| `responsible` | `hostmaster`         | RFC 2142 section 7                                               |
+| `soa_ttl`     | 3600                 | The lifetime of the SOA record itself                            |
+| `refresh`     | 3600                 | NOTIFY of phase 10 carries a change at once. This is the fallback |
+| `retry`       | 900                  | A quarter of the refresh                                          |
+| `expire`      | 1209600 (two weeks)  | The low end of RFC 1912 section 2.2                               |
+| `minimum`     | 300                  | A name that a DHCP server adds later is not hidden for an hour    |
+| `query_from`  | every address        | A public zone answers everybody. A private one narrows it         |
+
+A `responsible` value without `@` is a local part, and the zone's apex completes it:
+`hostmaster.example.com.`. A value with `@` is a whole address, and its local part keeps its dots
+escaped.
+
+`name_server` has no default. `POST /api/zones` without it, and without the setting, is refused with a
+problem that names both. The value of `tls_server_name` is a host name of this server. It is not the
+name of a name server in every network, and a wrong NS set breaks a public zone.
+
+The manual page of `server.toml` lists the table, and its test holds it to `raw.rs`.
+
+### The keys in `zone.toml`
+
+`default_ttl`, `serial` and `query_from` can stand in `zone.toml` as well, and the value there wins.
+The SOA fields belong to the SOA record in `records.zone` once the zone exists, so they have no key in
+`zone.toml`.
+
+### The scheme in code
+
+```rust
+/// How the server moves the serial of a zone.
+pub enum SerialScheme {
+    Increment,
+    UnixTime,
+    Date,
+}
+
+impl SerialScheme {
+    /// The serial after `old`, at `now`. Always larger than `old` by RFC 1982 arithmetic.
+    pub fn next(self, old: u32, now: SystemTime) -> u32;
+}
+```
+
+It lives in `zone`, beside the update, because `Zone::update` calls it (`05-dynamic-updates.md`). A
+property test holds `next` to the rule for every scheme, every old serial and every time.
+
+The scheme moves the serial for every change that the server makes: an update, a record change
+through the API, an aging sweep, an ACME challenge, a rollback and `thaw --serial-bump`. A hand edit
+keeps the serial that the operator wrote.
+
+### `query_from`
+
+A question whose name a primary zone holds is answered only for a client whose address is in the
+`query_from` of that zone. Any other client gets REFUSED. Over UDP the answer carries no Extended
+DNS Error, the same as the refusal of recursion. With code 18 over UDP, a stranger tells a name of a
+narrowed zone from a name outside every zone. The stranger then learns which private zones exist. Over a
+connection, where the address is proven, the answer carries code 18, "Prohibited".
+The check runs after the zone is found, in `answer_in_zone`, so a name outside every zone is not
+affected.
+
+The list covers every answer of the zone: data, NODATA, NXDOMAIN and referrals. It does not cover a
+stub zone, because the recursion list already decides who resolves through it. It does not cover the
+built-in zones of `11-first-deploy-safety.md`, which answer everybody with the same empty data.
+
+The address is the address of the client model, as for the recursion list. The PROXY protocol and the
+DoH header count where the server trusts them.
+
+`query_from` hides data, and not every trace of it. The rebinding check reads every zone without a
+client in view. A client that has recursion and is outside the list of a zone can publish an alias
+of its own into that zone. SERVFAIL against an answer then tells it whether a name there holds a
+private address. The manual says so. A zone whose names must stay unknown to a client needs that
+client off the recursion list as well.
+
+A local CNAME chase into another zone checks that zone as well. Take a client that has the right to ask
+`a.example.com` and not `b.internal.example.com`. It gets the alias, and REFUSED for the rest of the
+chain. It never gets the data of the zone that it has no right to ask.
+
+## Tasks
+
+- [ ] `[zones]` in `server.toml`, read and checked by `config`, with each value bounded: lifetimes up
+      to 2^31 - 1 (RFC 2181 section 8), `refresh` at least 60, `expire` at least `refresh` plus
+      `retry`.
+- [ ] `responsible` as a local part or as a whole address, written as an RNAME with its escapes.
+- [ ] `default_ttl`, `serial` and `query_from` in `zone.toml`, winning over the table.
+- [ ] `SerialScheme` and `next`, with a property test.
+- [ ] Every change that the server makes moves the serial by the scheme of its zone.
+- [ ] `POST /api/zones` writes the SOA and the NS set from the defaults, and refuses a zone without a
+      name server. A `name_server` inside the new zone needs its address in the request. BIND
+      refuses to load a primary zone whose in-zone server has no address. The route refuses it
+      otherwise.
+- [ ] `query_from` in `answer_in_zone`, with REFUSED, code 18 over a connection alone, and the chase into
+      another zone.
+- [ ] `manual/configuration.md` and `manual/zones.md`: the table, the schemes, the note on `date`
+      for a busy zone, and `query_from` for a private zone on a public listener.
+- [ ] `docs/00-project/03-rfc-index.md`: RFC 1982 and RFC 2142 gain rows, or their rows say what this
+      file uses.
+      `manual/rfcs.md` gets the same change for the operator.
+
+## Testing
+
+- **A created zone gets the defaults.** `POST /api/zones` with a name alone, under a table with a name
+  server, gives a SOA and an NS set with those values.
+- **A name server inside the new zone without an address is refused** by the route, and one with an
+  address in the request gives an A record beside the NS set.
+- **A zone without a name server is refused** by the route, and the problem names both places.
+- **`responsible` writes RNAME.** `first.last@example.com` gives `first\.last.example.com.`.
+- **`date` gives today.** The first change of a day on a zone with yesterday's serial gives
+  `YYYYMMDD00` for today, and the second gives `YYYYMMDD01`.
+- **`date` after a hundred changes** runs into the next day's numbers and is still larger.
+- **`increment` wraps** from 4294967295 to 0.
+- **`unixtime` stays larger** than an old serial that is ahead of the clock.
+- **A clock more than half the space ahead is not used.** An old serial of 4294967295 and a time of
+  2147483648 give 0.
+- **The property test covers wrap-around**: for every scheme, every old serial and every time, `next`
+  is ahead of the old serial by RFC 1982 arithmetic.
+- **The refusal of `query_from` over UDP looks like the refusal of recursion**: REFUSED with no
+  Extended DNS Error.
+- **A client outside `query_from` gets REFUSED** for a name of the zone, and an answer for a name
+  outside every zone.
+- **The chase stops at a zone that the client has no right to ask.**
+- **The value in `zone.toml` wins** over the table.
+
+## References
+
+- `07-zone-types.md` - `POST /api/zones`, which uses the defaults.
+- `05-dynamic-updates.md` - the update, which moves the serial.
+- `04-blocking-and-first-deploy/11-first-deploy-safety.md` - the recursion list, which this list
+  stands beside.
+- [RFC 1035](https://datatracker.ietf.org/doc/html/rfc1035) section 3.3.13 - the SOA.
+- [RFC 1912](https://datatracker.ietf.org/doc/html/rfc1912) section 2.2 - the values of a SOA.
+- [RFC 1982](https://datatracker.ietf.org/doc/html/rfc1982) - serial arithmetic.
+- [RFC 2142](https://datatracker.ietf.org/doc/html/rfc2142) section 7 - `hostmaster`.
+- [RFC 2308](https://datatracker.ietf.org/doc/html/rfc2308) section 4 - the minimum field.

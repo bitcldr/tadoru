@@ -1,0 +1,755 @@
+# Dynamic Updates
+
+Tracked in [#188](https://github.com/bitcldr/tadoru/issues/188).
+
+## What
+
+A client changes the records of a zone with a DNS message: the UPDATE operation of
+[RFC 2136](https://datatracker.ietf.org/doc/html/rfc2136). A DHCP server registers the name of a
+laptop that it gave an address to. `nsupdate` adds a record from a script. The server checks
+the update against a policy of the zone and applies it whole or not at all. It writes the change to
+a journal before it answers.
+
+The same path takes the record changes of the API and the challenge records of ACME
+(`09-acme-dns01.md`). Every change to the records of a running zone is one transaction of its
+journal (ADR-070). Records that an update added can age: the server removes the ones that nobody
+refreshed for a time that the operator sets.
+
+## Why
+
+The fourth exit criterion of the phase is dynamic updates with security policies. Without them, a
+name for each device on the network means a hand edit for each device. With them, the DHCP server
+of the network, or the one of phase 13, keeps the names current, and the zone follows the network.
+
+The journal is what makes an update safe to accept. An update that the server answered with NOERROR
+must survive a crash a moment later. A rewrite of the whole master file per update is slow and
+risks the file. An append of a few hundred bytes with a checksum is fast, and a torn append is found
+and dropped.
+
+## Spec
+
+### The message (RFC 2136 section 2)
+
+An UPDATE message uses opcode 5, and its four sections have new names:
+
+| Wire section | UPDATE name   | Holds                                                    |
+| ------------ | ------------- | -------------------------------------------------------- |
+| Question     | Zone          | One entry: the apex of the zone, type SOA, class IN      |
+| Answer       | Prerequisite  | Conditions that must hold before the change              |
+| Authority    | Update        | The records to add and to delete                         |
+| Additional   | Additional    | Nothing this phase reads. TSIG arrives in phase 10       |
+
+A zone section with a count other than one, or with a type other than SOA, is FORMERR (section 3.1).
+A zone that this server does not hold as a primary is NOTAUTH (section 3.1.1). That code tells a
+stranger which zones exist. The operator's zone that covers the name of the zone section decides who
+gets it: a sender inside the `query_from` of that zone and inside `from` of one of its update rules.
+Where no operator's zone covers the name, no sender is such a sender. Every other sender gets the
+answer of a name outside every zone: REFUSED, with no Extended DNS Error over UDP. The same holds for
+a zone without a policy, for a sender outside every rule, and for a frozen zone. The transfer refusal
+of phase 04 keeps one code for the same reason. This is a deviation from RFC 2136 section 3.1.1:
+REFUSED in place of NOTAUTH, for every sender that the covering zone does not answer.
+
+Records in the prerequisite and the update sections use the class to carry meaning, and the class
+decides whether the record has data:
+
+- Class IN has data, in both sections.
+- Class ANY has none, and its RDLENGTH is zero, in both sections.
+- Class NONE has none in the prerequisite section. In the update section it has data, because it
+  names the one record to delete (section 2.5.4).
+
+The reader of phase 01 refuses an A record with no data. So `dns-proto` reads these two sections with
+a reader of their own, which applies the rule of the section and the class.
+
+### Prerequisites (RFC 2136 section 2.4 and 3.2)
+
+Every name must be in the zone, or the answer is NOTZONE. The TTL must be zero, or the answer is
+FORMERR.
+
+| Class | Type     | Data | Condition                          | Fails with |
+| ----- | -------- | ---- | ---------------------------------- | ---------- |
+| ANY   | ANY      | none | The name is in use                 | NXDOMAIN   |
+| ANY   | a type   | none | A set of that type exists          | NXRRSET    |
+| NONE  | ANY      | none | The name is not in use             | YXDOMAIN   |
+| NONE  | a type   | none | No set of that type exists         | YXRRSET    |
+| IN    | a type   | data | The set equals these records       | NXRRSET    |
+
+A name is in use where it owns at least one record (section 2.4.4). An empty non-terminal owns none,
+so it is not in use, although a query for it answers NODATA rather than NXDOMAIN (section 2.4.5). The
+prerequisites read the records that the zone owns, never the answer of the lookup.
+
+The last row compares whole sets. The records of one name and type in the prerequisite section are
+one set. The zone must hold exactly those records, in any order and with any lifetime.
+
+### The update section (RFC 2136 section 2.5 and 3.4)
+
+A first pass checks every record before any change (section 3.4.1). A name outside the zone is
+NOTZONE. A meta type in an add, or a deletion with a lifetime or data where none belongs, is FORMERR.
+
+The second pass applies the records in order (section 3.4.2):
+
+| Class | Type     | Data | Change                                                     |
+| ----- | -------- | ---- | ---------------------------------------------------------- |
+| IN    | a type   | data | Add the record                                             |
+| ANY   | ANY      | none | Delete every set at the name                              |
+| ANY   | a type   | none | Delete the set of that type at the name                   |
+| NONE  | a type   | data | Delete the one record                                      |
+
+The RFC sets these rules for the second pass:
+
+- An add of a record that the zone already holds replaces it, which changes its lifetime.
+- An add of a CNAME at a name with other data is ignored, and so is an add of other data at a CNAME
+  owner (section 3.4.2.2). An add of a CNAME at a CNAME owner replaces the CNAME, because a name holds
+  one alias.
+- [RFC 6672](https://datatracker.ietf.org/doc/html/rfc6672) section 5.2 adds three rules for DNAME. An
+  add of a DNAME at a CNAME owner is ignored. An add of a CNAME at a DNAME owner is ignored. An add of
+  a DNAME at a name that holds one replaces it, because a name holds one DNAME. These run before the
+  zone rules of this server.
+- Section 5.2 also says that a DNAME added above existing names occludes them. They come back at
+  the removal of the DNAME. This server refuses such an add with REFUSED instead. A zone of this
+  server holds no data below a DNAME owner (`01-zone-lookup.md`). A checkpoint cannot write the
+  occluded records into a file that the reader accepts. The deviation is recorded here, in this file, as AGENTS.md asks of the file that owns a `partial`
+  row of RFC 6672. An operator deletes the names below first, then adds the DNAME.
+- An add of a SOA with a larger serial, by RFC 1982 arithmetic, replaces the SOA. An add with another
+  serial is ignored.
+- The SOA is never deleted. The NS set of the apex is never deleted whole, and its last record stays
+  (sections 3.4.2.3 and 3.4.2.4). A deletion of all sets at the apex leaves the SOA and the NS set.
+- The whole update is one transaction. If any prerequisite fails, or any record of the first pass,
+  nothing changes (section 3.7).
+- A change that alters the zone moves the serial of the SOA forward (section 3.6), unless the update
+  itself set a larger serial. An update that changes nothing leaves the serial alone.
+
+The response repeats the header and the zone section, with the code and nothing else (section 3.8).
+
+### What this server adds
+
+- **One lifetime per set.** An added record whose set holds another lifetime gives the whole set its
+  lifetime. RFC 2181 section 5.2 forbids two lifetimes in a set, and BIND does the same.
+- **ANAME stays out of reach.** ANAME has no type number, so no update can name it (`03-aname.md`).
+  An ANAME counts as a record of its owner for the prerequisites, so the owner is in use. A deletion
+  of every set at an ANAME owner leaves the ANAME, the way it leaves the SOA and the NS set at the
+  apex. An add of A or AAAA at an ANAME owner breaks a rule of the zone and is REFUSED.
+- **The rules of the zone.** The result of an update must be a zone that the reader accepts: no data
+  below a cut, no CNAME beside data, the limits of `01-zone-lookup.md`. An update whose result breaks a
+  rule is REFUSED whole, with an Extended DNS Error of code 0 whose text names the rule.
+- **A bound.** An update holds at most 1,000 records in its prerequisite and update sections together.
+  More is REFUSED.
+- **The serial scheme of the zone.** The serial moves by the scheme of `08-zone-defaults.md`.
+
+### The policy (ADR-071)
+
+A zone takes no update until its `zone.toml` names a policy. Without one, an update is REFUSED. A
+sender inside `query_from` gets Extended DNS Error 18, "Prohibited". Every other sender gets the
+REFUSED of a zone that this server does not hold (above).
+
+```toml
+# zones/home-arpa/zone.toml
+name = "home.arpa"
+kind = "primary"
+
+[[update.allow]]
+from = ["192.168.1.2/32"]          # the DHCP server
+names = ["*.dhcp.home.arpa"]
+types = ["A", "AAAA", "TXT", "DHCID"]
+udp = true                         # Kea, ISC dhcpd and Windows DHCP send over UDP
+
+[[update.allow]]
+from = ["192.168.1.0/24"]
+names = ["printer.home.arpa"]
+types = ["A"]
+udp = true
+```
+
+- `from` holds networks. The sender's address is the address of the client model, so an address
+  that the PROXY protocol recovered counts where `proxy_protocol_from` trusts the sender
+  (`08-encrypted-transports/07-proxy-protocol.md`).
+- `names` holds names and patterns. `*.dhcp.home.arpa` covers every name below `dhcp.home.arpa`, and
+  not that name itself.
+- `types` holds type names, or `*` for every type.
+- `udp` is `false` unless the rule says so. A rule without it accepts an update over TCP, DoT or DoQ,
+  where a reply has to reach the sender before the update arrives (ADR-071). An update over DoH is
+  refused: the address of its sender can come from a header of a proxy, which is a claim and not a
+  handshake.
+
+Every record of the prerequisite and the update sections must be covered by a rule whose `from` holds
+the sender. A prerequisite reads the zone, so it is held to the `from` and the `names` of a rule. It
+is not held to `types`: the standard update of a DHCP server (RFC 4703) asks "name not in use", which
+is class NONE and type ANY. A rule of address types must still take it. A deletion
+of every set at a name is covered only by a rule that holds every type that the name holds at that
+moment.
+
+A rule by address never covers the SOA or the NS set at the apex, whatever `types` says. Phase 10
+brings rules by key name, which can.
+
+A DHCP server writes a DHCID record ([RFC 4701](https://datatracker.ietf.org/doc/html/rfc4701))
+beside an address. The record marks the name as the name of that server.
+[RFC 4703](https://datatracker.ietf.org/doc/html/rfc4703) gives the procedure. This build holds a
+DHCID record and never reads inside it, which is all that a DHCP server needs.
+
+A DHCP server sends its updates over UDP. Kea's DHCP-DDNS sends over UDP alone, and ISC dhcpd and
+Windows DHCP send over UDP first. So the rule of a DHCP server needs `udp = true`. The cost is the one
+that ADR-071 names: a sender that forges the address of the DHCP server can write the names that the
+rule covers. The example narrows the rule to one address and to the names under `dhcp.home.arpa`,
+which keeps that cost small.
+
+### Aging
+
+```toml
+[update.aging]
+refresh_after = "1d"
+expire_after = "7d"
+```
+
+- A record that an update adds carries the time of the update. It is the refresh time.
+- An update that adds a record that the zone already holds moves its refresh time, where the record
+  has one. A record without a refresh time, such as one from the master file, keeps none. So a DHCP
+  server that registers a name that the operator wrote never makes that record age. The move happens
+  only
+  where the time is older than `refresh_after`. So a DHCP server that renews every hour writes one
+  transaction a day rather than one an hour. The rule covers a repeat add of the same record with the
+  same lifetime. A repeat add with another lifetime is a change, and it writes a transaction at once.
+- `Zone::update` compares the records before and after the whole update. A record that the update
+  deletes and adds again with the same data and lifetime is a refresh, not a change, and it moves no
+  serial. Kea renews a name with "DHCID matches, delete the A set, add the A record", which is such a
+  refresh.
+- The records of one name age as one group. A refresh of any record of a name moves the refresh time
+  of each record of that name that has one. A DHCP server refreshes the address and never the DHCID
+  beside it, and without the group the DHCID ages out first. Every later update of that name then
+  fails its prerequisite "DHCID matches".
+- Once an hour, the server removes each record whose refresh time is older than `expire_after`, in one
+  transaction.
+- Aging needs a DHCP server that sends an update on each renewal. Kea sends none by default, and
+  `ddns-update-on-renew: true` turns it on. `expire_after` must be longer than the longest lease. The
+  manual says both.
+- A record from the master file has no refresh time, and it never ages. Neither does a record that
+  the API added.
+- Aging is off until `zone.toml` names `expire_after`.
+- `expire_after` must be at least twice `refresh_after`. A record that its owner renews within
+  `refresh_after` then gets a new refresh time before it can expire. A configuration that breaks the
+  rule is refused.
+
+The refresh time is kept in the journal, and the checkpoint writes it into the master file as the
+comment `;refreshed=<time>` after the record (ADR-069).
+
+## Design
+
+### The path of an update
+
+1. `DnsService::handle` in `pipeline` reads the opcode from the header, after the rate limit and
+   before `Message::parse`. `Message::parse` refuses an A record with no data, which every delete of
+   class ANY carries. `handle` drops a packet that does not parse, without a reply. So opcode 5
+   goes to `dns_proto::Update::parse` instead. `pipeline` then finds the zone of the zone section,
+   and checks the policy and the transport. A refusal goes back at once.
+2. It sends an `UpdateRequest` over a channel to the binary: the zone id, the parsed update, the
+   sender and the transport. `pipeline` cannot depend on `config`. The cache routes have the same shape,
+   in the other direction (`06-advanced-cache/04-cache-api.md`).
+3. The binary submits a command: origin `DynamicUpdate`, payload `ZoneUpdate`. The command applier of
+   `config` takes the lock of the zone. It checks the policy again, against the configuration that is
+   current under the lock. An operator can narrow or remove a rule while the update waits in the
+   queue. The check of step 1 only saves the queue from updates that cannot pass. Then it checks
+   the prerequisites against the zone at its head, applies
+   the update, and compiles the result. It then builds the whole set of zones with the new zone in it. `Zones` holds each zone as an
+   `Arc<Zone>`, so the new set shares every other zone with the live one. A copy of every zone per
+   update costs 150 MB at the budget of one million records.
+   It runs the checks across zones of `Zones::new` on that set, such as an MX target in another zone
+   that became an alias. It also runs the checks across files that a generation runs, because an
+   update changes no file and makes no generation: a `[[forward]]` must still sit at or below a cut
+   (ADR-067). A stub inside a primary zone must still sit at or below a cut (`07-zone-types.md`). Each ACME challenge owner must
+   still be writable (`09-acme-dns01.md`). A change that breaks one is REFUSED. The command applier
+   runs one command at a time, so no other change moves the set between the check and the append.
+4. It appends one transaction to the journal and calls `fsync`.
+5. It publishes the new zone to the query path, and records the outcome of the command.
+6. The code goes back over the channel, and `pipeline` writes the response.
+
+The response waits for step 4. An answer of NOERROR is a promise that the change is on disk.
+
+The request carries the deadline of the query. An update still waiting for the lock at the deadline
+is dropped from the queue, and the client gets SERVFAIL. The queue of each zone holds 64 updates, and
+an update past that gets SERVFAIL at once.
+
+### The update in `dns-proto` and in `zone`
+
+`dns_proto::Update` holds the zone, the prerequisites and the update records, each with its class.
+The rules of the two tables live in `zone`, which is pure:
+
+```rust
+impl Zone {
+    /// Check the prerequisites and apply the update records, all or nothing.
+    pub fn update(&self, update: &Update<'_>, now: SystemTime) -> Result<Applied, UpdateError>;
+}
+
+pub struct Applied {
+    /// The zone after the update.
+    pub zone: Zone,
+    /// What changed, for the journal. Empty for an update that changed nothing.
+    pub change: Change,
+}
+```
+
+`UpdateError` maps to the code of the response: `NotZone`, `NxDomain`, `YxDomain`, `NxRrset`,
+`YxRrset`, `FormErr` and `Broken(ZoneError)`. A fuzz target holds `update` to the rule that a failed
+update returns no zone at all.
+
+`update` builds a new `Zone` from the old one and the change. A zone of 100,000 records costs a copy
+of its maps per update. The benchmark of this task measures that cost, and a persistent map is the
+answer where the number is too large for a DHCP server.
+
+### The journal (ADR-070)
+
+`STATE_ROOT/zones/<zone-id>/updates.jnl` starts with a header. It holds a magic value, the id of the zone
+and a random id of this journal. It also holds the sequence number and checksum of the transaction
+before its first frame. Each outcome row of the ledger records the journal id beside the sequence number.
+
+A journal is missing where there is no file and one of two things holds. Either a kept generation that
+holds the zone has a head above 0. Or the ledger has an outcome row of a journal id that a kept
+generation names. Rows of a journal that no
+kept generation names belong to a zone that was deleted and pruned, and they do not count. The start then creates a new journal with a new random id. Its header holds the highest
+sequence number that the head marks or the ledger know for the zone, so new transactions never reuse
+a number. It logs a warning that the changes after the last checkpoint are gone, and the base of the
+generation stays what replay starts from. A zone that never had a journal starts at 0. The prune writes the base that it keeps. So "the last whole frame" always exists: it is the
+last frame, or the header where the file holds none.
+
+The command applier creates the journal, with its header, before the first transaction of any kind
+that the zone needs: an update, a change through the API, an ACME challenge record, a rollback, a
+freeze or a base. It also creates it at the first update policy of the zone. It syncs the file, the directory of the zone and the `zones`
+directory before the zone accepts a change. So the first answered update never sits in a file whose
+name the disk did not keep.
+
+After the header, the file holds transactions, each written whole:
+
+| Field           | Size     | Holds                                                     |
+| --------------- | -------- | --------------------------------------------------------- |
+| Length          | 4        | The octets of the rest of the transaction                 |
+| Length check    | 4        | The first four octets of the `blake3` digest of the length |
+| Kind            | 1        | Change, freeze, thaw or base                              |
+| Sequence        | 8        | One more than the transaction before                      |
+| Serial before   | 4        | The SOA serial that the change starts from                |
+| Serial after    | 4        | The SOA serial after it                                   |
+| Time            | 8        | Seconds since 1970 in UTC                                 |
+| Command         | 16       | The first 16 octets of the `blake3` digest of the command id, which makes a retry safe |
+| Removed         | variable | A count, then each record in wire form without compression, and a flag: deleted, turned off, or deleted while off (`07-zone-types.md`) |
+| Added           | variable | A count, then each record with its refresh time, and a flag: new, turned on, or added as off (`07-zone-types.md`) |
+| Checksum        | 32       | `blake3` of every field before it (ADR-037)               |
+
+The format lives in `zone`, as a pure writer and reader of bytes. The file belongs to the command
+applier in `config`, which opens, appends and syncs it.
+
+A start reads the journal of each zone after the base of the current generation. The framing
+decides what a bad transaction is:
+
+- **A torn append.** The last frame is short: its header is incomplete, or its header passes its
+  length check and asks for more octets than the file holds. No outcome row of the ledger for this journal id
+  records a sequence number past the last whole frame. No generation names such a number either.
+  Rows of an earlier journal of the zone do not count. A short header can lack the command id, so the start reads the sequence numbers of the
+  ledger rather than the id. The append never finished, so the change was never synced or
+  answered. The start cuts the file before it and logs a warning.
+- **A transaction that the start writes again.** A short last frame where the active generation
+  names a transaction that the start appends: a rollback, a thaw or a base (the sections below). The
+  generation is the commit of that change, and `pending.jnl` holds its bytes. The start cuts the
+  short frame, appends the bytes of `pending.jnl`, syncs them, and then serves. It never computes
+  the transaction again.
+- **Damage.** Every other bad frame: a length that fails its check, a whole transaction that fails
+  its checksum at the end or in the middle, or a short frame whose command has an outcome. A whole
+  transaction was written and synced, and the server can answer it before step 4 records the outcome.
+  The start never cuts it. The zone answers SERVFAIL, the health report names it, and the rest of the
+  server starts. The zone keeps its place in the configuration as its file alone, so a generation
+  that changes something else is still checked and made.
+
+A damaged journal has a way back. `tadoru zone journal cut <zone-id> --at <sequence>` runs with the
+server stopped. It keeps the frames up to the last whole one before the damage and writes them into a
+journal with a new id. Its header also records the sequence of the cut and the id of the journal it
+came from. It records the cut in the audit log. The transactions after the cut are gone, and the
+command says how many. `manual/cli.md` lists the command, and `manual/troubleshooting.md` names it
+beside the health line of a damaged zone.
+
+A generation can name a head past the cut, because a change of `server.toml` after the damaged
+transaction recorded it. The start reads such a mark against a cut journal as a cut, not as a lost
+journal: it serves the base with the kept frames, logs the cut once, and the next generation records
+marks from the new journal.
+
+A bit flip in the length of a synced transaction fails the length check, so it reads as damage and
+not as a torn append. A checksum alone never decides that a change can go.
+
+The command ledger in `control.sqlite` and the journal are two stores, so the order of the writes
+decides the recovery:
+
+1. The command row is written at `received`, as for every command.
+2. The transaction, with the id of the command, is appended and synced. This is the commit.
+3. The zone is published to the query path.
+4. The outcome row is written: the code, and the sequence number of the transaction.
+
+A start reads the journal before it serves. A command at `received` whose id is in the journal gets
+the outcome `applied`, with that sequence number. A command at `received` whose id is not there is
+discarded, which is the recovery of `04-command-write-path.md`. The client of an interrupted update
+lost its response either way. A retry through the API carries the same `Idempotency-Key`, and it gets
+the recorded outcome.
+
+The ledger, not the journal, is where a retry is matched. The journal holds the id for the recovery
+alone. A row of origin `DynamicUpdate` or `Acme` stays in the ledger while the journal holds its
+transaction. A retry within that time gets its outcome. The ledger also keeps the highest sequence
+of each journal id, which the rules of a torn append and of a lost journal read. Older rows of those
+two origins go, so the DHCP renewals of a year do not fill `control.sqlite`. Rows of the other origins
+are the history of the configuration, and they stay. The prune of the journal never drops a transaction whose command is still
+at `received`, and the recovery runs before the first prune.
+
+### Marks, checkpoints and rollbacks (ADR-070)
+
+Each generation records two marks per zone, as `JournalMark` values of the journal id, the sequence
+and the checksum:
+
+- The base: the transaction that its `records.zone` already holds.
+- The head: the last transaction at the moment the generation was made.
+
+The zone at the head of a generation starts from the `records.zone` of that same generation and its
+base. The transactions after that base are replayed up to the head. After a rollback of a static zone, another
+generation with the same base can hold another file. So a generation is never rebuilt from the file
+of another one.
+
+Every check of a new generation reads the zones that way: the file, with the journal replayed from
+the base to its end, which is the head that the new generation records. Between two checkpoints the
+file is not the live zone. A check against the file alone lets through a `[[forward]]` at a cut that
+an update already removed. It also refuses one at a cut that an update added. `tadoru config validate`
+and the check of a restore read the journal the same way.
+
+A checkpoint makes a generation whose `records.zone` is the zone at the head. It uses
+`Document::apply` of `04-zone-files.md`, so the file keeps its comments. It runs where more than
+1,000 transactions, or more than 4 MiB, sit after the base. A zone without an update policy is also
+checkpointed once it is quiet: five minutes after the last change transaction after its base,
+whatever made it. A freeze, a thaw and a base transaction change no record and start no timer, and a
+frozen zone is never checkpointed by this rule. An API change, the removal of an ACME challenge record, a rollback transaction, and an update
+policy removed while transactions wait all lead there. A start schedules the checkpoint of every
+such zone, so a restart inside the five minutes does not forget it. So a script of twenty API changes makes one checkpoint, not
+twenty, and a certificate does not make the next hand edit need a freeze. A hand edit in those five
+minutes is refused. The message says that the changes reach the file within five minutes, or at once
+with `tadoru zone freeze`. Each checkpoint is a generation, so it
+counts against the ten generations that the store keeps. At this rate a busy DHCP network makes a few
+checkpoints a week.
+
+A rollback to generation G restores the configuration files of G, as `03-generations.md` says, with
+one exception: the zone files. For each zone, the new generation commits this:
+
+| The zone is in                     | `records.zone` and base of the new generation | Journal                                   |
+| ---------------------------------- | --------------------------------------------- | ----------------------------------------- |
+| Both, static in each: no update policy, no change transaction between G's base and G's head, and none after the current base | Those of G, as for any file, with the current head as base | Nothing appended |
+| Both, with the same apex, and no `$INCLUDE` in the current zone | The current ones, unchanged | One transaction from the head to G's head |
+| Both, with the same apex, and `$INCLUDE` in the current zone | The zone at G's head, written out | One base transaction |
+| Both, and the difference holds an ANAME | The zone at G's head, written out         | One base transaction                      |
+| Both, with another apex in G       | The zone at G's head, written out             | One base transaction                      |
+| G alone                            | The zone at G's head, written out             | One base transaction                      |
+| The current generation alone       | None: the zone is deleted                     | Kept, as long as a kept generation holds the zone |
+
+A base transaction changes no record. It says that the `records.zone` of the generation holds the
+zone at this point of the journal. Its sequence number is the base of that generation. Replay
+starts after it. Without it, a restored zone replays the changes that the journal holds after G's
+head. Those changes came before the delete or the rename, and the zone is then not G.
+
+The third row exists because ANAME has no wire form, so no transaction can carry its change. The
+fourth row exists because a zone id survives a change of its apex. The current records then sit
+outside the apex of G, and no difference of records turns one into the other.
+
+A row that writes the zone out takes G's own files instead where G's zone was static. Static here
+means no change transaction between G's base and G's head. Those files are the zone, and they keep its
+comments, its order and its `$INCLUDE` files. The base transaction is appended as in the row. The
+restore writes the new serial into G's file through rule 4 of `Document::apply`
+(`04-zone-files.md`). An SOA in an included file takes the canonical fallback, with its warning.
+
+A rollback by the other rows restores every record of G but the serial. The serial of the new zone moves forward from
+the last serial that the zone served, by the scheme of the zone (`08-zone-defaults.md`). For a zone
+that exists now, that is its current serial. A hand edit of a static zone writes no transaction, so
+the journal is not the source. For a deleted zone, the generation that deletes it records its last
+serial in its manifest. Each later generation carries that record forward while a kept generation
+holds the zone. G's own serial is older, and a
+secondary that already holds the current serial never transfers a zone with an older one. The same
+holds for the rows that write the zone out.
+
+The first row keeps a static zone static. A zone that was static in G and is static now rolls back
+like any other file. The new generation takes the current head as its base, so replay reads nothing,
+and no change made after G comes back. The zone keeps the serial of G's file, because nothing
+reads the serial of a static zone in this phase (`06-freeze-thaw.md`). Phase 10 decides the serial of
+a rollback of a zone that a secondary transfers. A zone that does not meet all three conditions takes
+one of the other rows. A zone that an operator edits by hand with `$INCLUDE` is
+the common case. A transaction there makes it dynamic, and a dynamic zone refuses `$INCLUDE`
+(`04-zone-files.md`).
+
+The second row is the reason for the exception. The transaction turns the zone at the head into the
+zone at the head of G, and it applies on top of the current file. G's file with that transaction on
+top is a zone that never existed.
+
+The generation is the commit of the rollback, the way it is the commit of a thaw
+(`06-freeze-thaw.md`). The query path sees the rollback once: the snapshot is published after the
+transaction is synced, under the lock of the command applier. A query never meets the files of G
+with the records of the current zone. Its manifest names the rollback and the command. The transaction is appended
+after the generation is active. A start that finds an active generation naming a transaction that the journal lacks appends it
+before the zone serves. This holds for a rollback, a thaw and a base, whether a short frame of it
+exists or none does. A base of a zone created again over a kept journal is such a transaction. So a
+crash before its append does not read as a lost journal.
+
+The start must write the same bytes that the mark names, and the clock moved since. So the command
+applier writes the encoded transaction first, to `STATE_ROOT/zones/<zone-id>/pending.jnl` beside the
+journal, and syncs it before it activates the generation. The manifest of the generation names the
+command id and the checksum of those bytes, and the mark holds the same checksum. The file is not
+part of the generation: `project`, `verify`, a rollback copy and the replication of phase 12 never
+see it. The start appends that copy and deletes the file, and never computes the transaction again.
+The `Time` field and a serial of the `unixtime` or `date` scheme then stay what they were at the
+commit. The recovery needs nothing of G.
+
+A start runs the recovery of every zone before its first prune of the journal. So a pending
+transaction is in the journal before any frame goes.
+
+A rollback never changes whether a zone is frozen. A freeze is a gate for the edit in progress, not
+content of a generation. So a rollback of a zone that is frozen now is refused, and the message names
+the thaw. A rollback to a generation that was made while the zone was frozen restores its records,
+and the zone stays thawed.
+
+A rollback to a generation whose zone the journal can no longer rebuild is refused, and the message
+names the zone.
+
+The journal of a zone outlives the zone. A deleted zone keeps its journal while a kept generation
+holds the zone, so a later rollback to that generation finds it. Once no kept generation holds the
+zone, the journal goes.
+
+A zone created again with the same id finds that journal, whatever creates it: `tadoru zone import`,
+`POST /api/zones`, the watcher with a directory made by hand, or `tadoru config apply`. Any
+generation that adds a zone id whose journal is kept appends a base transaction, and the new
+generation takes it as its base. So the
+transactions of the deleted zone never replay onto the new file.
+
+The prune drops the transactions at or below the base of every kept generation that holds the zone.
+A freeze is never pruned while the zone is frozen, because a frozen zone gets no checkpoint and no
+kept base passes the freeze. A pruned thaw leaves a zone that is thawed, which is its state. So the
+prune keeps the sequence of the journal whole, and the frozen state needs no rule of its own.
+It writes the rest to a new file and syncs it. It renames the new file over the old one and syncs the
+directory. Only then does the zone accept the next append. So a crash cannot bring back the old file
+under updates that the new one already holds.
+
+### Backup and restore
+
+A backup beside a running server (ADR-027) is another process, and it takes no lock that a command
+wants (`03-config-store-and-api/14-backup-restore.md`). So the order of its copies keeps them
+consistent: `control.sqlite` first, then the generation, then the journals. A journal only grows
+between two prunes, and the prune keeps every transaction that a kept generation needs. So every
+number that the copied ledger or the copied generation names is in the later copy of the journal.
+The order of today copies the journals before `control.sqlite`. The ledger can then name N + 5
+while the copied journal ends at N, and a restore loses those five updates without a word.
+
+A start can find a journal that ends below a mark of the active generation. It can also find one
+that ends below an outcome of the ledger with its journal id. It then takes the path of a lost
+journal: a new id, above every known number, and a warning.
+
+A restore owns the journals. It replaces each journal that the archive carries, removes each journal
+that the archive does not carry, and syncs `zones/`. Otherwise a journal left from after the
+backup replays onto the restored file. The zone then serves names that the restore was meant to
+undo. `03-config-store-and-api/14-backup-restore.md` gets a note in the same commit.
+
+### Aging
+
+The command applier runs the sweep once an hour, as a command with origin `DynamicUpdate` and a
+payload of the expired records. `Zone` keeps the refresh times in a map of its own, by record, so the
+sweep reads them without a pass over the zone.
+
+### What the operator sees
+
+- A query log row for each update: the client, the zone, the code, and `update` as the kind.
+- `dns_updates_total`, with a `result` label: `applied`, `unchanged`, `refused` and `failed`.
+- `dns_journal_transactions`, a gauge per zone: the transactions after the base.
+
+### The documents of phase 03
+
+`04-command-write-path.md` planned `Payload::ZoneUpdate` as a command that makes a revision.
+`03-generations.md` planned one mark per zone, and a rollback that truncates. Both change with
+ADR-070, and each file gets a note that names the ADR, in the same commit as this design.
+
+## Tasks
+
+- [ ] `dns_proto::Update`: the zone, the prerequisites and the update records, with the empty data of
+      class ANY and NONE, and a fuzz target `update_parse`.
+- [ ] `Zone::update` with the two tables, the rules of section 3.4.2, one lifetime per set, the zone
+      rules and the bound of 1,000 records.
+- [ ] The serial moves on a change and stays on a change of nothing.
+- [ ] The policy in `zone.toml`, read and checked by `config`, with the cover rules, the apex rule and
+      `udp`.
+- [ ] The pipeline branch for opcode 5, with NOTAUTH, REFUSED and Extended DNS Error 18 before the
+      channel.
+- [ ] `UpdateRequest`, the channel, and the queue of 64 per zone with the deadline.
+- [ ] The random journal id in the header and in each outcome row of the ledger, and a lost journal
+      made again above every known sequence number.
+- [ ] The quiet checkpoint of a zone without an update policy, scheduled again at the start.
+- [ ] The journal format in `zone`, and the file in the command applier, with `fsync` before the
+      answer.
+- [ ] The start reads the journal, cuts a torn tail, and stops one zone on damage in the middle.
+- [ ] `Payload::ZoneUpdate` and the recovery of a command by its id in the journal.
+- [ ] `JournalMark` base and head in the generation. This closes the two open tasks of
+      `03-config-store-and-api/03-generations.md` in the form ADR-070 gives them.
+- [ ] The checkpoint through `Document::apply`, with its two triggers.
+- [ ] The rollback: the six rows of the table, the base transaction, the generation as the commit,
+      the transaction appended at the start where it is missing, and the refusal where the journal
+      no longer reaches.
+- [ ] The journal of a deleted zone kept while a kept generation holds the zone.
+- [ ] The policy checked again under the lock of the zone, against the current configuration.
+- [ ] A rollback of a frozen zone refused, and the freeze state never changed by a rollback.
+- [ ] The prune of the journal behind the kept generations.
+- [ ] Aging: the refresh time, `refresh_after`, the hourly sweep, and `;refreshed=` in the file.
+- [ ] The ledger keeps a row of origin `DynamicUpdate` or `Acme` while the journal holds its
+      transaction, and the highest sequence of each journal id, which the start reads. Older rows
+      go. `docs/00-project/05-storage-layout.md` and `manual/backup.md` say so. Without the rule,
+      every DHCP renewal adds two rows to `control.sqlite` for ever.
+- [ ] The restore replaces and removes journals, with the note in
+      `03-config-store-and-api/14-backup-restore.md`.
+- [ ] `JournalMark` holds the journal id.
+- [ ] The records of a name age as one group, and a delete and an add of the same record is a
+      refresh.
+- [ ] The query log row and the two metrics. The row needs a column for the kind of a request in
+      `telemetry.sqlite`, with its migration, and a line in `manual/query-log.md`.
+- [ ] The backup copies `control.sqlite`, then the generation, then the journals, and a start sends a
+      journal that ends short of its marks to the path of a lost journal. A note in
+      `03-config-store-and-api/14-backup-restore.md`.
+- [ ] A benchmark of `Zone::update` on zones of 1,000 and 100,000 records, and of the whole of step 3
+      with a set of one million records, in `benchmarks.md`.
+- [ ] The command applier writes and syncs `STATE_ROOT/zones/<zone-id>/pending.jnl`, beside
+      `updates.jnl` and outside the generation, before it activates the generation of a rollback, a
+      thaw or a base. The start appends that copy and deletes the file.
+- [ ] Every check of a generation, `tadoru config validate` and the check of a restore compile a zone
+      as its file with its journal replayed to the head (below).
+- [ ] `tadoru zone journal cut`, with the cut in its header, the audit row, `manual/cli.md` and
+      `manual/troubleshooting.md`.
+- [ ] Each command that the binary makes for an update, a sweep and an ACME record gets an id with a
+      random 128-bit part, so two of them never share the digest in the journal.
+- [ ] NOTAUTH and code 18 only for a sender that the zone answers.
+- [ ] `Zones` holds `Arc<Zone>`, so a new set shares the zones that did not change.
+- [ ] `DnsService::handle` reads the opcode before `Message::parse`, and sends opcode 5 to
+      `Update::parse`.
+- [ ] Notes in `03-config-store-and-api/03-generations.md` and `04-command-write-path.md`, and the
+      owner of `updates.jnl` in `docs/00-project/05-storage-layout.md`.
+- [ ] `manual/zones.md` gains a section on updates: the policy, `udp`, aging, and what a policy by
+      address does not prove. `manual/troubleshooting.md` gains the refusals.
+- [ ] `docs/00-project/03-rfc-index.md`: RFC 2136 to `partial` (no TSIG and no forwarding to a
+      primary, both phase 10), and rows for RFC 4701 and RFC 4703.
+      `manual/rfcs.md` gets the same change for the operator.
+
+## Testing
+
+- **`nsupdate -v` adds a record**, and the answer to a query a moment later holds it.
+- **An update outside the policy is REFUSED** with Extended DNS Error 18, and the zone is unchanged.
+- **UDP is refused by a rule without `udp`**, and accepted by one with it.
+- **Each row of the prerequisite table** passes and fails with its code.
+- **Each row of the update table** changes the zone as it says, over UDP and over TCP. A delete of
+  class ANY with a type, such as `update delete host A`, gets a reply.
+- **A crash before the base of a zone created again** starts with the base appended and no warning of
+  a lost journal.
+- **A failed prerequisite changes nothing**, though the update section holds valid adds.
+- **The SOA and the apex NS set survive a delete-all at the apex.**
+- **A CNAME add at a CNAME owner replaces it.** `nsupdate add www CNAME new.` over an existing CNAME
+  leaves one CNAME to `new.`.
+- **A CNAME add at a name with data is ignored**, and the response is NOERROR.
+- **A set takes the new lifetime** of an added record.
+- **The three DNAME rules of RFC 6672 section 5.2** hold through `nsupdate`.
+- **A DNAME add above an existing name is REFUSED**, and the zone keeps the name.
+- **A rollback across a change of ANAME target** restores the old target, through the written-out
+  zone.
+- **A delete-all at an ANAME owner keeps the ANAME**, and the prerequisite "name in use" holds at an
+  owner with an ANAME alone.
+- **An update that breaks a rule is REFUSED** and names the rule.
+- **The serial moves once per update** that changes the zone, and not for one that changes nothing.
+- **A crash after the append keeps the update.** A test kills the writer after `fsync` and before the
+  outcome, and the start finishes the command from the journal with the outcome `applied`.
+- **A crash before the append discards the command**, and the zone holds no trace of it.
+- **A crash during the prune** leaves either the old journal or the new one, and both read whole.
+- **A policy narrowed while an update waits** refuses that update under the lock.
+- **A rollback of a frozen zone is refused**, and a rollback to a generation made during a freeze
+  leaves the zone thawed and accepting updates.
+- **A rollback moves the serial forward.** The rolled-back zone has the records of G and a serial
+  ahead of the current one, so a secondary that polls the SOA sees a change.
+- **A deleted zone comes back as it was.** Make generation G, update the zone, delete it, and roll back
+  to G. The zone answers with the records of G and not with the later update.
+- **A renamed zone rolls back.** Change the apex in `zone.toml`, then roll back, and the zone answers
+  under its old apex with its old records.
+- **A crash after the rename of the prune and before the directory sync** keeps every update that the
+  zone accepted.
+- **A rollback after a checkpoint uses the current file.** Checkpoint, roll back to an earlier
+  generation, and the zone holds the records of that generation.
+- **A crash between the rollback generation and its transaction** starts with the transaction
+  appended.
+- **A rollback to the oldest kept generation survives a crash.** Roll back to the generation at the
+  edge of retention, let G be pruned, crash before the append, and the start appends the copy in
+  `pending.jnl`.
+- **A torn tail is cut.** A journal with half a transaction at the end, whose command is at
+  `received`, starts with the whole ones.
+- **A damaged length is not cut.** Flip a bit in the length of an answered last transaction, and the
+  start stops that zone and keeps the bytes.
+- **A deleted zone comes back with a newer serial.** Update a zone after G, delete it, roll back to G,
+  and the serial is ahead of the last one the zone served. The same holds for a static zone that a
+  hand edit changed before the delete.
+- **A static zone rolls back as files.** Hand edit an included file of a static zone, roll back, and
+  the zone holds the old file and no journal.
+- **A deleted journal keeps new updates.** Delete `updates.jnl` of a zone whose generation has base
+  812 and whose ledger knows 900, update the zone, restart, and the update is there with a number
+  above 900. A torn append after that is still cut, because the old rows carry the old journal id.
+- **A static rollback leaves the later change out.** A static zone at base 10, an API change at 11, a
+  checkpoint, then a rollback to the generation of base 10: the zone holds the records of that
+  generation.
+- **An update that breaks a check across files is REFUSED.** An update that deletes the NS set of a
+  cut where a `[[forward]]` sits is refused, and the next change of `server.toml` still passes.
+- **A rollback of a `unixtime` zone survives a crash before the append**, and the appended bytes match
+  the mark.
+- **A stranger cannot tell a held zone from one that is not held.** An UPDATE from outside
+  `query_from` for a zone of this server and for a name of no zone get the same answer.
+- **A cut survives a later generation.** Write 100 transactions, change `server.toml`, damage the
+  50th, cut at the 49th, and the start serves the base with 49 transactions.
+- **A cut journal starts.** `tadoru zone journal cut` at the frame before the damage brings the zone
+  back with the transactions before it.
+- **A forward added after an update removed its cut is refused**, because the check replays the
+  journal.
+- **A deleted static zone rolls back with its layout**, its comments and its included files.
+- **A query during a rollback** gets the old zone or the restored one, never a mix.
+- **A torn append after a full prune is cut.** Prune a journal to its header at sequence 1000, tear
+  the append of 1001, and the start cuts it, because the header is the last whole frame.
+- **The first update survives a power cut**, because the journal and its directories were synced
+  before the zone accepted it.
+- **A short header is damage where the ledger reaches past it.** A journal whose last whole frame is
+  sequence 9, with a short header after it and a ledger outcome for sequence 10, stops the zone.
+- **A damaged last transaction is not cut.** Corrupt the checksum of a whole last transaction, with
+  its command at `received`, and the start stops that zone and keeps the bytes.
+- **An update that breaks a rule across zones is refused.** An update that turns the target of an MX
+  record in another zone into a CNAME is REFUSED, and so is the reverse.
+- **Aging with `expire_after` below twice `refresh_after` is refused.**
+- **Damage in the middle stops one zone.** The other zones answer.
+- **A checkpoint keeps the comments** of the master file, and the zone answers the same before and
+  after.
+- **A rollback restores the records** of the earlier generation with one new transaction, and a later
+  generation still restores its own records.
+- **Aging removes a stale record** and keeps a refreshed one and a record from the file.
+- **A freeze outlives the quiet checkpoint and the prune.** Freeze a zone without an update policy,
+  wait past five minutes, let the old generations age out, restart, and the zone is still frozen.
+- **A zone created again over a kept journal starts clean.** Delete `lab`, import a new `lab` while
+  the old journal is kept, restart, and the zone holds the records of the new file alone.
+- **The standard DHCP add passes the example policy over UDP.** An RFC 4703 add with the
+  prerequisite "name not in use", sent over UDP, is applied under the first rule of the example.
+- **A rollback restores a record that was off.** Turn a record on and delete it, then roll back, and
+  the `;off` line is back.
+- **A Kea renewal over eight days keeps the DHCID.** The replace update of RFC 4703, sent each day,
+  keeps both records of the name, and writes one transaction a day under `refresh_after`.
+- **A restore removes a journal written after the backup.**
+- **A re-add of a record from the file does not age it.** A DHCP update that adds a record that the
+  master file holds gives it no refresh time, and the sweep never removes it.
+- **A quiet checkpoint survives a restart.** Make an API change, restart within five minutes, and the
+  zone is checkpointed five minutes after the change.
+- **A refresh inside `refresh_after` writes nothing**, where the record and its lifetime are the same.
+- **A repeat add with a new lifetime inside `refresh_after`** writes a transaction, and the set takes
+  the new lifetime.
+- **A crash partway through the append of a rollback** starts with the short frame cut and the
+  transaction appended again, for a compensating transaction and for a base transaction.
+
+## References
+
+- `03-config-store-and-api/03-generations.md` and `04-command-write-path.md` - the plan that ADR-070
+  changes.
+- `04-zone-files.md` - `Document::apply`, which the checkpoint calls.
+- `06-freeze-thaw.md` - the hand edit of a zone with a journal.
+- `08-encrypted-transports/07-proxy-protocol.md` - the sender's address behind a load balancer.
+- `10-zone-replication/00-phase.md` - TSIG, and the update policies by key name.
+- [RFC 2136](https://datatracker.ietf.org/doc/html/rfc2136) - dynamic updates.
+- [RFC 2181](https://datatracker.ietf.org/doc/html/rfc2181) section 5.2 - one lifetime per set.
+- [RFC 1982](https://datatracker.ietf.org/doc/html/rfc1982) - serial arithmetic.
+- [RFC 4701](https://datatracker.ietf.org/doc/html/rfc4701) and
+  [RFC 4703](https://datatracker.ietf.org/doc/html/rfc4703) - DHCID.
+- [RFC 3007](https://datatracker.ietf.org/doc/html/rfc3007) - secure dynamic update, which phase 10
+  builds on TSIG.

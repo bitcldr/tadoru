@@ -1,0 +1,310 @@
+# Record Catalog
+
+Tracked in [#185](https://github.com/bitcldr/tadoru/issues/185).
+
+## What
+
+The record types that a zone of this server holds, beyond the seven of phase 04. Each type gets a
+text form, which the master file reads and the export writes. It also gets a wire form and the rules
+that its RFC sets. The new types are MX, SRV, HINFO, RP, NAPTR, APL, CAA, TLSA, SSHFP, SVCB, HTTPS,
+URI and DHCID. DNAME and DS arrive with `01-zone-lookup.md`, because the lookup needs them.
+
+A type outside the list can still go in a zone, in the generic form of
+[RFC 3597](https://datatracker.ietf.org/doc/html/rfc3597) section 5: `\# <length> <hex>`. The server
+holds it as opaque data and serves it as it came.
+
+`tadoru zone tlsa` reads a certificate and prints the TLSA record that matches it, so that nobody
+computes a hash by hand.
+
+## Why
+
+A homelab zone holds addresses. A real domain holds mail (MX) and services (SRV). It names the authorities
+that can issue a certificate for it (CAA) and the keys of its TLS and SSH servers (TLSA and SSHFP).
+It holds the service bindings that browsers ask for (HTTPS). The reader of phase 04 refuses all of them, so a
+domain cannot move here from BIND or from the reference server today.
+
+The generic form is the answer for everything else. Without it, a type that this build does not know
+stops a whole zone from loading. The operator learns it from a refusal on import.
+
+The TLSA helper exists because a wrong hash in a TLSA record makes a DANE client refuse the server.
+The hash comes from a certificate that the operator already has, so the server computes it.
+
+## Spec
+
+### The rule that every type follows (ADR-066)
+
+- Each type has one text form and one wire form, and a round trip through both gives the same record.
+- A type written in the generic form is decoded by the codec of its type, where this build knows the
+  type, and held to the rules of the type. `TYPE15 \# 7 000a046d61696c00` is an MX record.
+- A type that this build does not know is held as bytes. The server never looks inside, and never
+  compresses or expands a name inside (RFC 3597 section 4).
+- The writer never compresses a name inside the data of a type newer than RFC 1035 (RFC 3597
+  section 4). MX keeps the compression that RFC 1035 allows.
+- The canonical form of each type follows the list of [RFC 4034](https://datatracker.ietf.org/doc/html/rfc4034)
+  section 6.2, as [RFC 6840](https://datatracker.ietf.org/doc/html/rfc6840) section 5.1 corrects it.
+  RP, NAPTR and SRV fold their names to lower case. The newer types do not fold.
+
+### The types
+
+| Type  | Number | RFC                                                       | Text form                                         |
+| ----- | ------ | --------------------------------------------------------- | ------------------------------------------------- |
+| MX    | 15     | [RFC 1035](https://datatracker.ietf.org/doc/html/rfc1035) section 3.3.9, [RFC 7505](https://datatracker.ietf.org/doc/html/rfc7505) | `10 mail.example.com.`                            |
+| SRV   | 33     | [RFC 2782](https://datatracker.ietf.org/doc/html/rfc2782) | `0 5 5060 sip.example.com.`                       |
+| HINFO | 13     | RFC 1035 section 3.3.2                                    | `"ARM" "Linux"`                                   |
+| RP    | 17     | [RFC 1183](https://datatracker.ietf.org/doc/html/rfc1183) section 2.2 | `admin.example.com. info.example.com.`            |
+| NAPTR | 35     | [RFC 3403](https://datatracker.ietf.org/doc/html/rfc3403) section 4.1 | `100 10 "S" "SIP+D2U" "" _sip._udp.example.com.`  |
+| APL   | 42     | [RFC 3123](https://datatracker.ietf.org/doc/html/rfc3123) | `1:192.168.0.0/16 !1:192.168.1.0/24`              |
+| CAA   | 257    | [RFC 8659](https://datatracker.ietf.org/doc/html/rfc8659) | `0 issue "letsencrypt.org"`                       |
+| TLSA  | 52     | [RFC 6698](https://datatracker.ietf.org/doc/html/rfc6698), [RFC 7218](https://datatracker.ietf.org/doc/html/rfc7218) | `3 1 1 <64 hex digits>`                           |
+| SSHFP | 44     | [RFC 4255](https://datatracker.ietf.org/doc/html/rfc4255), [RFC 6594](https://datatracker.ietf.org/doc/html/rfc6594), [RFC 7479](https://datatracker.ietf.org/doc/html/rfc7479), [RFC 8709](https://datatracker.ietf.org/doc/html/rfc8709) | `4 2 <64 hex digits>`                             |
+| SVCB  | 64     | [RFC 9460](https://datatracker.ietf.org/doc/html/rfc9460) | `1 svc.example.com. alpn=h2 port=8443`            |
+| HTTPS | 65     | RFC 9460                                                  | `1 . alpn=h3,h2 ipv4hint=192.0.2.1`               |
+| URI   | 256    | [RFC 7553](https://datatracker.ietf.org/doc/html/rfc7553) | `10 1 "https://example.com/"`                     |
+| DHCID | 49     | [RFC 4701](https://datatracker.ietf.org/doc/html/rfc4701) | `AAIBY2/AuCccgoJbsaxcQc9TUapptP69lOjxfNuVAA2kjEA=` |
+
+RFC 8659 replaces RFC 6844 for CAA, and RFC 3403 replaces RFC 2915 for NAPTR. The RFC index gains
+the two new numbers and marks the old ones as replaced.
+
+### What each type refuses
+
+- **MX.** A preference from 0 to 65535 and a host name. The name `.` with preference 0 is the null MX
+  of RFC 7505, which says that the domain takes no mail. A null MX beside another MX at one name is
+  refused (RFC 7505 section 3).
+- **SRV.** Priority, weight and port, each from 0 to 65535, and a target. The target `.` says that the
+  service is not offered here (RFC 2782).
+- **HINFO.** Two character strings, each at most 255 octets.
+- **RP.** Two names. `.` in either says that it is not given (RFC 1183 section 2.2).
+- **NAPTR.** Order and preference from 0 to 65535, then three character strings and a name. The flags
+  hold letters and digits alone (RFC 3403 section 4.1). A record with a regular expression and a
+  replacement other than `.` is refused, because the two exclude each other.
+- **APL.** A list of items, each a family, an address and a prefix length. Family 1 is IPv4 with a
+  prefix up to 32, and family 2 is IPv6 with a prefix up to 128. Address bits past the prefix are
+  refused, because the wire form drops them and the text then reads a different network.
+- **CAA.** Flags from 0 to 255, a tag of letters and digits of at least one octet, and a value
+  (RFC 8659 section 4.1). The tags `issue`, `issuewild` and `iodef` are read for their syntax. Another
+  tag is held as written, and the flag 128 marks it as critical for a certificate authority.
+- **TLSA.** A usage, a selector and a matching type, then the data in hex. Each number takes its
+  assigned values or 255. The text reader takes the names of RFC 7218 as well, such as `DANE-EE SPKI
+  SHA2-256`, and the writer writes numbers. A matching type of 1 needs 32 octets of data, 2 needs 64,
+  and 0 needs at least one.
+- **SSHFP.** An algorithm (1 RSA, 2 DSA, 3 ECDSA, 4 Ed25519, 6 Ed448), a fingerprint type (1 SHA-1,
+  2 SHA-256) and the fingerprint in hex. The length must match the type: 20 octets for SHA-1 and 32 for
+  SHA-256.
+- **SVCB and HTTPS.** The rules of RFC 9460 sections 2.2 and 8: the keys in strictly rising order on
+  the wire, no key twice, every key that `mandatory` names present, and `mandatory` never naming
+  itself. `no-default-alpn` needs `alpn`. A record with priority 0 is in AliasMode. Section 2.4.2
+  tells a client to ignore its keys and lets a reader of a zone file warn about them. So the reader
+  accepts the record, keeps the keys, and logs a warning. `dohpath` reads as RFC 9461 defines it. A
+  key that this build does not know reads as `keyNNNNN` with its value. A value can be quoted or
+  bare, with the escapes of RFC 9460 Appendix A, so `alpn="h3,h2"` and `alpn=h3,h2` are one record.
+- **Hex and base64 in several words.** The hex of TLSA, SSHFP and the generic form, and the base64 of
+  DHCID, can stand in any number of words. RFC 6698 section 2.2 and RFC 3597 section 5 allow it, and
+  BIND writes a SHA-256 hash of a TLSA record as two words. The reader joins the words before it
+  checks a length.
+- **URI.** Priority and weight from 0 to 65535, and a target that is not empty (RFC 7553 section 4.4).
+- **DHCID.** The data in base64, as one word or several, at least three octets once decoded
+  (RFC 4701 section 3.3). The server never looks inside: a DHCP server writes it and reads it back.
+
+### Rules across records (RFC 2181 section 10.3)
+
+An NS, MX or SRV target must not be an alias. A name below a DNAME owner is an alias too, reached
+through the mapping. [RFC 6672](https://datatracker.ietf.org/doc/html/rfc6672) section 5.1 adds PTR
+targets to the list for that case. The server checks each target that a zone of this server
+holds. It refuses a zone whose target is a CNAME owner, or a name below a DNAME owner, in the set of
+zones. A target
+elsewhere is not checked, because the server cannot know it while it reads.
+
+SVCB and HTTPS records in AliasMode follow the rules of a CNAME owner where they can. A name with an
+HTTPS record in AliasMode and a CNAME is refused, because the CNAME already excludes every other type.
+
+### The additional section
+
+The records of an SVCB or HTTPS target go in the additional section, where the same zone holds them
+(RFC 9460 section 4.1): its A and AAAA records, and its SVCB or HTTPS records of the same type. A
+target of `.` in ServiceMode means the owner of the record itself, so the additional section then
+carries the addresses of the owner. A target of `.` in AliasMode means that the service is not
+available, and adds nothing. So do those of an MX and SRV target, which `01-zone-lookup.md`
+adds.
+
+### A TLSA record from a certificate
+
+`tadoru zone tlsa <certificate.pem>` reads the first certificate of the file and prints one line of
+the master file. Its flags choose the fields:
+
+| Flag           | Default    | Values                                                     |
+| -------------- | ---------- | ---------------------------------------------------------- |
+| `--usage`      | `dane-ee`  | `pkix-ta`, `pkix-ee`, `dane-ta`, `dane-ee`                 |
+| `--selector`   | `spki`     | `cert`, `spki`                                             |
+| `--matching`   | `sha2-256` | `full`, `sha2-256`, `sha2-512`                             |
+| `--port`       | `443`      | The port of the service                                    |
+| `--protocol`   | `tcp`      | `tcp`, `udp`, `sctp`                                       |
+| `--name`       | none       | The host name. Without it the line starts with the port label |
+
+The defaults are `3 1 1`, which [RFC 7671](https://datatracker.ietf.org/doc/html/rfc7671) section 5.1
+names as the common choice. A certificate that renews with the same key keeps the record valid.
+
+## Design
+
+### `dns-proto` holds the text (ADR-066)
+
+`RData` gains one variant per new type. Each type is a struct in a module of its own, with the wire
+reader and writer and the text pair beside them.
+
+The wire reader of each type checks only what the wire needs: lengths that fit, and fields that
+exist. The rules of "What each type refuses" run where a zone is compiled and where text is read,
+never on an upstream reply. A record from upstream whose data does not read as its type is kept as
+opaque data of that type. Phase 01 keeps every type it does not know the same way. So one HTTPS record with its
+keys out of order, or a TLSA record with an unassigned usage, never makes a whole reply unreadable.
+`ServiceBinding::parse` refuses keys out of order today, and it moves its checks out of the wire
+reader into the zone checks.
+
+The rebinding check reads the hints of an SVCB or HTTPS record that reads as its type. An SVCB or
+HTTPS record from upstream that stays opaque is dropped from the answer, because the check cannot
+read its hints (`04-blocking-and-first-deploy/11-first-deploy-safety.md`).
+
+
+```rust
+pub enum RData<'a> {
+    // ... the variants of phase 01 and phase 07 ...
+    Hinfo(Hinfo<'a>),
+    Rp(Rp<'a>),
+    Naptr(Naptr<'a>),
+    Apl(Apl),
+    Caa(Caa<'a>),
+    Tlsa(Tlsa<'a>),
+    Sshfp(Sshfp<'a>),
+    Svcb(ServiceBinding<'a>),
+    Https(ServiceBinding<'a>),
+    Uri(Uri<'a>),
+    Dhcid(Cow<'a, [u8]>),
+    Dname(Name<'a>),
+}
+
+impl<'a> RData<'a> {
+    /// Read the data of one record from the words of its text form.
+    pub fn from_text(
+        rtype: RecordType,
+        words: &[Word<'_>],
+        origin: &Name<'_>,
+    ) -> Result<RData<'static>, TextError>;
+    /// Write the text form of the data, as the master file holds it.
+    pub fn write_text(&self, out: &mut String);
+}
+```
+
+`Word` is a word of the master file: its bytes and whether it was quoted. It is a small public type
+of `dns-proto`, in `dns_proto::text`, because `dns-proto` cannot depend on `zone`. The tokenizer of
+`zone` produces it. The quoting matters to TXT, HINFO, NAPTR, CAA and URI. `TextError` names what
+is wrong without a line number, and `zone` adds the line, as it does for `Name::from_text` today.
+
+`from_text` reads the generic form first: a first word `\#` sends the rest to the wire reader of the
+type. So a known type in the generic form is the same record as the text form.
+
+`ServiceBinding` in `svcb.rs` exists since phase 08. It gains the text pair and the checks of RFC 9460
+sections 2.2 and 8 that it does not make yet. SVCB and HTTPS become variants rather than unknown data.
+
+### `zone` hands over the words
+
+`master.rs` keeps the tokens, the owner, the lifetime, the class and the type. It hands the rest of
+the entry to `RData::from_text`. The `HELD` list of phase 04 becomes two lists: the types that a
+primary zone refuses (ADR-066) and the types that `dns-proto` reads as text. A type in neither list
+reads from the generic form alone. The reader refuses a text form of it, and the message names the
+generic form.
+
+### The cross-record checks
+
+`Zones::new` already checks chains across the zones of a set. It gains the alias check of RFC 2181
+section 10.3, for NS, MX and SRV targets inside the set, and the AliasMode rule.
+
+### The TLSA command
+
+The command lives in the binary, beside `tadoru/src/certificates.rs`. It reads the PEM with the reader that the
+listeners use. It takes the DER of the certificate or of its SubjectPublicKeyInfo with `x509-parser`
+(ADR-061), and hashes it with ring. `zone` stays free of certificates and hashes.
+
+### The rebinding check reads the hints
+
+`11-first-deploy-safety.md` left a task open: the addresses inside `ipv4hint` and `ipv6hint` reach a
+client without the rebinding check. With SVCB and HTTPS as variants of `RData`, the check reads them.
+A hint that points into this network is the same attack as an A record that does, and the answer is
+dropped the same way.
+
+## Tasks
+
+- [ ] `RData::write_text` for every type that `RData` holds, which closes the `Display` task of
+      `01-wire-format-and-transports/03-core-record-types.md`. `01-zone-lookup.md` moved the seven
+      types of phase 04 first.
+- [ ] The generic form, read for every type and written for unknown types, with a known type in the
+      generic form held to its rules.
+- [ ] `RecordType` constants for HINFO, RP, NAPTR, APL, SSHFP, TLSA, URI, CAA and DHCID, with their
+      names in the `NAMED` table of `record_type.rs`, so `types = ["DHCID"]` reads.
+- [ ] DHCID with its base64 text pair, so a zone that BIND exported from a DHCP network imports.
+- [ ] MX and SRV in a zone, with the null MX rule.
+- [ ] HINFO and RP.
+- [ ] NAPTR.
+- [ ] APL.
+- [ ] CAA.
+- [ ] TLSA, with the names of RFC 7218 and the length of each matching type.
+- [ ] SSHFP, with the length of each fingerprint type.
+- [ ] The wire readers check the wire alone, and a record from upstream that does not read as its
+      type stays opaque. A test sends an upstream reply with a malformed HTTPS record and gets the
+      rest of the answer.
+- [ ] SVCB and HTTPS as variants of `RData`, with the text pair and the checks of RFC 9460 sections
+      2.2 and 8. `crates/pipeline/src/designation.rs` builds `RData::Svcb` in place of
+      `UnknownRdata::new(RecordType::SVCB, ..)`, which returns `None` for a typed type.
+      `UnknownRdata` gains a constructor for a record of a typed type whose data did not read. The
+      rule beside `is_typed` allows it for a record from upstream alone.
+- [ ] URI.
+- [ ] The refusals of ADR-066: the meta types, OPT and the five signer types, in both forms.
+- [ ] The alias check of RFC 2181 section 10.3 across the zones of a set, and the AliasMode rule.
+- [ ] The additional section for SVCB and HTTPS targets: their addresses, their records of the same
+      type, and the meaning of `.` in each mode.
+- [ ] The rebinding check reads `ipv4hint` and `ipv6hint`, which closes the open task of
+      `04-blocking-and-first-deploy/11-first-deploy-safety.md`.
+- [ ] `tadoru zone tlsa`, with `manual/cli.md`.
+- [ ] The fuzz target `rdata_parse` reads every new type, and a new target `rdata_text` holds
+      `from_text` to a round trip through the wire form.
+- [ ] `manual/zones.md`: the types and the generic form, held by its test to the two lists.
+- [ ] `docs/00-project/03-rfc-index.md`: RFC 1183 (`partial`, RP alone), RFC 3123, RFC 3403,
+      RFC 4255, RFC 6594, RFC 6698, RFC 7218, RFC 7479, RFC 7505, RFC 7553, RFC 8659, RFC 8709 and
+      RFC 9460. RFC 2915 and RFC 6844 are marked as replaced.
+      `manual/rfcs.md` gets the same change for the operator.
+
+## Testing
+
+- **A round trip per type.** Each example in the table above reads, writes the same text, and goes
+  through the wire form and back unchanged.
+- **The generic form of a known type is that type.** `TYPE5 \# 13 ...` at a name with an A record is
+  refused as data beside an alias.
+- **An unknown type round-trips.** `TYPE65000 \# 4 0a000001` is served with the same four octets.
+- **A signer type is refused** in the text form and in the generic form.
+- **Each refusal of the list above has a test.** The cases include a null MX beside another MX and a
+  NAPTR with a regular expression and a replacement. They include an APL with bits past its prefix,
+  and a TLSA hash or an SSHFP fingerprint of the wrong length. They include an SVCB record with a key
+  twice.
+- **An AliasMode record with keys reads with a warning**, from the text form and from the wire form,
+  and it keeps its keys.
+- **A split hash reads.** A TLSA record whose hash BIND wrote as two words reads as one hash.
+- **The names of RFC 7218 read.** `DANE-EE SPKI SHA2-256` is `3 1 1`.
+- **An MX target that is an alias is refused**, in the same zone and in another zone of the set.
+- **A target below a DNAME owner is refused**, for NS, MX, SRV and PTR.
+- **An HTTPS record with target `.` in ServiceMode** adds the addresses of its owner, and one with a
+  named target adds the target's addresses and its HTTPS records.
+- **The TLSA command matches a known certificate.** A fixed certificate gives the hash that
+  `openssl x509 -pubkey | openssl pkey -pubin -outform DER | sha256sum` gives.
+- **A hint into this network drops the answer**, for an HTTPS record from upstream with an
+  `ipv4hint` of `192.168.1.1`.
+- **The differential test of `01-zone-lookup.md` holds every new type**, and BIND serves the same
+  bytes.
+
+## References
+
+- `01-wire-format-and-transports/03-core-record-types.md` - the wire forms of phase 01, and the
+  `Display` task this file closes.
+- `08-encrypted-transports/08-discovery-of-designated-resolvers.md` - `ServiceBinding`, built for
+  discovery.
+- `04-blocking-and-first-deploy/11-first-deploy-safety.md` - the rebinding check and its open task.
+- [RFC 3597](https://datatracker.ietf.org/doc/html/rfc3597) - unknown types and the generic form.
+- [RFC 2181](https://datatracker.ietf.org/doc/html/rfc2181) section 10.3 - targets that must not be
+  aliases.
+- The RFC of each type, in the table above.

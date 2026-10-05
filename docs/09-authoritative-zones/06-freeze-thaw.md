@@ -1,0 +1,224 @@
+# Freeze and Thaw
+
+Tracked in [#189](https://github.com/bitcldr/tadoru/issues/189).
+
+## What
+
+Two commands that make a hand edit of a dynamic zone safe. `tadoru zone freeze <zone-id>` writes
+every change of the journal into `records.zone` and stops the changes that do not come from the
+file: updates, record changes through the API, ACME challenges and aging. The operator then edits the
+file. `tadoru zone thaw <zone-id>` checks the edited file, makes it the zone, and lets the changes
+in again.
+
+A dynamic zone is a zone with an update policy. A zone whose journal holds change transactions
+after the base of the current generation is dynamic too (`05-dynamic-updates.md`). A freeze, a thaw
+and a base transaction change no record, so they never make a zone dynamic. A static zone with
+`$INCLUDE` can be frozen and thawed like any other, and it stays static. A zone that is neither stays what it was in
+phase 04: the operator edits the file, and the watcher imports the change. A change through the API
+or an ACME challenge makes such a zone dynamic for a short time. The server checkpoints it five
+minutes after its last change, so a script of many changes makes one checkpoint. A hand edit in those
+five minutes is refused, and the message names the five minutes and `tadoru zone freeze`
+(`05-dynamic-updates.md`).
+
+## Why
+
+A dynamic zone lives in two places: `records.zone`, and the transactions of the journal after it. A
+hand edit of the file while the journal holds transactions has no clear meaning. The edit started
+from a file that did not show the latest updates. Replaying the journal onto the edited file can
+apply an update twice, or bring back a record that the operator deleted on purpose. Dropping the
+journal loses updates that the server accepted.
+
+`docs/00-project/05-storage-layout.md` lists this as a failure mode to design against. BIND solves it
+with `rndc freeze` and `rndc thaw`, and an operator who knows BIND expects the same two steps.
+
+## Spec
+
+No RFC covers the hand edit of a zone. Two RFC rules apply to the result.
+
+- **The serial moves forward.** A secondary asks for the SOA and transfers the zone only where the
+  serial is larger by RFC 1982 arithmetic
+  ([RFC 1982](https://datatracker.ietf.org/doc/html/rfc1982) section 3.2,
+  [RFC 1996](https://datatracker.ietf.org/doc/html/rfc1996)). An edit can change records and keep the
+  serial. A secondary then stays on the old data.
+- **The serial does not jump by half the space or more.** A step of 2^31 or more is not "larger"
+  under RFC 1982 section 3.2, and a secondary reads it as a smaller serial.
+
+## Design
+
+### Freeze
+
+`tadoru zone freeze <zone-id>`, and `POST /api/zones/{id}/freeze`, submit one command. The command
+applier, under the lock of the zone:
+
+1. Applies the updates already in the queue of the zone, in order.
+2. Makes a checkpoint where change transactions sit after the base, so `records.zone` holds the zone
+   at the head (`05-dynamic-updates.md`). A zone with none, such as a static zone, needs no
+   checkpoint and gets none.
+3. Appends a freeze transaction to the journal and syncs it. The transaction changes no record, and
+   it records the serial of the zone at that moment.
+4. Publishes the frozen state, so the next update meets it.
+
+The journal holds the state, so the state survives a restart and travels with the zone. A frozen
+zone answers queries as before.
+
+While a zone is frozen:
+
+| Change                          | Answer                                                         |
+| ------------------------------- | -------------------------------------------------------------- |
+| An update                       | REFUSED, with Extended DNS Error 18 and the text `zone frozen` |
+| A record change through the API | `409 Conflict`, with a problem that names the freeze           |
+| An ACME challenge record        | The order fails and names the freeze (`09-acme-dns01.md`)      |
+| The aging sweep                 | Skipped until the thaw                                         |
+| A save of any file of the zone  | Not imported until the thaw                                    |
+| `PATCH /api/zones/{id}`         | `409 Conflict`, with a problem that names the freeze           |
+| `DELETE /api/zones/{id}`        | `409 Conflict`. Thaw first, then delete                        |
+| `tadoru config edit` and `config apply` on a file of the zone | The file goes into the configuration root and makes no generation. The thaw imports it |
+| `tadoru zone import --replace`  | The same: the files go into the configuration root, and the thaw imports them |
+
+The watcher leaves every file of a frozen zone alone, `zone.toml` included, and it logs once that
+the file waits for the thaw. The projection of each new generation into the configuration root leaves
+them alone too
+(`03-config-store-and-api/03-generations.md`). Another command during the freeze writes every other
+file, and the edit in progress stays. The start compares the configuration root with the
+generation. It reads a changed file of a frozen zone as an edit that waits, not as a
+difference. So a half-finished edit never answers a query. That is the BIND model, and it makes the thaw
+the one moment that the new data goes live.
+
+### Thaw
+
+`tadoru zone thaw <zone-id>`, and `POST /api/zones/{id}/thaw`, submit one command:
+
+1. Read every file of the zone, `zone.toml` and the `*.zone` files, from the configuration root, the
+   way the watcher reads them.
+2. Check the zone as a generation is checked. A file that does not read is a refusal that names the
+   line, and the zone stays frozen.
+3. Compare the records with the zone at the freeze. With no change, go to step 5.
+4. With a change, the serial of the new file must be larger than the serial of the freeze
+   transaction, by RFC 1982 arithmetic. A refusal names both serials, and the zone stays frozen.
+5. Make a generation with the files. Its base and head are the thaw transaction of step 6, whose
+   sequence number is the freeze plus one, because nothing else appends to a frozen zone. Its
+   manifest records the thaw. Activating it is the commit of the thaw.
+6. Append the thaw transaction, sync it, and publish the zone.
+
+The thaw transaction is a base, like the base transaction of a rollback (`05-dynamic-updates.md`):
+the edited file holds the zone at that mark, and replay starts after it. So the freeze mark keeps the
+records before the edit, and the thaw mark the records after it. No mark stands for two states.
+
+The thaw transaction holds no records, so the journal cannot tell what the hand edit changed. Phase
+10 sends a full transfer, not an incremental one, to a secondary whose serial is older than a thaw.
+
+A crash can fall between the two steps. A start reads the journal of each zone and the manifest of
+the current generation:
+
+- The journal ends in a freeze, and the manifest records no thaw of it: the zone is frozen, and the
+  edit waits in the configuration root.
+- The journal ends in a freeze, and the manifest records its thaw: step 6 did not run. The start
+  appends the thaw transaction before the zone serves, so the zone and its state agree.
+- The journal ends in a thaw: the zone is thawed.
+
+`tadoru zone thaw --serial-bump <zone-id>` moves the serial for the operator where step 4 refuses. The
+command writes the new serial into the file through `Document::apply`, which keeps the layout
+(`04-zone-files.md`), and then thaws. The serial moves by the scheme of the zone
+(`08-zone-defaults.md`).
+
+### A new apex
+
+A change of `name` in `zone.toml` of a dynamic zone is refused unless the zone is frozen. The
+transactions after the base belong to the old apex, and replay onto a new apex fails. A frozen zone
+has no such transactions. The thaw reads `zone.toml` with the record files, so the new name and the
+new records go live together.
+
+### A hand edit without a freeze
+
+The command applier refuses a `ReplaceFile`, `CreateFile` or `DeleteFile` of a `*.zone` file of a
+dynamic zone that is not frozen. Every writer of a file sends one of those, so the watcher,
+`tadoru config edit`, `tadoru config apply` and `tadoru zone import --replace` all meet the refusal
+in one place. The message names the command: `freeze the zone first: tadoru zone freeze <zone-id>`.
+`tadoru zone import --replace` follows the same rule. On a frozen zone, all three write the
+configuration root and make no generation, as the table of the freeze says.
+
+The rule is about editing the records of a zone that stays. A command that deletes a whole zone, all
+its files in one `Batch`, or creates a whole zone, is not an edit. `DELETE /api/zones/{id}` on a
+dynamic zone that is not frozen therefore passes, and its journal is kept as
+`05-dynamic-updates.md` says. A frozen zone is thawed first, as the table says.
+
+A zone that is not dynamic takes a hand edit at once, as in phase 04. Where the records change and the
+serial does not move, the server logs a warning and imports the file. Phase 04 zones were edited
+without a serial for a month, and nothing reads the serial of such a zone today. Phase 10 makes the
+serial rule a refusal for every zone that a secondary transfers.
+
+### What the operator sees
+
+- `tadoru zone list` and `GET /api/zones` show the state of each zone: `dynamic`, `frozen` or
+  `static`, and for a frozen zone the time of the freeze.
+- The health report lists the frozen zones. A zone frozen for more than a day carries a note, because
+  a forgotten freeze refuses the updates of a DHCP server without any other sign.
+
+### A cluster
+
+Phase 12 replicates the journal through the command log (ADR-007), so every node sees the freeze. The
+edit and the thaw happen on the node where the operator works, and the generation of the thaw
+replicates like any other. Phase 12 owns the barrier that keeps the other nodes from accepting an
+update between the two.
+
+## Tasks
+
+- [ ] The freeze and thaw kinds of the journal transaction, with the serial in the freeze.
+- [ ] The frozen state, read from the journal at the start and published to the query path.
+- [ ] `tadoru zone freeze`: drain the queue, checkpoint, append, publish.
+- [ ] The refusals of a frozen zone: updates, API record changes, ACME and aging.
+- [ ] The watcher leaves every file of a frozen zone alone, and logs it once.
+- [ ] The projection and the start check leave every file of a frozen zone alone.
+- [ ] `tadoru zone thaw`: read, check, compare, the serial rule, the generation with the thaw in its
+      manifest, append.
+- [ ] The start finishes a thaw whose generation is active and whose transaction is missing.
+- [ ] `--serial-bump`, through `Document::apply`.
+- [ ] The refusal of a hand edit of a dynamic zone that is not frozen, in the command applier, for
+      `ReplaceFile`, `CreateFile` and `DeleteFile` of a `*.zone` file.
+- [ ] The warning for a static zone whose records changed without its serial.
+- [ ] The two routes, the state in `tadoru zone list` and `GET /api/zones`, and the health list.
+- [ ] `manual/zones.md` gains a section on editing a dynamic zone, and `manual/cli.md` the two
+      commands. `manual/troubleshooting.md` gains the refusals.
+
+## Testing
+
+- **A freeze writes the journal into the file.** A zone with ten updates in its journal freezes, and
+  `records.zone` holds the ten records.
+- **A frozen zone refuses an update** with Extended DNS Error 18, and answers queries.
+- **A frozen zone survives a restart** as frozen.
+- **Another command during a freeze keeps the edit.** Edit the file of a frozen zone, change
+  `server.toml`, and the thaw still reads the edit.
+- **A save while frozen does not go live.** A query after the save still gets the old record.
+- **A thaw with a new record and a larger serial** serves the record, and updates are accepted again.
+- **A thaw with a new record and the same serial is refused**, names both serials, and leaves the zone
+  frozen.
+- **`--serial-bump` thaws the same edit** and keeps the comments of the file.
+- **A thaw of a file that does not read is refused** and names the line.
+- **A thaw with no change** needs no new serial.
+- **A zone with an update policy can be deleted** through `DELETE /api/zones/{id}`, and created again
+  over its kept journal.
+- **No writer gets past the freeze.** On a frozen zone, `tadoru config edit` of `records.zone`,
+  `config apply`, and `zone import --replace` each leave the old records serving until the thaw, and
+  the thaw serves the edit. `DELETE /api/zones/{id}` is a `409`.
+- **A static zone with `$INCLUDE` freezes and thaws**, and stays static, and unrelated commands during
+  the freeze pass.
+- **A new apex of a dynamic zone is refused** without a freeze, and goes live at the thaw with the
+  records.
+- **Each mark rebuilds one state.** Freeze, edit, thaw, checkpoint and roll back to the generation
+  of the freeze: the zone holds the records before the edit. Roll back to the generation of the thaw:
+  it holds the records after it.
+- **A crash between the generation and the thaw transaction** starts with the zone thawed and the
+  transaction appended. A crash before the generation starts with the zone frozen.
+- **A hand edit of a dynamic zone that is not frozen is refused** with the freeze command in the
+  message.
+- **A static zone takes a hand edit at once**, and a change without a serial logs a warning.
+
+## References
+
+- `05-dynamic-updates.md` - the journal, the checkpoint and the dynamic zone.
+- `04-zone-files.md` - `Document::apply`.
+- `docs/00-project/05-storage-layout.md` - the failure mode this design answers.
+- `03-config-store-and-api/05-file-watcher.md` - the watcher that leaves a frozen zone alone.
+- [RFC 1982](https://datatracker.ietf.org/doc/html/rfc1982) - serial arithmetic.
+- [RFC 1996](https://datatracker.ietf.org/doc/html/rfc1996) - NOTIFY, which reads the serial.
+- BIND 9 `rndc freeze` and `rndc thaw` - the model.
