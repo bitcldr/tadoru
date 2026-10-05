@@ -133,6 +133,13 @@ pub const QUIC_PROTOCOL_ERRORS: &str = "dns_quic_protocol_errors_total";
 /// The Unix time at which the leaf certificate of DNS over TLS expires.
 pub const TLS_CERTIFICATE_EXPIRY: &str = "dns_tls_certificate_expiry_seconds";
 
+/// ACME orders that ended, by `result`: `issued`, `failed`, and `rate_limited` for one that the
+/// authority refused with a rate limit.
+pub const ACME_ORDERS: &str = "dns_acme_orders_total";
+
+/// The Unix time of the next planned ACME order or renewal information request.
+pub const ACME_NEXT_ATTEMPT: &str = "dns_acme_next_attempt_seconds";
+
 /// TCP connections refused because the server is at its limit.
 pub const TCP_REFUSED: &str = "dns_tcp_connections_refused_total";
 
@@ -243,6 +250,8 @@ mod tests {
         TCP_REFUSED,
         TLS_HANDSHAKE_FAILURES,
         TLS_CERTIFICATE_EXPIRY,
+        ACME_ORDERS,
+        ACME_NEXT_ATTEMPT,
         HTTPS_RESPONSES,
         QUIC_CONNECTIONS,
         QUIC_REFUSED,
@@ -319,6 +328,7 @@ mod tests {
         assert!(!NTA_ACTIVE.ends_with("_total"));
         assert!(!TRUST_ANCHOR_KEYS.ends_with("_total"));
         assert!(!TLS_CERTIFICATE_EXPIRY.ends_with("_total"));
+        assert!(!ACME_NEXT_ATTEMPT.ends_with("_total"));
         // A histogram carries its unit instead.
         assert!(QUERY_DURATION.ends_with("_seconds"));
     }

@@ -57,6 +57,28 @@ pub type Source = Arc<dyn Fn() -> Option<Target> + Send + Sync>;
 /// Reads the wall clock. A test sets it.
 pub type Wall = Arc<dyn Fn() -> SystemTime + Send + Sync>;
 
+/// What the task tells the binary, for the health report and the metrics.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Event {
+    /// An order served its certificate.
+    Issued,
+    /// An order of the source generation `generation` failed. `rate_limited` is set where the
+    /// authority answered with a rate limit.
+    Failed {
+        generation: u64,
+        problem: String,
+        rate_limited: bool,
+    },
+    /// The plan changed, so a problem of the old plan no longer holds.
+    PlanChanged,
+    /// The time of the next planned order or renewal information request, in seconds since 1970.
+    /// `None` while the task plans nothing: the clock is not trusted, or the source is not ACME.
+    NextAttempt(Option<i64>),
+}
+
+/// Takes the events of the task.
+pub type Report = Arc<dyn Fn(Event) + Send + Sync>;
+
 /// What the task does at a wake.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Next {
@@ -180,6 +202,9 @@ pub struct State {
     /// Renewal information that the store could not write, and the certificate it belongs to.
     /// The task reads it in place of the record, so a failed write does not ask again at once.
     unsaved: Option<(String, Renewal)>,
+    /// Whether the last turn planned an attempt, rather than waiting for the clock or for an ACME
+    /// source.
+    planning: bool,
 }
 
 /// The renewal task of one node.
@@ -192,6 +217,7 @@ pub struct Task {
     /// A revision notifies it, so the task decides again at once.
     pub wake: Arc<Notify>,
     pub wall: Wall,
+    pub report: Report,
 }
 
 impl Task {
@@ -213,30 +239,40 @@ impl Task {
     /// since 1970. At most [`WAKE`] from now.
     pub async fn turn(&self, state: &mut State) -> i64 {
         let now = unix(&(self.wall)());
-        self.act(state).await.min(now.saturating_add(secs(WAKE)))
+        let wake = self.act(state).await;
+        (self.report)(Event::NextAttempt(state.planning.then_some(wake)));
+        wake.min(now.saturating_add(secs(WAKE)))
     }
 
     /// The body of [`Task::turn`], without the bound.
     async fn act(&self, state: &mut State) -> i64 {
         let wall = (self.wall)();
         let now = unix(&wall);
+        let Some(target) = (self.source)() else {
+            state.planning = false;
+            return now.saturating_add(secs(WAKE));
+        };
+        // The plan before the clock, so a new plan clears the problem of the old one even while
+        // the clock holds the task.
+        if state.plan.as_ref() != Some(&target.plan) {
+            if state.plan.is_some() {
+                (self.report)(Event::PlanChanged);
+            }
+            *state = State {
+                plan: Some(target.plan.clone()),
+                ..State::default()
+            };
+        }
         let clock = self
             .gate
             .clock(wall, tokio::time::Instant::now().into_std());
         if !matches!(clock, Clock::Synchronized | Clock::Assumed) {
             // A clock that runs years ahead reads every certificate as expired, and would order in
             // a loop.
+            state.planning = false;
             return now.saturating_add(secs(CLOCK_POLL));
         }
-        let Some(target) = (self.source)() else {
-            return now.saturating_add(secs(WAKE));
-        };
-        if state.plan.as_ref() != Some(&target.plan) {
-            *state = State {
-                plan: Some(target.plan.clone()),
-                ..State::default()
-            };
-        }
+        state.planning = true;
         let mut current = match self.store.current() {
             Ok(current) => current,
             Err(error) => {
@@ -327,6 +363,7 @@ impl Task {
                 state.retry_at = None;
                 state.served_at = Some(now);
                 tracing::info!(%serial, %directory, "an ACME certificate serves");
+                (self.report)(Event::Issued);
                 // The directory that served last stays, so an operator can go back to it.
                 let previous = current.map(|current| current.serial.as_str());
                 if let Err(error) = self.store.prune(&serial, previous) {
@@ -342,6 +379,22 @@ impl Task {
                 let at = now.saturating_add(secs(wait));
                 state.retry_at = Some(at);
                 tracing::warn!(%error, %directory, retry_in = wait.as_secs(), "an ACME order failed");
+                // A plan that changed while the order ran, such as another challenge, keeps the
+                // generation. Its problem belongs to the old plan, so the health report does not
+                // get it, and the next turn starts the new plan.
+                let unchanged = (self.source)().is_some_and(|target| {
+                    target.generation == generation && Some(&target.plan) == state.plan.as_ref()
+                });
+                if unchanged {
+                    (self.report)(Event::Failed {
+                        generation,
+                        problem: error.to_string(),
+                        rate_limited: matches!(
+                            &error,
+                            RunError::Problem(problem) if problem.kind == Problem::RATE_LIMITED
+                        ),
+                    });
+                }
                 at
             }
         }
@@ -632,6 +685,7 @@ mod tests {
         let generation = Arc::clone(&fixture.generation);
         let planned = plan(authority, ChallengeKind::Http01);
         let read = Arc::clone(wall);
+        let events = Arc::clone(&fixture.events);
         let task = Task {
             client: authority.client(),
             store: Store::new(dir),
@@ -652,6 +706,7 @@ mod tests {
                 SystemTime::UNIX_EPOCH
                     + Duration::from_secs(read.load(Ordering::SeqCst).unsigned_abs())
             }),
+            report: Arc::new(move |event| events.lock().unwrap().push(event)),
         };
         (task, fixture)
     }
@@ -997,6 +1052,7 @@ mod tests {
         let new = task.store.current().unwrap().unwrap();
         assert_ne!(new.serial, current.serial);
         assert_eq!(fixture.published.lock().unwrap().len(), 1);
+        assert!(fixture.events.lock().unwrap().contains(&Event::Issued));
 
         // The authority says at once that the new certificate is due. The task waits a day.
         let due = Renewal {
@@ -1097,6 +1153,16 @@ mod tests {
         assert_eq!(task.turn(&mut state).await, now + 3600);
         fixture.generation.fetch_add(1, Ordering::SeqCst);
         assert_eq!(task.turn(&mut state).await, now + 3600);
+        let events = fixture.events.lock().unwrap().clone();
+        assert!(
+            matches!(
+                &events[0],
+                Event::Failed { generation: 1, rate_limited: true, problem }
+                    if problem.contains("rateLimited")
+            ),
+            "{events:?}"
+        );
+        assert_eq!(events[1..], vec![Event::NextAttempt(Some(now + 3600)); 3]);
         assert_eq!(authority.seen().len(), sent, "the wait sent a request");
     }
 
@@ -1108,12 +1174,17 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let before = JANUARY - 365 * DAY;
         let wall = Arc::new(AtomicI64::new(before));
-        let (task, _fixture) = task(&authority, dir.path(), &wall);
+        let (task, fixture) = task(&authority, dir.path(), &wall);
         *authority.answers.lock().unwrap() = answers(&authority, "http-01");
         hook(&authority, |_| {});
         let mut state = State::default();
         assert_eq!(task.turn(&mut state).await, before + 60);
         assert!(authority.seen().is_empty(), "the held task sent a request");
+        assert_eq!(
+            *fixture.events.lock().unwrap(),
+            [Event::NextAttempt(None)],
+            "a held task planned an attempt"
+        );
         wall.store(JANUARY + DAY, Ordering::SeqCst);
         task.turn(&mut state).await;
         assert!(

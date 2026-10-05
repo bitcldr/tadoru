@@ -103,7 +103,7 @@ enum Certificate {
     /// The files changed, and these configurations replace the ones served.
     New {
         content: [u8; 32],
-        expires: std::time::SystemTime,
+        validity: tadoru_core::Validity,
         configurations: Configurations,
     },
     /// The certificate comes from ACME, for these entries. Where the entries are the ones served,
@@ -229,6 +229,9 @@ struct Served {
     /// The ACME entries of the revision that serves, or `None` where the certificate comes from
     /// files.
     acme: Option<AcmeEntries>,
+    /// Why the last ACME order of these entries failed. `None` after an order that served, and
+    /// for new entries.
+    acme_problem: Option<String>,
     /// The pointers every TLS and HTTPS listener reads per handshake. A change of certificate is
     /// a store here, and no listener restarts for it.
     lives: Lives,
@@ -250,8 +253,8 @@ struct Current {
     content: [u8; 32],
     /// The certificate file of the revision that serves it, for the health report.
     file: std::path::PathBuf,
-    /// When its leaf expires.
-    expires: std::time::SystemTime,
+    /// When its leaf starts and expires.
+    validity: tadoru_core::Validity,
     /// Why the last hourly read of the files failed. `None` after a read that worked.
     problem: Option<String>,
 }
@@ -262,6 +265,7 @@ impl Served {
         Self {
             current: None,
             acme,
+            acme_problem: None,
             lives: Lives {
                 dot: Arc::new(arc_swap::ArcSwapOption::empty()),
                 doh: Arc::new(arc_swap::ArcSwapOption::empty()),
@@ -570,7 +574,7 @@ impl Listeners {
         }
         Ok(Certificate::New {
             content: loaded.content,
-            expires: loaded.expires,
+            validity: loaded.validity,
             configurations: Configurations::of(loaded.key)?,
         })
     }
@@ -817,6 +821,7 @@ impl Listeners {
                 Some(current) => {
                     current.clear();
                     current.acme = Some(entries);
+                    current.acme_problem = None;
                 }
                 None => *served = Some(Served::empty(Some(entries))),
             },
@@ -832,7 +837,7 @@ impl Listeners {
             (
                 Certificate::New {
                     content,
-                    expires,
+                    validity,
                     configurations,
                 },
                 Some(file),
@@ -841,11 +846,12 @@ impl Listeners {
                 // the next handshake meets the new certificate.
                 let target = served.get_or_insert_with(|| Served::empty(None));
                 target.acme = None;
+                target.acme_problem = None;
                 target.store(configurations);
                 target.current = Some(Current {
                     content,
                     file,
-                    expires,
+                    validity,
                     problem: None,
                 });
             }
@@ -860,15 +866,24 @@ impl Listeners {
     /// exporter has no way to drop one series. The health report is what says no certificate
     /// serves.
     fn report_on(&self, served: Option<&Served>) {
-        let report = served
-            .and_then(|served| served.current.as_ref())
-            .map(|served| tadoru_core::CertificateReport {
-                file: served.file.clone(),
-                expires: served.expires,
-                problem: served.problem.clone(),
-            });
-        if let Some(report) = &report {
-            let seconds = report
+        let report = served.and_then(|served| match (&served.acme, &served.current) {
+            // A source of ACME has an entry before its first certificate, which says it waits.
+            (Some(_), current) => Some(tadoru_core::CertificateReport {
+                origin: tadoru_core::CertificateOrigin::Acme,
+                file: std::path::PathBuf::from(ACME_CURRENT),
+                validity: current.as_ref().map(|current| current.validity),
+                problem: served.acme_problem.clone(),
+            }),
+            (None, Some(current)) => Some(tadoru_core::CertificateReport {
+                origin: tadoru_core::CertificateOrigin::Files,
+                file: current.file.clone(),
+                validity: Some(current.validity),
+                problem: current.problem.clone(),
+            }),
+            (None, None) => None,
+        });
+        if let Some(validity) = report.as_ref().and_then(|report| report.validity) {
+            let seconds = validity
                 .expires
                 .duration_since(std::time::UNIX_EPOCH)
                 .map_or(0, |since| since.as_secs());
@@ -951,7 +966,7 @@ impl Listeners {
                     target.store(configurations);
                     if let Some(current) = target.current.as_mut() {
                         current.content = loaded.content;
-                        current.expires = loaded.expires;
+                        current.validity = loaded.validity;
                     }
                     true
                 }),
@@ -1002,6 +1017,21 @@ impl Listeners {
         let key = SourceKey::of(node).filter(|key| matches!(key, SourceKey::Acme(_)))?;
         let slots = self.slots();
         (slots.source.as_ref() == Some(&key)).then_some(slots.generation)
+    }
+
+    /// Record why the last ACME order failed, for the health report, or clear the problem with
+    /// `None`. A failure of an order of an old source generation records nothing, because it
+    /// belongs to entries that no longer serve. Nothing happens where the source is not ACME.
+    pub fn set_acme_problem(&self, generation: Option<u64>, problem: Option<String>) {
+        let mut slots = self.slots();
+        if generation.is_some_and(|generation| generation != slots.generation) {
+            return;
+        }
+        if let Some(served) = slots.served.as_mut().filter(|served| served.acme.is_some()) {
+            served.acme_problem = problem;
+            let served = slots.served.as_ref();
+            self.report_on(served);
+        }
     }
 
     /// Whether every slot waits for its first ACME certificate.
@@ -1119,10 +1149,11 @@ impl Listeners {
         let configurations = Configurations::of(loaded.key)?;
         write()?;
         served.store(configurations);
+        served.acme_problem = None;
         served.current = Some(Current {
             content: loaded.content,
             file,
-            expires: loaded.expires,
+            validity: loaded.validity,
             problem: None,
         });
         let served = slots.served.as_ref();
@@ -3172,5 +3203,66 @@ mod tests {
         assert!(certificates::issued(chain, &key_der(1)).is_ok());
         assert!(certificates::issued(chain, &key_der(0)).is_err());
         assert!(certificates::issued(b"no chain", &key_der(1)).is_err());
+    }
+
+    /// The health report of an ACME source: waiting before the first certificate, failing after
+    /// a failed order, and in order once a certificate serves. New entries clear the problem.
+    #[tokio::test]
+    async fn the_health_report_follows_the_acme_source() {
+        let (listeners, _stopping) = Listeners::new(
+            1232,
+            tokio::runtime::Handle::current(),
+            std::env::temp_dir(),
+        );
+        let service = DnsService::new();
+        let encrypted = Encrypted::free();
+        let plain = free_address();
+        let to_acme = serving_all(1, plain, &encrypted, ACME);
+        listeners.bind_for(&to_acme, None).unwrap();
+        listeners.commit(&to_acme, &service);
+        let state = || {
+            let report = listeners.certificate_report().load_full();
+            assert_eq!(report.len(), 1, "{report:?}");
+            assert_eq!(report[0].origin, tadoru_core::CertificateOrigin::Acme);
+            report[0].state(std::time::SystemTime::now())
+        };
+        assert_eq!(state(), tadoru_core::CertificateState::WaitingForAcme);
+
+        let generation = listeners.acme_generation(&to_acme.node).unwrap();
+        listeners.set_acme_problem(
+            Some(generation + 1),
+            Some(String::from("an order of another source")),
+        );
+        assert_eq!(state(), tadoru_core::CertificateState::WaitingForAcme);
+        listeners.set_acme_problem(
+            Some(generation),
+            Some(String::from("the newOrder step failed with rateLimited: x")),
+        );
+        assert_eq!(state(), tadoru_core::CertificateState::RenewalFailing);
+        listeners.set_acme_problem(None, None);
+        assert_eq!(state(), tadoru_core::CertificateState::WaitingForAcme);
+        listeners.set_acme_problem(Some(generation), Some(String::from("x")));
+
+        let loaded = certificates::issued(made(1).chain.as_bytes(), &key_der(1)).unwrap();
+        assert_eq!(
+            listeners.publish_issued(generation, loaded, ACME_CURRENT.into(), || Ok(())),
+            Ok(true)
+        );
+        assert_eq!(state(), tadoru_core::CertificateState::Ok);
+
+        listeners.set_acme_problem(
+            Some(generation),
+            Some(String::from("the finalize step failed")),
+        );
+        let other = serving_all(
+            2,
+            plain,
+            &encrypted,
+            "acme_names = [\"doh.example.test\"]\nacme_terms_agreed = true\n\
+             acme_challenge = \"tls-alpn-01\"\n",
+        );
+        listeners.bind_for(&other, None).unwrap();
+        listeners.commit(&other, &service);
+        assert_eq!(state(), tadoru_core::CertificateState::WaitingForAcme);
     }
 }

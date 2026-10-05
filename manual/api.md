@@ -1718,18 +1718,19 @@ What the cache holds at one name, and which labels below it hold something.
 
 ### CertificateHealth
 
-One certificate that DNS over TLS serves.
+One certificate that the encrypted listeners serve, or wait for.
 
 The server reads the files again every hour, so a certificate that certbot renews reaches the
-listeners without a revision. A dashboard alerts on `ok` going false.
+listeners without a revision. A certificate from ACME is ordered and renewed by the server. A
+dashboard alerts on `ok` going false.
 
 | Field | Type | Required | Description |
 | --- | --- | --- | --- |
-| `expires_at` | integer | yes | When the certificate that serves now expires, in seconds since the Unix epoch. |
-| `file` | string | yes | The certificate file that `node.toml` names. |
+| `expires_at` | integer | no | When the certificate that serves now expires, in seconds since the Unix epoch. Absent while the server waits for its first ACME certificate. |
+| `file` | string | yes | The certificate file that `node.toml` names, or `pki/acme/current` for ACME. |
 | `ok` | boolean | yes | Whether `state` is `ok`. |
-| `problem` | string | no | Why the last hourly read of the files was refused. The certificate before it keeps serving. Absent where the last read worked. |
-| `state` | string | yes | `ok`, `expires_soon` inside 14 days, `reload_failed` where the last hourly read of the files was refused, or `expired`. Where two hold, the word is the first of `expired`, `reload_failed` and `expires_soon`. |
+| `problem` | string | no | Why the last hourly read of the files was refused, or why the last ACME order failed. A refusal of the authority names the step, the problem type and its detail. A failure on the way, such as an authority that does not answer, names that. The certificate before it keeps serving. Absent where the last attempt worked. |
+| `state` | string | yes | `ok`; `expires_soon`, inside 14 days for files and inside a sixth of the lifetime for ACME; `reload_failed` where the last hourly read of the files was refused; `renewal_failing` where the last ACME order failed; `waiting_for_acme` before the first ACME certificate; or `expired`. Where two hold, the word is the first of `expired`, `reload_failed` or `renewal_failing`, and `expires_soon`. |
 
 <a id="schema-changeaccount"></a>
 
@@ -1964,7 +1965,7 @@ Whether the server is answering, and what it is answering with.
 | --- | --- | --- | --- |
 | `blocking` | [`BlockingHealth`](#schema-blockinghealth) | no |  |
 | `blocking_disabled` | [`BlockingState`](#schema-blockingstate) | no |  |
-| `certificates` | array of [`CertificateHealth`](#schema-certificatehealth) | no | Each certificate that DNS over TLS serves. Absent where `node.toml` names no certificate files. |
+| `certificates` | array of [`CertificateHealth`](#schema-certificatehealth) | no | Each certificate that the encrypted listeners serve, or wait for. Absent where `node.toml` names no certificate files and no ACME names. |
 | `clock` | [`ClockHealth`](#schema-clockhealth) | no |  |
 | `dnssec` | [`DnssecHealth`](#schema-dnssechealth) | no |  |
 | `last_failure` | [`Failure`](#schema-failure) | no |  |
