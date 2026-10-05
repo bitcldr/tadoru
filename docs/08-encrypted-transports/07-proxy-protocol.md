@@ -647,7 +647,7 @@ judged as itself.
       before `store_clients` turns off reaches the disk with no `via`. A row whose only client
       column is `via` counts in `carrying` and is cleared by the redaction.
 - [x] The two metrics, with a test that reads each label once.
-- [ ] Manual pages. `manual/encrypted-dns.md` gains a section on a load balancer in front, with an
+- [x] Manual pages. `manual/encrypted-dns.md` gains a section on a load balancer in front, with an
       HAProxy example for TCP and TLS (needs the page from file 01). `manual/clients.md` gains the
       order of selection behind a load balancer.
       `manual/troubleshooting.md` gains the case of a listed address that gets no answer, such as

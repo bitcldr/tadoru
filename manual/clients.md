@@ -58,11 +58,18 @@ So `192.168.20.32/27` wins over `192.168.20.0/24`, and either one wins over ever
 entry. Give one machine inside the guest network its own `addresses` entry, and that machine
 stops reading as `guest-network`.
 
-A proxy in `http_trust` names the client behind it, and the server reads that claim first. The
-address it names goes through steps 1 and 2. Where neither step holds that address, the address
-of the proxy goes through steps 1 and 2, and then steps 3 and 4 follow. So a client behind the
-proxy that the file does not name reads as the client of the proxy. A client subnet option from
-a sender in `ecs_trust` comes before all of these.
+A proxy in `http_trust` names the client behind it, and the server reads that claim first. A load
+balancer in `proxy_protocol_from` names the client in a PROXY header, and the server reads that
+claim the same way. Behind both, the claim of the proxy counts, because the proxy sits closer to
+the client. The address a claim names goes through steps 1 and 2. Where neither step holds that
+address, the address of the peer goes through steps 1 and 2, and then steps 3 and 4 follow. The
+peer is the machine that opened the connection to this server: the proxy, or the load balancer
+where one is in front. So a client that the file does not name reads as the client of that peer.
+Behind a load balancer and a proxy, that is the load balancer and not the proxy. A client
+subnet option from a sender in `ecs_trust` comes before all of these.
+
+The address a query arrived on stays the address of this server, behind a load balancer too. So an
+`arrived_on` entry still names the listener that the load balancer reached.
 
 `default` is the client of every query the file does not name, and no entry declares it. A
 server with no `clients.toml` names every query `default`, and so does a file with no
