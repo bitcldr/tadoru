@@ -85,3 +85,10 @@ path = "fuzz_targets/freshness.rs"
 test = false
 doc = false
 bench = false
+
+[[bin]]
+name = "svcb_parse"
+path = "fuzz_targets/svcb_parse.rs"
+test = false
+doc = false
+bench = false
