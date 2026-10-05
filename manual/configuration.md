@@ -243,6 +243,24 @@ it. A client past `quic_max_streams` waits for a query to finish before it sends
 connection attempt past `quic_backlog` is dropped with no answer, and the client sends it again a
 moment later.
 
+### Telling a client about the encrypted listeners
+
+A client that asks plain DNS for `_dns.resolver.arpa` is asking for the encrypted listeners of this
+server, so that it can move to them. Two settings name what the answer says. This build reads and
+checks both, and it does not name the listeners yet: every name under `resolver.arpa` answers that
+it holds no record.
+
+| Setting               | Default | Range                    | What it does                                                    |
+| --------------------- | ------- | ------------------------ | --------------------------------------------------------------- |
+| `tls_server_name`     | none    | A host name              | The host name that a client reaches the encrypted listeners by  |
+| `advertise_encrypted` | `true`  | `true` or `false`        | Whether the answer names the encrypted listeners of this node   |
+
+`tls_server_name` is a host name of two labels or more, such as `dns.example.net`, with no final
+dot. An IP address, a wildcard, and `resolver.arpa` or a name under it are refused. A name here
+needs an address in `tls_listen`, `https_listen`, `quic_listen` or `http3_listen`, and a revision
+with a name and none of those is refused. Without a name, or with `advertise_encrypted = false`, the
+answer names no listener, and every client stays on the transport it chose.
+
 ### Which address a query goes out from
 
 Leave `outbound_addresses` empty on a machine with one address of each family. Then the operating

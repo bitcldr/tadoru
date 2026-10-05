@@ -295,7 +295,7 @@ fn acme_names(file: &Path, entries: &[String]) -> Result<Vec<String>, ConfigErro
 
 /// Whether `name` is a host name of at least two labels (RFC 1123 section 2.1). An authority
 /// issues for no name of one label.
-fn is_host_name(name: &str) -> bool {
+pub(crate) fn is_host_name(name: &str) -> bool {
     name.len() <= MAX_NAME
         && name.contains('.')
         && name.split('.').all(|label| {
