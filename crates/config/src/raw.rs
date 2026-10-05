@@ -137,7 +137,7 @@ pub struct Node {
     /// client behind them. A source in the list must send the header on every DNS listener, and a
     /// source outside it never has one read. An address or a subnet per entry, up to 64, and empty
     /// by default. Entries that together hold every address of a family, such as `0.0.0.0/0`, are
-    /// refused.
+    /// refused. Refused today unless empty: no listener of this build reads the header yet.
     pub proxy_protocol_from: Option<Vec<String>>,
     /// Where Prometheus reads, as one address, or an empty string to turn it off. The
     /// default is `127.0.0.1:9153`. Turning it on takes effect at once, and an address

@@ -348,6 +348,10 @@ pub struct Settings {
     /// entries from its own list, which the NTA task publishes. The snapshot load reads this one,
     /// and drops every name at or below a suffix of it (`07-dnssec-validation/04-trust-anchors.md`).
     pub negative_anchors: tadoru_core::NegativeAnchors,
+    /// The load balancers that must send a PROXY protocol header, from `proxy_protocol_from` in
+    /// `node.toml` (`08-encrypted-transports/07-proxy-protocol.md`). A transport reads it through
+    /// [`DnsService::expects_proxy_header`], for each connection and for each datagram.
+    pub proxy_protocol_from: Vec<tadoru_core::IpNet>,
 }
 
 impl Settings {
@@ -575,6 +579,7 @@ impl Default for Settings {
             zones: Arc::default(),
             dnssec: None,
             negative_anchors: tadoru_core::NegativeAnchors::default(),
+            proxy_protocol_from: Vec::new(),
         }
     }
 }
@@ -1359,6 +1364,22 @@ impl DnsService {
         let policy = self.policy.load();
         self.rates
             .admits_connection(client, &policy.settings.rates, Instant::now())
+    }
+
+    /// Whether `peer` must start what it sends with a PROXY protocol header, by the policy that
+    /// runs now (`08-encrypted-transports/07-proxy-protocol.md`).
+    ///
+    /// The configuration and the address that the kernel reports decide, and the octets on the
+    /// wire never do. A peer of a dual-stack socket arrives as `::ffff:192.0.2.1`, and the list
+    /// holds IPv4 ranges in the IPv4 form, so the peer is read in its canonical form.
+    pub fn expects_proxy_header(&self, peer: std::net::IpAddr) -> bool {
+        let peer = peer.to_canonical();
+        self.policy
+            .load()
+            .settings
+            .proxy_protocol_from
+            .iter()
+            .any(|range| range.contains(peer))
     }
 
     /// Read the compiled blocklists from this pointer.
@@ -7471,6 +7492,30 @@ mod tests {
         assert!(!service.admits_connection(client));
         drop(permit);
         assert!(service.admits_connection(client));
+    }
+
+    /// The list of load balancers comes from the policy that runs now, so a revision that adds a
+    /// source changes the next connection from it. A peer in the mapped form matches its IPv4
+    /// entry.
+    #[test]
+    fn a_revision_changes_who_must_send_a_proxy_header() {
+        let service = service();
+        let balancer: std::net::IpAddr = "192.0.2.10".parse().unwrap();
+        let mapped: std::net::IpAddr = "::ffff:192.0.2.10".parse().unwrap();
+        service.reload(1, settings());
+        assert!(!service.expects_proxy_header(balancer));
+        service.reload(
+            2,
+            Settings {
+                proxy_protocol_from: vec![tadoru_core::IpNet::parse("192.0.2.0/28").unwrap()],
+                ..settings()
+            },
+        );
+        assert!(service.expects_proxy_header(balancer));
+        assert!(service.expects_proxy_header(mapped));
+        assert!(!service.expects_proxy_header("192.0.2.16".parse().unwrap()));
+        service.reload(3, settings());
+        assert!(!service.expects_proxy_header(balancer));
     }
 
     /// How many addresses `big.example.test` holds.
