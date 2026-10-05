@@ -103,6 +103,23 @@ pub(crate) fn built(snapshot: &config::Snapshot) -> (Option<Designation>, Discov
         local_answer,
         sets: named,
         problems,
+        plain: listening.iter().map(|each| each.address).collect(),
+        candidates: all.sets().iter().map(|set| set.address()).collect(),
+        opportunistic: kept
+            .iter()
+            .flat_map(Designation::sets)
+            .filter(|set| {
+                set.records().iter().any(|(endpoint, _)| {
+                    matches!(
+                        endpoint,
+                        designation::Endpoint::Dot | designation::Endpoint::Doq
+                    )
+                })
+            })
+            .map(designation::Set::address)
+            .collect(),
+        // The listener set fills this from the certificate that serves.
+        certificate: None,
     };
     (kept, report)
 }
@@ -306,6 +323,10 @@ mod tests {
                 local_answer: vec![address],
                 sets: vec![address],
                 problems: Vec::new(),
+                plain: vec![address],
+                candidates: vec![address],
+                opportunistic: vec![address],
+                certificate: None,
             }
         );
     }
