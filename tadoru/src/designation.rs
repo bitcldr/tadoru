@@ -27,19 +27,19 @@ fn listening(node: &config::Node) -> Vec<Listening> {
         .into_iter()
         .map(|address| Listening {
             address,
-            dot: node
-                .tls_listen()
-                .iter()
-                .filter(|listener| listener.ip() == address)
-                .map(|listener| listener.port())
-                .collect(),
-            https: node
-                .https_listen()
-                .iter()
-                .filter(|listener| listener.ip() == address)
-                .map(|listener| listener.port())
-                .collect(),
+            dot: ports(node.tls_listen(), address),
+            https: ports(node.https_listen(), address),
+            doq: ports(node.quic_listen(), address),
+            http3: ports(node.http3_listen(), address),
         })
+        .collect()
+}
+
+/// The ports of the listeners in `list` on `address`.
+fn ports(list: &[std::net::SocketAddr], address: IpAddr) -> Vec<u16> {
+    list.iter()
+        .filter(|listener| listener.ip() == address)
+        .map(std::net::SocketAddr::port)
         .collect()
 }
 

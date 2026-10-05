@@ -39,8 +39,10 @@ pub enum Endpoint {
     /// the transport with the most clients today.
     Dot,
     /// DNS over HTTPS, priority 2. A client of this record sends no client header, so a sender
-    /// that `http_trust` lists is not offered it.
+    /// that `http_trust` lists is not offered it. HTTP/2, HTTP/3 or both, by its `alpn`.
     Doh,
+    /// DNS over QUIC, priority 3.
+    Doq,
 }
 
 impl Endpoint {
@@ -49,21 +51,14 @@ impl Endpoint {
         match self {
             Self::Dot => 1,
             Self::Doh => 2,
-        }
-    }
-
-    /// The `alpn` value of the record (RFC 9461 section 4.1).
-    const fn alpn(self) -> &'static [u8] {
-        match self {
-            Self::Dot => b"dot",
-            Self::Doh => b"h2",
+            Self::Doq => 3,
         }
     }
 
     /// The port a client uses where the record names none (RFC 9461 section 4.2).
     const fn default_port(self) -> u16 {
         match self {
-            Self::Dot => DOT_PORT,
+            Self::Dot | Self::Doq => DOT_PORT,
             Self::Doh => DOH_PORT,
         }
     }
@@ -78,6 +73,32 @@ pub struct Listening {
     pub dot: Vec<u16>,
     /// The ports of `https_listen` on this address.
     pub https: Vec<u16>,
+    /// The ports of `quic_listen` on this address.
+    pub doq: Vec<u16>,
+    /// The ports of `http3_listen` on this address.
+    pub http3: Vec<u16>,
+}
+
+impl Listening {
+    /// The `alpn` value of the record of `endpoint` at `port` (RFC 9461 section 4.1). A DoH record
+    /// carries `h2` where `https_listen` holds the port and `h3` where `http3_listen` holds it, so
+    /// one record carries both only where both lists hold the same address and port.
+    fn alpn(&self, endpoint: Endpoint, port: u16) -> Vec<&'static [u8]> {
+        match endpoint {
+            Endpoint::Dot => vec![b"dot"],
+            Endpoint::Doq => vec![b"doq"],
+            Endpoint::Doh => {
+                let mut ids: Vec<&'static [u8]> = Vec::new();
+                if self.https.contains(&port) {
+                    ids.push(b"h2");
+                }
+                if self.http3.contains(&port) {
+                    ids.push(b"h3");
+                }
+                ids
+            }
+        }
+    }
 }
 
 /// The records of one plain address: one per transport and port, on that same address alone.
@@ -122,16 +143,30 @@ impl Designation {
             .filter_map(|each| {
                 let mut endpoints: Vec<(Endpoint, u16)> =
                     each.dot.iter().map(|port| (Endpoint::Dot, *port)).collect();
+                endpoints.extend(each.doq.iter().map(|port| (Endpoint::Doq, *port)));
                 if template.is_some() {
-                    endpoints.extend(each.https.iter().map(|port| (Endpoint::Doh, *port)));
+                    endpoints.extend(
+                        each.https
+                            .iter()
+                            .chain(&each.http3)
+                            .map(|port| (Endpoint::Doh, *port)),
+                    );
                 }
                 endpoints.sort_unstable();
                 endpoints.dedup();
                 let records: Vec<(Endpoint, Record<'static>)> = endpoints
                     .into_iter()
                     .filter_map(|(endpoint, port)| {
-                        record(target, each.address, endpoint, port, template.as_deref())
-                            .map(|made| (endpoint, made))
+                        let alpn = each.alpn(endpoint, port);
+                        record(
+                            target,
+                            each.address,
+                            endpoint,
+                            port,
+                            alpn,
+                            template.as_deref(),
+                        )
+                        .map(|made| (endpoint, made))
                     })
                     .collect();
                 (!records.is_empty()).then_some(Set {
@@ -191,9 +226,12 @@ fn record(
     address: IpAddr,
     endpoint: Endpoint,
     port: u16,
+    alpn: Vec<&'static [u8]>,
     template: Option<&str>,
 ) -> Option<Record<'static>> {
-    let mut params = vec![SvcParam::Alpn(vec![Cow::Borrowed(endpoint.alpn())])];
+    let mut params = vec![SvcParam::Alpn(
+        alpn.into_iter().map(Cow::Borrowed).collect(),
+    )];
     if port != endpoint.default_port() {
         params.push(SvcParam::Port(port));
     }
@@ -240,6 +278,8 @@ mod tests {
             address,
             dot: dot.to_vec(),
             https: Vec::new(),
+            doq: Vec::new(),
+            http3: Vec::new(),
         }
     }
 
@@ -403,5 +443,113 @@ mod tests {
             .map(|(endpoint, _)| *endpoint)
             .collect();
         assert_eq!(endpoints, [Endpoint::Dot]);
+    }
+
+    /// The `alpn` and the ports of every record of the set at `address`, in order.
+    fn shapes(designation: &Designation, address: IpAddr) -> Vec<(u16, Vec<Vec<u8>>, Option<u16>)> {
+        designation
+            .for_address(address)
+            .expect("a set")
+            .records()
+            .iter()
+            .map(|(_, record)| {
+                let read = binding(record);
+                let mut alpn = Vec::new();
+                let mut port = None;
+                for param in read.params() {
+                    match param {
+                        SvcParam::Alpn(ids) => alpn = ids.iter().map(|id| id.to_vec()).collect(),
+                        SvcParam::Port(named) => port = Some(*named),
+                        _ => {}
+                    }
+                }
+                (read.priority(), alpn, port)
+            })
+            .collect()
+    }
+
+    /// A DoQ listener gives a record of priority 3 with `alpn=doq`, and no `port` at 853.
+    #[test]
+    fn a_doq_listener_gives_a_record_of_priority_three() {
+        let address = IpAddr::V4(Ipv4Addr::new(192, 168, 1, 2));
+        let each = Listening {
+            doq: vec![853],
+            ..listening(address, &[853])
+        };
+        let designation = Designation::new(&target(), &[each], "/dns-query");
+        assert_eq!(
+            shapes(&designation, address),
+            [
+                (1, vec![b"dot".to_vec()], None),
+                (3, vec![b"doq".to_vec()], None)
+            ]
+        );
+    }
+
+    /// HTTPS and HTTP/3 on the same port give one record with `h2` and `h3`. Different ports give
+    /// two records. HTTP/3 alone gives `h3` and no `h2`.
+    #[test]
+    fn https_and_http3_share_a_record_only_on_one_port() {
+        let address = IpAddr::V4(Ipv4Addr::new(192, 168, 1, 2));
+        let h2 = b"h2".to_vec();
+        let h3 = b"h3".to_vec();
+        let same = Listening {
+            https: vec![443],
+            http3: vec![443],
+            ..listening(address, &[])
+        };
+        assert_eq!(
+            shapes(&Designation::new(&target(), &[same], "/dns-query"), address),
+            [(2, vec![h2.clone(), h3.clone()], None)]
+        );
+        let apart = Listening {
+            https: vec![443],
+            http3: vec![8443],
+            ..listening(address, &[])
+        };
+        assert_eq!(
+            shapes(
+                &Designation::new(&target(), &[apart], "/dns-query"),
+                address
+            ),
+            [(2, vec![h2], None), (2, vec![h3.clone()], Some(8443))]
+        );
+        let alone = Listening {
+            http3: vec![443],
+            ..listening(address, &[])
+        };
+        assert_eq!(
+            shapes(
+                &Designation::new(&target(), &[alone], "/dns-query"),
+                address
+            ),
+            [(2, vec![h3], None)]
+        );
+    }
+
+    /// HTTPS on one address and HTTP/3 on another give the first `h2` and no `h3`, because a set
+    /// names the listeners of its own address alone.
+    #[test]
+    fn http3_on_another_address_is_not_in_the_set() {
+        let first = IpAddr::V4(Ipv4Addr::new(192, 168, 1, 2));
+        let second = IpAddr::V4(Ipv4Addr::new(192, 168, 1, 3));
+        let designation = Designation::new(
+            &target(),
+            &[
+                Listening {
+                    https: vec![443],
+                    ..listening(first, &[])
+                },
+                Listening {
+                    http3: vec![443],
+                    ..listening(second, &[])
+                },
+            ],
+            "/dns-query",
+        );
+        assert_eq!(
+            shapes(&designation, first),
+            [(2, vec![b"h2".to_vec()], None)]
+        );
     }
 }
