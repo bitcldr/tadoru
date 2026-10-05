@@ -950,6 +950,16 @@ impl Policy {
             return Route::Upstream;
         }
         let name = &question.name;
+        // `resolver.arpa` answers from the built-in zone ahead of everything else. RFC 9462
+        // section 6.1 asks a forwarder not to send it on, and section 6.4 asks for NODATA under
+        // it. A `[[forward]]` for `arpa` covers it, and so does a zone of an operator's at `arpa`,
+        // which answers NXDOMAIN for a name it does not hold. A zone at `resolver.arpa` itself is
+        // refused (`08-encrypted-transports/08-discovery-of-designated-resolvers.md`).
+        if zone::under_resolver_arpa(name)
+            && let Some(zone) = self.settings.zones.covering_in(name, zone::Origin::BuiltIn)
+        {
+            return Route::Zone(zone);
+        }
         if let Some(zone) = self
             .settings
             .zones
@@ -14060,6 +14070,80 @@ mod tests {
             ..settings_of(&service)
         };
         service.built_with(settings)
+    }
+
+    /// A `[[forward]]` for `arpa` does not take `resolver.arpa`: every name under it answers from
+    /// the built-in zone, and the destination of the forward hears nothing. A name elsewhere under
+    /// `arpa` still goes there, so the forward is in force.
+    #[tokio::test]
+    async fn a_forward_for_arpa_leaves_resolver_arpa_here() {
+        let (router, asked) = counting_upstream([198, 51, 100, 42]).await;
+        let destination = router.addresses()[0].socket();
+        let ordinary = fake_upstream([203, 0, 113, 7]).await;
+        let service = forwarding_suffixes(
+            served_zones_from(&[]),
+            vec![forward_to_router("arpa", destination)],
+            vec![ordinary],
+        );
+        for name in [
+            b"\x08resolver\x04arpa\x00".as_slice(),
+            b"\x04_dns\x08resolver\x04arpa\x00".as_slice(),
+            b"\x03foo\x08RESOLVER\x04arpa\x00".as_slice(),
+        ] {
+            for qtype in [RecordType::SVCB, RecordType::A, RecordType::TXT] {
+                let message = answer_from(&service, &query_for(name, qtype)).await;
+                assert_eq!(message.rcode(), Rcode::NOERROR, "{name:?} {qtype}");
+                assert!(message.answers.is_empty(), "{name:?} {qtype}");
+            }
+        }
+        assert_eq!(
+            asked.load(Ordering::Relaxed),
+            0,
+            "resolver.arpa left the machine"
+        );
+
+        let other = answer_from(
+            &service,
+            &query_for(b"\x05other\x04arpa\x00", RecordType::A),
+        )
+        .await;
+        assert_eq!(other.rcode(), Rcode::NOERROR);
+        assert_eq!(
+            asked.load(Ordering::Relaxed),
+            1,
+            "the forward for arpa is in force"
+        );
+    }
+
+    /// A zone of an operator's at `arpa` does not take `resolver.arpa` either. It holds no record
+    /// there, and it would answer NXDOMAIN where RFC 9462 section 6.4 asks for NODATA. A name of
+    /// its own still answers from it.
+    #[tokio::test]
+    async fn a_zone_at_arpa_leaves_resolver_arpa_here() {
+        let (upstream, asked) = counting_upstream([203, 0, 113, 7]).await;
+        let service = serving(
+            served_zones_from(&[(
+                "arpa",
+                "arpa",
+                "$TTL 300\n@ IN SOA ns admin ( 1 3600 600 604800 300 )\n@ IN NS ns\n\
+                 box IN A 192.168.1.9\n",
+            )]),
+            vec![upstream],
+        );
+        let message = answer_from(
+            &service,
+            &query_for(b"\x04_dns\x08resolver\x04arpa\x00", RecordType::SVCB),
+        )
+        .await;
+        assert_eq!(message.rcode(), Rcode::NOERROR);
+        assert!(message.answers.is_empty());
+        let soa = message.authorities.first().expect("the SOA of the zone");
+        assert_eq!(soa.record_type(), RecordType::SOA);
+        assert_eq!(soa.name, Name::from_text("resolver.arpa").unwrap());
+
+        let own = answer_from(&service, &query_for(b"\x03box\x04arpa\x00", RecordType::A)).await;
+        assert_eq!(own.answers.len(), 1, "the zone still answers its own names");
+        assert_eq!(asked.load(Ordering::Relaxed), 0);
     }
 
     /// A name inside a forwarded suffix goes to that suffix's destination and nowhere else.
