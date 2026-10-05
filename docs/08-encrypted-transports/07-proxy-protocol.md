@@ -407,20 +407,22 @@ connection closes. An HTTP header with one is not one address, so it gets 400.
 
 ```rust
 impl QueryContext {
-    /// The address every per-client rule reads: the client that a trusted
-    /// proxy named, or the peer where none did.
-    pub fn origin(&self) -> IpAddr {
-        self.client_address.unwrap_or(self.client.ip())
+    /// The address this query is answered for: the client a trusted proxy named, or the sender.
+    pub fn client_ip(&self) -> IpAddr {
+        self.claimed_address().unwrap_or_else(|| self.client.ip())
     }
 }
 ```
 
-Every rule that reads `ctx.client.ip()` in the pipeline today reads `ctx.origin()` instead. They
-are the recursion access list, both rate limits and both holds of a failed walk. One hold is
-`Deciding::client`, and one is the hold after the query deadline. They are also the sender check
-of `ecs_trust`, the blocking call, and the `client` column of the query log. A test holds each
-one. The call sites are in `crates/pipeline/src/lib.rs`, at `limited`, `handle`, `Deciding`, the
-deadline hold, `inbound_subnet`, `blocked` and the row builder.
+Feature 02 built this reader before this file, as `client_ip`, and every per-client rule of the
+pipeline reads it. The plan named it `origin`. The name of the code stays, because one reader with
+two names is the drift that `00-project/06-rust-style.md` forbids. The readers are the recursion
+access list, both rate limits and both holds of a failed walk. One hold is `Deciding::client`, and
+one is the hold after the query deadline. They are also the sender check of `ecs_trust`, the
+`bypass` list of blocking, and the `client` column of the query log. The client group comes from
+`Clients::of_identity`, which reads the claim from `Delegated`. A test holds each one. The call
+sites are in `crates/pipeline/src/lib.rs`, at `limited`, `handle`, `Deciding`, the deadline hold,
+`inbound_subnet`, `blocked` and the row builder.
 
 The reason is what the operator listed the load balancer for. The load balancer relays, and it
 does not resolve. A rule about "the client" means the machine behind it. An EDNS Client Subnet
@@ -460,7 +462,7 @@ balancer reached.
 
 ### The query log
 
-The `client` column holds the origin, because that is the machine the operator looks for. A new
+The `client` column holds `client_ip`, because that is the machine the operator looks for. A new
 column, `via`, holds the peer where a header named another client, and stays empty otherwise.
 It is an append-only migration on `telemetry.sqlite`. `store_clients` governs `via` the same as
 `client`, because the address of a load balancer can name one machine as well
@@ -529,11 +531,11 @@ judged as itself.
 - [x] `DnsService::expects_proxy_header`, read from the published snapshot. A test holds that a
       revision that adds a source changes what the next call answers. `node_refusals` refuses a
       non-empty list until the listeners read the header, and the DoH listener task removes it.
-- [ ] `QueryContext::client_address` and `QueryContext::origin`. Every per-client rule reads
-      `origin`. A pipeline test per rule sends a query whose claimed client is inside a list and
+- [x] `QueryContext::client_address` and `QueryContext::client_ip`. Every per-client rule reads
+      `client_ip`. A pipeline test per rule sends a query whose claimed client is inside a list and
       whose peer is outside it: recursion, both rate limits, `rate_bypass`, `ecs_trust` and
       blocking.
-- [ ] Both holds of a failed walk read `origin`. Two claimed clients in different prefixes sit
+- [ ] Both holds of a failed walk read `client_ip`. Two claimed clients in different prefixes sit
       behind one peer. Tests: after a failed resolution, the first client is held and the second
       client still starts a resolution. The same test runs for the hold after the query deadline.
 - [ ] `Delegated::with_client_address` and `Delegated::client_address`, shared with feature 02,
