@@ -125,6 +125,15 @@ renews the certificate before it expires. Until the first certificate arrives, t
 listeners refuse the handshakes of clients. A restart serves the certificate that the server
 already holds, and orders a new one only when that one is due for renewal.
 
+The health report lists the ACME certificate under `certificates`, with the file
+`pki/acme/current`. Its `state` is `waiting_for_acme` before the first certificate, and
+`renewal_failing` after an order that failed, with the problem of the authority in `problem`. An
+ACME certificate reads `expires_soon` inside a sixth of its lifetime, which is 15 days of 90. Two
+metrics follow the orders. The counter `dns_acme_orders_total` counts the orders that ended, by
+`result`: `issued`, `failed` or `rate_limited`. The gauge `dns_acme_next_attempt_seconds` is the
+Unix time of the next planned order, or of the next question about renewal to the authority. It
+reads 0 while the server plans nothing, because the source is files or the clock is not trusted.
+
 | Setting             | Default         | Range                                          | What it does                                          |
 | ------------------- | --------------- | ---------------------------------------------- | ----------------------------------------------------- |
 | `acme_names`        | `[]`            | Up to 100 host names                           | The names on the certificate. Empty turns ACME off    |

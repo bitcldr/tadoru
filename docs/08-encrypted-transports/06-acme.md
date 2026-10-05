@@ -620,10 +620,24 @@ way an authority tells a client to renew early, and it lifts the rate limits.
 
 ### Health and metrics
 
-The health entry of `01-dot.md` gains two states for an ACME certificate: `waiting for ACME`
-before the first one, and `renewal failing` with the type and the detail of the last problem.
-`expires soon` reads at one sixth of the lifetime rather than at 14 days. That is half the renewal
-margin, which is the reason `01-dot.md` gives for its own number.
+The health entry of `01-dot.md` gains two states for an ACME certificate: `waiting_for_acme`
+before the first one, and `renewal_failing` with the last failure. A refusal of the authority
+names the step, the type and the detail of its problem. Any other failure, such as an authority
+that does not answer, names that. `expires_soon` reads at one sixth of the lifetime rather than at 14 days. That is half the
+renewal margin, which is the reason `01-dot.md` gives for its own number.
+
+As built, `tadoru_core::CertificateReport` carries its origin, files or ACME, and the `notBefore`
+and the `notAfter` of the leaf. Its validity is `None` while the slots wait, and `expires_at` is
+then absent from the health answer. The entry of an ACME source names `pki/acme/current`. An
+order that serves clears the problem under the lock of the slots. New ACME entries clear it as
+well, and so does a new plan of the task, such as another challenge, because the problem belonged
+to the old ones. A failure carries the source generation of its order, and a failure of an old
+generation records nothing, and neither does a failure of a plan that changed while its order
+ran. The gauge of the next attempt reads 0 while the task plans nothing.
+
+Rejected: `waiting_for_acme` for a first order that failed. Both say that no certificate serves,
+and `expires_at` is absent in both. `renewal_failing` names the problem, which is what the
+operator can act on.
 
 Two metrics, beside `dns_tls_certificate_expiry_seconds`:
 
@@ -732,7 +746,9 @@ after. It brings wildcard names and the client name of `01-dot.md`.
       plan held a canned authority at its finalize step for this. That authority lives in the
       tests of `acme`, which the binary cannot reach, and the run tests of `acme` hold the order
       side of the same check.
-- [ ] The health states and the two metrics.
+- [x] The health states and the two metrics. The task reports each order and its next planned
+      attempt through `task::Event`, and the binary turns the events into the health report and the
+      metrics, so `acme` depends on no metrics crate.
 - [ ] A test against Pebble, the test authority of Let's Encrypt, ignored unless `TADORU_PEBBLE`
       names its directory. It issues with both challenges.
 - [ ] `manual/encrypted-dns.md` gains an ACME section: the entries, staging first, the router

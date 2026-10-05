@@ -2,27 +2,45 @@
 //!
 //! In `core` for the reason [`AnchorReport`](crate::AnchorReport) is: the binary writes it and
 //! the API reads it, and the API does not depend on the binary. See "Health and metrics" in
-//! `docs/08-encrypted-transports/01-dot.md`.
+//! `docs/08-encrypted-transports/01-dot.md` and `06-acme.md`.
 
 use std::path::PathBuf;
 use std::time::{Duration, SystemTime};
 
-/// How long before its expiry a certificate reads `expires_soon`.
+/// How long before its expiry a certificate from files reads `expires_soon`.
 ///
 /// Half of the 30 days that certbot leaves by default, so a renewal that failed once still shows
 /// before the certificate expires.
 pub const EXPIRES_SOON: Duration = Duration::from_secs(14 * 24 * 60 * 60);
 
-/// One certificate that the TLS listeners serve.
+/// Where the certificate comes from.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CertificateOrigin {
+    /// The two files that `node.toml` names.
+    Files,
+    /// An ACME authority, through the renewal task.
+    Acme,
+}
+
+/// One certificate that the TLS listeners serve, or wait for.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct CertificateReport {
-    /// The certificate file that `node.toml` names.
+    pub origin: CertificateOrigin,
+    /// The certificate file that `node.toml` names, or `pki/acme/current` for ACME.
     pub file: PathBuf,
-    /// When the leaf that serves now expires.
-    pub expires: SystemTime,
-    /// Why the last reload of the files failed. `None` where the last read worked. The
-    /// certificate before the failure keeps serving.
+    /// When the leaf that serves now starts and ends. `None` while the slots wait for the first
+    /// ACME certificate.
+    pub validity: Option<Validity>,
+    /// Why the last reload of the files failed, or why the last ACME order or renewal failed.
+    /// `None` where the last attempt worked. The certificate before the failure keeps serving.
     pub problem: Option<String>,
+}
+
+/// The `notBefore` and the `notAfter` of a leaf.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Validity {
+    pub not_before: SystemTime,
+    pub expires: SystemTime,
 }
 
 /// Where a certificate stands, worst first.
@@ -32,7 +50,12 @@ pub enum CertificateState {
     Expired,
     /// The last reload failed, so a renewal does not reach the listeners.
     ReloadFailed,
-    /// The leaf expires inside [`EXPIRES_SOON`].
+    /// The last ACME order failed. Before the first certificate, every handshake fails.
+    RenewalFailing,
+    /// No ACME certificate yet, and no order failed.
+    WaitingForAcme,
+    /// The leaf expires soon: inside [`EXPIRES_SOON`] for files, and inside a sixth of its lifetime
+    /// for ACME.
     ExpiresSoon,
     Ok,
 }
@@ -44,6 +67,8 @@ impl CertificateState {
         match self {
             Self::Expired => "expired",
             Self::ReloadFailed => "reload_failed",
+            Self::RenewalFailing => "renewal_failing",
+            Self::WaitingForAcme => "waiting_for_acme",
             Self::ExpiresSoon => "expires_soon",
             Self::Ok => "ok",
         }
@@ -53,15 +78,39 @@ impl CertificateState {
 impl CertificateReport {
     /// Where the certificate stands at `now`.
     ///
-    /// An expired leaf comes before a failed reload, because clients refuse it now. A failed reload
-    /// comes before an expiry that is near, because it is why the renewal does not arrive.
+    /// An expired leaf comes before a failure, because clients refuse it now. A failure comes
+    /// before an expiry that is near, because it is why the renewal does not arrive.
+    ///
+    /// An ACME certificate reads `expires_soon` at a sixth of its lifetime rather than at 14 days.
+    /// That is half of the margin the renewal task leaves at two thirds, which is the reason
+    /// [`EXPIRES_SOON`] gives for files.
     #[must_use]
     pub fn state(&self, now: SystemTime) -> CertificateState {
-        if now >= self.expires {
+        let failed = match self.origin {
+            CertificateOrigin::Files => CertificateState::ReloadFailed,
+            CertificateOrigin::Acme => CertificateState::RenewalFailing,
+        };
+        let Some(validity) = self.validity else {
+            return match self.problem {
+                Some(_) => CertificateState::RenewalFailing,
+                None => CertificateState::WaitingForAcme,
+            };
+        };
+        let soon = match self.origin {
+            CertificateOrigin::Files => EXPIRES_SOON,
+            CertificateOrigin::Acme => {
+                validity
+                    .expires
+                    .duration_since(validity.not_before)
+                    .unwrap_or_default()
+                    / 6
+            }
+        };
+        if now >= validity.expires {
             CertificateState::Expired
         } else if self.problem.is_some() {
-            CertificateState::ReloadFailed
-        } else if now + EXPIRES_SOON > self.expires {
+            failed
+        } else if now + soon > validity.expires {
             CertificateState::ExpiresSoon
         } else {
             CertificateState::Ok
@@ -83,8 +132,12 @@ mod tests {
         };
         (
             CertificateReport {
+                origin: CertificateOrigin::Files,
                 file: PathBuf::from("/etc/ssl/dns.pem"),
-                expires,
+                validity: Some(Validity {
+                    not_before: now - Duration::from_secs(60 * 24 * 60 * 60),
+                    expires,
+                }),
                 problem: problem.map(String::from),
             },
             now,
@@ -108,5 +161,41 @@ mod tests {
         assert_eq!(state(30 * day, Some("x")), CertificateState::ReloadFailed);
         assert_eq!(state(day, Some("x")), CertificateState::ReloadFailed);
         assert_eq!(state(-day, Some("x")), CertificateState::Expired);
+    }
+
+    /// An ACME certificate waits, fails, and reads `expires_soon` at a sixth of its lifetime: 15
+    /// days of 90.
+    #[test]
+    fn an_acme_certificate_has_its_own_states() {
+        let day = 24 * 60 * 60;
+        let now = SystemTime::UNIX_EPOCH + Duration::from_secs(2_000_000_000);
+        let acme = |expires_in: u64, problem: Option<&str>| CertificateReport {
+            origin: CertificateOrigin::Acme,
+            file: PathBuf::from("pki/acme/current"),
+            validity: Some(Validity {
+                not_before: now + Duration::from_secs(expires_in) - Duration::from_secs(90 * day),
+                expires: now + Duration::from_secs(expires_in),
+            }),
+            problem: problem.map(String::from),
+        };
+        let waiting = |problem: Option<&str>| CertificateReport {
+            validity: None,
+            ..acme(0, problem)
+        };
+        assert_eq!(waiting(None).state(now), CertificateState::WaitingForAcme);
+        assert_eq!(
+            waiting(Some("x")).state(now),
+            CertificateState::RenewalFailing
+        );
+        assert_eq!(acme(15 * day, None).state(now), CertificateState::Ok);
+        assert_eq!(
+            acme(15 * day - 1, None).state(now),
+            CertificateState::ExpiresSoon
+        );
+        assert_eq!(
+            acme(30 * day, Some("x")).state(now),
+            CertificateState::RenewalFailing
+        );
+        assert_eq!(acme(0, Some("x")).state(now), CertificateState::Expired);
     }
 }

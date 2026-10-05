@@ -299,6 +299,8 @@ pub(crate) struct Fixture {
     pub(crate) generation: Arc<AtomicU64>,
     pub(crate) tls_alpn01: Arc<Mutex<Vec<(String, bool)>>>,
     pub(crate) published: Arc<Mutex<Vec<Issuance>>>,
+    /// The events a renewal task reported.
+    pub(crate) events: Arc<Mutex<Vec<crate::task::Event>>>,
 }
 
 pub(crate) fn fixture() -> Fixture {
@@ -338,6 +340,7 @@ pub(crate) fn fixture() -> Fixture {
         generation,
         tls_alpn01,
         published,
+        events: Arc::default(),
     }
 }
 

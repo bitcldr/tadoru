@@ -142,30 +142,38 @@ pub struct Health {
     /// every state, whether or not anything validates.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub clock: Option<ClockHealth>,
-    /// Each certificate that DNS over TLS serves (`08-encrypted-transports/01-dot.md`). Absent
-    /// where `node.toml` names no certificate files.
+    /// Each certificate that the encrypted listeners serve, or wait for
+    /// (`08-encrypted-transports/01-dot.md`, `06-acme.md`). Absent where `node.toml` names no
+    /// certificate files and no ACME names.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub certificates: Vec<CertificateHealth>,
 }
 
-/// One certificate that DNS over TLS serves.
+/// One certificate that the encrypted listeners serve, or wait for.
 ///
 /// The server reads the files again every hour, so a certificate that certbot renews reaches the
-/// listeners without a revision. A dashboard alerts on `ok` going false.
+/// listeners without a revision. A certificate from ACME is ordered and renewed by the server. A
+/// dashboard alerts on `ok` going false.
 #[derive(Debug, Serialize, utoipa::ToSchema)]
 pub struct CertificateHealth {
     /// Whether `state` is `ok`.
     pub ok: bool,
-    /// `ok`, `expires_soon` inside 14 days, `reload_failed` where the last hourly read of the files
-    /// was refused, or `expired`. Where two hold, the word is the first of `expired`,
-    /// `reload_failed` and `expires_soon`.
+    /// `ok`; `expires_soon`, inside 14 days for files and inside a sixth of the lifetime for ACME;
+    /// `reload_failed` where the last hourly read of the files was refused; `renewal_failing`
+    /// where the last ACME order failed; `waiting_for_acme` before the first ACME certificate; or
+    /// `expired`. Where two hold, the word is the first of `expired`, `reload_failed` or
+    /// `renewal_failing`, and `expires_soon`.
     pub state: String,
-    /// The certificate file that `node.toml` names.
+    /// The certificate file that `node.toml` names, or `pki/acme/current` for ACME.
     pub file: String,
-    /// When the certificate that serves now expires, in seconds since the Unix epoch.
-    pub expires_at: u64,
-    /// Why the last hourly read of the files was refused. The certificate before it keeps
-    /// serving. Absent where the last read worked.
+    /// When the certificate that serves now expires, in seconds since the Unix epoch. Absent
+    /// while the server waits for its first ACME certificate.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub expires_at: Option<u64>,
+    /// Why the last hourly read of the files was refused, or why the last ACME order failed. A
+    /// refusal of the authority names the step, the problem type and its detail. A failure on the
+    /// way, such as an authority that does not answer, names that. The certificate before it keeps
+    /// serving. Absent where the last attempt worked.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub problem: Option<String>,
 }
@@ -468,10 +476,12 @@ fn certificate_health(
         ok: state == tadoru_core::CertificateState::Ok,
         state: String::from(state.label()),
         file: report.file.display().to_string(),
-        expires_at: report
-            .expires
-            .duration_since(std::time::UNIX_EPOCH)
-            .map_or(0, |since| since.as_secs()),
+        expires_at: report.validity.map(|validity| {
+            validity
+                .expires
+                .duration_since(std::time::UNIX_EPOCH)
+                .map_or(0, |since| since.as_secs())
+        }),
         problem: report.problem.clone(),
     }
 }
@@ -4960,8 +4970,12 @@ mod tests {
         use std::time::{Duration, UNIX_EPOCH};
         let at = |seconds: u64| UNIX_EPOCH + Duration::from_secs(seconds);
         let mut report = tadoru_core::CertificateReport {
+            origin: tadoru_core::CertificateOrigin::Files,
             file: std::path::PathBuf::from("/etc/letsencrypt/live/dns.example.net/fullchain.pem"),
-            expires: at(1_800_000_000),
+            validity: Some(tadoru_core::Validity {
+                not_before: at(1_700_000_000),
+                expires: at(1_800_000_000),
+            }),
             problem: None,
         };
         assert_eq!(
@@ -4989,6 +5003,33 @@ mod tests {
             expired["state"], "expired",
             "an expiry outranks a failed reload"
         );
+
+        // A server that waits for its first ACME certificate has no expiry, and names the
+        // problem of the order that failed.
+        let waiting = tadoru_core::CertificateReport {
+            origin: tadoru_core::CertificateOrigin::Acme,
+            file: std::path::PathBuf::from("pki/acme/current"),
+            validity: None,
+            problem: None,
+        };
+        assert_eq!(
+            serde_json::to_value(certificate_health(&waiting, at(1_790_000_000))).expect("a value"),
+            serde_json::json!({
+                "ok": false,
+                "state": "waiting_for_acme",
+                "file": "pki/acme/current",
+            })
+        );
+        let failing = tadoru_core::CertificateReport {
+            problem: Some(String::from(
+                "the newOrder step failed with rateLimited: too many",
+            )),
+            ..waiting
+        };
+        let failing =
+            serde_json::to_value(certificate_health(&failing, at(1_790_000_000))).expect("a value");
+        assert_eq!(failing["state"], "renewal_failing");
+        assert!(failing["problem"].is_string());
     }
 
     /// The `anchors` object says which keys are trusted and which wait, and a field that holds
