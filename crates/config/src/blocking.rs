@@ -2430,7 +2430,7 @@ pattern = "^ad[sx]?[0-9]*\\."
 [[regex]]
 pattern = "\\.metrics\\.example\\.com$"
 action = "allow"
-qtype = ["A", "aaaa", "TYPE65"]
+qtype = ["A", "aaaa", "TYPE257"]
 invert = true
 groups = ["kids", "work"]
 note = "the telemetry host"
@@ -2465,7 +2465,7 @@ block_v6 = "2001:db8::1"
         // Any case, and the RFC 3597 form for a type with no name of its own.
         assert_eq!(
             second.qtype,
-            Some(vec![RecordType::A, RecordType::AAAA, RecordType::new(65)])
+            Some(vec![RecordType::A, RecordType::AAAA, RecordType::new(257)])
         );
         assert!(second.invert);
         // No answer on an allow rule, which is refused. The rule below carries the answer.
@@ -2712,7 +2712,7 @@ block_v6 = "2001:db8::1"
         let text = r#"
 [[regex]]
 pattern = "^ad[sx]?[0-9]*\\."
-qtype = ["A", "TYPE65"]
+qtype = ["A", "TYPE257"]
 mode = "address"
 block_v4 = "192.0.2.1"
 block_v6 = "2001:db8::1"
