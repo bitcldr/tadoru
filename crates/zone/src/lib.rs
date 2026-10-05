@@ -1133,9 +1133,8 @@ impl Zone {
 /// reverse name to the forwarder, which is a choice an operator makes with a reason: a router
 /// that knows the names of the addresses it handed out holds a better answer than an empty zone.
 ///
-/// The six special names are not in this choice. `localhost`, `test`, `invalid`, `home.arpa`,
-/// `local` and `onion` are
-/// answered here whichever value this is, because no upstream holds a true answer for them.
+/// The seven special names are not in this choice. `localhost`, `test`, `invalid`, `home.arpa`,
+/// `local`, `onion` and `resolver.arpa` are answered here whichever value this is, because no upstream holds a true answer for them.
 /// Review found the first draft sending `localhost` to the forwarder, which lets whatever answers
 /// decide what the name of the machine itself means.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -2312,10 +2311,12 @@ files   IN CNAME nas
             "printer.local",
             "onion",
             "duskgytldkxiuqc6.onion",
+            "resolver.arpa",
+            "_dns.resolver.arpa",
         ] {
             assert!(zones.covering(&name(apex)).is_some(), "{apex} is served");
         }
-        assert_eq!(zones.len(), 6, "the six special names");
+        assert_eq!(zones.len(), 7, "the seven special names");
     }
 
     /// The `localhost` zone answers loopback for its own names and for no others.

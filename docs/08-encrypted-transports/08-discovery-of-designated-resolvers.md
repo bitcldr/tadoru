@@ -486,7 +486,7 @@ apply, and the client does not upgrade. That is harmless, and nothing here detec
       through `crates/dns-proto/tests/regressions.rs`, and `AGENTS.md` lists it.
 - [x] `Shape::Empty` in `zone`. A test holds NODATA for every type at three names under the apex,
       and the SOA at the apex.
-- [ ] `resolver.arpa` in `served::special()`, with `SERVED_ZONES` at `33 + 64 + 7`. The tests
+- [x] `resolver.arpa` in `served::special()`, with `SERVED_ZONES` at `33 + 64 + 7`. The tests
       `zones_are_the_registry` and `the_count_is_the_list` follow.
 - [ ] `reserved_apex` holds `resolver.arpa`. A `[[forward]]` at or under it is refused in
       `crates/config/src/cross_file.rs`. A test for each refusal, and a test that a forward for

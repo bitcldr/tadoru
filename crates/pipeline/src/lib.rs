@@ -8695,7 +8695,7 @@ mod tests {
 
     /// The apex of `home.arpa` answers its own records, because an operator takes that name over.
     ///
-    /// It is the one name of the six a home network writes a zone for. The built-in zone is a
+    /// It is the one name of the seven a home network writes a zone for. The built-in zone is a
     /// placeholder until then, and a placeholder that says the name is absent is the wrong
     /// placeholder. RFC 8375 reserves the name for this and asks for no negative answer.
     #[tokio::test]
@@ -9752,21 +9752,36 @@ mod tests {
         );
     }
 
-    /// The three names this server deliberately leaves alone, which is a test that nobody added a
-    /// rule for them later (`09-bypass-prevention.md`).
+    /// The names this server deliberately leaves alone, which is a test that nobody added a rule
+    /// for them later (`09-bypass-prevention.md`).
+    ///
+    /// `_esni` goes upstream like any other name. `resolver.arpa` is a local zone of its own
+    /// (`08-encrypted-transports/08-discovery-of-designated-resolvers.md`), so a name under it
+    /// answers NODATA with the SOA of the zone, and no rule of the built-in table blocks it.
     #[tokio::test]
     async fn the_names_this_server_leaves_alone() {
         let service = with_dead_upstream(blocking(&[], &[], &[], &[])).await;
+        let esni = answer_from(
+            &service,
+            &query_for(b"\x05_esni\x07example\x03com\x00", RecordType::TXT),
+        )
+        .await;
+        assert_eq!(
+            esni.rcode(),
+            Rcode::SERVFAIL,
+            "the name went somewhere other than upstream"
+        );
         for name in [
             b"\x08resolver\x04arpa\x00".as_slice(),
             b"\x04_dns\x08resolver\x04arpa\x00".as_slice(),
-            b"\x05_esni\x07example\x03com\x00".as_slice(),
         ] {
             let message = answer_from(&service, &query_for(name, RecordType::TXT)).await;
+            assert_eq!(message.rcode(), Rcode::NOERROR, "{name:?}");
+            assert!(message.answers.is_empty(), "{name:?}");
             assert_eq!(
-                message.rcode(),
-                Rcode::SERVFAIL,
-                "the name went somewhere other than upstream"
+                message.authorities.first().map(Record::record_type),
+                Some(RecordType::SOA),
+                "{name:?}"
             );
         }
     }
