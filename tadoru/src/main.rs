@@ -1543,8 +1543,7 @@ fn cache_policy(settings: &config::Server) -> (TtlLimits, cache::StaleLimits, us
 /// The refusals that belong to this node rather than to a generation.
 ///
 /// Each reads a node-local setting. `api_listen` is refused whatever it says, until the
-/// transports carry TLS (ADR-018). A non-empty `proxy_protocol_from` is refused until the
-/// listeners read a PROXY header. And a `[[forward]]` whose destination is one of this
+/// transports carry TLS (ADR-018). And a `[[forward]]` whose destination is one of this
 /// machine's own listeners is refused, because a query for that suffix would come back here and
 /// wait for itself (`04-blocking-and-first-deploy/12-reverse-forwarding.md`).
 ///
@@ -1564,15 +1563,6 @@ pub(crate) fn node_refusals(
 ) -> Result<(), String> {
     if let Some(address) = node.api_listen() {
         return Err(api::refuse_tcp_without_authentication(address));
-    }
-    // No listener reads a PROXY header yet, so a listed load balancer would be answered as a
-    // client of its own and every client behind it would share its rules. The refusal goes when
-    // the listeners read the header (`08-encrypted-transports/07-proxy-protocol.md`).
-    if !node.proxy_protocol_from().is_empty() {
-        return Err(String::from(
-            "node.toml: proxy_protocol_from names load balancers, and no listener of this \
-             build reads a PROXY header yet. Leave the list empty",
-        ));
     }
     not_held(node.outbound_addresses())?;
     config::cross_file::no_forward_points_here(config_root, server, node)
@@ -2133,10 +2123,9 @@ mod tests {
             "api_listen is refused whatever it says"
         );
 
-        // A list of load balancers is refused while no listener reads their header.
+        // A list of load balancers passes, because every DNS listener reads their header.
         let (node, server) = checked("proxy_protocol_from = [\"192.168.1.2\"]\n", "# nothing\n");
-        let refused = node_refusals(root, &server, &node).expect_err("no listener reads it");
-        assert!(refused.contains("proxy_protocol_from"), "{refused}");
+        assert!(node_refusals(root, &server, &node).is_ok());
 
         // ACME passes, because the server orders the certificate.
         let (node, server) = checked(
