@@ -1504,6 +1504,8 @@ fn build_settings(snapshot: &config::Snapshot, walking: &Walking) -> pipeline::S
         // The encrypted endpoints this node names at `_dns.resolver.arpa`, from its listeners
         // (`08-encrypted-transports/08-discovery-of-designated-resolvers.md`).
         designation: designation::of(&snapshot.node),
+        // The reload adds the flag of the listener set, which this function cannot reach.
+        certificate_serves: None,
     }
 }
 
@@ -1670,19 +1672,28 @@ impl Reload {
             walking.delegations = Arc::new(resolver::Delegations::new(server.delegation_bytes()));
             walking.hints = hints;
         }
-        let settings = build_settings(snapshot, &walking);
+        let settings = self.with_certificate(build_settings(snapshot, &walking));
         // A link is an answer, so it lives as long as the answers of its generation. A reload that
         // moves the cache generation gets a new store, and one that does not keeps the links it
         // proved (`07-dnssec-validation/01-chain-of-trust.md`). Asked with the settings built, and
         // the store it names is replaced before they are put in force.
         if self.service.moves_cache_generation(&settings) {
             walking.chain = Arc::new(resolver::Chain::default());
-            let settings = build_settings(snapshot, &walking);
+            let settings = self.with_certificate(build_settings(snapshot, &walking));
             walking.previous = settings.recurse.clone();
             return settings;
         }
         walking.previous = settings.recurse.clone();
         settings
+    }
+
+    /// The same settings, with the flag of the listener set that says a certificate serves, which
+    /// the designation reads between revisions.
+    fn with_certificate(&self, settings: pipeline::Settings) -> pipeline::Settings {
+        pipeline::Settings {
+            certificate_serves: Some(self.listeners.certificate_serves()),
+            ..settings
+        }
     }
 
     /// Whether `/metrics` is being served, for the start to check.

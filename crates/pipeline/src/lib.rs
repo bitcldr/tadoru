@@ -472,6 +472,11 @@ pub struct Settings {
     /// The SVCB records this node answers for `_dns.resolver.arpa`, or `None` where it advertises
     /// no encrypted endpoint (`08-encrypted-transports/08-discovery-of-designated-resolvers.md`).
     pub designation: Option<designation::Designation>,
+    /// Whether a certificate serves the encrypted listeners now, which the listener set keeps
+    /// current between revisions. `None` asks nothing. The designation names no listener while
+    /// this reads false, because a client that moves then fails its handshake: the first start
+    /// under ACME serves no certificate until the first order finishes.
+    pub certificate_serves: Option<Arc<std::sync::atomic::AtomicBool>>,
 }
 
 impl Settings {
@@ -703,6 +708,7 @@ impl Default for Settings {
             http_trust: Vec::new(),
             http_client_header: Box::from("X-Forwarded-For"),
             designation: None,
+            certificate_serves: None,
         }
     }
 }
@@ -2509,6 +2515,7 @@ impl DnsService {
         response.set_rcode(answer.rcode);
         response.answers = answer.records;
         response.authorities = answer.authorities;
+        response.additionals = answer.additionals;
         response.flags = response
             .flags
             .with_authoritative(answer.authoritative)
@@ -2808,6 +2815,19 @@ impl DnsService {
             // Found by review, twice over: the first fix returned `Disabled` here, which
             // contradicted the manual and still ran the test while blocking was on.
             return (None, state::telemetry::Policy::Applied);
+        }
+
+        // Every name under `resolver.arpa` takes one branch, and it always answers: the encrypted
+        // endpoints of this node, or the NODATA of the built-in zone. It sits after the recursion
+        // gate above and the rate limits of `handle`, and before the switch, the bypass subnets
+        // and the lists below, so no blocklist entry changes the answer
+        // (`08-encrypted-transports/08-discovery-of-designated-resolvers.md`). A client outside
+        // the recursion list never reaches here: the gate above sends it to the zone.
+        if zone::under_resolver_arpa(&question.name) {
+            return (
+                designated(question, ctx, policy),
+                state::telemetry::Policy::Applied,
+            );
         }
 
         // The switch, ahead of bypass and the lists: an operator who turned blocking off for a
@@ -4610,6 +4630,7 @@ impl Forwarder {
                     failed: failed || bogus(verdict.as_ref()),
                     records: aged(reply.answers, spent),
                     authorities: aged(reply.authorities, spent),
+                    additionals: Vec::new(),
                     // Never. We are repeating somebody else's answer, and AA
                     // would claim this server owns the zone.
                     authoritative: false,
@@ -4896,6 +4917,7 @@ impl Forwarder {
                     failed,
                     records: aged(reply.answers, spent),
                     authorities: aged(reply.authorities, spent),
+                    additionals: Vec::new(),
                     // Never. This server walked to the answer and does not hold the zone.
                     authoritative: false,
                     blocked: None,
@@ -5583,6 +5605,7 @@ fn from_cache(found: resolver::CachedAnswer, source: Source) -> Answer<'static> 
         source,
         upstream: None,
         authorities: found.authorities,
+        additionals: Vec::new(),
         // Already remembered, which is how it came to be here.
         cacheable: Vec::new(),
         denial: None,
@@ -6079,6 +6102,9 @@ struct Answer<'a> {
     /// Dropping it would make a forwarded NXDOMAIN uncacheable downstream, which
     /// RFC 2308 section 5 says needs that record.
     authorities: Vec<Record<'a>>,
+    /// The additional section. Empty for every answer but the designation, whose address record
+    /// of the TargetName goes here (RFC 9462 section 4).
+    additionals: Vec<Record<'a>>,
     authoritative: bool,
     /// Which rule blocked it, for the log row. `None` for every answer that no rule decided.
     blocked: Option<Blocked>,
@@ -6112,6 +6138,52 @@ struct Answer<'a> {
     /// Empty for nearly every answer, so it costs no allocation there. Each code is pushed where
     /// the fact that causes it is known, and `handle` writes the list into the OPT record.
     extended: Vec<ExtendedError<'static>>,
+}
+
+/// The answer at `_dns.resolver.arpa` that names the encrypted endpoints of this node, or `None`
+/// where the built-in zone answers NODATA instead.
+///
+/// Three conditions, beside the recursion gate that the caller already passed. The question is
+/// `_dns.resolver.arpa` of type SVCB, in class IN, which the caller already holds. The settings
+/// hold a designation with a set for the address the query arrived on. And the client is inside
+/// `encrypted_allow_recursion`, because a client that the encrypted listeners refuse loses its DNS
+/// after it follows the records (`08-encrypted-transports/08-discovery-of-designated-resolvers.md`).
+fn designated<'a>(
+    question: &Question<'_>,
+    ctx: &QueryContext,
+    policy: &Policy,
+) -> Option<Answer<'a>> {
+    if question.qtype != RecordType::SVCB || Name::from_text("_dns.resolver.arpa")? != question.name
+    {
+        return None;
+    }
+    let set = policy
+        .settings
+        .designation
+        .as_ref()?
+        .for_address(ctx.arrived_on.ip())?;
+    if !policy.settings.encrypted_recursion.allows(ctx.client_ip()) {
+        return None;
+    }
+    // No certificate serves yet, so a client that moved would fail its handshake.
+    if policy
+        .settings
+        .certificate_serves
+        .as_ref()
+        .is_some_and(|serves| !serves.load(std::sync::atomic::Ordering::Acquire))
+    {
+        return None;
+    }
+    let mut answer = Answer::code(Rcode::NOERROR);
+    answer.records = set
+        .records()
+        .iter()
+        .map(|(_, record)| record.clone())
+        .collect();
+    answer.additionals = vec![set.additional().clone()];
+    // This server serves `resolver.arpa` as a local zone, so the claim is true.
+    answer.authoritative = true;
+    Some(answer)
 }
 
 /// What a blocked answer tells the query log.
@@ -7221,6 +7293,7 @@ impl<'a> Answer<'a> {
             denial: None,
             failed: false,
             authorities: Vec::new(),
+            additionals: Vec::new(),
             authoritative: false,
             blocked: None,
             limited: false,
@@ -7373,6 +7446,7 @@ impl<'a> Answer<'a> {
             denial: None,
             failed: false,
             authorities: Vec::new(),
+            additionals: Vec::new(),
             // Not authoritative. This server holds no zone for the name.
             authoritative: false,
             blocked,
@@ -7417,6 +7491,7 @@ impl<'a> Answer<'a> {
             denial: None,
             failed: false,
             authorities: Vec::new(),
+            additionals: Vec::new(),
             authoritative: true,
             blocked: None,
             limited: false,
@@ -9799,6 +9874,219 @@ mod tests {
                 "{name:?}"
             );
         }
+    }
+
+    /// The question of discovery, as wire bytes.
+    const DESIGNATION: &[u8] = b"\x04_dns\x08resolver\x04arpa\x00";
+
+    /// A recursion list of the ranges written here.
+    fn listing(ranges: &[&str]) -> tadoru_core::Recursion {
+        tadoru_core::Recursion::of(
+            ranges
+                .iter()
+                .map(|text| {
+                    tadoru_core::IpNet::parse(text).unwrap_or_else(|| panic!("{text} is a range"))
+                })
+                .collect(),
+        )
+    }
+
+    /// `service`, reloaded with the designation of a node whose plain address is the one
+    /// [`context`] arrives on, with DoT on 853 and DoH on 443, named `dns.example.net`, beside the
+    /// built-in zones. The encrypted listeners take every client, unless the test says otherwise.
+    fn designating(service: DnsService) -> DnsService {
+        let listening = designation::Listening {
+            address: "192.0.2.53".parse().unwrap(),
+            dot: vec![853],
+            https: vec![443],
+            doq: Vec::new(),
+            http3: Vec::new(),
+        };
+        let target = Name::from_text("dns.example.net").unwrap();
+        let settings = Settings {
+            designation: Some(designation::Designation::new(
+                &target,
+                &[listening],
+                "/dns-query",
+            )),
+            encrypted_recursion: everybody(),
+            zones: served_zones_from(&[]),
+            ..settings_of(&service)
+        };
+        service.reload(2, settings);
+        service
+    }
+
+    /// The answer from the built-in zone: NOERROR, no record, and the SOA of `resolver.arpa`.
+    fn assert_nodata(message: &Message<'_>, what: &str) {
+        assert_eq!(message.rcode(), Rcode::NOERROR, "{what}");
+        assert!(message.answers.is_empty(), "{what}");
+        assert_eq!(
+            message.authorities.first().map(Record::record_type),
+            Some(RecordType::SOA),
+            "{what}"
+        );
+    }
+
+    /// SVCB at `_dns.resolver.arpa` answers the set of the address the query arrived on: the DoT
+    /// and the DoH records, the address record of the target in the additional section, and AA.
+    #[tokio::test]
+    async fn the_designation_answers_the_set_of_the_address_asked() {
+        let service = designating(with_dead_upstream(service()).await);
+        let message = answer_from(&service, &query_for(DESIGNATION, RecordType::SVCB)).await;
+        assert_eq!(message.rcode(), Rcode::NOERROR);
+        assert!(message.flags.authoritative());
+        let types: Vec<RecordType> = message.answers.iter().map(Record::record_type).collect();
+        assert_eq!(types, [RecordType::SVCB, RecordType::SVCB]);
+        let [additional] = message.additionals.as_slice() else {
+            panic!("one additional record: {:?}", message.additionals);
+        };
+        assert_eq!(additional.name, Name::from_text("dns.example.net").unwrap());
+        assert_eq!(additional.rdata, RData::A("192.0.2.53".parse().unwrap()));
+    }
+
+    /// A query that arrives on a plain address with no set, another type at the same name, and a
+    /// client outside `encrypted_allow_recursion` each get NODATA.
+    #[tokio::test]
+    async fn the_designation_answers_nodata_outside_its_conditions() {
+        let service = designating(with_dead_upstream(service()).await);
+        let elsewhere = QueryContext {
+            arrived_on: "192.0.2.54:53".parse().unwrap(),
+            ..context(Transport::Udp)
+        };
+        let mut out = Vec::new();
+        let outcome = service
+            .handle(
+                &query_for(DESIGNATION, RecordType::SVCB),
+                elsewhere,
+                &mut out,
+            )
+            .await;
+        assert_eq!(outcome, Response::Answered);
+        assert_nodata(&Message::parse(&out).unwrap(), "another plain address");
+
+        let a = answer_from(&service, &query_for(DESIGNATION, RecordType::A)).await;
+        assert_nodata(&a, "type A");
+
+        service.reload(
+            3,
+            Settings {
+                encrypted_recursion: listing(&["10.0.0.0/8"]),
+                ..settings_of(&service)
+            },
+        );
+        let outside = answer_from(&service, &query_for(DESIGNATION, RecordType::SVCB)).await;
+        assert_nodata(&outside, "a client outside the encrypted list");
+    }
+
+    /// A NODATA under `resolver.arpa` lives 300 seconds, the lifetime of the records, so a client
+    /// that asked before the endpoints were named sees them within five minutes.
+    #[tokio::test]
+    async fn the_nodata_of_resolver_arpa_lives_as_long_as_the_records() {
+        let service = designating(with_dead_upstream(service()).await);
+        let a = answer_from(&service, &query_for(DESIGNATION, RecordType::A)).await;
+        let RData::Soa(soa) = &a.authorities[0].rdata else {
+            panic!("the SOA of the zone");
+        };
+        assert_eq!(a.authorities[0].ttl, Ttl::new(300).unwrap());
+        assert_eq!(soa.minimum, 300);
+    }
+
+    /// While no certificate serves, the designation names no listener, and it names them again
+    /// once one serves, with no revision between.
+    #[tokio::test]
+    async fn the_designation_waits_for_a_certificate() {
+        let service = designating(with_dead_upstream(service()).await);
+        let serves = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        service.reload(
+            3,
+            Settings {
+                certificate_serves: Some(Arc::clone(&serves)),
+                ..settings_of(&service)
+            },
+        );
+        let query = query_for(DESIGNATION, RecordType::SVCB);
+        assert_nodata(
+            &answer_from(&service, &query).await,
+            "no certificate serves",
+        );
+        serves.store(true, std::sync::atomic::Ordering::Release);
+        assert_eq!(answer_from(&service, &query).await.answers.len(), 2);
+    }
+
+    /// A client inside `encrypted_allow_recursion` and outside `allow_recursion` asks over plain
+    /// DNS and gets NODATA, and no rate limit is charged for it: three queries past a limit of one
+    /// all answer.
+    #[tokio::test]
+    async fn a_client_outside_the_plain_list_gets_nodata_and_is_not_charged() {
+        let service = designating(with_dead_upstream(service()).await);
+        service.reload(
+            3,
+            Settings {
+                recursion: listing(&["10.0.0.0/8"]),
+                rates: tadoru_core::RateLimits::new(1, Vec::new()),
+                ..settings_of(&service)
+            },
+        );
+        for _ in 0..3 {
+            let message = answer_from(&service, &query_for(DESIGNATION, RecordType::SVCB)).await;
+            assert_nodata(&message, "outside the plain list");
+        }
+    }
+
+    /// A blocklist that holds `resolver.arpa` changes no answer under it: the designation still
+    /// answers, and so does the NODATA of the zone where no designation, no set, another type or
+    /// a client outside the encrypted list sends the query there.
+    #[tokio::test]
+    async fn a_blocklist_entry_for_resolver_arpa_changes_no_answer() {
+        let blocked = || async {
+            designating(
+                with_dead_upstream(blocking(&["resolver.arpa"], &["resolver.arpa"], &[], &[]))
+                    .await,
+            )
+        };
+        let service = blocked().await;
+        let records = answer_from(&service, &query_for(DESIGNATION, RecordType::SVCB)).await;
+        assert_eq!(records.answers.len(), 2, "the designation still answers");
+
+        let none = blocked().await;
+        none.reload(
+            3,
+            Settings {
+                designation: None,
+                ..settings_of(&none)
+            },
+        );
+        let answer = answer_from(&none, &query_for(DESIGNATION, RecordType::SVCB)).await;
+        assert_nodata(&answer, "no designation");
+
+        let other = blocked().await;
+        let elsewhere = QueryContext {
+            arrived_on: "192.0.2.54:53".parse().unwrap(),
+            ..context(Transport::Udp)
+        };
+        let mut out = Vec::new();
+        other
+            .handle(
+                &query_for(DESIGNATION, RecordType::SVCB),
+                elsewhere,
+                &mut out,
+            )
+            .await;
+        assert_nodata(&Message::parse(&out).unwrap(), "no set");
+
+        let a = answer_from(&service, &query_for(DESIGNATION, RecordType::A)).await;
+        assert_nodata(&a, "a type other than SVCB");
+
+        service.reload(
+            3,
+            Settings {
+                encrypted_recursion: listing(&["10.0.0.0/8"]),
+                ..settings_of(&service)
+            },
+        );
+        let outside = answer_from(&service, &query_for(DESIGNATION, RecordType::SVCB)).await;
+        assert_nodata(&outside, "a client outside the encrypted list");
     }
 
     /// A built-in row names the kind of answer and nothing else.
