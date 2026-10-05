@@ -214,8 +214,12 @@ pub designation: Option<Designation>,
 `Designation` lives in `pipeline` and holds the records, built once per revision. A query copies
 them into the answer. It does no encoding work.
 
-The binary builds it in `tadoru/src/listeners.rs`, from the listener set that the revision binds.
-That file already knows each encrypted address, its port and its transport.
+`pipeline::designation` builds the records from typed input: per plain address, the ports of each
+encrypted listener on that address. `tadoru/src/designation.rs` reads that input from `node.toml`
+once per revision, and the settings builder of `main.rs` stores the result. The plan put the build
+in `tadoru/src/listeners.rs`. That file binds sockets, and `node.toml` already names every
+listener, so a module of its own reads the lists. The rules of the records sit in `pipeline`, where
+a test reads them without a socket.
 
 A designation is a set of records per plain listener address. A query gets the set of the address
 that it arrived on, `QueryContext::arrived_on`. Each set describes the encrypted listeners on that
@@ -505,11 +509,11 @@ apply, and the client does not upgrade. That is harmless, and nothing here detec
       `opportunistic`. A trusted fixture that holds `127.0.0.1` and no DNS name is accepted.
       Its report says that it is not valid for `tls_server_name` (needs `certificates.rs` and the
       fixtures from file 01).
-- [ ] `tadoru/src/listeners.rs` builds the `Designation` for DoT, one set per plain address,
-      with the seven rules of the designation part. A test reads the records back with
-      `ServiceBinding` and checks each key. Two plain addresses and a DoT listener on one of them
-      give one set. A query to the other address gets NODATA (needs the TLS listener set from
-      file 01).
+- [x] `pipeline::designation` and `tadoru/src/designation.rs` build the `Designation` for DoT,
+      one set per plain address, with the seven rules of the designation part. A test reads the
+      records back with `ServiceBinding` and checks each key. Two plain addresses and a DoT
+      listener on one of them give one set. The test that a query to the other address gets
+      NODATA belongs to the pipeline branch, which answers the query.
 - [ ] The DoH record, with `alpn` `h2` and `dohpath` (needs the listener and the path from
       file 02). A test sends a DoH request with the IP address as the URI host and no server
       name, and gets an answer. A test expands the template of `/dns-query`, `/resolve`, `/v1/dns`
