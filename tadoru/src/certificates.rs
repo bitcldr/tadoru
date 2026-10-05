@@ -8,7 +8,7 @@ use std::fs::File;
 use std::io::Read;
 use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use std::time::{Duration, UNIX_EPOCH};
 
 use config::TlsFiles;
 use rustix::fs::{Mode, OFlags};
@@ -122,8 +122,8 @@ pub(crate) struct Loaded {
     /// configuration, because a new one has new ticket keys and costs every client a full
     /// handshake. A digest rather than the text, so the key is not kept twice.
     pub(crate) content: [u8; 32],
-    /// When the leaf expires, for the health report and the expiry gauge.
-    pub(crate) expires: SystemTime,
+    /// When the leaf starts and expires, for the health report and the expiry gauge.
+    pub(crate) validity: tadoru_core::Validity,
 }
 
 /// Read both files and build the key that a handshake signs with.
@@ -194,7 +194,7 @@ pub(crate) fn load(files: &TlsFiles) -> Result<Loaded, Refusal> {
             reason: other.to_string(),
         },
     })?;
-    let expires = expiry(&certified).map_err(|reason| Refusal::BadLeaf {
+    let validity = validity(&certified).map_err(|reason| Refusal::BadLeaf {
         path: certificate.path.to_owned(),
         reason,
     })?;
@@ -209,7 +209,7 @@ pub(crate) fn load(files: &TlsFiles) -> Result<Loaded, Refusal> {
     Ok(Loaded {
         key: certified,
         content,
-        expires,
+        validity,
     })
 }
 
@@ -234,7 +234,7 @@ pub(crate) fn issued(chain_text: &[u8], key_der: &[u8]) -> Result<Loaded, String
     certified
         .keys_match()
         .map_err(|error| format!("the issued key is not the key of the leaf: {error}"))?;
-    let expires = expiry(&certified)?;
+    let validity = validity(&certified)?;
     // The same digest as the files, over the chain and the key, so two issuances compare as the
     // files do.
     let content = Sha256::new()
@@ -246,25 +246,30 @@ pub(crate) fn issued(chain_text: &[u8], key_der: &[u8]) -> Result<Loaded, String
     Ok(Loaded {
         key: certified,
         content,
-        expires,
+        validity,
     })
 }
 
-/// When the leaf expires, its `notAfter`, read by `x509-parser` (ADR-061). The server parses no
-/// DER itself. An expired leaf is not refused: rustls serves it and the client refuses it, and the
-/// health report names it.
-fn expiry(certified: &CertifiedKey) -> Result<SystemTime, String> {
+/// When the leaf starts and expires, its `notBefore` and `notAfter`, read by `x509-parser`
+/// (ADR-061). The server parses no DER itself. An expired leaf is not refused: rustls serves it and
+/// the client refuses it, and the health report names it.
+fn validity(certified: &CertifiedKey) -> Result<tadoru_core::Validity, String> {
     let leaf = certified
         .cert
         .first()
         .ok_or_else(|| String::from("the chain holds no certificate"))?;
     let (_, parsed) =
         x509_parser::parse_x509_certificate(leaf).map_err(|error| error.to_string())?;
-    let seconds = parsed.validity().not_after.timestamp();
-    // A leaf that expired before 1970 has expired, and the earliest time says so.
-    Ok(u64::try_from(seconds).map_or(UNIX_EPOCH, |seconds| {
-        UNIX_EPOCH + Duration::from_secs(seconds)
-    }))
+    // A time before 1970 reads as the earliest time: a leaf that expired then has expired.
+    let time = |seconds: i64| {
+        u64::try_from(seconds).map_or(UNIX_EPOCH, |seconds| {
+            UNIX_EPOCH + Duration::from_secs(seconds)
+        })
+    };
+    Ok(tadoru_core::Validity {
+        not_before: time(parsed.validity().not_before.timestamp()),
+        expires: time(parsed.validity().not_after.timestamp()),
+    })
 }
 
 /// One of the two files, with the setting that names it.
@@ -460,9 +465,9 @@ pub(crate) mod tests {
         let dir = tempfile::tempdir().unwrap();
         let chain = placed(dir.path(), "chain.pem", &fixture("p256.crt"), 0o644);
         let key = placed(dir.path(), "key.pem", &fixture("p256.key"), 0o600);
-        let expires = load(&files(&chain, &key)).unwrap().expires;
+        let expires = load(&files(&chain, &key)).unwrap().validity.expires;
         let left = expires
-            .duration_since(SystemTime::now())
+            .duration_since(std::time::SystemTime::now())
             .expect("the leaf expires in the future");
         let days = left.as_secs() / 86_400;
         assert!((3648..=3650).contains(&days), "{days} days");

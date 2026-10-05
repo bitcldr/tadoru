@@ -47,6 +47,7 @@ impl Renewal {
         roots: rustls::RootCertStore,
     ) {
         let reader = Arc::clone(listeners);
+        let reporter = Arc::clone(listeners);
         let live_changes = live.changed();
         let task = acme::task::Task {
             client: acme::client::Client::new(roots, env!("CARGO_PKG_VERSION")),
@@ -64,6 +65,7 @@ impl Renewal {
             gate: clock,
             wake: Arc::clone(&self.wake),
             wall: Arc::new(std::time::SystemTime::now),
+            report: Arc::new(move |event| report(&reporter, event)),
         };
         // The task wakes when a revision is published, rather than at its commit. The commit runs
         // before the publish, and a task woken there reads the old revision against the new slots,
@@ -77,6 +79,36 @@ impl Renewal {
             }
         });
         runtime.spawn(task.run());
+    }
+}
+
+/// Turn an event of the task into the health report and the two metrics. The publish of an issued
+/// certificate already cleared the problem, under the lock of the slots.
+fn report(listeners: &Listeners, event: acme::task::Event) {
+    use pipeline::telemetry::{ACME_NEXT_ATTEMPT, ACME_ORDERS};
+    match event {
+        acme::task::Event::Issued => {
+            metrics::counter!(ACME_ORDERS, "result" => "issued").increment(1);
+        }
+        acme::task::Event::Failed {
+            generation,
+            problem,
+            rate_limited,
+        } => {
+            let result = if rate_limited {
+                "rate_limited"
+            } else {
+                "failed"
+            };
+            metrics::counter!(ACME_ORDERS, "result" => result).increment(1);
+            listeners.set_acme_problem(Some(generation), Some(problem));
+        }
+        acme::task::Event::PlanChanged => listeners.set_acme_problem(None, None),
+        // Zero while nothing is planned, so the gauge never names a plan that no longer holds.
+        acme::task::Event::NextAttempt(at) => {
+            #[allow(clippy::cast_precision_loss)]
+            metrics::gauge!(ACME_NEXT_ATTEMPT).set(at.unwrap_or(0) as f64);
+        }
     }
 }
 

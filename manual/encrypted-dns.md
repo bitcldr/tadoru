@@ -196,11 +196,14 @@ dig +tls-ca +tls-hostname=dns.example.net @dns.example.net example.com A
 kdig +tls-ca +tls-hostname=dns.example.net @dns.example.net example.com A
 ```
 
-`tadoru health` lists the certificate under `certificates`. Its `state` is one of four words. `ok` is a
-certificate in order, and `expires_soon` expires inside 14 days. `reload_failed` says that the last
-hourly read was refused, and `expired` is a certificate past its date. Where two hold, the worse one
-shows: `expired`, then `reload_failed`, then `expires_soon`. The entry also
-names the file and the time the certificate expires.
+`tadoru health` lists the certificate under `certificates`. Its `state` is one of six words. `ok`
+is a certificate in order. `expires_soon` expires inside 14 days, or inside a sixth of its lifetime
+for a certificate from ACME. `reload_failed` says that the last hourly read of the files was
+refused, and `expired` is a certificate past its date. A certificate from ACME has two more states:
+`waiting_for_acme` before the first certificate, and `renewal_failing` after an order that failed.
+Where two hold, the worse one shows: `expired`, then `reload_failed` or `renewal_failing`, then
+`expires_soon`. The entry also names the file, and the time the certificate expires where one
+serves.
 
 ```bash
 sudo tadoru health --json
