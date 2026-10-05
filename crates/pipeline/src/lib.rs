@@ -13,6 +13,7 @@
 //!
 //! See `docs/01-wire-format-and-transports/07-request-pipeline.md`.
 
+mod gate;
 mod identity;
 pub mod rate;
 pub mod scoped;
@@ -48,6 +49,8 @@ use dns_proto::{
 // duplicated, so there stays one definition of a transport in the workspace
 // (`05-client-identity.md`).
 pub use tadoru_core::Transport;
+
+pub use gate::ConnectionGate;
 
 /// What a transport knows about a query before anything parses it.
 #[derive(Debug, Clone, Copy)]
