@@ -170,7 +170,9 @@ pub async fn serve_bound(
         "https",
         admitting,
         exempt,
-        move |stream, admission, client, arrived_on| {
+        // The DoH listener reads no PROXY header yet, so it charges every peer as before.
+        false,
+        move |stream, admission, client, arrived_on, _listed| {
             let service = service.clone();
             let certificate = Arc::clone(&certificate);
             let challenges = Arc::clone(&challenges);
@@ -217,7 +219,9 @@ pub async fn serve_plain_bound(
         "https",
         admitting,
         exempt,
-        move |stream, admission, client, arrived_on| {
+        // The DoH listener reads no PROXY header yet, so it charges every peer as before.
+        false,
+        move |stream, admission, client, arrived_on, _listed| {
             let service = service.clone();
             let http = Arc::clone(&http);
             async move {
