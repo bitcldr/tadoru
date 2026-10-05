@@ -129,6 +129,115 @@ impl Admission {
             _slot: Counted::new(slot, transport),
         }
     }
+
+    /// Hold `client` as the client's place, in place of the one taken at the accept. A connection
+    /// from a load balancer is charged to the client its PROXY header named, once the header is
+    /// read (`08-encrypted-transports/07-proxy-protocol.md`).
+    pub(crate) fn charge(&mut self, client: pipeline::rate::Permit) {
+        self._client = client;
+    }
+}
+
+/// What the PROXY header of one connection said, which each of its queries carries.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub(crate) struct Relayed {
+    /// The transport read a PROXY header from the peer.
+    pub(crate) proxy_header: bool,
+    /// The client the header named, or `None` without a header and for `Header::Local`.
+    pub(crate) client_address: Option<std::net::IpAddr>,
+}
+
+/// How long a load balancer has to send its PROXY header: the 10 seconds of the TLS handshake, which
+/// the header shares on a TLS listener (`08-encrypted-transports/01-dot.md`). One that sends
+/// nothing holds a slot for that long at most, the same as a client that sends nothing.
+pub(crate) const PROXY_HEADER_TIMEOUT: Duration = Duration::from_secs(10);
+
+/// Read the PROXY header at the start of `stream` before `deadline`, octet run by octet run as
+/// the reader asks, so the first octet after it stays in the stream. Counts what it read, and
+/// says why it refused under the `reason` label (`08-encrypted-transports/07-proxy-protocol.md`).
+pub(crate) async fn read_proxy_header<S: AsyncRead + Unpin>(
+    stream: &mut S,
+    deadline: tokio::time::Instant,
+    client: SocketAddr,
+) -> Option<crate::proxy::Header> {
+    let mut input = Vec::new();
+    let read = tokio::time::timeout_at(deadline, async {
+        loop {
+            match crate::proxy::read(&input, crate::proxy::Carrier::Stream) {
+                Ok(crate::proxy::Read::Incomplete { more }) => {
+                    let start = input.len();
+                    input.resize(start + more, 0);
+                    if stream.read_exact(&mut input[start..]).await.is_err() {
+                        // The peer closed with no header, or in the middle of one.
+                        return Err(match start {
+                            0 => "missing",
+                            _ => "malformed",
+                        });
+                    }
+                }
+                Ok(crate::proxy::Read::Complete { header, .. }) => return Ok(header),
+                Err(refusal) => return Err(refusal.label()),
+            }
+        }
+    })
+    .await;
+    let reason = match read {
+        Ok(Ok(header)) => {
+            let version = match (header, input.first()) {
+                (crate::proxy::Header::Local, _) => "local",
+                (_, Some(b'P')) => "1",
+                _ => "2",
+            };
+            counter!(telemetry::PROXY_HEADERS, "version" => version).increment(1);
+            return Some(header);
+        }
+        Ok(Err(reason)) => reason,
+        Err(_) => "timeout",
+    };
+    debug!(%client, reason, "closed a connection: its PROXY header was refused");
+    counter!(telemetry::PROXY_HEADER_FAILURES, "reason" => reason).increment(1);
+    None
+}
+
+/// Read the PROXY header of a connection from a listed source, and charge the connection to the
+/// client it names. `None` where the header was refused or that client is at its connection cap,
+/// and the connection then closes before any DNS octet is read. A header that names no client,
+/// such as a health check, charges nobody: the load balancer carries the connections of many
+/// clients, so its own address is never charged.
+pub(crate) async fn relay<S: AsyncRead + Unpin>(
+    stream: &mut S,
+    admission: &mut Admission,
+    service: &DnsService,
+    client: SocketAddr,
+    deadline: tokio::time::Instant,
+) -> Option<Relayed> {
+    match read_proxy_header(stream, deadline, client).await? {
+        // A header that names no client charges nobody, but it still comes from a relay the
+        // running policy must list, or the connection goes on to a handshake for nothing. Found
+        // by review.
+        crate::proxy::Header::Local => {
+            service
+                .expects_proxy_header(client.ip())
+                .then_some(Relayed {
+                    proxy_header: true,
+                    client_address: None,
+                })
+        }
+        crate::proxy::Header::Proxied { source, .. } => {
+            // The list and the charge from one policy, so a revision during the header read
+            // never lets a relay this server no longer trusts spend the budget of the client it
+            // names. Found by review.
+            let Some(permit) = service.admit_relayed_connection(client.ip(), source.ip()) else {
+                debug!(%client, %source, "refused a relayed connection: its source left the list, or its client is at its limit");
+                return None;
+            };
+            admission.charge(permit);
+            Some(Relayed {
+                proxy_header: true,
+                client_address: Some(source.ip()),
+            })
+        }
+    }
 }
 
 /// Run the TCP listener until the task is cancelled.
@@ -192,19 +301,32 @@ pub async fn serve_bound(
         "tcp",
         admitting,
         |_| false,
-        move |stream, admission, client, arrived_on| {
+        true,
+        move |mut stream, mut admission, client, arrived_on, listed| {
             // The service is cheap to clone and its clones share one socket
             // budget, which is what makes a per-connection copy safe.
             let service = service.clone();
             async move {
+                let relayed = match listed {
+                    false => Relayed::default(),
+                    true => {
+                        let deadline = tokio::time::Instant::now() + PROXY_HEADER_TIMEOUT;
+                        let Some(relayed) =
+                            relay(&mut stream, &mut admission, &service, client, deadline).await
+                        else {
+                            return;
+                        };
+                        relayed
+                    }
+                };
                 serve_admitted(
                     stream,
                     admission,
-                    client,
-                    arrived_on,
+                    (client, arrived_on),
                     service,
                     max_udp_payload,
                     plain(),
+                    relayed,
                 )
                 .await;
             }
@@ -229,10 +351,11 @@ pub(crate) async fn accept_loop<F, Fut, E>(
     transport: &'static str,
     service: DnsService,
     exempt: E,
+    headers: bool,
     mut serve: F,
 ) -> io::Result<()>
 where
-    F: FnMut(tokio::net::TcpStream, Admission, SocketAddr, SocketAddr) -> Fut,
+    F: FnMut(tokio::net::TcpStream, Admission, SocketAddr, SocketAddr, bool) -> Fut,
     E: Fn(std::net::IpAddr) -> bool,
     Fut: Future<Output = ()> + Send + 'static,
 {
@@ -280,7 +403,13 @@ where
         // of the connection (`05-recursive-resolver/07-rate-limiting.md`).
         // A sender `exempt` names, a trusted reverse proxy, carries the connections of many
         // clients, so it is held to the listener's cap alone (`08-encrypted-transports/02-doh.md`).
-        let admitted = match exempt(client.ip()) {
+        //
+        // A source in `proxy_protocol_from` is a load balancer, on a listener that reads the PROXY
+        // header. Its own address is never charged, because it carries the connections of many
+        // clients: the listener's cap comes first, and the connection task charges the client
+        // the header names (`08-encrypted-transports/07-proxy-protocol.md`).
+        let listed = headers && service.expects_proxy_header(client.ip());
+        let admitted = match listed || exempt(client.ip()) {
             true => Some(pipeline::rate::Permit::uncounted_connection()),
             false => service.admit_connection(client.ip()),
         };
@@ -306,7 +435,7 @@ where
         // the set grows for the life of the listener, which is the leak a
         // `JoinSet` introduces if nothing ever takes from it.
         while serving.try_join_next().is_some() {}
-        serving.spawn(serve(stream, admission, client, arrived_on));
+        serving.spawn(serve(stream, admission, client, arrived_on, listed));
     }
 }
 
@@ -347,11 +476,11 @@ impl Drop for Counted {
 pub(crate) async fn serve_admitted<S, C, F>(
     stream: S,
     admission: Admission,
-    client: SocketAddr,
-    arrived_on: SocketAddr,
+    (client, arrived_on): (SocketAddr, SocketAddr),
     service: DnsService,
     max_udp_payload: u16,
     profile: Profile<C>,
+    relayed: Relayed,
 ) where
     S: AsyncRead + AsyncWrite + Send + Unpin + 'static,
     C: FnOnce(S) -> F + Send,
@@ -365,6 +494,7 @@ pub(crate) async fn serve_admitted<S, C, F>(
         service,
         max_udp_payload,
         profile,
+        relayed,
     )
     .await;
 }
@@ -389,6 +519,7 @@ async fn serve_connection<S, C, F>(
     service: DnsService,
     max_udp_payload: u16,
     profile: Profile<C>,
+    relayed: Relayed,
 ) where
     S: AsyncRead + AsyncWrite + Send + Unpin + 'static,
     C: FnOnce(S) -> F + Send,
@@ -467,13 +598,15 @@ async fn serve_connection<S, C, F>(
 
     loop {
         // The check before each read, from the policy that runs now. It saves the read of a query
-        // that `handle` would refuse, and it guarantees nothing: `handle` decides. No PROXY header
-        // is read on this loop yet, so a peer that the list names now must not be read as plain
-        // DNS (`08-encrypted-transports/07-proxy-protocol.md`).
+        // that `handle` would refuse, and it guarantees nothing: `handle` decides. A peer the list
+        // names must have sent a PROXY header, and a peer outside it must not have, so the rest of
+        // the stream is never read as plain DNS from a relay this server no longer trusts. The
+        // first pass runs after the header read and before the first query
+        // (`08-encrypted-transports/07-proxy-protocol.md`).
         if gate.is_draining() {
             break;
         }
-        if service.expects_proxy_header(client.ip()) {
+        if service.expects_proxy_header(client.ip()) != relayed.proxy_header {
             gate.close();
             break;
         }
@@ -514,16 +647,27 @@ async fn serve_connection<S, C, F>(
         let closing = std::sync::Arc::clone(&closing);
         let gate = std::sync::Arc::clone(&gate);
         queries.spawn(async move {
-            let context = QueryContext {
+            let mut context = QueryContext {
                 client,
                 arrived_on,
                 transport,
                 max_udp_payload,
                 received_at: std::time::Instant::now(),
                 client_address: None,
-                relays: pipeline::Relays::PLAIN,
+                relays: pipeline::Relays::Ip {
+                    proxy_header: relayed.proxy_header,
+                    http: None,
+                },
                 gate: Some(gate),
             };
+            // The reader refused a source that no client rule can name, so this holds. A dropped
+            // slot is silence.
+            if let Some(address) = relayed.client_address {
+                let Some(claimed) = context.with_client_address(address) else {
+                    return;
+                };
+                context = claimed;
+            }
 
             let mut answer = Vec::new();
             let outcome = service
@@ -646,6 +790,7 @@ where
         service,
         max_udp_payload,
         plain(),
+        Relayed::default(),
     )
     .await;
     Ok(())
@@ -801,6 +946,7 @@ mod tests {
                 DnsService::new().with_zones(zones()),
                 1232,
                 plain(),
+                Relayed::default(),
             )
             .await;
         });
@@ -824,6 +970,7 @@ mod tests {
                 serving,
                 1232,
                 plain(),
+                Relayed::default(),
             )
             .await;
         });
@@ -867,6 +1014,7 @@ mod tests {
                 service,
                 1232,
                 plain(),
+                Relayed::default(),
             )
             .await;
         });
@@ -990,6 +1138,7 @@ mod tests {
                 service,
                 1232,
                 plain(),
+                Relayed::default(),
             )
             .await;
         });
@@ -1192,6 +1341,7 @@ mod tests {
                 DnsService::new().with_zones(zones()),
                 1232,
                 plain(),
+                Relayed::default(),
             )
             .await;
         });
@@ -1276,6 +1426,7 @@ mod tests {
             DnsService::new().with_zones(zones()),
             1232,
             plain(),
+            Relayed::default(),
         ));
 
         write_message(
@@ -1329,11 +1480,11 @@ mod tests {
         let task = tokio::spawn(serve_admitted(
             server,
             admission,
-            client_address,
-            "192.0.2.53:853".parse().unwrap(),
+            (client_address, "192.0.2.53:853".parse().unwrap()),
             service.clone(),
             1232,
             plain(),
+            Relayed::default(),
         ));
 
         write_message(
@@ -1394,11 +1545,11 @@ mod tests {
         let task = tokio::spawn(serve_admitted(
             server,
             admission,
-            client_address,
-            "192.0.2.53:853".parse().unwrap(),
+            (client_address, "192.0.2.53:853".parse().unwrap()),
             service,
             1232,
             profile,
+            Relayed::default(),
         ));
         drop(client);
 
@@ -1444,6 +1595,7 @@ mod tests {
             DnsService::new().with_zones(zones()),
             1232,
             profile,
+            Relayed::default(),
         ));
 
         for id in 1..=MAX_IN_FLIGHT as u16 + 10 {
@@ -1462,5 +1614,275 @@ mod tests {
             !closed.load(std::sync::atomic::Ordering::SeqCst),
             "a connection whose writer timed out was closed in order"
         );
+    }
+    /// A load balancer on loopback in front of the TCP listener, which names the client of each
+    /// connection in a PROXY header (`08-encrypted-transports/07-proxy-protocol.md`).
+    mod behind_a_load_balancer {
+        use super::*;
+        use crate::proxy::{Carrier, Header};
+        use crate::testing::{proxy_v1, proxy_v2};
+
+        /// `service` with `127.0.0.1` in `proxy_protocol_from`.
+        fn listed(service: DnsService) -> DnsService {
+            let running = service.settings();
+            service.reload(
+                1,
+                pipeline::Settings {
+                    proxy_protocol_from: vec![tadoru_core::IpNet::parse("127.0.0.1").unwrap()],
+                    ..running
+                },
+            );
+            service
+        }
+
+        /// A listener on a port the operating system chose, serving `service`.
+        fn listening(service: DnsService) -> SocketAddr {
+            let bound = bind("127.0.0.1:0".parse().unwrap()).unwrap();
+            let address = bound.address();
+            tokio::spawn(serve_bound(bound, service, 1232));
+            address
+        }
+
+        /// A header that names `client`, in version 2.
+        fn naming(client: &str) -> Vec<u8> {
+            proxy_v2(
+                Header::Proxied {
+                    source: SocketAddr::new(client.parse().unwrap(), 40000),
+                    destination: "203.0.113.1:53".parse().unwrap(),
+                },
+                Carrier::Stream,
+                b"",
+            )
+        }
+
+        /// Connect, send `header` and then `query`, and read the answer. `None` where the
+        /// server closed instead.
+        async fn ask(address: SocketAddr, header: &[u8], query: &[u8]) -> Option<Vec<u8>> {
+            let mut stream = tokio::net::TcpStream::connect(address).await.unwrap();
+            stream.write_all(header).await.unwrap();
+            write_message(&mut stream, query).await.ok()?;
+            tokio::time::timeout(Duration::from_secs(5), read_message(&mut stream))
+                .await
+                .expect("the server neither answered nor closed")
+                .ok()
+        }
+
+        /// The query of `example.test` with an EDNS Client Subnet option for `203.0.113.0/24`.
+        fn with_subnet() -> Vec<u8> {
+            let mut query = query_bytes(0x5151, b"\x07example\x04test\x00");
+            query[11] = 1;
+            query.extend_from_slice(&[0, 0, 41, 4, 208, 0, 0, 0, 0, 0, 11]);
+            query.extend_from_slice(&[0, 8, 0, 7, 0, 1, 24, 0, 203, 0, 113]);
+            query
+        }
+
+        /// The rows the query log holds once `want` arrived.
+        fn rows(store: &state::TelemetryStore, want: usize) -> Vec<state::QueryRow> {
+            for _ in 0..40 {
+                let rows = store
+                    .reader()
+                    .unwrap()
+                    .between(0, i64::MAX, None, 100)
+                    .unwrap()
+                    .rows;
+                if rows.len() >= want {
+                    return rows;
+                }
+                std::thread::sleep(Duration::from_millis(50));
+            }
+            panic!("the query log never held {want} rows");
+        }
+
+        /// A listed source with a valid header gets its answer, and the query log names the client
+        /// the header named. One IPv4 client named as `198.51.100.7` and as `::ffff:198.51.100.7`
+        /// is one client. With a subnet claim from it, which `ecs_trust` trusts, the subnet picks
+        /// the client in both forms.
+        #[tokio::test]
+        async fn a_header_names_the_client_of_each_query() {
+            let dir = tempfile::tempdir().unwrap();
+            let telemetry =
+                state::TelemetryStore::open(dir.path(), state::telemetry::Retention::default())
+                    .unwrap();
+            telemetry
+                .store
+                .reload(state::telemetry::Retention::default(), true, true);
+            let mut clients = tadoru_core::Clients::default();
+            let laptop = clients
+                .add(
+                    tadoru_core::ClientName::new("laptop").unwrap(),
+                    tadoru_core::GroupId::DEFAULT,
+                )
+                .unwrap();
+            clients
+                .claim_address("198.51.100.7".parse().unwrap(), laptop)
+                .unwrap();
+            let branch = clients
+                .add(
+                    tadoru_core::ClientName::new("branch").unwrap(),
+                    tadoru_core::GroupId::DEFAULT,
+                )
+                .unwrap();
+            clients
+                .claim_subnet(tadoru_core::IpNet::parse("203.0.113.0/24").unwrap(), branch)
+                .unwrap();
+            let service = DnsService::new()
+                .with_zones(zones())
+                .with_query_log(telemetry.log.clone());
+            let running = service.settings();
+            service.reload(
+                1,
+                pipeline::Settings {
+                    clients: Arc::new(clients),
+                    subnets: tadoru_core::SubnetPolicy::new(
+                        None,
+                        true,
+                        vec![tadoru_core::IpNet::parse("198.51.100.7").unwrap()],
+                    ),
+                    ..running
+                },
+            );
+            let address = listening(listed(service));
+            let plain = query_bytes(0x1234, b"\x07example\x04test\x00");
+            let mapped = proxy_v1(Header::Proxied {
+                source: "[::ffff:198.51.100.7]:40000".parse().unwrap(),
+                destination: "[2001:db8::1]:53".parse().unwrap(),
+            });
+            for (header, query) in [
+                (naming("198.51.100.7"), &plain),
+                (mapped.clone(), &plain),
+                (naming("198.51.100.7"), &with_subnet()),
+                (mapped, &with_subnet()),
+            ] {
+                assert!(ask(address, &header, query).await.is_some(), "no answer");
+            }
+            let rows = rows(&telemetry.store, 4);
+            assert!(
+                rows.iter()
+                    .all(|row| row.client == Some("198.51.100.7".parse().unwrap())),
+                "a row named another client: {rows:?}"
+            );
+            let named = |name: &str| {
+                rows.iter()
+                    .filter(|row| row.client_name.as_deref() == Some(name))
+                    .count()
+            };
+            assert_eq!(named("laptop"), 2, "{rows:?}");
+            assert_eq!(named("branch"), 2, "{rows:?}");
+        }
+
+        /// A listed source that sends plain DNS, with no header, is closed with no answer, and
+        /// counted under `missing`.
+        #[test]
+        fn a_listed_source_with_no_header_is_closed() {
+            let tally = crate::testing::Tally::default();
+            let runtime = tokio::runtime::Builder::new_current_thread()
+                .enable_all()
+                .build()
+                .unwrap();
+            metrics::with_local_recorder(&tally, || {
+                runtime.block_on(async {
+                    let address = listening(listed(DnsService::new().with_zones(zones())));
+                    let plain = query_bytes(0x1234, b"\x07example\x04test\x00");
+                    assert!(ask(address, b"", &plain).await.is_none(), "it was answered");
+                });
+            });
+            assert_eq!(
+                tally.of(telemetry::PROXY_HEADER_FAILURES, "reason", "missing"),
+                1
+            );
+        }
+
+        /// A load balancer that sends nothing is closed at 10 seconds, and counted under `timeout`.
+        #[test]
+        fn a_listed_source_that_sends_nothing_is_closed_at_ten_seconds() {
+            let tally = crate::testing::Tally::default();
+            let runtime = tokio::runtime::Builder::new_current_thread()
+                .enable_all()
+                .start_paused(true)
+                .build()
+                .unwrap();
+            metrics::with_local_recorder(&tally, || {
+                runtime.block_on(async {
+                    let (mut client, mut server) = tokio::io::duplex(1024);
+                    let start = tokio::time::Instant::now();
+                    let read = read_proxy_header(
+                        &mut server,
+                        start + PROXY_HEADER_TIMEOUT,
+                        "127.0.0.1:40000".parse().unwrap(),
+                    )
+                    .await;
+                    assert_eq!(read, None);
+                    assert_eq!(start.elapsed(), Duration::from_secs(10));
+                    drop(client.write_all(b"").await);
+                });
+            });
+            assert_eq!(
+                tally.of(telemetry::PROXY_HEADER_FAILURES, "reason", "timeout"),
+                1
+            );
+        }
+
+        /// The per-client cap counts the client each header names and never the load balancer: 20
+        /// clients behind it, each in a prefix of its own, hold 20 connections under a cap of 1
+        /// each, and a second connection for one of them is refused.
+        #[tokio::test]
+        async fn the_client_cap_counts_the_named_client() {
+            let service = DnsService::new().with_zones(zones());
+            let running = service.settings();
+            service.reload(
+                1,
+                pipeline::Settings {
+                    rates: tadoru_core::RateLimits::off().with_connections(1),
+                    ..running
+                },
+            );
+            let address = listening(listed(service));
+            let plain = query_bytes(0x1234, b"\x07example\x04test\x00");
+            let mut held = Vec::new();
+            for client in 1..=20 {
+                let mut stream = tokio::net::TcpStream::connect(address).await.unwrap();
+                stream
+                    .write_all(&naming(&format!("198.51.{client}.7")))
+                    .await
+                    .unwrap();
+                write_message(&mut stream, &plain).await.unwrap();
+                assert!(
+                    read_message(&mut stream).await.is_ok(),
+                    "client {client} was refused"
+                );
+                held.push(stream);
+            }
+        }
+
+        /// The client the header names is charged: under a cap of 1, a second connection that names
+        /// the same client is closed while the first one is open, and another client still gets in.
+        #[tokio::test]
+        async fn a_second_connection_of_one_named_client_is_refused() {
+            let service = DnsService::new().with_zones(zones());
+            let running = service.settings();
+            service.reload(
+                1,
+                pipeline::Settings {
+                    rates: tadoru_core::RateLimits::off().with_connections(1),
+                    ..running
+                },
+            );
+            let address = listening(listed(service));
+            let plain = query_bytes(0x1234, b"\x07example\x04test\x00");
+            let mut first = tokio::net::TcpStream::connect(address).await.unwrap();
+            first.write_all(&naming("198.51.100.7")).await.unwrap();
+            write_message(&mut first, &plain).await.unwrap();
+            assert!(read_message(&mut first).await.is_ok());
+            assert!(
+                ask(address, &naming("198.51.100.7"), &plain)
+                    .await
+                    .is_none(),
+                "a second connection of one client passed its cap"
+            );
+            assert!(
+                ask(address, &naming("203.0.113.9"), &plain).await.is_some(),
+                "another client was refused"
+            );
+        }
     }
 }
