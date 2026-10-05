@@ -165,8 +165,9 @@ client rules. It holds 64 entries at most. Entries that together hold every addr
 are refused, because they let every client on the internet choose its own address. A `/0` entry is
 the plain case, and `0.0.0.0/1` with `128.0.0.0/1` is the same list written another way. The list
 changes with a revision, and a transport reads it for each connection and for each datagram from
-the published snapshot. `DnsService` gains
-`expects_proxy_header(peer)` for that, beside `admit_connection`.
+the published snapshot. `DnsService` gains `expects_proxy_header(peer)` for that, beside
+`admit_connection`. It reads the peer in its canonical form, because a dual-stack socket reports an
+IPv4 peer as `::ffff:192.0.2.1` and the list holds IPv4 entries in the IPv4 form.
 
 A revision can change the list while a connection is open, and `listeners.rs` keeps a connection
 open where its listener stays. So each query carries the claims that its transport acted on, and
@@ -525,8 +526,9 @@ judged as itself.
 - [x] `proxy_protocol_from` in `node.toml`, with the 64-entry bound, the mapped-address check and
       the refusal of entries that hold every address of a family. A test holds each refusal.
       `manual/configuration.md` gains the row in the same commit.
-- [ ] `DnsService::expects_proxy_header`, read from the published snapshot. A test holds that a
-      revision that adds a source changes the next connection.
+- [x] `DnsService::expects_proxy_header`, read from the published snapshot. A test holds that a
+      revision that adds a source changes what the next call answers. `node_refusals` refuses a
+      non-empty list until the listeners read the header, and the DoH listener task removes it.
 - [ ] `QueryContext::client_address` and `QueryContext::origin`. Every per-client rule reads
       `origin`. A pipeline test per rule sends a query whose claimed client is inside a list and
       whose peer is outside it: recursion, both rate limits, `rate_bypass`, `ecs_trust` and
@@ -596,7 +598,8 @@ judged as itself.
       `X-Forwarded-For`, and the query is judged as that client. A source in `http_trust` behind
       the load balancer has its HTTP header read. Thirty connections through a reverse proxy in
       `http_trust` behind the load balancer are all admitted. A named source outside
-      `http_trust` is refused at its 21st connection.
+      `http_trust` is refused at its 21st connection. Every listener then reads the header, so
+      the refusal of a non-empty `proxy_protocol_from` in `node_refusals` goes.
 - [ ] The `via` column of the query log, as a migration, on each path of "The query log". Tests:
       a row with and without a header. A database from before the migration opens. A row queued
       before `store_clients` turns off reaches the disk with no `via`. A row whose only client
