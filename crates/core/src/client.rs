@@ -380,17 +380,25 @@ impl Clients {
     /// does. A home network names tens of prefixes, which is a handful of
     /// comparisons and needs no tree.
     pub fn of(&self, observed: &Observed) -> ClientId {
-        let client = observed.client.ip();
-        if let Some(id) = self.exact.get(&client) {
-            return *id;
-        }
-        if let Some((_, id)) = self.subnets.iter().find(|(net, _)| net.contains(client)) {
-            return *id;
+        if let Some(id) = self.of_address(observed.client.ip()) {
+            return id;
         }
         if let Some(id) = self.arrived_on.get(&observed.arrived_on.ip()) {
             return *id;
         }
         ClientId::FALLBACK
+    }
+
+    /// The client that `address` selects by itself: an exact address, then the longest matching
+    /// subnet. `None` where neither holds it.
+    fn of_address(&self, address: IpAddr) -> Option<ClientId> {
+        if let Some(id) = self.exact.get(&address) {
+            return Some(*id);
+        }
+        self.subnets
+            .iter()
+            .find(|(net, _)| net.contains(address))
+            .map(|(_, id)| *id)
     }
 
     /// Who asked, reading what a trusted sender claimed before what the socket says.
@@ -400,7 +408,9 @@ impl Clients {
     /// the client behind it (ADR-033). The claim selects an exact address where it covers one
     /// address, and otherwise a subnet at least as wide as the claim: a claimed `/24` falls in a
     /// written `/16` or `/24`, and not in a `/28`, because the claim does not say which `/28` it
-    /// is. Where the claim selects nothing, the socket decides as [`Clients::of`] does.
+    /// is. Then the client address that a trusted proxy or a load balancer named, by an exact
+    /// address and then by a subnet. Where no claim selects a client, the socket decides as
+    /// [`Clients::of`] does: the peer, then `arrived_on`, then `default`.
     pub fn of_identity(&self, identity: &crate::Identity) -> ClientId {
         if let Some(claimed) = identity.delegated.client_subnet() {
             let address = claimed.address();
@@ -421,16 +431,17 @@ impl Clients {
                 return *id;
             }
         }
-        // The client behind a trusted proxy, after the subnet and before the socket, as the claim
-        // of a sender the operator trusts (`08-encrypted-transports/02-doh.md`). The listener and
-        // the transport stay the observed ones, because the query did arrive there.
-        match identity.delegated.client_address() {
-            Some(address) => self.of(&crate::Observed {
-                client: std::net::SocketAddr::new(address, identity.observed.client.port()),
-                ..identity.observed
-            }),
-            None => self.of(&identity.observed),
+        // The client behind a trusted proxy or a load balancer, after the subnet and before the
+        // socket, as the claim of a sender the operator trusts (`08-encrypted-transports/02-doh.md`,
+        // `07-proxy-protocol.md`). A claimed address the table does not hold leaves the choice to
+        // the peer, which sits closer to the client than the listener does. Then `arrived_on`
+        // and `default`, as `of` reads them.
+        if let Some(address) = identity.delegated.client_address()
+            && let Some(id) = self.of_address(address)
+        {
+            return id;
         }
+        self.of(&identity.observed)
     }
 
     /// What one id means, or `None` for an id past the end of this table.
@@ -678,14 +689,103 @@ mod tests {
             proxy,
             "with no claim the socket answers"
         );
-        // A claimed address the table does not hold still asks the rest of the table, so the
-        // listener the query arrived on names the client.
+        // A claimed address the table does not hold leaves the choice to the peer, and then to the
+        // listener the query arrived on.
         let at_the_door = asked("10.0.0.5", "10.0.0.80");
         let stranger = crate::Delegated::default().with_client_address(address("192.0.2.99"));
         assert_eq!(
             table
                 .of_identity(&crate::Identity::from_observed(at_the_door).with_delegated(stranger)),
+            proxy
+        );
+        let unknown_peer = asked("10.0.0.6", "10.0.0.80");
+        assert_eq!(
+            table.of_identity(
+                &crate::Identity::from_observed(unknown_peer).with_delegated(stranger)
+            ),
             door
+        );
+    }
+
+    /// `of_identity` reads each claim in the order of `07-proxy-protocol.md`: a trusted subnet
+    /// claim, the claimed client address by an exact address and then by a subnet, the peer by
+    /// the same two, `arrived_on`, and `default`. Each step removes the entry that answered the
+    /// step before it.
+    #[test]
+    fn of_identity_reads_the_claims_in_order() {
+        let mut table = Clients::default();
+        let by_subnet_claim = add(&mut table, "by-subnet-claim");
+        let claimed_exact = add(&mut table, "claimed-exact");
+        let claimed_subnet = add(&mut table, "claimed-subnet");
+        let peer_exact = add(&mut table, "peer-exact");
+        let peer_subnet = add(&mut table, "peer-subnet");
+        let door = add(&mut table, "door");
+        table
+            .claim_subnet(net("203.0.113.0/24"), by_subnet_claim)
+            .unwrap();
+        table
+            .claim_address(address("198.51.100.7"), claimed_exact)
+            .unwrap();
+        table
+            .claim_subnet(net("198.51.100.0/24"), claimed_subnet)
+            .unwrap();
+        table
+            .claim_address(address("10.0.0.5"), peer_exact)
+            .unwrap();
+        table.claim_subnet(net("10.0.0.0/24"), peer_subnet).unwrap();
+        table.claim_arrived_on(address("10.9.9.53"), door).unwrap();
+        let of = |peer: &str, claimed: Option<&str>, subnet: Option<&str>| {
+            let mut delegated = crate::Delegated::default();
+            if let Some(claimed) = claimed {
+                delegated = delegated.with_client_address(address(claimed));
+            }
+            if let Some(subnet) = subnet {
+                delegated = delegated.with_client_subnet(net(subnet));
+            }
+            table.of_identity(
+                &crate::Identity::from_observed(asked(peer, "10.9.9.53")).with_delegated(delegated),
+            )
+        };
+        assert_eq!(
+            of("10.0.0.5", Some("198.51.100.7"), Some("203.0.113.0/24")),
+            by_subnet_claim,
+            "1: the trusted subnet claim"
+        );
+        assert_eq!(
+            of("10.0.0.5", Some("198.51.100.7"), None),
+            claimed_exact,
+            "2: the claimed address, exact"
+        );
+        assert_eq!(
+            of("10.0.0.5", Some("198.51.100.8"), None),
+            claimed_subnet,
+            "2: the claimed address, by subnet"
+        );
+        assert_eq!(
+            of("10.0.0.5", Some("192.0.2.99"), None),
+            peer_exact,
+            "3: the peer, exact"
+        );
+        assert_eq!(
+            of("10.0.0.6", Some("192.0.2.99"), None),
+            peer_subnet,
+            "3: the peer, by subnet"
+        );
+        assert_eq!(
+            of("172.16.0.1", Some("192.0.2.99"), None),
+            door,
+            "4: arrived_on"
+        );
+        let mut bare = Clients::default();
+        add(&mut bare, "unused");
+        assert_eq!(
+            bare.of_identity(
+                &crate::Identity::from_observed(asked("172.16.0.1", "10.9.9.53")).with_delegated(
+                    crate::Delegated::default().with_client_address(address("192.0.2.99"))
+                )
+            ),
+            ClientId::FALLBACK,
+            "5: default"
         );
     }
 

@@ -58,6 +58,12 @@ So `192.168.20.32/27` wins over `192.168.20.0/24`, and either one wins over ever
 entry. Give one machine inside the guest network its own `addresses` entry, and that machine
 stops reading as `guest-network`.
 
+A proxy in `http_trust` names the client behind it, and the server reads that claim first. The
+address it names goes through steps 1 and 2. Where neither step holds that address, the address
+of the proxy goes through steps 1 and 2, and then steps 3 and 4 follow. So a client behind the
+proxy that the file does not name reads as the client of the proxy. A client subnet option from
+a sender in `ecs_trust` comes before all of these.
+
 `default` is the client of every query the file does not name, and no entry declares it. A
 server with no `clients.toml` names every query `default`, and so does a file with no
 `[[client]]` in it.
