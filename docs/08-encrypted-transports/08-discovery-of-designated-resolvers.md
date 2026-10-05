@@ -152,6 +152,10 @@ order cannot exist, and the writer cannot send one. The reader refuses the same 
 wire, and keeps a key it does not know as `Unknown`. A record read and written again is the same
 bytes, which is the rule for unknown data (RFC 3597).
 
+Naming the two types changes one more place. `HTTPS` was the example of a query type that the
+blocklist import does not read by word, and it now reads. The example is now `CAA`, with the
+number form `TYPE257`.
+
 The record still rides as `RData::Unknown`, with type SVCB. `UnknownRdata::new` accepts it,
 because SVCB has no typed variant. Phase 09 serves SVCB from master files, and that phase decides
 whether SVCB becomes a typed variant of `RData`.
@@ -462,7 +466,7 @@ apply, and the client does not upgrade. That is harmless, and nothing here detec
 
 ## Tasks
 
-- [ ] `RecordType::SVCB` and `RecordType::HTTPS` as constants. A test holds their values to 64 and
+- [x] `RecordType::SVCB` and `RecordType::HTTPS` as constants. A test holds their values to 64 and
       65.
 - [ ] `crates/dns-proto/src/svcb.rs`: `ServiceBinding` and `SvcParam`, the writer and the reader.
       Tests: the RFC 9460 Appendix D vectors read and write back to the same bytes. A key twice,

@@ -85,6 +85,13 @@ impl RecordType {
     /// The hash parameters a zone publishes for its own servers (RFC 5155 section 4).
     /// [`RData::Nsec3Param`](crate::RData::Nsec3Param) holds the payload.
     pub const NSEC3PARAM: Self = Self(51);
+    /// A service binding: the endpoints of a service and their parameters
+    /// ([RFC 9460](https://datatracker.ietf.org/doc/html/rfc9460) section 2).
+    /// [`ServiceBinding`](crate::ServiceBinding) reads and writes the payload, which rides as
+    /// [`RData::Unknown`](crate::RData::Unknown).
+    pub const SVCB: Self = Self(64);
+    /// SVCB for the `https` scheme, with the same payload (RFC 9460 section 9).
+    pub const HTTPS: Self = Self(65);
 
     // Query-only types (QTYPE values, RFC 1035 section 3.2.3). They can appear
     // in a question but never as the type of a stored record.
@@ -124,7 +131,7 @@ impl RecordType {
 /// One table, read by [`RecordType::fmt`] and by [`RecordType::parse`]. Two lists would be
 /// two places to add a type, and a type in one of them is a name that prints and does not
 /// read back.
-const NAMED: [(RecordType, &str); 26] = [
+const NAMED: [(RecordType, &str); 28] = [
     (RecordType::A, "A"),
     (RecordType::NS, "NS"),
     (RecordType::MD, "MD"),
@@ -148,6 +155,8 @@ const NAMED: [(RecordType, &str); 26] = [
     (RecordType::DNSKEY, "DNSKEY"),
     (RecordType::NSEC3, "NSEC3"),
     (RecordType::NSEC3PARAM, "NSEC3PARAM"),
+    (RecordType::SVCB, "SVCB"),
+    (RecordType::HTTPS, "HTTPS"),
     (RecordType::IXFR, "IXFR"),
     (RecordType::AXFR, "AXFR"),
     (RecordType::ANY, "ANY"),
@@ -226,6 +235,8 @@ mod tests {
         assert_eq!(RecordType::NSEC.value(), 47);
         assert_eq!(RecordType::NSEC3.value(), 50);
         assert_eq!(RecordType::NSEC3PARAM.value(), 51);
+        assert_eq!(RecordType::SVCB.value(), 64);
+        assert_eq!(RecordType::HTTPS.value(), 65);
         assert_eq!(RecordType::AXFR.value(), 252);
         assert_eq!(RecordType::ANY.value(), 255);
     }
@@ -317,6 +328,8 @@ mod tests {
             (RecordType::DNSKEY, "DNSKEY"),
             (RecordType::NSEC3, "NSEC3"),
             (RecordType::NSEC3PARAM, "NSEC3PARAM"),
+            (RecordType::SVCB, "SVCB"),
+            (RecordType::HTTPS, "HTTPS"),
             (RecordType::IXFR, "IXFR"),
             (RecordType::AXFR, "AXFR"),
             (RecordType::ANY, "ANY"),
@@ -333,7 +346,7 @@ mod tests {
     /// The numbers here are ones no name in `NAMED` holds, so the fallback is what answers.
     #[test]
     fn a_type_with_no_name_is_a_number() {
-        for value in [0, 10, 11, 13, 64, 65_535] {
+        for value in [0, 10, 11, 13, 66, 65_535] {
             let qtype = RecordType::new(value);
             assert_eq!(qtype.to_string(), format!("TYPE{value}"));
             assert_eq!(RecordType::parse(&format!("TYPE{value}")), Some(qtype));
