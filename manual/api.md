@@ -2228,6 +2228,7 @@ One row of the query log, as the API answers it.
 | `rcode` | integer | yes | The response code answered: 0 is NOERROR, 2 is SERVFAIL, 3 is NXDOMAIN. |
 | `source` | string | yes | `cache`, `stale`, `synthesized`, `forwarded`, `recursed`, `local` or `blocked`. |
 | `upstream` | string | no | Which upstream answered. Always absent today: the reply does not carry which address gave it, and reporting that is an open task in the query log's own design. |
+| `via` | string | no | The machine that relayed the query, where a load balancer or a proxy named the client in `client`. Absent for a query that came from its client, for a row written with `store_clients` off, and for a row an older build wrote. |
 
 <a id="schema-rank"></a>
 

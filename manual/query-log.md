@@ -32,6 +32,13 @@ reads the same after you rewrite the file. A row written before this column exis
 name at all, because nothing recorded one. [Clients](clients.md) has the entries that give
 a name, and the order they are read in.
 
+A query that came through a load balancer or a proxy has a third column, `via`. A load balancer
+in `proxy_protocol_from` names the client in a PROXY header, and a proxy in `http_trust` names
+it in an HTTP header. The address column then holds that client, and `via` holds the machine that
+relayed the query. A query that came straight from its client has no `via`. A request on
+`doh.sock` has none either, because a peer on that socket has no address. A row written before
+this column existed has none either.
+
 A blocked row carries four more things. The kind of rule that matched, the list that holds it, the
 rule as this server compiled it, and the group whose policy applied. The kind is
 `source` for a list, and `baseline` for an entry at the top of `blocking.toml`. It is `group`
@@ -138,7 +145,8 @@ the names the house asked. When the setting comes back on, the next snapshot lea
 answer that arrived while it was off.
 
 Each of the two covers every column that holds the same fact. `store_clients` off leaves out
-the address, the client name and the group together. A row that says `kids-tablet` still says
+the address, the client name, `via` and the group together. The address of a load balancer can
+name one machine as well. A row that says `kids-tablet` still says
 which machine asked, and a group of one machine says it again. `store_names` off leaves out
 the name asked for and the rule that matched it.
 

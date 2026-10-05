@@ -5952,6 +5952,16 @@ fn row_for(
         // A row without the address is still a row, so the totals stay right and
         // only the machine is removed.
         client: settings.store_clients.then(|| ctx.client_ip()),
+        // The peer, where a header named the client, so a row behind a load balancer still says
+        // which relay carried it. It follows the same switch, because the address of a relay
+        // can name one machine as well (`08-encrypted-transports/07-proxy-protocol.md`). A peer
+        // on `doh.sock` has no address, and `client` holds a placeholder for it, so its row has
+        // no relay. Found by review.
+        via: ctx
+            .claimed_address()
+            .filter(|_| settings.store_clients)
+            .filter(|_| !matches!(ctx.relays, Relays::UnixSocket { .. }))
+            .map(|_| ctx.client.ip()),
         // Who asked, by the name the operator wrote (`05-client-identity.md`). The id was
         // resolved in `handle`, before the decision, because the group it names decides
         // what the query is answered (`06-client-groups.md`). The row keeps the name and
@@ -19260,6 +19270,73 @@ mod tests {
 
         fn rcode(out: &[u8]) -> Rcode {
             Message::parse(out).expect("an answer").rcode()
+        }
+
+        /// A row behind the load balancer names the client in `client` and the load balancer in
+        /// `via`. A row from the load balancer itself has no relay, and with `store_clients` off
+        /// neither column is kept.
+        #[tokio::test]
+        async fn a_row_names_the_load_balancer_in_via() {
+            let dir = tempfile::tempdir().expect("a directory");
+            let telemetry = query_log(dir.path());
+            let service = service()
+                .with_query_log(telemetry.log.clone())
+                .built_with(zoned_settings());
+            let query = named("example.test");
+            ask(&service, &query, claiming(CLAIMED)).await;
+            let rows = wait_for_rows(&telemetry.store, 1);
+            assert_eq!(rows[0].client, CLAIMED.parse().ok());
+            assert_eq!(rows[0].via, BALANCER.parse().ok());
+
+            ask(&service, &query, from_balancer()).await;
+            let rows = wait_for_rows(&telemetry.store, 2);
+            let direct = rows
+                .iter()
+                .find(|row| row.client == BALANCER.parse().ok())
+                .expect("the row of the direct query");
+            assert_eq!(direct.via, None, "a query with no header gained a relay");
+
+            let running = service.settings();
+            service.reload(
+                2,
+                Settings {
+                    store_clients: false,
+                    ..running.clone()
+                },
+            );
+            ask(&service, &query, claiming(CLAIMED)).await;
+            let rows = wait_for_rows(&telemetry.store, 3);
+            let hidden = rows
+                .iter()
+                .filter(|row| row.client.is_none())
+                .collect::<Vec<_>>();
+            assert_eq!(hidden.len(), 1, "{rows:?}");
+            assert_eq!(hidden[0].via, None, "the relay outlived store_clients");
+        }
+
+        /// A request on `doh.sock` names its client in the HTTP header, and its peer has no
+        /// address. The row names the client and no relay, and never the placeholder address
+        /// that stands in for the peer.
+        #[tokio::test]
+        async fn a_row_from_the_unix_socket_names_no_relay() {
+            let dir = tempfile::tempdir().expect("a directory");
+            let telemetry = query_log(dir.path());
+            let service = service()
+                .with_query_log(telemetry.log.clone())
+                .built_with(zoned_settings());
+            let header = service.settings().http_client_header.clone();
+            let socket = QueryContext {
+                client: SocketAddr::new(std::net::Ipv4Addr::LOCALHOST.into(), 0),
+                relays: Relays::UnixSocket { header },
+                ..context(Transport::Https)
+            }
+            .with_client_address(CLAIMED.parse().expect("an address"))
+            .expect("a client address");
+            let (response, _) = ask(&service, &named("example.test"), socket).await;
+            assert_eq!(response, Response::Answered);
+            let rows = wait_for_rows(&telemetry.store, 1);
+            assert_eq!(rows[0].client, CLAIMED.parse().ok());
+            assert_eq!(rows[0].via, None, "the placeholder address became a relay");
         }
 
         /// The plain access list, which a query over TCP reads, holds the client and not the load
