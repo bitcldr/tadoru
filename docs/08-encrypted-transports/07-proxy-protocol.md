@@ -587,9 +587,10 @@ judged as itself.
       `close` returns `None`. A revision shortens the deadline from 3000 to 1000 milliseconds, and
       a query admitted before it keeps 3000. A second query admitted after it does not lower
       `latest`, and the bound of the drain follows the first query.
-- [ ] `HttpClaim` with no header. Tests: a paused POST from an untrusted sender, then a revision
+- [x] `HttpClaim` with no header. Tests: a paused POST from an untrusted sender, then a revision
       adds the sender to `http_trust`. The request gets a reset, without a header and with one.
-      The same test runs behind a PROXY header that names the sender.
+- [ ] The same test runs behind a PROXY header that names the sender (needs the header read of
+      the DoH listener task).
 - [ ] `Relays::UnixSocket` and the header name in `Settings`. Tests: a request on `doh.sock`
       gets its answer while `proxy_protocol_from` holds `127.0.0.1`, and after a revision adds
       it. A paused POST, then a revision that changes only `http_client_header`, gets a reset
