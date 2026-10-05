@@ -297,6 +297,16 @@ const NODE: &str = r#"#: node.toml - what this machine does.
 
 # ecs_trust = []
 
+#: Load balancers that put a PROXY protocol header in front of what they relay,
+#: to name the client behind them. A source in the list must send the header on
+#: every DNS listener, and a source outside it never has one read. So a listed
+#: address cannot ask plain DNS. An address or a subnet per entry. Entries that
+#: together hold every address of a family, such as 0.0.0.0/0, are refused.
+#:
+#: Up to 64 entries. Empty by default.
+
+# proxy_protocol_from = []
+
 #: Where the metrics endpoint listens, or empty to turn it off.
 #:
 #: On the loopback address by default: these numbers describe the inside of the
@@ -1455,9 +1465,9 @@ mod tests {
         // added to a raw type and left `None` in `From` never reaches the text,
         // so it matches a file that never documents it. Counting the settings
         // makes adding one a deliberate act. Update the numbers when you do.
-        // `tls_certificate_file` and `tls_private_key_file` are not among the 32, for the reason
+        // `tls_certificate_file` and `tls_private_key_file` are not among the 33, for the reason
         // `root_hints` gives below: they have no default, so the file names them in prose.
-        assert_eq!(keys(&uncomment(ConfigFile::Node.default_text())).len(), 32);
+        assert_eq!(keys(&uncomment(ConfigFile::Node.default_text())).len(), 33);
         // `root_hints` is not among the 41. Its default is the list built into the server, which
         // has no spelling in the file, so the file documents it in prose and `From` leaves it out.
         // That is the blind spot above, taken on purpose, and the manual's row for it is held by
