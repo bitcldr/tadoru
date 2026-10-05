@@ -12,6 +12,7 @@ pub mod client;
 pub mod clock;
 pub mod command;
 pub mod destination;
+pub mod discovery;
 pub mod forward;
 pub mod forwarder;
 pub mod identity;
@@ -40,6 +41,7 @@ pub use client::{
 };
 pub use clock::{Clock, ClockGate, ClockReport};
 pub use command::{ChangeOrigin, CommandId, CommandState};
+pub use discovery::DiscoveryReport;
 pub use forward::{Dnssec, Forward, Forwards, Via};
 pub use forwarder::{
     EncryptedForwarder, Encryption, Forwarder, ForwarderError, HostName, PeerName, UrlPath,

@@ -217,6 +217,13 @@ pub const NTA_PROBES: &str = "dns_nta_probes_total";
 /// data with no entry as well. A cached answer counts where an entry covers a name of its chain.
 pub const NTA_ANSWERS: &str = "dns_nta_answers_total";
 
+/// Answers at `_dns.resolver.arpa` that the pipeline built with the encrypted endpoints of this
+/// node, labelled by `transport`. An answer of the built-in zone, which names none, is not counted.
+/// The count is taken before the writer fits the answer to the size the client allows, so an
+/// answer cut to TC over UDP counts too
+/// (`08-encrypted-transports/08-discovery-of-designated-resolvers.md`).
+pub const DESIGNATION_ANSWERS: &str = "dns_designation_answers_total";
+
 /// Refreshes of the root's key set by the anchor task, labelled by `outcome`: `validated`,
 /// `unvalidated`, `failed`, `budget` or `skipped` (`07-dnssec-validation/04-trust-anchors.md`).
 /// `failed` is a refresh that got no set back, and `skipped` is one the resolver was too busy to
@@ -284,6 +291,7 @@ mod tests {
         NTA_ACTIVE,
         NTA_PROBES,
         NTA_ANSWERS,
+        DESIGNATION_ANSWERS,
         TRUST_ANCHOR_REFRESHES,
         TRUST_ANCHOR_KEYS,
     ];
@@ -315,6 +323,7 @@ mod tests {
         EXTENDED_ERRORS,
         NTA_PROBES,
         NTA_ANSWERS,
+        DESIGNATION_ANSWERS,
         TRUST_ANCHOR_REFRESHES,
     ];
 

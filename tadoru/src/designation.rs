@@ -8,24 +8,103 @@
 use std::net::IpAddr;
 
 use pipeline::designation::{self, Designation, Listening};
+use tadoru_core::DiscoveryReport;
 
-/// The designation of the node of `snapshot`, or `None` where it names no host or turned advertising off.
+/// The designation of the node of `snapshot`, or `None` where it names no host, turned advertising
+/// off, or has no local answer of one address with a set.
+pub(crate) fn of(snapshot: &config::Snapshot) -> Option<Designation> {
+    built(snapshot).0
+}
+
+/// The designation of the node of `snapshot`, and the discovery part of the health report.
 ///
 /// The set of one plain address alone: the one address that the local zones of the node answer
 /// for `tls_server_name`. A client that follows the records can look the name up again and use any
 /// address of the answer, so the server builds the designation from its own answer, and the
 /// client lands on the address it asked. No local record, two addresses, one A and one AAAA
-/// record, and an address with no set each give no designation.
-pub(crate) fn of(snapshot: &config::Snapshot) -> Option<Designation> {
+/// record, and an address with no set each give no designation. The report names each of them,
+/// each set the local answer leaves out, and a path that gives no DoH record.
+pub(crate) fn built(snapshot: &config::Snapshot) -> (Option<Designation>, DiscoveryReport) {
     let node = &snapshot.node;
-    let target = node.tls_server_name()?;
-    if !node.advertise_encrypted() {
-        return None;
-    }
-    let [address] = designation::local_answer(&snapshot.zones, target)[..] else {
-        return None;
+    let Some(target) = node
+        .tls_server_name()
+        .filter(|_| node.advertise_encrypted())
+    else {
+        return (None, DiscoveryReport::default());
     };
-    Designation::new(target, &listening(node), node.http_path()).keeping(address)
+    let name = target.to_string().trim_end_matches('.').to_owned();
+    let listening = listening(node);
+    let all = Designation::new(target, &listening, node.http_path());
+    let local_answer = designation::local_answer(&snapshot.zones, target);
+    let mut problems = Vec::new();
+    let path = node.http_path();
+    let serves_http = listening
+        .iter()
+        .any(|each| !each.https.is_empty() || !each.http3.is_empty());
+    if serves_http && designation::doh_template(path).is_none() {
+        problems.push(format!(
+            "http_path {path:?} gives no DoH record. A client could expand or normalize a path of \
+             other characters to another path. Use letters, digits, \"-\", \".\", \"_\" and \"~\" \
+             between the slashes, {} octets at most",
+            designation::LONGEST_PATH
+        ));
+    }
+    let kept = match local_answer[..] {
+        [] => {
+            problems.push(format!(
+                "the local zones answer {name} with no address, and the answer names the set of \
+                 that one address. Write an A or AAAA record of {name} in a zone of this node"
+            ));
+            None
+        }
+        [address] => match all.keeping(address) {
+            Some(kept) => Some(kept),
+            None => {
+                problems.push(format!(
+                    "the local zones answer {name} with {address}, and no encrypted listener is \
+                     on {address} beside a plain one"
+                ));
+                None
+            }
+        },
+        _ => {
+            let list: Vec<String> = local_answer.iter().map(ToString::to_string).collect();
+            problems.push(format!(
+                "the local zones answer {name} with {}, and the answer names the set of one \
+                 address. Keep one A or AAAA record of {name}",
+                list.join(", ")
+            ));
+            None
+        }
+    };
+    let named: Vec<IpAddr> = kept
+        .as_ref()
+        .map(|kept| kept.sets().iter().map(|set| set.address()).collect())
+        .unwrap_or_default();
+    for set in all.sets() {
+        if named.contains(&set.address()) {
+            continue;
+        }
+        let mut words: Vec<&str> = set
+            .records()
+            .iter()
+            .map(|(endpoint, _)| endpoint.word())
+            .collect();
+        words.dedup();
+        problems.push(format!(
+            "the {} records of {} are not named, because the answer names the address that the \
+             local zones give {name}",
+            words.join(" and "),
+            set.address()
+        ));
+    }
+    let report = DiscoveryReport {
+        name: Some(name),
+        local_answer,
+        sets: named,
+        problems,
+    };
+    (kept, report)
 }
 
 /// What each plain address has: the ports of every encrypted listener on that same address.
@@ -207,5 +286,92 @@ mod tests {
                 "{text}"
             );
         }
+    }
+
+    /// The report names the local answer and the set, and nothing is wrong where every set is
+    /// named.
+    #[test]
+    fn the_report_of_a_node_with_one_set() {
+        let (designation, report) = built(&snapshot(
+            "listen = [\"192.168.1.2:53\"]\ntls_listen = [\"192.168.1.2:853\"]\n\
+             tls_server_name = \"dns.home.arpa\"",
+            "dns IN A 192.168.1.2\n",
+        ));
+        assert!(designation.is_some());
+        let address: IpAddr = "192.168.1.2".parse().unwrap();
+        assert_eq!(
+            report,
+            DiscoveryReport {
+                name: Some(String::from("dns.home.arpa")),
+                local_answer: vec![address],
+                sets: vec![address],
+                problems: Vec::new(),
+            }
+        );
+    }
+
+    /// The report names each set that the local answer leaves out, with its transports, and a
+    /// local answer that is not one address with a set.
+    #[test]
+    fn the_report_names_what_the_local_answer_leaves_out() {
+        let (_, report) = built(&snapshot(BOTH, "dns IN A 192.168.1.2\n"));
+        assert_eq!(report.sets, ["192.168.1.2".parse::<IpAddr>().unwrap()]);
+        assert_eq!(report.problems.len(), 1, "{:?}", report.problems);
+        assert!(
+            report.problems[0].contains("DoT records of 192.168.1.3"),
+            "{:?}",
+            report.problems
+        );
+
+        for (lines, says) in [
+            ("", "with no address"),
+            (
+                "dns IN A 192.168.1.2\ndns IN A 192.168.1.3\n",
+                "192.168.1.2, 192.168.1.3",
+            ),
+            (
+                "dns IN A 192.168.1.9\n",
+                "no encrypted listener is on 192.168.1.9",
+            ),
+        ] {
+            let (designation, report) = built(&snapshot(BOTH, lines));
+            assert!(designation.is_none());
+            assert!(report.sets.is_empty());
+            assert!(
+                report.problems[0].contains(says),
+                "{lines:?}: {:?}",
+                report.problems
+            );
+            assert_eq!(
+                report.problems.len(),
+                3,
+                "both sets are named as left out: {lines:?}"
+            );
+        }
+    }
+
+    /// A path that gives no DoH record is named, and the DoT record stays.
+    #[test]
+    fn the_report_names_a_path_with_no_doh_record() {
+        let (designation, report) = built(&snapshot(
+            "listen = [\"192.168.1.2:53\"]\ntls_listen = [\"192.168.1.2:853\"]\n\
+             https_listen = [\"192.168.1.2:443\"]\nhttp_path = \"/%64ns-query\"\n\
+             tls_server_name = \"dns.home.arpa\"",
+            "dns IN A 192.168.1.2\n",
+        ));
+        assert!(designation.is_some());
+        assert_eq!(report.problems.len(), 1);
+        assert!(
+            report.problems[0].contains("/%64ns-query"),
+            "{:?}",
+            report.problems
+        );
+    }
+
+    /// No name, or advertising off, gives an empty report, which the health route leaves out.
+    #[test]
+    fn no_name_gives_an_empty_report() {
+        let (_, report) = built(&snapshot("listen = [\"192.168.1.2:53\"]", ""));
+        assert_eq!(report, DiscoveryReport::default());
     }
 }

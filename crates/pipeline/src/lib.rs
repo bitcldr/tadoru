@@ -3440,6 +3440,7 @@ impl DnsService {
         if records.is_empty() {
             return None;
         }
+        counter!(telemetry::DESIGNATION_ANSWERS, "transport" => ctx.transport.label()).increment(1);
         let mut answer = Answer::code(Rcode::NOERROR);
         answer.records = records;
         answer.additionals = vec![set.additional().clone()];
@@ -10475,6 +10476,30 @@ mod tests {
         assert_nodata(
             &Message::parse(&out).unwrap(),
             "a client in proxy_protocol_from",
+        );
+    }
+
+    /// `dns_designation_answers_total` counts the answers that name the endpoints, by transport,
+    /// and not the NODATA of the zone.
+    #[test]
+    fn the_counter_counts_the_answers_that_name_endpoints() {
+        let tally = browsing::Tally::default();
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .expect("a runtime");
+        metrics::with_local_recorder(&tally, || {
+            runtime.block_on(async {
+                let service = designating(service());
+                let svcb = query_for(DESIGNATION, RecordType::SVCB);
+                assert_eq!(answer_from(&service, &svcb).await.answers.len(), 2);
+                let a = query_for(DESIGNATION, RecordType::A);
+                assert!(answer_from(&service, &a).await.answers.is_empty());
+            });
+        });
+        assert_eq!(
+            tally.of(telemetry::DESIGNATION_ANSWERS, Some(("transport", "udp"))),
+            1
         );
     }
 
