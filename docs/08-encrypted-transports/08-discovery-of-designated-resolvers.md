@@ -484,7 +484,7 @@ apply, and the client does not upgrade. That is harmless, and nothing here detec
       keys out of order, and a length past the end are each refused.
 - [x] The fuzz target `svcb_parse`, with seeds from the test vectors. It runs under `cargo test`
       through `crates/dns-proto/tests/regressions.rs`, and `AGENTS.md` lists it.
-- [ ] `Shape::Empty` in `zone`. A test holds NODATA for every type at three names under the apex,
+- [x] `Shape::Empty` in `zone`. A test holds NODATA for every type at three names under the apex,
       and the SOA at the apex.
 - [ ] `resolver.arpa` in `served::special()`, with `SERVED_ZONES` at `33 + 64 + 7`. The tests
       `zones_are_the_registry` and `the_count_is_the_list` follow.
