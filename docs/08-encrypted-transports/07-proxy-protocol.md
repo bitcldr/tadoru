@@ -652,7 +652,7 @@ judged as itself.
       order of selection behind a load balancer.
       `manual/troubleshooting.md` gains the case of a listed address that gets no answer, such as
       `dig @127.0.0.1` with a local load balancer.
-- [ ] `docs/00-project/03-rfc-index.md`: the PROXY protocol row moves to `partial` with the TCP
+- [x] `docs/00-project/03-rfc-index.md`: the PROXY protocol row moves to `partial` with the TCP
       path, and to `done` with UDP and TLS. Its link moves to the current text in the HAProxy
       repository.
 - [ ] The live check: HAProxy in TCP mode with `send-proxy-v2` relays port 853 to `tls_listen`. A
