@@ -3153,6 +3153,11 @@ pub struct Query {
     /// Absent for a row written with `store_clients` off, and for a row an older build wrote.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub client_name: Option<String>,
+    /// The machine that relayed the query, where a load balancer or a proxy named the client in
+    /// `client`. Absent for a query that came from its client, for a row written with
+    /// `store_clients` off, and for a row an older build wrote.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub via: Option<String>,
     /// Absent for a row written with `store_names` off.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub name: Option<String>,
@@ -3316,6 +3321,7 @@ async fn queries(
                     at: row.at,
                     client: row.client.map(|address| address.to_string()),
                     client_name: row.client_name,
+                    via: row.via.map(|address| address.to_string()),
                     name: row.name,
                     qtype: row.qtype,
                     rcode: row.rcode,
@@ -8265,6 +8271,7 @@ mod tests {
             rows.iter().all(|row| row["client_name"] == "kids-tablet"),
             "{body}"
         );
+        assert!(rows.iter().all(|row| row["via"] == "10.0.0.5"), "{body}");
         drop(writer);
     }
 
@@ -8295,6 +8302,7 @@ mod tests {
         assert!(rows.iter().all(|row| row.get("client").is_none()), "{body}");
         // Both columns of the one fact, because a row that kept `kids-tablet` still says
         // which machine asked.
+        assert!(rows.iter().all(|row| row.get("via").is_none()), "{body}");
         assert!(
             rows.iter().all(|row| row.get("client_name").is_none()),
             "{body}"

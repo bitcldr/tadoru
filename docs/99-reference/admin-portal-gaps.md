@@ -66,7 +66,7 @@ With the deployment shape of the next section, a portal can already do these thi
   and the rows of `/api/queries`.
 - Clear the names, or the client addresses, of query log rows already written, with
   `POST /api/queries/redact`. Clearing names also clears `block_rule`, `block_name` and `chain`.
-  Clearing clients also clears `client_name` and `block_group`.
+  Clearing clients also clears `client_name`, `via` and `block_group`.
 - Show the blocklist sources, refresh one, accept content that the gate held back, and turn
   blocking off for a time.
 - Show each client's name and group, and the counts of each group, from `GET /api/clients`.

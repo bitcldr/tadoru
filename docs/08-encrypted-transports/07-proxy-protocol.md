@@ -494,6 +494,13 @@ counts `client` today:
 - `carrying(Column::Client)`, which counts the old rows that still name a client
 - `redact_column` for `Column::Client`, which clears the old rows
 
+The row builder fills `via` from `QueryContext::client`, wherever `claimed_address` holds a
+claim. So the HTTP header of feature 02 fills it too, because it is the same claim. A request on
+`doh.sock` is the exception: its peer has no address, and `client` holds a placeholder, so its
+row has no `via`. The API
+answers `via` beside `client`, and `manual/query-log.md` names it in the same commit as the
+column, as the manual rule asks.
+
 ### Metrics
 
 - `dns_proxy_headers_total`, a counter, with a `version` label: `1` or `2`, and `local` for a
@@ -631,14 +638,14 @@ judged as itself.
       `http_trust` is refused at its 21st connection. One IPv4 client named in either form gets
       one client through the HTTP header and through the PROXY header. Every listener then reads
       the header, so the refusal of a non-empty `proxy_protocol_from` in `node_refusals` goes.
-- [ ] The `via` column of the query log, as a migration, on each path of "The query log". Tests:
+- [x] The `via` column of the query log, as a migration, on each path of "The query log". Tests:
       a row with and without a header. A database from before the migration opens. A row queued
       before `store_clients` turns off reaches the disk with no `via`. A row whose only client
       column is `via` counts in `carrying` and is cleared by the redaction.
 - [ ] The two metrics, with a test that reads each label once.
 - [ ] Manual pages. `manual/encrypted-dns.md` gains a section on a load balancer in front, with an
       HAProxy example for TCP and TLS (needs the page from file 01). `manual/clients.md` gains the
-      order of selection behind a load balancer. `manual/query-log.md` gains `via`.
+      order of selection behind a load balancer.
       `manual/troubleshooting.md` gains the case of a listed address that gets no answer, such as
       `dig @127.0.0.1` with a local load balancer.
 - [ ] `docs/00-project/03-rfc-index.md`: the PROXY protocol row moves to `partial` with the TCP
