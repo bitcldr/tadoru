@@ -399,6 +399,15 @@ pub enum Shape {
     /// because section 3 of that document makes the apex its own exception: "with the obvious exception
     /// of queries for the zone name itself".
     Nothing,
+    /// Every name under the apex exists and holds no record.
+    ///
+    /// `resolver.arpa` is this shape. [RFC 9462](https://datatracker.ietf.org/doc/html/rfc9462)
+    /// section 6.4 asks for NODATA for every type at every name under it. An NXDOMAIN at
+    /// `_dns.resolver.arpa` tells a client that the name does not exist, and its later SVCB query
+    /// then has a negative answer in the cache of the client. The apex answers its own SOA and NS
+    /// records, as the reverse zones of RFC 6303 do
+    /// (`08-encrypted-transports/08-discovery-of-designated-resolvers.md`).
+    Empty,
 }
 
 /// The reserved name this apex sits inside, where a zone of an operator's own cannot take it.
@@ -949,6 +958,9 @@ impl Zone {
             // `example.com` with the loopback addresses of `localhost`.
             if self.shape == Shape::Addresses && name.is_subdomain_of(&self.apex) {
                 return self.addresses_under(name, rtype);
+            }
+            if self.shape == Shape::Empty && name.is_subdomain_of(&self.apex) {
+                return Found::NoData;
             }
             if self.empty.contains(key) {
                 return Found::NoData;
@@ -2326,6 +2338,58 @@ files   IN CNAME nas
                 zone.look_up(&name(outside), RecordType::A),
                 Found::Missing,
                 "{outside} is not under localhost"
+            );
+        }
+    }
+
+    /// A zone of [`Shape::Empty`] answers NODATA for every type at every name under its apex, and
+    /// its own records at the apex. A name outside the apex is not its name.
+    #[test]
+    fn an_empty_zone_answers_nodata_under_its_apex() {
+        let mut zone = Zone::read(
+            id("served-resolver-arpa"),
+            name("resolver.arpa"),
+            "$TTL 3600\n@ IN SOA @ nobody.invalid. 1 3600 600 604800 3600\n@ IN NS @\n",
+        )
+        .expect("an empty zone");
+        zone.shape = Shape::Empty;
+        for under in [
+            "_dns.resolver.arpa",
+            "foo.resolver.arpa",
+            "a.b.resolver.arpa",
+        ] {
+            for rtype in [
+                RecordType::SVCB,
+                RecordType::A,
+                RecordType::AAAA,
+                RecordType::SOA,
+                RecordType::TXT,
+                RecordType::ANY,
+            ] {
+                assert_eq!(
+                    zone.look_up(&name(under), rtype),
+                    Found::NoData,
+                    "{under} {rtype}"
+                );
+            }
+        }
+        assert!(matches!(
+            zone.look_up(&name("resolver.arpa"), RecordType::SOA),
+            Found::Data([record]) if record.record_type() == RecordType::SOA
+        ));
+        assert!(matches!(
+            zone.look_up(&name("resolver.arpa"), RecordType::NS),
+            Found::Data([_])
+        ));
+        assert_eq!(
+            zone.look_up(&name("resolver.arpa"), RecordType::A),
+            Found::NoData
+        );
+        for outside in ["example.com", "resolver.arpa.example.com"] {
+            assert_eq!(
+                zone.look_up(&name(outside), RecordType::A),
+                Found::Missing,
+                "{outside} is not under resolver.arpa"
             );
         }
     }
