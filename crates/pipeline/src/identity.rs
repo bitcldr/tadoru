@@ -52,7 +52,8 @@ impl AnswerIdentity {
     /// client groups and clients run on each answer as a query arrives, because the cache is
     /// policy-neutral (ADR-015); local zones answer before the cache is read (ADR-004); and nothing
     /// stored depends on the log settings, on `recursion`, which says who may ask, or on
-    /// `proxy_protocol_from`, which says who names the client. The negative
+    /// `proxy_protocol_from`, which says who names the client. The designation is built into each
+    /// answer at `_dns.resolver.arpa` as the query arrives, and the cache never holds it. The negative
     /// trust anchors are left out because the flushes do the work: each start, end and change of
     /// an entry flushes its tree, and the snapshot load drops that tree. Moving the generation
     /// empties the whole cache for one name (`07-dnssec-validation/04-trust-anchors.md`).
@@ -83,6 +84,7 @@ impl AnswerIdentity {
             proxy_protocol_from: _,
             http_trust: _,
             http_client_header: _,
+            designation: _,
         } = settings;
         let upstreams = forwarding
             .upstreams
