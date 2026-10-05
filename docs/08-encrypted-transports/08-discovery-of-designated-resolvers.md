@@ -494,7 +494,7 @@ apply, and the client does not upgrade. That is harmless, and nothing here detec
       `cross_file.rs`, but the refusal needs no zones, and in `server.rs` it comes from
       `tadoru config validate server.toml` too. A test for each refusal, and a test that a forward
       for `arpa` is accepted.
-- [ ] `Policy::route` sends every name under `resolver.arpa` to the built-in zone, ahead of the
+- [x] `Policy::route` sends every name under `resolver.arpa` to the built-in zone, ahead of the
       forwards. A test with a `[[forward]]` for `arpa` to a counting upstream holds that the
       upstream hears nothing.
 - [ ] `node.toml` reads `tls_server_name` and `advertise_encrypted`, with the refusals of the host
