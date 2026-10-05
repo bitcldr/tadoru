@@ -220,6 +220,51 @@ async fn pebble_issues_with_both_challenges() {
         );
     }
 
+    // A rotation of the account key, then an order with the new key. The second order finds the
+    // same account, so the authority took the key change.
+    let dir = tempfile::tempdir().unwrap();
+    let store = Store::new(dir.path());
+    let run = Run {
+        client: &client,
+        store: &store,
+        sinks: &sinks,
+    };
+    let plan = Plan {
+        directory: directory.clone(),
+        names: vec![String::from("rotate.tadoru.test")],
+        contact: Vec::new(),
+        challenge: ChallengeKind::Http01,
+        replaces: None,
+    };
+    let first = run.order(1, plan.clone()).await;
+    assert!(matches!(first, Ok(Outcome::Served { .. })), "{first:?}");
+    let before = store.account(&directory).unwrap().unwrap();
+    let rotated = acme::rotate::rotate(&client, &store, &directory)
+        .await
+        .unwrap();
+    let account = before.record.unwrap().account;
+    assert_eq!(
+        rotated,
+        acme::rotate::Rotated::Rotated {
+            account: account.clone()
+        }
+    );
+    let after = store.account(&directory).unwrap().unwrap();
+    assert_ne!(after.key, before.key);
+    let second = run.order(1, plan).await;
+    assert!(matches!(second, Ok(Outcome::Served { .. })), "{second:?}");
+    assert_eq!(
+        store
+            .account(&directory)
+            .unwrap()
+            .unwrap()
+            .record
+            .unwrap()
+            .account,
+        account,
+        "the new key found another account"
+    );
+
     // The authority reached both responders, and no HTTP-01 token outlived its order.
     let paths = http_paths.lock().unwrap().clone();
     assert!(
