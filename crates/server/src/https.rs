@@ -1772,6 +1772,48 @@ mod tests {
         assert_eq!(slots.available_permits(), 1, "the permit came back");
     }
 
+    /// The gate is the one point of admission. Streams 1 and 3 pause in their bodies with the
+    /// header of the policy, and a revision changes `http_client_header`. Stream 5 opens after it,
+    /// with the new header. Stream 1 gets a reset, which closes the gate. Stream 5 then reaches
+    /// `handle` with a claim the policy trusts, and gets a reset too. A second revision restores
+    /// the old header during the drain, and stream 3, whose claim it trusts again, still gets a
+    /// reset. The listener reads the gate before `handle`, and refuses these streams there first;
+    /// the refusal of `admit` behind it is held by the tests of the pipeline.
+    #[tokio::test]
+    async fn the_gate_refuses_every_stream_after_the_close() {
+        let service = service();
+        let (client, http) = serve_trusting(service.clone(), &["127.0.0.1"], false);
+        let mut peer = RawPeer::open(client).await.acking();
+        let old = [("x-forwarded-for", "192.0.2.9")];
+        peer.send(&paused_post(1, &old)).await;
+        peer.send(&paused_post(3, &old)).await;
+        tokio::time::sleep(Duration::from_millis(100)).await;
+        revise(&service, &http, |settings| {
+            settings.http_client_header = Box::from("X-Real-IP");
+        });
+        peer.send(&paused_post(5, &[("x-real-ip", "192.0.2.9")]))
+            .await;
+        tokio::time::sleep(Duration::from_millis(100)).await;
+
+        peer.send(&the_body(1)).await;
+        assert_eq!(outcome(&mut peer, 1).await, Got::Refused, "the old header");
+        peer.send(&the_body(5)).await;
+        assert_eq!(
+            outcome(&mut peer, 5).await,
+            Got::Refused,
+            "the gate admitted"
+        );
+        revise(&service, &http, |settings| {
+            settings.http_client_header = Box::from("X-Forwarded-For");
+        });
+        peer.send(&the_body(3)).await;
+        assert_eq!(
+            outcome(&mut peer, 3).await,
+            Got::Refused,
+            "the gate opened again"
+        );
+    }
+
     /// A peer that reads every answer and never acknowledges the shutdown PING is dropped at the
     /// bound, 10 seconds after the idle shutdown started, and the connection's permit returns.
     #[tokio::test(start_paused = true)]
