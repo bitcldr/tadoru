@@ -331,7 +331,9 @@ because the file mode of the socket decides who can open it.
 The proxy names the client in the header `X-Forwarded-For`. The server reads the last address in
 that header, because the proxy appends the address it saw there. The client in that header is the
 client for `encrypted_allow_recursion`, for the rate limits and for the query log. A request from
-a trusted proxy without that header gets 400, so a proxy set up wrong shows at once. If your proxy
+a trusted proxy without that header gets 400, so a proxy set up wrong shows at once. On `https_listen`
+and `http_listen`, a proxy you remove from `http_trust` loses each open connection at its next
+request. Its new connections then count against the connection limit of one client. If your proxy
 sends another header, such as `X-Real-IP`, name it in `http_client_header`.
 
 #### Caddy
