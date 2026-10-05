@@ -324,6 +324,12 @@ pub fn validate_meta(raw: &raw::Zone, meta: &Path) -> Result<Name<'static>, Conf
                 "Every name under it answers the loopback address, so the whole subtree stays \
                  here. Use another name for the machine"
             }
+            // RFC 9462 section 6.4: the answer under this name describes this server, and every
+            // other name under it answers NODATA.
+            "resolver.arpa" => {
+                "A client asks there for the encrypted endpoints of this server, and the server \
+                 builds that answer from its own listeners"
+            }
             // RFC 7686 section 2 item 6: an operator must not configure a server as authoritative
             // for this name, and item 5 says such a server answers that the name does not exist.
             _ => {
@@ -768,6 +774,29 @@ mod tests {
         // `local` is not refused, because RFC 6762 offers the override a zone there is.
         let raw = raw::Zone {
             name: Some(String::from("printer.local")),
+            kind: None,
+        };
+        assert!(validate_meta(&raw, Path::new(META)).is_ok());
+    }
+
+    /// A zone at `resolver.arpa` or under it is refused, in any case.
+    #[test]
+    fn a_zone_at_resolver_arpa_is_refused() {
+        for text in ["resolver.arpa", "_dns.resolver.arpa", "Resolver.ARPA"] {
+            let raw = raw::Zone {
+                name: Some(String::from(text)),
+                kind: None,
+            };
+            let refused =
+                validate_meta(&raw, Path::new(META)).expect_err("resolver.arpa is not a zone");
+            assert_eq!(refused.setting.as_deref(), Some("name"), "{text}");
+            let said = refused.to_string();
+            assert!(said.contains("resolver.arpa"), "{said}");
+            assert!(said.contains("encrypted endpoints"), "{said}");
+        }
+        // The rest of `arpa` is not reserved.
+        let raw = raw::Zone {
+            name: Some(String::from("other.arpa")),
             kind: None,
         };
         assert!(validate_meta(&raw, Path::new(META)).is_ok());

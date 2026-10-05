@@ -192,7 +192,8 @@ client that asks, and a compiled zone knows neither.
 
 An operator cannot take the name over. `reserved_apex` gains `resolver.arpa`, so a zone at it or
 under it is refused. A `[[forward]]` at it or under it is refused as well, with section 6.1 as the
-reason. A forward for a wider suffix, such as `arpa`, is still allowed. But `resolver.arpa` beats
+reason. That refusal sits in `Server::NOT_FORWARDED` beside `localhost` and `invalid`, because it
+reads `server.toml` alone. A forward for a wider suffix, such as `arpa`, is still allowed. But `resolver.arpa` beats
 it, because `Policy::route` checks this one name before the forwards. That is the shape of the
 `ds_goes_upstream` rule at the top of `route` today.
 
@@ -488,9 +489,11 @@ apply, and the client does not upgrade. That is harmless, and nothing here detec
       and the SOA at the apex.
 - [x] `resolver.arpa` in `served::special()`, with `SERVED_ZONES` at `33 + 64 + 7`. The tests
       `zones_are_the_registry` and `the_count_is_the_list` follow.
-- [ ] `reserved_apex` holds `resolver.arpa`. A `[[forward]]` at or under it is refused in
-      `crates/config/src/cross_file.rs`. A test for each refusal, and a test that a forward for
-      `arpa` is accepted.
+- [x] `reserved_apex` holds `resolver.arpa`. A `[[forward]]` at or under it is refused in
+      `crates/config/src/server.rs`, as `Server::NOT_FORWARDED` refuses `localhost`. The plan said
+      `cross_file.rs`, but the refusal needs no zones, and in `server.rs` it comes from
+      `tadoru config validate server.toml` too. A test for each refusal, and a test that a forward
+      for `arpa` is accepted.
 - [ ] `Policy::route` sends every name under `resolver.arpa` to the built-in zone, ahead of the
       forwards. A test with a `[[forward]]` for `arpa` to a counting upstream holds that the
       upstream hears nothing.
