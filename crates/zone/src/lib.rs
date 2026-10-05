@@ -290,7 +290,7 @@ pub enum ZoneError {
 
     /// A zone of an operator's own at a reserved name, or under one.
     ///
-    /// `localhost` and `onion`, which [`reserved_apex`] names and explains. A zone that replaced
+    /// `localhost`, `onion` and `resolver.arpa`, which [`reserved_apex`] names and explains. A zone that replaced
     /// `localhost` would have to answer every name under it in both address families, and a file
     /// cannot promise that: a zone with one A record answers NODATA for AAAA, and a zone with one
     /// name answers NXDOMAIN for the next one. A zone at `onion` is a thing RFC 7686 says an
@@ -412,9 +412,12 @@ pub enum Shape {
 
 /// The reserved name this apex sits inside, where a zone of an operator's own cannot take it.
 ///
-/// Two names. `localhost`, because every program on every client reads it as the machine it runs on.
-/// And `onion`, because RFC 7686 section 2 item 6 says an operator must not configure a server as
-/// authoritative for it, and item 5 says such a server must answer NXDOMAIN.
+/// Three names. `localhost`, because every program on every client reads it as the machine it runs
+/// on. `onion`, because RFC 7686 section 2 item 6 says an operator must not configure a server as
+/// authoritative for it, and item 5 says such a server must answer NXDOMAIN. And `resolver.arpa`,
+/// because its answer describes the listeners of this server, and RFC 9462 section 6.4 asks for
+/// NODATA under it. A zone there could only answer something else
+/// (`08-encrypted-transports/08-discovery-of-designated-resolvers.md`).
 ///
 /// `local` is not here. RFC 6762 section 22.1 item 5 says a server should not answer for it by
 /// default and may offer an override, so a zone an operator writes is that override.
@@ -424,7 +427,7 @@ pub enum Shape {
 /// pointing that suffix at a resolver that speaks Tor is the adaptation
 /// (`04-blocking-and-first-deploy/12-reverse-forwarding.md`).
 pub fn reserved_apex(name: &Name<'_>) -> Option<&'static str> {
-    ["localhost", "onion"]
+    ["localhost", "onion", "resolver.arpa"]
         .into_iter()
         .find(|reserved| Name::from_text(reserved).is_some_and(|held| name.is_subdomain_of(&held)))
 }

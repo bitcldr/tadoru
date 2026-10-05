@@ -506,15 +506,16 @@ impl Server {
 
     /// The names a `[[forward]]` cannot cover, with the reason each one gives.
     ///
-    /// Both are special names of RFC 6761 that this server answers itself whatever `local_zones`
-    /// says, and a forward would beat those answers. `localhost` has to answer a loopback
+    /// Each is a special name that this server answers itself whatever `local_zones` says, and a
+    /// forward would beat those answers. `localhost` has to answer a loopback
     /// address, because a program that connects to it connects to this machine (RFC 6761
     /// section 6.3). A user can assume that a name under `invalid` answers NXDOMAIN (RFC 6761
-    /// section 6.4), and a resolver that answered otherwise would break the assumption.
+    /// section 6.4), and a resolver that answered otherwise would break the assumption. The answer
+    /// under `resolver.arpa` describes this server (RFC 9462 section 6.1).
     ///
     /// `test` is not here. RFC 6761 section 6.2 lets an administrator configure that name
     /// otherwise, and a `[[forward]]` for it is how they do so.
-    const NOT_FORWARDED: [(&'static str, &'static str); 2] = [
+    const NOT_FORWARDED: [(&'static str, &'static str); 3] = [
         (
             "localhost",
             "Every name there answers a loopback address, because a program that connects to one \
@@ -524,6 +525,14 @@ impl Server {
             "invalid",
             "Every name there answers NXDOMAIN, which is what a program that reads one is allowed \
              to assume",
+        ),
+        // RFC 9462 section 6.1 asks a forwarder not to send these names on. The upstream answers
+        // with its own endpoints, and a client finds no address of this server in its certificate
+        // (`08-encrypted-transports/08-discovery-of-designated-resolvers.md`).
+        (
+            "resolver.arpa",
+            "A client asks there for the encrypted endpoints of this server, and a forward would \
+             answer with those of another server",
         ),
     ];
 
@@ -3029,7 +3038,7 @@ mod tests {
     /// RFC 6761 section 6.2 lets an administrator configure `test` otherwise, and a `[[forward]]`
     /// for it is how they do so. Sections 6.3 and 6.4 leave no such room for the other two.
     #[test]
-    fn the_test_name_can_be_forwarded_and_the_other_two_cannot() {
+    fn the_test_name_can_be_forwarded_and_the_reserved_ones_cannot() {
         let server = parse("[[forward]]\nsuffix = \"test\"\nto = [\"10.0.0.1\"]\n").unwrap();
         assert_eq!(server.forwards().len(), 1);
         for reserved in Server::NOT_FORWARDED.map(|(name, _)| name) {
@@ -3038,7 +3047,28 @@ mod tests {
         }
     }
 
-    /// Both reserved names are names this build reads.
+    /// A forward at `resolver.arpa` or under it is refused in any case, and one for the wider
+    /// `arpa` is accepted, because `resolver.arpa` still wins over it on the query path.
+    #[test]
+    fn a_forward_under_resolver_arpa_is_refused_and_one_for_arpa_is_not() {
+        for suffix in ["resolver.arpa", "_dns.resolver.arpa", "Resolver.ARPA"] {
+            let text = format!("[[forward]]\nsuffix = \"{suffix}\"\nto = [\"10.0.0.1\"]\n");
+            let refused = parse(&text).expect_err("resolver.arpa stays here");
+            assert_eq!(
+                refused.setting.as_deref(),
+                Some("forward[0].suffix"),
+                "{suffix}"
+            );
+            assert!(
+                refused.to_string().contains("encrypted endpoints"),
+                "{refused}"
+            );
+        }
+        let server = parse("[[forward]]\nsuffix = \"arpa\"\nto = [\"10.0.0.1\"]\n").unwrap();
+        assert_eq!(server.forwards().len(), 1);
+    }
+
+    /// Every reserved name is a name this build reads.
     ///
     /// [`suffix_of`] skips a literal it cannot parse, so a typo in that table would drop the
     /// refusal instead of failing. This is the test that holds the table to real names.

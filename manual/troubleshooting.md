@@ -170,6 +170,10 @@ Loopback addresses in the file do not make it allowed. Every name under `localho
 AAAA, and a zone with one name answers nothing for the next one. `localhost` means the computer that
 asks, to every program on every client, and a zone that says otherwise breaks them quietly.
 
+A zone for `resolver.arpa`, or for any name under it, is refused the same way. A client asks there
+for the encrypted endpoints of this server, and the server builds that answer from its own
+listeners.
+
 A zone for `onion` is refused the same way, and for a different reason. Tor resolves those names, and
 a server that answers them itself takes a name out of Tor's hands. A `[[forward]]` is how you reach a
 resolver that speaks it. This server still answers `onion` names. The answer is always
@@ -189,7 +193,7 @@ An entry has no name of its own, so `forward[1]` is the second `[[forward]]` in 
 tadoru: ./data/config/server.toml, setting forward[0].suffix: is localhost or a name under it, and this server answers those itself. Every name there answers a loopback address, because a program that connects to one connects to this machine
 ```
 
-Eight refusals come from `server.toml` alone, so `tadoru config validate` reports them:
+Nine refusals come from `server.toml` alone, so `tadoru config validate` reports them:
 
 | The refusal says                      | What to change                                                         |
 | ------------------------------------- | ---------------------------------------------------------------------- |
@@ -197,6 +201,7 @@ Eight refusals come from `server.toml` alone, so `tadoru config validate` report
 | `is the root`                         | Use `forwarders` for every name, which is the list that means that     |
 | `is localhost or a name under it`     | Another suffix. This server answers `localhost` itself                 |
 | `is invalid or a name under it`       | Another suffix. Every name there answers that it does not exist        |
+| `is resolver.arpa or a name under it` | Delete the entry. This server answers what its own encrypted endpoints are, and a forward for `arpa` still leaves `resolver.arpa` here |
 | `already sends that suffix somewhere` | Delete one of the two entries with the same suffix                     |
 | `holds no address`                    | Write an address in `to`, or delete the entry                          |
 | `holds a control character`           | The note. Write one line of plain text                                 |
