@@ -361,6 +361,9 @@ Review was right that the layout and the first version of this file disagreed.
 - [x] Copy the active generation and the configuration files. Zone masters and
       journals arrive with the zone engine in phase 09. The walk that copies a
       directory takes them without a change once they exist.
+      `09-authoritative-zones/05-dynamic-updates.md` adds one rule: the backup copies `control.sqlite`
+      first, then the generation, then the journals. A journal only grows, so the ledger never names a
+      transaction that the copied journal lacks. Steps 2 and 3 above run in the other order today.
 - [x] SQLite online backup for `control` and `auth`. `telemetry` goes in on request,
       and `leases` joins the list with the engine that writes it in phase 13.
 - [x] Encrypt the secrets with a passphrase, argon2id and XChaCha20-Poly1305. A

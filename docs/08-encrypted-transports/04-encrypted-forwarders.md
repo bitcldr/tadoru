@@ -863,7 +863,8 @@ The `protocol` label of the existing upstream metrics now also reads `tls`, `htt
       its cell, `tls`, `https` or `quic`, and `dns_upstream_failures_total` counted nothing. The
       `upstream` column of the query log stays empty, as `manual/query-log.md` already says.
 - [ ] Encrypted destinations in `[[forward]]` (needs `tadoru_core::Forward` to hold a
-      `Forwarder`, which this file does not change).
+      `Forwarder`, which this file does not change). `09-authoritative-zones/07-zone-types.md` makes
+      that change (ADR-072).
 
 ## Testing
 

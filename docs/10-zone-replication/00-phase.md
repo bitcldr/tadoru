@@ -30,7 +30,7 @@ external servers (ADR-007).
    name, an algorithm and a shared secret, and the key set belongs to the server rather
    than to one zone. Any signed request is authenticated whatever it asks for, and the
    answer to a signed request is signed back. A zone names the keys allowed to transfer
-   it. As a secondary, this server signs its own transfer and NOTIFY requests with the key
+   it, and the keys allowed to update it, which phase 09 left to this feature. As a secondary, this server signs its own transfer and NOTIFY requests with the key
    its zone definition names.
 5. `05-xfr-over-tls-quic.md` - RFC 9103 (XoT), RFC 9250 usage for transfers.
 6. `06-catalog-zones.md` - RFC 9432, membership, per-member overrides.
@@ -63,5 +63,17 @@ external servers (ADR-007).
   project has no other use for.
 - TSIG covers any query, not transfers alone. A signed request for an ordinary name is
   authenticated the same way, because the signature is about the message rather than about
-  what it asks for. Phase 09 uses that for RFC 2136: a zone names the keys allowed to
-  update it, down to a name and a record type.
+  what it asks for. Phase 09 accepts updates by address alone (ADR-071). This phase adds
+  update rules by key name in `zone.toml`: a zone names the keys allowed to update it, down to a
+  name and a record type.
+- A zone that holds an ANAME is not transferred (ADR-068). A transfer gives a secondary the ANAME,
+  which it cannot read, or a flattened set that changes without a new serial. This phase can lift
+  the refusal with a design of its own.
+- The journal of phase 09 is the source of an incremental transfer. Its transactions carry the
+  serial before and after each change (ADR-070). A thaw records no records, so a secondary whose
+  serial is older than a thaw gets a full transfer (`09-authoritative-zones/06-freeze-thaw.md`).
+- A zone that a secondary transfers refuses a hand edit that changes records and keeps the serial.
+  Phase 09 only warns, because nothing reads the serial of its zones
+  (`09-authoritative-zones/06-freeze-thaw.md`). The rollback of a static zone keeps the serial of
+  the old file. This phase decides the serial of such a rollback for a zone that a secondary
+  transfers (`09-authoritative-zones/05-dynamic-updates.md`).

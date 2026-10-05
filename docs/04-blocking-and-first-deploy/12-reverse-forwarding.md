@@ -69,6 +69,11 @@ kinds of zone are separate classes, and the lookup asks them in turn.
 An operator's zone and a forwarder for the **same apex** is a refused revision, and the message names
 both. Two answers for one name is a mistake somebody makes once.
 
+ADR-067 narrows the next rule. A forwarder at or below a cut of an operator's zone is allowed, and it
+answers the clients that have recursion. A client with recursion below a cut with no forwarder gets
+the answer of the ordinary route. Every other client gets the referral of the cut
+(`09-authoritative-zones/01-zone-lookup.md`).
+
 A forwarder for a name **inside** an operator's zone is refused as well, and for a different reason.
 A zone holds every name below its apex until something delegates part of it away, and this build has
 no delegations (`10-local-zone-lite.md`). So a forwarder for `iot.home.arpa` under a zone for
