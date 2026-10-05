@@ -70,22 +70,32 @@ pub struct QueryContext {
 }
 
 impl QueryContext {
-    /// The same, with the client a trusted proxy named.
+    /// The same, with the client that a trusted proxy or a load balancer named, or `None` where
+    /// no client rule can name that address.
+    ///
+    /// The field holds one form of each address. An IPv4 address written as IPv6
+    /// (`::ffff:192.0.2.1`) is kept as the IPv4 address, which is what the access list and the
+    /// client table hold. The deprecated compatible form, `::192.0.2.1`, is refused, because the
+    /// configuration refuses it in every list, so no rule could name the client
+    /// (`08-encrypted-transports/07-proxy-protocol.md`). `::` and `::1` mean themselves.
     #[must_use]
-    pub const fn with_client_address(mut self, address: std::net::IpAddr) -> Self {
+    pub fn with_client_address(mut self, address: std::net::IpAddr) -> Option<Self> {
+        let address = address.to_canonical();
+        if tadoru_core::ip_net::embeds_ipv4_address(address) {
+            return None;
+        }
         self.client_address = Some(address);
-        self
+        Some(self)
     }
 
-    /// The client a trusted proxy named, where one did. An IPv4 address written as IPv6
-    /// (`::ffff:192.0.2.1`) reads as the IPv4 address, so the access list and the client table,
-    /// which hold IPv4 ranges, match it. Converted here rather than when the field is set,
-    /// because the field is public and a caller can set it without the builder. Found by review.
-    pub const fn claimed_address(&self) -> Option<std::net::IpAddr> {
-        match self.client_address {
-            Some(address) => Some(address.to_canonical()),
-            None => None,
-        }
+    /// The client a trusted proxy named, where one did, in the form of
+    /// [`QueryContext::with_client_address`]. The field is public, so a caller can set it without
+    /// the builder: the mapped form is read as IPv4 here too, and the compatible form is read as
+    /// no claim, so the peer answers for it. Found by review.
+    pub fn claimed_address(&self) -> Option<std::net::IpAddr> {
+        self.client_address
+            .map(|address| address.to_canonical())
+            .filter(|address| !tadoru_core::ip_net::embeds_ipv4_address(*address))
     }
 
     /// The address this query is answered for: the client a trusted proxy named, or the sender.
@@ -18644,7 +18654,9 @@ mod tests {
         }
 
         fn claiming(client: &str) -> QueryContext {
-            from_proxy().with_client_address(client.parse().expect("an address"))
+            from_proxy()
+                .with_client_address(client.parse().expect("an address"))
+                .expect("a client address")
         }
 
         fn one(text: &str) -> tadoru_core::IpNet {
@@ -18689,7 +18701,8 @@ mod tests {
                 CLAIMED.parse::<std::net::IpAddr>().expect("an address")
             );
             let ctx = from_proxy()
-                .with_client_address("::ffff:198.51.100.7".parse().expect("an address"));
+                .with_client_address("::ffff:198.51.100.7".parse().expect("an address"))
+                .expect("a client address");
             assert_eq!(
                 ctx.client_ip(),
                 CLAIMED.parse::<std::net::IpAddr>().expect("an address")
@@ -18859,7 +18872,9 @@ mod tests {
         }
 
         fn claiming(client: &str) -> QueryContext {
-            from_balancer().with_client_address(client.parse().expect("an address"))
+            from_balancer()
+                .with_client_address(client.parse().expect("an address"))
+                .expect("a client address")
         }
 
         fn one(text: &str) -> tadoru_core::IpNet {
@@ -19005,6 +19020,83 @@ mod tests {
                     let rows = wait_for_rows(&telemetry.store, 1);
                     assert_eq!(rows[0].client_name.as_deref(), Some(want), "{transport:?}");
                 }
+            }
+        }
+
+        /// The setter keeps one form of each address: the mapped form becomes IPv4, and the
+        /// compatible form is refused. `::`, `::1` and a native IPv6 address stay as they are. A
+        /// compatible address set without the builder reads as no claim.
+        #[test]
+        fn the_setter_keeps_one_form_of_each_address() {
+            let set = |text: &str| {
+                from_balancer()
+                    .with_client_address(text.parse().expect("an address"))
+                    .map(|ctx| ctx.client_ip().to_string())
+            };
+            assert_eq!(set("::ffff:192.0.2.10").as_deref(), Some("192.0.2.10"));
+            assert_eq!(set("192.0.2.10").as_deref(), Some("192.0.2.10"));
+            assert_eq!(set("::192.0.2.10"), None);
+            for kept in ["::", "::1", "2001:db8::7"] {
+                assert_eq!(set(kept).as_deref(), Some(kept));
+            }
+            let direct = QueryContext {
+                client_address: Some("::192.0.2.10".parse().expect("an address")),
+                ..from_balancer()
+            };
+            assert_eq!(direct.claimed_address(), None);
+            assert_eq!(direct.client_ip().to_string(), BALANCER);
+        }
+
+        /// One IPv4 client, named as `192.0.2.10` or as `::ffff:192.0.2.10`, through the HTTP
+        /// header over DoH or a PROXY header over TCP, gets one access rule, one rate key and one
+        /// client. Every rule reads `client_ip`, and the holds of a failed walk read it too.
+        #[tokio::test]
+        async fn both_forms_of_one_client_are_one_client() {
+            let nas = named("nas.example.test");
+            let away = named("www.example.com");
+            for transport in [Transport::Https, Transport::Tcp] {
+                let dir = tempfile::tempdir().unwrap();
+                let telemetry = query_log(dir.path());
+                let service =
+                    service()
+                        .with_query_log(telemetry.log.clone())
+                        .built_with(Settings {
+                            recursion: tadoru_core::Recursion::of(vec![one("192.0.2.10/32")]),
+                            encrypted_recursion: tadoru_core::Recursion::of(vec![one(
+                                "192.0.2.10/32",
+                            )]),
+                            rates: tadoru_core::RateLimits::new(2, Vec::new()),
+                            clients: Arc::new(super::named("laptop", CLAIMED)),
+                            ..zoned_settings()
+                        });
+                let plain = QueryContext {
+                    transport,
+                    ..claiming(CLAIMED)
+                };
+                let mapped = QueryContext {
+                    transport,
+                    ..claiming("::ffff:192.0.2.10")
+                };
+                assert_eq!(plain.client_ip(), mapped.client_ip());
+                let (_, out) = ask(&service, &away, mapped).await;
+                assert_ne!(
+                    rcode(&out),
+                    Rcode::REFUSED,
+                    "the access list missed {transport:?}"
+                );
+                let _ = ask(&service, &nas, plain).await;
+                let (limited, _) = ask(&service, &nas, mapped).await;
+                assert_eq!(
+                    limited,
+                    Response::AnsweredThenClose,
+                    "the two forms counted apart over {transport:?}"
+                );
+                let rows = wait_for_rows(&telemetry.store, 2);
+                assert!(
+                    rows.iter()
+                        .all(|row| row.client_name.as_deref() == Some("laptop")),
+                    "a form read as another client over {transport:?}"
+                );
             }
         }
 
@@ -19960,7 +20052,8 @@ mod tests {
                 client: "203.0.113.1:40000".parse().expect("an address"),
                 ..context(Transport::Tcp)
             }
-            .with_client_address(claimed.parse().expect("an address"));
+            .with_client_address(claimed.parse().expect("an address"))
+            .expect("a client address");
             let outcome = service.handle(query, ctx, &mut out).await;
             assert_eq!(outcome, Response::Answered, "it answered nothing");
             Message::parse(&out)
@@ -20260,6 +20353,7 @@ mod tests {
                     ..context(Transport::Https)
                 }
                 .with_client_address(client.parse().expect("an address"))
+                .expect("a client address")
             };
             for (client, walks) in [("93.184.216.34", 1), ("93.184.1.1", 1), ("94.1.1.1", 2)] {
                 let mut out = Vec::new();
