@@ -42,5 +42,5 @@ state and the query log.
 One crate, `crates/config`, writes the configuration files. The API never writes a configuration file itself.
 A secret never lives in a configuration file.
 
-[install.md](install.md) says where each file lands. [backup.md](backup.md) says which files an
+[Install and run](install.md) says where each file lands. [Backup and restore](backup.md) says which files an
 archive holds.

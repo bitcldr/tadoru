@@ -84,7 +84,7 @@ curl -s --unix-socket ./data/run/api.sock http://localhost/api/health | jq .bloc
 its last pass and the numbers it was refused with. The same record is in
 `blocklists/attempts.toml` in the state root. It carries the checksum of the body that was refused
 where this server read the whole body, and a read that stopped at the size limit has none.
-[blocking.md](blocking.md) says which setting changes each of these numbers.
+[Blocking](blocking.md) says which setting changes each of these numbers.
 
 ## A client this server cannot name
 
@@ -176,9 +176,9 @@ resolver that speaks it. This server still answers `onion` names. The answer is 
 that the name is not there, which is what tells a program to ask Tor.
 
 Your own zone does take over the rest of what this server answers for itself: the reverse names of
-the private ranges, `test`, `invalid`, `home.arpa` and `local`. [configuration.md](configuration.md)
+the private ranges, `test`, `invalid`, `home.arpa` and `local`. [Configuration](configuration.md)
 has the `local_zones` setting that sends the reverse names upstream instead, and
-[zones.md](zones.md) lists what each of them answers until you write one.
+[Local Zones](zones.md) lists what each of them answers until you write one.
 
 ## A `[[forward]]` the server will not take
 
@@ -496,7 +496,7 @@ deliberate: a forward to the router exists to answer private addresses for the n
 handed out, and the check refuses exactly those.
 
 So a `[[forward]]` for a public suffix, pointed at a resolver you do not control, loses that check
-for every name in the suffix. Nothing in the answer says so. [configuration.md](configuration.md)
+for every name in the suffix. Nothing in the answer says so. [Configuration](configuration.md)
 says it beside the setting.
 
 ## Two rules that cannot both hold
@@ -539,7 +539,7 @@ tadoru config rollback 4
 
 The rollback reads revision 4 and checks it against its own record, so it never reads the
 damaged one. The second way out is a restore from a backup, which
-[backup.md](backup.md) covers. The third is to move the state root aside and start fresh,
+[Backup and restore](backup.md) covers. The third is to move the state root aside and start fresh,
 which loses the history and the accounts with it.
 
 ## A restore that did not finish
@@ -584,7 +584,7 @@ carries on, and `tadoru blocklist status` says what it did.
 
 Every failure a handler raises is a problem document, as `application/problem+json`. It
 carries a stable `type`, a `title` that is the same for every failure of that kind, and a
-`detail` about this one. [api.md](api.md) lists the answers each route gives.
+`detail` about this one. [API Reference](api.md) lists the answers each route gives.
 
 A body this server cannot read is a problem document too: one that is not JSON, one whose
 JSON the route cannot use, a missing content type, and a `PUT` body that is not text. Each
@@ -608,7 +608,7 @@ this needs the state root to itself. Stop the process that holds it, which is us
 Usually the server holds it. Another command line under the lock holds it the same way,
 such as an offline `config apply` in a script that is still running.
 
-[cli.md](cli.md) has the table of which command needs what.
+[The command line](cli.md) has the table of which command needs what.
 
 Nothing else is refused while the server runs. A `config` command that changes something
 asks the socket first, and sends the change to the server that answers. With no server
@@ -720,7 +720,7 @@ $ dig +tcp @192.0.2.53 example.com
 
 The default list is loopback and the private ranges. A client on a global address gets a
 refusal even on your own network. If your internet provider gives you IPv6, add your prefix
-to `allow_recursion` in `node.toml`, which [configuration.md](configuration.md) holds.
+to `allow_recursion` in `node.toml`, which [Configuration](configuration.md) holds.
 
 In the recursive mode the refusal looks the same. The list is read before any query leaves
 this server, so a refused client never costs a walk from the root.
@@ -782,12 +782,12 @@ If the answer is one you expect, name it in `rebind_allow` in `server.toml`. Use
 `question` in the log line, which is the name the server asked for. One name per entry, and a name
 under an entry is not covered by it. An allowed answer goes to the client that asked and is not
 cached, so each client that asks costs one query to the upstream. To turn the check off for every
-name, set `rebind_protection = false`. [configuration.md](configuration.md) holds all three
+name, set `rebind_protection = false`. [Configuration](configuration.md) holds all three
 settings.
 
 A name your own zone answers is never refused this way. A private address is the point of a name
 like `nas.home.arpa`. Write the name in a zone rather than allow it as an exception.
-[zones.md](zones.md) has the two files a zone needs. An alias in your zone that points outside is
+[Local Zones](zones.md) has the two files a zone needs. An alias in your zone that points outside is
 different. The server asks the upstream for the target, so the check reads that answer. `question` in the log
 line names the target rather than your own name.
 
@@ -843,11 +843,11 @@ The counter is the same: `dns_refused_total` with `reason="rebinding"`.
 Forwarding is off by default, so every name the server does not hold itself answers
 NXDOMAIN. That NXDOMAIN carries Extended DNS Error 20 (Not Authoritative), where the query sent
 an OPT record. Name some upstreams in `forwarders`, or set `resolution = "recurse"` to walk
-from the root. [configuration.md](configuration.md) shows both.
+from the root. [Configuration](configuration.md) shows both.
 
 To tell a resolution problem from a listener problem, ask for a name one of your zones holds.
 A zone answers with no upstream at all, so an answer there means the listener is fine.
-[zones.md](zones.md) has the two files a zone needs.
+[Local Zones](zones.md) has the two files a zone needs.
 
 ## A certificate of a forwarder that is refused
 
@@ -867,7 +867,7 @@ The reason at the end says what rustls refused:
 | The reason says                  | What to change                                                                                     |
 | -------------------------------- | -------------------------------------------------------------------------------------------------- |
 | `certificate not valid for name` | The name before the parentheses. Write a name the certificate holds, which the reason lists        |
-| `UnknownIssuer`                  | The trust store. Add the root of a private authority, as "A resolver with a private certificate" in [encrypted-dns.md](encrypted-dns.md) says |
+| `UnknownIssuer`                  | The trust store. Add the root of a private authority, as "A resolver with a private certificate" in [Encrypted DNS](encrypted-dns.md) says |
 | `certificate expired`            | The certificate of the upstream, or the clock of this machine where the certificate is current    |
 | `certificate not valid yet`      | The clock of this machine, which runs behind                                                       |
 
@@ -919,7 +919,7 @@ outbound_addresses = ["192.0.2.10"]
 ```
 
 Queries to IPv6 servers still go out from the address the system picks, because the list names no
-IPv6 address. [configuration.md](configuration.md) shows the rules for the list.
+IPv6 address. [Configuration](configuration.md) shows the rules for the list.
 
 If the server refuses the revision, the message names an address that this machine does not
 hold. Name one that `ip addr` or `ifconfig` shows. The log can say that a query went out from the address the
@@ -1003,7 +1003,7 @@ tadoru cache flush new.example.com
 The flush drops the ranges of the zone that holds the name, and the ranges of every zone above it.
 So the next query for any name in those zones goes upstream. To ask upstream about every name
 inside a range, put `aggressive_nsec = false` in `server.toml`.
-[configuration.md](configuration.md) has the setting.
+[Configuration](configuration.md) has the setting.
 
 ## SERVFAIL that stays after the upstream is back
 
@@ -1087,7 +1087,7 @@ Bogus counter counts both.
 The zone is broken, and its owner must fix it. The server cannot tell a broken zone from an answer
 that somebody changed on its way, so SERVFAIL is the correct answer. If the names in the zone must
 answer before the fix, add a `[[negative_trust_anchor]]` for the zone, with an `until` a few days
-away. [configuration.md](configuration.md) has the entry.
+away. [Configuration](configuration.md) has the entry.
 
 ## One name answers SERVFAIL, and `dig +cd` answers SERVFAIL too
 
@@ -1224,7 +1224,7 @@ An older `dig`, such as the 9.10 that macOS ships, does not decode the option. I
 one number in hexadecimal. `00 09` is code 9, and `00 21` is code 33. The bytes after them are the
 text. The parentheses show all the bytes again as characters, with a dot for each byte of the code.
 
-The query log keeps the codes of each answer in `extended_errors`, and [query-log.md](query-log.md)
+The query log keeps the codes of each answer in `extended_errors`, and [The query log](query-log.md)
 has that column. The counter `dns_extended_errors_total` counts each code sent, with the number as
 its `code` label. A count of code 6 or 9 that climbs is a signature problem that no user reported
 yet. The server sends these codes and no others:
@@ -1234,7 +1234,7 @@ yet. The server sends these codes and no others:
 | 1    | The zone is signed with an algorithm this server does not check, so the AD bit is clear    | Read "A signed zone answers without the AD bit" above                                           |
 | 2    | The DS record of the zone uses a digest this server does not check, so the AD bit is clear | Nothing. If the zone is yours, publish a DS record with SHA-256                                 |
 | 3    | An old answer from the cache, because no upstream answered in time                         | Read "A name keeps its old address while the upstreams are down" above                          |
-| 4    | A blocked name, answered with records such as `0.0.0.0`                                     | Read the query log row. [blocking.md](blocking.md) has how to allow a name                     |
+| 4    | A blocked name, answered with records such as `0.0.0.0`                                     | Read the query log row. [Blocking](blocking.md) has how to allow a name                     |
 | 5    | The server did not check the answer, and the text says why                                  | Read the text. The cases follow the table                                                      |
 | 6    | A signature that fails, or a check that stopped at the work limit of this server           | Read the text. The two cases follow the table                                                  |
 | 7    | The only signatures of the answer expired                                                   | Make sure that the clock of this machine is correct. If it is, the zone owner must sign again  |
@@ -1244,7 +1244,7 @@ yet. The server sends these codes and no others:
 | 11   | The key that matches has the Zone Key flag clear                                            | Nothing. The zone owner must fix the key                                                       |
 | 12   | A denial of a name has no proof                                                             | Nothing. The zone owner must sign the zone again                                               |
 | 14   | SERVFAIL, because the server does not trust its clock yet                                   | Let a time client set the clock. The text says what the server knows of the clock              |
-| 15   | A blocked name, answered with no record, such as NXDOMAIN                                   | Read the query log row. [blocking.md](blocking.md) has how to allow a name                     |
+| 15   | A blocked name, answered with no record, such as NXDOMAIN                                   | Read the query log row. [Blocking](blocking.md) has how to allow a name                     |
 | 18   | REFUSED, because the client is outside `allow_recursion`                                    | Read "A client this server does not resolve for" above                                          |
 | 19   | An old NXDOMAIN from the cache, because no upstream answered in time                        | Read "A name keeps its old address while the upstreams are down" above                          |
 | 20   | REFUSED for a query with RD clear, or NXDOMAIN from a server with no upstream               | Read "A client this server does not resolve for" and "Nothing resolves" above                   |
@@ -1289,7 +1289,7 @@ codes.
 
 A signature is valid between two times, so the server needs a correct clock. It trusts the clock
 once a time client set it. Until then, a signature time that fails gives SERVFAIL with code 14,
-and the names of the time servers answer with code 5. [install.md](install.md) says how the server
+and the names of the time servers answer with code 5. [Install and run](install.md) says how the server
 learns that a time client set the clock.
 
 `tadoru health` names the clock while the server does not trust it:
@@ -1424,7 +1424,7 @@ check the names under such an entry. The text of the code names the entry: its s
 ```
 
 The entry acts until its `until`, or until its probe finds the name fixed. To check the names
-again before that, delete the entry from `server.toml`. [configuration.md](configuration.md) has
+again before that, delete the entry from `server.toml`. [Configuration](configuration.md) has
 the entry and its settings. The counter `dns_nta_answers_total` counts each answer with code 33.
 
 ## A negative trust anchor that stopped before its `until`
@@ -1437,7 +1437,7 @@ The log says
 names under the suffix are checked again, and their answers carry no code 33.
 
 If a name under the suffix still fails, turn `probe` off on the entry. The entry then acts until
-its `until`. [configuration.md](configuration.md) says what the probe asks, and what makes a
+its `until`. [Configuration](configuration.md) says what the probe asks, and what makes a
 lifted entry act again.
 
 ## A start with an empty cache although a snapshot is there

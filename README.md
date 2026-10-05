@@ -7,8 +7,8 @@ step by step, which is what a recursive resolver does from the root down to the 
 
 ## Overview
 
-Tadoru is one binary. It answers DNS queries for the devices on your network. It blocks the names you do not
-want, and it serves the names that you write yourself. It is built for a homelab, and it is small enough to read.
+Tadoru is one binary. It answers DNS queries for the devices on your network. It blocks the names you do not want, and
+it serves the names that you write yourself. It is built for a homelab, and it is small enough to read.
 
 Tadoru parses and builds every byte of the DNS wire format itself, with no protocol library. Proven libraries carry the
 runtime, TLS, QUIC and HTTP.
@@ -42,23 +42,23 @@ Not built yet: zone transfers, dynamic updates, DHCP, and a management API on a 
 
 ## Supported RFCs
 
-Tadoru implements 75 RFCs (Requests for Comments), in full or in part. [Supported RFCs](manual/rfcs.md)
-lists each one with a link, what it defines, and its state.
+Tadoru implements 75 RFCs (Requests for Comments), in full or in part. [Supported RFCs](manual/rfcs.md) lists each one
+with a link, what it defines, and its state.
 
 ## Installation
 
-You run Tadoru from a container, a systemd unit, or a checkout. [manual/install.md](manual/install.md) has the steps for
+You run Tadoru from a container, a systemd unit, or a checkout. [Install and run](manual/install.md) has the steps for
 each, the first start, and where every file lands. `packaging/` holds the container image, the systemd unit and an
 example compose file.
 
 ## Build Instructions
 
-Tadoru builds with `cargo` on a recent stable Rust. [manual/building.md](manual/building.md) has the toolchain, the
-tests, the lints and the fuzz targets. [manual/crates.md](manual/crates.md) says what each crate holds.
+Tadoru builds with `cargo` on a recent stable Rust. [Build and test from source](manual/building.md) has the toolchain,
+the tests, the lints and the fuzz targets. [The crates](manual/crates.md) says what each crate holds.
 
 ## Documentation
 
-The [manual](manual/README.md) covers everything about running the server.
+[The Tadoru Manual](manual/README.md) covers everything about running the server.
 
 | Page                                                   | Read it for                                                     |
 | ------------------------------------------------------ | --------------------------------------------------------------- |
@@ -82,8 +82,8 @@ The [manual](manual/README.md) covers everything about running the server.
 
 ## Contributing
 
-Whoever changes the code reads [docs/README.md](docs/README.md) first. It maps the design, the decisions and the work
-order. A change to behavior that an operator sees ships with its manual page in the same commit.
+Whoever changes the code reads [Tadoru Documentation](docs/README.md) first. It maps the design, the decisions and the
+work order. A change to behavior that an operator sees ships with its manual page in the same commit.
 
 ## License
 
