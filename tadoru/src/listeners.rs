@@ -1682,6 +1682,28 @@ mod tests {
         &all[which]
     }
 
+    /// A certificate that holds `127.0.0.1` beside `dns.example.test`, for a client that found the
+    /// server by its address and checks the address rather than a name (RFC 9462 section 4.2).
+    /// Apart from [`made`], because the ACME store refuses a certificate whose names are not
+    /// those of its order.
+    fn made_for_address() -> &'static Made {
+        static MADE: std::sync::OnceLock<Made> = std::sync::OnceLock::new();
+        MADE.get_or_init(|| {
+            let key = rcgen::KeyPair::generate().unwrap();
+            let params = rcgen::CertificateParams::new(vec![
+                String::from("dns.example.test"),
+                String::from("127.0.0.1"),
+            ])
+            .unwrap();
+            let certificate = params.self_signed(&key).unwrap();
+            Made {
+                chain: certificate.pem(),
+                key: key.serialize_pem(),
+                leaf: certificate.der().clone(),
+            }
+        })
+    }
+
     /// Place certificate `which` and its key at the modes certbot leaves.
     fn placed_pair(
         dir: &std::path::Path,
@@ -2019,6 +2041,103 @@ mod tests {
                 );
             }
         }
+    }
+
+    /// A client that found the server by its address uses the address as the host of its DoH
+    /// request and sends no server name (RFC 9462 section 6.3). It expands the template of the
+    /// DoH record of the designation and gets an answer, for each path of the feature file.
+    ///
+    /// Expansion fills `{?dns}` as RFC 6570 section 3.2.1 does. A path of unreserved segments is
+    /// one that resolution and normalization by RFC 3986 sections 5.2 and 6.2.2 leave as it is,
+    /// which `doh_template` holds, so the client asks for exactly the path the listener serves.
+    #[tokio::test]
+    async fn a_client_that_found_the_server_by_its_address_gets_an_answer() {
+        let dir = tempfile::tempdir().unwrap();
+        let made = made_for_address();
+        let chain = certificates::tests::placed(dir.path(), "a.crt", made.chain.as_bytes(), 0o644);
+        let key = certificates::tests::placed(dir.path(), "a.key", made.key.as_bytes(), 0o600);
+        for (revision, path) in (1..).zip(["/dns-query", "/resolve", "/v1/dns", "/a~b_c.d"]) {
+            let (listeners, _stopping) = Listeners::new(
+                1232,
+                tokio::runtime::Handle::current(),
+                std::env::temp_dir(),
+            );
+            let service = DnsService::new();
+            let https = free_address();
+            let raw: config::raw::Node = toml::from_str(&format!(
+                "listen = [\"{}\"]\nudp_workers = 1\nmetrics_listen = \"\"\n\
+                 https_listen = [\"{https}\"]\nhttp_path = {path:?}\n\
+                 tls_server_name = \"dns.example.test\"\n\
+                 tls_certificate_file = {:?}\ntls_private_key_file = {:?}\n",
+                free_address(),
+                chain.display().to_string(),
+                key.display().to_string(),
+            ))
+            .unwrap();
+            let node = Node::validate(raw, std::path::Path::new("node.toml")).unwrap();
+            let snapshot = Snapshot::new(
+                revision,
+                node,
+                Server::default(),
+                config::Blocking::default(),
+                config::clients::Checked::default(),
+                std::collections::BTreeMap::new(),
+                std::sync::Arc::default(),
+            );
+            listeners.bind_for(&snapshot, loaded(&snapshot)).unwrap();
+            listeners.commit(&snapshot, &service);
+
+            let template = pipeline::designation::doh_template(path).expect("a template");
+            let target =
+                template.replace("{?dns}", "?dns=M0QBAAABAAAAAAAAB2V4YW1wbGUEdGVzdAAAAQAB");
+            assert_eq!(
+                target.split('?').next(),
+                Some(path),
+                "the client asks for the path"
+            );
+            assert_eq!(
+                by_address(https, &target).await,
+                Some(http::StatusCode::OK),
+                "{path}"
+            );
+        }
+    }
+
+    /// The status of a DoH GET for `target` over HTTPS, with the address as the host and no server
+    /// name, by a client that checks the address in the certificate.
+    async fn by_address(address: SocketAddr, target: &str) -> Option<http::StatusCode> {
+        let mut roots = rustls::RootCertStore::empty();
+        roots.add(made_for_address().leaf.clone()).unwrap();
+        let mut config = rustls::ClientConfig::builder_with_provider(Arc::new(
+            rustls::crypto::ring::default_provider(),
+        ))
+        .with_safe_default_protocol_versions()
+        .unwrap()
+        .with_root_certificates(roots)
+        .with_no_client_auth();
+        config.alpn_protocols = vec![b"http/1.1".to_vec()];
+        let connector = tokio_rustls::TlsConnector::from(Arc::new(config));
+        // An address as the server name: rustls checks the address and sends no SNI.
+        let name = rustls::pki_types::ServerName::IpAddress(address.ip().into());
+        let request = http::Request::get(target)
+            .header("host", address.to_string())
+            .body(http_body_util::Empty::<bytes::Bytes>::new())
+            .unwrap();
+        let asked = async {
+            let socket = tokio::net::TcpStream::connect(address).await.ok()?;
+            let stream = connector.connect(name, socket).await.ok()?;
+            let (mut sender, connection) =
+                hyper::client::conn::http1::handshake(hyper_util::rt::TokioIo::new(stream))
+                    .await
+                    .ok()?;
+            tokio::spawn(connection);
+            let response = sender.send_request(request).await.ok()?;
+            Some(response.status())
+        };
+        tokio::time::timeout(std::time::Duration::from_secs(5), asked)
+            .await
+            .ok()
+            .flatten()
     }
 
     /// A snapshot with one plain address and the three HTTP listeners: `https`, `http` from a
