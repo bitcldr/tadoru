@@ -663,4 +663,73 @@ mod tests {
             "malformed"
         );
     }
+
+    /// The writer of `testing.rs` writes the layout of the text, octet for octet, so the seeds it
+    /// writes do not rest on the reader alone.
+    #[test]
+    fn the_writer_writes_the_layout_of_the_text() {
+        use crate::testing::{proxy_v1, proxy_v2};
+        let four = proxied("192.0.2.1:56324", "198.51.100.7:853");
+        assert_eq!(
+            proxy_v1(four),
+            b"PROXY TCP4 192.0.2.1 198.51.100.7 56324 853\r\n"
+        );
+        assert_eq!(proxy_v1(Header::Local), b"PROXY UNKNOWN\r\n");
+        assert_eq!(
+            proxy_v2(four, Carrier::Datagram, b"\x04\x00\x00"),
+            [
+                // The signature.
+                0x0D, 0x0A, 0x0D, 0x0A, 0x00, 0x0D, 0x0A, 0x51, 0x55, 0x49, 0x54, 0x0A,
+                0x21, // version 2, PROXY
+                0x12, // INET, DGRAM
+                0x00, 0x0F, // 12 octets of addresses and 3 of one TLV entry
+                192, 0, 2, 1, 198, 51, 100, 7, // source, destination
+                0xDC, 0x04, 0x03, 0x55, // 56324, 853
+                0x04, 0x00, 0x00, // a NOOP entry with no value
+            ]
+        );
+        assert_eq!(
+            proxy_v2(Header::Local, Carrier::Stream, b""),
+            [
+                0x0D, 0x0A, 0x0D, 0x0A, 0x00, 0x0D, 0x0A, 0x51, 0x55, 0x49, 0x54, 0x0A, 0x20, 0x00,
+                0x00, 0x00,
+            ]
+        );
+    }
+
+    /// What the writer of `testing.rs` writes, `read` gives back, in both versions and over both
+    /// carriers. The octets after the header stay unread.
+    #[test]
+    fn read_gives_back_what_the_writer_wrote() {
+        use crate::testing::{proxy_v1, proxy_v2};
+        let headers = [
+            proxied("192.0.2.1:56324", "198.51.100.7:853"),
+            proxied("[2001:db8::1]:4000", "[2001:db8::2]:53"),
+            proxied("[::1]:1", "[::]:0"),
+            Header::Local,
+        ];
+        let after = b"\x12\x34\x01\x00";
+        for header in headers {
+            let mut input = proxy_v1(header);
+            let length = input.len();
+            input.extend(after);
+            assert_eq!(
+                feed(&input, Carrier::Stream),
+                Ok((header, length)),
+                "{header:?}"
+            );
+            for carrier in [Carrier::Stream, Carrier::Datagram] {
+                for tlvs in [&b""[..], b"\x04\x00\x03abc"] {
+                    let mut input = proxy_v2(header, carrier, tlvs);
+                    let length = input.len();
+                    input.extend(after);
+                    assert_eq!(
+                        feed(&input, carrier),
+                        Ok((header, length)),
+                        "{header:?} over {carrier:?}"
+                    );
+                }
+            }
+        }
+    }
 }
