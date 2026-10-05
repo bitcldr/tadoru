@@ -696,6 +696,87 @@ limits and for the query log. The proxy carries many clients, so the limit on co
 client does not count its connections. A source that the PROXY header names and that is not in
 `http_trust` is a client: the server counts its connections and reads no HTTP header from it.
 
+## A client that finds the encrypted listeners by itself
+
+A client that you gave the plain address of this server can learn its encrypted listeners and move
+to them. The client asks plain DNS for `_dns.resolver.arpa`, type SVCB, and the server answers with
+the DoT, DoH and DoQ listeners on the address the client asked. This is called discovery of
+designated resolvers. Whether a client asks, and which setting turns it on, depends on the client.
+
+The server answers with the listeners when all of these hold:
+
+- `tls_server_name` in `node.toml` names the host that clients reach the encrypted listeners by,
+  such as `dns.home.example`. `advertise_encrypted` stays `true`, which is the default. The
+  certificate can hold that name, the plain address, or both, as "What the client checks" below
+  says.
+- A zone of this server gives that name exactly one address, with an A or an AAAA record. The
+  address is a plain listener address that has an encrypted listener on it too. The answer names
+  the listeners of that one address, and every other plain address answers with no record.
+- A certificate serves the encrypted listeners.
+- The client is inside `allow_recursion` for the plain question it asks, and inside
+  `encrypted_allow_recursion` for the listener it moves to. Its group blocks neither the A nor the
+  AAAA lookup of the name of `tls_server_name`.
+
+A client that is itself in `http_trust` gets no DoH listener, because the DoH listener wants a
+client header from it. A client in `proxy_protocol_from` gets no listener at all, because every
+listener wants a PROXY header from it.
+
+For example, a server on `192.168.1.2` with DoT on port 853:
+
+```toml
+# node.toml
+listen = ["192.168.1.2:53"]
+tls_listen = ["192.168.1.2:853"]
+tls_certificate_file = "/etc/letsencrypt/live/dns.home.example/fullchain.pem"
+tls_private_key_file = "/etc/letsencrypt/live/dns.home.example/privkey.pem"
+tls_server_name = "dns.home.example"
+```
+
+The zone of `home.example` holds this line beside its other records. [Local Zones](zones.md) shows a
+whole zone.
+
+```
+dns IN A 192.168.1.2
+```
+
+Then `dig @192.168.1.2 _dns.resolver.arpa SVCB` answers with one record, and the address record of
+`dns.home.example` in the additional section:
+
+```text
+_dns.resolver.arpa. 300 IN SVCB 1 dns.home.example. alpn="dot" ipv4hint=192.168.1.2
+dns.home.example.   300 IN A    192.168.1.2
+```
+
+### What the client checks
+
+A client that found the server by its address checks the address in the certificate, not the name.
+`GET /api/health` says what a client can do on each plain address, in `discovery.certificate`:
+
+| Word            | What it means                                                                         |
+| --------------- | ------------------------------------------------------------------------------------- |
+| `verified`      | The certificate holds the address, so a client that checks it moves                    |
+| `opportunistic` | The certificate does not hold the address, and a DoT or DoQ listener is named there     |
+| `none`          | The answer names no listener there, or names DoH alone and the certificate lacks the address |
+
+A public authority such as Let's Encrypt issues no certificate for a private address. So a server at
+home with a public certificate reads `opportunistic`, which is the expected case. A client that
+accepts that mode then uses the listener without checking the address. A certificate from your own
+authority, which your devices trust, can hold the private address and read `verified`.
+
+This page names no client that moves by itself yet, because none was tested with this server.
+
+### Groups and access
+
+A client that follows the answer connects to the address it asked. So a group that an `arrived_on`
+entry selects stays the same over the encrypted listener. An `arrived_on` group is no access control,
+though: any client that reaches one address of this server can name another address itself. The
+recursion lists decide who the server resolves for: `allow_recursion` for plain DNS, and
+`encrypted_allow_recursion` for DoT, DoH and DoQ. Each reads the address of the client, whichever
+address of this server it asked.
+
+`discovery` in `GET /api/health` names the problems in plain sentences: a name the zones do not give
+one address, a set of listeners that the answer leaves out, and a DoH path that gives no record.
+
 ## What a stranger gets
 
 With `encrypted_allow_recursion` open to everybody, anybody who finds the address and the name can
