@@ -456,6 +456,10 @@ async fn serve_connection<S, C, F>(
     // Told by a query whose answer ends the connection, which is a client over its rate limit.
     // The read below waits on it beside the socket, so the loop stops reading at once.
     let closing = std::sync::Arc::new(tokio::sync::Notify::new());
+    // The one point of admission for the queries of this connection. `handle` admits each query
+    // through it, and closes it on a claim the policy no longer trusts or on an answer that ends
+    // the connection (`08-encrypted-transports/07-proxy-protocol.md`).
+    let gate = std::sync::Arc::new(pipeline::ConnectionGate::default());
 
     loop {
         // A connection with nothing to say is closed rather than held open.
@@ -492,6 +496,7 @@ async fn serve_connection<S, C, F>(
 
         let service = service.clone();
         let closing = std::sync::Arc::clone(&closing);
+        let gate = std::sync::Arc::clone(&gate);
         queries.spawn(async move {
             let context = QueryContext {
                 client,
@@ -500,6 +505,8 @@ async fn serve_connection<S, C, F>(
                 max_udp_payload,
                 received_at: std::time::Instant::now(),
                 client_address: None,
+                relays: pipeline::Relays::PLAIN,
+                gate: Some(gate),
             };
 
             let mut answer = Vec::new();
@@ -521,6 +528,9 @@ async fn serve_connection<S, C, F>(
                 // A dropped slot frees the capacity without sending anything, which is what
                 // silence means here.
                 Response::Drop => {}
+                // A claim the running policy no longer trusts, or a gate that drains: no answer,
+                // and the reader stops (`08-encrypted-transports/07-proxy-protocol.md`).
+                Response::Close => closing.notify_one(),
             }
         });
 
@@ -737,6 +747,55 @@ mod tests {
             .await;
         });
         (client, task)
+    }
+
+    /// A revision that names a peer with a plain connection open in `proxy_protocol_from` closes
+    /// the connection at its next query, with no answer. The transport read no header from the
+    /// peer, and the running policy now says it must send one
+    /// (`08-encrypted-transports/07-proxy-protocol.md`).
+    #[tokio::test]
+    async fn a_revision_that_lists_the_peer_closes_its_plain_connection() {
+        let (mut client, server) = tokio::io::duplex(64 * 1024);
+        let service = DnsService::new().with_zones(zones());
+        let serving = service.clone();
+        let task = tokio::spawn(async move {
+            serve_connection(
+                server,
+                "192.0.2.1:53535".parse().unwrap(),
+                "192.0.2.53:53".parse().unwrap(),
+                serving,
+                1232,
+                plain(),
+            )
+            .await;
+        });
+
+        let query = query_bytes(0x1234, b"\x07example\x04test\x00");
+        write_message(&mut client, &query).await.unwrap();
+        assert!(
+            read_message(&mut client).await.is_ok(),
+            "the first query was not answered"
+        );
+
+        let running = service.settings();
+        service.reload(
+            2,
+            pipeline::Settings {
+                proxy_protocol_from: vec![tadoru_core::IpNet::parse("192.0.2.1").unwrap()],
+                ..running
+            },
+        );
+        write_message(&mut client, &query).await.unwrap();
+        let mut rest = Vec::new();
+        let read = tokio::time::timeout(
+            Duration::from_secs(2),
+            tokio::io::AsyncReadExt::read_to_end(&mut client, &mut rest),
+        )
+        .await
+        .expect("the server closed the connection");
+        assert!(read.is_ok());
+        assert!(rest.is_empty(), "the refused query was answered");
+        task.await.unwrap();
     }
 
     /// A client over its query limit gets a REFUSED on a stream, and the connection closes

@@ -2148,6 +2148,20 @@ mod tests {
             .flatten()
     }
 
+    /// Put the HTTP trust of `snapshot` in the policy of `service`, as the binary builds both from
+    /// one revision. `handle` checks the claim of each request against it.
+    fn trust_as(service: &DnsService, snapshot: &Snapshot) {
+        let running = service.settings();
+        service.reload(
+            1,
+            pipeline::Settings {
+                http_trust: snapshot.node.http_trust().to_vec(),
+                http_client_header: Box::from(snapshot.node.http_client_header()),
+                ..running
+            },
+        );
+    }
+
     /// The three HTTP listeners answer DNS over HTTPS after the commit, and stop when a revision
     /// drops them. The plain address beside them keeps answering throughout.
     #[tokio::test]
@@ -2171,6 +2185,7 @@ mod tests {
         let socket = runtime_dir.path().join(server::https::SOCKET);
 
         let first = serving_doh(1, plain, &[https], &[http], true, &chain, &key);
+        trust_as(&service, &first);
         listeners.bind_for(&first, loaded(&first)).unwrap();
         listeners.commit(&first, &service);
         assert_eq!(listeners.serving(), 4, "plain, HTTPS, HTTP and the socket");
@@ -2205,6 +2220,7 @@ mod tests {
         let https = free_address();
 
         let first = serving_doh(1, plain, &[https], &[], false, &first_chain, &first_key);
+        trust_as(&service, &first);
         listeners.bind_for(&first, loaded(&first)).unwrap();
         listeners.commit(&first, &service);
         let lives = listeners.slots().served.as_ref().unwrap().lives.clone();
@@ -2248,6 +2264,7 @@ mod tests {
         let https = free_address();
 
         let first = serving_doh(1, plain, &[https], &[], false, &first_chain, &first_key);
+        trust_as(&service, &first);
         listeners.bind_for(&first, loaded(&first)).unwrap();
         listeners.commit(&first, &service);
 
