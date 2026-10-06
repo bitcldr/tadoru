@@ -1555,12 +1555,13 @@ under `zones/` looks like a zone this server answers for. What your editor leave
 exception: a name that starts with `.`, or ends with `~` or `.tmp`, is skipped here and
 everywhere else in the config root.
 
-The limits: 50 zones, 10,000 records in one zone, 50,000 names in one zone, and a chain of 8
-aliases. A revision past one of them is refused, and the message names the number.
+The limits: 200 zones, 100,000 records in one zone, 300,000 names in one zone, 1,000,000 records
+in all zones together, 3,000,000 names in all zones together, and a chain of 8 aliases. A revision past one of them is refused, and the
+message names the number.
 
 The name limit is the one to know about, because a zone names more than it lists. A record for
-`a.b.c.example` names `b.c.example` and `c.example` as well, so 10,000 long names reach the
-limit while the file looks small.
+`a.b.c.example` names `b.c.example` and `c.example` as well, so 30,000 names of ten labels reach
+the limit while the file looks small.
 
 ## Changing a file by hand
 
