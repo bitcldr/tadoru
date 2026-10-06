@@ -888,29 +888,45 @@ impl Policy {
     }
 
     /// What this server's own data says about one name, for the rule above.
+    ///
+    /// A name at or below a cut is not data of the zone. A client that asks for it with recursion
+    /// gets the answer of the route that a name of no zone takes (ADR-067), so the rule reads that
+    /// route: a `[[forward]]` that covers the name, at, below or above the cut, decides as it does
+    /// for any name it covers. With no forward, the query goes to the ordinary route, and the check
+    /// of addresses reads its answer, so the name leads nowhere here.
     fn local_answer(&self, name: &Name<'_>, qtype: RecordType) -> LeadsTo {
         if let Some(zone) = self
             .settings
             .zones
             .covering_in(name, zone::Origin::Operator)
         {
-            return LeadsTo::of(zone.look_up(name, qtype), &self.settings.rebinding);
+            return match zone.look_up(name, qtype) {
+                zone::Found::Referral(_) => self.forwarded(name).unwrap_or(LeadsTo::Outside),
+                found => LeadsTo::of(found, &self.settings.rebinding),
+            };
         }
         // A forward beats a zone this build serves, which is what `route` does. An operator who sends
         // `home.arpa` to their router has a router answering it, and the empty zone behind that
         // forward answers nobody.
-        if let Some((forward, _)) = self.forward_for(name) {
-            return match forward.rebind_protection() {
-                // The answer from there is read like any other, so a client asking for this name gets
-                // a private address refused at that point. Nothing to do here.
-                true => LeadsTo::Outside,
-                false => LeadsTo::Inside,
-            };
+        if let Some(leads) = self.forwarded(name) {
+            return leads;
         }
         if let Some(zone) = self.settings.zones.covering_in(name, zone::Origin::BuiltIn) {
             return LeadsTo::of(zone.look_up(name, qtype), &self.settings.rebinding);
         }
         LeadsTo::Outside
+    }
+
+    /// What the `[[forward]]` that covers `name` means for the rule above, or `None` where none
+    /// covers it.
+    fn forwarded(&self, name: &Name<'_>) -> Option<LeadsTo> {
+        let (forward, _) = self.forward_for(name)?;
+        Some(match forward.rebind_protection() {
+            // The answer from there is read like any other, so a client asking for this name gets
+            // a private address refused at that point. Nothing to do here.
+            true => LeadsTo::Outside,
+            false => LeadsTo::Inside,
+        })
     }
 
     /// The forward for this name, and the client that spends its destinations.
@@ -6808,13 +6824,19 @@ impl LeadsTo {
                 RData::Cname(target) => Self::Alias(target.clone().into_owned()),
                 _ => Self::Inside,
             },
-            zone::Found::NoData | zone::Found::Missing => Self::Outside,
-            // A cut and a DNAME, which no published zone holds until the task of the rebinding
-            // check in `09-authoritative-zones/01-zone-lookup.md`. Refusing is the safe answer
-            // until that task reads them.
-            zone::Found::Referral(_) | zone::Found::Rewritten { .. } | zone::Found::TooLong(_) => {
-                Self::Inside
-            }
+            // A DNAME above the name, followed like a CNAME to the name it maps to. So a DNAME into
+            // a name of this network leads in, and one out of every zone leads out.
+            zone::Found::Rewritten { alias, .. } => match &alias.rdata {
+                RData::Cname(target) => Self::Alias(target.clone().into_owned()),
+                _ => Self::Inside,
+            },
+            // A mapping longer than a name can be. The client gets YXDOMAIN and no name to ask for
+            // next (RFC 6672 section 2.2).
+            zone::Found::NoData | zone::Found::Missing | zone::Found::TooLong(_) => Self::Outside,
+            // A cut needs the forwards of the policy, so [`Policy::local_answer`] reads it before
+            // this. A zone this build serves holds no cut. Refusing is the safe answer to a shape
+            // that changed.
+            zone::Found::Referral(_) => Self::Inside,
         }
     }
 
@@ -19870,6 +19892,126 @@ mod tests {
             Rcode::SERVFAIL,
             "the empty built-in zone answered for a name the operator forwards to a router"
         );
+    }
+
+    /// The answer to an `A` question for `evil.example.com` from an upstream that aliases it at
+    /// `target`, on a service with these zones and these forwards.
+    async fn alias_answer(
+        zones: Arc<zone::Zones>,
+        forwards: Vec<tadoru_core::Forward>,
+        records: Vec<Record<'static>>,
+    ) -> Message<'static> {
+        let (outside, _) = answering_upstream(records).await;
+        let service = forwarding_suffixes(zones, forwards, vec![outside]);
+        answer_from(
+            &service,
+            &query_for(&wire_of("evil.example.com"), RecordType::A),
+        )
+        .await
+    }
+
+    /// An outside alias below a cut that no forward covers passes the name check, and the check of
+    /// addresses still reads what the alias leads to.
+    ///
+    /// The name below the cut is not data of the zone. A recursive client that asks for it gets the
+    /// answer of the ordinary route, which the check of addresses reads. So a public delegation such
+    /// as a CDN works, and a private address below it is still refused.
+    #[tokio::test]
+    async fn an_alias_below_a_cut_with_no_route_is_read_by_its_addresses() {
+        for (address, rcode) in [
+            ([203, 0, 113, 9], Rcode::NOERROR),
+            ([192, 168, 5, 9], Rcode::SERVFAIL),
+        ] {
+            let message = alias_answer(
+                cut_zone(""),
+                Vec::new(),
+                vec![
+                    alias("evil.example.com", "edge.lab.example.test"),
+                    address_of("edge.lab.example.test", address),
+                ],
+            )
+            .await;
+            assert_eq!(message.rcode(), rcode, "{address:?}");
+        }
+    }
+
+    /// An outside alias below a cut takes the rebinding setting of the forward that covers it, at
+    /// the cut or above it.
+    ///
+    /// A forward with the check off answers private addresses for its names, so an alias into one
+    /// is the attack. A forward that keeps the check reads its own answers, so the alias passes.
+    #[tokio::test]
+    async fn an_alias_below_a_cut_takes_the_setting_of_its_forward() {
+        let router: std::net::SocketAddr = "127.0.0.1:9".parse().expect("an address");
+        for (forward, rcode, why) in [
+            (
+                forward_to_router("lab.example.test", router),
+                Rcode::SERVFAIL,
+                "a forward at the cut with the check off",
+            ),
+            (
+                forward_to_router("test", router),
+                Rcode::SERVFAIL,
+                "a forward above the zone with the check off",
+            ),
+            (
+                forward_to("lab.example.test", router),
+                Rcode::NOERROR,
+                "a forward at the cut that keeps the check",
+            ),
+        ] {
+            let message = alias_answer(
+                cut_zone(""),
+                vec![forward],
+                vec![alias("evil.example.com", "dc1.lab.example.test")],
+            )
+            .await;
+            assert_eq!(message.rcode(), rcode, "{why}");
+        }
+    }
+
+    /// An outside alias below a local DNAME is followed to the name it maps to.
+    ///
+    /// `old` maps into `example.test`, which holds `nas` at a private address. So an alias to
+    /// `nas.old.example.test` leads into this network, and one to a name the mapping does not hold
+    /// leads nowhere.
+    #[tokio::test]
+    async fn an_alias_below_a_local_dname_is_followed() {
+        for (target, rcode) in [
+            ("nas.old.example.test", Rcode::SERVFAIL),
+            ("pub.old.example.test", Rcode::NOERROR),
+        ] {
+            let message = alias_answer(
+                dname_zone("example.test."),
+                Vec::new(),
+                vec![alias("evil.example.com", target)],
+            )
+            .await;
+            assert_eq!(message.rcode(), rcode, "{target}");
+        }
+    }
+
+    /// An outside alias whose local DNAME mapping is longer than a name can be leads nowhere.
+    ///
+    /// This server answers such a name with YXDOMAIN and no name to ask for next
+    /// (RFC 6672 section 2.2), so nothing on this network is behind it.
+    #[tokio::test]
+    async fn an_alias_whose_dname_mapping_is_too_long_is_served() {
+        let long = [
+            "a".repeat(60),
+            "b".repeat(60),
+            "c".repeat(60),
+            "d".repeat(50),
+        ]
+        .join(".");
+        let target = format!("{}.old.example.test", "e".repeat(60));
+        let message = alias_answer(
+            dname_zone(&format!("{long}.example.")),
+            Vec::new(),
+            vec![alias("evil.example.com", &target)],
+        )
+        .await;
+        assert_eq!(message.rcode(), Rcode::NOERROR);
     }
 
     /// A bare DNAME that rewrites into a local zone is refused.
