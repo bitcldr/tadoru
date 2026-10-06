@@ -522,14 +522,18 @@ impl fmt::Display for Rrsig<'_> {
     }
 }
 
-/// The master file form of RFC 4034 section 5.3: the numbers, then the digest in hexadecimal.
+/// The master file form of RFC 4034 section 5.3: the numbers, then the digest in hexadecimal. A
+/// record with no digest ends at its three numbers.
 impl fmt::Display for Ds<'_> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         write!(
             f,
-            "{} {} {} ",
+            "{} {} {}",
             self.key_tag, self.algorithm.0, self.digest_type.0
         )?;
+        if !self.digest.is_empty() {
+            f.write_str(" ")?;
+        }
         for byte in self.digest.iter() {
             write!(f, "{byte:02X}")?;
         }

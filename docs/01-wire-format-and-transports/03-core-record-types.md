@@ -224,9 +224,10 @@ what was written, never carried over from what was parsed.
       the record resolves to the wrong name. A payload that does not match the
       layout is refused as malformed, because keeping an unresolved pointer would
       let the record change meaning as it passed through.
-- [ ] Presentation format (`Display`) for zone files, including TXT quoting and
+- [x] Presentation format (`Display`) for zone files, including TXT quoting and
       the RFC 3597 generic `\# <len> <hex>` form (needed by phase 09, not
-      before).
+      before). Closed by `09-authoritative-zones/02-record-catalog.md`: every variant of
+      `RData` writes its master file form, and a test with no wildcard arm holds each one.
 
 ## Testing
 
