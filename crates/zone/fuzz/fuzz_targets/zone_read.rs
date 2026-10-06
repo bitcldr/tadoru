@@ -152,6 +152,11 @@ fuzz_target!(|data: &[u8]| {
                 Found::MadeAlias(made) => {
                     panic!("{rtype} at {owner} made an alias {made:?}, and the owner is in the file")
                 }
+                // `Zone::read` refuses a cut, and the master file reader takes no DNAME yet. The
+                // task of this target that builds zones with both reads these answers.
+                other @ (Found::Referral(_) | Found::Rewritten { .. } | Found::TooLong(_)) => {
+                    panic!("{rtype} at {owner} answered {other:?}, and the file holds no cut")
+                }
             }
         }
 
