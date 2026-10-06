@@ -310,10 +310,11 @@ That fits a Raspberry Pi 4 with room for the cache. The text of the files is bou
 
 ## Tasks
 
-- [ ] `dns_proto::text::Word`, which the tokenizer of `zone` now produces, and `RData::from_text` and
-      `RData::write_text` in `dns-proto` (ADR-066). The text pair of the seven types of phase 04
-      moves there from `zone/src/master.rs`, with a round trip test per type. The design of the
-      pair is in `02-record-catalog.md`. It lands here, because DNAME and DS need it first.
+- [x] `dns_proto::text::Word`, which the tokenizer of `zone` now produces, and `RData::from_text` in
+      `dns-proto` (ADR-066), with the `Display` of `RData` as the writer. The reader of the seven
+      types of phase 04 moves there from `zone/src/master.rs`. Each type has a round trip test
+      through the text and the wire. The design of the pair is in `02-record-catalog.md`. It lands
+      here, because DNAME and DS need it first.
 - [ ] `RData::Dname` in `dns-proto`, with its wire codec, its text pair (ADR-066) and the canonical
       form, which folds the target to lower case (RFC 4034 section 6.2). DS gains its text pair too,
       because a cut holds it. The text pairs of the other types come with `02-record-catalog.md`.

@@ -30,6 +30,7 @@ mod rdata;
 mod record;
 mod record_type;
 mod svcb;
+pub mod text;
 mod ttl;
 
 pub use class::Class;
