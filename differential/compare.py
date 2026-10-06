@@ -1,0 +1,266 @@
+#!/usr/bin/env python3
+"""Ask two servers the same questions, and say where their answers differ.
+
+The differential test against BIND (differential/README.md). Each line of the questions file is a
+name, a type, and options: `rd` where the question sets the recursion bit, and `noedns` where it
+carries no EDNS, so the answer has 512 bytes. `dig` asks both servers over UDP, and does not retry
+over TCP, so a truncated answer is compared as it arrived. This script compares what came back:
+
+- the response code, and the AA, TC and RA bits;
+- the answer, authority and additional sections, each as a set of records, so the order of the
+  records does not count.
+
+One difference is chosen rather than found, and the comparison allows it. In a referral, this
+server also puts in the additional section the addresses of a server outside the cut that the zone
+holds as its own data, as RFC 1034 section 4.3.2 step 3b asks: "whatever addresses are available".
+BIND puts the glue alone. Such a record of this server's answer, absent from BIND's, is set
+aside where BIND answers that same record as data when asked for it, and the report says so for
+that question.
+
+The second difference is one of RFC 9471. Where the in-domain glue of a referral does not fit,
+section 3 says that the server must set TC. This server does. BIND 9.20 puts one address per
+server, leaves the rest out, and sets no TC. Such a question is allowed where the UDP answers
+differ in TC and in the glue alone: the same code, the same other bits, the same answer and
+authority sections, BIND's answer lacking glue that this server's whole answer holds, and every
+additional record of this server's UDP answer in its whole answer. This server's UDP answer must
+also carry glue, and each set of it whole, as the writer keeps the sets that fit. Whether it keeps
+every set that fits is a question of bytes, which the tests of the writer in `dns-proto` hold. The
+two must then agree when the question is asked again over TCP. The report says so for that
+question.
+Any other difference fails.
+
+A record is compared as `dig` prints it, with the owner in lower case, and the data in lower case
+with its spaces collapsed, except for TXT, whose data is compared as printed. The OPT record is
+not compared. It carries the EDNS settings of each server, which are not what this test is about.
+
+The exit status is 0 where every answer agrees, and 1 where one differs. The report names each
+question that differs, with both answers.
+"""
+
+import argparse
+import re
+import subprocess
+import sys
+
+SECTIONS = ("ANSWER", "AUTHORITY", "ADDITIONAL")
+FLAGS = ("aa", "tc", "ra")
+OPTIONS = ("rd", "noedns")
+
+
+def questions(path, origin):
+    """The questions of the file, as (name, type, options)."""
+    out = []
+    with open(path, encoding="utf-8") as handle:
+        for number, line in enumerate(handle, 1):
+            words = line.split("#", 1)[0].split()
+            if not words:
+                continue
+            options = tuple(words[2:])
+            if len(words) < 2 or any(option not in OPTIONS for option in options):
+                sys.exit(f"{path}:{number}: a line is a name, a type, and `rd` or `noedns`")
+            name, rtype = words[0], words[1].upper()
+            if name == "@":
+                name = f"{origin}."
+            elif not name.endswith("."):
+                name = f"{name}.{origin}."
+            out.append((name, rtype, options))
+    return out
+
+
+def no_cookie():
+    """`+nocookie` where this `dig` knows it, and nothing where it does not.
+
+    `dig` 9.11 and later send a cookie by default, and the answer then carries the cookie of the
+    server, which differs by server. `dig` 9.10, which macOS ships, sends none and refuses the
+    option.
+    """
+    probe = subprocess.run(
+        ["dig", "+nocookie", "-p", "1", "@127.0.0.1", ".", "+tries=1", "+timeout=1"],
+        capture_output=True, text=True, check=False,
+    )
+    return [] if "Invalid option" in probe.stdout + probe.stderr else ["+nocookie"]
+
+
+def ask(server, name, rtype, options, cookie):
+    """What `dig` printed for one question, read into its parts.
+
+    `+ignore` keeps a truncated answer rather than asking again over TCP, so the TC bit and the
+    records of the UDP answer are what is compared. `+bufsize=1232` makes the size of an answer
+    with EDNS the same whatever the version of `dig`.
+    """
+    host, port = server.rsplit(":", 1)
+    command = [
+        "dig", f"@{host}", "-p", port, name, rtype,
+        "+rec" if "rd" in options else "+norec",
+        "+noedns" if "noedns" in options else "+bufsize=1232",
+        "+tcp" if "tcp" in options else "+notcp",
+        *cookie,
+        "+ignore", "+nocmd", "+nostats", "+noquestion", "+tries=1", "+timeout=3",
+    ]
+    printed = subprocess.run(command, capture_output=True, text=True, check=False).stdout
+    status = re.search(r"status: ([A-Z]+)", printed)
+    flags = re.search(r";; flags: ([a-z ]*);", printed)
+    if not status or not flags:
+        return {"error": printed.strip() or "no answer"}
+    answer = {
+        "status": status.group(1),
+        "flags": sorted(set(flags.group(1).split()) & set(FLAGS)),
+    }
+    for section in SECTIONS:
+        answer[section] = []
+    section = None
+    for line in printed.splitlines():
+        heading = re.match(r";; ([A-Z]+) SECTION:", line)
+        if heading:
+            section = heading.group(1) if heading.group(1) in SECTIONS else None
+            continue
+        if not line.strip():
+            section = None
+            continue
+        if section and not line.startswith(";"):
+            answer[section].append(record(line))
+    for section in SECTIONS:
+        answer[section].sort()
+    return answer
+
+
+def record(line):
+    """One record in the form both servers are compared in."""
+    fields = line.split(None, 4)
+    if len(fields) < 4:
+        return line.strip()
+    owner, ttl, klass, rtype = fields[:4]
+    data = fields[4].rstrip() if len(fields) == 5 else ""
+    if rtype != "TXT":
+        data = " ".join(data.split()).lower()
+    return f"{owner.lower()} {ttl} {klass} {rtype} {data}".rstrip()
+
+
+def set_aside(ours, theirs, server, cookie):
+    """The addresses of servers outside the cut in a referral of this server, absent from BIND's.
+
+    A referral is an answer whose authority section holds an NS set. With `minimal-responses
+    no-auth`, no other answer of either server holds one there. AA is clear, or set where aliases
+    of the zone come before the referral (RFC 1034 section 4.3.2 step 3b). Each record set
+    aside is an A or AAAA record of a server that the NS set names and that sits outside every
+    cut of that NS set, and that BIND answers as data, with AA, when asked for that name and type.
+    So a wrong address is not set aside. The records stay in `ours` where BIND has them too.
+    """
+    if "error" in ours:
+        return []
+    cuts, servers = set(), set()
+    for line in ours["AUTHORITY"]:
+        fields = line.split()
+        if len(fields) == 5 and fields[3] == "NS":
+            cuts.add(fields[0])
+            servers.add(fields[4])
+    if not cuts:
+        return []
+
+    def inside(name):
+        return any(name == cut or name.endswith("." + cut) for cut in cuts)
+
+    aside = []
+    for line in ours["ADDITIONAL"]:
+        fields = line.split()
+        if (
+            len(fields) == 5
+            and fields[3] in ("A", "AAAA")
+            and fields[0] in servers
+            and not inside(fields[0])
+            and line not in theirs.get("ADDITIONAL", [])
+        ):
+            data = ask(server, fields[0], fields[3], (), cookie)
+            if "error" not in data and "aa" in data["flags"] and line in data["ANSWER"]:
+                aside.append(line)
+    return aside
+
+
+def truncated_for_glue(ours, theirs, whole):
+    """Whether the two UDP referrals differ in TC and in the in-domain glue alone.
+
+    `whole` is this server's answer over TCP. In-domain glue is an address of a server that the NS
+    set names, at or below the cut that the NS set is at. This server's UDP answer must carry TC
+    where BIND's does not, nothing that its whole answer lacks, and glue in whole sets. BIND's must
+    lack glue that the whole answer holds.
+    """
+    for answer in (ours, theirs, whole):
+        if "error" in answer:
+            return False
+    if ours["flags"] != sorted(set(theirs["flags"]) | {"tc"}) or "tc" in theirs["flags"]:
+        return False
+    if any(ours[part] != theirs[part] for part in ("status", "ANSWER", "AUTHORITY")):
+        return False
+    if any(line not in whole["ADDITIONAL"] for line in ours["ADDITIONAL"]):
+        return False
+    cuts = {line.split()[0] for line in ours["AUTHORITY"] if line.split()[3:4] == ["NS"]}
+    if not cuts:
+        return False
+    glue = [
+        line for line in whole["ADDITIONAL"]
+        if line.split()[3] in ("A", "AAAA")
+        and any(line.split()[0] == cut or line.split()[0].endswith("." + cut) for cut in cuts)
+    ]
+    # Glue in this server's UDP answer, each set of it whole: an owner and a type are there with
+    # every record of the whole answer, or not at all.
+    kept = [line for line in ours["ADDITIONAL"] if line in glue]
+    sets = {tuple(line.split()[0:4:3]) for line in kept}
+    if not kept or any(
+        tuple(line.split()[0:4:3]) in sets and line not in kept for line in glue
+    ):
+        return False
+    return any(line not in theirs["ADDITIONAL"] for line in glue)
+
+
+def show(answer):
+    if "error" in answer:
+        return f"    {answer['error']}"
+    lines = [f"    {answer['status']}, flags {' '.join(answer['flags']) or 'none'}"]
+    for section in SECTIONS:
+        for line in answer[section]:
+            lines.append(f"    {section.lower():<10} {line}")
+    return "\n".join(lines)
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
+    parser.add_argument("--ours", required=True, help="this server, as host:port")
+    parser.add_argument("--theirs", required=True, help="BIND, as host:port")
+    parser.add_argument("--questions", required=True)
+    parser.add_argument("--origin", default="example.test")
+    arguments = parser.parse_args()
+
+    asked = questions(arguments.questions, arguments.origin)
+    cookie = no_cookie()
+    differ = 0
+    for name, rtype, options in asked:
+        ours = ask(arguments.ours, name, rtype, options, cookie)
+        theirs = ask(arguments.theirs, name, rtype, options, cookie)
+        label = " ".join([name, rtype, *options])
+        note = ""
+        if "tc" in ours.get("flags", []) and "tc" not in theirs.get("flags", []):
+            whole = ask(arguments.ours, name, rtype, (*options, "tcp"), cookie)
+            if truncated_for_glue(ours, theirs, whole):
+                ours = whole
+                theirs = ask(arguments.theirs, name, rtype, (*options, "tcp"), cookie)
+                note = ", over TCP. Over UDP this server sets TC for in-domain glue, as RFC 9471 asks"
+        aside = set_aside(ours, theirs, arguments.theirs, cookie)
+        if aside:
+            ours["ADDITIONAL"] = [line for line in ours["ADDITIONAL"] if line not in aside]
+        if ours == theirs and "error" not in ours:
+            if aside:
+                note = f", apart from {len(aside)} addresses outside the cut{note}"
+            print(f"agree   {label}{note}")
+            continue
+        differ += 1
+        print(f"DIFFER  {label}")
+        print("  this server:")
+        print(show(ours))
+        print("  BIND:")
+        print(show(theirs))
+    print(f"\n{len(asked) - differ} of {len(asked)} questions agree")
+    return 1 if differ else 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

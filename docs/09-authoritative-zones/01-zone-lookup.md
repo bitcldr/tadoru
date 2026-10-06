@@ -462,11 +462,16 @@ text refuses such a zone first until then. The text of the files is bounded in
       below a cut never answers data. The task that lets `Zone::read` take a cut added the
       checks of a name at and below a cut and below a DNAME owner, because the target failed on a
       cut without them. This task added the seeds with cuts, glue, a DS set and DNAME owners.
-- [ ] A differential test against BIND: the same zone files in `named` and in this server, the same
+- [x] A differential test against BIND: the same zone files in `named` and in this server, the same
       list of questions, and the sections compared without their order. `named.conf` sets
       `recursion no;` and `minimal-responses no-auth;`, the policy of this server: no NS set beside a
       positive answer, and the additional section kept. It runs in a container, by
-      hand and from a workflow that runs by hand.
+      hand and from a workflow that runs by hand. `differential/` holds it, and `differential.yml`
+      is the workflow. All 60 questions agree with BIND 9.20, apart from two choices of this server
+      that `differential/README.md` names. In a referral, this server adds the addresses of a
+      server outside the cut, as RFC 1034 section 4.3.2 step 3b asks, and BIND leaves them out.
+      Where the in-domain glue does not fit, this server sets TC, as RFC 9471 section 3 asks, and
+      BIND leaves part of the glue out without TC.
 - [ ] `docs/00-project/03-rfc-index.md`: the rows of RFC 6672 and RFC 9471 gain phase 09, and the
       note of RFC 6672 names the deviation of `05-dynamic-updates.md`. RFC 9499 and RFC 3007 gain
       rows. RFC 1034 and RFC 4592 say what this file adds.
@@ -487,8 +492,8 @@ text refuses such a zone first until then. The text of the files is bounded in
   `sub.example.com` and below answer from the child with AA set. A DS question at `sub.example.com`
   answers from the parent.
 - **Required glue sets TC.** A referral with thirteen servers inside the cut and long names, asked
-  over UDP with a 512-octet limit, comes back with TC set and every required record dropped rather
-  than half of them.
+  over UDP with a 512-octet limit, comes back with TC set. The glue goes a set at a time, so the sets
+  that fit stay whole, and no server keeps part of its addresses.
 - **A forward at a cut with the default `dnssec` answers**, without the AD bit, and so does a stub at
   a cut.
 - **An outside alias into a local DNAME is dropped.** With `lan.example.com DNAME home.arpa.` and
@@ -544,7 +549,9 @@ text refuses such a zone first until then. The text of the files is bounded in
 - **A recursive client below a cut with no route gets the answer.** With `cdn` delegated and
   `www CNAME www.cdn.example.com`, a client on the recursion list with RD gets the CNAME and the
   addresses from the forwarders, not a referral.
-- **The differential test agrees with BIND** on every question of its list.
+- **The differential test agrees with BIND** on every question of its list, apart from the two
+  choices that `differential/README.md` names: the addresses of a server outside the cut in a
+  referral, and TC where the in-domain glue does not fit.
 - **`dig` against a running server:**
 
 ```bash
