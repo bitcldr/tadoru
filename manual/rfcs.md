@@ -118,6 +118,7 @@ Names that need special handling, and zones that the server holds.
 | [RFC 4592](https://datatracker.ietf.org/doc/html/rfc4592) | Defines how a wildcard record matches names.                             | Partial |
 | [RFC 6672](https://datatracker.ietf.org/doc/html/rfc6672) | Defines the DNAME record, which redirects a whole subtree of names.      | Partial |
 | [RFC 4701](https://datatracker.ietf.org/doc/html/rfc4701) | Defines the DHCID record, which a DHCP server keeps beside a name it set. | Partial |
+| [RFC 7505](https://datatracker.ietf.org/doc/html/rfc7505) | Defines the null MX, which says that a name takes no mail.               | Done    |
 | [RFC 6303](https://datatracker.ietf.org/doc/html/rfc6303) | Lists the zones that a server answers itself for private address ranges. | Partial |
 | [RFC 6761](https://datatracker.ietf.org/doc/html/rfc6761) | Defines special-use domain names and how software treats them.           | Partial |
 | [RFC 6762](https://datatracker.ietf.org/doc/html/rfc6762) | Defines multicast DNS, which owns the `local` name.                      | Partial |

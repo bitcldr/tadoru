@@ -76,7 +76,7 @@ string. Parentheses join a record across lines, which is what the SOA above uses
 
 ## The types you can write
 
-Ten: SOA, NS, DS, A, AAAA, CNAME, DNAME, PTR, TXT and DHCID.
+Twelve: SOA, NS, DS, A, AAAA, CNAME, DNAME, PTR, TXT, MX, SRV and DHCID.
 
 | Type  | Holds                                         | Example data                                               |
 | ----- | --------------------------------------------- | ---------------------------------------------------------- |
@@ -89,6 +89,8 @@ Ten: SOA, NS, DS, A, AAAA, CNAME, DNAME, PTR, TXT and DHCID.
 | DNAME | Another name that the names below this one map to | `home.arpa.`                                           |
 | PTR   | A name, for a reverse lookup                  | `nas.home.arpa.`                                           |
 | TXT   | One or more strings                           | `"v=spf1 -all"`                                            |
+| MX    | A preference and the host that takes mail for this name | `10 mail.home.arpa.`                             |
+| SRV   | A priority, a weight, a port and the host of a service  | `0 5 5060 sip.home.arpa.`                        |
 | DHCID | What a DHCP server keeps beside a name it set, in base64 | `AAIBY2/AuCccgoJbsaxcQc9TUapptP69lOjxfNuVAA2kjEA=` |
 
 The SOA numbers are the serial, the refresh, the retry, the expiry, and the minimum, in that
@@ -110,7 +112,11 @@ data in bytes, and the data in hex, in one word or several. `nas IN A \# 4 C0A80
 server reads them as that type, with every rule of the type. A length that does not match the hex,
 or bytes that are not a record of the type, is a refused revision.
 
-A type this build does not hold, such as MX or SRV, is a refused revision in either form. The message
+An MX record with preference 0 and the host `.` is a null MX: it says that the name takes no mail
+(RFC 7505). It stands alone, so a null MX beside another MX at one name is a refused revision. An
+SRV record with the target `.` says that the service is not offered at that name.
+
+A type this build does not hold, such as AFSDB, is a refused revision in either form. The message
 names the type and the line, so no record sits in a zone that nothing answers.
 
 ## What an answer looks like
@@ -337,7 +343,8 @@ A delegation and a DNAME have rules of their own, and each mistake is a refused 
   another zone.
 - DNAME records that map back to a name they already mapped, in one zone or across zones.
 
-One name is one alias, so two CNAME records at one name are refused. Other data at the owner
+A null MX beside another MX at one name is refused, because a null MX says that the name takes no
+mail. One name is one alias, so two CNAME records at one name are refused. Other data at the owner
 of a CNAME is refused as well, because a name is an alias or it is data. Records of one name
 and one type with different lifetimes are refused. They travel in one answer, and one answer
 carries one lifetime. Two types at one name keep their own lifetimes.
@@ -347,8 +354,8 @@ is allowed. With zones for `home.arpa` and `iot.home.arpa`, the longer apex answ
 below it.
 
 The limits: 200 zones, 100,000 records in one zone, 300,000 names in one zone, 1,000,000 records in
-all zones together, 3,000,000 names in all zones together, and a chain of 8 aliases. A `records.zone` file holds 4 MiB at most, and one
-record's data holds 65,535 bytes.
+all zones together, 3,000,000 names in all zones together, and a chain of 8 aliases. A
+`records.zone` file holds 4 MiB at most, and one record's data holds 65,535 bytes.
 The name limit is the one to know about, because a zone names more than it lists. A record for
 `a.b.c.home.arpa` names `b.c.home.arpa` and `c.home.arpa` as well.
 

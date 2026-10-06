@@ -18,13 +18,13 @@ use dns_proto::{Class, Name, RData, Record, RecordType, Ttl};
 /// The record types a zone of this build holds.
 ///
 /// The ones a homelab writes by hand, and the two that a delegation and a mapping need: DS beside
-/// the NS set of a cut, and DNAME (`09-authoritative-zones/01-zone-lookup.md`). DHCID is the first
-/// type of the record catalog, which a DHCP server writes beside the names it updates
+/// the NS set of a cut, and DNAME (`09-authoritative-zones/01-zone-lookup.md`). The record catalog
+/// adds the types of a real domain, such as MX, SRV and DHCID
 /// (`09-authoritative-zones/02-record-catalog.md`). A file holding
 /// another type is refused rather than read as opaque data, so nobody discovers the gap from a
 /// missing answer (`04-blocking-and-first-deploy/10-local-zone-lite.md`). TXT is in the list rather
 /// than beside it, so the reader and `manual/zones.md` read one list.
-const HELD: [RecordType; 10] = [
+const HELD: [RecordType; 12] = [
     RecordType::SOA,
     RecordType::NS,
     RecordType::DS,
@@ -34,6 +34,8 @@ const HELD: [RecordType; 10] = [
     RecordType::DNAME,
     RecordType::PTR,
     RecordType::TXT,
+    RecordType::MX,
+    RecordType::SRV,
     RecordType::DHCID,
 ];
 
@@ -689,9 +691,9 @@ mod tests {
             RData::Cname(name("nas.home.arpa"))
         );
         assert_eq!(
-            refusal(r"nas IN MX \# 8 000A046D61696C00").problem,
+            refusal(r"nas IN NSEC \# 1 00").problem,
             Problem::TypeNotHeld {
-                rtype: RecordType::MX
+                rtype: RecordType::NSEC
             }
         );
         assert_eq!(
@@ -950,8 +952,8 @@ mod tests {
     #[test]
     fn a_type_this_build_does_not_hold_is_refused_by_name() {
         for (text, rtype) in [
-            ("nas IN MX 10 mail", RecordType::MX),
-            ("nas IN SRV 0 0 443 nas", RecordType::SRV),
+            ("nas IN NSEC host A", RecordType::NSEC),
+            ("nas IN DNSKEY 257 3 13 AQID", RecordType::DNSKEY),
             ("nas IN TYPE9999 1", RecordType::new(9999)),
         ] {
             assert_eq!(
@@ -1230,8 +1232,28 @@ mod tests {
     const TYPES: &str = "## The types you can write";
 
     /// The count words, by how many. The page opens its types section with one of them.
-    const COUNTS: [&str; 11] = [
-        "None", "One", "Two", "Three", "Four", "Five", "Six", "Seven", "Eight", "Nine", "Ten",
+    const COUNTS: [&str; 21] = [
+        "None",
+        "One",
+        "Two",
+        "Three",
+        "Four",
+        "Five",
+        "Six",
+        "Seven",
+        "Eight",
+        "Nine",
+        "Ten",
+        "Eleven",
+        "Twelve",
+        "Thirteen",
+        "Fourteen",
+        "Fifteen",
+        "Sixteen",
+        "Seventeen",
+        "Eighteen",
+        "Nineteen",
+        "Twenty",
     ];
 
     /// The manual page names every type this reader holds, in its table and in its sentence.
@@ -1428,6 +1450,16 @@ mod tests {
                 (0..32).collect::<Vec<u8>>(),
             )),
             RData::Dhcid(dns_proto::Dhcid::new((0..35).collect::<Vec<u8>>())),
+            RData::Mx {
+                preference: 10,
+                exchange: odd.clone(),
+            },
+            RData::Srv {
+                priority: 0,
+                weight: 5,
+                port: 5060,
+                target: odd.clone(),
+            },
         ];
         let mut types: Vec<RecordType> = written.iter().map(RData::record_type).collect();
         let mut held = HELD.to_vec();

@@ -198,8 +198,8 @@ that data.
 `NsBelowApex`, and the refusal stayed until the lookup answered a name below a cut for every client.
 Until then, the tests of other crates built cuts through a feature of `zone` for tests. The master
 file reader takes DNAME and DS as well, so a zone file writes the records of this feature.
-`Zone::read_with` stays behind the feature `test-records`, for a type that the reader does not take
-yet, such as MX.
+`Zone::read_with` stayed behind the feature `test-records` for MX, until the record catalog
+(`02-record-catalog.md`) let the reader take MX and both went.
 
 The names above a cut are another matter. The owner of a cut, of a DNAME and of an ANAME alone
 (`03-aname.md`) each exist. So `empty_names` walks up from them as it walks up from the owners in

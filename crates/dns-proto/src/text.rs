@@ -106,8 +106,8 @@ impl RData<'_> {
     /// Read the data of one record from the words after its type.
     ///
     /// `origin` completes a relative name, and `@` stands for it. A, AAAA, NS, CNAME, PTR, SOA
-    /// and TXT read here, which phase 04 holds in a zone, and DNAME, DS and DHCID, which a zone of
-    /// phase 09 holds. Another type is [`TextError::NoTextForm`].
+    /// and TXT read here, which phase 04 holds in a zone, and DNAME, DS, DHCID, MX and SRV, which
+    /// a zone of phase 09 holds. Another type is [`TextError::NoTextForm`].
     ///
     /// Every type reads from the generic form of RFC 3597 section 5 as well: `\# <length> <hex>`.
     /// The bytes go through the wire codec of the type, so `TYPE5 \# ...` is a CNAME and is held
@@ -168,6 +168,26 @@ impl RData<'_> {
             RecordType::DNAME => {
                 count(1)?;
                 Ok(RData::Dname(name_of(word(0)?, origin)?))
+            }
+            // A preference and a host (RFC 1035 section 3.3.9). The host `.` with preference 0 is
+            // the null MX of RFC 7505, which a zone holds alone at its name.
+            RecordType::MX => {
+                count(2)?;
+                Ok(RData::Mx {
+                    preference: small_number_of::<u16>(word(0)?)?,
+                    exchange: name_of(word(1)?, origin)?,
+                })
+            }
+            // A priority, a weight, a port and a target (RFC 2782). The target `.` says that the
+            // service is not offered at this name.
+            RecordType::SRV => {
+                count(4)?;
+                Ok(RData::Srv {
+                    priority: small_number_of::<u16>(word(0)?)?,
+                    weight: small_number_of::<u16>(word(1)?)?,
+                    port: small_number_of::<u16>(word(2)?)?,
+                    target: name_of(word(3)?, origin)?,
+                })
             }
             RecordType::DS => {
                 // The key tag, the algorithm and the digest type, then the digest in hex, which
@@ -695,6 +715,10 @@ mod tests {
             RecordType::TXT,
             r#""v=spf1 -all" "two words" "a \"quote\" and \\ \255""#,
         );
+        round_trip(RecordType::MX, "10 mail");
+        round_trip(RecordType::MX, "0 .");
+        round_trip(RecordType::SRV, "0 5 5060 sip.example.com.");
+        round_trip(RecordType::SRV, "0 0 0 .");
         // The example of RFC 4701 section 3.6.1, then the same split across words.
         round_trip(
             RecordType::DHCID,
@@ -985,11 +1009,11 @@ mod tests {
 
     #[test]
     fn a_type_without_a_text_form_says_so() {
-        let mx = RData::from_text(RecordType::MX, &words("10 mail"), &origin());
+        let nsec = RData::from_text(RecordType::NSEC, &words("host A"), &origin());
         assert_eq!(
-            mx,
+            nsec,
             Err(TextError::NoTextForm {
-                rtype: RecordType::MX
+                rtype: RecordType::NSEC
             })
         );
     }

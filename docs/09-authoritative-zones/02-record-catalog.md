@@ -262,7 +262,11 @@ dropped the same way.
       `base64.rs`, because DHCID reads and writes it too. A zone holds DHCID. RFC 4701 gains a row
       in the RFC index, `partial`: this file holds the record, and phase 13 builds the DHCP server
       that writes it.
-- [ ] MX and SRV in a zone, with the null MX rule.
+- [x] MX and SRV in a zone, with the null MX rule. The variants of phase 01 gain their text forms,
+      a zone holds both, and `ZoneError::NullMxBeside` refuses a null MX beside another MX at one
+      name. The MX test of the pipeline reads its records from a zone file, so `Zone::read_with`
+      and the feature `test-records` of `zone` go. RFC 7505 gains its row in the RFC index here,
+      `done`, because the rule is the whole of what it asks of a zone.
 - [ ] HINFO and RP.
 - [ ] NAPTR.
 - [ ] APL.
@@ -289,7 +293,7 @@ dropped the same way.
       `from_text` to a round trip through the wire form.
 - [ ] `manual/zones.md`: the types and the generic form, held by its test to the two lists.
 - [ ] `docs/00-project/03-rfc-index.md`: RFC 1183 (`partial`, RP alone), RFC 3123, RFC 3403,
-      RFC 4255, RFC 6594, RFC 6698, RFC 7218, RFC 7479, RFC 7505, RFC 7553, RFC 8659, RFC 8709 and
+      RFC 4255, RFC 6594, RFC 6698, RFC 7218, RFC 7479, RFC 7553, RFC 8659, RFC 8709 and
       RFC 9460. RFC 2915 and RFC 6844 are marked as replaced.
       `manual/rfcs.md` gets the same change for the operator.
 
