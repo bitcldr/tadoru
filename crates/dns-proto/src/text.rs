@@ -11,7 +11,7 @@
 
 use std::net::{Ipv4Addr, Ipv6Addr};
 
-use crate::{Algorithm, DigestType, Ds, Name, RData, RecordType, Soa, TxtData};
+use crate::{Algorithm, Dhcid, DigestType, Ds, Name, RData, RecordType, Soa, TxtData};
 
 /// The longest presentation text of a name: 255 octets, each written as `\DDD` at most.
 ///
@@ -89,6 +89,10 @@ pub enum TextError {
     /// A type that has no text form in this build.
     #[error("{rtype} has no text form that this build reads")]
     NoTextForm { rtype: RecordType },
+    /// Text that is not strict base64: whole groups of four, padding at the end alone, and the
+    /// bits it pads zero.
+    #[error("{word} is not bytes in base64")]
+    BadBase64 { word: String },
     /// The generic form of RFC 3597 section 5 with a length that is not the count of its bytes.
     #[error("the generic form declares {declared} bytes and holds {found}")]
     GenericLength { declared: usize, found: usize },
@@ -102,8 +106,8 @@ impl RData<'_> {
     /// Read the data of one record from the words after its type.
     ///
     /// `origin` completes a relative name, and `@` stands for it. A, AAAA, NS, CNAME, PTR, SOA
-    /// and TXT read here, which phase 04 holds in a zone, and DNAME and DS, which a zone of phase
-    /// 09 holds. Another type is [`TextError::NoTextForm`].
+    /// and TXT read here, which phase 04 holds in a zone, and DNAME, DS and DHCID, which a zone of
+    /// phase 09 holds. Another type is [`TextError::NoTextForm`].
     ///
     /// Every type reads from the generic form of RFC 3597 section 5 as well: `\# <length> <hex>`.
     /// The bytes go through the wire codec of the type, so `TYPE5 \# ...` is a CNAME and is held
@@ -215,6 +219,30 @@ impl RData<'_> {
                 }
                 let txt = TxtData::new(&bytes).ok_or(TextError::NoStrings)?;
                 Ok(RData::Txt(txt.into_owned()))
+            }
+            RecordType::DHCID => {
+                // The data in base64, which RFC 4701 section 3.2 lets a file split across words,
+                // and which BIND writes as one. The words are joined before the base64 is read, so
+                // a split anywhere reads the same.
+                if words.is_empty() {
+                    return Err(TextError::MissingWords { rtype });
+                }
+                let mut text = String::new();
+                for word in words {
+                    text.push_str(plain(word)?);
+                    // Four characters of base64 hold three bytes. Checked inside the loop, so a
+                    // line of many words stops at the limit rather than joining all of them.
+                    if text.len() / 4 * 3 > RData::MAX_LEN {
+                        return Err(TextError::RdataTooLong {
+                            bytes: text.len() / 4 * 3,
+                            limit: RData::MAX_LEN,
+                        });
+                    }
+                }
+                let data = crate::base64::read(&text).ok_or_else(|| TextError::BadBase64 {
+                    word: preview(&text),
+                })?;
+                Ok(RData::Dhcid(Dhcid::new(data)))
             }
             other => Err(TextError::NoTextForm { rtype: other }),
         }
@@ -667,6 +695,54 @@ mod tests {
             RecordType::TXT,
             r#""v=spf1 -all" "two words" "a \"quote\" and \\ \255""#,
         );
+        // The example of RFC 4701 section 3.6.1, then the same split across words.
+        round_trip(
+            RecordType::DHCID,
+            "AAIBY2/AuCccgoJbsaxcQc9TUapptP69lOjxfNuVAA2kjEA=",
+        );
+        round_trip(
+            RecordType::DHCID,
+            "AAIBY2/AuCccgoJbsaxc Qc9TUapptP69lOjxfNuVAA2kjEA=",
+        );
+    }
+
+    /// A DHCID reads its base64 into the bytes that RFC 4701 section 3.6.1 gives, and refuses
+    /// what is not base64 and what is quoted. Short data reads, because a DNS server treats it as
+    /// opaque, and empty data reads from the generic form that `Display` writes for it.
+    #[test]
+    fn a_dhcid_reads_its_base64_and_refuses_the_rest() {
+        let RData::Dhcid(dhcid) = read(
+            RecordType::DHCID,
+            "AAIBY2/AuCccgoJbsaxcQc9TUapptP69lOjxfNuVAA2kjEA=",
+        ) else {
+            panic!("a DHCID");
+        };
+        assert_eq!(
+            &dhcid.data()[..3],
+            [0x00, 0x02, 0x01],
+            "the identifier and digest types"
+        );
+        assert_eq!(
+            dhcid.data().len(),
+            35,
+            "three type bytes and a SHA-256 digest"
+        );
+
+        let refused =
+            |text: &str| RData::from_text(RecordType::DHCID, &words(text), &origin()).unwrap_err();
+        assert!(matches!(refused("AAIB!"), TextError::BadBase64 { .. }));
+        assert!(matches!(refused("AAIBY"), TextError::BadBase64 { .. }));
+        assert_eq!(
+            read(RecordType::DHCID, "AAI="),
+            RData::Dhcid(Dhcid::new(vec![0, 2]))
+        );
+        let empty = RData::Dhcid(Dhcid::new(Vec::new()));
+        assert_eq!(read(RecordType::DHCID, &empty.to_string()), empty);
+        assert!(matches!(refused(r#""AAIB""#), TextError::QuotedWord));
+        assert!(matches!(
+            RData::from_text(RecordType::DHCID, &[], &origin()).unwrap_err(),
+            TextError::MissingWords { .. }
+        ));
     }
 
     /// The data on the wire, after the owner and the ten fixed bytes, for a record read from text.

@@ -18,11 +18,13 @@ use dns_proto::{Class, Name, RData, Record, RecordType, Ttl};
 /// The record types a zone of this build holds.
 ///
 /// The ones a homelab writes by hand, and the two that a delegation and a mapping need: DS beside
-/// the NS set of a cut, and DNAME (`09-authoritative-zones/01-zone-lookup.md`). A file holding
+/// the NS set of a cut, and DNAME (`09-authoritative-zones/01-zone-lookup.md`). DHCID is the first
+/// type of the record catalog, which a DHCP server writes beside the names it updates
+/// (`09-authoritative-zones/02-record-catalog.md`). A file holding
 /// another type is refused rather than read as opaque data, so nobody discovers the gap from a
 /// missing answer (`04-blocking-and-first-deploy/10-local-zone-lite.md`). TXT is in the list rather
 /// than beside it, so the reader and `manual/zones.md` read one list.
-const HELD: [RecordType; 9] = [
+const HELD: [RecordType; 10] = [
     RecordType::SOA,
     RecordType::NS,
     RecordType::DS,
@@ -32,6 +34,7 @@ const HELD: [RecordType; 9] = [
     RecordType::DNAME,
     RecordType::PTR,
     RecordType::TXT,
+    RecordType::DHCID,
 ];
 
 /// The directives a master file of this build carries, each taking one value.
@@ -113,6 +116,8 @@ pub enum Problem {
     NoStrings,
     /// A payload no record can carry, because its length is two bytes on the wire.
     RdataTooLong { bytes: usize, limit: usize },
+    /// Text that is not strict base64.
+    BadBase64 { word: String },
     /// The generic form of RFC 3597 with a length that is not the count of its bytes.
     GenericLength { declared: usize, found: usize },
     /// The generic form of a type, holding bytes that are not a record of that type.
@@ -186,6 +191,7 @@ impl core::fmt::Display for Problem {
                     "a record of {bytes} bytes passes the {limit} one holds"
                 )
             }
+            Self::BadBase64 { word } => write!(out, "{word} is not bytes in base64"),
             Self::GenericLength { declared, found } => {
                 write!(
                     out,
@@ -226,6 +232,7 @@ impl From<TextError> for Problem {
             TextError::NoTextForm { rtype } => Self::TypeNotHeld { rtype },
             TextError::GenericLength { declared, found } => Self::GenericLength { declared, found },
             TextError::NotItsType { rtype, problem } => Self::NotItsType { rtype, problem },
+            TextError::BadBase64 { word } => Self::BadBase64 { word },
         }
     }
 }
@@ -1420,6 +1427,7 @@ mod tests {
                 dns_proto::DigestType::SHA256,
                 (0..32).collect::<Vec<u8>>(),
             )),
+            RData::Dhcid(dns_proto::Dhcid::new((0..35).collect::<Vec<u8>>())),
         ];
         let mut types: Vec<RecordType> = written.iter().map(RData::record_type).collect();
         let mut held = HELD.to_vec();

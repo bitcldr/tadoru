@@ -18,6 +18,7 @@ use core::ops::Range;
 use std::borrow::Cow;
 use std::net::{Ipv4Addr, Ipv6Addr};
 
+use crate::catalog::Dhcid;
 use crate::compress::NameOffsets;
 use crate::dnssec::{Algorithm, DigestType, Dnskey, DnskeyFlags, Ds, Rrsig};
 use crate::name::label_kind;
@@ -84,6 +85,9 @@ pub enum RData<'a> {
     /// make a whole reply unreadable. A payload with a pointer reads as one name or refuses the
     /// record, because its bytes mean another thing in the next message that carries them.
     Dname(Name<'a>),
+    /// The identifier a DHCP server keeps beside a name it updated (RFC 4701), opaque bytes of any
+    /// length.
+    Dhcid(Dhcid<'a>),
     /// Any type we do not parse. OPT is *not* among them. It is refused at every
     /// construction point, because it is message metadata and not record data.
     /// `Message` routes it to `Edns` instead.
@@ -247,6 +251,7 @@ pub(crate) const fn is_typed(rtype: RecordType) -> bool {
             | RecordType::NSEC3
             | RecordType::NSEC3PARAM
             | RecordType::DNAME
+            | RecordType::DHCID
     ) || is_mail_name(rtype)
 }
 
@@ -402,19 +407,21 @@ impl fmt::Display for RData<'_> {
                 }
                 Ok(())
             }
-            // The text form of a key or a signature has no way to write an empty one: the field is
-            // the last word, and its reader needs one. The wire form carries one, so such a record
+            // The text form of a key, a signature or a DHCID has no way to write an empty one: the
+            // field is the last word, and its reader needs one. The wire form carries one, so such a record
             // writes the generic form of RFC 3597 section 5, which the reader takes back through
             // the wire codec of its type (`09-authoritative-zones/02-record-catalog.md`). The
             // reader of DS takes a record with no digest, so DS keeps its text form.
             Self::Dnskey(key) if key.public_key().is_empty() => write_generic(f, self),
             Self::Rrsig(sig) if sig.signature().is_empty() => write_generic(f, self),
+            Self::Dhcid(dhcid) if dhcid.data().is_empty() => write_generic(f, self),
             Self::Dnskey(key) => write!(f, "{key}"),
             Self::Rrsig(sig) => write!(f, "{sig}"),
             Self::Ds(ds) => write!(f, "{ds}"),
             Self::Nsec(nsec) => write!(f, "{nsec}"),
             Self::Nsec3(nsec3) => write!(f, "{nsec3}"),
             Self::Nsec3Param(param) => write!(f, "{param}"),
+            Self::Dhcid(dhcid) => write!(f, "{dhcid}"),
             Self::Unknown(unknown) => write_hex_generic(f, unknown.data()),
         }
     }
@@ -660,6 +667,9 @@ impl<'a> RData<'a> {
                     }),
                 }
             }
+            // The data alone, of any length, which a DNS server treats as opaque (RFC 4701
+            // section 3.1).
+            RecordType::DHCID => Self::Dhcid(Dhcid::new(reader.rest())),
             // Everything else, preserved byte for byte. Constructed directly
             // rather than through `UnknownRdata::new`. Reaching this arm already
             // proves the type has no typed variant, and the check above ruled
@@ -710,6 +720,7 @@ impl<'a> RData<'a> {
             }
             Self::Nsec3(nsec3) => nsec3.heap_size(),
             Self::Nsec3Param(param) => param.salt().len(),
+            Self::Dhcid(dhcid) => dhcid.data().len(),
             Self::Unknown(unknown) => unknown.data().len(),
         }
     }
@@ -757,6 +768,7 @@ impl<'a> RData<'a> {
             Self::Nsec(nsec) => RData::Nsec(nsec.into_owned()),
             Self::Nsec3(nsec3) => RData::Nsec3(nsec3.into_owned()),
             Self::Nsec3Param(param) => RData::Nsec3Param(param.into_owned()),
+            Self::Dhcid(dhcid) => RData::Dhcid(dhcid.into_owned()),
             Self::Unknown(unknown) => RData::Unknown(unknown.into_owned()),
         }
     }
@@ -782,6 +794,7 @@ impl<'a> RData<'a> {
             Self::Nsec3(_) => RecordType::NSEC3,
             Self::Nsec3Param(_) => RecordType::NSEC3PARAM,
             Self::Dname(_) => RecordType::DNAME,
+            Self::Dhcid(_) => RecordType::DHCID,
             Self::Unknown(unknown) => unknown.record_type(),
         }
     }
@@ -855,6 +868,7 @@ impl<'a> RData<'a> {
             Self::Nsec3Param(param) => param.write(out),
             // In full, as RFC 6672 section 2.5 asks, but recorded, as for SRV.
             Self::Dname(name) => name.write_uncompressed(out, offsets),
+            Self::Dhcid(dhcid) => out.extend_from_slice(dhcid.data()),
             Self::Unknown(unknown) => out.extend_from_slice(unknown.data()),
         }
     }
@@ -1143,6 +1157,19 @@ mod tests {
         bytes.extend_from_slice(payload);
         let end = bytes.len();
         (bytes, start..end)
+    }
+
+    /// A DHCID of any length is a DHCID, the empty one included, because a DNS server treats the
+    /// data as opaque (RFC 4701 section 3.1). The bytes go back out as they came.
+    #[test]
+    fn a_dhcid_of_any_length_is_typed() {
+        for payload in [&[0x00, 0x02, 0x01, 0xAB][..], &[0x00, 0x02][..], &[][..]] {
+            let parsed = RData::parse(payload, RecordType::DHCID, 0..payload.len()).unwrap();
+            assert_eq!(parsed, RData::Dhcid(Dhcid::new(payload)));
+            let mut out = Vec::new();
+            parsed.write(&mut out);
+            assert_eq!(out, payload);
+        }
     }
 
     #[test]
@@ -2016,12 +2043,13 @@ mod tests {
             RData::Nsec3(_) => 15,
             RData::Nsec3Param(_) => 16,
             RData::Dname(_) => 17,
-            RData::Unknown(_) => 18,
+            RData::Dhcid(_) => 18,
+            RData::Unknown(_) => 19,
         }
     }
 
     /// How many variants `variant` names.
-    const VARIANTS: usize = 19;
+    const VARIANTS: usize = 20;
 
     /// Each typed payload writes its master file form, and a type this crate does not parse
     /// writes the generic form of RFC 3597 section 5. Every variant of `RData` has a case, which
@@ -2100,6 +2128,8 @@ mod tests {
                 r"\# 0",
             ),
             (RData::Dname(name("target.example")), "target.example."),
+            (RData::Dhcid(Dhcid::new(vec![0, 2, 1, 0xFF])), "AAIB/w=="),
+            (RData::Dhcid(Dhcid::new(Vec::new())), r"\# 0"),
             (
                 RData::Ds(Ds::new(
                     12345,
