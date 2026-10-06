@@ -468,6 +468,22 @@ pub enum Found<'a> {
     NoData,
     /// The name is not in this zone.
     Missing,
+    /// A cut at or above the name, for the referral that the pipeline builds once its task of
+    /// `09-authoritative-zones/01-zone-lookup.md` lands. Until then it answers SERVFAIL. A
+    /// question for the DS type at the cut itself is answered from the cut instead, because the
+    /// DS set is data of this zone (RFC 4034 section 5).
+    Referral(&'a Cut),
+    /// A DNAME above the name, and the CNAME it makes for the name (RFC 6672 section 3.1). The
+    /// target of the CNAME is the name to look up next, once the pipeline follows it. Until its
+    /// task of `09-authoritative-zones/01-zone-lookup.md` lands, the pipeline answers SERVFAIL.
+    Rewritten {
+        dname: &'a Record<'static>,
+        alias: Record<'static>,
+    },
+    /// A DNAME above the name whose mapping is longer than a name can be, which RFC 6672 section
+    /// 2.2 answers with YXDOMAIN. The pipeline answers SERVFAIL until its task of
+    /// `09-authoritative-zones/01-zone-lookup.md` lands.
+    TooLong(&'a Record<'static>),
 }
 
 /// What [`Zone::wildcard_source`] found standing in for a name no more specific name covers.
@@ -1658,6 +1674,12 @@ impl Zone {
     pub fn look_up<'z>(&'z self, name: &Name<'_>, rtype: RecordType) -> Found<'z> {
         let mut buffer = [0u8; KEY];
         let key = key_in(name, &mut buffer);
+        // A zone with no cut and no DNAME skips the walk, which is every zone of phase 04.
+        if !(self.cuts.is_empty() && self.dnames.is_empty())
+            && let Some(found) = self.walk(name, key, rtype)
+        {
+            return found;
+        }
         let Some(held) = self.names.get(key) else {
             // A zone whose names run all the way down answers below the apex for a name no file
             // holds. The apex itself is in the map, so a name under it reaches here.
@@ -1672,11 +1694,6 @@ impl Zone {
                 return Found::NoData;
             }
             if self.empty.contains(key) {
-                return Found::NoData;
-            }
-            // The owner of a cut exists, so no wildcard answers for it. The walk answers it with a
-            // referral once the lookup has one.
-            if !self.cuts.is_empty() && self.cuts.contains_key(key) {
                 return Found::NoData;
             }
             return self.wildcard_look_up(name, rtype);
@@ -1706,6 +1723,70 @@ impl Zone {
             Some(alias) => Found::Alias(alias),
             None => Found::NoData,
         }
+    }
+
+    /// The first cut or DNAME owner on the way from the apex down to `name`, and what it answers.
+    ///
+    /// `key` is the key of `name`, whose suffixes are its ancestors, so the walk reads them from
+    /// the shortest. The apex is the first step, for a DNAME alone: the apex is never a cut, and
+    /// it can hold a DNAME (RFC 6672 section 2.3). A cut answers a name at it or below it, except
+    /// the DS question at the cut. A DNAME answers a name below its owner, and the owner answers
+    /// as any other name. `None` leaves the name to the lookup of phase 04.
+    fn walk<'z>(&'z self, name: &Name<'_>, key: &[u8], rtype: RecordType) -> Option<Found<'z>> {
+        let apex = key_in(&self.apex, &mut [0; KEY]).len();
+        if key.len() < apex {
+            return None;
+        }
+        // Where each suffix of the key starts, from the whole key to the apex. A name is 127
+        // labels at most, so the starts fit on the stack.
+        let mut starts = [0usize; KEY / 2 + 1];
+        let mut count = 0;
+        let mut at = 0;
+        while key.len() - at >= apex && count < starts.len() {
+            starts[count] = at;
+            count += 1;
+            let Some(&length) = key.get(at) else {
+                break;
+            };
+            if key.len() - at == apex {
+                break;
+            }
+            at += 1 + usize::from(length);
+        }
+        for &start in starts[..count].iter().rev() {
+            let suffix = key.get(start..)?;
+            let whole = start == 0;
+            if let Some(cut) = self.cuts.get(suffix) {
+                if whole && rtype == RecordType::DS {
+                    return Some(match cut.ds.is_empty() {
+                        true => Found::NoData,
+                        false => Found::Data(&cut.ds),
+                    });
+                }
+                return Some(Found::Referral(cut));
+            }
+            if let Some(dname) = self.dnames.get(suffix).filter(|_| !whole) {
+                let RData::Dname(target) = &dname.rdata else {
+                    return None;
+                };
+                return Some(match name.rewritten(&dname.name, target) {
+                    dns_proto::Rewrite::Into(mapped) => Found::Rewritten {
+                        dname,
+                        alias: Record::new(
+                            name.clone().into_owned(),
+                            dname.class,
+                            dname.ttl,
+                            RData::Cname(mapped),
+                        ),
+                    },
+                    dns_proto::Rewrite::TooLong => Found::TooLong(dname),
+                    // The owner is a proper ancestor of the name, so this is unreachable. The
+                    // lookup of phase 04 answers rather than a panic on the query path.
+                    dns_proto::Rewrite::NotBelow => return None,
+                });
+            }
+        }
+        None
     }
 
     /// The wildcard that is `name`'s source of synthesis, if this zone holds one
@@ -2851,13 +2932,14 @@ ns.iot     IN A  192.168.6.2
             zone.wildcard_source(&name("other.home.arpa")),
             WildcardSource::Data(_)
         ));
+        let lab = &zone.cuts[&key_of(&name("lab.home.arpa"))];
         assert_eq!(
             zone.look_up(&name("lab.home.arpa"), RecordType::TXT),
-            Found::NoData
+            Found::Referral(lab)
         );
         assert_eq!(
             zone.look_up(&name("www.lab.home.arpa"), RecordType::TXT),
-            Found::Missing
+            Found::Referral(lab)
         );
     }
 
@@ -2903,6 +2985,126 @@ ns.iot     IN A  192.168.6.2
         let zone = compiled("a IN NS ns.b\nb IN NS ns.example.org.\n", Vec::new())
             .expect("a chain that ends outside the zone");
         assert!(zone.warnings().is_empty());
+    }
+
+    /// A name at a cut or below it gets the referral, the glue owner too, and a wildcard above the
+    /// cut does not cross it (RFC 4592 section 2.2). The DS question at the cut is data of this
+    /// zone.
+    #[test]
+    fn a_name_at_or_below_a_cut_gets_the_referral() {
+        let ds = record(
+            "lab.home.arpa",
+            RecordType::DS,
+            &format!("60485 8 2 {SHA256}"),
+        );
+        let zone = compiled(&format!("{CUTS}* IN A 192.0.2.1\n"), vec![ds.clone()]).expect("cuts");
+        let lab = &zone.cuts[&key_of(&name("lab.home.arpa"))];
+        for (owner, rtype) in [
+            ("lab.home.arpa", RecordType::NS),
+            ("lab.home.arpa", RecordType::A),
+            ("lab.home.arpa", RecordType::ANY),
+            ("ns.lab.home.arpa", RecordType::A),
+            ("deep.www.lab.home.arpa", RecordType::A),
+        ] {
+            assert_eq!(
+                zone.look_up(&name(owner), rtype),
+                Found::Referral(lab),
+                "{owner}"
+            );
+        }
+        assert_eq!(
+            zone.look_up(&name("lab.home.arpa"), RecordType::DS),
+            Found::Data(&[ds][..])
+        );
+        // No DS set at the other cut, so the DS question there is NODATA.
+        assert_eq!(
+            zone.look_up(&name("iot.home.arpa"), RecordType::DS),
+            Found::NoData
+        );
+        // Below a cut, the DS question is the zone below's.
+        assert!(matches!(
+            zone.look_up(&name("x.lab.home.arpa"), RecordType::DS),
+            Found::Referral(_)
+        ));
+        // The wildcard still answers outside the cuts.
+        assert!(matches!(
+            zone.look_up(&name("other.home.arpa"), RecordType::A),
+            Found::Made(_)
+        ));
+    }
+
+    /// A DNAME maps a name below its owner into a CNAME with the DNAME's lifetime (RFC 6672
+    /// section 3.1), and the owner answers as any other name.
+    #[test]
+    fn a_name_below_a_dname_owner_is_rewritten() {
+        let mapping = dname("old.home.arpa", "home.example.");
+        let zone = compiled("", vec![mapping.clone()]).expect("a DNAME");
+        let Found::Rewritten {
+            dname: found,
+            alias,
+        } = zone.look_up(&name("Nas.old.home.arpa"), RecordType::A)
+        else {
+            panic!("a rewrite");
+        };
+        assert_eq!(found, &mapping);
+        // Exact, because `Name` compares without case, and the answer keeps the case of the
+        // question.
+        assert!(
+            alias.name.eq_exact(&name("Nas.old.home.arpa")),
+            "{}",
+            alias.name
+        );
+        assert_eq!(alias.ttl, mapping.ttl);
+        assert_eq!(alias.class, mapping.class);
+        let RData::Cname(target) = &alias.rdata else {
+            panic!("a CNAME");
+        };
+        assert!(target.eq_exact(&name("Nas.home.example")), "{target}");
+        assert_eq!(
+            zone.look_up(&name("old.home.arpa"), RecordType::DNAME),
+            Found::Data(&[mapping][..])
+        );
+        assert_eq!(
+            zone.look_up(&name("old.home.arpa"), RecordType::A),
+            Found::NoData
+        );
+    }
+
+    /// A DNAME at the apex maps every name below it, and the apex answers its own records.
+    #[test]
+    fn a_dname_at_the_apex_maps_every_name_below_it() {
+        let zone = zone_at("home.arpa", vec![dname("home.arpa", "home.example.")]);
+        assert!(matches!(
+            zone.look_up(&name("nas.home.arpa"), RecordType::A),
+            Found::Rewritten { .. }
+        ));
+        assert!(matches!(
+            zone.look_up(&name("home.arpa"), RecordType::SOA),
+            Found::Data(_)
+        ));
+    }
+
+    /// A mapping longer than a name can be is YXDOMAIN (RFC 6672 section 2.2).
+    #[test]
+    fn a_mapping_past_255_octets_is_too_long() {
+        let target = format!(
+            "{}.{}.{}.{}.example.",
+            "a".repeat(63),
+            "b".repeat(63),
+            "c".repeat(63),
+            "d".repeat(40)
+        );
+        let mapping = dname("old.home.arpa", &target);
+        let zone = compiled("", vec![mapping.clone()]).expect("a long target");
+        let query = format!("{}.old.home.arpa", "x".repeat(20));
+        assert_eq!(
+            zone.look_up(&name(&query), RecordType::A),
+            Found::TooLong(&mapping)
+        );
+        assert!(matches!(
+            zone.look_up(&name("x.old.home.arpa"), RecordType::A),
+            Found::Rewritten { .. }
+        ));
     }
 
     /// A server inside the cut with no address, beside a server outside it, is a warning.
