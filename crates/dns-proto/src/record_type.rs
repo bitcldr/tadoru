@@ -96,6 +96,10 @@ impl RecordType {
     // Query-only types (QTYPE values, RFC 1035 section 3.2.3). They can appear
     // in a question but never as the type of a stored record.
 
+    /// Transaction signature ([RFC 8945](https://datatracker.ietf.org/doc/html/rfc8945)). A meta
+    /// record that goes last in the additional section, and that phase 10 reads. The truncating
+    /// writer sets TC rather than drop one without a word.
+    pub const TSIG: Self = Self(250);
     /// Zone transfer (RFC 5936). Phase 10.
     pub const AXFR: Self = Self(252);
     /// Incremental zone transfer (RFC 1995). Phase 10.
@@ -131,7 +135,7 @@ impl RecordType {
 /// One table, read by [`RecordType::fmt`] and by [`RecordType::parse`]. Two lists would be
 /// two places to add a type, and a type in one of them is a name that prints and does not
 /// read back.
-const NAMED: [(RecordType, &str); 28] = [
+const NAMED: [(RecordType, &str); 29] = [
     (RecordType::A, "A"),
     (RecordType::NS, "NS"),
     (RecordType::MD, "MD"),
@@ -157,6 +161,7 @@ const NAMED: [(RecordType, &str); 28] = [
     (RecordType::NSEC3PARAM, "NSEC3PARAM"),
     (RecordType::SVCB, "SVCB"),
     (RecordType::HTTPS, "HTTPS"),
+    (RecordType::TSIG, "TSIG"),
     (RecordType::IXFR, "IXFR"),
     (RecordType::AXFR, "AXFR"),
     (RecordType::ANY, "ANY"),
@@ -228,6 +233,7 @@ mod tests {
         assert_eq!(RecordType::SRV.value(), 33);
         assert_eq!(RecordType::DNAME.value(), 39);
         assert_eq!(RecordType::OPT.value(), 41);
+        assert_eq!(RecordType::TSIG.value(), 250);
         assert_eq!(RecordType::DS.value(), 43);
         assert_eq!(RecordType::RRSIG.value(), 46);
         assert_eq!(RecordType::DNSKEY.value(), 48);
@@ -330,6 +336,7 @@ mod tests {
             (RecordType::NSEC3PARAM, "NSEC3PARAM"),
             (RecordType::SVCB, "SVCB"),
             (RecordType::HTTPS, "HTTPS"),
+            (RecordType::TSIG, "TSIG"),
             (RecordType::IXFR, "IXFR"),
             (RecordType::AXFR, "AXFR"),
             (RecordType::ANY, "ANY"),
