@@ -400,16 +400,14 @@ mod tests {
         }
     }
 
-    /// The list is bigger than the limit an operator's own zones are held to, and that is fine.
+    /// The list does not count against the limit an operator's own zones are held to.
     ///
-    /// It was smaller until RFC 7793 brought 64 more. `Zones::new` appends this list after the count
-    /// check, so the limit is what an operator wrote and `MAX_SET` is the bound on a lookup. This
-    /// test reads that way round on purpose: a reader who assumes the served list has to fit inside
-    /// `MAX_ZONES` would find the wrong reason for the order of those two steps.
+    /// `Zones::new` appends this list after the count check, so the limit is what an operator wrote
+    /// and `MAX_SET` is the bound on a lookup. The list was bigger than the limit of phase 04 once
+    /// RFC 7793 brought 64 more, and phase 09 raised the limit past it. The order of the two steps
+    /// holds either way.
     #[test]
-    fn the_list_is_bigger_than_an_operator_s_own_limit() {
-        assert!(built().len() > MAX_ZONES);
-
+    fn the_list_does_not_count_against_an_operator_s_own_limit() {
         // The invariant itself, rather than the constant repeated: a full set of an operator's own
         // zones is accepted, and what comes out is every one of them beside this whole list. Review
         // found the earlier version asserting the definition of `MAX_SET` back to itself.
@@ -421,7 +419,7 @@ mod tests {
             })
             .collect();
         let full = crate::Zones::new(mine, crate::Served::Locally)
-            .expect("fifty of an operator's own is the limit rather than past it");
+            .expect("the limit of an operator's own zones is the limit rather than past it");
         assert_eq!(full.len(), crate::MAX_SET);
         assert_eq!(full.len(), MAX_ZONES + built().len());
     }

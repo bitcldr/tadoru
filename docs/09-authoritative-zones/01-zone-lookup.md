@@ -361,10 +361,33 @@ Phase 04 bounded a zone for a house. A public domain is larger, and the bounds m
 | Records per zone               | 10,000   | 100,000   | A large domain written by hand, or a reverse zone of a /16   |
 | Names per zone                 | 50,000   | 300,000   | Three names per record leaves room for deep names             |
 | Records in all zones together  | none     | 1,000,000 | One budget for memory, whatever the number of zones          |
+| Names in all zones together    | none     | 3,000,000 | Three names per record, as in one zone                        |
 
 The last row is new, because the per-zone limits alone allow twenty million records. A record held in
 memory costs about 150 bytes with its share of the maps, so one million records cost about 150 MB.
-That fits a Raspberry Pi 4 with room for the cache. The text of the files is bounded in
+That fits a Raspberry Pi 4 with room for the cache.
+
+The last row came from review. Without it, two hundred zones of a few thousand deep records each
+name sixty million names inside the budget of records.
+
+The two budgets count records and names, not bytes. Every record comes from a line, so the bound of
+the text of a generation also bounds the bytes of the records. A name above an owner comes from no
+line of its own, so the text does not bound it. Each costs its key and a slot of a set: under 100
+bytes for a name of typical length, and about 300 bytes for a name near 255 bytes. So three million
+names cost under 300 MB in a typical set, and up to about 900 MB in a set built of the longest names.
+A reload holds two sets while the new one compiles, because the old one answers until the new one
+is published. So that worst case needs a Raspberry Pi 4 with 4 GB. A count is what an operator can
+read in a refusal, so the budget stays a count.
+
+`zone::Budget` holds both rows, as `MAX_SET_RECORDS` and `MAX_SET_NAMES`, and refuses with
+`ZoneError::TooManySetRecords` or `ZoneError::TooManySetNames`. `config` adds each zone to it as the
+zone compiles, so a set past the budget stops at the zone that passes it, with at most one zone
+more in memory. `Zones::new` adds them all again. The served zones of this build hold a few records
+each and do not count.
+
+The text of a file stays bounded at 4 MiB until `04-zone-files.md` raises it. 100,000 short records,
+such as A records, fit in that. 100,000 PTR records with long targets do not, so the bound of the
+text refuses such a zone first until then. The text of the files is bounded in
 `04-zone-files.md`.
 
 ## Tasks
@@ -432,7 +455,7 @@ That fits a Raspberry Pi 4 with room for the cache. The text of the files is bou
       holds as data (ADR-067). `12-reverse-forwarding.md` says so. `manual/configuration.md` says so
       with the task that lets `Zone::read` take a cut, because no zone of an operator holds one
       before it.
-- [ ] The new limits, the budget across zones, and `manual/zones.md`.
+- [x] The new limits, the budget across zones, and `manual/zones.md`.
 - [ ] A benchmark of the lookup in a zone with cuts, recorded in `docs/99-reference/benchmarks.md`.
 - [ ] The fuzz target `zone_read` builds zones with cuts and DNAME owners, and asserts that a name
       below a cut never answers data. The task that lets `Zone::read` take a cut added the
