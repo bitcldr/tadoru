@@ -28,3 +28,7 @@ workspace = true
 [[bench]]
 name = "covering"
 harness = false
+
+[[bench]]
+name = "lookup"
+harness = false
