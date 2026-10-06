@@ -340,7 +340,8 @@ walk of the stub. The DS question at the apex of the stub goes to the route abov
 such as `corp.example`, that is the public route. So `dnssec = "validate"` on such a stub checks signatures. A forward or a stub at a cut then answers without the AD
 bit, whatever its `dnssec` says. A negative trust anchor below such a cut stays refused by
 `no_negative_anchor_lands_where_nothing_validates`, because nothing there checks a signature. Phase 11 signs
-the zones and revisits this rule.
+the zones and revisits this rule. The state is `Insecure(Unsigned::Operator)`, the state of a negative
+trust anchor. Both are an operator's choice, and neither is kept in the cache or a snapshot.
 
 ### The limits
 
@@ -409,10 +410,10 @@ That fits a Raspberry Pi 4 with room for the cache. The text of the files is bou
 - [ ] `Zone::read` takes a cut, and the master file reader takes DNAME and DS. The section on refusals
       of `manual/zones.md` names each refusal of this file, and the section on what the server does
       not do drops delegation. `config` logs each `ZoneWarning`, which this task can test.
-- [ ] `Policy::chain_route` and `chain_store` read a chain question at or below the apex of a primary
-      zone as Insecure, for the reason under "Signatures below a cut". Under a stub with no primary
-      zone above it, chain questions go to the walk of the stub. The DS question at its apex goes to
-      the route above it.
+- [x] `Policy::chain_route` and `chain_store` read a chain question at or below the apex of a primary
+      zone as Insecure, for the reason under "Signatures below a cut". The pipeline calls
+      `Chase::hear_local` where `chain_route` finds a zone of this server for a chain question. The stub half of the
+      rule comes with the stub zones of `07-zone-types.md`.
 - [ ] `config` allows a `[[forward]]` at or below a cut, and still refuses one at a name the zone
       holds as data (ADR-067). `12-reverse-forwarding.md` and `manual/configuration.md` say so.
 - [ ] The new limits, the budget across zones, and `manual/zones.md`.
