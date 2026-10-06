@@ -164,6 +164,7 @@ that data.
 
 `Zone::read` refuses an NS record below the apex, with `NsBelowApex`, until the lookup answers a name
 below a cut with a referral. `compile` builds the cuts already, and the tests build them through it.
+The master file reader does not take DNAME and DS yet either, so the tests build those records.
 
 The names above a cut are another matter. The owner of a cut, of a DNAME and of an ANAME alone
 (`03-aname.md`) each exist. So `empty_names` walks up from them as it walks up from the owners in
@@ -209,14 +210,15 @@ with cuts.
 
 ### What the reader refuses
 
-`Zone::compile` loses `ZoneError::NsBelowApex` and gains these refusals. Each names the zone and the
-name, and the manual page lists them:
+`Zone::compile` gains these refusals. Each names the zone and the name, and the manual page lists
+them. `Zone::read` keeps `ZoneError::NsBelowApex` until the task that lets it take a cut, so until
+then these refusals run on the records that the tests compile:
 
 | Refusal            | When                                                                       |
 | ------------------ | -------------------------------------------------------------------------- |
 | `DataAtCut`        | A record at a cut other than NS, DS, and A or AAAA of a server a cut names |
 | `BelowCut`         | A record below a cut that is not the address of a server a cut of the zone names |
-| `NoGlue`           | A cut whose every server is inside the cut, and none has an address      |
+| `NoGlue`           | A cut whose servers all sit below cuts of the zone, and none has an address |
 | `BelowDname`       | Any record below a DNAME owner, or a zone of the set whose apex is below one |
 | `TwoDnames`        | Two DNAME records at one name                                              |
 | `DnameAtAlias`     | A DNAME and a CNAME at one name                                            |
@@ -226,9 +228,13 @@ name, and the manual page lists them:
 | `DnameLoops`       | A chain of DNAME mappings that comes back to a name it already mapped     |
 
 `NoGlue` refuses a cut that no resolver can follow: every server lives inside the cut, and none has
-an address in the zone. RFC 9471 asks for the glue that is available, and it does not ask a server to
-refuse a zone. So a cut with one server that has no address, beside a server that can be reached, is
-accepted. The reader logs a warning that names the server without an address.
+an address in the zone. A server below another cut of the zone, with no glue, is reachable where
+that cut is, because the zone below holds its address. Two cuts whose servers sit below each other,
+with no glue, are a loop that RFC 9471 section 2.3 describes, and `NoGlue` refuses both. Review found
+that the first build let that loop pass. RFC 9471 asks for the glue that is available, and it does
+not ask a server to refuse a zone. So a cut with one server that has no address, beside a server that can be reached, is
+accepted. `Zone::warnings` names the server without an address, and `config` logs it where it reads
+the zone, because `zone` does no IO.
 
 A DS record anywhere but at a cut is refused as well (`DsPlace`). DS at the apex belongs to the
 parent zone, which is somewhere else. A DS whose digest has another length than its digest type
@@ -360,12 +366,12 @@ That fits a Raspberry Pi 4 with room for the cache. The text of the files is bou
       existing name for the closest encloser of `wildcard_source`. `chain_alias` and the alias check
       of RFC 2181 stop at a cut. So a target below a cut never reads as covered by a wildcard above
       it. `DataAtCut` and `BelowCut` come with it, and `Zone::read` keeps `NsBelowApex`.
-- [ ] The refusals of the table above, `DsPlace` and `DsDigestLength`, each with a test, and each
-      named in the section on refusals of `manual/zones.md`.
+- [x] The refusals of the table above, `DsPlace` and `DsDigestLength`, each with a test. The refusal
+      of a DNAME loop comes with the DNAME chain check. `manual/zones.md` names them with the task
+      that lets `Zone::read` take them.
 - [ ] The DNAME chain check, with a loop through two owners refused.
 - [ ] The walk from the apex down, behind the flag for zones with no cut and no DNAME.
-- [ ] `Found::Referral`, `Found::Rewritten` and `Found::TooLong`. `Zone::read` stops refusing an NS
-      record below the apex here.
+- [ ] `Found::Referral`, `Found::Rewritten` and `Found::TooLong`.
 - [ ] `Answer::referral` with AA clear and the required glue marked, and TC from the truncating writer
       where required glue does not fit.
 - [ ] The truncating writer (`write_within` in `crates/dns-proto/src/message.rs`) drops an optional
@@ -377,6 +383,9 @@ That fits a Raspberry Pi 4 with room for the cache. The text of the files is bou
 - [ ] The route below a cut in the `Found::Referral` arm, with the two steps above, for the question
       name and for an alias target.
 - [ ] A referral after an alias keeps the aliases in the answer section with AA set.
+- [ ] `Zone::read` takes a cut, and the master file reader takes DNAME and DS. The section on refusals
+      of `manual/zones.md` names each refusal of this file, and the section on what the server does
+      not do drops delegation. `config` logs each `ZoneWarning`, which this task can test.
 - [ ] `Policy::chain_route` and `chain_store` read a chain question at or below the apex of a primary
       zone as Insecure, for the reason under "Signatures below a cut". Under a stub with no primary
       zone above it, chain questions go to the walk of the stub. The DS question at its apex goes to
