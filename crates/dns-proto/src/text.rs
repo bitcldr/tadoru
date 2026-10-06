@@ -12,8 +12,8 @@
 use std::net::{Ipv4Addr, Ipv6Addr};
 
 use crate::{
-    Algorithm, Apl, AplItem, Dhcid, DigestType, Ds, Hinfo, Name, Naptr, RData, RecordType, Rp, Soa,
-    TxtData,
+    Algorithm, Apl, AplItem, Caa, Dhcid, DigestType, Ds, Hinfo, Name, Naptr, RData, RecordType, Rp,
+    Soa, TxtData,
 };
 
 /// The longest presentation text of a name: 255 octets, each written as `\DDD` at most.
@@ -120,7 +120,7 @@ impl RData<'_> {
     ///
     /// `origin` completes a relative name, and `@` stands for it. A, AAAA, NS, CNAME, PTR, SOA
     /// and TXT read here, which phase 04 holds in a zone, and DNAME, DS, DHCID, MX, SRV, HINFO, RP,
-    /// NAPTR and APL, which a zone of phase 09 holds. Another type is [`TextError::NoTextForm`].
+    /// NAPTR, APL and CAA, which a zone of phase 09 holds. Another type is [`TextError::NoTextForm`].
     ///
     /// Every type reads from the generic form of RFC 3597 section 5 as well: `\# <length> <hex>`.
     /// The bytes go through the wire codec of the type, so `TYPE5 \# ...` is a CNAME and is held
@@ -317,6 +317,29 @@ impl RData<'_> {
                     .collect::<Result<Vec<_>, _>>()?;
                 Ok(RData::Apl(Apl::new(items)))
             }
+            // The flags, the tag and the value, which is one word, quoted or not, of any length the
+            // record holds (RFC 8659 section 4.1.1).
+            RecordType::CAA => {
+                count(3)?;
+                let flags = small_number_of::<u8>(word(0)?)?;
+                // The canonical presentation of a tag is lower case (section 4.1.1), and a tag
+                // matches in any case, so the stored tag is lower case.
+                let tag = plain(word(1)?)?.to_ascii_lowercase().into_bytes();
+                if tag.len() > RData::MAX_STRING {
+                    return Err(TextError::StringTooLong {
+                        bytes: tag.len(),
+                        limit: RData::MAX_STRING,
+                    });
+                }
+                let value = bytes_of(word(2)?, RData::MAX_LEN - 2 - tag.len())?;
+                let bytes = tag.len();
+                Caa::new(flags, tag, value)
+                    .map(RData::Caa)
+                    .ok_or(TextError::StringTooLong {
+                        bytes,
+                        limit: RData::MAX_STRING,
+                    })
+            }
             RecordType::DHCID => {
                 // The data in base64, which RFC 4701 section 3.2 lets a file split across words,
                 // and which BIND writes as one. The words are joined before the base64 is read, so
@@ -391,6 +414,7 @@ fn rules_broken(rdata: &RData<'_>) -> Option<&'static str> {
     match rdata {
         RData::Naptr(naptr) => naptr.rule_broken(),
         RData::Apl(apl) => apl.rule_broken(),
+        RData::Caa(caa) => caa.rule_broken(),
         _ => None,
     }
 }
@@ -600,18 +624,23 @@ fn absolute(text: &str) -> bool {
 /// The escapes are the ones [`Name::from_text`] reads, for the same reason: this is the other half
 /// of RFC 1035 section 5.1.
 fn string_of(word: &Word) -> Result<Vec<u8>, TextError> {
+    bytes_of(word, RData::MAX_STRING)
+}
+
+/// The bytes of a word, quoted or not, with its escapes read, and at most `limit` of them.
+fn bytes_of(word: &Word, limit: usize) -> Result<Vec<u8>, TextError> {
     let bad = || TextError::BadName {
         text: preview(&word.text),
     };
     let raw = word.text.as_bytes();
-    // The string holds 255 bytes. The reader still reads the whole word, so an escape that does
-    // not read is refused as before and the refusal names the true length. It keeps one byte past
-    // the limit at most, so the buffer stays small whatever the length of the word.
-    let mut out = Vec::with_capacity(raw.len().min(RData::MAX_STRING + 1));
+    // The reader still reads the whole word, so an escape that does not read is refused as before
+    // and the refusal names the true length. It keeps one byte past the limit at most, so the
+    // buffer stays small whatever the length of the word.
+    let mut out = Vec::with_capacity(raw.len().min(limit + 1));
     let mut len = 0usize;
     let mut keep = |byte: u8| {
         len += 1;
-        if out.len() <= RData::MAX_STRING {
+        if out.len() <= limit {
             out.push(byte);
         }
     };
@@ -640,11 +669,8 @@ fn string_of(word: &Word) -> Result<Vec<u8>, TextError> {
         pos += 4;
     }
 
-    if len > RData::MAX_STRING {
-        return Err(TextError::StringTooLong {
-            bytes: len,
-            limit: RData::MAX_STRING,
-        });
+    if len > limit {
+        return Err(TextError::StringTooLong { bytes: len, limit });
     }
     Ok(out)
 }
@@ -699,6 +725,79 @@ mod tests {
         record.write(&mut message).unwrap();
         let (back, _) = Record::parse(&message, 0).unwrap();
         assert_eq!(back.rdata.into_owned(), first, "{text} through the wire");
+    }
+
+    /// A CAA is held to the rules of RFC 8659 section 4: a tag of letters and digits, the syntax of
+    /// `issue` and `issuewild`, and a URL of `iodef`.
+    #[test]
+    fn a_caa_is_held_to_the_rules_of_its_tags() {
+        let refused =
+            |text: &str| RData::from_text(RecordType::CAA, &words(text), &origin()).unwrap_err();
+        let rule = |rule: &'static str| TextError::BreaksRule {
+            rtype: RecordType::CAA,
+            rule,
+        };
+        assert_eq!(
+            refused(r#"0 iss-ue "ca.example.net""#),
+            rule("a tag holds letters and digits alone")
+        );
+        let issue = rule("an issue value is the domain name of an authority, then parameters");
+        for value in [
+            r#""ca example net""#,
+            r#""-ca.example.net""#,
+            r#""ca.example.net; account""#,
+            r#""ca.example.net; a=b;""#,
+        ] {
+            assert_eq!(refused(&format!("0 issue {value}")), issue, "{value}");
+        }
+        let iodef = rule("an iodef value is a mailto, http or https URL");
+        for value in [
+            r#""ftp://example.com/""#,
+            r#""https://""#,
+            r#""http:///x""#,
+            r#""mailto:security""#,
+            r#""mailto:@example.com""#,
+            r#""mailto:security@?subject=x""#,
+            r#""https://:443/report""#,
+            r#""https://user@:443/""#,
+            r#""https://[]/""#,
+        ] {
+            assert_eq!(refused(&format!("0 iodef {value}")), iodef, "{value}");
+        }
+        for value in [
+            r#""https://[2001:db8::1]:8443/report""#,
+            r#""https://ca.example.net:443/report?x=1""#,
+            r#""mailto:security@example.com?subject=CAA""#,
+            r#""mailto:?to=security@example.com""#,
+            r#""mailto:?subject=CAA&to=security%40example.com""#,
+        ] {
+            assert!(
+                RData::from_text(
+                    RecordType::CAA,
+                    &words(&format!("0 iodef {value}")),
+                    &origin()
+                )
+                .is_ok(),
+                "{value}"
+            );
+        }
+        // A reserved flag bit, which section 4.1 says a record clears.
+        assert_eq!(
+            refused(r#"1 issue "ca.example.net""#),
+            rule("the flags set no bit but 128, the critical flag")
+        );
+        // A tag in capitals reads, in lower case, the canonical presentation of section 4.1.1.
+        assert_eq!(
+            read(RecordType::CAA, r#"0 ISSUE "ca.example.net""#).to_string(),
+            r#"0 issue "ca.example.net""#
+        );
+        // The tag in any case is the same tag (RFC 8659 section 4.1).
+        assert_eq!(refused(r#"0 IODEF "x""#), iodef);
+        // An empty tag, in the generic form, which the text form cannot write.
+        assert_eq!(
+            refused(r"\# 3 000041"),
+            rule("a tag holds at least one letter or digit")
+        );
     }
 
     /// An APL keeps the bits of its prefix alone, and drops the trailing zero octets of an address
@@ -934,6 +1033,16 @@ mod tests {
         round_trip(RecordType::HINFO, r#"ARM "Linux 6.1""#);
         round_trip(RecordType::RP, "admin.example.com. info.example.com.");
         round_trip(RecordType::RP, ". .");
+        // The examples of RFC 8659 section 4, a critical tag of another name, and an empty value.
+        round_trip(RecordType::CAA, r#"0 issue "ca.example.net""#);
+        round_trip(
+            RecordType::CAA,
+            r#"0 issuewild "ca.example.net; account=230123""#,
+        );
+        round_trip(RecordType::CAA, r#"0 iodef "mailto:security@example.com""#);
+        round_trip(RecordType::CAA, r#"128 tbs "Unknown""#);
+        round_trip(RecordType::CAA, r#"0 issue ";""#);
+        round_trip(RecordType::CAA, r#"0 issue """#);
         // The examples of RFC 3123 section 9, an empty list, and the whole of IPv4.
         round_trip(RecordType::APL, "1:192.168.32.0/21 !1:192.168.38.0/28");
         round_trip(RecordType::APL, "1:224.0.0.0/4 2:ff00::/8");

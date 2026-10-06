@@ -58,7 +58,7 @@ Status values: `planned`, `in-progress`, `done`, `partial`.
 | [6762](https://datatracker.ietf.org/doc/html/rfc6762)                                              | Multicast DNS, which owns `local`                      | 04         | partial |
 | [6781](https://datatracker.ietf.org/doc/html/rfc6781)                                              | DNSSEC Operational Practices                           | 11         | planned |
 | [6840](https://datatracker.ietf.org/doc/html/rfc6840)                                              | DNSSEC Clarifications and Implementation Notes         | 07         | partial |
-| [6844](https://datatracker.ietf.org/doc/html/rfc6844)                                              | CAA record                                             | 09         | planned |
+| [6844](https://datatracker.ietf.org/doc/html/rfc6844)                                              | CAA record (replaced by 8659)                             | 09         | done    |
 | [6891](https://datatracker.ietf.org/doc/html/rfc6891)                                              | EDNS(0)                                                | 01         | done    |
 | [6895](https://datatracker.ietf.org/doc/html/rfc6895)                                              | DNS IANA Considerations (the type list 9156 picks from) | 05         | planned |
 | [7129](https://datatracker.ietf.org/doc/html/rfc7129)                                              | Authenticated Denial of Existence                      | 07         | done    |
@@ -66,6 +66,7 @@ Status values: `planned`, `in-progress`, `done`, `partial`.
 | [7314](https://datatracker.ietf.org/doc/html/rfc7314)                                              | EDNS EXPIRE Option                                     | 10         | planned |
 | [7479](https://datatracker.ietf.org/doc/html/rfc7479)                                              | Ed25519 in SSHFP                                       | 09         | planned |
 | [7505](https://datatracker.ietf.org/doc/html/rfc7505)                                              | A "Null MX" No Service Resource Record                 | 09         | done    |
+| [8659](https://datatracker.ietf.org/doc/html/rfc8659)                                              | DNS Certification Authority Authorization (CAA)        | 09         | done    |
 | [7553](https://datatracker.ietf.org/doc/html/rfc7553)                                              | URI record                                             | 09         | planned |
 | [7583](https://datatracker.ietf.org/doc/html/rfc7583)                                              | DNSSEC Key Rollover Timing                             | 11         | planned |
 | [7646](https://datatracker.ietf.org/doc/html/rfc7646)                                              | Definition and Use of DNSSEC Negative Trust Anchors    | 07         | partial |
