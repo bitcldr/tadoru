@@ -249,8 +249,10 @@ dropped the same way.
       bytes that the wire codec refuses, a compressed name, and opaque data of a type with a
       variant. A zone reads it for the types that it holds. A type that it does not hold, known or
       unknown, stays refused until the refusals of ADR-066 below decide what a zone takes.
-- [ ] `RecordType` constants for HINFO, RP, NAPTR, APL, SSHFP, TLSA, URI, CAA and DHCID, with their
-      names in the `NAMED` table of `record_type.rs`, so `types = ["DHCID"]` reads.
+- [x] `RecordType` constants for HINFO, RP, NAPTR, APL, SSHFP, TLSA, URI, CAA and DHCID, with their
+      names in the `NAMED` table of `record_type.rs`, so `types = ["DHCID"]` reads. A blocking rule
+      reads `qtype = ["CAA"]` as well, so the examples of a type without a name in the CLI and its
+      manual page move from `TYPE257` to `TYPE18`, AFSDB.
 - [ ] DHCID with its base64 text pair, so a zone that BIND exported from a DHCP network imports.
 - [ ] MX and SRV in a zone, with the null MX rule.
 - [ ] HINFO and RP.
