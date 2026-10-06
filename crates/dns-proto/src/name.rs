@@ -482,9 +482,9 @@ impl<'a> Name<'a> {
     /// owner's labels with the target's. It is built in the wire form, so no label is escaped and
     /// read back on the way. The labels kept keep their case, which is what the answer carries.
     ///
-    /// No IO and no record here: only the name arithmetic, which the pipeline's answer scrub and
-    /// the walk of `05-recursive-resolver/01-iterative-resolution.md` both need. The DNAME payload
-    /// stays opaque in this crate.
+    /// No IO and no record here: only the name arithmetic, which the pipeline's answer scrub, the
+    /// walk of `05-recursive-resolver/01-iterative-resolution.md` and the chain check of `zone`
+    /// need. `RData::Dname` holds the target.
     pub fn rewritten(&self, owner: &Name<'_>, target: &Name<'_>) -> Rewrite {
         // A DNAME rewrites the names strictly below its owner and never the owner itself.
         if self == owner || !self.is_subdomain_of(owner) {

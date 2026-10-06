@@ -247,7 +247,19 @@ another. The update path runs the same check (`05-dynamic-updates.md`).
 
 `check_chains` counts a DNAME as a link of a chain, and the bound of eight links stays. A DNAME loop
 needs a mapping from one owner into a name below another owner and back. The check walks the graph of
-owners whose targets sit below an owner, and refuses a cycle.
+owners whose targets sit below an owner, and refuses a cycle. Each owner leads to one owner at most,
+the one at or above its target. So a walk from each owner finds its loop or its end. `Zone` walks the
+owners of one zone, and `Zones::new` walks them across the set, because a loop can cross zones. Take an
+owner where the shortest name below it maps past 255 octets. Every rewrite there is YXDOMAIN, so
+that owner leads nowhere.
+
+A query below a DNAME owner starts a chain at a name that no file holds. `Zones::new` walks a chain
+from one made-up name below each owner, one label of one byte, which counts the DNAME links and any
+wildcard alias. A query can also map onto a name that starts a chain of aliases. So each such name
+adds the most DNAME links that lead into a target above it. Review found a chain of nine DNAME links
+that passed without these two walks. The second count ignores the length of the names on the way. It
+can refuse a chain near the bound whose names pass 255 octets before the aliases, which no query
+follows whole. That corner needs names close to the longest a name can be.
 
 ### The pipeline
 
@@ -369,7 +381,7 @@ That fits a Raspberry Pi 4 with room for the cache. The text of the files is bou
 - [x] The refusals of the table above, `DsPlace` and `DsDigestLength`, each with a test. The refusal
       of a DNAME loop comes with the DNAME chain check. `manual/zones.md` names them with the task
       that lets `Zone::read` take them.
-- [ ] The DNAME chain check, with a loop through two owners refused.
+- [x] The DNAME chain check, with a loop through two owners refused.
 - [ ] The walk from the apex down, behind the flag for zones with no cut and no DNAME.
 - [ ] `Found::Referral`, `Found::Rewritten` and `Found::TooLong`.
 - [ ] `Answer::referral` with AA clear and the required glue marked, and TC from the truncating writer
