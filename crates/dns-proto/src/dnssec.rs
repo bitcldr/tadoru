@@ -277,7 +277,7 @@ impl<'a> Dnskey<'a> {
             DnskeyFlags::new(flags),
             protocol,
             Algorithm::new(algorithm),
-            read_base64(&key)?,
+            crate::base64::read(&key)?,
         ))
     }
 
@@ -502,7 +502,7 @@ impl fmt::Display for Dnskey<'_> {
             "{} {} {} ",
             self.flags.0, self.protocol, self.algorithm.0
         )?;
-        write_base64(f, &self.public_key)
+        crate::base64::write(f, &self.public_key)
     }
 }
 
@@ -518,7 +518,7 @@ impl fmt::Display for Rrsig<'_> {
         f.write_str(" ")?;
         write_time(f, self.signature_inception)?;
         write!(f, " {} {} ", self.key_tag, self.signer_name)?;
-        write_base64(f, &self.signature)
+        crate::base64::write(f, &self.signature)
     }
 }
 
@@ -539,75 +539,6 @@ impl fmt::Display for Ds<'_> {
         }
         Ok(())
     }
-}
-
-/// Base64 with the standard alphabet and padding ([RFC 4648](https://datatracker.ietf.org/doc/html/rfc4648)
-/// section 4), which the master file form of a key and a signature uses.
-fn write_base64(f: &mut fmt::Formatter<'_>, bytes: &[u8]) -> fmt::Result {
-    const ALPHABET: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
-    for chunk in bytes.chunks(3) {
-        let word = chunk.iter().enumerate().fold(0u32, |word, (at, byte)| {
-            word | u32::from(*byte) << (16 - 8 * at)
-        });
-        for at in 0..4 {
-            match at <= chunk.len() {
-                true => {
-                    let index = (word >> (18 - 6 * at)) & 0x3f;
-                    fmt::Write::write_char(f, char::from(ALPHABET[index as usize]))?;
-                }
-                false => f.write_str("=")?,
-            }
-        }
-    }
-    Ok(())
-}
-
-/// Base64 back to bytes, strict: whole groups of four, padding at the end alone, and the bits it
-/// pads zero. `None` otherwise, so each text has one reading and [`write_base64`] gives it back.
-fn read_base64(text: &str) -> Option<Vec<u8>> {
-    let bytes = text.as_bytes();
-    if !bytes.len().is_multiple_of(4) {
-        return None;
-    }
-    let padding = bytes.iter().rev().take_while(|byte| **byte == b'=').count();
-    let body = &bytes[..bytes.len() - padding];
-    if padding > 2 || body.contains(&b'=') {
-        return None;
-    }
-    let value = |byte: u8| -> Option<u32> {
-        let found = match byte {
-            b'A'..=b'Z' => byte - b'A',
-            b'a'..=b'z' => byte - b'a' + 26,
-            b'0'..=b'9' => byte - b'0' + 52,
-            b'+' => 62,
-            b'/' => 63,
-            _ => return None,
-        };
-        Some(u32::from(found))
-    };
-    let mut out = Vec::with_capacity(body.len() * 3 / 4);
-    for chunk in body.chunks(4) {
-        let digits: Vec<u32> = chunk
-            .iter()
-            .map(|byte| value(*byte))
-            .collect::<Option<_>>()?;
-        let word = digits
-            .iter()
-            .enumerate()
-            .fold(0u32, |word, (at, digit)| word | digit << (18 - 6 * at));
-        // A chunk holds two to four digits: groups of four, less at most two padding characters.
-        // So `whole` is 1 to 3.
-        let whole = digits.len() - 1;
-        // The bits below the last whole byte are padding, and they must be zero.
-        let unused = 24 - 8 * whole as u32;
-        if word & ((1 << unused) - 1) != 0 {
-            return None;
-        }
-        for at in 0..whole {
-            out.push((word >> (16 - 8 * at)) as u8);
-        }
-    }
-    Some(out)
 }
 
 /// A time of an RRSIG as `YYYYMMDDHHmmSS` in UTC (RFC 4034 section 3.2), read as seconds since
@@ -1066,21 +997,6 @@ mod tests {
         assert_eq!(At(0).to_string(), "19700101000000");
         assert_eq!(At(951_782_400).to_string(), "20000229000000");
         assert_eq!(At(u32::MAX).to_string(), "21060207062815");
-    }
-
-    /// Base64 pads a last group of one or two bytes, and leaves a group of three alone.
-    #[test]
-    fn base64_pads_the_last_group() {
-        struct B<'a>(&'a [u8]);
-        impl fmt::Display for B<'_> {
-            fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-                write_base64(f, self.0)
-            }
-        }
-        assert_eq!(B(b"f").to_string(), "Zg==");
-        assert_eq!(B(b"fo").to_string(), "Zm8=");
-        assert_eq!(B(b"foo").to_string(), "Zm9v");
-        assert_eq!(B(b"foobar").to_string(), "Zm9vYmFy");
     }
 
     /// The algorithms and digest types print their registry names.
