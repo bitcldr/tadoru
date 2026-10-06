@@ -1,0 +1,553 @@
+//! The master file text of record data (RFC 1035 section 5.1), read one word at a time.
+//!
+//! A zone file holds each record as words: the owner, the lifetime, the class, the type, and then
+//! the words of the data. The tokenizer of `zone` cuts a file into words, and this module reads the
+//! words of the data into an [`RData`]. The writer is the [`Display`](core::fmt::Display) of
+//! [`RData`], so the reader and the writer of one type sit in one crate, beside its wire codec
+//! (`docs/00-project/02-decisions.md`, ADR-066).
+//!
+//! Nothing here knows a line number. The caller has it, and it adds it to the [`TextError`] that
+//! comes back, as it does for [`Name::from_text`].
+
+use std::net::{Ipv4Addr, Ipv6Addr};
+
+use crate::{Name, RData, RecordType, Soa, TxtData};
+
+/// The longest presentation text of a name: 255 octets, each written as `\DDD` at most.
+///
+/// A word past this cannot be a name, so the reader refuses it before it copies the word.
+const MAX_NAME_TEXT: usize = 4 * 255;
+
+/// One word of a master file, with the quoting it arrived under.
+///
+/// The text keeps its backslashes. What an escape means depends on where the word is used: a name
+/// reads them as [`Name::from_text`] does, and a character string reads them as bytes. Decoding
+/// them while the file is cut into words would take that choice away.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Word {
+    text: String,
+    quoted: bool,
+}
+
+impl Word {
+    /// A word, and whether it stood inside quotes.
+    pub fn new(text: impl Into<String>, quoted: bool) -> Self {
+        Self {
+            text: text.into(),
+            quoted,
+        }
+    }
+
+    pub fn text(&self) -> &str {
+        &self.text
+    }
+
+    pub fn quoted(&self) -> bool {
+        self.quoted
+    }
+}
+
+/// Why the words of a record do not read as its data.
+///
+/// A detail enum with no line number in it. The caller knows the line, and it adds it.
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+pub enum TextError {
+    /// A quoted word where a name, a number or an address belongs. Quoting is for character
+    /// strings, and a quoted name hides whether its dots separate labels.
+    #[error("a quoted word belongs to a TXT record, not to a name or a number")]
+    QuotedWord,
+    /// Text that is not a domain name, or a character string with a broken escape.
+    #[error("{text} is not a domain name")]
+    BadName { text: String },
+    /// Text that is not an address of the record's own kind.
+    #[error("{word} is not an address of that kind")]
+    BadAddress { word: String },
+    /// Text that is not one of the numbers that the record carries.
+    #[error("{word} is not a number")]
+    BadNumber { word: String },
+    /// Fewer words than the type needs.
+    #[error("a {rtype} record needs more words")]
+    MissingWords { rtype: RecordType },
+    /// More words than the type takes.
+    #[error("a {rtype} record takes fewer words")]
+    ExtraWords { rtype: RecordType },
+    /// A character string over 255 bytes, which no record can carry.
+    #[error("a string of {bytes} bytes passes the {limit} one holds")]
+    StringTooLong { bytes: usize, limit: usize },
+    /// A TXT record with no strings at all.
+    #[error("a TXT record carries at least one string")]
+    NoStrings,
+    /// Data that no record can carry, because its length is two bytes on the wire.
+    #[error("a record of {bytes} bytes passes the {limit} one holds")]
+    RdataTooLong { bytes: usize, limit: usize },
+    /// A type that has no text form in this build.
+    #[error("{rtype} has no text form that this build reads")]
+    NoTextForm { rtype: RecordType },
+}
+
+impl RData<'_> {
+    /// Read the data of one record from the words after its type.
+    ///
+    /// `origin` completes a relative name, and `@` stands for it. The types that phase 04 holds in
+    /// a zone read here: A, AAAA, NS, CNAME, PTR, SOA and TXT. Another type is
+    /// [`TextError::NoTextForm`].
+    pub fn from_text(
+        rtype: RecordType,
+        words: &[Word],
+        origin: &Name<'_>,
+    ) -> Result<RData<'static>, TextError> {
+        let count = |wanted: usize| -> Result<(), TextError> {
+            match words.len() {
+                len if len < wanted => Err(TextError::MissingWords { rtype }),
+                len if len > wanted => Err(TextError::ExtraWords { rtype }),
+                _ => Ok(()),
+            }
+        };
+        let word = |at: usize| -> Result<&Word, TextError> {
+            words.get(at).ok_or(TextError::MissingWords { rtype })
+        };
+
+        match rtype {
+            RecordType::A => {
+                count(1)?;
+                let word = word(0)?;
+                let address: Ipv4Addr =
+                    plain(word)?.parse().map_err(|_| TextError::BadAddress {
+                        word: preview(&word.text),
+                    })?;
+                Ok(RData::A(address))
+            }
+            RecordType::AAAA => {
+                count(1)?;
+                let word = word(0)?;
+                let address: Ipv6Addr =
+                    plain(word)?.parse().map_err(|_| TextError::BadAddress {
+                        word: preview(&word.text),
+                    })?;
+                Ok(RData::Aaaa(address))
+            }
+            RecordType::NS => {
+                count(1)?;
+                Ok(RData::Ns(name_of(word(0)?, origin)?))
+            }
+            RecordType::CNAME => {
+                count(1)?;
+                Ok(RData::Cname(name_of(word(0)?, origin)?))
+            }
+            RecordType::PTR => {
+                count(1)?;
+                Ok(RData::Ptr(name_of(word(0)?, origin)?))
+            }
+            RecordType::SOA => {
+                count(7)?;
+                Ok(RData::Soa(Soa {
+                    mname: name_of(word(0)?, origin)?,
+                    rname: name_of(word(1)?, origin)?,
+                    serial: number_of(word(2)?)?,
+                    refresh: number_of(word(3)?)?,
+                    retry: number_of(word(4)?)?,
+                    expire: number_of(word(5)?)?,
+                    minimum: number_of(word(6)?)?,
+                }))
+            }
+            RecordType::TXT => {
+                if words.is_empty() {
+                    return Err(TextError::NoStrings);
+                }
+                let mut bytes = Vec::new();
+                for word in words {
+                    let string = string_of(word)?;
+                    // The length prefix is what makes it a character string, and `string_of`
+                    // keeps the prefix in one byte.
+                    bytes.push(u8::try_from(string.len()).map_err(|_| {
+                        TextError::StringTooLong {
+                            bytes: string.len(),
+                            limit: RData::MAX_STRING,
+                        }
+                    })?);
+                    bytes.extend_from_slice(&string);
+                    // Checked inside the loop, so a line with thousands of strings on it stops at
+                    // the limit rather than building the whole payload first.
+                    if bytes.len() > RData::MAX_LEN {
+                        return Err(TextError::RdataTooLong {
+                            bytes: bytes.len(),
+                            limit: RData::MAX_LEN,
+                        });
+                    }
+                }
+                let txt = TxtData::new(&bytes).ok_or(TextError::NoStrings)?;
+                Ok(RData::Txt(txt.into_owned()))
+            }
+            other => Err(TextError::NoTextForm { rtype: other }),
+        }
+    }
+}
+
+/// How much of a word a refusal quotes.
+const PREVIEW: usize = 64;
+
+/// The start of a word for a refusal, cut at a character boundary with `...` after it.
+///
+/// A refusal names the word so the operator finds it. A word of any length can reach the reader,
+/// and the whole of it in the message is a second copy and a line nobody reads.
+fn preview(text: &str) -> String {
+    if text.len() <= PREVIEW {
+        return text.to_owned();
+    }
+    let mut end = PREVIEW;
+    while !text.is_char_boundary(end) {
+        end -= 1;
+    }
+    format!("{}...", &text[..end])
+}
+
+/// The text of a word that must not be quoted.
+fn plain(word: &Word) -> Result<&str, TextError> {
+    match word.quoted {
+        true => Err(TextError::QuotedWord),
+        false => Ok(&word.text),
+    }
+}
+
+/// One of the numbers that a record carries.
+fn number_of(word: &Word) -> Result<u32, TextError> {
+    plain(word)?
+        .parse::<u32>()
+        .map_err(|_| TextError::BadNumber {
+            word: preview(&word.text),
+        })
+}
+
+/// One name, absolute already, `@`, or made absolute with the origin.
+///
+/// Public because the master file reader of `zone` reads the owner of a record and the value of
+/// `$ORIGIN` with the same rules as a name inside the data.
+pub fn name_of(word: &Word, origin: &Name<'_>) -> Result<Name<'static>, TextError> {
+    let text = plain(word)?;
+    let bad = || TextError::BadName {
+        text: preview(text),
+    };
+
+    if text == "@" {
+        return Ok(origin.clone().into_owned());
+    }
+    if text.len() > MAX_NAME_TEXT {
+        return Err(bad());
+    }
+    if absolute(text) {
+        return Name::from_text(text).ok_or_else(bad);
+    }
+    // A relative name is the text, then the origin. The origin's own text ends in the root dot,
+    // so the root origin is the one case that needs no separator.
+    let joined = match origin.is_root() {
+        true => format!("{text}."),
+        false => format!("{text}.{origin}"),
+    };
+    Name::from_text(&joined).ok_or_else(bad)
+}
+
+/// True for text that already ends at the root.
+///
+/// An odd run of backslashes in front of the last dot escapes it, so `a\.` is one label and `a\\.`
+/// is a label and the root.
+fn absolute(text: &str) -> bool {
+    let Some(head) = text.strip_suffix('.') else {
+        return false;
+    };
+    let slashes = head.len() - head.trim_end_matches('\\').len();
+    slashes % 2 == 0
+}
+
+/// One character string, with its escapes read as bytes.
+///
+/// The escapes are the ones [`Name::from_text`] reads, for the same reason: this is the other half
+/// of RFC 1035 section 5.1.
+fn string_of(word: &Word) -> Result<Vec<u8>, TextError> {
+    let bad = || TextError::BadName {
+        text: preview(&word.text),
+    };
+    let raw = word.text.as_bytes();
+    // The string holds 255 bytes. The reader still reads the whole word, so an escape that does
+    // not read is refused as before and the refusal names the true length. It keeps one byte past
+    // the limit at most, so the buffer stays small whatever the length of the word.
+    let mut out = Vec::with_capacity(raw.len().min(RData::MAX_STRING + 1));
+    let mut len = 0usize;
+    let mut keep = |byte: u8| {
+        len += 1;
+        if out.len() <= RData::MAX_STRING {
+            out.push(byte);
+        }
+    };
+    let mut pos = 0;
+    while pos < raw.len() {
+        let byte = *raw.get(pos).ok_or_else(bad)?;
+        if byte != b'\\' {
+            keep(byte);
+            pos += 1;
+            continue;
+        }
+        let next = *raw.get(pos + 1).ok_or_else(bad)?;
+        if !next.is_ascii_digit() {
+            keep(next);
+            pos += 2;
+            continue;
+        }
+        let digits = raw.get(pos + 1..pos + 4).ok_or_else(bad)?;
+        if !digits.iter().all(u8::is_ascii_digit) {
+            return Err(bad());
+        }
+        let value = digits
+            .iter()
+            .fold(0u16, |sum, digit| sum * 10 + u16::from(digit - b'0'));
+        keep(u8::try_from(value).map_err(|_| bad())?);
+        pos += 4;
+    }
+
+    if len > RData::MAX_STRING {
+        return Err(TextError::StringTooLong {
+            bytes: len,
+            limit: RData::MAX_STRING,
+        });
+    }
+    Ok(out)
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used, clippy::expect_used)]
+mod tests {
+    use super::*;
+    use crate::{Class, Record, Ttl};
+
+    fn origin() -> Name<'static> {
+        Name::from_text("home.arpa.").unwrap()
+    }
+
+    /// Cut the text the way the tokenizer of `zone` does, for the simple lines these tests use: a
+    /// space separates words, and a word in quotes keeps its spaces.
+    fn words(text: &str) -> Vec<Word> {
+        let mut out = Vec::new();
+        let mut rest = text.trim();
+        while !rest.is_empty() {
+            if let Some(after) = rest.strip_prefix('"') {
+                let mut end = 0;
+                let bytes = after.as_bytes();
+                while end < bytes.len() && bytes[end] != b'"' {
+                    end += if bytes[end] == b'\\' { 2 } else { 1 };
+                }
+                out.push(Word::new(&after[..end], true));
+                rest = after[(end + 1).min(after.len())..].trim_start();
+            } else {
+                let end = rest.find(' ').unwrap_or(rest.len());
+                out.push(Word::new(&rest[..end], false));
+                rest = rest[end..].trim_start();
+            }
+        }
+        out
+    }
+
+    fn read(rtype: RecordType, text: &str) -> RData<'static> {
+        RData::from_text(rtype, &words(text), &origin()).unwrap()
+    }
+
+    /// Text to data, data to text, and text to data again, which must give the same data. Then the
+    /// wire form of that data, which must parse back to it.
+    fn round_trip(rtype: RecordType, text: &str) {
+        let first = read(rtype, text);
+        let written = first.to_string();
+        let again = read(rtype, &written);
+        assert_eq!(first, again, "{text} wrote {written}");
+
+        let record = Record::new(origin(), Class::IN, Ttl::new(300).unwrap(), first.clone());
+        let mut message = Vec::new();
+        record.write(&mut message).unwrap();
+        let (back, _) = Record::parse(&message, 0).unwrap();
+        assert_eq!(back.rdata.into_owned(), first, "{text} through the wire");
+    }
+
+    #[test]
+    fn each_type_of_phase_04_round_trips() {
+        round_trip(RecordType::A, "192.168.1.10");
+        round_trip(RecordType::AAAA, "2001:db8::10");
+        round_trip(RecordType::NS, "ns");
+        round_trip(RecordType::CNAME, "nas.home.arpa.");
+        round_trip(RecordType::PTR, "printer");
+        round_trip(RecordType::SOA, "ns admin 1 3600 600 604800 300");
+        round_trip(
+            RecordType::TXT,
+            r#""v=spf1 -all" "two words" "a \"quote\" and \\ \255""#,
+        );
+    }
+
+    /// The data on the wire, after the owner and the ten fixed bytes, for a record read from text.
+    fn wire(rtype: RecordType, text: &str) -> Vec<u8> {
+        let record = Record::new(
+            origin(),
+            Class::IN,
+            Ttl::new(300).unwrap(),
+            read(rtype, text),
+        );
+        let mut message = Vec::new();
+        record.write(&mut message).unwrap();
+        // `home.arpa.` is 11 bytes, then TYPE, CLASS, TTL and RDLENGTH.
+        message.split_off(11 + 10)
+    }
+
+    /// The wire form of each type against bytes written by hand from RFC 1035 sections 3.3 and
+    /// 3.4.1 and RFC 3596, so a mistake that the reader and the writer share cannot pass.
+    #[test]
+    fn each_type_reads_into_the_wire_bytes_of_its_rfc() {
+        assert_eq!(wire(RecordType::A, "192.168.1.10"), [192, 168, 1, 10]);
+        assert_eq!(
+            wire(RecordType::AAAA, "2001:db8::10"),
+            [
+                0x20, 0x01, 0x0d, 0xb8, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0x10
+            ]
+        );
+        let ns = b"\x02ns\x04home\x04arpa\x00";
+        assert_eq!(wire(RecordType::NS, "ns"), ns);
+        assert_eq!(wire(RecordType::CNAME, "ns.home.arpa."), ns);
+        assert_eq!(wire(RecordType::PTR, "ns"), ns);
+        let mut soa = Vec::new();
+        soa.extend_from_slice(ns);
+        soa.extend_from_slice(b"\x05admin\x04home\x04arpa\x00");
+        for number in [1u32, 3600, 600, 604_800, 300] {
+            soa.extend_from_slice(&number.to_be_bytes());
+        }
+        assert_eq!(wire(RecordType::SOA, "ns admin 1 3600 600 604800 300"), soa);
+        assert_eq!(
+            wire(RecordType::TXT, r#""ab" "c\"d" "\255""#),
+            b"\x02ab\x03c\"d\x01\xff"
+        );
+    }
+
+    #[test]
+    fn a_relative_name_takes_the_origin_and_at_is_the_origin() {
+        assert_eq!(
+            read(RecordType::CNAME, "nas"),
+            RData::Cname(Name::from_text("nas.home.arpa.").unwrap())
+        );
+        assert_eq!(read(RecordType::NS, "@"), RData::Ns(origin()));
+    }
+
+    #[test]
+    fn the_root_origin_needs_no_separator() {
+        let root = Name::<'static>::root();
+        let name = name_of(&Word::new("example", false), &root).unwrap();
+        assert_eq!(name, Name::from_text("example.").unwrap());
+    }
+
+    #[test]
+    fn an_escaped_last_dot_keeps_a_name_relative() {
+        assert!(!absolute(r"a\."));
+        assert!(absolute(r"a\\."));
+        assert!(absolute("a."));
+    }
+
+    #[test]
+    fn the_word_count_is_held_to_the_type() {
+        let none = RData::from_text(RecordType::A, &[], &origin());
+        assert_eq!(
+            none,
+            Err(TextError::MissingWords {
+                rtype: RecordType::A
+            })
+        );
+        let two = RData::from_text(RecordType::A, &words("1.2.3.4 5.6.7.8"), &origin());
+        assert_eq!(
+            two,
+            Err(TextError::ExtraWords {
+                rtype: RecordType::A
+            })
+        );
+        let soa = RData::from_text(RecordType::SOA, &words("ns admin 1 2 3"), &origin());
+        assert_eq!(
+            soa,
+            Err(TextError::MissingWords {
+                rtype: RecordType::SOA
+            })
+        );
+    }
+
+    #[test]
+    fn a_quoted_word_is_refused_where_a_name_or_a_number_belongs() {
+        let quoted = RData::from_text(RecordType::NS, &[Word::new("ns", true)], &origin());
+        assert_eq!(quoted, Err(TextError::QuotedWord));
+    }
+
+    #[test]
+    fn an_address_of_the_other_family_is_refused() {
+        let wrong = RData::from_text(RecordType::A, &words("2001:db8::1"), &origin());
+        assert!(matches!(wrong, Err(TextError::BadAddress { .. })));
+    }
+
+    #[test]
+    fn a_string_past_255_bytes_is_refused() {
+        let long = "x".repeat(256);
+        let refused = RData::from_text(RecordType::TXT, &[Word::new(long, true)], &origin());
+        assert_eq!(
+            refused,
+            Err(TextError::StringTooLong {
+                bytes: 256,
+                limit: RData::MAX_STRING
+            })
+        );
+    }
+
+    #[test]
+    fn a_long_string_names_its_true_length() {
+        let long = "x".repeat(10_000);
+        let refused = RData::from_text(RecordType::TXT, &[Word::new(long, true)], &origin());
+        assert_eq!(
+            refused,
+            Err(TextError::StringTooLong {
+                bytes: 10_000,
+                limit: RData::MAX_STRING
+            })
+        );
+    }
+
+    #[test]
+    fn a_name_word_longer_than_any_name_is_refused_before_it_is_copied() {
+        let long = "a".repeat(MAX_NAME_TEXT + 1);
+        let refused = name_of(&Word::new(long, false), &origin());
+        assert!(matches!(refused, Err(TextError::BadName { .. })));
+    }
+
+    #[test]
+    fn a_refusal_quotes_a_short_preview_of_a_long_word() {
+        let long = format!("{}\\25", "a".repeat(10_000));
+        let refused = RData::from_text(RecordType::TXT, &[Word::new(long, true)], &origin());
+        let Err(TextError::BadName { text }) = refused else {
+            panic!("{refused:?}");
+        };
+        assert_eq!(text.len(), PREVIEW + 3);
+        assert!(text.ends_with("..."));
+        assert_eq!(preview("short"), "short");
+        // Byte 64 falls inside a two-byte character, so the cut moves back to byte 63.
+        assert_eq!(preview(&format!("a{}", "é".repeat(40))).len(), 63 + 3);
+    }
+
+    #[test]
+    fn a_txt_record_past_the_payload_limit_stops_at_the_limit() {
+        let strings: Vec<Word> = (0..300).map(|_| Word::new("x".repeat(255), true)).collect();
+        let refused = RData::from_text(RecordType::TXT, &strings, &origin());
+        assert!(matches!(refused, Err(TextError::RdataTooLong { .. })));
+    }
+
+    #[test]
+    fn a_type_without_a_text_form_says_so() {
+        let mx = RData::from_text(RecordType::MX, &words("10 mail"), &origin());
+        assert_eq!(
+            mx,
+            Err(TextError::NoTextForm {
+                rtype: RecordType::MX
+            })
+        );
+    }
+
+    #[test]
+    fn a_decimal_escape_past_255_is_refused() {
+        let refused = RData::from_text(RecordType::TXT, &[Word::new(r"\256", true)], &origin());
+        assert!(matches!(refused, Err(TextError::BadName { .. })));
+    }
+}

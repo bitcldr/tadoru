@@ -7,10 +7,13 @@
 //!
 //! Every refusal names the line it happened on. The file is text somebody wrote by hand, so a
 //! message that says only "invalid" costs them a search.
+//!
+//! The words of the data after the type are read by `dns-proto` (`RData::from_text`), beside the
+//! wire codec of each type (`docs/00-project/02-decisions.md`, ADR-066). This file keeps the syntax
+//! of the file itself: the words, the directives, the owner, the lifetime and the class.
 
-use std::net::{Ipv4Addr, Ipv6Addr};
-
-use dns_proto::{Class, Name, RData, Record, RecordType, Soa, Ttl, TxtData};
+use dns_proto::text::{self, TextError, Word};
+use dns_proto::{Class, Name, RData, Record, RecordType, Ttl};
 
 /// The record types a zone of this build holds.
 ///
@@ -41,25 +44,14 @@ const DIRECTIVES: [&str; 2] = ["$TTL", "$ORIGIN"];
 /// `manual/zones.md` publishes it.
 const ACCEPTED_CLASSES: [&str; 2] = ["IN", "CLASS1"];
 
-/// The longest character string a TXT record holds (RFC 1035 section 3.3).
-const MAX_STRING: usize = 255;
-
-/// The longest payload any record holds, because RDLENGTH is two bytes (RFC 1035 section
-/// 4.1.3).
-///
-/// One TXT record takes as many strings as somebody types, and 256 strings of 255 bytes each
-/// pass this. The reader refuses that here rather than letting the answer fail to write later,
-/// which is where review found it.
-const MAX_RDATA: usize = 65_535;
-
 /// The most words one entry holds, which bounds what one line allocates.
 ///
 /// Only a TXT record takes many words, and each of its strings carries at least its own length
-/// byte, so [`MAX_RDATA`] strings is the most any valid record reaches. The eight is the owner,
+/// byte, so [`RData::MAX_LEN`] strings is the most any valid record reaches. The eight is the owner,
 /// the lifetime, the class and the type, with room to spare. Review found the reader holding
 /// every word of a line before it read the record, so one line of two million words allocated
 /// all of them to be refused for having four too many.
-const MAX_WORDS: usize = MAX_RDATA + 8;
+const MAX_WORDS: usize = RData::MAX_LEN + 8;
 
 /// Why one line of a master file does not read.
 ///
@@ -193,6 +185,25 @@ impl core::fmt::Display for Problem {
     }
 }
 
+/// The refusal of the data of a record, which `dns-proto` reads (ADR-066). The data reader knows
+/// no line, so the variants keep the meaning and this file adds the line.
+impl From<TextError> for Problem {
+    fn from(problem: TextError) -> Self {
+        match problem {
+            TextError::QuotedWord => Self::QuotedWord,
+            TextError::BadName { text } => Self::BadName { text },
+            TextError::BadAddress { word } => Self::BadAddress { word },
+            TextError::BadNumber { word } => Self::BadNumber { word },
+            TextError::MissingWords { rtype } => Self::MissingWords { rtype },
+            TextError::ExtraWords { rtype } => Self::ExtraWords { rtype },
+            TextError::StringTooLong { bytes, limit } => Self::StringTooLong { bytes, limit },
+            TextError::NoStrings => Self::NoStrings,
+            TextError::RdataTooLong { bytes, limit } => Self::RdataTooLong { bytes, limit },
+            TextError::NoTextForm { rtype } => Self::TypeNotHeld { rtype },
+        }
+    }
+}
+
 /// One refusal, and the line it happened on.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Refused {
@@ -204,17 +215,6 @@ impl core::fmt::Display for Refused {
     fn fmt(&self, out: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
         write!(out, "line {}: {}", self.line, self.problem)
     }
-}
-
-/// One word of an entry, with the quoting it arrived under.
-///
-/// The text keeps its backslashes. What an escape means depends on where the word is used: a
-/// name reads them as `dns-proto` does, and a TXT string reads them as bytes. Decoding them
-/// here would take that choice away.
-#[derive(Debug, Clone)]
-struct Word {
-    text: String,
-    quoted: bool,
 }
 
 /// The words of one record, and the line they started on.
@@ -248,25 +248,25 @@ pub fn read(text: &str, apex: &Name<'_>) -> Result<Vec<Record<'static>>, Refused
             continue;
         };
 
-        if !entry.indented && first.text.starts_with('$') {
+        if !entry.indented && first.text().starts_with('$') {
             let Some(value) = entry.words.get(1) else {
                 return Err(refuse(Problem::EmptyDirective {
-                    word: first.text.clone(),
+                    word: first.text().to_owned(),
                 }));
             };
-            if !DIRECTIVES.contains(&first.text.as_str()) {
+            if !DIRECTIVES.contains(&first.text()) {
                 return Err(refuse(Problem::UnknownDirective {
-                    word: first.text.clone(),
+                    word: first.text().to_owned(),
                 }));
             }
             // Both directives take one value. A third word is a mistake, and reading the line
             // and dropping the rest of it hides the mistake. Review found that.
             if entry.words.len() > 2 {
                 return Err(refuse(Problem::ExtraAfterDirective {
-                    word: first.text.clone(),
+                    word: first.text().to_owned(),
                 }));
             }
-            match first.text.as_str() {
+            match first.text() {
                 "$TTL" => every_ttl = Some(ttl_of(value, line)?),
                 _ => origin = name_of(value, &origin, line)?,
             }
@@ -290,21 +290,21 @@ pub fn read(text: &str, apex: &Name<'_>) -> Result<Vec<Record<'static>>, Refused
             let Some(word) = rest.first() else {
                 return Err(refuse(Problem::NothingAfterTheOwner));
             };
-            if word.quoted {
+            if word.quoted() {
                 break;
             }
-            if ttl.is_none() && word.text.bytes().all(|byte| byte.is_ascii_digit()) {
+            if ttl.is_none() && word.text().bytes().all(|byte| byte.is_ascii_digit()) {
                 ttl = Some(ttl_of(word, line)?);
                 rest = rest.get(1..).unwrap_or_default();
                 continue;
             }
-            if is_class(&word.text) {
+            if is_class(word.text()) {
                 if !ACCEPTED_CLASSES
                     .iter()
-                    .any(|name| word.text.eq_ignore_ascii_case(name))
+                    .any(|name| word.text().eq_ignore_ascii_case(name))
                 {
                     return Err(refuse(Problem::Class {
-                        word: word.text.clone(),
+                        word: word.text().to_owned(),
                     }));
                 }
                 rest = rest.get(1..).unwrap_or_default();
@@ -327,19 +327,20 @@ pub fn read(text: &str, apex: &Name<'_>) -> Result<Vec<Record<'static>>, Refused
         let (word, rest) = rest
             .split_first()
             .ok_or_else(|| refuse(Problem::NothingAfterTheOwner))?;
-        if word.quoted {
+        if word.quoted() {
             return Err(refuse(Problem::QuotedWord));
         }
-        let rtype = RecordType::parse(&word.text).ok_or_else(|| {
+        let rtype = RecordType::parse(word.text()).ok_or_else(|| {
             refuse(Problem::UnknownType {
-                word: word.text.clone(),
+                word: word.text().to_owned(),
             })
         })?;
         if !HELD.contains(&rtype) {
             return Err(refuse(Problem::TypeNotHeld { rtype }));
         }
 
-        let rdata = rdata_of(rtype, rest, &origin, line)?;
+        let rdata =
+            RData::from_text(rtype, rest, &origin).map_err(|problem| refuse(problem.into()))?;
         // The limit stops the reader here, at the line that passes it, rather than after the
         // whole file is records in memory. A file of any size then costs the text and one
         // entry, which is what review asked for.
@@ -373,114 +374,14 @@ fn is_class(text: &str) -> bool {
     }
 }
 
-/// The payload of one record, from the words after its type.
-fn rdata_of(
-    rtype: RecordType,
-    words: &[Word],
-    origin: &Name<'static>,
-    line: usize,
-) -> Result<RData<'static>, Refused> {
-    let refuse = |problem: Problem| Refused { line, problem };
-    let one = |wanted: usize| -> Result<(), Refused> {
-        match words.len() {
-            len if len < wanted => Err(refuse(Problem::MissingWords { rtype })),
-            len if len > wanted => Err(refuse(Problem::ExtraWords { rtype })),
-            _ => Ok(()),
-        }
-    };
-    let word = |at: usize| -> Result<&Word, Refused> {
-        words
-            .get(at)
-            .ok_or_else(|| refuse(Problem::MissingWords { rtype }))
-    };
-
-    match rtype {
-        RecordType::A => {
-            one(1)?;
-            let word = word(0)?;
-            let address: Ipv4Addr = plain(word, line)?.parse().map_err(|_| {
-                refuse(Problem::BadAddress {
-                    word: word.text.clone(),
-                })
-            })?;
-            Ok(RData::A(address))
-        }
-        RecordType::AAAA => {
-            one(1)?;
-            let word = word(0)?;
-            let address: Ipv6Addr = plain(word, line)?.parse().map_err(|_| {
-                refuse(Problem::BadAddress {
-                    word: word.text.clone(),
-                })
-            })?;
-            Ok(RData::Aaaa(address))
-        }
-        RecordType::NS => {
-            one(1)?;
-            Ok(RData::Ns(name_of(word(0)?, origin, line)?))
-        }
-        RecordType::CNAME => {
-            one(1)?;
-            Ok(RData::Cname(name_of(word(0)?, origin, line)?))
-        }
-        RecordType::PTR => {
-            one(1)?;
-            Ok(RData::Ptr(name_of(word(0)?, origin, line)?))
-        }
-        RecordType::SOA => {
-            one(7)?;
-            Ok(RData::Soa(Soa {
-                mname: name_of(word(0)?, origin, line)?,
-                rname: name_of(word(1)?, origin, line)?,
-                serial: number_of(word(2)?, line)?,
-                refresh: number_of(word(3)?, line)?,
-                retry: number_of(word(4)?, line)?,
-                expire: number_of(word(5)?, line)?,
-                minimum: number_of(word(6)?, line)?,
-            }))
-        }
-        RecordType::TXT => {
-            if words.is_empty() {
-                return Err(refuse(Problem::NoStrings));
-            }
-            let mut bytes = Vec::new();
-            for word in words {
-                let string = string_of(word, line)?;
-                // The length prefix is what makes it a character string, and the check above
-                // is what keeps the prefix in one byte.
-                bytes.push(u8::try_from(string.len()).map_err(|_| {
-                    refuse(Problem::StringTooLong {
-                        bytes: string.len(),
-                        limit: MAX_STRING,
-                    })
-                })?);
-                bytes.extend_from_slice(&string);
-                // Checked inside the loop, so a line with thousands of strings on it stops at
-                // the limit rather than building the whole payload first.
-                if bytes.len() > MAX_RDATA {
-                    return Err(refuse(Problem::RdataTooLong {
-                        bytes: bytes.len(),
-                        limit: MAX_RDATA,
-                    }));
-                }
-            }
-            let txt = TxtData::new(&bytes).ok_or_else(|| refuse(Problem::NoStrings))?;
-            Ok(RData::Txt(txt.into_owned()))
-        }
-        // `read` checks the type against what this build holds before it gets here, so this
-        // arm is the compiler's, not an operator's.
-        other => Err(refuse(Problem::TypeNotHeld { rtype: other })),
-    }
-}
-
 /// The text of a word that must not be quoted.
 fn plain(word: &Word, line: usize) -> Result<&str, Refused> {
-    match word.quoted {
+    match word.quoted() {
         true => Err(Refused {
             line,
             problem: Problem::QuotedWord,
         }),
-        false => Ok(&word.text),
+        false => Ok(word.text()),
     }
 }
 
@@ -489,7 +390,7 @@ fn ttl_of(word: &Word, line: usize) -> Result<Ttl, Refused> {
     let bad = || Refused {
         line,
         problem: Problem::BadTtl {
-            word: word.text.clone(),
+            word: word.text().to_owned(),
         },
     };
     plain(word, line)?
@@ -499,102 +400,13 @@ fn ttl_of(word: &Word, line: usize) -> Result<Ttl, Refused> {
         .ok_or_else(bad)
 }
 
-/// One of the numbers a SOA record carries.
-fn number_of(word: &Word, line: usize) -> Result<u32, Refused> {
-    plain(word, line)?.parse::<u32>().map_err(|_| Refused {
-        line,
-        problem: Problem::BadNumber {
-            word: word.text.clone(),
-        },
-    })
-}
-
-/// One name, absolute already or made absolute with the origin.
+/// One name, absolute already, `@`, or made absolute with the origin, read by the same rules as a
+/// name inside the data of a record.
 fn name_of(word: &Word, origin: &Name<'static>, line: usize) -> Result<Name<'static>, Refused> {
-    let text = plain(word, line)?;
-    let bad = || Refused {
+    text::name_of(word, origin).map_err(|problem| Refused {
         line,
-        problem: Problem::BadName {
-            text: String::from(text),
-        },
-    };
-
-    if text == "@" {
-        return Ok(origin.clone());
-    }
-    if absolute(text) {
-        return Name::from_text(text).ok_or_else(bad);
-    }
-    // A relative name is the text, then the origin. The origin's own text ends in the root
-    // dot, so the root origin is the one case that needs no separator.
-    let joined = match origin.is_root() {
-        true => format!("{text}."),
-        false => format!("{text}.{origin}"),
-    };
-    Name::from_text(&joined).ok_or_else(bad)
-}
-
-/// True for text that already ends at the root.
-///
-/// An odd run of backslashes in front of the last dot escapes it, so `a\.` is one label and
-/// `a\\.` is a label and the root.
-fn absolute(text: &str) -> bool {
-    let Some(head) = text.strip_suffix('.') else {
-        return false;
-    };
-    let slashes = head.len() - head.trim_end_matches('\\').len();
-    slashes % 2 == 0
-}
-
-/// One character string of a TXT record, with its escapes read as bytes.
-///
-/// The escapes are the ones `Name::from_text` reads, for the same reason: this is the other
-/// half of RFC 1035 section 5.1. They are decoded here rather than while the words are cut
-/// out, because a name needs them left alone.
-fn string_of(word: &Word, line: usize) -> Result<Vec<u8>, Refused> {
-    let bad = || Refused {
-        line,
-        problem: Problem::BadName {
-            text: word.text.clone(),
-        },
-    };
-    let raw = word.text.as_bytes();
-    let mut out = Vec::with_capacity(raw.len());
-    let mut pos = 0;
-    while pos < raw.len() {
-        let byte = *raw.get(pos).ok_or_else(bad)?;
-        if byte != b'\\' {
-            out.push(byte);
-            pos += 1;
-            continue;
-        }
-        let next = *raw.get(pos + 1).ok_or_else(bad)?;
-        if !next.is_ascii_digit() {
-            out.push(next);
-            pos += 2;
-            continue;
-        }
-        let digits = raw.get(pos + 1..pos + 4).ok_or_else(bad)?;
-        if !digits.iter().all(u8::is_ascii_digit) {
-            return Err(bad());
-        }
-        let value = digits
-            .iter()
-            .fold(0u16, |sum, digit| sum * 10 + u16::from(digit - b'0'));
-        out.push(u8::try_from(value).map_err(|_| bad())?);
-        pos += 4;
-    }
-
-    if out.len() > MAX_STRING {
-        return Err(Refused {
-            line,
-            problem: Problem::StringTooLong {
-                bytes: out.len(),
-                limit: MAX_STRING,
-            },
-        });
-    }
-    Ok(out)
+        problem: problem.into(),
+    })
 }
 
 /// Cuts the text into entries: the words of one record, and where it started.
@@ -714,7 +526,7 @@ fn push_word(
             problem: Problem::TooManyWords { limit: MAX_WORDS },
         });
     }
-    entry.words.push(Word { text, quoted });
+    entry.words.push(Word::new(text, quoted));
     Ok(())
 }
 
@@ -808,6 +620,7 @@ fn quoted(raw: &[u8], mut pos: usize, line: usize) -> Result<(Vec<u8>, usize), R
 #[allow(clippy::unwrap_used, clippy::expect_used)]
 mod tests {
     use super::*;
+    use dns_proto::{Soa, TxtData};
 
     fn name(text: &str) -> Name<'static> {
         Name::from_text(text).unwrap_or_else(|| panic!("a name this test wrote: {text}"))
@@ -1032,12 +845,12 @@ mod tests {
 
     #[test]
     fn a_string_over_255_bytes_is_refused() {
-        let long = "a".repeat(MAX_STRING + 1);
+        let long = "a".repeat(RData::MAX_STRING + 1);
         assert!(matches!(
             refusal(&format!("note IN TXT \"{long}\"")).problem,
             Problem::StringTooLong { .. }
         ));
-        let edge = "a".repeat(MAX_STRING);
+        let edge = "a".repeat(RData::MAX_STRING);
         one(&format!("note IN TXT \"{edge}\""));
     }
 
@@ -1181,14 +994,14 @@ mod tests {
     fn a_txt_record_over_the_rdata_limit_is_refused() {
         // RDLENGTH is 16 bits, so a record over 65,535 bytes cannot go on the wire. The reader
         // refuses it while it reads the strings, rather than holding the whole thing first.
-        let string = format!("\"{}\"", "a".repeat(MAX_STRING));
+        let string = format!("\"{}\"", "a".repeat(RData::MAX_STRING));
         let strings = vec![string; 300].join(" ");
         let refused = refusal(&format!("note IN TXT {strings}"));
         assert!(
             matches!(
                 refused.problem,
                 Problem::RdataTooLong {
-                    limit: MAX_RDATA,
+                    limit: RData::MAX_LEN,
                     ..
                 }
             ),
@@ -1497,11 +1310,11 @@ mod tests {
         for text in [
             format!(
                 "TXT string holds {} bytes at most",
-                crate::manual::number(MAX_STRING)
+                crate::manual::number(RData::MAX_STRING)
             ),
             format!(
                 "record's data holds {} bytes",
-                crate::manual::number(MAX_RDATA)
+                crate::manual::number(RData::MAX_LEN)
             ),
         ] {
             assert!(

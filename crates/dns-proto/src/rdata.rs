@@ -407,6 +407,14 @@ fn write_quoted(f: &mut fmt::Formatter<'_>, string: &[u8]) -> fmt::Result {
 }
 
 impl<'a> RData<'a> {
+    /// The longest data that a record holds, because RDLENGTH is two bytes on the wire (RFC 1035
+    /// section 4.1.3).
+    pub const MAX_LEN: usize = 65_535;
+
+    /// The longest character string that a record holds, because its length is one byte (RFC 1035
+    /// section 3.3).
+    pub const MAX_STRING: usize = 255;
+
     /// Parse the payload of a record of type `rtype`.
     ///
     /// `message` is the whole DNS message, because a compressed name inside
