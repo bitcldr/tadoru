@@ -76,7 +76,7 @@ string. Parentheses join a record across lines, which is what the SOA above uses
 
 ## The types you can write
 
-Sixteen: SOA, NS, DS, A, AAAA, CNAME, DNAME, PTR, TXT, MX, SRV, HINFO, RP, NAPTR, APL and DHCID.
+Seventeen: SOA, NS, DS, A, AAAA, CNAME, DNAME, PTR, TXT, MX, SRV, HINFO, RP, NAPTR, APL, CAA and DHCID.
 
 | Type  | Holds                                         | Example data                                               |
 | ----- | --------------------------------------------- | ---------------------------------------------------------- |
@@ -95,6 +95,7 @@ Sixteen: SOA, NS, DS, A, AAAA, CNAME, DNAME, PTR, TXT, MX, SRV, HINFO, RP, NAPTR
 | RP    | The mailbox of the person responsible, and a name with TXT about them | `admin.home.arpa. info.home.arpa.`  |
 | NAPTR | A rule that rewrites a string into a name or a URI | `100 10 "S" "SIP+D2U" "" _sip._udp.home.arpa.`        |
 | APL   | A list of networks, each with `!` where it is left out | `1:192.168.0.0/16 !1:192.168.1.0/24`          |
+| CAA   | A certificate authority that may issue for this name    | `0 issue "letsencrypt.org"`                    |
 | DHCID | What a DHCP server keeps beside a name it set, in base64 | `AAIBY2/AuCccgoJbsaxcQc9TUapptP69lOjxfNuVAA2kjEA=` |
 
 The SOA numbers are the serial, the refresh, the retry, the expiry, and the minimum, in that
@@ -122,8 +123,12 @@ SRV record with the target `.` says that the service is not offered at that name
 NAPTR record hold letters and digits alone, and a NAPTR record holds a regular expression or a
 replacement name, not both (RFC 3403). An item of an APL record is family 1 for IPv4 or 2 for IPv6,
 a prefix of at most the bits of its address, and an address with no bits set past the prefix:
-`1:192.168.1.1/24` is refused, because the server would serve it as 192.168.1.0/24 (RFC 3123). A
-record that breaks one of these rules is a refused revision, in either form.
+`1:192.168.1.1/24` is refused, because the server would serve it as 192.168.1.0/24 (RFC 3123). The
+flags of a CAA record are 0, or 128 to mark the property as critical, and its tag holds letters and
+digits. The value of `issue` and `issuewild` is the domain name
+of an authority and parameters such as `; account=230123`, and the value of `iodef` is a `mailto`,
+`http` or `https` URL (RFC 8659). A record that breaks one of these rules is a refused revision, in
+either form.
 
 A type this build does not hold, such as AFSDB, is a refused revision in either form. The message
 names the type and the line, so no record sits in a zone that nothing answers.

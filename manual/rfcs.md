@@ -120,6 +120,7 @@ Names that need special handling, and zones that the server holds.
 | [RFC 1183](https://datatracker.ietf.org/doc/html/rfc1183) | Defines several record types. The server holds one of them, RP, which names the person responsible. | Partial |
 | [RFC 3123](https://datatracker.ietf.org/doc/html/rfc3123) | Defines the APL record, a list of networks.                               | Done    |
 | [RFC 3403](https://datatracker.ietf.org/doc/html/rfc3403) | Defines the NAPTR record, a rule that rewrites a string into a name or a URI. | Done    |
+| [RFC 8659](https://datatracker.ietf.org/doc/html/rfc8659) | Defines the CAA record, the certificate authorities that may issue for a name. | Done    |
 | [RFC 4701](https://datatracker.ietf.org/doc/html/rfc4701) | Defines the DHCID record, which a DHCP server keeps beside a name it set. | Partial |
 | [RFC 7505](https://datatracker.ietf.org/doc/html/rfc7505) | Defines the null MX, which says that a name takes no mail.               | Done    |
 | [RFC 6303](https://datatracker.ietf.org/doc/html/rfc6303) | Lists the zones that a server answers itself for private address ranges. | Partial |

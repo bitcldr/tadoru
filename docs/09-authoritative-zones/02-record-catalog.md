@@ -282,7 +282,11 @@ dropped the same way.
       address, no bits past the prefix, and no trailing zero octet in the address part. An item
       from upstream that breaks one still reads, and writes the generic form, because its text
       form would read back as another network. RFC 3123 reads `done` in the RFC index.
-- [ ] CAA.
+- [x] CAA. `Caa` in `catalog.rs`. Its value fills the rest of the payload, so the text reader takes
+      a value past 255 bytes. The rules of RFC 8659 section 4 hold in both text forms: a tag of
+      letters and digits, at least one, the syntax of `issue` and `issuewild` (section 4.2), and a
+      `mailto`, `http` or `https` URL for `iodef` (section 4.4). A tag of another kind from upstream
+      writes the generic form. RFC 8659 reads `done`, and RFC 6844 reads as replaced by it.
 - [ ] TLSA, with the names of RFC 7218 and the length of each matching type.
 - [ ] SSHFP, with the length of each fingerprint type.
 - [ ] The wire readers check the wire alone, and a record from upstream that does not read as its
@@ -305,8 +309,7 @@ dropped the same way.
       `from_text` to a round trip through the wire form.
 - [ ] `manual/zones.md`: the types and the generic form, held by its test to the two lists.
 - [ ] `docs/00-project/03-rfc-index.md`:
-      RFC 4255, RFC 6594, RFC 6698, RFC 7218, RFC 7479, RFC 7553, RFC 8659, RFC 8709 and
-      RFC 9460. RFC 6844 is marked as replaced.
+      RFC 4255, RFC 6594, RFC 6698, RFC 7218, RFC 7479, RFC 7553, RFC 8709 and RFC 9460.
       `manual/rfcs.md` gets the same change for the operator.
 
 ## Testing
