@@ -268,3 +268,173 @@ impl fmt::Display for Naptr<'_> {
         write!(f, "{}", self.replacement)
     }
 }
+
+/// The data of an APL record ([RFC 3123](https://datatracker.ietf.org/doc/html/rfc3123) section
+/// 4): a list of address prefixes, each of them negated or not.
+///
+/// The wire form holds any item that fits its fields. The rules of section 4 on a family, a prefix
+/// and the octets of an address are the zone's to hold, through [`Apl::rule_broken`], so a record
+/// from upstream that breaks one still reads.
+#[derive(Debug, Clone, PartialEq, Eq, Hash, Default)]
+pub struct Apl {
+    items: Vec<AplItem>,
+}
+
+/// One prefix of an APL record.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub struct AplItem {
+    family: u16,
+    prefix: u8,
+    negated: bool,
+    address: Vec<u8>,
+}
+
+impl AplItem {
+    /// IPv4 (RFC 3123 section 4.1).
+    pub const IPV4: u16 = 1;
+    /// IPv6 (RFC 3123 section 4.2).
+    pub const IPV6: u16 = 2;
+    /// The most octets an address part holds: AFDLENGTH is seven bits.
+    pub const MAX_ADDRESS: usize = 127;
+
+    /// `None` where the address part passes [`AplItem::MAX_ADDRESS`].
+    pub fn new(family: u16, prefix: u8, negated: bool, address: Vec<u8>) -> Option<Self> {
+        (address.len() <= Self::MAX_ADDRESS).then_some(Self {
+            family,
+            prefix,
+            negated,
+            address,
+        })
+    }
+
+    pub fn family(&self) -> u16 {
+        self.family
+    }
+
+    pub fn prefix(&self) -> u8 {
+        self.prefix
+    }
+
+    /// Whether the item says "not this prefix", the `!` of the text form.
+    pub fn negated(&self) -> bool {
+        self.negated
+    }
+
+    /// The octets of the address part, as the wire form carries them.
+    pub fn address(&self) -> &[u8] {
+        &self.address
+    }
+
+    /// The octets of an address of this family, and its longest prefix, or `None` for a family
+    /// that RFC 3123 does not define.
+    fn width(&self) -> Option<(usize, u8)> {
+        match self.family {
+            Self::IPV4 => Some((4, 32)),
+            Self::IPV6 => Some((16, 128)),
+            _ => None,
+        }
+    }
+
+    /// Which rule of RFC 3123 section 4 the item breaks, or `None`.
+    fn rule_broken(&self) -> Option<&'static str> {
+        let Some((octets, longest)) = self.width() else {
+            return Some("an item holds family 1, IPv4, or family 2, IPv6");
+        };
+        if self.prefix > longest {
+            return Some("a prefix is at most the bits of its address");
+        }
+        if self.address.len() > octets {
+            return Some("an address part is at most the octets of its address");
+        }
+        if self.address.last() == Some(&0) {
+            return Some("an address part ends in no zero octet");
+        }
+        // The bits past the prefix, which the text form would write and the wire form drops, so a
+        // record would read back as another network.
+        let past = self.address.iter().enumerate().any(|(at, byte)| {
+            let kept = usize::from(self.prefix).saturating_sub(at * 8).min(8);
+            let mask = match kept {
+                8 => 0,
+                kept => 0xFF_u8 >> kept,
+            };
+            byte & mask != 0
+        });
+        past.then_some("an address holds no bits past its prefix")
+    }
+
+    /// The text form, `[!]family:address/prefix`, or `None` where the item breaks a rule and the
+    /// text cannot hold it.
+    fn text(&self) -> Option<String> {
+        if self.rule_broken().is_some() {
+            return None;
+        }
+        let mut octets = self.address.clone();
+        let address = match self.family {
+            Self::IPV4 => {
+                octets.resize(4, 0);
+                let mut four = [0u8; 4];
+                four.copy_from_slice(&octets);
+                std::net::IpAddr::from(four)
+            }
+            _ => {
+                octets.resize(16, 0);
+                let mut sixteen = [0u8; 16];
+                sixteen.copy_from_slice(&octets);
+                std::net::IpAddr::from(sixteen)
+            }
+        };
+        let not = if self.negated { "!" } else { "" };
+        Some(format!("{not}{}:{address}/{}", self.family, self.prefix))
+    }
+}
+
+impl Apl {
+    pub fn new(items: Vec<AplItem>) -> Self {
+        Self { items }
+    }
+
+    pub fn items(&self) -> &[AplItem] {
+        &self.items
+    }
+
+    /// Which rule of RFC 3123 section 4 an item breaks, or `None`.
+    pub fn rule_broken(&self) -> Option<&'static str> {
+        self.items.iter().find_map(AplItem::rule_broken)
+    }
+
+    /// Whether the text form can hold every item. [`RData`](crate::RData) writes the generic
+    /// form where it cannot.
+    pub(crate) fn has_text_form(&self) -> bool {
+        self.rule_broken().is_none()
+    }
+
+    /// The master file form of RFC 3123 section 5: the items, separated by spaces. The caller
+    /// checks [`Apl::has_text_form`] first, and [`RData`](crate::RData) writes the generic form
+    /// where it is false.
+    pub(crate) fn write_text(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let texts = self.items.iter().filter_map(AplItem::text);
+        for (at, text) in texts.enumerate() {
+            if at > 0 {
+                f.write_str(" ")?;
+            }
+            f.write_str(&text)?;
+        }
+        Ok(())
+    }
+
+    /// The bytes the items take on the wire.
+    pub(crate) fn len(&self) -> usize {
+        self.items.iter().map(|item| 4 + item.address.len()).sum()
+    }
+
+    pub(crate) fn write(&self, out: &mut Vec<u8>) {
+        for item in &self.items {
+            out.extend_from_slice(&item.family.to_be_bytes());
+            out.push(item.prefix);
+            // `AplItem::new` and the reader hold the address part to seven bits.
+            let length = u8::try_from(item.address.len()).unwrap_or(0x7F) & 0x7F;
+            out.push(if item.negated { 0x80 | length } else { length });
+            out.extend_from_slice(&item.address);
+        }
+    }
+}
