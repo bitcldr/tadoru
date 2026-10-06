@@ -24,7 +24,7 @@ use dns_proto::{Class, Name, RData, Record, RecordType, Ttl};
 /// another type is refused rather than read as opaque data, so nobody discovers the gap from a
 /// missing answer (`04-blocking-and-first-deploy/10-local-zone-lite.md`). TXT is in the list rather
 /// than beside it, so the reader and `manual/zones.md` read one list.
-const HELD: [RecordType; 14] = [
+const HELD: [RecordType; 15] = [
     RecordType::SOA,
     RecordType::NS,
     RecordType::DS,
@@ -38,6 +38,7 @@ const HELD: [RecordType; 14] = [
     RecordType::SRV,
     RecordType::HINFO,
     RecordType::RP,
+    RecordType::NAPTR,
     RecordType::DHCID,
 ];
 
@@ -122,6 +123,11 @@ pub enum Problem {
     RdataTooLong { bytes: usize, limit: usize },
     /// Text that is not strict base64.
     BadBase64 { word: String },
+    /// A record that breaks a rule of its type, in either form.
+    BreaksRule {
+        rtype: RecordType,
+        rule: &'static str,
+    },
     /// The generic form of RFC 3597 with a length that is not the count of its bytes.
     GenericLength { declared: usize, found: usize },
     /// The generic form of a type, holding bytes that are not a record of that type.
@@ -196,6 +202,9 @@ impl core::fmt::Display for Problem {
                 )
             }
             Self::BadBase64 { word } => write!(out, "{word} is not bytes in base64"),
+            Self::BreaksRule { rtype, rule } => {
+                write!(out, "a {rtype} record breaks a rule of its type: {rule}")
+            }
             Self::GenericLength { declared, found } => {
                 write!(
                     out,
@@ -237,6 +246,7 @@ impl From<TextError> for Problem {
             TextError::GenericLength { declared, found } => Self::GenericLength { declared, found },
             TextError::NotItsType { rtype, problem } => Self::NotItsType { rtype, problem },
             TextError::BadBase64 { word } => Self::BadBase64 { word },
+            TextError::BreaksRule { rtype, rule } => Self::BreaksRule { rtype, rule },
         }
     }
 }
@@ -708,6 +718,23 @@ mod tests {
         let refused = refusal(r"old IN DNAME \# 4 01610000");
         assert!(
             matches!(refused.problem, Problem::NotItsType { .. }),
+            "{refused}"
+        );
+    }
+
+    /// A NAPTR that breaks a rule of RFC 3403 is refused, and the message names the rule.
+    #[test]
+    fn a_naptr_that_breaks_a_rule_is_refused() {
+        let refused = refusal(r#"sip IN NAPTR 100 10 "u" "E2U+sip" "!^.*$!x!" sip.example."#);
+        assert_eq!(
+            refused.problem,
+            Problem::BreaksRule {
+                rtype: RecordType::NAPTR,
+                rule: "a regular expression and a replacement exclude each other"
+            }
+        );
+        assert!(
+            refused.to_string().contains("exclude each other"),
             "{refused}"
         );
     }
@@ -1467,6 +1494,17 @@ mod tests {
                 mailbox: odd.clone(),
                 text: Name::root(),
             }),
+            RData::Naptr(
+                dns_proto::Naptr::new(
+                    100,
+                    10,
+                    b"S".to_vec(),
+                    second.to_vec(),
+                    Vec::new(),
+                    odd.clone(),
+                )
+                .unwrap(),
+            ),
         ];
         let mut types: Vec<RecordType> = written.iter().map(RData::record_type).collect();
         let mut held = HELD.to_vec();

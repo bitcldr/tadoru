@@ -116,6 +116,8 @@ impl RData<'_> {
                 rp.mailbox.write_canonical(out);
                 rp.text.write_canonical(out);
             }
+            // NAPTR folds its replacement, which is on the list of RFC 4034 section 6.2.
+            Self::Naptr(naptr) => naptr.write(out, |name, out| name.write_canonical(out)),
             Self::Unknown(unknown) => {
                 let start = out.len();
                 if let Err(error) = write_unknown(unknown, out) {
@@ -471,7 +473,7 @@ mod tests {
     #[test]
     fn the_legacy_names_fold() {
         let join = |parts: &[&[u8]]| parts.concat();
-        let cases: [(u16, Vec<u8>, Vec<u8>); 7] = [
+        let cases: [(u16, Vec<u8>, Vec<u8>); 6] = [
             (
                 18,
                 join(&[&[0, 1], &wire("DB.Example")]),
@@ -502,11 +504,6 @@ mod tests {
                 join(&[&wire("Next.Example"), &[0x40, 0x01]]),
                 join(&[&wire("next.example"), &[0x40, 0x01]]),
             ),
-            (
-                35,
-                join(&[&[0, 1, 0, 2], b"\x01U\x03E2U\x00", &wire("Rep.Example")]),
-                join(&[&[0, 1, 0, 2], b"\x01U\x03E2U\x00", &wire("rep.example")]),
-            ),
         ];
         for (rtype, upper, lower) in cases {
             assert_eq!(canonical(&opaque(rtype, &upper)), lower, "type {rtype}");
@@ -524,6 +521,25 @@ mod tests {
         assert_eq!(
             canonical(&rp),
             [wire("box.example"), wire("txt.example")].concat()
+        );
+    }
+
+    /// NAPTR is on the list and folds its replacement, and keeps the case of its strings (RFC 4034
+    /// section 6.2). It is typed now rather than read by its legacy layout.
+    #[test]
+    fn naptr_folds_its_replacement_and_keeps_its_strings() {
+        let naptr = crate::Naptr::new(
+            1,
+            2,
+            b"U".to_vec(),
+            b"E2U".to_vec(),
+            Vec::new(),
+            Name::from_text("Rep.Example").unwrap(),
+        )
+        .unwrap();
+        assert_eq!(
+            canonical(&RData::Naptr(naptr)),
+            [&[0, 1, 0, 2][..], b"\x01U\x03E2U\x00", &wire("rep.example")].concat()
         );
     }
 
