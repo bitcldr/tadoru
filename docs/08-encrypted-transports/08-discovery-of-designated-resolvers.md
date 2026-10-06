@@ -167,8 +167,8 @@ the record holds, and `no-default-alpn` is empty and needs an `alpn` beside it (
 7.1.1 and 8).
 
 Naming the two types changes one more place. `HTTPS` was the example of a query type that the
-blocklist import does not read by word, and it now reads. The example is now `CAA`, with the
-number form `TYPE257`.
+blocklist import does not read by word, and it now reads. The example was then `CAA`, with the
+number form `TYPE257`, until the record catalog of phase 09 named CAA. It is now `AFSDB`, `TYPE18`.
 
 The record still rides as `RData::Unknown`, with type SVCB. `UnknownRdata::new` accepts it,
 because SVCB has no typed variant. Phase 09 serves SVCB from master files, and that phase decides

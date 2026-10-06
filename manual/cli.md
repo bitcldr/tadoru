@@ -271,7 +271,7 @@ says "every type except this one". Any other `;reply=` value is refused, and so 
 modifier. A refusal names the line, and nothing is imported.
 
 A query type this build does not name by word is refused as well. Write the number form, such
-as `;querytype=TYPE257` for CAA. Pi-hole's `;querytype=OTHER` has no form here, because it is
+as `;querytype=TYPE18` for AFSDB. Pi-hole's `;querytype=OTHER` has no form here, because it is
 a class of query rather than a type.
 
 An import adds a rule the file does not hold yet. The pattern, the action, the query types, the
@@ -342,7 +342,7 @@ one of them. An allow rule that matches cancels a block from either. The kill sw
 `bypass` client cancel a block as well, and this applies neither.
 
 A query type is a word such as `A` or `AAAA`. For a type this build does not name by word, write
-the number form `TYPE257`. An unknown word is refused and the message names the number form.
+the number form, such as `TYPE18`. An unknown word is refused and the message names the number form.
 
 [Blocking](blocking.md) says where a pattern sits in the order, and why an inverted rule is
 the one to look at first.
