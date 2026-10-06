@@ -94,8 +94,12 @@ pub enum Problem {
     BadName { text: String },
     /// Text that is not an address of the record's own kind.
     BadAddress { word: String },
-    /// Text that is not one of the numbers a SOA record carries.
+    /// Text that is not one of the numbers a record carries.
     BadNumber { word: String },
+    /// Text that is not a DNSSEC algorithm, as a number or as a mnemonic.
+    BadAlgorithm { word: String },
+    /// Text that is not bytes in hex.
+    BadHex { word: String },
     /// Fewer words than the type needs.
     MissingWords { rtype: RecordType },
     /// More words than the type takes.
@@ -158,6 +162,8 @@ impl core::fmt::Display for Problem {
             Self::BadName { text } => write!(out, "{text} is not a domain name"),
             Self::BadAddress { word } => write!(out, "{word} is not an address of that kind"),
             Self::BadNumber { word } => write!(out, "{word} is not a number"),
+            Self::BadAlgorithm { word } => write!(out, "{word} is not a DNSSEC algorithm"),
+            Self::BadHex { word } => write!(out, "{word} is not bytes in hex"),
             Self::MissingWords { rtype } => write!(out, "a {rtype} record needs more words"),
             Self::ExtraWords { rtype } => write!(out, "a {rtype} record takes fewer words"),
             Self::StringTooLong { bytes, limit } => {
@@ -194,6 +200,8 @@ impl From<TextError> for Problem {
             TextError::BadName { text } => Self::BadName { text },
             TextError::BadAddress { word } => Self::BadAddress { word },
             TextError::BadNumber { word } => Self::BadNumber { word },
+            TextError::BadAlgorithm { word } => Self::BadAlgorithm { word },
+            TextError::BadHex { word } => Self::BadHex { word },
             TextError::MissingWords { rtype } => Self::MissingWords { rtype },
             TextError::ExtraWords { rtype } => Self::ExtraWords { rtype },
             TextError::StringTooLong { bytes, limit } => Self::StringTooLong { bytes, limit },

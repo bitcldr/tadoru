@@ -6656,24 +6656,18 @@ fn rewritten_by(question: &Name<'_>, owner: &Name<'_>, target: &Name<'_>) -> Opt
     }
 }
 
-/// The name a DNAME rewrites into, read out of its payload.
+/// The name a DNAME rewrites into.
 ///
-/// `dns-proto` keeps a DNAME opaque on purpose, because synthesizing the alias one implies is the
-/// query path's job rather than the wire format's. So the target is parsed here, out of the bytes.
-/// RFC 6672 section 2.1 forbids compression in that payload, which is what makes reading it without
-/// the whole message possible.
-///
-/// A payload this cannot read answers with the root, which every name is under, so such a record
-/// counts as rewriting into whatever this server holds. A DNAME from the internet that this cannot
-/// parse is a record a client acts on and this server cannot judge, and serving it is the worse of the
-/// two answers.
+/// `dns-proto` types a DNAME whose payload is one name, and keeps any other payload opaque. An
+/// opaque one answers with the root, which every name is under, so such a record counts as
+/// rewriting into whatever this server holds. A DNAME from the internet that this cannot read is a
+/// record a client acts on and this server cannot judge, and serving it is the worse of the two
+/// answers.
 fn dname_target(rdata: &RData<'_>) -> Option<Name<'static>> {
-    let RData::Unknown(unknown) = rdata else {
-        return None;
-    };
-    match Name::parse(unknown.data(), 0) {
-        Ok((target, _)) => Some(target.into_owned()),
-        Err(_) => Some(Name::root()),
+    match rdata {
+        RData::Dname(target) => Some(target.clone().into_owned()),
+        RData::Unknown(_) => Some(Name::root()),
+        _ => None,
     }
 }
 
@@ -6950,16 +6944,15 @@ impl Reached<'_> {
 
 /// The name a DNAME rewrites into, where its payload holds one name and nothing else.
 ///
-/// [`dname_target`] answers the root for a payload it cannot read, which is the safe reading where a
-/// DNAME refuses an answer: a rewrite of everything is the worst it can be. Here the safe reading is
-/// the other one, because the answer is whether a record travels. A payload this cannot read whole
-/// explains nothing, so the record goes. Found by review.
+/// [`dname_target`] answers the root for an opaque DNAME, which is the safe reading where a DNAME
+/// refuses an answer: a rewrite of everything is the worst it can be. Here the safe reading is the
+/// other one, because the answer is whether a record travels. An opaque DNAME explains nothing, so
+/// the record goes. Found by review.
 fn dname_rewrite(rdata: &RData<'_>) -> Option<Name<'static>> {
-    let RData::Unknown(unknown) = rdata else {
-        return None;
-    };
-    let (target, end) = Name::parse(unknown.data(), 0).ok()?;
-    (end == unknown.data().len()).then(|| target.into_owned())
+    match rdata {
+        RData::Dname(target) => Some(target.clone().into_owned()),
+        _ => None,
+    }
 }
 
 /// The type a signature covers (RFC 4034 section 3.1.1), or `None` for a record that is not one.
@@ -6980,8 +6973,8 @@ fn type_covered(rdata: &RData<'_>) -> Option<RecordType> {
 /// a name the chain never reaches, and testing that name blocks an answer for a reason nobody can
 /// see in it. Review asked for this correction (`08-cname-cloaking.md`).
 ///
-/// A DNAME record itself is not walked, because `dns_proto` has no type for one and an unknown
-/// type is an opaque payload. A server that answers from a DNAME can send the CNAME it
+/// A DNAME record itself is not walked. The walk follows CNAME owners alone, and phase 09 owns
+/// the rewrite that a DNAME implies. A server that answers from a DNAME can send the CNAME it
 /// synthesized beside it (RFC 6672 section 3.1), and this walks that CNAME the same as any other.
 /// A DNAME with no CNAME beside it is a permitted answer as well (RFC 6672 section 5.3.1), and a
 /// resolver that knows the type follows it. So such an answer carries a rewrite this walk cannot
@@ -7040,8 +7033,8 @@ fn chain_of<'a>(question: &Question<'a>, records: &'a [Record<'a>]) -> Chain<'a>
 /// A DNAME rewrites every name strictly below its owner and never the owner itself (RFC 6672
 /// section 2.3). So the owner has to be a proper ancestor of the name the walk stopped at.
 ///
-/// The record's payload is opaque here, which is why the answer is a refusal rather than another
-/// hop: the name the rewrite leads to is the one thing a rule would have to be read against.
+/// The answer is a refusal rather than another hop. The walk follows CNAME owners alone, and a
+/// bare DNAME gives it no name to read a rule against.
 /// Where the answer also carries the synthesized CNAME, the walk follows it and stops at a name
 /// the DNAME owner does not cover, so this finds nothing. Found by review, which was right that a
 /// bare DNAME is an answer a DNAME-aware client acts on (RFC 6672 section 5.3.1).
@@ -11999,19 +11992,13 @@ mod tests {
             .into_owned()
     }
 
-    /// One DNAME record, whose payload this build reads as opaque bytes (RFC 3597). `dns_proto`
-    /// carries the type number and no type of its own for the payload.
+    /// One DNAME record.
     fn dname_record(owner: &str, target: &str) -> Record<'static> {
-        let wire = wire_of(target);
         Record {
             name: name_of(owner),
             class: Class::IN,
             ttl: Ttl::new(300).expect("a lifetime this test wrote"),
-            rdata: RData::Unknown(
-                dns_proto::UnknownRdata::new(RecordType::DNAME, &wire)
-                    .expect("a payload this test wrote")
-                    .into_owned(),
-            ),
+            rdata: RData::Dname(name_of(target)),
         }
     }
 
@@ -18354,7 +18341,7 @@ mod tests {
     ///
     /// The chain here ends cleanly, at a name the DNAME owner does not cover, so nothing refuses
     /// the answer. The DNAME rewrites every name under `example.com` for a client that reads it,
-    /// and this server cannot read its payload to say into what. Found by review.
+    /// and it explains no step of this chain. Found by review.
     #[tokio::test]
     async fn a_dname_beside_an_answer_does_not_travel() {
         let (upstream, _) = answering_upstream(vec![
