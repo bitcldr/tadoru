@@ -1,0 +1,7 @@
+; The child zone of the differential test. The parent delegates sub to it, and this server holds
+; both, so a question below the cut answers from here with AA set.
+$TTL 300
+@          IN SOA   ns admin ( 1 3600 600 604800 300 )
+@          IN NS    ns
+ns         IN A     192.0.2.30
+host       IN A     192.0.2.31

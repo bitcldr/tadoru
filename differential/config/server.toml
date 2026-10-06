@@ -1,0 +1,11 @@
+# No forwarders and no forward, so this server resolves nothing, the same as BIND with
+# `recursion no;`. A question that sets the recursion bit then gets the answer of the zones alone,
+# with RA clear, from both servers.
+
+forwarders = []
+
+# One client asks every question from one address, so the rate limits are off.
+rate_queries_per_minute = 0
+rate_resolutions_per_minute = 0
+rate_resolutions_in_flight = 0
+rate_connections = 0
