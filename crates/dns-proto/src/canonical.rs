@@ -109,6 +109,13 @@ impl RData<'_> {
             Self::Nsec3(nsec3) => nsec3.write(out),
             Self::Nsec3Param(param) => param.write(out),
             Self::Dhcid(dhcid) => out.extend_from_slice(dhcid.data()),
+            Self::Hinfo(_) => self.write(out),
+            // RP folds both names: it is on the list of RFC 4034 section 6.2, which RFC 6840
+            // section 5.1 keeps.
+            Self::Rp(rp) => {
+                rp.mailbox.write_canonical(out);
+                rp.text.write_canonical(out);
+            }
             Self::Unknown(unknown) => {
                 let start = out.len();
                 if let Err(error) = write_unknown(unknown, out) {
@@ -464,12 +471,7 @@ mod tests {
     #[test]
     fn the_legacy_names_fold() {
         let join = |parts: &[&[u8]]| parts.concat();
-        let cases: [(u16, Vec<u8>, Vec<u8>); 8] = [
-            (
-                17,
-                join(&[&wire("Box.Example"), &wire("TXT.Example")]),
-                join(&[&wire("box.example"), &wire("txt.example")]),
-            ),
+        let cases: [(u16, Vec<u8>, Vec<u8>); 7] = [
             (
                 18,
                 join(&[&[0, 1], &wire("DB.Example")]),
@@ -511,14 +513,28 @@ mod tests {
         }
     }
 
+    /// RP is on the list and folds its two names (RFC 4034 section 6.2), and it is typed now
+    /// rather than read by its legacy layout.
+    #[test]
+    fn rp_folds_its_two_names() {
+        let rp = RData::Rp(crate::Rp {
+            mailbox: Name::from_text("Box.Example").unwrap(),
+            text: Name::from_text("TXT.Example").unwrap(),
+        });
+        assert_eq!(
+            canonical(&rp),
+            [wire("box.example"), wire("txt.example")].concat()
+        );
+    }
+
     /// The types off the list keep their bytes, whatever their case: TXT, HINFO (RFC 6840 section
     /// 5.1) and a type this crate knows nothing about.
     #[test]
     fn the_others_keep_their_bytes() {
         let text = crate::rdata::TxtData::new(b"\x05HeLLo").unwrap();
         assert_eq!(canonical(&RData::Txt(text)), b"\x05HeLLo");
-        let hinfo = b"\x03PC1\x05LINUX";
-        assert_eq!(canonical(&opaque(13, hinfo)), hinfo);
+        let hinfo = crate::Hinfo::new(b"PC1".to_vec(), b"LINUX".to_vec()).unwrap();
+        assert_eq!(canonical(&RData::Hinfo(hinfo)), b"\x03PC1\x05LINUX");
         let private = wire("Upper.Case");
         assert_eq!(canonical(&opaque(65280, &private)), private);
     }

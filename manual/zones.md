@@ -76,7 +76,7 @@ string. Parentheses join a record across lines, which is what the SOA above uses
 
 ## The types you can write
 
-Twelve: SOA, NS, DS, A, AAAA, CNAME, DNAME, PTR, TXT, MX, SRV and DHCID.
+Fourteen: SOA, NS, DS, A, AAAA, CNAME, DNAME, PTR, TXT, MX, SRV, HINFO, RP and DHCID.
 
 | Type  | Holds                                         | Example data                                               |
 | ----- | --------------------------------------------- | ---------------------------------------------------------- |
@@ -91,6 +91,8 @@ Twelve: SOA, NS, DS, A, AAAA, CNAME, DNAME, PTR, TXT, MX, SRV and DHCID.
 | TXT   | One or more strings                           | `"v=spf1 -all"`                                            |
 | MX    | A preference and the host that takes mail for this name | `10 mail.home.arpa.`                             |
 | SRV   | A priority, a weight, a port and the host of a service  | `0 5 5060 sip.home.arpa.`                        |
+| HINFO | The hardware and the operating system of a host, two strings | `"ARM" "Linux"`                             |
+| RP    | The mailbox of the person responsible, and a name with TXT about them | `admin.home.arpa. info.home.arpa.`  |
 | DHCID | What a DHCP server keeps beside a name it set, in base64 | `AAIBY2/AuCccgoJbsaxcQc9TUapptP69lOjxfNuVAA2kjEA=` |
 
 The SOA numbers are the serial, the refresh, the retry, the expiry, and the minimum, in that

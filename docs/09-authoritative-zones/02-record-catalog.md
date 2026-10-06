@@ -267,7 +267,10 @@ dropped the same way.
       name. The MX test of the pipeline reads its records from a zone file, so `Zone::read_with`
       and the feature `test-records` of `zone` go. RFC 7505 gains its row in the RFC index here,
       `done`, because the rule is the whole of what it asks of a zone.
-- [ ] HINFO and RP.
+- [x] HINFO and RP. `Hinfo` and `Rp` in `catalog.rs`. RP leaves the opaque layouts of RFC 3597
+      section 4 for a variant: a compressed RP still reads, and goes out with both names in full.
+      RFC 1183 reads `partial` in the RFC index, because RP is the one type of it that a zone
+      holds. The tests that used RP as the example of an opaque legacy type move to PX.
 - [ ] NAPTR.
 - [ ] APL.
 - [ ] CAA.
@@ -292,7 +295,7 @@ dropped the same way.
 - [ ] The fuzz target `rdata_parse` reads every new type, and a new target `rdata_text` holds
       `from_text` to a round trip through the wire form.
 - [ ] `manual/zones.md`: the types and the generic form, held by its test to the two lists.
-- [ ] `docs/00-project/03-rfc-index.md`: RFC 1183 (`partial`, RP alone), RFC 3123, RFC 3403,
+- [ ] `docs/00-project/03-rfc-index.md`: RFC 3123, RFC 3403,
       RFC 4255, RFC 6594, RFC 6698, RFC 7218, RFC 7479, RFC 7553, RFC 8659, RFC 8709 and
       RFC 9460. RFC 2915 and RFC 6844 are marked as replaced.
       `manual/rfcs.md` gets the same change for the operator.
