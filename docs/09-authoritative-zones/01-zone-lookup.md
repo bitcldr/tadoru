@@ -405,7 +405,7 @@ That fits a Raspberry Pi 4 with room for the cache. The text of the files is bou
 - [x] The additional section of step 6 for NS, MX and SRV targets in the same zone.
 - [x] The route below a cut in the `Found::Referral` arm, with the two steps above, for the question
       name and for an alias target.
-- [ ] A referral after an alias keeps the aliases in the answer section with AA set.
+- [x] A referral after an alias keeps the aliases in the answer section with AA set.
 - [ ] `Zone::read` takes a cut, and the master file reader takes DNAME and DS. The section on refusals
       of `manual/zones.md` names each refusal of this file, and the section on what the server does
       not do drops delegation. `config` logs each `ZoneWarning`, which this task can test.

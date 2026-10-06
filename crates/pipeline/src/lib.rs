@@ -3044,13 +3044,13 @@ impl DnsService {
                 // is what the RA bit says. Its query takes the route of a name no zone holds: a
                 // `[[forward]]` that covers the name, at or below the cut or above it, and the
                 // ordinary route otherwise. The aliases before the cut stay in front of that answer.
-                // Every other client gets the referral. `Zone::read` refuses a cut until the task
+                // Every other client gets the referral, with the aliases in front of it too. `Zone::read` refuses a cut until the task
                 // that lets it take one, so no published zone answers this way yet.
                 zone::Found::Referral(cut) => {
                     let recursive =
                         request.flags.recursion_desired() && recursion && policy.offers_recursion();
                     if !recursive {
-                        return Answer::referral(holder, cut);
+                        return Answer::referral(holder, cut, answer);
                     }
                     if answer.is_empty() {
                         let suffix = policy
@@ -7640,13 +7640,15 @@ impl<'a> Answer<'a> {
     }
 
     /// A referral to the servers of `cut` (RFC 1034 section 4.3.2 step 3b). AA is clear, because
-    /// the zone below answers for the names of the cut, and the answer section is empty. The
+    /// the zone below answers for the names of the cut, and the answer section is empty. After
+    /// an alias whose target sits below the cut, the answer section keeps `aliases` and AA stays
+    /// set, because the first owner is in the zone, as BIND answers. The
     /// authority section holds the NS set. The additional section holds the glue of the servers
     /// inside the cut, then the glue of the servers below another cut of the zone, then the
     /// addresses that `zone` holds as data for its other servers. RFC 9471 asks for every
     /// address that is available. Only the first group is required: without it a resolver
     /// cannot reach a server that sits inside the cut it asks about.
-    fn referral(zone: &zone::Zone, cut: &zone::Cut) -> Self {
+    fn referral(zone: &zone::Zone, cut: &zone::Cut, aliases: Vec<Record<'a>>) -> Self {
         let mut additionals: Vec<Record<'static>> = cut.glue().cloned().collect();
         let required = additionals.len();
         additionals.extend(cut.sibling_glue().cloned());
@@ -7667,11 +7669,11 @@ impl<'a> Answer<'a> {
             }
         }
         Self {
-            records: Vec::new(),
+            authoritative: !aliases.is_empty(),
+            records: aliases,
             authorities: cut.ns().to_vec(),
             additionals,
             required,
-            authoritative: false,
             ..Self::authoritative(Vec::new())
         }
     }
@@ -8914,6 +8916,33 @@ mod tests {
         assert!(
             message.flags.authoritative(),
             "the alias is this server's own data"
+        );
+    }
+
+    /// A referral after a local alias keeps the alias in the answer section with AA set, because
+    /// the first owner is in the zone. The authority and additional sections hold the referral.
+    #[tokio::test]
+    async fn a_referral_after_an_alias_keeps_the_alias() {
+        let service = serving(
+            cut_zone("files IN CNAME www.lab.example.test.\n"),
+            Vec::new(),
+        );
+        let mut query = query_for(b"\x05files\x07example\x04test\x00", RecordType::A);
+        query[2] &= !0x01;
+
+        let message = answer_from(&service, &query).await;
+
+        assert_eq!(message.rcode(), Rcode::NOERROR);
+        assert!(
+            message.flags.authoritative(),
+            "the alias is this server's own data"
+        );
+        assert_eq!(message.answers.len(), 1);
+        assert_eq!(message.answers[0].record_type(), RecordType::CNAME);
+        assert_eq!(message.authorities.len(), 2, "the NS set of the cut");
+        assert_eq!(
+            message.additionals[0].name.to_string(),
+            "ns.lab.example.test."
         );
     }
 
