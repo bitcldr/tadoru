@@ -1,0 +1,13 @@
+0$TTL 300
+@       IN SOA  ns admin ( 1 3600 600 604800 300 )
+@       IN NS   ns
+ns      IN A    192.168.1.2
+; Two cuts. `lab` has its server inside it with glue in both families, and its DS set.
+; `iot` names the server of `lab`, which is sibling glue. `x.y` makes `y` a name above a cut.
+lab     IN NS   ns.lab
+lab     IN NS   ns.home.arpa.
+ns.lab  IN A    192.168.5.2
+ns.lab  IN AAAA 2001:db8::5:2
+lab     IN DS   12345 13 2 3E8A8FB6A1E2D9F8C9A0B1C2D3E4F5061728394A5B6C7D8E9F00112233445566
+iot     IN NS   ns.lab
+x.y     IN NS   ns.example.test.
