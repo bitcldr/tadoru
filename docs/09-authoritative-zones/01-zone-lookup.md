@@ -191,8 +191,14 @@ pub enum Found<'a> {
 }
 ```
 
-Until the task of the rebinding check lands, `LeadsTo::of` reads the three as inside. No zone that
-`Zone::read` takes yields them before then.
+The rebinding check reads the three as follows. `Policy::local_answer` reads `Found::Referral`
+itself, because the answer depends on the forwards: a name below a cut takes the
+`rebind_protection` of the `[[forward]]` that covers it, at, below or above the cut, through
+`Policy::forwarded`, the same rule as a forwarded suffix. With no forward, the name leads outside.
+Its recursive query goes to the ordinary route, and the check of addresses reads that answer.
+`LeadsTo::of` reads `Found::Rewritten` as `LeadsTo::Alias` to the mapped name, so the check follows
+a local DNAME as it follows a CNAME, and `Found::TooLong` as outside, because the client gets
+YXDOMAIN and no name to ask for next.
 
 `Cut` is public, with private fields, and the accessors `ns()`, `glue()` and `sibling_glue()`. The pipeline builds the
 referral from them.
@@ -375,7 +381,7 @@ That fits a Raspberry Pi 4 with room for the cache. The text of the files is bou
       no target: the rebinding check reads the root, and the walk and the strip read nothing. A
       test with an upstream DNAME answer holds each reader, because a reader left behind returns
       nothing and fails quietly.
-- [ ] The rebinding check knows the cuts. `Policy::local_answer` and `LeadsTo::of` in
+- [x] The rebinding check knows the cuts. `Policy::local_answer` and `LeadsTo::of` in
       `crates/pipeline/src/lib.rs` read `Found::Referral` as follows. A name below a cut takes the
       `rebind_protection` of the route that a recursive query for it takes: a `[[forward]]` or a
       stub that covers it, at or below the cut or above it, as a forwarded suffix does today. A name
@@ -383,7 +389,8 @@ That fits a Raspberry Pi 4 with room for the cache. The text of the files is bou
       ordinary route, and a client without recursion gets a referral alone. An upstream answer that carries
       addresses for it already goes through the check of addresses. `Found::Rewritten` reads as an
       alias to the mapped name, `LeadsTo::Alias`, so the check follows a local DNAME as it follows a
-      CNAME. `Found::TooLong` reads as outside.
+      CNAME. `Found::TooLong` reads as outside. The stub half of the rule comes with the stub zones
+      of `07-zone-types.md`.
 - [x] `Cut`, `cuts`, `dnames` and `glue` in `Zone`, built by `compile`, with the glue kept out of
       `names` and `empty`, and the owners of cuts and DNAME records feeding `empty` and `MAX_NAMES`.
       The ANAME owners of `03-aname.md` do the same with the ANAME map. The owner of a cut is an
