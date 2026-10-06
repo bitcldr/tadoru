@@ -104,8 +104,8 @@ names of the child servers and nothing else.
 ### Wildcards and cuts (RFC 4592)
 
 RFC 4592 section 2.2 says that a wildcard does not match across a cut. The walk of step 1 finds the
-cut first, so a name below a cut gets the referral before the wildcard rule runs. A wildcard owner
-cannot hold an NS set (section 4.2), and phase 04 already refuses that. A DNAME at a wildcard owner is
+cut first, so a name below a cut gets the referral before the wildcard rule runs. Section 4.2
+discourages an NS set at a wildcard owner, and phase 04 already refused one. A DNAME at a wildcard owner is
 left unspecified by section 4.4. This server refuses one.
 
 ### The additional section (step 6)
@@ -120,6 +120,35 @@ RFC 1034 does not require the NS set of the zone beside a positive answer. Moder
 out, and BIND does too since version 9.16 with `minimal-responses no-auth`. This server leaves it out.
 A smaller answer fits in one UDP datagram more often, and a resolver that wants the NS set asks for
 it.
+
+### What this file adds to the RFCs
+
+The rows of `00-project/03-rfc-index.md` carry the status alone. This is what the feature adds to
+each row it touches, and what stays open.
+
+- [RFC 1034](https://datatracker.ietf.org/doc/html/rfc1034): the cut of section 4.2.1, and steps 3b
+  and 6 of the lookup of section 4.3.2: the referral, the alias in front of it, and the additional
+  section. The row stays `partial`. Zone transfers and secondary zones (section 4.3.5) come with
+  phase 10, `10-zone-replication/00-phase.md`.
+- [RFC 4592](https://datatracker.ietf.org/doc/html/rfc4592): a wildcard does not answer at or below
+  a cut, because the lookup meets the cut first. Section 4.2 discourages an NS set at a wildcard
+  owner, section 4.4 leaves a DNAME there unspecified, and section 4.6 calls a DS there meaningless.
+  This server refuses all three, which is stricter than the RFC. The row stays `partial`. The proof of
+  a wildcard answer in a signed zone comes with phase 11.
+- [RFC 6672](https://datatracker.ietf.org/doc/html/rfc6672): the DNAME record, its mapping and
+  YXDOMAIN (sections 2 and 3), and the refusals of section 2.4. The row stays `partial`. The dynamic
+  updates of section 5.2 come with `05-dynamic-updates.md`, which records its one deviation: an update
+  that adds a DNAME above existing names is REFUSED rather than occluding them. The signatures of a
+  DNAME come with phase 11.
+- [RFC 9471](https://datatracker.ietf.org/doc/html/rfc9471): every in-domain glue record, or TC where
+  one does not fit (section 3.1), and the sibling glue where it fits (section 3.2). Phase 05 read
+  glue. With the referral of this file, the row is `done`.
+- [RFC 9499](https://datatracker.ietf.org/doc/html/rfc9499): the terms in-domain and sibling domain,
+  which the glue of a cut follows. The row is new, and `partial`, because the RFC defines many more
+  terms than these two.
+
+`manual/rfcs.md` carries the same states for the operator. RFC 3007 gains a row as well, `planned`,
+because `05-dynamic-updates.md` cites it and phase 10 builds it.
 
 ## Design
 
@@ -472,10 +501,12 @@ text refuses such a zone first until then. The text of the files is bounded in
       server outside the cut, as RFC 1034 section 4.3.2 step 3b asks, and BIND leaves them out.
       Where the in-domain glue does not fit, this server sets TC, as RFC 9471 section 3 asks, and
       BIND leaves part of the glue out without TC.
-- [ ] `docs/00-project/03-rfc-index.md`: the rows of RFC 6672 and RFC 9471 gain phase 09, and the
+- [x] `docs/00-project/03-rfc-index.md`: the rows of RFC 6672 and RFC 9471 gain phase 09, and the
       note of RFC 6672 names the deviation of `05-dynamic-updates.md`. RFC 9499 and RFC 3007 gain
       rows. RFC 1034 and RFC 4592 say what this file adds.
-      `manual/rfcs.md` gets the same change for the operator.
+      `manual/rfcs.md` gets the same change for the operator. The index carries the status alone, so
+      the notes are the section "What this file adds to the RFCs" above. RFC 9471 is `done`, and
+      RFC 9499 is `partial`.
 - [ ] The live check: a public domain delegated to this server, with a delegated subdomain, passes
       Zonemaster and DNSViz without an error.
 

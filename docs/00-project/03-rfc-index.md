@@ -21,6 +21,7 @@ Status values: `planned`, `in-progress`, `done`, `partial`.
 | [2782](https://datatracker.ietf.org/doc/html/rfc2782)                                              | DNS SRV record                                         | 01         | partial |
 | [2845](https://datatracker.ietf.org/doc/html/rfc2845)                                              | TSIG (obsoleted by 8945)                               | 10         | planned |
 | [2915](https://datatracker.ietf.org/doc/html/rfc2915)                                              | NAPTR record                                           | 09         | planned |
+| [3007](https://datatracker.ietf.org/doc/html/rfc3007)                                              | Secure Domain Name System (DNS) Dynamic Update         | 09, 10     | planned |
 | [3110](https://datatracker.ietf.org/doc/html/rfc3110)                                              | RSA/SHA-1 SIGs and RSA KEYs in the DNS                 | 07         | partial |
 | [3123](https://datatracker.ietf.org/doc/html/rfc3123)                                              | APL record                                             | 09         | planned |
 | [3225](https://datatracker.ietf.org/doc/html/rfc3225)                                              | Indicating Resolver Support of DNSSEC (DO bit)         | 05, 07     | done    |
@@ -99,7 +100,8 @@ Status values: `planned`, `in-progress`, `done`, `partial`.
 | [9460](https://datatracker.ietf.org/doc/html/rfc9460)                                              | SVCB and HTTPS Records                                 | 08, 09     | partial |
 | [9461](https://datatracker.ietf.org/doc/html/rfc9461)                                              | Service Binding Mapping for DNS Servers                | 08         | partial |
 | [9462](https://datatracker.ietf.org/doc/html/rfc9462)                                              | Discovery of Designated Resolvers (DDR)                | 08         | partial |
-| [9471](https://datatracker.ietf.org/doc/html/rfc9471)                                              | DNS Glue Requirements in Referral Responses            | 05         | partial |
+| [9471](https://datatracker.ietf.org/doc/html/rfc9471)                                              | DNS Glue Requirements in Referral Responses            | 05, 09     | done    |
+| [9499](https://datatracker.ietf.org/doc/html/rfc9499)                                              | DNS Terminology                                        | 09         | partial |
 | [9520](https://datatracker.ietf.org/doc/html/rfc9520)                                              | Negative Caching of DNS Resolution Failures            | 02, 05, 06, 07 | partial |
 | [9609](https://datatracker.ietf.org/doc/html/rfc9609)                                              | Initializing a Resolver with Priming Queries           | 05, 07     | done    |
 | [9715](https://datatracker.ietf.org/doc/html/rfc9715)                                              | IP Fragmentation Avoidance in DNS over UDP             | 01, 02     | partial |
