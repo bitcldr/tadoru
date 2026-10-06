@@ -283,7 +283,9 @@ follows whole. That corner needs names close to the longest a name can be.
   cut. RFC
   1034 section 4.3.2 step 3b asks for whatever addresses are available. Only the first group is
   required. The answer marks how many of its additional records are required, and the
-  truncating writer sets TC rather than drop one of them.
+  truncating writer sets TC rather than drop one of them. `Message::set_required_additionals`
+  carries the count to the writer. A TSIG record counts as required too, because a signed
+  message without it reads as one that was never signed.
 - `Found::Rewritten` pushes the DNAME and the CNAME, and routes the mapped name the way a CNAME
   target is routed today. So a mapped name in another local zone continues there, and one outside
   every zone goes through `chase_outside` with the rights of the client.
@@ -393,9 +395,9 @@ That fits a Raspberry Pi 4 with room for the cache. The text of the files is bou
 - [x] `Found::Referral`, `Found::Rewritten` and `Found::TooLong`.
 - [ ] `Answer::referral` with AA clear and the required glue marked, and TC from the truncating writer
       where required glue does not fit.
-- [ ] The truncating writer (`write_within` in `crates/dns-proto/src/message.rs`) drops an optional
+- [x] The truncating writer (`write_within` in `crates/dns-proto/src/message.rs`) drops an optional
       additional record without setting TC, and sets TC only where a required record does not fit.
-      RFC 2181 section 9 forbids TC for extra information, and today any dropped record sets it.
+      RFC 2181 section 9 forbids TC for extra information. Before this task, any dropped record set it.
 - [ ] The DS question at a cut, and at the apex of a child zone that this server also holds.
 - [ ] DNAME in `answer_in_zone`, with the mapped name routed like a CNAME target.
 - [ ] The additional section of step 6 for NS, MX and SRV targets in the same zone.
