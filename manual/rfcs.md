@@ -19,6 +19,7 @@ The message format, the record types, and the transports of the base protocol.
 | [RFC 1034](https://datatracker.ietf.org/doc/html/rfc1034) | Defines the concepts of the DNS: names, zones, and how resolvers and servers work together.                                   | Partial |
 | [RFC 1035](https://datatracker.ietf.org/doc/html/rfc1035) | Defines the DNS message format, the record formats, and the master file format.                                               | Partial |
 | [RFC 2181](https://datatracker.ietf.org/doc/html/rfc2181) | Clarifies points of RFC 1034 and RFC 1035, such as record set rules and answer ranking.                                       | Partial |
+| [RFC 9499](https://datatracker.ietf.org/doc/html/rfc9499) | Defines the terms of the DNS. The server uses two of them for glue: in-domain and sibling domain.                             | Partial |
 | [RFC 3596](https://datatracker.ietf.org/doc/html/rfc3596) | Adds the AAAA record, which holds an IPv6 address.                                                                            | Partial |
 | [RFC 2782](https://datatracker.ietf.org/doc/html/rfc2782) | Defines the SRV record, which names the host and port of a service.                                                           | Partial |
 | [RFC 3597](https://datatracker.ietf.org/doc/html/rfc3597) | Says how a server handles record types it does not know, by keeping the data as it is.                                        | Partial |
@@ -56,7 +57,7 @@ How the server asks upstream servers and keeps the answers.
 | [RFC 7816](https://datatracker.ietf.org/doc/html/rfc7816) | The first definition of QNAME minimisation, replaced by RFC 9156.                                 | Partial |
 | [RFC 9609](https://datatracker.ietf.org/doc/html/rfc9609) | Says how a resolver starts with a priming query for the root name servers.                        | Done    |
 | [RFC 8109](https://datatracker.ietf.org/doc/html/rfc8109) | The first definition of priming queries, replaced by RFC 9609.                                    | Partial |
-| [RFC 9471](https://datatracker.ietf.org/doc/html/rfc9471) | Sets rules for glue records in a referral.                                                        | Partial |
+| [RFC 9471](https://datatracker.ietf.org/doc/html/rfc9471) | Sets rules for glue records in a referral, which the server reads and the zones send.             | Done    |
 
 ## DNSSEC
 
