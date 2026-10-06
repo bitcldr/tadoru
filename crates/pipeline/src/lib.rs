@@ -2449,6 +2449,8 @@ impl DnsService {
                     state::telemetry::Policy::Applied if recursion => {
                         let option = request.edns.is_some();
                         let question = &request.questions[0];
+                        let answer =
+                            without_blocked_additionals(answer, asker.group, &policy, &held);
                         self.cloaked(question, answer, asker.group, &policy, &held, option)
                     }
                     _ => answer,
@@ -2972,7 +2974,7 @@ impl DnsService {
             let target = match holder.look_up(&name, question.qtype) {
                 zone::Found::Data(records) => {
                     answer.extend(records.iter().cloned());
-                    return Answer::authoritative(answer);
+                    return Answer::authoritative(answer).with_addresses_in(holder);
                 }
                 // Records the zone made for the name that was asked for rather than records a
                 // file holds, which is how `db.localhost` answers loopback
@@ -2980,7 +2982,7 @@ impl DnsService {
                 // name and this server holds it.
                 zone::Found::Made(records) => {
                     answer.extend(records);
-                    return Answer::authoritative(answer);
+                    return Answer::authoritative(answer).with_addresses_in(holder);
                 }
                 // The name is here and holds nothing of this type, which is NOERROR with no
                 // records rather than NXDOMAIN. An empty non-terminal comes back this way too:
@@ -6252,8 +6254,9 @@ struct Answer<'a> {
     /// Dropping it would make a forwarded NXDOMAIN uncacheable downstream, which
     /// RFC 2308 section 5 says needs that record.
     authorities: Vec<Record<'a>>,
-    /// The additional section. Empty for every answer but the designation, whose address record
-    /// of the TargetName goes here (RFC 9462 section 4), and the referral, whose glue goes here.
+    /// The additional section. The designation puts the address record of the TargetName here
+    /// (RFC 9462 section 4), the referral its glue, and a local answer the addresses of the hosts
+    /// that its NS, MX or SRV records name (RFC 1034 section 4.3.2 step 6). Empty otherwise.
     additionals: Vec<Record<'a>>,
     /// How many records at the front of `additionals` the answer needs: the in-domain glue of a
     /// referral, without which a resolver cannot reach the servers of the cut (RFC 9471). The
@@ -6488,6 +6491,30 @@ fn hit_of<'h>(
 /// Both tests of a request read this. The second one has to: a group that blocks nothing must
 /// refuse nothing either, whatever shape an answer arrives in (`08-cname-cloaking.md`). Review
 /// found the second case, after the first was written as a fast path here.
+/// The answer without the extra additional records whose owner a rule of `group` blocks for their
+/// type. The address of a blocked host would otherwise reach the client beside an answer that
+/// names it, which the first test never read. The required records of a referral stay, because a
+/// resolver cannot follow the referral without them. Found by review.
+fn without_blocked_additionals<'a>(
+    mut answer: Answer<'a>,
+    group: &Group,
+    policy: &Policy,
+    held: &blocklist::Sources,
+) -> Answer<'a> {
+    let blocking = &policy.settings.blocking;
+    if answer.additionals.len() <= answer.required {
+        return answer;
+    }
+    let extra = answer.additionals.split_off(answer.required);
+    answer
+        .additionals
+        .extend(extra.into_iter().filter(|record| {
+            tests_nothing(group, blocking, held, record.record_type())
+                || hit_of(&record.name, record.record_type(), group, blocking, held).is_none()
+        }));
+    answer
+}
+
 fn tests_nothing(
     group: &Group,
     blocking: &Blocking,
@@ -7623,6 +7650,46 @@ impl<'a> Answer<'a> {
         }
     }
 
+    /// The additional section of RFC 1034 section 4.3.2 step 6: the A and AAAA records that `zone`
+    /// holds for each host that an NS, MX or SRV record of the answer names. A host in another
+    /// zone, or below a cut of this one, adds nothing. The section is a help and not a promise,
+    /// so the truncating writer drops it without TC.
+    fn with_addresses_in(mut self, zone: &zone::Zone) -> Self {
+        // One look per host, and a set the answer already holds is not repeated, as an ANY answer
+        // at the apex of `localhost` would. Review found a scan of the section per address, which
+        // grows with the square of a large set.
+        let mut hosts: std::collections::HashSet<&Name<'_>> = std::collections::HashSet::new();
+        let held: std::collections::HashSet<(&Name<'_>, RecordType)> = self
+            .records
+            .iter()
+            .map(|record| (&record.name, record.record_type()))
+            .collect();
+        let mut additionals: Vec<Record<'a>> = Vec::new();
+        for record in &self.records {
+            let host = match &record.rdata {
+                RData::Ns(host) => host,
+                RData::Mx { exchange, .. } => exchange,
+                RData::Srv { target, .. } => target,
+                _ => continue,
+            };
+            if !host.is_subdomain_of(zone.apex()) || !hosts.insert(host) {
+                continue;
+            }
+            for rtype in [RecordType::A, RecordType::AAAA] {
+                if held.contains(&(host, rtype)) {
+                    continue;
+                }
+                match zone.look_up(host, rtype) {
+                    zone::Found::Data(found) => additionals.extend(found.iter().cloned()),
+                    zone::Found::Made(made) => additionals.extend(made),
+                    _ => {}
+                }
+            }
+        }
+        self.additionals = additionals;
+        self
+    }
+
     fn authoritative(records: Vec<Record<'a>>) -> Self {
         Self {
             arrived: None,
@@ -8472,6 +8539,113 @@ mod tests {
         )
         .expect("a zone this test wrote");
         Arc::new(zone::Zones::new(vec![one], zone::Served::Upstream).expect("one zone"))
+    }
+
+    /// The addresses of an NS target go in the additional section (RFC 1034 section 4.3.2 step 6),
+    /// where the same zone holds them.
+    #[tokio::test]
+    async fn an_ns_answer_carries_the_addresses_of_its_server() {
+        let service = serving(zoned(), Vec::new());
+        let query = query_for(b"\x07example\x04test\x00", RecordType::NS);
+
+        let message = answer_from(&service, &query).await;
+
+        assert_eq!(message.answers.len(), 1);
+        let additionals: Vec<String> = message
+            .additionals
+            .iter()
+            .map(|record| format!("{} {}", record.name, record.rdata))
+            .collect();
+        assert_eq!(additionals, ["ns.example.test. 192.168.1.1"]);
+    }
+
+    /// An ANY answer at an apex that is its own server holds the address set already, so the
+    /// additional section does not repeat it. Found by review.
+    #[tokio::test]
+    async fn an_any_answer_does_not_repeat_its_own_addresses() {
+        let text = "$TTL 300\n\
+                    @ IN SOA example.test. admin.example.test. ( 1 3600 600 604800 300 )\n\
+                    @ IN NS  example.test.\n\
+                    @ IN A   192.168.1.1\n";
+        let service = serving(
+            zones_from(&[("example-test", "example.test.", text)]),
+            Vec::new(),
+        );
+        let query = query_for(b"\x07example\x04test\x00", RecordType::ANY);
+
+        let message = answer_from(&service, &query).await;
+
+        assert_eq!(message.answers.len(), 3);
+        assert!(message.additionals.is_empty(), "{:?}", message.additionals);
+    }
+
+    /// The addresses of an MX target in the zone go in the additional section, and those of a
+    /// target in another zone of this server do not.
+    #[tokio::test]
+    async fn an_mx_answer_carries_the_addresses_of_its_target_in_the_same_zone() {
+        let mx = |owner: &str, exchange: &str| {
+            Record::new(
+                Name::from_text(owner).expect("a name"),
+                Class::IN,
+                Ttl::new(300).expect("a lifetime"),
+                RData::Mx {
+                    preference: 10,
+                    exchange: Name::from_text(exchange).expect("a name"),
+                },
+            )
+        };
+        let text = "$TTL 300\n\
+                    @    IN SOA ns.example.test. admin.example.test. ( 1 3600 600 604800 300 )\n\
+                    @    IN NS  ns.example.test.\n\
+                    ns   IN A   192.168.1.1\n\
+                    mail IN A   192.168.1.25\n\
+                    mail IN AAAA 2001:db8::25\n";
+        let other = "$TTL 300\n\
+                     @    IN SOA ns.example.test. admin.example.test. ( 1 3600 600 604800 300 )\n\
+                     @    IN NS  ns.example.test.\n\
+                     mx   IN A   192.168.2.25\n";
+        let zones = Arc::new(
+            zone::Zones::new(
+                vec![
+                    zone::Zone::read_with(
+                        zone::ZoneId::new("example-test").expect("an id"),
+                        Name::from_text("example.test.").expect("a name"),
+                        text,
+                        vec![
+                            mx("example.test.", "mail.example.test."),
+                            mx("example.test.", "mx.other.test."),
+                        ],
+                    )
+                    .expect("the zone"),
+                    zone::Zone::read(
+                        zone::ZoneId::new("other-test").expect("an id"),
+                        Name::from_text("other.test.").expect("a name"),
+                        other,
+                    )
+                    .expect("the other zone"),
+                ],
+                zone::Served::Upstream,
+            )
+            .expect("two zones"),
+        );
+        let service = serving(zones, Vec::new());
+        let query = query_for(b"\x07example\x04test\x00", RecordType::MX);
+
+        let message = answer_from(&service, &query).await;
+
+        assert_eq!(message.answers.len(), 2);
+        let additionals: Vec<String> = message
+            .additionals
+            .iter()
+            .map(|record| format!("{} {}", record.name, record.rdata))
+            .collect();
+        assert_eq!(
+            additionals,
+            [
+                "mail.example.test. 192.168.1.25",
+                "mail.example.test. 2001:db8::25"
+            ]
+        );
     }
 
     /// A name below a DNAME owner answers with the DNAME, the CNAME it makes with the lifetime of
@@ -11653,6 +11827,35 @@ mod tests {
             blocked.answers[0].rdata,
             RData::A(std::net::Ipv4Addr::UNSPECIFIED),
             "one allow pattern turned the source off"
+        );
+    }
+
+    /// The address of a host that a rule blocks stays out of the additional section of an answer
+    /// that names the host. Found by review.
+    #[tokio::test]
+    async fn a_blocked_host_adds_no_address_to_an_answer() {
+        let kids = group("kids");
+        let service = grouped(&[], &[], |_| {
+            vec![Group {
+                name: kids.clone(),
+                patterns: patterns_of(
+                    &[rule(r"^ns\.example\.test$", blocklist::Action::Block)],
+                    &kids,
+                ),
+                ..Group::default()
+            }]
+        });
+        let query = query_for(b"\x07example\x04test\x00", RecordType::NS);
+
+        let kept = answer_as(&service, &query, "192.0.2.10").await;
+        assert_eq!(kept.answers.len(), 1, "the NS record itself is data");
+        assert!(kept.additionals.is_empty(), "{:?}", kept.additionals);
+
+        let other = answer_as(&service, &query, "192.0.2.99").await;
+        assert_eq!(
+            other.additionals.len(),
+            1,
+            "a client of no group gets the address"
         );
     }
 
