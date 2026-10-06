@@ -243,8 +243,12 @@ dropped the same way.
       the seven types of phase 04 first. Each variant already wrote its form. The test
       `each_payload_writes_its_master_file_form` now holds every variant to a text, through a match
       with no wildcard arm, so a variant added without a case does not compile.
-- [ ] The generic form, read for every type and written for unknown types, with a known type in the
+- [x] The generic form, read for every type and written for unknown types, with a known type in the
       generic form held to its rules. Opaque data of a type with a variant is refused.
+      `RData::from_text` reads it for every type, and refuses a length that does not match its hex,
+      bytes that the wire codec refuses, a compressed name, and opaque data of a type with a
+      variant. A zone reads it for the types that it holds. A type that it does not hold, known or
+      unknown, stays refused until the refusals of ADR-066 below decide what a zone takes.
 - [ ] `RecordType` constants for HINFO, RP, NAPTR, APL, SSHFP, TLSA, URI, CAA and DHCID, with their
       names in the `NAMED` table of `record_type.rs`, so `types = ["DHCID"]` reads.
 - [ ] DHCID with its base64 text pair, so a zone that BIND exported from a DHCP network imports.
