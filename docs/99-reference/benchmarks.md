@@ -891,3 +891,50 @@ share of a P-384 step.
 
 The numbers of the Raspberry Pi and of x86 are still open. The metrics of the check have no
 recorder in the bench, so a counter costs less here than in the server.
+
+## The lookup in one zone: a zone with cuts against a plain zone
+
+Measured 2026-10-06 on commit `95821a0` of `main`, with the zone limits of the next commit and the
+benchmark added, in release mode, on an Apple M1 Pro with 10 cores, macOS 27.0. The lookup is
+`Zone::look_up` of `09-authoritative-zones/01-zone-lookup.md`. The benchmark is
+`crates/zone/benches/lookup.rs`: `cargo bench -p zone --bench lookup`. Each run gives the median
+estimate of criterion. The table gives the three runs and their median, in nanoseconds.
+
+Two zones hold the same 1,000 hosts, two labels below the apex. `plain` holds them alone, so the
+lookup skips the walk. `delegated` adds 100 cuts, each with a server inside it and its glue, and one
+DNAME, so the lookup walks the suffixes of the name from the apex down. The `before` rows are the
+plain cases on commit `71092db`, the last commit before the zone held cuts. That commit has no
+`lookup` bench. To repeat the rows, copy `crates/zone/benches/lookup.rs` into a checkout of it, keep
+`hosts`, `plain`, `data_names`, `missing_names`, `case` and the two `plain` cases, and add the
+`[[bench]]` entry of `lookup` to `crates/zone/Cargo.toml`. Give that checkout its own
+`CARGO_TARGET_DIR`.
+
+| Case                         | Run 1 | Run 2 | Run 3 | Median |
+| ---------------------------- | ----- | ----- | ----- | ------ |
+| `before/plain/data`          | 53.2  | 53.8  | 53.0  | 53.2   |
+| `before/plain/missing`       | 180   | 189   | 186   | 186    |
+| `plain/data`                 | 54.2  | 53.8  | 54.2  | 54.2   |
+| `plain/missing`              | 174   | 178   | 172   | 174    |
+| `delegated/data`             | 198   | 187   | 193   | 193    |
+| `delegated/missing`          | 319   | 312   | 311   | 312    |
+| `delegated/referral`         | 89.2  | 90.9  | 89.8  | 89.8   |
+| `delegated/rewritten`        | 199   | 199   | 199   | 199    |
+
+A zone with no cut and no DNAME pays nothing for them. The plain lookup of a host is 54 ns now and
+53 ns before, which is inside the spread of the runs. A name the zone does not hold is about 6
+percent faster now, in all three runs. These runs do not show the cause, and nothing on the path of
+a missing name changed for it.
+
+The zone with cuts takes about 140 ns more for the same host: 193 ns there against 54 ns in the
+plain zone. The walk is the step that the plain zone skips, and these fixtures do not separate it
+from the other differences between the two zones.
+
+The walk builds the key of the apex, then hashes each suffix of the name's key, from the apex down,
+in the map of cuts and in the map of DNAME owners. A host two labels below the apex makes three steps
+and six probes before the lookup of phase 04 runs. A name below a cut answers in 90 ns, because the
+walk stops at the cut, one label below the apex, and the data maps are not read. A name below the
+DNAME takes 199 ns, because the lookup allocates the CNAME of its answer. A query costs microseconds
+end to end, so 140 ns is a small share of it. One map of the owners of both kinds, probed once per
+suffix, is the change to try if the walk ever shows in a profile.
+
+The numbers of the Raspberry Pi and of x86 are still open.

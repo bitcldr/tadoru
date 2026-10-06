@@ -221,8 +221,9 @@ the shortest suffix after the apex. The walk stops at the first cut or DNAME own
 A zone with no cut and no DNAME skips the walk. The flag is the two maps of `Zone`, `cuts` and
 `dnames`, which are empty there. Phase 04 measured the
 lookup of a plain name at 83 ns through the map from apex to zone. The walk must not tax the zones
-that do not need it. A benchmark beside `crates/zone/benches/covering.rs` holds the cost of a zone
-with cuts.
+that do not need it. `crates/zone/benches/lookup.rs` holds the cost of a zone with cuts, and
+`docs/99-reference/benchmarks.md` records it: a plain zone looks up a host in 54 ns, as before the
+cuts, and the walk adds about 140 ns in a zone with 100 cuts and a DNAME.
 
 ### What the reader refuses
 
@@ -456,7 +457,7 @@ text refuses such a zone first until then. The text of the files is bounded in
       with the task that lets `Zone::read` take a cut, because no zone of an operator holds one
       before it.
 - [x] The new limits, the budget across zones, and `manual/zones.md`.
-- [ ] A benchmark of the lookup in a zone with cuts, recorded in `docs/99-reference/benchmarks.md`.
+- [x] A benchmark of the lookup in a zone with cuts, recorded in `docs/99-reference/benchmarks.md`.
 - [ ] The fuzz target `zone_read` builds zones with cuts and DNAME owners, and asserts that a name
       below a cut never answers data. The task that lets `Zone::read` take a cut added the
       checks of a name at and below a cut and below a DNAME owner, because the target failed on a
