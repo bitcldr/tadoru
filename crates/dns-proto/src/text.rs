@@ -12,7 +12,8 @@
 use std::net::{Ipv4Addr, Ipv6Addr};
 
 use crate::{
-    Algorithm, Dhcid, DigestType, Ds, Hinfo, Name, Naptr, RData, RecordType, Rp, Soa, TxtData,
+    Algorithm, Apl, AplItem, Dhcid, DigestType, Ds, Hinfo, Name, Naptr, RData, RecordType, Rp, Soa,
+    TxtData,
 };
 
 /// The longest presentation text of a name: 255 octets, each written as `\DDD` at most.
@@ -95,6 +96,10 @@ pub enum TextError {
     /// bits it pads zero.
     #[error("{word} is not bytes in base64")]
     BadBase64 { word: String },
+    /// A word of an APL record that is not `[!]family:address/prefix`, with family 1 or 2 and an
+    /// address of that family.
+    #[error("{word} is not an APL item, which reads [!]family:address/prefix")]
+    BadAplItem { word: String },
     /// A record that breaks a rule of its type, in either form.
     #[error("a {rtype} record breaks a rule of its type: {rule}")]
     BreaksRule {
@@ -114,8 +119,8 @@ impl RData<'_> {
     /// Read the data of one record from the words after its type.
     ///
     /// `origin` completes a relative name, and `@` stands for it. A, AAAA, NS, CNAME, PTR, SOA
-    /// and TXT read here, which phase 04 holds in a zone, and DNAME, DS, DHCID, MX, SRV, HINFO, RP
-    /// and NAPTR, which a zone of phase 09 holds. Another type is [`TextError::NoTextForm`].
+    /// and TXT read here, which phase 04 holds in a zone, and DNAME, DS, DHCID, MX, SRV, HINFO, RP,
+    /// NAPTR and APL, which a zone of phase 09 holds. Another type is [`TextError::NoTextForm`].
     ///
     /// Every type reads from the generic form of RFC 3597 section 5 as well: `\# <length> <hex>`.
     /// The bytes go through the wire codec of the type, so `TYPE5 \# ...` is a CNAME and is held
@@ -304,6 +309,14 @@ impl RData<'_> {
                     limit: RData::MAX_STRING,
                 })
             }
+            // Zero or more items of `[!]family:address/prefix` (RFC 3123 section 5).
+            RecordType::APL => {
+                let items = words
+                    .iter()
+                    .map(apl_item_of)
+                    .collect::<Result<Vec<_>, _>>()?;
+                Ok(RData::Apl(Apl::new(items)))
+            }
             RecordType::DHCID => {
                 // The data in base64, which RFC 4701 section 3.2 lets a file split across words,
                 // and which BIND writes as one. The words are joined before the base64 is read, so
@@ -333,11 +346,51 @@ impl RData<'_> {
     }
 }
 
+/// One item of an APL record: `[!]family:address/prefix`. The address part is the address with its
+/// trailing zero octets left out, as RFC 3123 section 4.1 asks of a sender. The prefix and the bits
+/// past it are the rules of the type, which [`rules_broken`] holds.
+fn apl_item_of(word: &Word) -> Result<AplItem, TextError> {
+    let text = plain(word)?;
+    let bad = || TextError::BadAplItem {
+        word: preview(text),
+    };
+    let (negated, rest) = match text.strip_prefix('!') {
+        Some(rest) => (true, rest),
+        None => (false, text),
+    };
+    let (family, rest) = rest.split_once(':').ok_or_else(bad)?;
+    let (address, prefix) = rest.rsplit_once('/').ok_or_else(bad)?;
+    let digits = |text: &str| !text.is_empty() && text.bytes().all(|byte| byte.is_ascii_digit());
+    if !digits(family) || !digits(prefix) {
+        return Err(bad());
+    }
+    let family: u16 = family.parse().map_err(|_| bad())?;
+    let prefix: u8 = prefix.parse().map_err(|_| bad())?;
+    let mut octets = match family {
+        AplItem::IPV4 => address
+            .parse::<Ipv4Addr>()
+            .map_err(|_| bad())?
+            .octets()
+            .to_vec(),
+        AplItem::IPV6 => address
+            .parse::<Ipv6Addr>()
+            .map_err(|_| bad())?
+            .octets()
+            .to_vec(),
+        _ => return Err(bad()),
+    };
+    while octets.last() == Some(&0) {
+        octets.pop();
+    }
+    AplItem::new(family, prefix, negated, octets).ok_or_else(bad)
+}
+
 /// The rule of its type that `rdata` breaks, or `None`. The wire form carries such a record, and a
 /// zone refuses it in either text form.
 fn rules_broken(rdata: &RData<'_>) -> Option<&'static str> {
     match rdata {
         RData::Naptr(naptr) => naptr.rule_broken(),
+        RData::Apl(apl) => apl.rule_broken(),
         _ => None,
     }
 }
@@ -648,6 +701,53 @@ mod tests {
         assert_eq!(back.rdata.into_owned(), first, "{text} through the wire");
     }
 
+    /// An APL keeps the bits of its prefix alone, and drops the trailing zero octets of an address
+    /// on the wire (RFC 3123 section 4.1). An item that breaks a rule is refused in both forms.
+    #[test]
+    fn an_apl_is_held_to_the_rules_of_its_items() {
+        let RData::Apl(apl) = read(RecordType::APL, "1:192.168.0.0/16") else {
+            panic!("an APL");
+        };
+        assert_eq!(
+            apl.items()[0].address(),
+            [192, 168],
+            "no trailing zero octets"
+        );
+
+        let refused =
+            |text: &str| RData::from_text(RecordType::APL, &words(text), &origin()).unwrap_err();
+        let rule = |rule: &'static str| TextError::BreaksRule {
+            rtype: RecordType::APL,
+            rule,
+        };
+        assert_eq!(
+            refused("1:192.168.1.1/24"),
+            rule("an address holds no bits past its prefix")
+        );
+        assert_eq!(
+            refused("1:10.0.0.0/33"),
+            rule("a prefix is at most the bits of its address")
+        );
+        for word in [
+            "3:1.2.3.4/8",
+            "1:1.2.3.4",
+            "1:2001:db8::/32",
+            "x:1.2.3.4/8",
+            "1:1.2.3.4/+8",
+        ] {
+            assert!(
+                matches!(refused(word), TextError::BadAplItem { .. }),
+                "{word}"
+            );
+        }
+        // The generic form of family 1, prefix 16, and the part `c0 a8 00`, whose last octet is a
+        // trailing zero that RFC 3123 section 4.1 forbids a sender to write.
+        assert_eq!(
+            refused(r"\# 7 00011003C0A800"),
+            rule("an address part ends in no zero octet")
+        );
+    }
+
     /// A NAPTR is held to the rules of RFC 3403 section 4.1 in both forms: flags of letters and
     /// digits, and a regular expression or a replacement, never both.
     #[test]
@@ -834,6 +934,11 @@ mod tests {
         round_trip(RecordType::HINFO, r#"ARM "Linux 6.1""#);
         round_trip(RecordType::RP, "admin.example.com. info.example.com.");
         round_trip(RecordType::RP, ". .");
+        // The examples of RFC 3123 section 9, an empty list, and the whole of IPv4.
+        round_trip(RecordType::APL, "1:192.168.32.0/21 !1:192.168.38.0/28");
+        round_trip(RecordType::APL, "1:224.0.0.0/4 2:ff00::/8");
+        round_trip(RecordType::APL, "");
+        round_trip(RecordType::APL, "!1:0.0.0.0/0");
         // The example of RFC 3403 section 6.2, then a rule with a regular expression.
         round_trip(
             RecordType::NAPTR,

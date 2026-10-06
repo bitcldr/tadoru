@@ -181,6 +181,7 @@ fn restore_record(record: &mut Record<'static>, asked: &Name<'_>) {
         | RData::Nsec3Param(_)
         | RData::Dhcid(_)
         | RData::Hinfo(_)
+        | RData::Apl(_)
         | RData::Unknown(_) => {}
     }
 }
