@@ -2516,6 +2516,7 @@ impl DnsService {
         response.answers = answer.records;
         response.authorities = answer.authorities;
         response.additionals = answer.additionals;
+        response.set_required_additionals(answer.required);
         response.flags = response
             .flags
             .with_authoritative(answer.authoritative)
@@ -3030,9 +3031,16 @@ impl DnsService {
                 // `09-authoritative-zones/01-zone-lookup.md` that answer them, the referral and
                 // the DNAME in this walk, so no published zone answers this way yet. SERVFAIL
                 // rather than a wrong answer, should one do so before then.
-                zone::Found::Referral(_)
-                | zone::Found::Rewritten { .. }
-                | zone::Found::TooLong(_) => {
+                // A cut. The route below it and the aliases before it come with their tasks of
+                // `09-authoritative-zones/01-zone-lookup.md`, and `Zone::read` refuses a cut until
+                // then, so no published zone answers this way yet.
+                zone::Found::Referral(cut) => {
+                    return Answer::referral(holder, cut);
+                }
+                // A DNAME. `Zone::read` takes none until the task of
+                // `09-authoritative-zones/01-zone-lookup.md` that answers it. SERVFAIL rather than
+                // a wrong answer, should a zone yield one before then.
+                zone::Found::Rewritten { .. } | zone::Found::TooLong(_) => {
                     return Answer::code(Rcode::SERVFAIL);
                 }
             }
@@ -4749,6 +4757,7 @@ impl Forwarder {
                     records: aged(reply.answers, spent),
                     authorities: aged(reply.authorities, spent),
                     additionals: Vec::new(),
+                    required: 0,
                     // Never. We are repeating somebody else's answer, and AA
                     // would claim this server owns the zone.
                     authoritative: false,
@@ -5036,6 +5045,7 @@ impl Forwarder {
                     records: aged(reply.answers, spent),
                     authorities: aged(reply.authorities, spent),
                     additionals: Vec::new(),
+                    required: 0,
                     // Never. This server walked to the answer and does not hold the zone.
                     authoritative: false,
                     blocked: None,
@@ -5724,6 +5734,7 @@ fn from_cache(found: resolver::CachedAnswer, source: Source) -> Answer<'static> 
         upstream: None,
         authorities: found.authorities,
         additionals: Vec::new(),
+        required: 0,
         // Already remembered, which is how it came to be here.
         cacheable: Vec::new(),
         denial: None,
@@ -6221,8 +6232,12 @@ struct Answer<'a> {
     /// RFC 2308 section 5 says needs that record.
     authorities: Vec<Record<'a>>,
     /// The additional section. Empty for every answer but the designation, whose address record
-    /// of the TargetName goes here (RFC 9462 section 4).
+    /// of the TargetName goes here (RFC 9462 section 4), and the referral, whose glue goes here.
     additionals: Vec<Record<'a>>,
+    /// How many records at the front of `additionals` the answer needs: the in-domain glue of a
+    /// referral, without which a resolver cannot reach the servers of the cut (RFC 9471). The
+    /// truncating writer sets TC rather than leave one out. Zero for every other answer.
+    required: usize,
     authoritative: bool,
     /// Which rule blocked it, for the log row. `None` for every answer that no rule decided.
     blocked: Option<Blocked>,
@@ -7365,6 +7380,7 @@ impl<'a> Answer<'a> {
             failed: false,
             authorities: Vec::new(),
             additionals: Vec::new(),
+            required: 0,
             authoritative: false,
             blocked: None,
             limited: false,
@@ -7518,6 +7534,7 @@ impl<'a> Answer<'a> {
             failed: false,
             authorities: Vec::new(),
             additionals: Vec::new(),
+            required: 0,
             // Not authoritative. This server holds no zone for the name.
             authoritative: false,
             blocked,
@@ -7548,6 +7565,43 @@ impl<'a> Answer<'a> {
         }
     }
 
+    /// A referral to the servers of `cut` (RFC 1034 section 4.3.2 step 3b). AA is clear, because
+    /// the zone below answers for the names of the cut, and the answer section is empty. The
+    /// authority section holds the NS set. The additional section holds the glue of the servers
+    /// inside the cut, then the glue of the servers below another cut of the zone, then the
+    /// addresses that `zone` holds as data for its other servers. RFC 9471 asks for every
+    /// address that is available. Only the first group is required: without it a resolver
+    /// cannot reach a server that sits inside the cut it asks about.
+    fn referral(zone: &zone::Zone, cut: &zone::Cut) -> Self {
+        let mut additionals: Vec<Record<'static>> = cut.glue().cloned().collect();
+        let required = additionals.len();
+        additionals.extend(cut.sibling_glue().cloned());
+        for record in cut.ns() {
+            let RData::Ns(server) = &record.rdata else {
+                continue;
+            };
+            // A server inside the cut or below another cut has its glue above already. A name
+            // the zone holds as data answers with its addresses.
+            for rtype in [RecordType::A, RecordType::AAAA] {
+                if let zone::Found::Data(records) = zone.look_up(server, rtype) {
+                    for address in records {
+                        if !additionals.contains(address) {
+                            additionals.push(address.clone());
+                        }
+                    }
+                }
+            }
+        }
+        Self {
+            records: Vec::new(),
+            authorities: cut.ns().to_vec(),
+            additionals,
+            required,
+            authoritative: false,
+            ..Self::authoritative(Vec::new())
+        }
+    }
+
     fn authoritative(records: Vec<Record<'a>>) -> Self {
         Self {
             arrived: None,
@@ -7563,6 +7617,7 @@ impl<'a> Answer<'a> {
             failed: false,
             authorities: Vec::new(),
             additionals: Vec::new(),
+            required: 0,
             authoritative: true,
             blocked: None,
             limited: false,
@@ -8350,6 +8405,111 @@ mod tests {
         assert_eq!(message.authorities.len(), 1, "the SOA is still there");
         assert_eq!(message.authorities[0].name.to_string(), "example.test.");
         assert!(matches!(message.authorities[0].rdata, RData::Soa(_)));
+    }
+
+    /// One zone at `example.test` with a cut at `lab`, built with the cuts that `Zone::read`
+    /// refuses until the referral task lifts the guard. `extra` adds lines.
+    fn cut_zone(extra: &str) -> Arc<zone::Zones> {
+        let text = format!(
+            "$TTL 300\n\
+             @      IN SOA ns.example.test. admin.example.test. ( 1 3600 600 604800 300 )\n\
+             @      IN NS  ns.example.test.\n\
+             ns     IN A   192.168.1.1\n\
+             lab    IN NS  ns.lab.example.test.\n\
+             lab    IN NS  ns.example.test.\n\
+             ns.lab IN A   192.168.5.2\n\
+             {extra}"
+        );
+        let one = zone::Zone::read_with_cuts(
+            zone::ZoneId::new("example-test").expect("an id this test wrote"),
+            Name::from_text("example.test.").expect("a name this test wrote"),
+            &text,
+        )
+        .expect("a zone this test wrote");
+        Arc::new(zone::Zones::new(vec![one], zone::Served::Upstream).expect("one zone"))
+    }
+
+    /// A name below a cut gets a referral (RFC 1034 section 4.3.2 step 3b): AA clear, no
+    /// answer, the NS set in the authority section, the glue inside the cut first, then the
+    /// address the zone holds as data for its other server.
+    #[tokio::test]
+    async fn a_name_below_a_cut_gets_a_referral() {
+        let service = serving(cut_zone(""), Vec::new());
+        let query = query_for(b"\x03www\x03lab\x07example\x04test\x00", RecordType::A);
+
+        let message = answer_from(&service, &query).await;
+
+        assert_eq!(message.rcode(), Rcode::NOERROR);
+        assert!(
+            !message.flags.authoritative(),
+            "the zone below answers for the name"
+        );
+        assert!(!message.flags.truncated());
+        assert!(message.answers.is_empty());
+        let servers: Vec<String> = message
+            .authorities
+            .iter()
+            .map(|record| format!("{} {}", record.name, record.rdata))
+            .collect();
+        assert_eq!(
+            servers,
+            [
+                "lab.example.test. ns.lab.example.test.",
+                "lab.example.test. ns.example.test."
+            ]
+        );
+        let addresses: Vec<String> = message
+            .additionals
+            .iter()
+            .map(|record| format!("{} {}", record.name, record.rdata))
+            .collect();
+        assert_eq!(
+            addresses,
+            [
+                "ns.lab.example.test. 192.168.5.2",
+                "ns.example.test. 192.168.1.1"
+            ]
+        );
+    }
+
+    /// The glue inside the cut is required. Where it does not fit in 512 bytes, the answer says
+    /// so with TC rather than leave it out (RFC 9471).
+    #[tokio::test]
+    async fn a_referral_whose_glue_does_not_fit_is_truncated() {
+        let glue: String = (1..=40)
+            .map(|last| format!("ns.lab IN A 192.168.5.{last}\n"))
+            .collect();
+        let service = serving(cut_zone(&glue), Vec::new());
+        let query = query_for(b"\x03www\x03lab\x07example\x04test\x00", RecordType::A);
+
+        let message = answer_from(&service, &query).await;
+
+        assert!(message.flags.truncated(), "required glue went");
+    }
+
+    /// The addresses the zone holds for a server outside the cut are extra information. Where
+    /// they do not fit, they go without TC (RFC 2181 section 9), and the required glue stays.
+    #[tokio::test]
+    async fn a_referral_drops_extra_addresses_without_truncation() {
+        let extra: String = (2..=60)
+            .map(|last| format!("ns IN A 192.168.1.{last}\n"))
+            .collect();
+        let service = serving(cut_zone(&extra), Vec::new());
+        let query = query_for(b"\x03www\x03lab\x07example\x04test\x00", RecordType::A);
+
+        let message = answer_from(&service, &query).await;
+
+        assert!(!message.flags.truncated(), "only extra information went");
+        assert_eq!(message.authorities.len(), 2);
+        assert_eq!(
+            message.additionals.len(),
+            1,
+            "the glue inside the cut, alone"
+        );
+        assert_eq!(
+            message.additionals[0].name.to_string(),
+            "ns.lab.example.test."
+        );
     }
 
     /// A question for the alias itself is answered with the alias and nothing else.

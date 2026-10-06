@@ -393,7 +393,7 @@ That fits a Raspberry Pi 4 with room for the cache. The text of the files is bou
 - [x] The DNAME chain check, with a loop through two owners refused.
 - [x] The walk from the apex down, behind the flag for zones with no cut and no DNAME.
 - [x] `Found::Referral`, `Found::Rewritten` and `Found::TooLong`.
-- [ ] `Answer::referral` with AA clear and the required glue marked, and TC from the truncating writer
+- [x] `Answer::referral` with AA clear and the required glue marked, and TC from the truncating writer
       where required glue does not fit.
 - [x] The truncating writer (`write_within` in `crates/dns-proto/src/message.rs`) drops an optional
       additional record without setting TC, and sets TC only where a required record does not fit.
