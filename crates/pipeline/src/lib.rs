@@ -4918,9 +4918,11 @@ impl Forwarder {
                 Chased::Done(verdict) => return Some(verdict),
                 Chased::Unresolvable => return None,
             };
-            // A zone this server holds answers no chain question.
+            // A zone this server holds answers no chain question. It is unsigned until phase 11,
+            // and it takes the place of a signed parent, so the zone the question is about reads
+            // Insecure rather than unresolvable (`09-authoritative-zones/01-zone-lookup.md`).
             let Some(route) = policy.chain_route(&question) else {
-                chase.hear(&question, None);
+                chase.hear_local(&question);
                 continue;
             };
             let asked = || async {

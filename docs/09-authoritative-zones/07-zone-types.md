@@ -254,7 +254,9 @@ The commands follow the routes: `tadoru zone list`, `create`, `delete`, `records
 - [ ] The route of a stub, and the refusals beside a primary and a forward.
 - [ ] `Iteration::resolve_from`, the delegation store per route, and the walk of a forward-mode
       server for the stub zones alone.
-- [ ] `dnssec` and `rebind_protection` of a stub.
+- [ ] `dnssec` and `rebind_protection` of a stub. Under a stub with no primary zone above it, chain
+      questions go to the walk of the stub, and the DS question at its apex goes to the route above
+      it (`01-zone-lookup.md`).
 - [ ] `Policy::local_answer` and `LeadsTo::of` read a name under a stub by its `rebind_protection`,
       as for a forwarded suffix.
 - [ ] The route of the stub in the cache key of its answers and of its chased aliases, and the cache

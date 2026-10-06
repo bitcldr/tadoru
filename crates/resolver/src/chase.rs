@@ -220,6 +220,8 @@ pub struct Chase {
     evidence: Evidence,
     /// The replies to the chain questions, by owner and type. `None` where no reply came.
     heard: HashMap<(Name<'static>, RecordType), Option<Message<'static>>>,
+    /// The chain questions whose route is a zone that this server holds as primary.
+    local: HashSet<(Name<'static>, RecordType)>,
     /// The zones this chase established. The store keeps them too, where their parent is there.
     zones: HashMap<Name<'static>, Zone>,
     /// The zones whose DS evidence on the walk's cut failed its check. Their parent is asked.
@@ -244,6 +246,9 @@ enum Item {
         qtype: Option<RecordType>,
         soa: Option<RecordSet>,
         evidence: Evidence,
+        /// The question asked for DS data, which is data of the zone above its owner. Apart from
+        /// `qtype`, which an NXDOMAIN leaves out. Review found the DS path lost there.
+        ds: bool,
     },
 }
 
@@ -279,6 +284,10 @@ type Checked<'e> = (Proof, Arc<ZoneKeys>, Instant, Vec<&'e RecordSet>);
 enum Need {
     Ask(Question<'static>),
     Unresolvable,
+    /// The question went to a zone that this server holds as primary, which takes the place of a
+    /// signed parent (`09-authoritative-zones/01-zone-lookup.md`). The zone it is about reads
+    /// Insecure, as an operator's choice.
+    Local,
 }
 
 impl Chase {
@@ -321,6 +330,7 @@ impl Chase {
                     qtype: (reply.rcode() == Rcode::NOERROR).then_some(question.qtype),
                     soa,
                     evidence: denial_evidence(reply, &root, soa_owner.as_ref()).unwrap_or_default(),
+                    ds: question.qtype == RecordType::DS,
                 });
             }
         }
@@ -342,6 +352,7 @@ impl Chase {
             speaker,
             evidence,
             heard: HashMap::new(),
+            local: HashSet::new(),
             zones: HashMap::new(),
             distrusted: HashSet::new(),
             asked: 0,
@@ -369,7 +380,10 @@ impl Chase {
             match self.judge(index, trust, now) {
                 Ok(judged) => sets.push(judged),
                 Err(Need::Ask(question)) => return self.ask(question),
-                Err(Need::Unresolvable) => return Chased::Unresolvable,
+                // `establish` reads a local question as Insecure, so this reaches here only from
+                // a question outside it, which no driver routes to a zone. Unresolvable, as no
+                // reply is.
+                Err(Need::Unresolvable | Need::Local) => return Chased::Unresolvable,
             }
         }
         Chased::Done(Verdict::of(sets))
@@ -416,6 +430,22 @@ impl Chase {
                 Err(_) => std::future::pending().await,
             },
         }
+    }
+
+    /// A chain question whose route is a zone that this server holds as primary, which answers no
+    /// chain question. The zone it is about reads Insecure rather than unresolvable: the zones of
+    /// this server are unsigned until phase 11, and the operator's zone takes the place of a signed
+    /// parent (`09-authoritative-zones/01-zone-lookup.md`).
+    pub fn hear_local(&mut self, asked: &Question<'_>) {
+        let key = (asked.name.clone().into_owned(), asked.qtype);
+        if self
+            .pending
+            .as_ref()
+            .is_some_and(|pending| pending.name == key.0 && pending.qtype == key.1)
+        {
+            self.pending = None;
+        }
+        self.local.insert(key);
     }
 
     /// The reply to a chain question, or `None` where the question got no reply.
@@ -627,10 +657,13 @@ impl Chase {
             let judged = self.judge(dname, trust, now)?;
             return Ok((judged.validation, judged.ttl));
         }
-        Ok(match self.unsigned_zone(set.name(), None, trust, now)? {
-            Zone::Secure { .. } => (Validation::Bogus(Fault::RrsigsMissing), None),
-            other => (unsigned_state(&other), None),
-        })
+        let ds = set.rtype() == RecordType::DS;
+        Ok(
+            match self.unsigned_zone(set.name(), None, ds, trust, now)? {
+                Zone::Secure { .. } => (Validation::Bogus(Fault::RrsigsMissing), None),
+                other => (unsigned_state(&other), None),
+            },
+        )
     }
 
     /// The state of the zone that holds unsigned data at `owner`.
@@ -641,34 +674,63 @@ impl Chase {
     /// answer for it with AA set. So where the zone asked is Secure and the owner is below its
     /// apex, the reply to `owner SOA` names the real apex, which the chase establishes in turn. A
     /// false apex proves nothing, because the parent's proof of no cut sends the chase back up.
+    ///
+    /// Where a zone of this server answers the `owner SOA` question, the owner sits in the
+    /// operator's zone, which reads Insecure as an operator's choice. Not for DS data: the DS set
+    /// of a name is data of the zone above it, and a zone of this server at that name is not the
+    /// zone that holds it. Review found a DS answer from upstream for the apex of such a zone read
+    /// that way.
     fn unsigned_zone(
         &mut self,
         owner: &Name<'static>,
         soa: Option<&RecordSet>,
+        ds: bool,
         trust: &Trust<'_>,
         now: Instant,
     ) -> Result<Zone, Need> {
+        // DS data is data of the zone above its owner (RFC 4034 section 5). So its zone is looked
+        // for from the parent: an SOA at the owner names the zone below the data. Review found an
+        // unproved DS denial judged under an Insecure child that way, with no local zone involved,
+        // and one taken out of validation by a local zone at its owner.
+        let at = match ds {
+            true => owner
+                .parent()
+                .map_or_else(|| owner.clone(), Name::into_owned),
+            false => owner.clone(),
+        };
+        // Where a zone of this server answers the SOA question, the data sits in the operator's
+        // zone, which reads Insecure as an operator's choice.
+        let local = |found: Result<Option<Name<'static>>, Need>| match found {
+            Err(Need::Local) => Err(Ok(Zone::Insecure(Unsigned::Operator))),
+            other => Ok(other),
+        };
         let inside = |apex: &Name<'_>| match &self.speaker {
             Speaker::Zone(asked) => apex.is_subdomain_of(asked),
             Speaker::Resolver => true,
         };
-        if let Some(soa) = soa.filter(|soa| owner.is_subdomain_of(soa.name()) && inside(soa.name()))
-        {
+        if let Some(soa) = soa.filter(|soa| at.is_subdomain_of(soa.name()) && inside(soa.name())) {
             let apex = soa.name().clone();
             return Ok(self.establish_apex(&apex, trust, now)?.1);
         }
         let asked = match &self.speaker {
             Speaker::Zone(asked) => asked.clone(),
             Speaker::Resolver => {
-                let apex = self.soa_apex(owner)?.ok_or(Need::Unresolvable)?;
+                let apex = match local(self.soa_apex(&at)) {
+                    Ok(found) => found?.ok_or(Need::Unresolvable)?,
+                    Err(decided) => return decided,
+                };
                 return Ok(self.establish_apex(&apex, trust, now)?.1);
             }
         };
         let (apex, state) = self.establish_apex(&asked, trust, now)?;
-        if !matches!(state, Zone::Secure { .. }) || owner == &apex {
+        if !matches!(state, Zone::Secure { .. }) || at == apex {
             return Ok(state);
         }
-        match self.soa_apex(owner)? {
+        let found = match local(self.soa_apex(&at)) {
+            Ok(found) => found?,
+            Err(decided) => return decided,
+        };
+        match found {
             Some(found) if found != apex && found.is_subdomain_of(&apex) => {
                 Ok(self.establish_apex(&found, trust, now)?.1)
             }
@@ -736,6 +798,7 @@ impl Chase {
             qtype,
             soa,
             evidence,
+            ds,
         } = item
         else {
             return Ok((Validation::Unchecked, None, None));
@@ -749,13 +812,15 @@ impl Chase {
         };
         if denial::proof_zone(&claim, evidence).is_none() {
             // Nothing signed proves it, so the zone of the name decides.
-            return Ok(match self.unsigned_zone(name, soa.as_ref(), trust, now)? {
-                Zone::Secure { .. } => {
-                    self.tally = Some(tally_missing(&claim, evidence));
-                    (denial::validation(&Err(Unproven::Missing)), None, None)
-                }
-                other => (unsigned_state(&other), None, None),
-            });
+            return Ok(
+                match self.unsigned_zone(name, soa.as_ref(), *ds, trust, now)? {
+                    Zone::Secure { .. } => {
+                        self.tally = Some(tally_missing(&claim, evidence));
+                        (denial::validation(&Err(Unproven::Missing)), None, None)
+                    }
+                    other => (unsigned_state(&other), None, None),
+                },
+            );
         }
         let (proof, keys, expires_at, used) = match self.prove(claim, evidence, true, trust, now)? {
             Ok(proved) => proved,
@@ -948,9 +1013,16 @@ impl Chase {
             self.zones.insert(zone.clone(), state.clone());
             return Ok(state);
         }
-        let (state, lives, parent) = match zone.is_root() {
-            true => self.anchored(zone, trust, now)?,
-            false => self.delegated(zone, trust, now)?,
+        let established = match zone.is_root() {
+            true => self.anchored(zone, trust, now),
+            false => self.delegated(zone, trust, now),
+        };
+        // A zone of this server answered the DS or the DNSKEY question of this zone. Not kept, as
+        // an operator's choice is not: the zones change with a revision, and no proof is behind
+        // this state.
+        let (state, lives, parent) = match established {
+            Err(Need::Local) => return Ok(Zone::Insecure(Unsigned::Operator)),
+            other => other?,
         };
         let link = match &state {
             Zone::Secure { keys, .. } => Some(Link::Secure {
@@ -1301,6 +1373,9 @@ impl Chase {
 
     /// The reply to `name type`, or the question to ask for it. No reply is unresolvable.
     fn reply(&self, name: &Name<'static>, rtype: RecordType) -> Result<&Message<'static>, Need> {
+        if self.local.contains(&(name.clone(), rtype)) {
+            return Err(Need::Local);
+        }
         match self.heard.get(&(name.clone(), rtype)) {
             Some(Some(reply)) => Ok(reply),
             Some(None) => Err(Need::Unresolvable),
@@ -1811,6 +1886,10 @@ mod tests {
         chain: Chain,
         anchors: TrustAnchors,
         negative: NegativeAnchors,
+        /// The apex of a zone this server holds as primary, where there is one. A chain question
+        /// goes there by the route `Policy::chain_route` reads: a DS question by the parent of
+        /// its name, every other by its name.
+        local: Option<Name<'static>>,
         wall: Wall,
     }
 
@@ -1826,6 +1905,7 @@ mod tests {
                 fallback: None,
                 chain: Chain::default(),
                 negative: NegativeAnchors::default(),
+                local: None,
                 wall: Wall::Checked(SerialTime::from_unix(u64::from(NOW))),
             };
             let root_keys = world.root.key_set();
@@ -1870,6 +1950,11 @@ mod tests {
             loop {
                 match chase.next(&trust, now) {
                     Chased::Ask(question) => {
+                        if self.routes_locally(&question) {
+                            chase.hear_local(&question);
+                            asked.push(question);
+                            continue;
+                        }
                         let key = (question.name.clone(), question.qtype);
                         let reply = self.replies.get(&key).or(self.fallback.as_ref());
                         chase.hear(&question, reply);
@@ -1879,6 +1964,21 @@ mod tests {
                     other => return (other, asked),
                 }
             }
+        }
+
+        /// Whether the route of a chain question is the local zone.
+        fn routes_locally(&self, question: &Question<'_>) -> bool {
+            let Some(apex) = &self.local else {
+                return false;
+            };
+            let routed = match question.qtype == RecordType::DS {
+                true => question
+                    .name
+                    .parent()
+                    .map_or_else(Name::root, Name::into_owned),
+                false => question.name.clone().into_owned(),
+            };
+            routed.is_subdomain_of(apex)
         }
 
         /// The verdict on `reply` to `qname qtype`, and the questions asked.
@@ -1905,6 +2005,152 @@ mod tests {
             answers,
             vec![],
         )
+    }
+
+    /// A zone this server holds at a signed public name takes the place of the signed zone. An
+    /// unsigned answer below its apex reads Insecure as an operator's choice: the question for the
+    /// owner's SOA goes to the local zone, which answers no chain question. Without the local zone,
+    /// the same answer has no SOA to read and stays unresolved.
+    #[test]
+    fn an_unsigned_answer_in_a_local_zone_reads_insecure() {
+        let reply = message(
+            "www.example",
+            RecordType::A,
+            Rcode::NOERROR,
+            vec![a("www.example")],
+            vec![],
+        );
+        let mut world = World::new();
+        world.local = Some(name("example"));
+        let (verdict, asked) = world.judge(&reply, Speaker::Resolver);
+        assert_eq!(verdict.validation, Validation::Insecure(Unsigned::Operator));
+        assert_eq!(asked, [question("www.example", RecordType::SOA)]);
+
+        world.local = None;
+        let mut chase = Chase::new(&reply, &reply.questions[0], Speaker::Resolver);
+        let (ended, _) = world.run(&mut chase, None);
+        assert!(matches!(ended, Chased::Unresolvable), "{ended:?}");
+    }
+
+    /// A child below a local zone, answered by a forward at the cut: the DS question for the child
+    /// goes by its parent to the local zone, so the child reads Insecure as an operator's choice.
+    #[test]
+    fn a_child_of_a_local_zone_reads_insecure() {
+        let reply = message(
+            "www.sub.example",
+            RecordType::A,
+            Rcode::NOERROR,
+            vec![a("www.sub.example")],
+            vec![],
+        );
+        let mut world = World::new();
+        world.local = Some(name("example"));
+        let (verdict, asked) = world.judge(&reply, Speaker::Zone(name("sub.example")));
+        assert_eq!(verdict.validation, Validation::Insecure(Unsigned::Operator));
+        assert!(
+            asked.contains(&question("sub.example", RecordType::DS)),
+            "{asked:?}"
+        );
+    }
+
+    /// The DS set of a name is data of the zone above it. An unsigned DS answer at the apex of a
+    /// local zone is judged under the parent, here the signed root, where a denial with no proof
+    /// is Bogus. Review found an upstream DS answer for such an apex taken out of validation.
+    #[test]
+    fn a_ds_answer_at_a_local_apex_is_judged_under_the_parent() {
+        let reply = message("example", RecordType::DS, Rcode::NOERROR, vec![], vec![]);
+        let mut world = World::new();
+        let root_soa = world.root.sign(vec![soa(".")]);
+        world.answer(".", RecordType::SOA, root_soa);
+        world.local = Some(name("example"));
+        let (verdict, asked) = world.judge(&reply, Speaker::Resolver);
+        assert!(
+            matches!(verdict.validation, Validation::Bogus(_)),
+            "{verdict:?}"
+        );
+        assert!(asked.contains(&question(".", RecordType::SOA)), "{asked:?}");
+    }
+
+    /// The same for an NXDOMAIN, whose denial carries no type of its own. Review found it read
+    /// Insecure through the local zone.
+    #[test]
+    fn an_nxdomain_for_a_ds_question_at_a_local_apex_is_judged_under_the_parent() {
+        let reply = message("example", RecordType::DS, Rcode::NXDOMAIN, vec![], vec![]);
+        let mut world = World::new();
+        let root_soa = world.root.sign(vec![soa(".")]);
+        world.answer(".", RecordType::SOA, root_soa);
+        world.local = Some(name("example"));
+        let (verdict, _) = world.judge(&reply, Speaker::Resolver);
+        assert!(
+            matches!(verdict.validation, Validation::Bogus(_)),
+            "{verdict:?}"
+        );
+    }
+
+    /// The same where the reply carries an SOA at the apex itself, which names the zone below the
+    /// DS data rather than the zone that holds it. Found by review.
+    #[test]
+    fn a_ds_denial_with_an_soa_at_a_local_apex_is_judged_under_the_parent() {
+        let reply = message(
+            "example",
+            RecordType::DS,
+            Rcode::NXDOMAIN,
+            vec![],
+            vec![soa("example")],
+        );
+        let mut world = World::new();
+        let root_soa = world.root.sign(vec![soa(".")]);
+        world.answer(".", RecordType::SOA, root_soa);
+        world.local = Some(name("example"));
+        let (verdict, _) = world.judge(&reply, Speaker::Resolver);
+        assert!(
+            matches!(verdict.validation, Validation::Bogus(_)),
+            "{verdict:?}"
+        );
+    }
+
+    /// DS data is data of the zone above its owner, with no local zone involved too. An unproved
+    /// DS denial for a child of a signed zone is judged under that zone, where it is Bogus, and
+    /// the SOA of the child is never asked. Review found it judged under the child, which reads
+    /// Insecure where the child is unsigned.
+    #[test]
+    fn a_ds_denial_is_judged_under_the_zone_above_its_owner() {
+        let reply = message(
+            "child.example",
+            RecordType::DS,
+            Rcode::NOERROR,
+            vec![],
+            vec![],
+        );
+        let mut world = World::new();
+        let example_soa = world.example.sign(vec![soa("example")]);
+        world.answer("example", RecordType::SOA, example_soa);
+        let (verdict, asked) = world.judge(&reply, Speaker::Resolver);
+        assert!(
+            matches!(verdict.validation, Validation::Bogus(_)),
+            "{verdict:?}"
+        );
+        assert!(
+            !asked.contains(&question("child.example", RecordType::SOA)),
+            "{asked:?}"
+        );
+    }
+
+    /// DS data below the apex of a local zone is data of that zone, which reads Insecure as an
+    /// operator's choice. Review found it left unresolved.
+    #[test]
+    fn a_ds_answer_below_a_local_apex_reads_insecure() {
+        let reply = message(
+            "x.sub.example",
+            RecordType::DS,
+            Rcode::NOERROR,
+            vec![],
+            vec![],
+        );
+        let mut world = World::new();
+        world.local = Some(name("example"));
+        let (verdict, _) = world.judge(&reply, Speaker::Resolver);
+        assert_eq!(verdict.validation, Validation::Insecure(Unsigned::Operator));
     }
 
     /// A flush since this chase started keeps its links out of the store, the rule every other
