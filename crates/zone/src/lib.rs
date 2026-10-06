@@ -1611,6 +1611,14 @@ impl Zone {
         None
     }
 
+    /// The cut at `name` exactly, where this zone delegates `name` to a zone below.
+    pub fn cut_at(&self, name: &Name<'_>) -> Option<&Cut> {
+        if self.cuts.is_empty() {
+            return None;
+        }
+        self.cuts.get(key_in(name, &mut [0; KEY]))
+    }
+
     pub fn id(&self) -> &ZoneId {
         &self.id
     }
@@ -2997,6 +3005,15 @@ ns.iot     IN A  192.168.6.2
         let zone = compiled("a IN NS ns.b\nb IN NS ns.example.org.\n", Vec::new())
             .expect("a chain that ends outside the zone");
         assert!(zone.warnings().is_empty());
+    }
+
+    #[test]
+    fn a_cut_is_found_at_its_owner_alone() {
+        let zone = compiled(CUTS, Vec::new()).expect("cuts");
+        assert!(zone.cut_at(&name("lab.home.arpa")).is_some());
+        assert!(zone.cut_at(&name("www.lab.home.arpa")).is_none());
+        assert!(zone.cut_at(&name("home.arpa")).is_none());
+        assert!(home().cut_at(&name("lab.home.arpa")).is_none());
     }
 
     /// A name at a cut or below it gets the referral, the glue owner too, and a wildcard above the
