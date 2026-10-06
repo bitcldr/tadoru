@@ -24,7 +24,7 @@ use dns_proto::{Class, Name, RData, Record, RecordType, Ttl};
 /// another type is refused rather than read as opaque data, so nobody discovers the gap from a
 /// missing answer (`04-blocking-and-first-deploy/10-local-zone-lite.md`). TXT is in the list rather
 /// than beside it, so the reader and `manual/zones.md` read one list.
-const HELD: [RecordType; 12] = [
+const HELD: [RecordType; 14] = [
     RecordType::SOA,
     RecordType::NS,
     RecordType::DS,
@@ -36,6 +36,8 @@ const HELD: [RecordType; 12] = [
     RecordType::TXT,
     RecordType::MX,
     RecordType::SRV,
+    RecordType::HINFO,
+    RecordType::RP,
     RecordType::DHCID,
 ];
 
@@ -1460,6 +1462,11 @@ mod tests {
                 port: 5060,
                 target: odd.clone(),
             },
+            RData::Hinfo(dns_proto::Hinfo::new(second.to_vec(), Vec::new()).unwrap()),
+            RData::Rp(dns_proto::Rp {
+                mailbox: odd.clone(),
+                text: Name::root(),
+            }),
         ];
         let mut types: Vec<RecordType> = written.iter().map(RData::record_type).collect();
         let mut held = HELD.to_vec();

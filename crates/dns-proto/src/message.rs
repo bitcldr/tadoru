@@ -1858,11 +1858,12 @@ mod tests {
     /// that arrived, and in the packet we write that offset means something
     /// else, so the record would resolve to the wrong name.
     ///
-    /// RP is type 17, one of the types RFC 3597 section 4 lists. It parses today
-    /// through the unknown-RDATA path, so this is reachable now.
+    /// PX is type 26, one of the types RFC 3597 section 4 lists: a preference and
+    /// two names. It parses through the unknown-RDATA path, so this is reachable.
+    /// RP was the example until the record catalog gave it a variant.
     #[test]
     fn a_legacy_payload_keeps_its_names_when_offsets_move() {
-        const RP: u16 = 17;
+        const PX: u16 = 26;
 
         let mut bytes = vec![0x12, 0x34, 0x81, 0x80];
         bytes.extend_from_slice(&1u16.to_be_bytes()); // qdcount
@@ -1882,17 +1883,18 @@ mod tests {
         bytes.extend_from_slice(b"\x02ns");
         bytes.extend_from_slice(&NameOffsets::pointer(12));
 
-        // An RP record whose two names both point at that target.
+        // A PX record whose two names both point at that target.
         bytes.extend_from_slice(&NameOffsets::pointer(12));
-        bytes.extend_from_slice(&RP.to_be_bytes());
+        bytes.extend_from_slice(&PX.to_be_bytes());
         bytes.extend_from_slice(&Class::IN.value().to_be_bytes());
         bytes.extend_from_slice(&0u32.to_be_bytes());
-        bytes.extend_from_slice(&4u16.to_be_bytes());
+        bytes.extend_from_slice(&6u16.to_be_bytes());
+        bytes.extend_from_slice(&10u16.to_be_bytes());
         bytes.extend_from_slice(&NameOffsets::pointer(target_at as u16));
         bytes.extend_from_slice(&NameOffsets::pointer(target_at as u16));
 
         let message = Message::parse(&bytes).unwrap();
-        let full = b"\x02ns\x07example\x03com\x00".repeat(2);
+        let full = [&[0, 10][..], &b"\x02ns\x07example\x03com\x00".repeat(2)].concat();
         match &message.additionals[0].rdata {
             RData::Unknown(unknown) => assert_eq!(
                 unknown.data(),

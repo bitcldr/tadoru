@@ -10,7 +10,7 @@ Status values: `planned`, `in-progress`, `done`, `partial`.
 | [1034](https://datatracker.ietf.org/doc/html/rfc1034)                                              | Domain names - concepts and facilities                 | 01, 04, 05, 09 | partial |
 | [1035](https://datatracker.ietf.org/doc/html/rfc1035)                                              | Domain names - implementation and specification        | 01, 04, 05, 06 | partial |
 | [1123](https://datatracker.ietf.org/doc/html/rfc1123)                                              | Requirements for Internet Hosts - Application          | 02         | planned |
-| [1183](https://datatracker.ietf.org/doc/html/rfc1183)                                              | New DNS RR Definitions                                 | 09         | planned |
+| [1183](https://datatracker.ietf.org/doc/html/rfc1183)                                              | New DNS RR Definitions                                 | 09         | partial |
 | [1886](https://datatracker.ietf.org/doc/html/rfc1886)                                              | DNS Extensions to support IPv6 (historic, see 3596)    | 01         | planned |
 | [1982](https://datatracker.ietf.org/doc/html/rfc1982)                                              | Serial Number Arithmetic                               | 07, 10     | partial |
 | [1995](https://datatracker.ietf.org/doc/html/rfc1995)                                              | Incremental Zone Transfer (IXFR)                       | 10         | planned |

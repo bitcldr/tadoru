@@ -130,7 +130,24 @@ fn recased(rdata: &RData<'_>, case: fn(&u8) -> u8) -> Option<RData<'static>> {
                 .into_owned()
                 .with_signer_name(name(rrsig.signer_name())),
         ),
+        RData::Rp(rp) => RData::Rp(dns_proto::Rp {
+            mailbox: name(&rp.mailbox),
+            text: name(&rp.text),
+        }),
         RData::Unknown(_) => return None,
-        other => other.clone().into_owned(),
+        // No name, or a name that the canonical form keeps: NSEC, which RFC 6840 section 5.1 took
+        // off the list. Named one by one rather than by a wildcard, so a variant added to `RData`
+        // fails to compile here until it says which kind it is. Review found RP falling through
+        // a wildcard, which held its names to their original case.
+        RData::A(_)
+        | RData::Aaaa(_)
+        | RData::Txt(_)
+        | RData::Dnskey(_)
+        | RData::Ds(_)
+        | RData::Nsec(_)
+        | RData::Nsec3(_)
+        | RData::Nsec3Param(_)
+        | RData::Dhcid(_)
+        | RData::Hinfo(_) => rdata.clone().into_owned(),
     })
 }

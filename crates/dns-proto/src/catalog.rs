@@ -40,3 +40,82 @@ impl fmt::Display for Dhcid<'_> {
         crate::base64::write(f, &self.data)
     }
 }
+
+/// The data of a HINFO record (RFC 1035 section 3.3.2): two character strings, the hardware and
+/// the operating system of a host. Each holds at most 255 bytes.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub struct Hinfo<'a> {
+    cpu: Cow<'a, [u8]>,
+    os: Cow<'a, [u8]>,
+}
+
+impl<'a> Hinfo<'a> {
+    /// `None` where a string passes the 255 bytes that its length byte counts.
+    pub fn new(cpu: impl Into<Cow<'a, [u8]>>, os: impl Into<Cow<'a, [u8]>>) -> Option<Self> {
+        let (cpu, os) = (cpu.into(), os.into());
+        let fits = |string: &[u8]| string.len() <= crate::RData::MAX_STRING;
+        (fits(&cpu) && fits(&os)).then_some(Self { cpu, os })
+    }
+
+    /// The two strings as the wire form carries them. Each came after its own length byte, so it
+    /// fits that byte.
+    pub(crate) fn from_wire(cpu: &'a [u8], os: &'a [u8]) -> Self {
+        Self {
+            cpu: Cow::Borrowed(cpu),
+            os: Cow::Borrowed(os),
+        }
+    }
+
+    /// The hardware of the host.
+    pub fn cpu(&self) -> &[u8] {
+        &self.cpu
+    }
+
+    /// The operating system of the host.
+    pub fn os(&self) -> &[u8] {
+        &self.os
+    }
+
+    /// Take ownership, so the data can outlive the packet it was read from.
+    pub fn into_owned(self) -> Hinfo<'static> {
+        Hinfo {
+            cpu: Cow::Owned(self.cpu.into_owned()),
+            os: Cow::Owned(self.os.into_owned()),
+        }
+    }
+}
+
+/// The master file form: the two strings in quotes.
+impl fmt::Display for Hinfo<'_> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        crate::rdata::write_quoted(f, &self.cpu)?;
+        f.write_str(" ")?;
+        crate::rdata::write_quoted(f, &self.os)
+    }
+}
+
+/// The data of an RP record ([RFC 1183](https://datatracker.ietf.org/doc/html/rfc1183) section
+/// 2.2): the mailbox of the person responsible, with the at sign written as a dot, and a name that
+/// holds TXT records about them. `.` in either says that it is not given.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub struct Rp<'a> {
+    pub mailbox: crate::Name<'a>,
+    pub text: crate::Name<'a>,
+}
+
+impl Rp<'_> {
+    /// Take ownership, so the names can outlive the packet they were read from.
+    pub fn into_owned(self) -> Rp<'static> {
+        Rp {
+            mailbox: self.mailbox.into_owned(),
+            text: self.text.into_owned(),
+        }
+    }
+}
+
+/// The master file form: the two names.
+impl fmt::Display for Rp<'_> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "{} {}", self.mailbox, self.text)
+    }
+}
