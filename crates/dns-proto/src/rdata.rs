@@ -77,6 +77,11 @@ pub enum RData<'a> {
     Nsec3(Nsec3<'a>),
     /// The hash parameters of a zone (RFC 5155 section 4).
     Nsec3Param(Nsec3Param<'a>),
+    /// The name that a DNAME maps the names below its owner to (RFC 6672 section 2.1).
+    ///
+    /// A payload from a peer that is not one name stays [`RData::Unknown`], the way it was
+    /// before this variant existed, so one bad record does not make a whole reply unreadable.
+    Dname(Name<'a>),
     /// Any type we do not parse. OPT is *not* among them. It is refused at every
     /// construction point, because it is message metadata and not record data.
     /// `Message` routes it to `Edns` instead.
@@ -95,7 +100,9 @@ pub enum RData<'a> {
 ///
 /// The fields are private, and [`UnknownRdata::new`] refuses a type that has a
 /// typed variant. `Unknown` cannot carry a malformed A record past the
-/// parser and out through [`RData::write`].
+/// parser and out through [`RData::write`]. DNAME is the one type with a variant
+/// that the parser also keeps opaque: a payload that is not one name stays as it
+/// arrived, and the query path gives it no target.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct UnknownRdata<'a> {
     rtype: RecordType,
@@ -199,8 +206,9 @@ const fn is_mail_name(rtype: RecordType) -> bool {
     )
 }
 
-/// True for the types [`RData::parse`] turns into a typed variant. Kept next to
-/// that match so the two cannot drift apart.
+/// True for the types that have a typed variant, which [`RData::parse`] turns
+/// into that variant. A DNAME that is not one name is the exception, and stays
+/// opaque. Kept next to that match so the two cannot drift apart.
 const fn is_typed(rtype: RecordType) -> bool {
     matches!(
         rtype,
@@ -220,6 +228,7 @@ const fn is_typed(rtype: RecordType) -> bool {
             | RecordType::NSEC
             | RecordType::NSEC3
             | RecordType::NSEC3PARAM
+            | RecordType::DNAME
     ) || is_mail_name(rtype)
 }
 
@@ -338,13 +347,17 @@ impl<'a> Iterator for TxtStrings<'a> {
 
 /// The master file form of RFC 1035 section 5.1, the text a zone file holds after the type. A type
 /// this crate does not parse is written in the generic form of RFC 3597 section 5, `\# length
-/// hex`, so every payload has a text form and reads back to the same bytes.
+/// hex`, so every payload has a text form and reads back to the same bytes. A DNAME that is not one
+/// name is the exception: it is written in the generic form too, and a zone refuses that form for
+/// a type that has a variant.
 impl fmt::Display for RData<'_> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::A(address) => write!(f, "{address}"),
             Self::Aaaa(address) => write!(f, "{address}"),
-            Self::Ns(name) | Self::Cname(name) | Self::Ptr(name) => write!(f, "{name}"),
+            Self::Ns(name) | Self::Cname(name) | Self::Ptr(name) | Self::Dname(name) => {
+                write!(f, "{name}")
+            }
             Self::MailName(mail) => write!(f, "{}", mail.name()),
             Self::Soa(soa) => write!(
                 f,
@@ -577,6 +590,26 @@ impl<'a> RData<'a> {
                     used: rdata.len(),
                 })?)
             }
+            RecordType::DNAME => {
+                // One name that fills the payload. RFC 6672 section 2.5 forbids compression in
+                // the target, but a pointer is read here all the same, as for SRV: the name then
+                // goes out in full, where kept bytes would aim at the wrong offset of another
+                // message. A payload that is not one name stays opaque, as every DNAME was before
+                // it had a variant, and the readers of the query path give it no target.
+                let mut whole = Reader::new(message, rdata.clone())?;
+                let target = match whole.name() {
+                    Ok(name) => whole.finish(rdata.start).ok().map(|()| name),
+                    Err(_) => None,
+                };
+                let payload = reader.rest();
+                match target {
+                    Some(name) => Self::Dname(name),
+                    None => Self::Unknown(UnknownRdata {
+                        rtype,
+                        data: Cow::Borrowed(payload),
+                    }),
+                }
+            }
             // Everything else, preserved byte for byte. Constructed directly
             // rather than through `UnknownRdata::new`. Reaching this arm already
             // proves the type has no typed variant, and the check above ruled
@@ -610,7 +643,9 @@ impl<'a> RData<'a> {
     pub fn heap_size(&self) -> usize {
         match self {
             Self::A(_) | Self::Aaaa(_) => 0,
-            Self::Ns(name) | Self::Cname(name) | Self::Ptr(name) => name.wire_len(),
+            Self::Ns(name) | Self::Cname(name) | Self::Ptr(name) | Self::Dname(name) => {
+                name.wire_len()
+            }
             Self::Soa(soa) => soa.mname.wire_len() + soa.rname.wire_len(),
             Self::Mx { exchange, .. } => exchange.wire_len(),
             Self::Txt(txt) => txt.as_bytes().len(),
@@ -639,6 +674,7 @@ impl<'a> RData<'a> {
             Self::Aaaa(address) => RData::Aaaa(address),
             Self::Ns(name) => RData::Ns(name.into_owned()),
             Self::Cname(name) => RData::Cname(name.into_owned()),
+            Self::Dname(name) => RData::Dname(name.into_owned()),
             Self::Ptr(name) => RData::Ptr(name.into_owned()),
             Self::Soa(soa) => RData::Soa(soa.into_owned()),
             Self::Mx {
@@ -695,6 +731,7 @@ impl<'a> RData<'a> {
             Self::Nsec(_) => RecordType::NSEC,
             Self::Nsec3(_) => RecordType::NSEC3,
             Self::Nsec3Param(_) => RecordType::NSEC3PARAM,
+            Self::Dname(_) => RecordType::DNAME,
             Self::Unknown(unknown) => unknown.record_type(),
         }
     }
@@ -766,6 +803,8 @@ impl<'a> RData<'a> {
             }
             Self::Nsec3(nsec3) => nsec3.write(out),
             Self::Nsec3Param(param) => param.write(out),
+            // In full, as RFC 6672 section 2.5 asks, but recorded, as for SRV.
+            Self::Dname(name) => name.write_uncompressed(out, offsets),
             Self::Unknown(unknown) => out.extend_from_slice(unknown.data()),
         }
     }
@@ -1041,6 +1080,73 @@ impl<'a> Reader<'a> {
 #[allow(clippy::unwrap_used, clippy::expect_used)]
 mod tests {
     use super::*;
+
+    /// A message of one DNAME record at the root owner, with `payload` as its data, and the range of
+    /// that data.
+    fn dname_message(payload: &[u8]) -> (Vec<u8>, Range<usize>) {
+        let mut bytes = vec![0];
+        bytes.extend_from_slice(&RecordType::DNAME.value().to_be_bytes());
+        bytes.extend_from_slice(&[0, 1, 0, 0, 1, 44]);
+        let length = u16::try_from(payload.len()).unwrap();
+        bytes.extend_from_slice(&length.to_be_bytes());
+        let start = bytes.len();
+        bytes.extend_from_slice(payload);
+        let end = bytes.len();
+        (bytes, start..end)
+    }
+
+    #[test]
+    fn a_dname_of_one_name_in_full_is_typed() {
+        let (message, range) = dname_message(b"\x07example\x03net\x00");
+        let rdata = RData::parse(&message, RecordType::DNAME, range).unwrap();
+        assert_eq!(
+            rdata,
+            RData::Dname(Name::from_text("example.net.").unwrap())
+        );
+        assert_eq!(rdata.record_type(), RecordType::DNAME);
+        let mut out = Vec::new();
+        rdata.write(&mut out);
+        assert_eq!(out, b"\x07example\x03net\x00");
+    }
+
+    #[test]
+    fn a_dname_that_is_not_one_name_stays_opaque() {
+        // A byte after the name, a label that runs past the payload, and a pointer that aims at
+        // itself.
+        for payload in [&b"\x03net\x00\x00"[..], b"\x05net\x00", b"\xC0\x0B"] {
+            let (message, range) = dname_message(payload);
+            let rdata = RData::parse(&message, RecordType::DNAME, range).unwrap();
+            let RData::Unknown(unknown) = &rdata else {
+                panic!("{rdata:?}");
+            };
+            assert_eq!(unknown.record_type(), RecordType::DNAME);
+            assert_eq!(unknown.data(), payload);
+        }
+    }
+
+    /// RFC 6672 section 2.5 forbids a compressed target, but one is read all the same, as for SRV.
+    /// Kept as bytes, the pointer would aim at another name in the message that carries it on.
+    #[test]
+    fn a_compressed_dname_target_is_read_and_written_in_full() {
+        let mut message = b"\x07example\x03com\x00".to_vec();
+        message.extend_from_slice(&RecordType::DNAME.value().to_be_bytes());
+        message.extend_from_slice(&[0, 1, 0, 0, 1, 44, 0, 6]);
+        let start = message.len();
+        message.extend_from_slice(b"\x03sub\xC0\x00");
+        let rdata = RData::parse(&message, RecordType::DNAME, start..message.len()).unwrap();
+        assert_eq!(
+            rdata,
+            RData::Dname(Name::from_text("sub.example.com.").unwrap())
+        );
+        let mut out = Vec::new();
+        rdata.write(&mut out);
+        assert_eq!(out, b"\x03sub\x07example\x03com\x00");
+    }
+
+    #[test]
+    fn a_dname_cannot_be_built_as_opaque_data() {
+        assert!(UnknownRdata::new(RecordType::DNAME, b"\x03net\x00").is_none());
+    }
 
     /// Wraps a payload in a buffer and parses it, mimicking a record whose
     /// RDATA starts at `offset`.

@@ -65,7 +65,11 @@ impl RData<'_> {
         match self {
             Self::A(address) => out.extend_from_slice(&address.octets()),
             Self::Aaaa(address) => out.extend_from_slice(&address.octets()),
-            Self::Ns(name) | Self::Cname(name) | Self::Ptr(name) => name.write_canonical(out),
+            // DNAME folds its target: it is on the list of RFC 4034 section 6.2, which RFC 6840
+            // section 5.1 keeps.
+            Self::Ns(name) | Self::Cname(name) | Self::Ptr(name) | Self::Dname(name) => {
+                name.write_canonical(out)
+            }
             Self::Soa(soa) => {
                 soa.mname.write_canonical(out);
                 soa.rname.write_canonical(out);
@@ -116,7 +120,8 @@ impl RData<'_> {
     }
 }
 
-/// The types with no typed variant whose names fold, besides the legacy types.
+/// The opaque types whose names fold, besides the legacy types. A DNAME is opaque only where its
+/// payload is not one name, so it never has a canonical form.
 const DNAME: RecordType = RecordType::DNAME;
 const A6: RecordType = RecordType::new(38);
 
@@ -364,6 +369,19 @@ mod tests {
         RData::Unknown(UnknownRdata::new(RecordType::new(rtype), data).expect("an opaque type"))
     }
 
+    /// A DNAME as the parser reads it: typed where the payload is one name, and opaque
+    /// otherwise. Only the parser makes an opaque DNAME, so the test reads one off the wire.
+    fn dname(data: &[u8]) -> RData<'static> {
+        let mut bytes = vec![0];
+        bytes.extend_from_slice(&RecordType::DNAME.value().to_be_bytes());
+        bytes.extend_from_slice(&[0, 1, 0, 0, 1, 44]);
+        let length = u16::try_from(data.len()).expect("a payload this test wrote");
+        bytes.extend_from_slice(&length.to_be_bytes());
+        bytes.extend_from_slice(data);
+        let (record, _) = crate::Record::parse(&bytes, 0).expect("a record this test wrote");
+        record.rdata.into_owned()
+    }
+
     fn wire(text: &str) -> Vec<u8> {
         let mut out = Vec::new();
         name(text).write(&mut out);
@@ -508,7 +526,7 @@ mod tests {
     #[test]
     fn dname_and_a6_fold_their_names() {
         assert_eq!(
-            canonical(&opaque(39, &wire("Target.Example"))),
+            canonical(&dname(&wire("Target.Example"))),
             wire("target.example")
         );
 
@@ -537,10 +555,10 @@ mod tests {
         // refuses it. DNAME and A6 have no layout there, so they are the payloads that reach here.
         let trailing = [&wire("a.example")[..], &[0]].concat();
         let broken = [
-            opaque(39, b"\x05ab"),
+            dname(b"\x05ab"),
             opaque(38, &[129]),
             opaque(38, &[64, 0x20]),
-            opaque(39, &trailing),
+            dname(&trailing),
         ];
         for rdata in broken.iter() {
             assert!(rdata.write_canonical(&mut out).is_err(), "{rdata:?}");
@@ -562,8 +580,9 @@ mod tests {
             opaque(38, &[120, 0x00, 0xC0, 0x01]).write_canonical(&mut out),
             Err(ProtoError::PointerInPayload { offset: 2 })
         );
-        let looped = [b"\x01a".as_slice(), &[0xC0, 0x00]].concat();
-        assert!(opaque(39, &looped).write_canonical(&mut out).is_err());
+        // The payload starts at offset 11 of the record that `dname` builds.
+        let looped = [b"\x01a".as_slice(), &[0xC0, 0x0B]].concat();
+        assert!(dname(&looped).write_canonical(&mut out).is_err());
         assert!(out.is_empty());
     }
 
