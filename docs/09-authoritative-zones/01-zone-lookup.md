@@ -96,7 +96,10 @@ names of the child servers and nothing else.
   `dns-proto` follows a pointer in a target all the same, as it does for SRV. Bytes kept as they
   arrived aim the pointer at another name in the next message that carries the record.
 - A payload from upstream that is not one name, such as a name with bytes after it, stays opaque
-  data. The query path gives it no target, and the generic form of a zone file refuses it.
+  data where it holds no compression pointer. The query path gives it no target, and the generic
+  form of a zone file refuses it. A payload with a pointer reads as one name or refuses the
+  message. Kept as bytes, its pointer aims at other bytes in the next message, and the record then
+  means another thing. The fuzz target `write_within` found that.
 
 ### Wildcards and cuts (RFC 4592)
 
