@@ -64,6 +64,7 @@ Status values: `planned`, `in-progress`, `done`, `partial`.
 | [7218](https://datatracker.ietf.org/doc/html/rfc7218)                                              | DANE Acronyms                                          | 09         | planned |
 | [7314](https://datatracker.ietf.org/doc/html/rfc7314)                                              | EDNS EXPIRE Option                                     | 10         | planned |
 | [7479](https://datatracker.ietf.org/doc/html/rfc7479)                                              | Ed25519 in SSHFP                                       | 09         | planned |
+| [7505](https://datatracker.ietf.org/doc/html/rfc7505)                                              | A "Null MX" No Service Resource Record                 | 09         | done    |
 | [7553](https://datatracker.ietf.org/doc/html/rfc7553)                                              | URI record                                             | 09         | planned |
 | [7583](https://datatracker.ietf.org/doc/html/rfc7583)                                              | DNSSEC Key Rollover Timing                             | 11         | planned |
 | [7646](https://datatracker.ietf.org/doc/html/rfc7646)                                              | Definition and Use of DNSSEC Negative Trust Anchors    | 07         | partial |
