@@ -113,6 +113,10 @@ pub enum Problem {
     NoStrings,
     /// A payload no record can carry, because its length is two bytes on the wire.
     RdataTooLong { bytes: usize, limit: usize },
+    /// The generic form of RFC 3597 with a length that is not the count of its bytes.
+    GenericLength { declared: usize, found: usize },
+    /// The generic form of a type, holding bytes that are not a record of that type.
+    NotItsType { rtype: RecordType, problem: String },
     /// More records than one zone of this build holds. Refused here, at the line that passes
     /// the limit, so a file of any size cannot grow the records in memory first.
     TooManyRecords { limit: usize },
@@ -182,6 +186,15 @@ impl core::fmt::Display for Problem {
                     "a record of {bytes} bytes passes the {limit} one holds"
                 )
             }
+            Self::GenericLength { declared, found } => {
+                write!(
+                    out,
+                    "the generic form declares {declared} bytes and holds {found}"
+                )
+            }
+            Self::NotItsType { rtype, problem } => {
+                write!(out, "the generic form holds no {rtype} record: {problem}")
+            }
             Self::TooManyRecords { limit } => {
                 write!(out, "the file passes the {limit} records one zone holds")
             }
@@ -211,6 +224,8 @@ impl From<TextError> for Problem {
             TextError::NoStrings => Self::NoStrings,
             TextError::RdataTooLong { bytes, limit } => Self::RdataTooLong { bytes, limit },
             TextError::NoTextForm { rtype } => Self::TypeNotHeld { rtype },
+            TextError::GenericLength { declared, found } => Self::GenericLength { declared, found },
+            TextError::NotItsType { rtype, problem } => Self::NotItsType { rtype, problem },
         }
     }
 }
@@ -652,6 +667,38 @@ mod tests {
 
     fn refusal(text: &str) -> Refused {
         records(&format!("$TTL 300\n{text}\n")).expect_err("a refusal")
+    }
+
+    /// A type this build holds reads from the generic form of RFC 3597 as well, and is that type
+    /// (ADR-066). A type it does not hold is refused by its name in either form.
+    #[test]
+    fn a_held_type_reads_from_the_generic_form() {
+        assert_eq!(
+            one(r"nas IN A \# 4 C0A8010A").rdata,
+            RData::A(std::net::Ipv4Addr::new(192, 168, 1, 10))
+        );
+        assert_eq!(
+            one(r"files IN TYPE5 \# 15 036E617304686F6D65046172706100").rdata,
+            RData::Cname(name("nas.home.arpa"))
+        );
+        assert_eq!(
+            refusal(r"nas IN MX \# 8 000A046D61696C00").problem,
+            Problem::TypeNotHeld {
+                rtype: RecordType::MX
+            }
+        );
+        assert_eq!(
+            refusal(r"nas IN A \# 4 C0A801").problem,
+            Problem::GenericLength {
+                declared: 4,
+                found: 3
+            }
+        );
+        let refused = refusal(r"old IN DNAME \# 4 01610000");
+        assert!(
+            matches!(refused.problem, Problem::NotItsType { .. }),
+            "{refused}"
+        );
     }
 
     #[test]

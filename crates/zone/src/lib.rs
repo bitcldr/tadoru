@@ -3739,6 +3739,18 @@ ns.iot     IN A  192.168.6.2
         assert_eq!(records.len(), 2);
     }
 
+    /// A CNAME written in the generic form is a CNAME, and the zone holds it to the rules of one:
+    /// `nas` holds an address, so an alias there is refused (ADR-066).
+    #[test]
+    fn a_cname_in_the_generic_form_is_held_to_the_rules_of_a_cname() {
+        let refused = with_line(r"nas IN TYPE5 \# 15 036E617304686F6D65046172706100")
+            .expect_err("an alias beside an address");
+        assert!(
+            matches!(refused, ZoneError::DataAtAlias { .. }),
+            "{refused}"
+        );
+    }
+
     #[test]
     fn other_data_at_an_alias_is_refused() {
         let refused = with_line("files IN A 192.168.1.60").expect_err("data beside a CNAME");
