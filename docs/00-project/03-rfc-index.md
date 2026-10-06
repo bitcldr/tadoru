@@ -24,7 +24,7 @@ Status values: `planned`, `in-progress`, `done`, `partial`.
 | [3403](https://datatracker.ietf.org/doc/html/rfc3403)                                              | DDDS Part Three: the NAPTR record                      | 09         | done    |
 | [3007](https://datatracker.ietf.org/doc/html/rfc3007)                                              | Secure Domain Name System (DNS) Dynamic Update         | 09, 10     | planned |
 | [3110](https://datatracker.ietf.org/doc/html/rfc3110)                                              | RSA/SHA-1 SIGs and RSA KEYs in the DNS                 | 07         | partial |
-| [3123](https://datatracker.ietf.org/doc/html/rfc3123)                                              | APL record                                             | 09         | planned |
+| [3123](https://datatracker.ietf.org/doc/html/rfc3123)                                              | APL record                                             | 09         | done    |
 | [3225](https://datatracker.ietf.org/doc/html/rfc3225)                                              | Indicating Resolver Support of DNSSEC (DO bit)         | 05, 07     | done    |
 | [3596](https://datatracker.ietf.org/doc/html/rfc3596)                                              | DNS Extensions to Support IPv6 (AAAA)                  | 01         | partial |
 | [3597](https://datatracker.ietf.org/doc/html/rfc3597)                                              | Handling of Unknown RR Types                           | 01, 04, 06 | partial |
