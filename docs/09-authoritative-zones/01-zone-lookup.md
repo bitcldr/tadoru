@@ -316,7 +316,8 @@ The route order of `12-reverse-forwarding.md` stays the same: `Policy::route` fi
 zone before it asks `forward_for`. So the decision sits in the `Found::Referral` arm of
 `answer_in_zone`, after the lookup found the cut:
 
-1. RD is set, and the client is on the recursion list (`11-first-deploy-safety.md`): the query takes
+1. RD is set, the client is on the recursion list (`11-first-deploy-safety.md`), and this server
+   resolves anything, which is what the RA bit says. Then the query takes
    the route that a name of no zone takes, through `ask_elsewhere`, with the deadline of the request.
    That is a `[[forward]]` or a stub zone (`07-zone-types.md`) that covers the name, at or below the
    cut or above it. `in-addr.arpa` above a zone that delegates a part of `168.192.in-addr.arpa` is
@@ -402,7 +403,7 @@ That fits a Raspberry Pi 4 with room for the cache. The text of the files is bou
 - [x] The DS question at a cut, and at the apex of a child zone that this server also holds.
 - [x] DNAME in `answer_in_zone`, with the mapped name routed like a CNAME target.
 - [x] The additional section of step 6 for NS, MX and SRV targets in the same zone.
-- [ ] The route below a cut in the `Found::Referral` arm, with the two steps above, for the question
+- [x] The route below a cut in the `Found::Referral` arm, with the two steps above, for the question
       name and for an alias target.
 - [ ] A referral after an alias keeps the aliases in the answer section with AA set.
 - [ ] `Zone::read` takes a cut, and the master file reader takes DNAME and DS. The section on refusals
