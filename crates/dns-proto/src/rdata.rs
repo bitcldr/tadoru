@@ -18,7 +18,7 @@ use core::ops::Range;
 use std::borrow::Cow;
 use std::net::{Ipv4Addr, Ipv6Addr};
 
-use crate::catalog::{Apl, AplItem, Dhcid, Hinfo, Naptr, Rp};
+use crate::catalog::{Apl, AplItem, Caa, Dhcid, Hinfo, Naptr, Rp};
 use crate::compress::NameOffsets;
 use crate::dnssec::{Algorithm, DigestType, Dnskey, DnskeyFlags, Ds, Rrsig};
 use crate::name::label_kind;
@@ -96,6 +96,8 @@ pub enum RData<'a> {
     Naptr(Naptr<'a>),
     /// A list of address prefixes (RFC 3123).
     Apl(Apl),
+    /// The certificate authorities that may issue for a name (RFC 8659).
+    Caa(Caa<'a>),
     /// Any type we do not parse. OPT is *not* among them. It is refused at every
     /// construction point, because it is message metadata and not record data.
     /// `Message` routes it to `Edns` instead.
@@ -264,6 +266,7 @@ pub(crate) const fn is_typed(rtype: RecordType) -> bool {
             | RecordType::RP
             | RecordType::NAPTR
             | RecordType::APL
+            | RecordType::CAA
     ) || is_mail_name(rtype)
 }
 
@@ -441,6 +444,9 @@ impl fmt::Display for RData<'_> {
             // the generic form, which carries it.
             Self::Apl(apl) if !apl.has_text_form() => write_generic(f, self),
             Self::Apl(apl) => apl.write_text(f),
+            // A tag of other bytes than letters and digits has no text form that reads back.
+            Self::Caa(caa) if !caa.has_text_form() => write_generic(f, self),
+            Self::Caa(caa) => write!(f, "{caa}"),
             Self::Unknown(unknown) => write_hex_generic(f, unknown.data()),
         }
     }
@@ -689,6 +695,13 @@ impl<'a> RData<'a> {
             // The data alone, of any length, which a DNS server treats as opaque (RFC 4701
             // section 3.1).
             RecordType::DHCID => Self::Dhcid(Dhcid::new(reader.rest())),
+            // The flags, a tag after its length byte, and the value, which fills the rest (RFC
+            // 8659 section 4.1). The rules on the tag and the value are the zone's to hold.
+            RecordType::CAA => {
+                let [flags, length] = reader.array::<2>()?;
+                let tag = reader.take(usize::from(length))?;
+                Self::Caa(Caa::from_wire(flags, tag, reader.rest()))
+            }
             // Zero or more items, each a family, a prefix, the negation bit with the length of
             // the address part, and the address part (RFC 3123 section 4). The rules on what an
             // item holds are the zone's to hold.
@@ -789,6 +802,7 @@ impl<'a> RData<'a> {
             Self::Hinfo(hinfo) => hinfo.cpu().len() + hinfo.os().len(),
             Self::Rp(rp) => rp.mailbox.wire_len() + rp.text.wire_len(),
             Self::Apl(apl) => apl.len(),
+            Self::Caa(caa) => caa.tag().len() + caa.value().len(),
             Self::Naptr(naptr) => {
                 naptr.flags().len()
                     + naptr.services().len()
@@ -847,6 +861,7 @@ impl<'a> RData<'a> {
             Self::Rp(rp) => RData::Rp(rp.into_owned()),
             Self::Naptr(naptr) => RData::Naptr(naptr.into_owned()),
             Self::Apl(apl) => RData::Apl(apl),
+            Self::Caa(caa) => RData::Caa(caa.into_owned()),
             Self::Unknown(unknown) => RData::Unknown(unknown.into_owned()),
         }
     }
@@ -877,6 +892,7 @@ impl<'a> RData<'a> {
             Self::Rp(_) => RecordType::RP,
             Self::Naptr(_) => RecordType::NAPTR,
             Self::Apl(_) => RecordType::APL,
+            Self::Caa(_) => RecordType::CAA,
             Self::Unknown(unknown) => unknown.record_type(),
         }
     }
@@ -966,6 +982,7 @@ impl<'a> RData<'a> {
             }
             Self::Naptr(naptr) => naptr.write(out, |name, out| name.write(out)),
             Self::Apl(apl) => apl.write(out),
+            Self::Caa(caa) => caa.write(out),
             Self::Unknown(unknown) => out.extend_from_slice(unknown.data()),
         }
     }
@@ -2207,12 +2224,13 @@ mod tests {
             RData::Rp(_) => 20,
             RData::Naptr(_) => 21,
             RData::Apl(_) => 22,
-            RData::Unknown(_) => 23,
+            RData::Caa(_) => 23,
+            RData::Unknown(_) => 24,
         }
     }
 
     /// How many variants `variant` names.
-    const VARIANTS: usize = 24;
+    const VARIANTS: usize = 25;
 
     /// Each typed payload writes its master file form, and a type this crate does not parse
     /// writes the generic form of RFC 3597 section 5. Every variant of `RData` has a case, which
@@ -2324,6 +2342,15 @@ mod tests {
                     AplItem::new(2, 8, true, vec![0xFF]).unwrap(),
                 ])),
                 "1:192.168.32.0/21 !2:ff00::/8",
+            ),
+            (
+                RData::Caa(Caa::new(0, b"issue".to_vec(), b"ca.example.net".to_vec()).unwrap()),
+                r#"0 issue "ca.example.net""#,
+            ),
+            // A tag that the text form cannot hold, so the generic form.
+            (
+                RData::Caa(Caa::new(0, b"a b".to_vec(), b"x".to_vec()).unwrap()),
+                r"\# 6 000361206278",
             ),
             // An item that breaks a rule of its type has no text form, so the generic form.
             (
