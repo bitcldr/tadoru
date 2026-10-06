@@ -3038,11 +3038,30 @@ impl DnsService {
                         ..Answer::authoritative(answer)
                     };
                 }
-                // A cut. The route below it and the aliases before it come with their tasks of
-                // `09-authoritative-zones/01-zone-lookup.md`, and `Zone::read` refuses a cut until
-                // then, so no published zone answers this way yet.
+                // A cut (ADR-067). A client that asks for recursion and gets it is given an answer,
+                // a name error or a temporary error, never a referral (RFC 1034 section 4.3.1). It
+                // gets recursion where it is on the list and this server resolves anything, which
+                // is what the RA bit says. Its query takes the route of a name no zone holds: a
+                // `[[forward]]` that covers the name, at or below the cut or above it, and the
+                // ordinary route otherwise. The aliases before the cut stay in front of that answer.
+                // Every other client gets the referral. `Zone::read` refuses a cut until the task
+                // that lets it take one, so no published zone answers this way yet.
                 zone::Found::Referral(cut) => {
-                    return Answer::referral(holder, cut);
+                    let recursive =
+                        request.flags.recursion_desired() && recursion && policy.offers_recursion();
+                    if !recursive {
+                        return Answer::referral(holder, cut);
+                    }
+                    if answer.is_empty() {
+                        let suffix = policy
+                            .forward_for(&name)
+                            .map(|(_, forwarder)| Arc::clone(forwarder));
+                        return self.ask_elsewhere(request, policy, suffix, &deciding).await;
+                    }
+                    let target = name.clone().into_owned();
+                    return self
+                        .chase_outside(request, answer, target, policy, deciding, recursion)
+                        .await;
                 }
             };
             // The same four classes the question's own name went through. A target a forward
@@ -3114,7 +3133,8 @@ impl DnsService {
         // is an ordinary query rather than a path beside one, so an alias into a forwarded suffix
         // goes where that suffix says (`12-reverse-forwarding.md`). The route is the one the caller
         // read, so a DS query with DO for `home.arpa` goes to the ordinary list here too, and not
-        // to a forward for that suffix. Found by review.
+        // to a forward for that suffix. Found by review. A target below a cut of a local zone reads
+        // as that zone, and takes the route of a name no zone holds instead (ADR-067).
         let chased = Question {
             name: target.clone(),
             qtype: question.qtype,
@@ -3122,7 +3142,13 @@ impl DnsService {
         };
         let chosen = match policy.route(&chased, dnssec_ok(request)) {
             Route::Forwarded(forwarder) => Some(Arc::clone(forwarder)),
-            Route::Upstream | Route::Zone(_) => policy.forwarder.clone(),
+            Route::Upstream => policy.forwarder.clone(),
+            // A target below a cut of a local zone takes the route of a name no zone holds: a
+            // `[[forward]]` that covers it, and the ordinary list otherwise (ADR-067).
+            Route::Zone(_) => policy
+                .forward_for(&target)
+                .map(|(_, forwarder)| Arc::clone(forwarder))
+                .or_else(|| policy.forwarder.clone()),
         };
         let Some(forwarder) = chosen else {
             return Answer::authoritative(aliases);
@@ -8841,6 +8867,54 @@ mod tests {
         let message = answer_from(&service, &query).await;
         assert_eq!(message.rcode(), Rcode::NOERROR);
         assert_eq!(message.authorities[0].name.to_string(), "lab.example.test.");
+    }
+
+    /// A client that asks for recursion and gets it is never given a referral (RFC 1034 section
+    /// 4.3.1). Its query below a cut takes the route of a name no zone holds, and the answer is
+    /// not authoritative. The same query with RD clear gets the referral (ADR-067).
+    #[tokio::test]
+    async fn a_recursive_query_below_a_cut_gets_the_answer() {
+        let (upstream, asked) =
+            answering_upstream(vec![address_of("www.lab.example.test", [203, 0, 113, 7])]).await;
+        let service = serving(cut_zone(""), vec![upstream]);
+        let query = query_for(b"\x03www\x03lab\x07example\x04test\x00", RecordType::A);
+
+        let message = answer_from(&service, &query).await;
+        assert_eq!(asked.load(Ordering::SeqCst), 1);
+        assert_eq!(message.rcode(), Rcode::NOERROR);
+        assert!(!message.flags.authoritative(), "the zone below answered");
+        assert_eq!(message.answers.len(), 1);
+        assert!(message.authorities.is_empty());
+
+        let mut iterative = query.clone();
+        iterative[2] &= !0x01;
+        let message = answer_from(&service, &iterative).await;
+        assert_eq!(asked.load(Ordering::SeqCst), 1, "a referral asks nobody");
+        assert!(message.answers.is_empty());
+        assert_eq!(message.authorities.len(), 2, "the NS set of the cut");
+    }
+
+    /// A local alias whose target sits below a cut: the alias stays in front, and the target is
+    /// chased through the route of a name no zone holds.
+    #[tokio::test]
+    async fn an_alias_into_a_cut_is_chased_for_a_recursive_client() {
+        let (upstream, asked) =
+            answering_upstream(vec![address_of("www.lab.example.test", [203, 0, 113, 7])]).await;
+        let service = serving(
+            cut_zone("files IN CNAME www.lab.example.test.\n"),
+            vec![upstream],
+        );
+        let query = query_for(b"\x05files\x07example\x04test\x00", RecordType::A);
+
+        let message = answer_from(&service, &query).await;
+        assert_eq!(asked.load(Ordering::SeqCst), 1);
+        assert_eq!(message.answers.len(), 2);
+        assert_eq!(message.answers[0].record_type(), RecordType::CNAME);
+        assert_eq!(message.answers[1].record_type(), RecordType::A);
+        assert!(
+            message.flags.authoritative(),
+            "the alias is this server's own data"
+        );
     }
 
     /// The glue inside the cut is required. Where it does not fit in 512 bytes, the answer says
@@ -15456,6 +15530,32 @@ mod tests {
             .await;
         let message = Message::parse(&out).unwrap();
         assert_eq!(message.answers[0].rdata, RData::A([203, 0, 113, 7].into()));
+    }
+
+    /// A `[[forward]]` at a cut sends a recursive query for a name below the cut to its own
+    /// destination rather than to the ordinary list (ADR-067), for the question name and for the
+    /// target of a local alias.
+    #[tokio::test]
+    async fn a_forward_at_a_cut_answers_below_it() {
+        // A service each, so the second answer cannot come from the cache the first one filled.
+        for (name, last) in [
+            (&b"\x03www\x03lab\x07example\x04test\x00"[..], 0),
+            (b"\x05files\x07example\x04test\x00", 1),
+        ] {
+            let (router, _keep) = fake_router([198, 51, 100, 42]).await;
+            let ordinary = fake_upstream([203, 0, 113, 7]).await;
+            let service = forwarding_suffixes(
+                cut_zone("files IN CNAME www.lab.example.test.\n"),
+                vec![forward_to("lab.example.test", router)],
+                vec![ordinary],
+            );
+            let message = answer_from(&service, &query_for(name, RecordType::A)).await;
+            assert_eq!(
+                message.answers[last].rdata,
+                RData::A([198, 51, 100, 42].into()),
+                "the forward of the cut answered"
+            );
+        }
     }
 
     /// A router on this network, counting the queries it answered.
