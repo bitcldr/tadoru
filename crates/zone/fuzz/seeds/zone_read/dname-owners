@@ -1,0 +1,9 @@
+0$TTL 300
+@       IN SOA  ns admin ( 1 3600 600 604800 300 )
+@       IN NS   ns
+ns      IN A    192.168.1.2
+; A DNAME below the apex out of the zone, with data of its own at the owner, and one into it.
+old     IN DNAME other.test.
+old     IN TXT  "the owner keeps its own records"
+new     IN DNAME nas.home.arpa.
+nas     IN A    192.168.1.10

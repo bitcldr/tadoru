@@ -1,0 +1,6 @@
+1$TTL 300
+@       IN SOA  ns.example.org. admin.example.org. ( 1 3600 600 604800 300 )
+@       IN NS   ns.example.org.
+; A DNAME at the apex, which maps every name below it. The apex keeps its SOA and NS records, and
+; no name below the apex can hold a record of its own.
+@       IN DNAME example.test.
