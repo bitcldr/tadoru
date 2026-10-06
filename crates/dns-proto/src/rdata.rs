@@ -402,24 +402,43 @@ impl fmt::Display for RData<'_> {
                 }
                 Ok(())
             }
+            // The text form of a key or a signature has no way to write an empty one: the field is
+            // the last word, and its reader needs one. The wire form carries one, so such a record
+            // writes the generic form of RFC 3597 section 5, which the reader takes back through
+            // the wire codec of its type (`09-authoritative-zones/02-record-catalog.md`). The
+            // reader of DS takes a record with no digest, so DS keeps its text form.
+            Self::Dnskey(key) if key.public_key().is_empty() => write_generic(f, self),
+            Self::Rrsig(sig) if sig.signature().is_empty() => write_generic(f, self),
             Self::Dnskey(key) => write!(f, "{key}"),
             Self::Rrsig(sig) => write!(f, "{sig}"),
             Self::Ds(ds) => write!(f, "{ds}"),
             Self::Nsec(nsec) => write!(f, "{nsec}"),
             Self::Nsec3(nsec3) => write!(f, "{nsec3}"),
             Self::Nsec3Param(param) => write!(f, "{param}"),
-            Self::Unknown(unknown) => {
-                write!(f, "\\# {}", unknown.data().len())?;
-                if !unknown.data().is_empty() {
-                    f.write_str(" ")?;
-                    for byte in unknown.data() {
-                        write!(f, "{byte:02X}")?;
-                    }
-                }
-                Ok(())
-            }
+            Self::Unknown(unknown) => write_hex_generic(f, unknown.data()),
         }
     }
+}
+
+/// The generic form of RFC 3597 section 5 for a record of a known type: its wire form, with every
+/// name written out in full.
+fn write_generic(f: &mut fmt::Formatter<'_>, rdata: &RData<'_>) -> fmt::Result {
+    let mut wire = Vec::new();
+    rdata.write(&mut wire);
+    write_hex_generic(f, &wire)
+}
+
+/// `\# <length> <hex>`, the generic form of RFC 3597 section 5. The hex is absent where the data
+/// is empty.
+fn write_hex_generic(f: &mut fmt::Formatter<'_>, data: &[u8]) -> fmt::Result {
+    write!(f, "\\# {}", data.len())?;
+    if !data.is_empty() {
+        f.write_str(" ")?;
+        for byte in data {
+            write!(f, "{byte:02X}")?;
+        }
+    }
+    Ok(())
 }
 
 /// One character string in quotes: a quote and a backslash escaped, and each byte outside printable
@@ -1973,8 +1992,40 @@ mod tests {
         }
     }
 
+    /// Which variant `rdata` is, as an index into the list of every variant.
+    ///
+    /// The match has no wildcard arm. A variant added to `RData` without a case in the test below
+    /// fails to compile here, so the writer of every type stays held to a text.
+    fn variant(rdata: &RData<'_>) -> usize {
+        match rdata {
+            RData::A(_) => 0,
+            RData::Aaaa(_) => 1,
+            RData::Ns(_) => 2,
+            RData::Cname(_) => 3,
+            RData::Ptr(_) => 4,
+            RData::Soa(_) => 5,
+            RData::Mx { .. } => 6,
+            RData::Txt(_) => 7,
+            RData::MailName(_) => 8,
+            RData::Minfo { .. } => 9,
+            RData::Srv { .. } => 10,
+            RData::Dnskey(_) => 11,
+            RData::Rrsig(_) => 12,
+            RData::Ds(_) => 13,
+            RData::Nsec(_) => 14,
+            RData::Nsec3(_) => 15,
+            RData::Nsec3Param(_) => 16,
+            RData::Dname(_) => 17,
+            RData::Unknown(_) => 18,
+        }
+    }
+
+    /// How many variants `variant` names.
+    const VARIANTS: usize = 19;
+
     /// Each typed payload writes its master file form, and a type this crate does not parse
-    /// writes the generic form of RFC 3597 section 5.
+    /// writes the generic form of RFC 3597 section 5. Every variant of `RData` has a case, which
+    /// [`variant`] holds.
     #[test]
     fn each_payload_writes_its_master_file_form() {
         let name = |text: &str| Name::from_text(text).unwrap();
@@ -2048,9 +2099,109 @@ mod tests {
                 ),
                 r"\# 0",
             ),
+            (RData::Dname(name("target.example")), "target.example."),
+            (
+                RData::Ds(Ds::new(
+                    12345,
+                    Algorithm::ECDSAP256SHA256,
+                    DigestType::SHA256,
+                    vec![0xAB; 32],
+                )),
+                "12345 13 2 ABABABABABABABABABABABABABABABABABABABABABABABABABABABABABABABAB",
+            ),
+            (
+                RData::Dnskey(Dnskey::new(
+                    DnskeyFlags::new(257),
+                    3,
+                    Algorithm::ECDSAP256SHA256,
+                    vec![1, 2, 3],
+                )),
+                "257 3 13 AQID",
+            ),
+            (
+                // The times are 2026-01-01 and 2025-12-01, midnight UTC (RFC 4034 section 3.2).
+                RData::Rrsig(Rrsig::new(
+                    RecordType::A,
+                    Algorithm::ECDSAP256SHA256,
+                    2,
+                    300,
+                    1_767_225_600,
+                    1_764_547_200,
+                    12345,
+                    name("example"),
+                    vec![1, 2, 3],
+                )),
+                "A 13 2 300 20260101000000 20251201000000 12345 example. AQID",
+            ),
+            (
+                RData::Nsec(Nsec {
+                    next_domain_name: name("b.example"),
+                    type_bit_maps: TypeBitmap::from_types(&[
+                        RecordType::A,
+                        RecordType::RRSIG,
+                        RecordType::NSEC,
+                    ]),
+                }),
+                "b.example. A RRSIG NSEC",
+            ),
+            (
+                RData::Nsec3(
+                    Nsec3::new(
+                        Nsec3Hash::SHA1,
+                        1,
+                        12,
+                        vec![0xAA, 0xBB],
+                        vec![0; 20],
+                        TypeBitmap::from_types(&[RecordType::A]),
+                    )
+                    .unwrap(),
+                ),
+                "1 1 12 AABB 00000000000000000000000000000000 A",
+            ),
+            (
+                RData::Nsec3Param(Nsec3Param::new(Nsec3Hash::SHA1, 0, 10, vec![0xAB]).unwrap()),
+                "1 0 10 AB",
+            ),
+            // An empty key or signature has no text form, so the record writes the generic form,
+            // which carries it. A DS record with no digest writes its three numbers.
+            (
+                RData::Dnskey(Dnskey::new(
+                    DnskeyFlags::new(257),
+                    3,
+                    Algorithm::ECDSAP256SHA256,
+                    Vec::new(),
+                )),
+                r"\# 4 0101030D",
+            ),
+            (
+                RData::Ds(Ds::new(
+                    12345,
+                    Algorithm::ECDSAP256SHA256,
+                    DigestType::SHA256,
+                    Vec::new(),
+                )),
+                "12345 13 2",
+            ),
+            (
+                RData::Rrsig(Rrsig::new(
+                    RecordType::A,
+                    Algorithm::ECDSAP256SHA256,
+                    2,
+                    300,
+                    1_767_225_600,
+                    1_764_547_200,
+                    12345,
+                    name("example"),
+                    Vec::new(),
+                )),
+                r"\# 27 00010D020000012C6955B900692CDA803039076578616D706C6500",
+            ),
         ];
+        let mut seen = [false; VARIANTS];
         for (rdata, text) in cases {
             assert_eq!(rdata.to_string(), text, "{rdata:?}");
+            seen[variant(&rdata)] = true;
         }
+        assert!(seen.iter().all(|&seen| seen), "a variant without a case");
     }
 }
