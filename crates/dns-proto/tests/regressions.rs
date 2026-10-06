@@ -184,6 +184,24 @@ fn the_exits_of_step_five_of_the_padded_writer() {
     }
 }
 
+/// Two DNAME payloads with a pointer that do not read as one name. The first pointer aims into the
+/// header of its message, where it does not read. The second reads, with a byte after the name.
+/// Each was kept as opaque bytes, and written into a new message the same pointer aimed at other
+/// bytes: the first then read as a typed DNAME, and the second did not parse at all. Found by the
+/// fuzz target `write_within`. A DNAME payload with a pointer now reads as one name or refuses
+/// the message.
+#[test]
+fn a_dname_pointer_that_is_not_one_name_refuses_the_message() {
+    for name in [
+        "dname-pointer-that-reads-elsewhere",
+        "dname-pointer-with-a-byte-after",
+    ] {
+        let bytes = input("write_within", name);
+        let (_, _, message) = controls(&bytes);
+        assert!(Message::parse(message).is_err(), "{name}");
+    }
+}
+
 /// Each shape the NSEC, NSEC3 and NSEC3PARAM reader refuses, from its regression input, fails with
 /// its own error and does not panic (`07-dnssec-validation/03-denial-of-existence.md`). A malformed
 /// denial passed through as opaque bytes before these types were typed. Now it fails the record.
