@@ -248,9 +248,14 @@ pub fn assemble(
     parts: BTreeMap<ZoneId, Parts>,
     served: Served,
 ) -> Result<Zones, ConfigError> {
+    // The budget of the set as each zone compiles, so a set past it stops at the zone that passes
+    // it rather than with every zone in memory. `Zones::new` checks it again.
     let mut zones = Vec::with_capacity(parts.len());
+    let mut budget = zone::Budget::default();
     for (id, parts) in parts {
-        zones.push(one(root, &id, &parts)?);
+        let zone = one(root, &id, &parts)?;
+        budget.add(&zone).map_err(|error| refused(root, &error))?;
+        zones.push(zone);
     }
     Zones::new(zones, served).map_err(|error| refused(root, &error))
 }
@@ -973,10 +978,11 @@ mod tests {
         );
 
         // More names than the limit, from a legal number of records. Every label above an
-        // owner is a name of the zone, so a deep file names far more than it writes.
+        // owner is a name of the zone, so a deep file names far more than it writes. Each line
+        // below names ten.
         let mut deep = String::from(RECORDS_TEXT);
-        for number in 0..9_000 {
-            deep.push_str(&format!("a.b.c.d.e.f{number} IN A 192.168.1.1\n"));
+        for number in 0..=zone::MAX_NAMES / 10 {
+            deep.push_str(&format!("a.b.c.d.e.f.g.h.i.j{number} IN A 192.168.1.1\n"));
         }
         let refused = set(&[
             (&format!("{DIR}/home-arpa/{META}"), META_TEXT),
