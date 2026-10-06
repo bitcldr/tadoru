@@ -1,0 +1,3 @@
+# The parent zone of the differential test. `run.sh` hands the same records file to BIND.
+name = "example.test"
+kind = "primary"

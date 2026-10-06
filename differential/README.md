@@ -1,0 +1,77 @@
+# The differential test against BIND
+
+This server and BIND serve the same zone files, and both answer the same list of questions. Each
+answer must agree in its response code, its AA, TC and RA bits, and the records of each section,
+in any order. The test holds the zone lookup of
+`docs/09-authoritative-zones/01-zone-lookup.md`: cuts, glue, DS at a cut, wildcards and DNAME.
+
+BIND runs in a container, so the test runs by hand and from the workflow `differential.yml`, which
+runs by hand too. `tadoru/tests/differential.rs` holds the fixture under `cargo test`: every file
+validates, the zones read as one set, and every question reads.
+
+## Run it
+
+You need `docker`, `dig` and `python3`.
+
+```bash
+cargo build --release --bin tadoru
+./differential/run.sh
+```
+
+The script starts this server on 127.0.0.1:5300 and BIND on 127.0.0.1:5301, asks both every
+question over UDP, prints one line per question, and stops both. It refuses to start where
+something already answers on either port, so it never compares one server with itself. The exit status is 0 where every answer
+agrees. `--ours` and `--theirs` move the ports, `--binary` names another build, and `--base`
+names another image to install BIND on.
+
+## The files
+
+| File            | Holds                                                                     |
+| --------------- | ------------------------------------------------------------------------- |
+| `zones/`        | The zones, as a config root holds them. BIND reads the same `records.zone` |
+| `config/`       | The configuration of this server, which resolves nothing                  |
+| `questions.txt` | The questions: a name, a type, `rd` for the recursion bit, `noedns` for 512 bytes |
+| `bind/`         | The image BIND runs in                                                    |
+| `run.sh`        | Starts both servers, writes `named.conf`, and runs the comparison         |
+| `compare.py`    | Asks both servers with `dig` and compares the answers                     |
+
+## The policy of both servers
+
+BIND runs with `recursion no;` and `minimal-responses no-auth;`. This server has no forwarders,
+so it resolves nothing either. A positive answer then carries no NS set in its authority section,
+and the additional section keeps the addresses of the servers that an answer names. That is the
+policy of this server, so the two answers can agree.
+
+## The two differences allowed
+
+Both differences are choices of this server, each for a text of an RFC, and `compare.py` allows
+each one only in its narrow shape. The report names each question it allowed and why. Any other
+difference fails.
+
+In a referral, with or without aliases in front of it, this server also adds the addresses of a
+server outside the cut that the zone holds as its own data. RFC 1034 section 4.3.2 step 3b asks for
+"whatever addresses are available", and those addresses save a resolver a query. BIND adds the
+glue alone. `compare.py` sets such a record aside where BIND's answer does not carry it and BIND
+answers that same record as data when asked for it, so a wrong address still fails. The report
+says `agree   lab.example.test. A, apart from 2 addresses outside the cut`.
+
+Where the in-domain glue of a referral does not fit, RFC 9471 section 3 says that the server must
+set TC. This server does. BIND puts one address per server, leaves the rest out, and sets no TC.
+`compare.py` allows that where both answers carry the same code and NS set, BIND's answer lacks
+in-domain glue, and the two agree when the question is asked again over TCP. The question
+`www.big A noedns` holds it, with thirteen servers in both families in 512 bytes.
+
+## Why Debian's BIND
+
+The image starts from Debian 13, pulled from the public mirror of Amazon, and installs the `bind9`
+package from the archive of Debian. The image of ISC comes from Docker Hub, which limits the pulls
+of an address, and a shared runner shares its address. The package is BIND 9.20, the version that
+the run prints at the top. BIND 9.18 of Ubuntu 24.04 answers the same:
+`--base public.ecr.aws/docker/library/ubuntu:24.04` runs it.
+
+## Add a case
+
+Add the records to a zone under `zones/`, and the questions to `questions.txt` beside the group they
+belong to. Both servers must read the zone. Run the test, and read every new `DIFFER`. A difference
+is a defect of this server, a defect of the fixture, or a choice of the design. A choice belongs in
+the design file and in this file before `compare.py` allows it.
