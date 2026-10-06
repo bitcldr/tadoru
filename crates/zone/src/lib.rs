@@ -248,6 +248,69 @@ pub enum ZoneError {
         rtype: RecordType,
     },
 
+    /// A cut that no resolver can follow. Each server it names sits below a cut of the zone with
+    /// no address, so a resolver needs the address of a server to ask it for that address. A chain
+    /// of cuts whose servers sit below each other, with no glue, is the same loop (RFC 9471
+    /// section 2.3).
+    #[error(
+        "zone {id} delegates {cut} to servers below its cuts, and none has an address. A \
+         resolver cannot reach them"
+    )]
+    NoGlue { id: ZoneId, cut: Name<'static> },
+
+    /// A record below a DNAME owner, or a zone of the set whose apex is below one. A DNAME maps
+    /// every name below its owner (RFC 6672 section 2.4), so no data exists there.
+    #[error("zone {id} holds a DNAME at {dname}, and {name} is below it")]
+    BelowDname {
+        id: ZoneId,
+        name: Name<'static>,
+        dname: Name<'static>,
+    },
+
+    /// Two DNAME records at one name, so two answers to where the names below it go (RFC 6672
+    /// section 2.4).
+    #[error("zone {id} holds two DNAME records at {name}, and one name maps one way")]
+    TwoDnames { id: ZoneId, name: Name<'static> },
+
+    /// A DNAME and a CNAME at one name (RFC 6672 section 2.4).
+    #[error("zone {id} holds a DNAME and a CNAME at {name}, and a name holds one of them")]
+    DnameAtAlias { id: ZoneId, name: Name<'static> },
+
+    /// A DNAME at a cut. The names below a cut belong to the zone below, so this zone cannot map
+    /// them (RFC 6672 section 2.3).
+    #[error("zone {id} holds a DNAME at {name}, which is a cut")]
+    DnameAtCut { id: ZoneId, name: Name<'static> },
+
+    /// A DNAME at a wildcard owner, which RFC 4592 section 4.4 leaves unspecified.
+    #[error("zone {id} holds a DNAME at the wildcard {name}")]
+    WildcardDname { id: ZoneId, name: Name<'static> },
+
+    /// An NS or a DS record at a wildcard owner. A wildcard cannot be a cut (RFC 4592 section 4.2).
+    #[error("zone {id} holds a {rtype} record at the wildcard {name}, which cannot be a cut")]
+    WildcardCut {
+        id: ZoneId,
+        name: Name<'static>,
+        rtype: RecordType,
+    },
+
+    /// A DS record anywhere but at a cut. The DS set of the apex belongs to the parent zone.
+    #[error("zone {id} holds a DS record at {name}, and a DS record belongs at a cut")]
+    DsPlace { id: ZoneId, name: Name<'static> },
+
+    /// A DS record whose digest has another length than its digest type makes. A resolver that
+    /// validates finds no key that matches it, and the zone below fails for it.
+    #[error(
+        "zone {id} holds a DS record at {name} with a {digest_type} digest of {bytes} bytes, and \
+         that digest is {expected} bytes"
+    )]
+    DsDigestLength {
+        id: ZoneId,
+        name: Name<'static>,
+        digest_type: dns_proto::DigestType,
+        bytes: usize,
+        expected: usize,
+    },
+
     /// Other data at the owner of a CNAME, which RFC 1034 section 3.6.2 forbids.
     #[error("zone {id} holds a {rtype} record at {name}, which is the owner of a CNAME")]
     DataAtAlias {
@@ -352,6 +415,25 @@ pub enum ZoneError {
     /// because the alternative is a private reverse query walking to the root servers in silence.
     #[error("the built-in zone name {apex} did not read, which is a defect in this build")]
     BuiltIn { apex: String },
+}
+
+/// Something in a zone that compiles but that an operator wants to know about.
+///
+/// The zone is served. The caller that reads the zone for an operator logs each warning, because
+/// this crate does no IO.
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+pub enum ZoneWarning {
+    /// A server of a cut that sits inside the cut and has no address in the zone. A resolver
+    /// reaches the cut through its other servers, and never through this one.
+    #[error(
+        "zone {id} delegates {cut} to {server}, which is inside it and has no address. A resolver \
+         cannot reach that server"
+    )]
+    Unreachable {
+        id: ZoneId,
+        cut: Name<'static>,
+        server: Name<'static>,
+    },
 }
 
 /// What the lookup found.
@@ -704,6 +786,14 @@ impl Cut {
     }
 }
 
+/// What [`Zone::compile`] takes out of `names` for the cuts of a zone.
+#[derive(Debug, Default)]
+struct Delegations {
+    cuts: HashMap<Vec<u8>, Cut>,
+    glue: HashMap<Vec<u8>, Arc<[Record<'static>]>>,
+    warnings: Vec<ZoneWarning>,
+}
+
 /// One zone, compiled from its master file, ready to answer.
 ///
 /// Equality is every record of it, because a caller holding two revisions asks whether the zones
@@ -733,6 +823,8 @@ pub struct Zone {
     /// Every glue record of the zone, by [`key_of`] its owner. Each cut shares the glue its NS
     /// set names, and this keeps each record once for [`Zone::holds`].
     glue: HashMap<Vec<u8>, Arc<[Record<'static>]>>,
+    /// What the zone compiled with but an operator wants to know about.
+    warnings: Vec<ZoneWarning>,
     /// What the zone answers below its apex for a name its file does not hold. [`Shape::Written`]
     /// for every zone an operator wrote, and [`served`] sets the other one.
     shape: Shape,
@@ -877,7 +969,69 @@ impl Zone {
             return Err(ZoneError::NoApexNs { id, apex });
         }
 
-        for held in names.values() {
+        // In the order of the keys, so that a file with two mistakes is refused for the same one on
+        // every run.
+        let apex_key = key_of(&apex);
+        let mut order: Vec<(&Vec<u8>, &Held)> = names.iter().collect();
+        order.sort_unstable_by(|left, right| left.0.cmp(right.0));
+        for (key, held) in order {
+            let wildcard = key.starts_with(&[1, b'*']);
+            let dnames = held.of(RecordType::DNAME).len();
+            if dnames > 1 {
+                return Err(ZoneError::TwoDnames {
+                    id,
+                    name: held.name.clone(),
+                });
+            }
+            // Before the check of other data at an alias, which a DNAME also is, so that the
+            // message names the rule that RFC 6672 states.
+            if dnames > 0 && held.alias().is_some() {
+                return Err(ZoneError::DnameAtAlias {
+                    id,
+                    name: held.name.clone(),
+                });
+            }
+            if dnames > 0 && wildcard {
+                return Err(ZoneError::WildcardDname {
+                    id,
+                    name: held.name.clone(),
+                });
+            }
+            // Before the check below DNAME owners, which the glue below the cut also fails.
+            if dnames > 0 && *key != apex_key && !held.of(RecordType::NS).is_empty() {
+                return Err(ZoneError::DnameAtCut {
+                    id,
+                    name: held.name.clone(),
+                });
+            }
+            if wildcard
+                && let Some(record) = held
+                    .records
+                    .iter()
+                    .find(|record| matches!(record.record_type(), RecordType::NS | RecordType::DS))
+            {
+                return Err(ZoneError::WildcardCut {
+                    id,
+                    name: held.name.clone(),
+                    rtype: record.record_type(),
+                });
+            }
+            for record in held.of(RecordType::DS) {
+                let RData::Ds(ds) = &record.rdata else {
+                    continue;
+                };
+                if let Some(expected) = ds.digest_type().digest_len()
+                    && ds.digest().len() != expected
+                {
+                    return Err(ZoneError::DsDigestLength {
+                        id,
+                        name: held.name.clone(),
+                        digest_type: ds.digest_type(),
+                        bytes: ds.digest().len(),
+                        expected,
+                    });
+                }
+            }
             // One name is one alias (RFC 2181 section 10.1). Two CNAME records at it answer a
             // CNAME question with two targets and hand a query one of them, which review
             // found. The records are sorted, so the CNAME run is one slice.
@@ -920,7 +1074,23 @@ impl Zone {
             }
         }
 
-        let (cuts, glue) = Self::cuts(&id, &apex, &mut names)?;
+        Self::check_below_dnames(&id, &apex, &names)?;
+        let Delegations {
+            cuts,
+            glue,
+            warnings,
+        } = Self::cuts(&id, &apex, &mut names)?;
+        // A DS set left in `names` is at no cut, and the apex is none either.
+        let misplaced = names
+            .iter()
+            .filter(|(_, held)| !held.of(RecordType::DS).is_empty())
+            .min_by(|left, right| left.0.cmp(right.0));
+        if let Some((_, held)) = misplaced {
+            return Err(ZoneError::DsPlace {
+                id,
+                name: held.name.clone(),
+            });
+        }
         let dnames = names
             .iter()
             .filter_map(|(key, held)| {
@@ -939,6 +1109,7 @@ impl Zone {
             cuts,
             dnames,
             glue,
+            warnings,
             shape: Shape::Written,
             origin: Origin::Operator,
         };
@@ -952,18 +1123,14 @@ impl Zone {
     /// zone below, so the topmost cut above a name is the one that owns it. At a cut, the NS set
     /// and the DS set go to the [`Cut`]. At or below it, the address records of a server that a
     /// cut of the zone names go to the glue, and anything else is refused.
-    #[allow(clippy::type_complexity)]
+    ///
+    /// A cut that no resolver can reach a server of is refused. A server inside a cut with no
+    /// address, beside a server a resolver can reach, is a warning.
     fn cuts(
         id: &ZoneId,
         apex: &Name<'static>,
         names: &mut HashMap<Vec<u8>, Held>,
-    ) -> Result<
-        (
-            HashMap<Vec<u8>, Cut>,
-            HashMap<Vec<u8>, Arc<[Record<'static>]>>,
-        ),
-        ZoneError,
-    > {
+    ) -> Result<Delegations, ZoneError> {
         let apex_key = key_of(apex);
         let owners: HashMap<Vec<u8>, Name<'static>> = names
             .iter()
@@ -971,7 +1138,7 @@ impl Zone {
             .map(|(key, held)| (key.clone(), held.name.clone()))
             .collect();
         if owners.is_empty() {
-            return Ok((HashMap::new(), HashMap::new()));
+            return Ok(Delegations::default());
         }
         let servers: HashSet<Vec<u8>> = owners
             .keys()
@@ -1038,26 +1205,123 @@ impl Zone {
             .collect();
         // Each cut shares the glue of the servers its NS set names: the servers at or below it,
         // then the servers below another cut. A server the zone holds as data is no glue.
-        for (cut_key, cut) in &mut cuts {
+        //
+        // A server is reachable where it has glue, and where no cut of this zone holds it: the
+        // zone holds its address as data, or another zone does. A server below another cut with
+        // no glue is reachable where that cut is, because the zone below holds its address. A
+        // server below its own cut with no glue is reachable through nothing, and so is a chain of
+        // cuts that only leads back to itself (RFC 9471 section 2.3).
+        let mut reachable: HashSet<Vec<u8>> = HashSet::new();
+        // For each cut, the cuts that reach a server through it.
+        let mut waiting: HashMap<Vec<u8>, Vec<Vec<u8>>> = HashMap::new();
+        let mut unreached: Vec<(Name<'static>, Name<'static>)> = Vec::new();
+        let mut order: Vec<(&Vec<u8>, &mut Cut)> = cuts.iter_mut().collect();
+        order.sort_unstable_by(|left, right| left.0.cmp(right.0));
+        for (cut_key, cut) in order {
             let mut seen: HashSet<Vec<u8>> = HashSet::new();
             for record in &cut.ns {
                 let RData::Ns(server) = &record.rdata else {
                     continue;
                 };
-                let server = key_of(server);
-                let Some(addresses) = glue.get(&server) else {
-                    continue;
-                };
-                if !seen.insert(server.clone()) {
+                let server_key = key_of(server);
+                if !seen.insert(server_key.clone()) {
                     continue;
                 }
-                match topmost_cut(&server, &owners, &apex_key) == Some(cut_key.as_slice()) {
-                    true => cut.in_domain.push(Arc::clone(addresses)),
-                    false => cut.sibling.push(Arc::clone(addresses)),
+                let below = topmost_cut(&server_key, &owners, &apex_key);
+                match (glue.get(&server_key), below) {
+                    (Some(addresses), _) => {
+                        reachable.insert(cut_key.clone());
+                        match below == Some(cut_key.as_slice()) {
+                            true => cut.in_domain.push(Arc::clone(addresses)),
+                            false => cut.sibling.push(Arc::clone(addresses)),
+                        }
+                    }
+                    (None, None) => {
+                        reachable.insert(cut_key.clone());
+                    }
+                    (None, Some(own)) if own == cut_key.as_slice() => {
+                        unreached.push((cut.name.clone(), server.clone().into_owned()));
+                    }
+                    (None, Some(other)) => {
+                        waiting
+                            .entry(other.to_vec())
+                            .or_default()
+                            .push(cut_key.clone());
+                    }
                 }
             }
         }
-        Ok((cuts, glue))
+        let mut queue: Vec<Vec<u8>> = reachable.iter().cloned().collect();
+        while let Some(through) = queue.pop() {
+            for cut in waiting.remove(&through).unwrap_or_default() {
+                if reachable.insert(cut.clone()) {
+                    queue.push(cut);
+                }
+            }
+        }
+        if let Some((_, cut)) = cuts
+            .iter()
+            .filter(|(key, _)| !reachable.contains(*key))
+            .min_by(|left, right| left.0.cmp(right.0))
+        {
+            return Err(ZoneError::NoGlue {
+                id: id.clone(),
+                cut: cut.name.clone(),
+            });
+        }
+        let warnings = unreached
+            .into_iter()
+            .map(|(cut, server)| ZoneWarning::Unreachable {
+                id: id.clone(),
+                cut,
+                server,
+            })
+            .collect();
+        Ok(Delegations {
+            cuts,
+            glue,
+            warnings,
+        })
+    }
+
+    /// Refuse a record below a DNAME owner (RFC 6672 section 2.4). The names below the owner map
+    /// to the target, so no data of this zone exists there. A cut and its glue count as well.
+    fn check_below_dnames(
+        id: &ZoneId,
+        apex: &Name<'static>,
+        names: &HashMap<Vec<u8>, Held>,
+    ) -> Result<(), ZoneError> {
+        let owners: HashMap<&[u8], &Name<'static>> = names
+            .iter()
+            .filter(|(_, held)| !held.of(RecordType::DNAME).is_empty())
+            .map(|(key, held)| (key.as_slice(), &held.name))
+            .collect();
+        if owners.is_empty() {
+            return Ok(());
+        }
+        let apex = key_of(apex).len();
+        // The first in the order of the keys, so the refusal names the same record on every run.
+        let below = names
+            .iter()
+            .filter_map(|(key, held)| {
+                let mut at = strip_label(key);
+                while let Some(candidate) = at.filter(|candidate| candidate.len() >= apex) {
+                    if let Some(dname) = owners.get(candidate) {
+                        return Some((key, &held.name, *dname));
+                    }
+                    at = strip_label(candidate);
+                }
+                None
+            })
+            .min_by(|left, right| left.0.cmp(right.0));
+        match below {
+            Some((_, name, dname)) => Err(ZoneError::BelowDname {
+                id: id.clone(),
+                name: (*name).clone(),
+                dname: (*dname).clone(),
+            }),
+            None => Ok(()),
+        }
     }
 
     /// The names that exist only because something below them does.
@@ -1218,6 +1482,12 @@ impl Zone {
 
     pub fn soa(&self) -> &Soa<'static> {
         &self.soa
+    }
+
+    /// What the zone compiled with but an operator wants to know about. The caller that reads the
+    /// zone for an operator logs them.
+    pub fn warnings(&self) -> &[ZoneWarning] {
+        &self.warnings
     }
 
     /// Who put this zone in the set.
@@ -1566,8 +1836,45 @@ impl Zones {
         }
         zones.extend(adding.into_iter().filter(|zone| !held.contains(&zone.apex)));
         let zones = Self::indexed(zones);
+        zones.check_below_dnames()?;
         zones.check_chains()?;
         Ok(zones)
+    }
+
+    /// Refuse a zone whose apex is below a DNAME owner of another zone of the set. The DNAME maps
+    /// every name below its owner (RFC 6672 section 2.4), so the zone below holds names that do not
+    /// exist. [`Zone::compile`] checks the names of one zone, and this checks the apexes of the rest.
+    fn check_below_dnames(&self) -> Result<(), ZoneError> {
+        // Every DNAME owner of the set, by key. Each apex walks its own ancestors against it, so
+        // the work grows with the zones and the depth of a name, not with the zones times the
+        // owners.
+        let owners: HashMap<&[u8], (&ZoneId, &Name<'static>)> = self
+            .zones
+            .iter()
+            .flat_map(|zone| {
+                zone.dnames
+                    .iter()
+                    .map(move |(key, dname)| (key.as_slice(), (&zone.id, &dname.name)))
+            })
+            .collect();
+        if owners.is_empty() {
+            return Ok(());
+        }
+        for zone in &self.zones {
+            let mut buffer = [0u8; KEY];
+            let mut at = strip_label(key_in(&zone.apex, &mut buffer));
+            while let Some(above) = at {
+                if let Some((id, dname)) = owners.get(above) {
+                    return Err(ZoneError::BelowDname {
+                        id: (*id).clone(),
+                        name: zone.apex.clone(),
+                        dname: (*dname).clone(),
+                    });
+                }
+                at = strip_label(above);
+            }
+        }
+        Ok(())
     }
 
     /// Refuse a chain of aliases that crosses zones and is too long or loops.
@@ -2202,7 +2509,11 @@ ns.iot     IN A  192.168.6.2
 
     #[test]
     fn a_cut_holds_its_ns_set_its_ds_set_and_its_glue() {
-        let ds = record("lab.home.arpa", RecordType::DS, "60485 8 2 0A0B");
+        let ds = record(
+            "lab.home.arpa",
+            RecordType::DS,
+            "60485 8 2 3E8A8FB6A1E2D9F8C9A0B1C2D3E4F5061728394A5B6C7D8E9F00112233445566",
+        );
         let zone = compiled(CUTS, vec![ds.clone()]).expect("a zone with two cuts");
         let lab = &zone.cuts[&key_of(&name("lab.home.arpa"))];
         assert_eq!(lab.name(), &name("lab.home.arpa"));
@@ -2297,6 +2608,203 @@ ns.iot     IN A  192.168.6.2
             zone.look_up(&name("www.lab.home.arpa"), RecordType::TXT),
             Found::Missing
         );
+    }
+
+    /// A SHA-256 digest of the right length, for a DS record that passes.
+    const SHA256: &str = "3E8A8FB6A1E2D9F8C9A0B1C2D3E4F5061728394A5B6C7D8E9F00112233445566";
+
+    fn refusal(lines: &str, extra: Vec<Record<'static>>) -> ZoneError {
+        compiled(lines, extra).expect_err("a zone this test expects refused")
+    }
+
+    #[test]
+    fn a_cut_that_no_resolver_can_follow_is_refused() {
+        let refused = refusal("sub IN NS ns1.sub\nsub IN NS ns2.sub\n", Vec::new());
+        let ZoneError::NoGlue { cut, .. } = &refused else {
+            panic!("{refused}");
+        };
+        assert_eq!(cut, &name("sub.home.arpa"));
+    }
+
+    /// Two cuts whose servers sit below each other, with no glue, are a loop that no resolver
+    /// leaves (RFC 9471 section 2.3). Glue at one end, or a server outside the zone at the end of
+    /// the chain, opens it.
+    #[test]
+    fn a_loop_of_sibling_cuts_without_glue_is_refused() {
+        let loop_of_two = "a IN NS ns.b\nb IN NS ns.a\n";
+        let refused = refusal(loop_of_two, Vec::new());
+        let ZoneError::NoGlue { cut, .. } = &refused else {
+            panic!("{refused}");
+        };
+        assert_eq!(
+            cut,
+            &name("a.home.arpa"),
+            "the first cut in the order of the keys"
+        );
+        // A server inside its own cut does not open the loop either.
+        assert!(matches!(
+            refusal("a IN NS ns.b\na IN NS ns.a\nb IN NS ns.a\n", Vec::new()),
+            ZoneError::NoGlue { .. }
+        ));
+        let zone = compiled(&format!("{loop_of_two}ns.a IN A 192.168.9.1\n"), Vec::new())
+            .expect("glue at one end");
+        assert!(zone.warnings().is_empty());
+        let zone = compiled("a IN NS ns.b\nb IN NS ns.example.org.\n", Vec::new())
+            .expect("a chain that ends outside the zone");
+        assert!(zone.warnings().is_empty());
+    }
+
+    /// A server inside the cut with no address, beside a server outside it, is a warning.
+    #[test]
+    fn a_server_without_glue_beside_a_reachable_one_is_a_warning() {
+        let zone = compiled("sub IN NS ns1.sub\nsub IN NS ns.example.org.\n", Vec::new())
+            .expect("a cut a resolver can follow");
+        assert_eq!(
+            zone.warnings(),
+            [ZoneWarning::Unreachable {
+                id: id("home-arpa"),
+                cut: name("sub.home.arpa"),
+                server: name("ns1.sub.home.arpa"),
+            }]
+        );
+        assert!(home().warnings().is_empty());
+    }
+
+    /// A server named by its own cut gets its glue, at the owner of the cut itself.
+    #[test]
+    fn a_server_at_its_own_cut_gets_its_glue() {
+        let zone = compiled("sub IN NS sub\nsub IN A 192.168.8.2\n", Vec::new())
+            .expect("a cut that is its own server");
+        let cut = &zone.cuts[&key_of(&name("sub.home.arpa"))];
+        assert_eq!(addresses(cut.glue()), ["sub.home.arpa. 192.168.8.2"]);
+        assert!(zone.warnings().is_empty());
+    }
+
+    #[test]
+    fn data_below_a_dname_owner_is_refused() {
+        let dname = || record("old.home.arpa", RecordType::DNAME, "home.example.");
+        for lines in [
+            "x.old IN A 192.168.9.1\n",
+            "x.old IN NS ns.example.org.\n",
+            "a.b.old IN TXT \"x\"\n",
+        ] {
+            let refused = refusal(lines, vec![dname()]);
+            let ZoneError::BelowDname { dname: owner, .. } = &refused else {
+                panic!("{lines}: {refused}");
+            };
+            assert_eq!(owner, &name("old.home.arpa"));
+        }
+        // At the apex, a DNAME maps every name below it, so the names of the zone go.
+        let apex = record("home.arpa", RecordType::DNAME, "home.example.");
+        assert!(matches!(
+            refusal("", vec![apex]),
+            ZoneError::BelowDname { .. }
+        ));
+    }
+
+    #[test]
+    fn a_name_holds_one_dname_and_no_alias_beside_it() {
+        let one = record("old.home.arpa", RecordType::DNAME, "home.example.");
+        let two = record("old.home.arpa", RecordType::DNAME, "home.test.");
+        assert!(matches!(
+            refusal("", vec![one.clone(), two]),
+            ZoneError::TwoDnames { .. }
+        ));
+        assert!(matches!(
+            refusal("old IN CNAME nas\n", vec![one]),
+            ZoneError::DnameAtAlias { .. }
+        ));
+    }
+
+    #[test]
+    fn a_dname_at_a_cut_or_a_wildcard_is_refused() {
+        let at_cut = record("lab.home.arpa", RecordType::DNAME, "home.example.");
+        assert!(matches!(
+            refusal(CUTS, vec![at_cut]),
+            ZoneError::DnameAtCut { .. }
+        ));
+        let wildcard = record("*.w.home.arpa", RecordType::DNAME, "home.example.");
+        assert!(matches!(
+            refusal("", vec![wildcard]),
+            ZoneError::WildcardDname { .. }
+        ));
+    }
+
+    #[test]
+    fn a_wildcard_cannot_be_a_cut() {
+        assert!(matches!(
+            refusal("*.w IN NS ns.example.org.\n", Vec::new()),
+            ZoneError::WildcardCut {
+                rtype: RecordType::NS,
+                ..
+            }
+        ));
+        let ds = record("*.w.home.arpa", RecordType::DS, &format!("1 8 2 {SHA256}"));
+        assert!(matches!(
+            refusal("", vec![ds]),
+            ZoneError::WildcardCut {
+                rtype: RecordType::DS,
+                ..
+            }
+        ));
+    }
+
+    /// A DS set belongs at a cut. At the apex, it belongs to the parent zone.
+    #[test]
+    fn a_ds_record_away_from_a_cut_is_refused() {
+        for owner in ["home.arpa", "nas.home.arpa"] {
+            let ds = record(owner, RecordType::DS, &format!("1 8 2 {SHA256}"));
+            let refused = refusal("", vec![ds]);
+            let ZoneError::DsPlace { name: at, .. } = &refused else {
+                panic!("{owner}: {refused}");
+            };
+            assert_eq!(at, &name(owner));
+        }
+    }
+
+    /// A digest of the wrong length for its type, and an empty one. A type that fixes no length
+    /// takes any digest.
+    #[test]
+    fn a_ds_digest_of_the_wrong_length_is_refused() {
+        for digest in [&SHA256[2..], ""] {
+            let ds = record(
+                "lab.home.arpa",
+                RecordType::DS,
+                format!("1 8 2 {digest}").trim_end(),
+            );
+            let refused = refusal(CUTS, vec![ds]);
+            let ZoneError::DsDigestLength {
+                bytes, expected, ..
+            } = &refused
+            else {
+                panic!("{digest}: {refused}");
+            };
+            assert_eq!((*bytes, *expected), (digest.len() / 2, 32));
+        }
+        let other = record("lab.home.arpa", RecordType::DS, "1 8 200 0A0B");
+        assert!(compiled(CUTS, vec![other]).is_ok());
+    }
+
+    /// One zone cannot see that another has a DNAME above its apex, so the set checks it.
+    #[test]
+    fn a_zone_below_a_dname_of_another_zone_is_refused() {
+        let dname = record("old.home.arpa", RecordType::DNAME, "home.example.");
+        let outer = compiled("", vec![dname]).expect("a zone with a DNAME");
+        let inner = Zone::read(
+            id("inner"),
+            name("x.old.home.arpa"),
+            "$TTL 300\n@ IN SOA ns admin ( 1 3600 600 604800 300 )\n@ IN NS ns.example.org.\n",
+        )
+        .expect("a zone below the owner");
+        let refused = Zones::new(vec![outer, inner], Served::Upstream).expect_err("below a DNAME");
+        let ZoneError::BelowDname {
+            name: at, dname, ..
+        } = &refused
+        else {
+            panic!("{refused}");
+        };
+        assert_eq!(at, &name("x.old.home.arpa"));
+        assert_eq!(dname, &name("old.home.arpa"));
     }
 
     /// `read` refuses an NS below the apex at the same point as phase 04, so a file with an earlier
