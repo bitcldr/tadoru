@@ -154,6 +154,7 @@ fn recased(rdata: &RData<'_>, case: fn(&u8) -> u8) -> Option<RData<'static>> {
         | RData::Nsec3(_)
         | RData::Nsec3Param(_)
         | RData::Dhcid(_)
-        | RData::Hinfo(_) => rdata.clone().into_owned(),
+        | RData::Hinfo(_)
+        | RData::Apl(_) => rdata.clone().into_owned(),
     })
 }

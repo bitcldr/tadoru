@@ -24,7 +24,7 @@ use dns_proto::{Class, Name, RData, Record, RecordType, Ttl};
 /// another type is refused rather than read as opaque data, so nobody discovers the gap from a
 /// missing answer (`04-blocking-and-first-deploy/10-local-zone-lite.md`). TXT is in the list rather
 /// than beside it, so the reader and `manual/zones.md` read one list.
-const HELD: [RecordType; 15] = [
+const HELD: [RecordType; 16] = [
     RecordType::SOA,
     RecordType::NS,
     RecordType::DS,
@@ -39,6 +39,7 @@ const HELD: [RecordType; 15] = [
     RecordType::HINFO,
     RecordType::RP,
     RecordType::NAPTR,
+    RecordType::APL,
     RecordType::DHCID,
 ];
 
@@ -123,6 +124,8 @@ pub enum Problem {
     RdataTooLong { bytes: usize, limit: usize },
     /// Text that is not strict base64.
     BadBase64 { word: String },
+    /// A word of an APL record that is not `[!]family:address/prefix`.
+    BadAplItem { word: String },
     /// A record that breaks a rule of its type, in either form.
     BreaksRule {
         rtype: RecordType,
@@ -202,6 +205,10 @@ impl core::fmt::Display for Problem {
                 )
             }
             Self::BadBase64 { word } => write!(out, "{word} is not bytes in base64"),
+            Self::BadAplItem { word } => write!(
+                out,
+                "{word} is not an APL item, which reads [!]family:address/prefix"
+            ),
             Self::BreaksRule { rtype, rule } => {
                 write!(out, "a {rtype} record breaks a rule of its type: {rule}")
             }
@@ -247,6 +254,7 @@ impl From<TextError> for Problem {
             TextError::NotItsType { rtype, problem } => Self::NotItsType { rtype, problem },
             TextError::BadBase64 { word } => Self::BadBase64 { word },
             TextError::BreaksRule { rtype, rule } => Self::BreaksRule { rtype, rule },
+            TextError::BadAplItem { word } => Self::BadAplItem { word },
         }
     }
 }
@@ -1494,6 +1502,10 @@ mod tests {
                 mailbox: odd.clone(),
                 text: Name::root(),
             }),
+            RData::Apl(dns_proto::Apl::new(vec![
+                dns_proto::AplItem::new(1, 21, true, vec![192, 168, 32]).unwrap(),
+                dns_proto::AplItem::new(2, 32, false, vec![0x20, 0x01, 0x0d, 0xb8]).unwrap(),
+            ])),
             RData::Naptr(
                 dns_proto::Naptr::new(
                     100,

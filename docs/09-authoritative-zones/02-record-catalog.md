@@ -277,7 +277,11 @@ dropped the same way.
       and the generic form, through `RData::from_text` and `TextError::BreaksRule`, and not on the
       wire, so a record from upstream that breaks one still reads. RFC 3403 gains its row, `done`,
       and RFC 2915 reads as replaced.
-- [ ] APL.
+- [x] APL. `Apl` and `AplItem` in `catalog.rs`. The rules of RFC 3123 section 4 hold in both
+      text forms through `TextError::BreaksRule`: family 1 or 2, a prefix within the bits of the
+      address, no bits past the prefix, and no trailing zero octet in the address part. An item
+      from upstream that breaks one still reads, and writes the generic form, because its text
+      form would read back as another network. RFC 3123 reads `done` in the RFC index.
 - [ ] CAA.
 - [ ] TLSA, with the names of RFC 7218 and the length of each matching type.
 - [ ] SSHFP, with the length of each fingerprint type.
@@ -300,7 +304,7 @@ dropped the same way.
 - [ ] The fuzz target `rdata_parse` reads every new type, and a new target `rdata_text` holds
       `from_text` to a round trip through the wire form.
 - [ ] `manual/zones.md`: the types and the generic form, held by its test to the two lists.
-- [ ] `docs/00-project/03-rfc-index.md`: RFC 3123,
+- [ ] `docs/00-project/03-rfc-index.md`:
       RFC 4255, RFC 6594, RFC 6698, RFC 7218, RFC 7479, RFC 7553, RFC 8659, RFC 8709 and
       RFC 9460. RFC 6844 is marked as replaced.
       `manual/rfcs.md` gets the same change for the operator.

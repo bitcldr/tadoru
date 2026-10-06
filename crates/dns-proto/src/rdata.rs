@@ -18,7 +18,7 @@ use core::ops::Range;
 use std::borrow::Cow;
 use std::net::{Ipv4Addr, Ipv6Addr};
 
-use crate::catalog::{Dhcid, Hinfo, Naptr, Rp};
+use crate::catalog::{Apl, AplItem, Dhcid, Hinfo, Naptr, Rp};
 use crate::compress::NameOffsets;
 use crate::dnssec::{Algorithm, DigestType, Dnskey, DnskeyFlags, Ds, Rrsig};
 use crate::name::label_kind;
@@ -94,6 +94,8 @@ pub enum RData<'a> {
     Rp(Rp<'a>),
     /// A rewrite rule of a Dynamic Delegation Discovery System (RFC 3403 section 4.1).
     Naptr(Naptr<'a>),
+    /// A list of address prefixes (RFC 3123).
+    Apl(Apl),
     /// Any type we do not parse. OPT is *not* among them. It is refused at every
     /// construction point, because it is message metadata and not record data.
     /// `Message` routes it to `Edns` instead.
@@ -261,6 +263,7 @@ pub(crate) const fn is_typed(rtype: RecordType) -> bool {
             | RecordType::HINFO
             | RecordType::RP
             | RecordType::NAPTR
+            | RecordType::APL
     ) || is_mail_name(rtype)
 }
 
@@ -434,6 +437,10 @@ impl fmt::Display for RData<'_> {
             Self::Hinfo(hinfo) => write!(f, "{hinfo}"),
             Self::Rp(rp) => write!(f, "{rp}"),
             Self::Naptr(naptr) => write!(f, "{naptr}"),
+            // An item that breaks a rule has no text form that reads back, so the record writes
+            // the generic form, which carries it.
+            Self::Apl(apl) if !apl.has_text_form() => write_generic(f, self),
+            Self::Apl(apl) => apl.write_text(f),
             Self::Unknown(unknown) => write_hex_generic(f, unknown.data()),
         }
     }
@@ -682,6 +689,22 @@ impl<'a> RData<'a> {
             // The data alone, of any length, which a DNS server treats as opaque (RFC 4701
             // section 3.1).
             RecordType::DHCID => Self::Dhcid(Dhcid::new(reader.rest())),
+            // Zero or more items, each a family, a prefix, the negation bit with the length of
+            // the address part, and the address part (RFC 3123 section 4). The rules on what an
+            // item holds are the zone's to hold.
+            RecordType::APL => {
+                let mut items = Vec::new();
+                while reader.remaining() > 0 {
+                    let family = reader.u16()?;
+                    let [prefix, bits] = reader.array::<2>()?;
+                    let address = reader.take(usize::from(bits & 0x7F))?.to_vec();
+                    // The length is seven bits, so the part fits `AplItem::MAX_ADDRESS`.
+                    if let Some(item) = AplItem::new(family, prefix, bits & 0x80 != 0, address) {
+                        items.push(item);
+                    }
+                }
+                Self::Apl(Apl::new(items))
+            }
             // Two character strings, which fill the payload.
             RecordType::HINFO => {
                 let cpu = reader.character_string()?;
@@ -765,6 +788,7 @@ impl<'a> RData<'a> {
             Self::Dhcid(dhcid) => dhcid.data().len(),
             Self::Hinfo(hinfo) => hinfo.cpu().len() + hinfo.os().len(),
             Self::Rp(rp) => rp.mailbox.wire_len() + rp.text.wire_len(),
+            Self::Apl(apl) => apl.len(),
             Self::Naptr(naptr) => {
                 naptr.flags().len()
                     + naptr.services().len()
@@ -822,6 +846,7 @@ impl<'a> RData<'a> {
             Self::Hinfo(hinfo) => RData::Hinfo(hinfo.into_owned()),
             Self::Rp(rp) => RData::Rp(rp.into_owned()),
             Self::Naptr(naptr) => RData::Naptr(naptr.into_owned()),
+            Self::Apl(apl) => RData::Apl(apl),
             Self::Unknown(unknown) => RData::Unknown(unknown.into_owned()),
         }
     }
@@ -851,6 +876,7 @@ impl<'a> RData<'a> {
             Self::Hinfo(_) => RecordType::HINFO,
             Self::Rp(_) => RecordType::RP,
             Self::Naptr(_) => RecordType::NAPTR,
+            Self::Apl(_) => RecordType::APL,
             Self::Unknown(unknown) => unknown.record_type(),
         }
     }
@@ -939,6 +965,7 @@ impl<'a> RData<'a> {
                 rp.text.write(out);
             }
             Self::Naptr(naptr) => naptr.write(out, |name, out| name.write(out)),
+            Self::Apl(apl) => apl.write(out),
             Self::Unknown(unknown) => out.extend_from_slice(unknown.data()),
         }
     }
@@ -1089,7 +1116,7 @@ impl<'a> Reader<'a> {
         })
     }
 
-    fn remaining(&self) -> usize {
+    pub(crate) fn remaining(&self) -> usize {
         self.end - self.pos
     }
 
@@ -1258,6 +1285,32 @@ mod tests {
         let mut out = Vec::new();
         parsed.write(&mut out);
         assert_eq!(out, b"\x01x\x07example\x00\x05admin\x07example\x00");
+    }
+
+    /// An APL reads item by item, and an item from upstream that breaks a rule of its type still
+    /// reads and goes back out as it came. A length past the payload is refused.
+    #[test]
+    fn an_apl_reads_item_by_item() {
+        let payload = [
+            0, 1, 21, 3, 192, 168, 32, 0, 1, 28, 0x84, 192, 168, 38, 0, 0, 3, 8, 1, 1,
+        ];
+        let parsed = RData::parse(&payload, RecordType::APL, 0..payload.len()).unwrap();
+        let RData::Apl(apl) = &parsed else {
+            panic!("{parsed:?}");
+        };
+        assert_eq!(apl.items().len(), 3);
+        assert!(apl.items()[1].negated());
+        assert_eq!(apl.items()[2].family(), 3);
+        let mut out = Vec::new();
+        parsed.write(&mut out);
+        assert_eq!(out, payload);
+
+        let short = [0, 1, 21, 3, 192, 168];
+        assert!(RData::parse(&short, RecordType::APL, 0..short.len()).is_err());
+        assert_eq!(
+            RData::parse(&[], RecordType::APL, 0..0).unwrap(),
+            RData::Apl(Apl::default())
+        );
     }
 
     /// A DHCID of any length is a DHCID, the empty one included, because a DNS server treats the
@@ -2153,12 +2206,13 @@ mod tests {
             RData::Hinfo(_) => 19,
             RData::Rp(_) => 20,
             RData::Naptr(_) => 21,
-            RData::Unknown(_) => 22,
+            RData::Apl(_) => 22,
+            RData::Unknown(_) => 23,
         }
     }
 
     /// How many variants `variant` names.
-    const VARIANTS: usize = 23;
+    const VARIANTS: usize = 24;
 
     /// Each typed payload writes its master file form, and a type this crate does not parse
     /// writes the generic form of RFC 3597 section 5. Every variant of `RData` has a case, which
@@ -2263,6 +2317,18 @@ mod tests {
                     .unwrap(),
                 ),
                 r#"100 10 "S" "SIP+D2U" "" _sip._udp.example."#,
+            ),
+            (
+                RData::Apl(Apl::new(vec![
+                    AplItem::new(1, 21, false, vec![192, 168, 32]).unwrap(),
+                    AplItem::new(2, 8, true, vec![0xFF]).unwrap(),
+                ])),
+                "1:192.168.32.0/21 !2:ff00::/8",
+            ),
+            // An item that breaks a rule of its type has no text form, so the generic form.
+            (
+                RData::Apl(Apl::new(vec![AplItem::new(3, 8, false, vec![1]).unwrap()])),
+                r"\# 5 0003080101",
             ),
             (
                 RData::Ds(Ds::new(
