@@ -211,7 +211,7 @@ Two more need the zones beside the file, so they come from `tadoru config valida
 file named, and from any change you apply:
 
 ```
-tadoru: ./data/config/server.toml, setting forward[0].suffix: is inside the zone home, whose name is home.arpa. A zone holds every name below its own name, and this build cannot hand part of one to somebody else
+tadoru: ./data/config/server.toml, setting forward[0].suffix: is inside the zone home, whose name is home.arpa. The zone answers that name itself, so a forward for it is a second answer
 ```
 
 A zone of yours answers every name below its own name, so a forward for one of those names has

@@ -1531,11 +1531,11 @@ impl Zone {
         if self.dnames.is_empty() || !name.is_subdomain_of(&self.apex) {
             return None;
         }
-        let mut buffer = [0u8; KEY];
-        let key = key_in(name, &mut buffer);
-        if self.cut_at_or_above(key).is_some() {
+        if self.cut_at_or_above(name).is_some() {
             return None;
         }
+        let mut buffer = [0u8; KEY];
+        let key = key_in(name, &mut buffer);
         let apex = key_in(&self.apex, &mut [0; KEY]).len();
         let mut at = Some(key);
         while let Some(candidate) = at.filter(|candidate| candidate.len() >= apex) {
@@ -1590,7 +1590,7 @@ impl Zone {
     /// A name at or below a cut is not data of this zone, so the chain leaves the zone there. A
     /// wildcard above the cut never covers it.
     fn chain_alias(&self, name: &Name<'_>) -> Option<&Record<'static>> {
-        if self.cut_at_or_above(key_in(name, &mut [0; KEY])).is_some() {
+        if self.cut_at_or_above(name).is_some() {
             return None;
         }
         if let Some(held) = self.held(name) {
@@ -1605,13 +1605,15 @@ impl Zone {
         }
     }
 
-    /// The cut at `key` or the closest one above it, up to the apex.
-    fn cut_at_or_above(&self, key: &[u8]) -> Option<&Cut> {
+    /// The cut at `name` or the closest one above it, up to the apex. A name at or below a cut is
+    /// not data of this zone.
+    pub fn cut_at_or_above(&self, name: &Name<'_>) -> Option<&Cut> {
         if self.cuts.is_empty() {
             return None;
         }
         let apex = key_in(&self.apex, &mut [0; KEY]).len();
-        let mut at = Some(key);
+        let mut buffer = [0u8; KEY];
+        let mut at = Some(key_in(name, &mut buffer));
         while let Some(candidate) = at.filter(|candidate| candidate.len() > apex) {
             if let Some(cut) = self.cuts.get(candidate) {
                 return Some(cut);
