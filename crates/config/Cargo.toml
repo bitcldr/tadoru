@@ -50,8 +50,8 @@ tokio = { workspace = true, features = ["macros", "rt"] }
 # For the test that holds `manual/configuration.md` to the settings these types carry.
 # Serializing a default is the way to enumerate the fields without a macro of our own.
 serde_json.workspace = true
-# Zones with cuts, which `Zone::read` refuses until the referral task lifts the guard.
-zone = { workspace = true, features = ["test-cuts"] }
+# The test that holds a zone warning to the log captures the log.
+tracing-subscriber.workspace = true
 
 [lints]
 workspace = true

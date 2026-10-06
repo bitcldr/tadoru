@@ -803,7 +803,7 @@ mod tests {
                     ns IN A 192.0.2.1\nwww IN A 192.0.2.2\n\
                     corp IN NS dc1.corp\ndc1.corp IN A 192.168.1.10\n\
                     lab.sub IN NS ns.other.test.\n";
-        let one = zone::Zone::read_with_cuts(id, name, text).expect("the zone this test wrote");
+        let one = zone::Zone::read(id, name, text).expect("the zone this test wrote");
         Zones::new(vec![one], zone::Served::Locally).expect("one zone and the built-in ones")
     }
 
