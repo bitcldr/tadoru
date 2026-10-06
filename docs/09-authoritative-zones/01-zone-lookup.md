@@ -188,6 +188,9 @@ pub enum Found<'a> {
 }
 ```
 
+Until the tasks that answer them land, `answer_in_zone` answers the three with SERVFAIL, and
+`LeadsTo::of` reads them as inside. No zone that `Zone::read` takes yields them before then.
+
 `Cut` is public, with private fields, and the accessors `ns()`, `glue()` and `sibling_glue()`. The pipeline builds the
 referral from them.
 
@@ -203,7 +206,8 @@ the shortest suffix after the apex. The walk stops at the first cut or DNAME own
 - A DNAME owner above the question name answers `Found::Rewritten` or `Found::TooLong`.
 - A DS question at a cut answers from `Cut::ds`, or `Found::NoData`.
 
-A zone with no cut and no DNAME skips the walk, which is a flag on `Zone`. Phase 04 measured the
+A zone with no cut and no DNAME skips the walk. The flag is the two maps of `Zone`, `cuts` and
+`dnames`, which are empty there. Phase 04 measured the
 lookup of a plain name at 83 ns through the map from apex to zone. The walk must not tax the zones
 that do not need it. A benchmark beside `crates/zone/benches/covering.rs` holds the cost of a zone
 with cuts.
@@ -382,8 +386,8 @@ That fits a Raspberry Pi 4 with room for the cache. The text of the files is bou
       of a DNAME loop comes with the DNAME chain check. `manual/zones.md` names them with the task
       that lets `Zone::read` take them.
 - [x] The DNAME chain check, with a loop through two owners refused.
-- [ ] The walk from the apex down, behind the flag for zones with no cut and no DNAME.
-- [ ] `Found::Referral`, `Found::Rewritten` and `Found::TooLong`.
+- [x] The walk from the apex down, behind the flag for zones with no cut and no DNAME.
+- [x] `Found::Referral`, `Found::Rewritten` and `Found::TooLong`.
 - [ ] `Answer::referral` with AA clear and the required glue marked, and TC from the truncating writer
       where required glue does not fit.
 - [ ] The truncating writer (`write_within` in `crates/dns-proto/src/message.rs`) drops an optional

@@ -3026,6 +3026,15 @@ impl DnsService {
                         }
                     }
                 }
+                // A cut and a DNAME. `Zone::read` refuses both until the tasks of
+                // `09-authoritative-zones/01-zone-lookup.md` that answer them, the referral and
+                // the DNAME in this walk, so no published zone answers this way yet. SERVFAIL
+                // rather than a wrong answer, should one do so before then.
+                zone::Found::Referral(_)
+                | zone::Found::Rewritten { .. }
+                | zone::Found::TooLong(_) => {
+                    return Answer::code(Rcode::SERVFAIL);
+                }
             }
         }
         // A chain longer than the budget, which a checked revision does not hold. SERVFAIL says
@@ -6709,6 +6718,12 @@ impl LeadsTo {
                 _ => Self::Inside,
             },
             zone::Found::NoData | zone::Found::Missing => Self::Outside,
+            // A cut and a DNAME, which no published zone holds until the task of the rebinding
+            // check in `09-authoritative-zones/01-zone-lookup.md`. Refusing is the safe answer
+            // until that task reads them.
+            zone::Found::Referral(_) | zone::Found::Rewritten { .. } | zone::Found::TooLong(_) => {
+                Self::Inside
+            }
         }
     }
 
