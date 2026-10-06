@@ -20,8 +20,8 @@ house.
 ## Why
 
 The first exit criterion of the phase is a real public domain, served by this server, with the right
-SOA, NS and glue. A domain with a delegated subdomain cannot be served today, because the reader
-refuses an NS record below the apex. A resolver on the internet asks this server for names in the
+SOA, NS and glue. Before this feature, a domain with a delegated subdomain could not be served,
+because the reader refused an NS record below the apex. A resolver on the internet asks this server for names in the
 subdomain, and it needs a referral to move on. NODATA or an answer from the wrong zone breaks the
 subdomain for the whole internet.
 
@@ -165,9 +165,12 @@ at a cut other than the NS set, the DS set and glue is `DataAtCut`. A record bel
 glue is `BelowCut`. `compile` refuses both as it builds the cuts, because the cut has no place for
 that data.
 
-`Zone::read` refuses an NS record below the apex, with `NsBelowApex`, until the lookup answers a name
-below a cut with a referral. `compile` builds the cuts already, and the tests build them through it.
-The master file reader does not take DNAME and DS yet either, so the tests build those records.
+`Zone::read` builds a cut from an NS set below the apex. Phase 04 refused that NS set with
+`NsBelowApex`, and the refusal stayed until the lookup answered a name below a cut for every client.
+Until then, the tests of other crates built cuts through a feature of `zone` for tests. The master
+file reader takes DNAME and DS as well, so a zone file writes the records of this feature.
+`Zone::read_with` stays behind the feature `test-records`, for a type that the reader does not take
+yet, such as MX.
 
 The names above a cut are another matter. The owner of a cut, of a DNAME and of an ANAME alone
 (`03-aname.md`) each exist. So `empty_names` walks up from them as it walks up from the owners in
@@ -224,8 +227,7 @@ with cuts.
 ### What the reader refuses
 
 `Zone::compile` gains these refusals. Each names the zone and the name, and the manual page lists
-them. `Zone::read` keeps `ZoneError::NsBelowApex` until the task that lets it take a cut, so until
-then these refusals run on the records that the tests compile:
+them:
 
 | Refusal            | When                                                                       |
 | ------------------ | -------------------------------------------------------------------------- |
@@ -414,7 +416,7 @@ That fits a Raspberry Pi 4 with room for the cache. The text of the files is bou
 - [x] The route below a cut in the `Found::Referral` arm, with the two steps above, for the question
       name and for an alias target.
 - [x] A referral after an alias keeps the aliases in the answer section with AA set.
-- [ ] `Zone::read` takes a cut, and the master file reader takes DNAME and DS. The section on refusals
+- [x] `Zone::read` takes a cut, and the master file reader takes DNAME and DS. The section on refusals
       of `manual/zones.md` names each refusal of this file, and the section on what the server does
       not do drops delegation. `config` logs each `ZoneWarning`, which this task can test.
       `manual/configuration.md`, the comment of `[[forward]]` in `crates/config/src/defaults.rs`
@@ -433,7 +435,9 @@ That fits a Raspberry Pi 4 with room for the cache. The text of the files is bou
 - [ ] The new limits, the budget across zones, and `manual/zones.md`.
 - [ ] A benchmark of the lookup in a zone with cuts, recorded in `docs/99-reference/benchmarks.md`.
 - [ ] The fuzz target `zone_read` builds zones with cuts and DNAME owners, and asserts that a name
-      below a cut never answers data.
+      below a cut never answers data. The task that lets `Zone::read` take a cut added the
+      checks of a name at and below a cut and below a DNAME owner, because the target failed on a
+      cut without them. The seeds with cuts and DNAME owners are what is left.
 - [ ] A differential test against BIND: the same zone files in `named` and in this server, the same
       list of questions, and the sections compared without their order. `named.conf` sets
       `recursion no;` and `minimal-responses no-auth;`, the policy of this server: no NS set beside a

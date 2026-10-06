@@ -76,17 +76,19 @@ string. Parentheses join a record across lines, which is what the SOA above uses
 
 ## The types you can write
 
-Seven: SOA, NS, A, AAAA, CNAME, PTR and TXT.
+Nine: SOA, NS, DS, A, AAAA, CNAME, DNAME, PTR and TXT.
 
-| Type  | Holds                                  | Example data                                               |
-| ----- | -------------------------------------- | ---------------------------------------------------------- |
-| SOA   | What the zone is, at the apex          | `ns.home.arpa. admin.home.arpa. ( 1 3600 600 604800 300 )` |
-| NS    | The name server, at the apex           | `ns.home.arpa.`                                            |
-| A     | An IPv4 address                        | `192.168.1.10`                                             |
-| AAAA  | An IPv6 address                        | `2001:db8::10`                                             |
-| CNAME | Another name this name is an alias for | `nas`                                                      |
-| PTR   | A name, for a reverse lookup           | `nas.home.arpa.`                                           |
-| TXT   | One or more strings                    | `"v=spf1 -all"`                                            |
+| Type  | Holds                                         | Example data                                               |
+| ----- | --------------------------------------------- | ---------------------------------------------------------- |
+| SOA   | What the zone is, at the apex                 | `ns.home.arpa. admin.home.arpa. ( 1 3600 600 604800 300 )` |
+| NS    | A name server, at the apex or at a delegation | `ns.home.arpa.`                                            |
+| DS    | The key of a delegated zone, at a delegation  | `12345 13 2 3E8A...5566`, with the whole digest            |
+| A     | An IPv4 address                               | `192.168.1.10`                                             |
+| AAAA  | An IPv6 address                               | `2001:db8::10`                                             |
+| CNAME | Another name this name is an alias for        | `nas`                                                      |
+| DNAME | Another name that the names below this one map to | `home.arpa.`                                           |
+| PTR   | A name, for a reverse lookup                  | `nas.home.arpa.`                                           |
+| TXT   | One or more strings                           | `"v=spf1 -all"`                                            |
 
 The SOA numbers are the serial, the refresh, the retry, the expiry, and the minimum, in that
 order. Nothing transfers a zone in this build, so the refresh, the retry and the expiry change
@@ -174,6 +176,54 @@ so is a chain that arrives back where it started. The count crosses zones, so fi
 zone and four in another are nine. A chain that leaves your zones is not counted here. The
 answer to that part comes from the upstream in one message, whatever length it is.
 
+## Handing a name to another server
+
+An NS record below the apex hands that name, and every name below it, to other servers. That point
+is a delegation. This zone then answers for those names only with where to ask.
+
+```
+lab        IN NS   ns.lab
+lab        IN NS   ns.home.arpa.
+ns.lab     IN A    192.168.5.2
+lab        IN DS   12345 13 2 3E8A8FB6A1E2D9F8C9A0B1C2D3E4F5061728394A5B6C7D8E9F00112233445566
+```
+
+A client that asks for no recursion gets a referral for a name at or below `lab.home.arpa`. The
+referral holds the NS records in the authority section and the addresses of those servers in the
+additional section. The AA bit is clear, because the answer is not this zone's own data. A DS
+question for `lab.home.arpa` is the one exception: the DS set is data of this zone, and the answer
+holds it with the AA bit set.
+
+A client on the recursion list that sets the recursion bit gets the answer instead, the way it gets
+the answer for a name of no zone. A `[[forward]]` at or below the delegation sends the question to
+its own destination, and so does one above the whole zone, such as `in-addr.arpa` above a zone for
+`168.192.in-addr.arpa`. A forward inside the zone but above the delegation is refused, because the
+zone answers those names. Without one, the question goes to the forwarders, or to the walk
+from the root. The forwarders and the root cannot see a server inside your network. So a
+delegation to such a server needs a `[[forward]]` for its name, or the clients that ask with
+recursion get no answer. [Configuration](configuration.md) has the forward.
+
+A server whose name is inside the delegation needs an address in this zone, such as `ns.lab`
+above. A resolver needs that address before it can ask the server anything. The address of such
+a server is the only record that can sit below the delegation. A DS record can sit at the
+delegation, beside the NS records, and nowhere else. This server does not sign its zones, so a DS
+record here tells a validating resolver nothing about this zone.
+
+## Mapping a subtree
+
+A DNAME record maps every name below its owner onto the same names below another name. The owner
+itself keeps its own records.
+
+```
+old     IN DNAME home.arpa.
+```
+
+A query for `nas.old.home.arpa` answers the DNAME, an alias from `nas.old.home.arpa` to
+`nas.home.arpa`, and the address of `nas.home.arpa`. The alias carries the lifetime of the DNAME. A
+name below the owner can hold no record of its own, because the mapping answers for all of them.
+A mapping that makes a name longer than 255 bytes answers YXDOMAIN, which says that the name
+cannot exist. Each DNAME counts as one link of the chain of 8 aliases.
+
 ## `home.arpa` is the name to use
 
 [RFC 8375](https://datatracker.ietf.org/doc/html/rfc8375) reserves `home.arpa` for exactly
@@ -234,8 +284,6 @@ name gives the zone its answer back.
 - No secondary zones. `kind` takes `primary` only, so every record is here.
 - No dynamic updates. A record arrives by an edit to the file.
 - No DNSSEC. A zone is not signed, and nothing sets the AD bit.
-- No delegation. An NS record below the apex is a refused revision, because answering one
-  needs a referral this build does not send.
 - Nothing acts on the serial. This server reads it and sends it in a negative answer, and no
   other behavior depends on the number.
 
@@ -263,8 +311,24 @@ The message names the zone. It names the line as well where the fault is on one 
 number of any limit the zone passed.
 
 The apex needs a SOA record and an NS record. Two SOA records, or a SOA anywhere but the apex,
-is refused. A record for a name outside the zone is refused. An NS record below the apex is
-refused.
+is refused. A record for a name outside the zone is refused.
+
+A delegation and a DNAME have rules of their own, and each mistake is a refused revision:
+
+- A record at a delegation other than its NS records, its DS records, and the address of a server
+  that a delegation names.
+- A record below a delegation other than the address of a server that a delegation names.
+- A delegation whose servers all sit below delegations of the zone with no address. No resolver
+  can reach one of them. A delegation that has such a server beside one a resolver can reach is
+  served, and the log names the server without an address.
+- A DS record anywhere but at a delegation, and a DS record whose digest has another length than
+  its digest type makes.
+- An NS record or a DS record at a wildcard name, because a wildcard cannot be a delegation.
+- Two DNAME records at one name, a DNAME beside a CNAME, a DNAME at a delegation, and a DNAME at
+  a wildcard name.
+- A record below the owner of a DNAME, and a zone whose name is below the owner of a DNAME in
+  another zone.
+- DNAME records that map back to a name they already mapped, in one zone or across zones.
 
 One name is one alias, so two CNAME records at one name are refused. Other data at the owner
 of a CNAME is refused as well, because a name is an alias or it is data. Records of one name

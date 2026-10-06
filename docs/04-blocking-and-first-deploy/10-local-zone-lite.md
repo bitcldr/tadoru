@@ -192,7 +192,8 @@ answer.
 An NS record is accepted at the apex and refused anywhere else. An NS below the apex is a
 delegation, and answering one means a referral with glue, which is phase 09's work. Review
 found the first draft parsing NS records into a type that cannot express a delegation.
-Such a build answers a delegation as ordinary data.
+Such a build answers a delegation as ordinary data. Phase 09 lifts this refusal: an NS set below
+the apex is a cut (`09-authoritative-zones/01-zone-lookup.md`).
 
 ### What names a zone
 

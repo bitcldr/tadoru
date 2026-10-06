@@ -80,9 +80,7 @@ at or above its suffix. A zone holds every name below its apex until a cut deleg
 second answer for names the zone already answers. With an NS set at `iot.home.arpa` in the zone, the
 names below it belong to the child, and the forwarder is accepted. `no_forward_lands_in_a_zone` in
 `crates/config/src/cross_file.rs` asks `Zone::cut_at_or_above`. Phase 04 had no cuts, so this
-paragraph refused every such forwarder until phase 09. `Zone::read` still refuses an NS set below
-the apex until the task of `09-authoritative-zones/01-zone-lookup.md` that lets it take a cut. Until
-then, no zone of an operator holds a cut, and the forwarder stays refused.
+paragraph refused every such forwarder until phase 09.
 
 A forwarded query keeps the rules an ordinary one keeps. The recursion list of
 `11-first-deploy-safety.md` applies, because asking a router on somebody's behalf is still work done

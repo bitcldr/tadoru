@@ -871,6 +871,8 @@ const SERVER: &str = r#"#: server.toml - how this server resolves.
 #: A forward beats a reverse zone this server answers itself, which is the point
 #: of it. A zone of your own beats a forward. A zone holds every name below its
 #: name, so a forward for a zone of yours, or for a name inside one, is refused.
+#: A forward at or below a delegation of the zone, an NS record below its apex,
+#: is allowed, and a delegation to a server inside your network needs one.
 #:
 #: A destination goes through the same checks as an entry in forwarders above: no
 #: wildcard address, no port of zero, and not an address this machine listens on.

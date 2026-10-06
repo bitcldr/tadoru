@@ -837,7 +837,11 @@ one out to default to 53, the same as `forwarders`.
 
 A forward beats a reverse name this server answers itself, which is the point of it. A zone
 of your own beats a forward. A zone holds every name below its own name, so a forward for a
-zone of yours, or for a name inside one, is refused.
+zone of yours, or for a name inside one, is refused. A delegation in the zone is the exception,
+because it hands the names at and below it to another server. A forward at or below a delegation
+is allowed, and it answers the clients that ask with recursion. A delegation to a server inside
+your network needs one, because the forwarders cannot see that server.
+[Local Zones](zones.md) has the delegation.
 
 `rebind_protection` on a forward is the setting of that name, for one suffix. Your router
 answers private addresses for the names it handed out. That setting refuses exactly those, so
