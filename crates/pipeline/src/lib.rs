@@ -976,6 +976,28 @@ impl Policy {
             .zones
             .covering_in(name, zone::Origin::Operator)
         {
+            // DS is data of the parent zone (RFC 4035 section 5). A DS question for the apex of a
+            // zone this server holds goes to the zone above it, where this server holds that zone
+            // too and it holds a cut at the apex. Without a cut, the apex is no name of the zone
+            // above at all, which answers NXDOMAIN, and a resolver that follows RFC 8020 then
+            // denies the whole child. So the child answers its own DS question with NODATA, as in
+            // phase 04.
+            //
+            // The zones above are walked up to the first that holds the cut, because a zone of this
+            // server can sit between the child and the zone that delegates it. Found by review.
+            if question.qtype == RecordType::DS && zone.apex() == name {
+                let mut above = name.parent();
+                while let Some(at) = above {
+                    let Some(holder) = self.settings.zones.covering_in(&at, zone::Origin::Operator)
+                    else {
+                        break;
+                    };
+                    if holder.cut_at(name).is_some() {
+                        return Route::Zone(holder);
+                    }
+                    above = holder.apex().parent();
+                }
+            }
             return Route::Zone(zone);
         }
         if let Some((_, forwarder)) = self.forward_for(name) {
@@ -8470,6 +8492,109 @@ mod tests {
                 "ns.example.test. 192.168.1.1"
             ]
         );
+    }
+
+    /// A DS question at a cut answers from the zone above it, which holds the DS set of the cut,
+    /// with AA set (RFC 4035 section 5). This one holds none, so the answer is NODATA with the SOA
+    /// of the parent. Where this server holds the child zone too, the DS question for its apex goes
+    /// to the parent as well.
+    #[tokio::test]
+    async fn a_ds_question_at_a_cut_is_answered_by_the_parent() {
+        let child = "$TTL 300\n\
+                     @ IN SOA ns.lab.example.test. admin.example.test. ( 1 3600 600 604800 300 )\n\
+                     @ IN NS  ns.lab.example.test.\n\
+                     ns IN A  192.168.5.2\n";
+        let parent = cut_zone("");
+        let both = Arc::new(
+            zone::Zones::new(
+                vec![
+                    parent.iter().next().expect("the parent").clone(),
+                    zone::Zone::read(
+                        zone::ZoneId::new("lab").expect("an id"),
+                        Name::from_text("lab.example.test.").expect("a name"),
+                        child,
+                    )
+                    .expect("the child"),
+                ],
+                zone::Served::Upstream,
+            )
+            .expect("two zones"),
+        );
+        for zones in [parent, both] {
+            let service = serving(zones, Vec::new());
+            let query = query_for(b"\x03lab\x07example\x04test\x00", RecordType::DS);
+            let message = answer_from(&service, &query).await;
+            assert_eq!(message.rcode(), Rcode::NOERROR);
+            assert!(message.flags.authoritative());
+            assert!(message.answers.is_empty());
+            assert_eq!(message.authorities.len(), 1);
+            assert_eq!(
+                message.authorities[0].name.to_string(),
+                "example.test.",
+                "the SOA of the parent"
+            );
+        }
+    }
+
+    /// A zone of this server between the child and the zone that delegates it holds no cut at the
+    /// child's apex. The route walks past it to the zone that does.
+    #[tokio::test]
+    async fn a_ds_question_skips_a_zone_between_the_child_and_its_cut() {
+        const SOA: &str = "$TTL 300\n\
+                           @ IN SOA ns.example.org. admin.example.org. ( 1 3600 600 604800 300 )\n\
+                           @ IN NS ns.example.org.\n";
+        let top = zone::Zone::read_with_cuts(
+            zone::ZoneId::new("example-test").expect("an id"),
+            Name::from_text("example.test.").expect("a name"),
+            &format!("{SOA}a.b IN NS ns.example.org.\n"),
+        )
+        .expect("the zone with the cut");
+        let read = |id: &str, apex: &str| {
+            zone::Zone::read(
+                zone::ZoneId::new(id).expect("an id"),
+                Name::from_text(apex).expect("a name"),
+                SOA,
+            )
+            .expect("a zone this test wrote")
+        };
+        let zones = Arc::new(
+            zone::Zones::new(
+                vec![
+                    top,
+                    read("between", "b.example.test."),
+                    read("child", "a.b.example.test."),
+                ],
+                zone::Served::Upstream,
+            )
+            .expect("three zones"),
+        );
+        let service = serving(zones, Vec::new());
+        let query = query_for(b"\x01a\x01b\x07example\x04test\x00", RecordType::DS);
+        let message = answer_from(&service, &query).await;
+        assert_eq!(message.rcode(), Rcode::NOERROR);
+        assert_eq!(message.authorities[0].name.to_string(), "example.test.");
+    }
+
+    /// Two zones with no cut between them: the child answers its own DS question with NODATA, as
+    /// in phase 04, because the parent holds no name at the child's apex.
+    #[tokio::test]
+    async fn a_ds_question_at_a_child_apex_without_a_cut_stays_with_the_child() {
+        let parent = "$TTL 300\n\
+                      @ IN SOA ns.example.test. admin.example.test. ( 1 3600 600 604800 300 )\n\
+                      @ IN NS  ns.example.test.\n\
+                      ns IN A  192.168.1.1\n";
+        let child = "$TTL 300\n\
+                     @ IN SOA ns.example.test. admin.example.test. ( 1 3600 600 604800 300 )\n\
+                     @ IN NS  ns.example.test.\n";
+        let zones = zones_from(&[
+            ("example-test", "example.test.", parent),
+            ("lab", "lab.example.test.", child),
+        ]);
+        let service = serving(zones, Vec::new());
+        let query = query_for(b"\x03lab\x07example\x04test\x00", RecordType::DS);
+        let message = answer_from(&service, &query).await;
+        assert_eq!(message.rcode(), Rcode::NOERROR);
+        assert_eq!(message.authorities[0].name.to_string(), "lab.example.test.");
     }
 
     /// The glue inside the cut is required. Where it does not fit in 512 bytes, the answer says
