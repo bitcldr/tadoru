@@ -79,8 +79,10 @@ pub enum RData<'a> {
     Nsec3Param(Nsec3Param<'a>),
     /// The name that a DNAME maps the names below its owner to (RFC 6672 section 2.1).
     ///
-    /// A payload from a peer that is not one name stays [`RData::Unknown`], the way it was
-    /// before this variant existed, so one bad record does not make a whole reply unreadable.
+    /// A payload from a peer that is not one name, and holds no compression pointer, stays
+    /// [`RData::Unknown`], the way it was before this variant existed. So one bad record does not
+    /// make a whole reply unreadable. A payload with a pointer reads as one name or refuses the
+    /// record, because its bytes mean another thing in the next message that carries them.
     Dname(Name<'a>),
     /// Any type we do not parse. OPT is *not* among them. It is refused at every
     /// construction point, because it is message metadata and not record data.
@@ -101,8 +103,9 @@ pub enum RData<'a> {
 /// The fields are private, and [`UnknownRdata::new`] refuses a type that has a
 /// typed variant. `Unknown` cannot carry a malformed A record past the
 /// parser and out through [`RData::write`]. DNAME is the one type with a variant
-/// that the parser also keeps opaque: a payload that is not one name stays as it
-/// arrived, and the query path gives it no target.
+/// that the parser also keeps opaque: a payload that is not one name, with no
+/// compression pointer in it, stays as it arrived, and the query path gives it
+/// no target.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct UnknownRdata<'a> {
     rtype: RecordType,
@@ -204,6 +207,21 @@ const fn is_mail_name(rtype: RecordType) -> bool {
         rtype,
         RecordType::MD | RecordType::MF | RecordType::MB | RecordType::MG | RecordType::MR
     )
+}
+
+/// Whether the labels of a name at the front of `payload` reach a compression pointer.
+fn holds_pointer(payload: &[u8]) -> bool {
+    let mut at = 0;
+    while let Some(&length) = payload.get(at) {
+        if length & label_kind::MASK == label_kind::POINTER {
+            return true;
+        }
+        if length == 0 {
+            return false;
+        }
+        at += 1 + usize::from(length);
+    }
+    false
 }
 
 /// True for the types that have a typed variant, which [`RData::parse`] turns
@@ -594,11 +612,24 @@ impl<'a> RData<'a> {
                 // One name that fills the payload. RFC 6672 section 2.5 forbids compression in
                 // the target, but a pointer is read here all the same, as for SRV: the name then
                 // goes out in full, where kept bytes would aim at the wrong offset of another
-                // message. A payload that is not one name stays opaque, as every DNAME was before
-                // it had a variant, and the readers of the query path give it no target.
+                // message. A payload that is not one name, and holds no pointer, stays opaque, as
+                // every DNAME was before it had a variant. The readers of the query path give it
+                // no target.
                 let mut whole = Reader::new(message, rdata.clone())?;
-                let target = match whole.name() {
-                    Ok(name) => whole.finish(rdata.start).ok().map(|()| name),
+                let read = whole
+                    .name()
+                    .and_then(|name| whole.finish(rdata.start).map(|()| name));
+                let target = match read {
+                    Ok(name) => Some(name),
+                    // A payload with a pointer reads one way in this message and another way in
+                    // the next one that carries it, so it must read as one name here or not at
+                    // all. Kept as bytes, the pointer aims at whatever sits at that offset of the
+                    // next message, and the record changes what it means on the way. Found by
+                    // the fuzz target `write_within`. A payload with no pointer fails the same way
+                    // in every message, so it stays opaque.
+                    Err(error) if holds_pointer(message.get(rdata.clone()).unwrap_or_default()) => {
+                        return Err(error);
+                    }
                     Err(_) => None,
                 };
                 let payload = reader.rest();
@@ -1111,9 +1142,8 @@ mod tests {
 
     #[test]
     fn a_dname_that_is_not_one_name_stays_opaque() {
-        // A byte after the name, a label that runs past the payload, and a pointer that aims at
-        // itself.
-        for payload in [&b"\x03net\x00\x00"[..], b"\x05net\x00", b"\xC0\x0B"] {
+        // A byte after the name, and a label that runs past the payload.
+        for payload in [&b"\x03net\x00\x00"[..], b"\x05net\x00"] {
             let (message, range) = dname_message(payload);
             let rdata = RData::parse(&message, RecordType::DNAME, range).unwrap();
             let RData::Unknown(unknown) = &rdata else {
@@ -1141,6 +1171,22 @@ mod tests {
         let mut out = Vec::new();
         rdata.write(&mut out);
         assert_eq!(out, b"\x03sub\x07example\x03com\x00");
+    }
+
+    /// A pointer that does not read is refused, as in any name. Kept as bytes, it reads as a name
+    /// in another message, and the record changes what it means on the way. Found by the fuzz
+    /// target `write_within`.
+    #[test]
+    fn a_dname_whose_pointer_does_not_read_is_refused() {
+        // A pointer that aims at itself, a label before a pointer that does, and a pointer that
+        // reads, with a byte after it.
+        for payload in [&b"\xC0\x0B"[..], b"\x01a\xC0\x0B", b"\xC0\x00\xFF"] {
+            let (message, range) = dname_message(payload);
+            assert!(
+                RData::parse(&message, RecordType::DNAME, range).is_err(),
+                "{payload:?}"
+            );
+        }
     }
 
     #[test]
