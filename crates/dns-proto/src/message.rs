@@ -2498,6 +2498,57 @@ mod tests {
         assert_eq!(Message::parse(&out).unwrap(), message);
     }
 
+    /// A DNAME target is written in full (RFC 6672 section 2.5), even where it shares a suffix with
+    /// a name before it. The owner of a later record can point into it.
+    #[test]
+    fn a_dname_target_is_never_compressed() {
+        let owner_wire = wire_name(&["example", "com"]);
+        let target_wire = wire_name(&["other", "example", "com"]);
+        let question_wire = wire_name(&["x", "example", "com"]);
+        let question = Name::parse(&question_wire, 0).unwrap().0;
+        let owner = Name::parse(&owner_wire, 0).unwrap().0;
+        let target = Name::parse(&target_wire, 0).unwrap().0;
+
+        let query = Message::query(0x1234, Opcode::QUERY, question_for(question, RecordType::A));
+        let mut message = Message::response_to(&query, Edns::DEFAULT_PAYLOAD_SIZE);
+        message.answers.push(Record::new(
+            owner,
+            Class::IN,
+            Ttl::new(300).unwrap(),
+            RData::Dname(target.clone()),
+        ));
+        message.additionals.push(Record::new(
+            target,
+            Class::IN,
+            Ttl::new(300).unwrap(),
+            RData::A(Ipv4Addr::new(10, 0, 0, 1)),
+        ));
+
+        let mut out = Vec::new();
+        message.write(&mut out).unwrap();
+
+        let target_at = out
+            .windows(target_wire.len())
+            .position(|w| w == target_wire)
+            .expect("the DNAME target, written in full");
+        assert_eq!(
+            out.windows(target_wire.len())
+                .filter(|w| *w == target_wire)
+                .count(),
+            1,
+            "written once, then pointed at"
+        );
+        let owner_at = target_at + target_wire.len();
+        assert_eq!(
+            &out[owner_at..owner_at + 2],
+            &NameOffsets::pointer(target_at as u16),
+            "the address record points into the DNAME payload"
+        );
+        let back = Message::parse(&out).unwrap();
+        assert_eq!(back, message);
+        assert!(matches!(back.answers[0].rdata, RData::Dname(_)));
+    }
+
     /// A name inside an MX payload can be a pointer, because MX is an RFC 1035
     /// type and every receiver knows its layout.
     #[test]

@@ -5608,11 +5608,7 @@ mod tests {
                 at("example.org"),
                 Class::IN,
                 Ttl::new(300).unwrap(),
-                RData::Unknown(
-                    dns_proto::UnknownRdata::new(RecordType::DNAME, &wire("example.net"))
-                        .unwrap()
-                        .into_owned(),
-                ),
+                RData::Dname(at("example.net")),
             )])
             .unwrap();
             assert!(cache.insert(Generation::INITIAL, dname, Kept::UNCHECKED, now));

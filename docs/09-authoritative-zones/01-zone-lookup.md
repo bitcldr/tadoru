@@ -92,6 +92,11 @@ names of the child servers and nothing else.
 - Section 2.3 covers the owner itself. A DNAME at a cut is not allowed, so a DNAME and an NS set
   share an owner at the apex alone.
 - A question for the DNAME type at the owner is answered with the record, like any other data.
+- The target is one name in full, and the writer never compresses it (section 2.5). The reader of
+  `dns-proto` follows a pointer in a target all the same, as it does for SRV. Bytes kept as they
+  arrived aim the pointer at another name in the next message that carries the record.
+- A payload from upstream that is not one name, such as a name with bytes after it, stays opaque
+  data. The query path gives it no target, and the generic form of a zone file refuses it.
 
 ### Wildcards and cuts (RFC 4592)
 
@@ -213,7 +218,10 @@ refuse a zone. So a cut with one server that has no address, beside a server tha
 accepted. The reader logs a warning that names the server without an address.
 
 A DS record anywhere but at a cut is refused as well (`DsPlace`). DS at the apex belongs to the
-parent zone, which is somewhere else.
+parent zone, which is somewhere else. A DS whose digest has another length than its digest type
+makes is refused too (`DsDigestLength`), as BIND refuses it. A short digest makes the child bogus for
+every validating resolver. The text reader of `dns-proto` reads such a DS all the same. The wire
+form carries it, and each record reads back from its text.
 
 `Zones::new` checks the second half of `BelowDname` across the set, because one zone cannot see
 another. The update path runs the same check (`05-dynamic-updates.md`).
@@ -315,13 +323,13 @@ That fits a Raspberry Pi 4 with room for the cache. The text of the files is bou
       types of phase 04 moves there from `zone/src/master.rs`. Each type has a round trip test
       through the text and the wire. The design of the pair is in `02-record-catalog.md`. It lands
       here, because DNAME and DS need it first.
-- [ ] `RData::Dname` in `dns-proto`, with its wire codec, its text pair (ADR-066) and the canonical
+- [x] `RData::Dname` in `dns-proto`, with its wire codec, its text pair (ADR-066) and the canonical
       form, which folds the target to lower case (RFC 4034 section 6.2). DS gains its text pair too,
       because a cut holds it. The text pairs of the other types come with `02-record-catalog.md`.
-- [ ] The readers of DNAME data move from `RData::Unknown` to `RData::Dname`:
+- [x] The readers of DNAME data move from `RData::Unknown` to `RData::Dname`:
       `crates/resolver/src/step.rs`, and in `crates/pipeline/src/lib.rs` the rebinding check and
-      `dname_rewrite`, which `without_volunteered` uses. A DNAME from upstream that stays opaque keeps
-      the readings of today: the root in the rebinding check, and "explains nothing" in the strip. A
+      `dname_rewrite`, which `without_volunteered` uses. A DNAME from upstream that stays opaque has
+      no target: the rebinding check reads the root, and the walk and the strip read nothing. A
       test with an upstream DNAME answer holds each reader, because a reader left behind returns
       nothing and fails quietly.
 - [ ] The rebinding check knows the cuts. `Policy::local_answer` and `LeadsTo::of` in
@@ -338,8 +346,8 @@ That fits a Raspberry Pi 4 with room for the cache. The text of the files is bou
       `MAX_NAMES`. The owner of a cut is an existing name for the closest encloser of
       `wildcard_source`. `chain_alias` and the alias check of RFC 2181 stop at a cut. So a target
       below a cut never reads as covered by a wildcard above it.
-- [ ] The refusals of the table above, and `DsPlace`, each with a test, and each named in the section
-      on refusals of `manual/zones.md`.
+- [ ] The refusals of the table above, `DsPlace` and `DsDigestLength`, each with a test, and each
+      named in the section on refusals of `manual/zones.md`.
 - [ ] The DNAME chain check, with a loop through two owners refused.
 - [ ] The walk from the apex down, behind the flag for zones with no cut and no DNAME.
 - [ ] `Found::Referral`, `Found::Rewritten` and `Found::TooLong`.

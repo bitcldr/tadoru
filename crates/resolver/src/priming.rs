@@ -1194,11 +1194,7 @@ mod tests {
             name("other-servers.net"),
             Class::IN,
             ttl(),
-            RData::Unknown(
-                dns_proto::UnknownRdata::new(RecordType::DNAME, &wire)
-                    .unwrap()
-                    .into_owned(),
-            ),
+            RData::Dname(name("elsewhere.example")),
         ));
         let delegation = primed(&message, Instant::now()).unwrap();
         let names: Vec<&Name<'static>> = delegation.server_names().collect();

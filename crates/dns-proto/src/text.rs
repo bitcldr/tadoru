@@ -11,7 +11,7 @@
 
 use std::net::{Ipv4Addr, Ipv6Addr};
 
-use crate::{Name, RData, RecordType, Soa, TxtData};
+use crate::{Algorithm, DigestType, Ds, Name, RData, RecordType, Soa, TxtData};
 
 /// The longest presentation text of a name: 255 octets, each written as `\DDD` at most.
 ///
@@ -65,6 +65,12 @@ pub enum TextError {
     /// Text that is not one of the numbers that the record carries.
     #[error("{word} is not a number")]
     BadNumber { word: String },
+    /// Text that is not a DNSSEC algorithm, as a number or as a mnemonic.
+    #[error("{word} is not a DNSSEC algorithm")]
+    BadAlgorithm { word: String },
+    /// Text that is not bytes in hex: a character that is not a hex digit, or an odd count of them.
+    #[error("{word} is not bytes in hex")]
+    BadHex { word: String },
     /// Fewer words than the type needs.
     #[error("a {rtype} record needs more words")]
     MissingWords { rtype: RecordType },
@@ -88,9 +94,9 @@ pub enum TextError {
 impl RData<'_> {
     /// Read the data of one record from the words after its type.
     ///
-    /// `origin` completes a relative name, and `@` stands for it. The types that phase 04 holds in
-    /// a zone read here: A, AAAA, NS, CNAME, PTR, SOA and TXT. Another type is
-    /// [`TextError::NoTextForm`].
+    /// `origin` completes a relative name, and `@` stands for it. A, AAAA, NS, CNAME, PTR, SOA
+    /// and TXT read here, which phase 04 holds in a zone, and DNAME and DS, which a zone of phase
+    /// 09 holds. Another type is [`TextError::NoTextForm`].
     pub fn from_text(
         rtype: RecordType,
         words: &[Word],
@@ -137,6 +143,21 @@ impl RData<'_> {
             RecordType::PTR => {
                 count(1)?;
                 Ok(RData::Ptr(name_of(word(0)?, origin)?))
+            }
+            RecordType::DNAME => {
+                count(1)?;
+                Ok(RData::Dname(name_of(word(0)?, origin)?))
+            }
+            RecordType::DS => {
+                // The key tag, the algorithm and the digest type, then the digest in hex, which
+                // RFC 4034 section 5.3 lets a file split across words. Any digest reads, an empty
+                // one too, so each DS that the wire form carries reads back from the text that
+                // `Display` writes. A zone refuses a digest of the wrong length for its type.
+                let key_tag = small_number_of::<u16>(word(0)?)?;
+                let algorithm = algorithm_of(word(1)?)?;
+                let digest_type = DigestType::new(small_number_of::<u8>(word(2)?)?);
+                let digest = hex_of(words.get(3..).unwrap_or_default(), DS_FIELDS)?;
+                Ok(RData::Ds(Ds::new(key_tag, algorithm, digest_type, digest)))
             }
             RecordType::SOA => {
                 count(7)?;
@@ -209,13 +230,83 @@ fn plain(word: &Word) -> Result<&str, TextError> {
     }
 }
 
-/// One of the numbers that a record carries.
+/// One of the numbers that a record carries, in decimal digits alone. `str::parse` also takes a
+/// leading `+`, which no master file writes.
 fn number_of(word: &Word) -> Result<u32, TextError> {
-    plain(word)?
-        .parse::<u32>()
-        .map_err(|_| TextError::BadNumber {
-            word: preview(&word.text),
+    let text = plain(word)?;
+    let bad = || TextError::BadNumber {
+        word: preview(text),
+    };
+    if !text.bytes().all(|byte| byte.is_ascii_digit()) {
+        return Err(bad());
+    }
+    text.parse::<u32>().map_err(|_| bad())
+}
+
+/// A number that fits a field narrower than 32 bits.
+fn small_number_of<T: TryFrom<u32>>(word: &Word) -> Result<T, TextError> {
+    T::try_from(number_of(word)?).map_err(|_| TextError::BadNumber {
+        word: preview(&word.text),
+    })
+}
+
+/// A DNSSEC algorithm, as its number or as its mnemonic (RFC 4034 section 5.3 and appendix A.1).
+fn algorithm_of(word: &Word) -> Result<Algorithm, TextError> {
+    let text = plain(word)?;
+    let bad = || TextError::BadAlgorithm {
+        word: preview(text),
+    };
+    if text.bytes().all(|byte| byte.is_ascii_digit()) {
+        return text.parse::<u8>().map(Algorithm::new).map_err(|_| bad());
+    }
+    (0..=u8::MAX)
+        .map(Algorithm::new)
+        .find(|algorithm| {
+            algorithm
+                .mnemonic()
+                .is_some_and(|name| name.eq_ignore_ascii_case(text))
         })
+        .ok_or_else(bad)
+}
+
+/// The bytes of a DS record before its digest: the key tag, the algorithm and the digest type.
+const DS_FIELDS: usize = 4;
+
+/// Bytes written in hex across any number of words, none included. `head` counts the bytes of the
+/// record data before them, so the limit holds for the whole record data. An odd count of digits
+/// is refused.
+fn hex_of(words: &[Word], head: usize) -> Result<Vec<u8>, TextError> {
+    let limit = RData::MAX_LEN.saturating_sub(head);
+    let mut digits = Vec::new();
+    for word in words {
+        let text = plain(word)?;
+        // `from_str_radix` below also takes a `+` sign, so each digit is held to hex first.
+        if !text.bytes().all(|byte| byte.is_ascii_hexdigit()) {
+            return Err(TextError::BadHex {
+                word: preview(text),
+            });
+        }
+        digits.extend(text.bytes());
+        if digits.len() / 2 > limit {
+            return Err(TextError::RdataTooLong {
+                bytes: head + digits.len() / 2,
+                limit: RData::MAX_LEN,
+            });
+        }
+    }
+    let bad = || TextError::BadHex {
+        word: preview(&String::from_utf8_lossy(&digits)),
+    };
+    if digits.len() % 2 == 1 {
+        return Err(bad());
+    }
+    digits
+        .chunks(2)
+        .map(|pair| {
+            let text = core::str::from_utf8(pair).map_err(|_| bad())?;
+            u8::from_str_radix(text, 16).map_err(|_| bad())
+        })
+        .collect()
 }
 
 /// One name, absolute already, `@`, or made absolute with the origin.
@@ -365,13 +456,29 @@ mod tests {
     }
 
     #[test]
-    fn each_type_of_phase_04_round_trips() {
+    fn each_type_with_a_text_form_round_trips() {
         round_trip(RecordType::A, "192.168.1.10");
         round_trip(RecordType::AAAA, "2001:db8::10");
         round_trip(RecordType::NS, "ns");
         round_trip(RecordType::CNAME, "nas.home.arpa.");
         round_trip(RecordType::PTR, "printer");
         round_trip(RecordType::SOA, "ns admin 1 3600 600 604800 300");
+        round_trip(RecordType::DNAME, "home.example.");
+        // RFC 4034 section 5.4, then a SHA-256 digest in two words as BIND writes it, then a
+        // digest type that fixes no length, with no digest at all.
+        round_trip(
+            RecordType::DS,
+            "60485 5 1 2BB183AF5F22588179A53B0A98631FAD1A292118",
+        );
+        round_trip(
+            RecordType::DS,
+            "2371 13 2 1F987CC6583E92DF0890718C42 0123456789ABCDEF0123456789ABCDEF012345",
+        );
+        round_trip(RecordType::DS, "60485 8 200");
+        // A digest of the wrong length for its type is the zone's to refuse. The wire form
+        // carries it, so the text form reads it back.
+        round_trip(RecordType::DS, "60485 8 2");
+        round_trip(RecordType::DS, "60485 8 2 0A0B0C");
         round_trip(
             RecordType::TXT,
             r#""v=spf1 -all" "two words" "a \"quote\" and \\ \255""#,
@@ -414,9 +521,91 @@ mod tests {
             soa.extend_from_slice(&number.to_be_bytes());
         }
         assert_eq!(wire(RecordType::SOA, "ns admin 1 3600 600 604800 300"), soa);
+        // RFC 6672 section 2.1: the target alone.
+        assert_eq!(wire(RecordType::DNAME, "ns"), ns);
+        // RFC 4034 section 5.1: key tag, algorithm, digest type, digest.
+        assert_eq!(
+            wire(RecordType::DS, "60485 RSASHA256 2 0A0b 0C"),
+            [0xEC, 0x45, 8, 2, 0x0A, 0x0B, 0x0C]
+        );
         assert_eq!(
             wire(RecordType::TXT, r#""ab" "c\"d" "\255""#),
             b"\x02ab\x03c\"d\x01\xff"
+        );
+    }
+
+    fn refusal(rtype: RecordType, text: &str) -> TextError {
+        RData::from_text(rtype, &words(text), &origin()).unwrap_err()
+    }
+
+    #[test]
+    fn a_ds_that_is_not_one_is_refused() {
+        let sha1 = "2BB183AF5F22588179A53B0A98631FAD1A292118";
+        assert!(matches!(
+            refusal(RecordType::DS, &format!("60485 5 1 {sha1}F")),
+            TextError::BadHex { .. }
+        ));
+        assert!(matches!(
+            refusal(RecordType::DS, "60485 5 1 +F+F"),
+            TextError::BadHex { .. }
+        ));
+        assert!(matches!(
+            refusal(RecordType::DS, &format!("60485 5 1 {}0G", &sha1[2..])),
+            TextError::BadHex { .. }
+        ));
+        assert_eq!(
+            refusal(RecordType::DS, &format!("60485 5 1 \"{sha1}\"")),
+            TextError::QuotedWord
+        );
+        assert_eq!(
+            refusal(RecordType::DS, &format!("60485 RSASHA999 1 {sha1}")),
+            TextError::BadAlgorithm {
+                word: "RSASHA999".into()
+            }
+        );
+        assert!(matches!(
+            refusal(RecordType::DS, &format!("60485 256 1 {sha1}")),
+            TextError::BadAlgorithm { .. }
+        ));
+        assert!(matches!(
+            refusal(RecordType::DS, &format!("65536 5 1 {sha1}")),
+            TextError::BadNumber { .. }
+        ));
+        assert!(matches!(
+            refusal(RecordType::DS, &format!("60485 5 256 {sha1}")),
+            TextError::BadNumber { .. }
+        ));
+        assert!(matches!(
+            refusal(RecordType::DS, &format!("+60485 5 1 {sha1}")),
+            TextError::BadNumber { .. }
+        ));
+        assert_eq!(
+            refusal(RecordType::DS, "60485 5"),
+            TextError::MissingWords {
+                rtype: RecordType::DS
+            }
+        );
+    }
+
+    /// The limit counts the whole record data, so the four bytes before the digest count too.
+    #[test]
+    fn a_ds_past_the_limit_reports_the_size_of_the_record_data() {
+        let digest = "00".repeat(RData::MAX_LEN - DS_FIELDS + 1);
+        assert_eq!(
+            refusal(RecordType::DS, &format!("1 8 200 {digest}")),
+            TextError::RdataTooLong {
+                bytes: RData::MAX_LEN + 1,
+                limit: RData::MAX_LEN
+            }
+        );
+        let digest = "00".repeat(RData::MAX_LEN - DS_FIELDS);
+        assert!(
+            RData::from_text(
+                RecordType::DS,
+                &words(&format!("1 8 200 {digest}")),
+                &origin()
+            )
+            .is_ok()
         );
     }
 

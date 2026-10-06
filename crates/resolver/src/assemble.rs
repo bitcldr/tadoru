@@ -1498,11 +1498,7 @@ mod tests {
                 text("b.foo.example.com"),
                 Class::IN,
                 Ttl::new(300).unwrap(),
-                RData::Unknown(
-                    dns_proto::UnknownRdata::new(RecordType::DNAME, &wire)
-                        .unwrap()
-                        .into_owned(),
-                ),
+                RData::Dname(text("example.net")),
             );
             store(&cache, dname, now);
 
@@ -2036,14 +2032,11 @@ mod tests {
             );
             assert_eq!(answer, None, "a cut at the name");
 
-            let mut wire = Vec::new();
-            text("elsewhere.net").write(&mut wire);
-            let rdata = dns_proto::UnknownRdata::new(RecordType::DNAME, &wire).unwrap();
             let dname = Record::new(
                 text("d.example.com"),
                 Class::IN,
                 ttl(300),
-                RData::Unknown(rdata.into_owned()),
+                RData::Dname(text("elsewhere.net")),
             );
             let rewritten = asking("x.d.example.com", RecordType::A);
             assert!(read(&cache, &rewritten, now).is_some());
