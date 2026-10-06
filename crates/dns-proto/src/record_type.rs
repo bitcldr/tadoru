@@ -35,6 +35,9 @@ impl RecordType {
     pub const MG: Self = Self(8);
     /// Mail rename. Experimental, carries a name.
     pub const MR: Self = Self(9);
+    /// Host information: two character strings, the hardware and the operating system (RFC 1035
+    /// section 3.3.2).
+    pub const HINFO: Self = Self(13);
     /// Mailbox information: two names (RFC 1035 section 3.3.7).
     pub const MINFO: Self = Self(14);
     /// Start of a zone of authority (RFC 1035).
@@ -45,10 +48,16 @@ impl RecordType {
     pub const MX: Self = Self(15);
     /// Text strings (RFC 1035).
     pub const TXT: Self = Self(16);
+    /// Responsible person: a mailbox and a name with TXT records about it
+    /// ([RFC 1183](https://datatracker.ietf.org/doc/html/rfc1183) section 2.2).
+    pub const RP: Self = Self(17);
     /// IPv6 host address (RFC 3596).
     pub const AAAA: Self = Self(28);
     /// Service location (RFC 2782).
     pub const SRV: Self = Self(33);
+    /// Naming authority pointer: a rule that rewrites a string into a name or a URI
+    /// ([RFC 3403](https://datatracker.ietf.org/doc/html/rfc3403) section 4).
+    pub const NAPTR: Self = Self(35);
     /// Redirection of a subtree ([RFC 6672](https://datatracker.ietf.org/doc/html/rfc6672)).
     ///
     /// The payload reads into `RData::Dname` where it is one name, and stays opaque otherwise.
@@ -58,6 +67,9 @@ impl RecordType {
     pub const DNAME: Self = Self(39);
     /// EDNS pseudo-record (RFC 6891). Never stored in a zone.
     pub const OPT: Self = Self(41);
+    /// Address prefix list: networks of IPv4 and IPv6, each with or without a negation
+    /// ([RFC 3123](https://datatracker.ietf.org/doc/html/rfc3123)).
+    pub const APL: Self = Self(42);
     /// Delegation signer ([RFC 4034](https://datatracker.ietf.org/doc/html/rfc4034) section 5).
     /// [`RData::Ds`](crate::RData::Ds) holds the payload.
     ///
@@ -65,6 +77,8 @@ impl RecordType {
     /// tree, which a zone this build serves cannot answer
     /// (`04-blocking-and-first-deploy/11-first-deploy-safety.md`).
     pub const DS: Self = Self(43);
+    /// The fingerprint of an SSH host key ([RFC 4255](https://datatracker.ietf.org/doc/html/rfc4255)).
+    pub const SSHFP: Self = Self(44);
     /// The signature over a record set ([RFC 4034](https://datatracker.ietf.org/doc/html/rfc4034)
     /// section 3). [`RData::Rrsig`](crate::RData::Rrsig) holds the payload.
     ///
@@ -79,12 +93,18 @@ impl RecordType {
     /// A zone's public key ([RFC 4034](https://datatracker.ietf.org/doc/html/rfc4034) section 2).
     /// [`RData::Dnskey`](crate::RData::Dnskey) holds the payload.
     pub const DNSKEY: Self = Self(48);
+    /// An identifier that a DHCP server keeps for a name it updated
+    /// ([RFC 4701](https://datatracker.ietf.org/doc/html/rfc4701)).
+    pub const DHCID: Self = Self(49);
     /// The hashed form of NSEC ([RFC 5155](https://datatracker.ietf.org/doc/html/rfc5155) section
     /// 3). [`RData::Nsec3`](crate::RData::Nsec3) holds the payload.
     pub const NSEC3: Self = Self(50);
     /// The hash parameters a zone publishes for its own servers (RFC 5155 section 4).
     /// [`RData::Nsec3Param`](crate::RData::Nsec3Param) holds the payload.
     pub const NSEC3PARAM: Self = Self(51);
+    /// The certificate or the key of a TLS server, for DANE
+    /// ([RFC 6698](https://datatracker.ietf.org/doc/html/rfc6698)).
+    pub const TLSA: Self = Self(52);
     /// A service binding: the endpoints of a service and their parameters
     /// ([RFC 9460](https://datatracker.ietf.org/doc/html/rfc9460) section 2).
     /// [`ServiceBinding`](crate::ServiceBinding) reads and writes the payload, which rides as
@@ -92,6 +112,12 @@ impl RecordType {
     pub const SVCB: Self = Self(64);
     /// SVCB for the `https` scheme, with the same payload (RFC 9460 section 9).
     pub const HTTPS: Self = Self(65);
+    /// A URI for a service, with a priority and a weight
+    /// ([RFC 7553](https://datatracker.ietf.org/doc/html/rfc7553)).
+    pub const URI: Self = Self(256);
+    /// The certificate authorities that may issue for a name
+    /// ([RFC 8659](https://datatracker.ietf.org/doc/html/rfc8659)).
+    pub const CAA: Self = Self(257);
 
     // Query-only types (QTYPE values, RFC 1035 section 3.2.3). They can appear
     // in a question but never as the type of a stored record.
@@ -135,7 +161,7 @@ impl RecordType {
 /// One table, read by [`RecordType::fmt`] and by [`RecordType::parse`]. Two lists would be
 /// two places to add a type, and a type in one of them is a name that prints and does not
 /// read back.
-const NAMED: [(RecordType, &str); 29] = [
+const NAMED: [(RecordType, &str); 38] = [
     (RecordType::A, "A"),
     (RecordType::NS, "NS"),
     (RecordType::MD, "MD"),
@@ -144,27 +170,36 @@ const NAMED: [(RecordType, &str); 29] = [
     (RecordType::MB, "MB"),
     (RecordType::MG, "MG"),
     (RecordType::MR, "MR"),
+    (RecordType::HINFO, "HINFO"),
     (RecordType::MINFO, "MINFO"),
     (RecordType::SOA, "SOA"),
     (RecordType::PTR, "PTR"),
     (RecordType::MX, "MX"),
     (RecordType::TXT, "TXT"),
+    (RecordType::RP, "RP"),
     (RecordType::AAAA, "AAAA"),
     (RecordType::SRV, "SRV"),
+    (RecordType::NAPTR, "NAPTR"),
     (RecordType::DNAME, "DNAME"),
     (RecordType::OPT, "OPT"),
+    (RecordType::APL, "APL"),
     (RecordType::DS, "DS"),
+    (RecordType::SSHFP, "SSHFP"),
     (RecordType::RRSIG, "RRSIG"),
     (RecordType::NSEC, "NSEC"),
     (RecordType::DNSKEY, "DNSKEY"),
+    (RecordType::DHCID, "DHCID"),
     (RecordType::NSEC3, "NSEC3"),
     (RecordType::NSEC3PARAM, "NSEC3PARAM"),
+    (RecordType::TLSA, "TLSA"),
     (RecordType::SVCB, "SVCB"),
     (RecordType::HTTPS, "HTTPS"),
     (RecordType::TSIG, "TSIG"),
     (RecordType::IXFR, "IXFR"),
     (RecordType::AXFR, "AXFR"),
     (RecordType::ANY, "ANY"),
+    (RecordType::URI, "URI"),
+    (RecordType::CAA, "CAA"),
 ];
 
 impl RecordType {
@@ -245,6 +280,15 @@ mod tests {
         assert_eq!(RecordType::HTTPS.value(), 65);
         assert_eq!(RecordType::AXFR.value(), 252);
         assert_eq!(RecordType::ANY.value(), 255);
+        assert_eq!(RecordType::HINFO.value(), 13);
+        assert_eq!(RecordType::RP.value(), 17);
+        assert_eq!(RecordType::NAPTR.value(), 35);
+        assert_eq!(RecordType::APL.value(), 42);
+        assert_eq!(RecordType::SSHFP.value(), 44);
+        assert_eq!(RecordType::DHCID.value(), 49);
+        assert_eq!(RecordType::TLSA.value(), 52);
+        assert_eq!(RecordType::URI.value(), 256);
+        assert_eq!(RecordType::CAA.value(), 257);
     }
 
     #[test]
@@ -340,6 +384,15 @@ mod tests {
             (RecordType::IXFR, "IXFR"),
             (RecordType::AXFR, "AXFR"),
             (RecordType::ANY, "ANY"),
+            (RecordType::HINFO, "HINFO"),
+            (RecordType::RP, "RP"),
+            (RecordType::NAPTR, "NAPTR"),
+            (RecordType::APL, "APL"),
+            (RecordType::SSHFP, "SSHFP"),
+            (RecordType::DHCID, "DHCID"),
+            (RecordType::TLSA, "TLSA"),
+            (RecordType::URI, "URI"),
+            (RecordType::CAA, "CAA"),
         ];
         assert_eq!(named.len(), NAMED.len(), "a type gained or lost a name");
         for (qtype, name) in named {
@@ -353,7 +406,7 @@ mod tests {
     /// The numbers here are ones no name in `NAMED` holds, so the fallback is what answers.
     #[test]
     fn a_type_with_no_name_is_a_number() {
-        for value in [0, 10, 11, 13, 66, 65_535] {
+        for value in [0, 10, 11, 18, 66, 65_535] {
             let qtype = RecordType::new(value);
             assert_eq!(qtype.to_string(), format!("TYPE{value}"));
             assert_eq!(RecordType::parse(&format!("TYPE{value}")), Some(qtype));
