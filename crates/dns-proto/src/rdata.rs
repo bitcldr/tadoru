@@ -18,7 +18,7 @@ use core::ops::Range;
 use std::borrow::Cow;
 use std::net::{Ipv4Addr, Ipv6Addr};
 
-use crate::catalog::Dhcid;
+use crate::catalog::{Dhcid, Hinfo, Rp};
 use crate::compress::NameOffsets;
 use crate::dnssec::{Algorithm, DigestType, Dnskey, DnskeyFlags, Ds, Rrsig};
 use crate::name::label_kind;
@@ -88,6 +88,10 @@ pub enum RData<'a> {
     /// The identifier a DHCP server keeps beside a name it updated (RFC 4701), opaque bytes of any
     /// length.
     Dhcid(Dhcid<'a>),
+    /// The hardware and the operating system of a host (RFC 1035 section 3.3.2).
+    Hinfo(Hinfo<'a>),
+    /// The person responsible for a name (RFC 1183 section 2.2).
+    Rp(Rp<'a>),
     /// Any type we do not parse. OPT is *not* among them. It is refused at every
     /// construction point, because it is message metadata and not record data.
     /// `Message` routes it to `Edns` instead.
@@ -252,6 +256,8 @@ pub(crate) const fn is_typed(rtype: RecordType) -> bool {
             | RecordType::NSEC3PARAM
             | RecordType::DNAME
             | RecordType::DHCID
+            | RecordType::HINFO
+            | RecordType::RP
     ) || is_mail_name(rtype)
 }
 
@@ -422,6 +428,8 @@ impl fmt::Display for RData<'_> {
             Self::Nsec3(nsec3) => write!(f, "{nsec3}"),
             Self::Nsec3Param(param) => write!(f, "{param}"),
             Self::Dhcid(dhcid) => write!(f, "{dhcid}"),
+            Self::Hinfo(hinfo) => write!(f, "{hinfo}"),
+            Self::Rp(rp) => write!(f, "{rp}"),
             Self::Unknown(unknown) => write_hex_generic(f, unknown.data()),
         }
     }
@@ -450,7 +458,7 @@ fn write_hex_generic(f: &mut fmt::Formatter<'_>, data: &[u8]) -> fmt::Result {
 
 /// One character string in quotes: a quote and a backslash escaped, and each byte outside printable
 /// ASCII as `\DDD` (RFC 1035 section 5.1). A space stays, because the quotes hold it.
-fn write_quoted(f: &mut fmt::Formatter<'_>, string: &[u8]) -> fmt::Result {
+pub(crate) fn write_quoted(f: &mut fmt::Formatter<'_>, string: &[u8]) -> fmt::Result {
     f.write_str("\"")?;
     for &byte in string {
         match byte {
@@ -670,6 +678,18 @@ impl<'a> RData<'a> {
             // The data alone, of any length, which a DNS server treats as opaque (RFC 4701
             // section 3.1).
             RecordType::DHCID => Self::Dhcid(Dhcid::new(reader.rest())),
+            // Two character strings, which fill the payload.
+            RecordType::HINFO => {
+                let cpu = reader.character_string()?;
+                let os = reader.character_string()?;
+                Self::Hinfo(Hinfo::from_wire(cpu, os))
+            }
+            // Two names. RFC 3597 section 4 lists RP among the types whose names a sender could
+            // compress, so a pointer reads here, and the names go out in full.
+            RecordType::RP => Self::Rp(Rp {
+                mailbox: reader.name()?,
+                text: reader.name()?,
+            }),
             // Everything else, preserved byte for byte. Constructed directly
             // rather than through `UnknownRdata::new`. Reaching this arm already
             // proves the type has no typed variant, and the check above ruled
@@ -721,6 +741,8 @@ impl<'a> RData<'a> {
             Self::Nsec3(nsec3) => nsec3.heap_size(),
             Self::Nsec3Param(param) => param.salt().len(),
             Self::Dhcid(dhcid) => dhcid.data().len(),
+            Self::Hinfo(hinfo) => hinfo.cpu().len() + hinfo.os().len(),
+            Self::Rp(rp) => rp.mailbox.wire_len() + rp.text.wire_len(),
             Self::Unknown(unknown) => unknown.data().len(),
         }
     }
@@ -769,6 +791,8 @@ impl<'a> RData<'a> {
             Self::Nsec3(nsec3) => RData::Nsec3(nsec3.into_owned()),
             Self::Nsec3Param(param) => RData::Nsec3Param(param.into_owned()),
             Self::Dhcid(dhcid) => RData::Dhcid(dhcid.into_owned()),
+            Self::Hinfo(hinfo) => RData::Hinfo(hinfo.into_owned()),
+            Self::Rp(rp) => RData::Rp(rp.into_owned()),
             Self::Unknown(unknown) => RData::Unknown(unknown.into_owned()),
         }
     }
@@ -795,6 +819,8 @@ impl<'a> RData<'a> {
             Self::Nsec3Param(_) => RecordType::NSEC3PARAM,
             Self::Dname(_) => RecordType::DNAME,
             Self::Dhcid(_) => RecordType::DHCID,
+            Self::Hinfo(_) => RecordType::HINFO,
+            Self::Rp(_) => RecordType::RP,
             Self::Unknown(unknown) => unknown.record_type(),
         }
     }
@@ -869,6 +895,19 @@ impl<'a> RData<'a> {
             // In full, as RFC 6672 section 2.5 asks, but recorded, as for SRV.
             Self::Dname(name) => name.write_uncompressed(out, offsets),
             Self::Dhcid(dhcid) => out.extend_from_slice(dhcid.data()),
+            Self::Hinfo(hinfo) => {
+                for string in [hinfo.cpu(), hinfo.os()] {
+                    // `Hinfo::new` holds each string to 255 bytes, so the length fits one byte.
+                    out.push(u8::try_from(string.len()).unwrap_or(u8::MAX));
+                    out.extend_from_slice(string);
+                }
+            }
+            // RFC 3597 section 4 lets a receiver meet a compressed RP, and asks a sender of a type
+            // newer than RFC 1035 to write its names in full.
+            Self::Rp(rp) => {
+                rp.mailbox.write(out);
+                rp.text.write(out);
+            }
             Self::Unknown(unknown) => out.extend_from_slice(unknown.data()),
         }
     }
@@ -902,14 +941,10 @@ pub(crate) enum Legacy {
 
 /// The layout of a legacy type, or `None` for a type we leave alone.
 ///
-/// The list is exactly the one RFC 3597 section 4 gives, less SRV, which this
-/// crate parses into a typed variant.
+/// The list is exactly the one RFC 3597 section 4 gives, less SRV and RP, which
+/// this crate parses into typed variants.
 pub(crate) fn legacy_layout(rtype: RecordType) -> Option<Legacy> {
     match rtype.value() {
-        17 => Some(Legacy::Fixed {
-            prefix: 0,
-            names: 2,
-        }), // RP: mailbox and text names
         18 | 21 | 36 => Some(Legacy::Fixed {
             prefix: 2,
             names: 1,
@@ -1099,6 +1134,12 @@ impl<'a> Reader<'a> {
         self.name()
     }
 
+    /// One character string: a length byte, then that many bytes (RFC 1035 section 3.3).
+    fn character_string(&mut self) -> Result<&'a [u8], ProtoError> {
+        let len = usize::from(self.take(1)?[0]);
+        self.take(len)
+    }
+
     /// One or more character strings filling the rest of the payload.
     fn txt(&mut self) -> Result<TxtData<'a>, ProtoError> {
         let start = self.pos;
@@ -1157,6 +1198,47 @@ mod tests {
         bytes.extend_from_slice(payload);
         let end = bytes.len();
         (bytes, start..end)
+    }
+
+    /// A HINFO is two character strings that fill the payload, and a byte past them is refused.
+    #[test]
+    fn a_hinfo_is_two_strings_that_fill_the_payload() {
+        let payload = b"\x03ARM\x05Linux";
+        let parsed = RData::parse(payload, RecordType::HINFO, 0..payload.len()).unwrap();
+        let RData::Hinfo(hinfo) = &parsed else {
+            panic!("{parsed:?}");
+        };
+        assert_eq!((hinfo.cpu(), hinfo.os()), (&b"ARM"[..], &b"Linux"[..]));
+        let mut out = Vec::new();
+        parsed.write(&mut out);
+        assert_eq!(out, payload);
+
+        let long = b"\x03ARM\x05Linux\x00";
+        assert!(RData::parse(long, RecordType::HINFO, 0..long.len()).is_err());
+        let short = b"\x03ARM";
+        assert!(RData::parse(short, RecordType::HINFO, 0..short.len()).is_err());
+    }
+
+    /// An RP whose second name is a pointer to the first reads, and goes out with both names in
+    /// full (RFC 3597 section 4).
+    #[test]
+    fn a_compressed_rp_reads_and_goes_out_in_full() {
+        // `admin.example.` at offset 0, then the RP payload: `x` and a pointer to `example.`.
+        let mut message = b"\x05admin\x07example\x00".to_vec();
+        let start = message.len();
+        message.extend_from_slice(b"\x01x\xC0\x06\xC0\x00");
+        let parsed = RData::parse(&message, RecordType::RP, start..message.len()).unwrap();
+        let name = |text: &str| Name::from_text(text).unwrap();
+        assert_eq!(
+            parsed,
+            RData::Rp(Rp {
+                mailbox: name("x.example"),
+                text: name("admin.example"),
+            })
+        );
+        let mut out = Vec::new();
+        parsed.write(&mut out);
+        assert_eq!(out, b"\x01x\x07example\x00\x05admin\x07example\x00");
     }
 
     /// A DHCID of any length is a DHCID, the empty one included, because a DNS server treats the
@@ -1700,23 +1782,23 @@ mod tests {
     /// here has no message around it, so a pointer in it points at nothing.
     #[test]
     fn the_constructor_refuses_a_legacy_payload_it_cannot_read() {
-        const RP: u16 = 17;
-        let rp = RecordType::new(RP);
+        const PX: u16 = 26;
+        let px = RecordType::new(PX);
 
         assert!(
-            UnknownRdata::new(rp, b"\x00\x00").is_some(),
-            "two root names are a valid RP payload"
+            UnknownRdata::new(px, b"\x00\x0a\x00\x00").is_some(),
+            "a preference and two root names are a valid PX payload"
         );
         assert!(
-            UnknownRdata::new(rp, b"").is_none(),
-            "an RP payload needs two names"
+            UnknownRdata::new(px, b"").is_none(),
+            "a PX payload needs a preference and two names"
         );
         assert!(
-            UnknownRdata::new(rp, b"\x00\xc0\x00").is_none(),
+            UnknownRdata::new(px, b"\x00\x0a\x00\xc0\x00").is_none(),
             "a pointer here points at nothing"
         );
         assert!(
-            UnknownRdata::new(rp, b"\x00\x00\xff").is_none(),
+            UnknownRdata::new(px, b"\x00\x0a\x00\x00\xff").is_none(),
             "bytes left over mean we read it wrong"
         );
 
@@ -2044,12 +2126,14 @@ mod tests {
             RData::Nsec3Param(_) => 16,
             RData::Dname(_) => 17,
             RData::Dhcid(_) => 18,
-            RData::Unknown(_) => 19,
+            RData::Hinfo(_) => 19,
+            RData::Rp(_) => 20,
+            RData::Unknown(_) => 21,
         }
     }
 
     /// How many variants `variant` names.
-    const VARIANTS: usize = 20;
+    const VARIANTS: usize = 22;
 
     /// Each typed payload writes its master file form, and a type this crate does not parse
     /// writes the generic form of RFC 3597 section 5. Every variant of `RData` has a case, which
@@ -2130,6 +2214,17 @@ mod tests {
             (RData::Dname(name("target.example")), "target.example."),
             (RData::Dhcid(Dhcid::new(vec![0, 2, 1, 0xFF])), "AAIB/w=="),
             (RData::Dhcid(Dhcid::new(Vec::new())), r"\# 0"),
+            (
+                RData::Hinfo(Hinfo::new(b"ARM".to_vec(), b"Linux 6.1".to_vec()).unwrap()),
+                r#""ARM" "Linux 6.1""#,
+            ),
+            (
+                RData::Rp(Rp {
+                    mailbox: name("admin.example"),
+                    text: Name::root(),
+                }),
+                "admin.example. .",
+            ),
             (
                 RData::Ds(Ds::new(
                     12345,

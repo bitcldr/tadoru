@@ -134,7 +134,13 @@ fn restore(reply: &mut Message<'static>, asked: &Name<'_>) {
 fn restore_record(record: &mut Record<'static>, asked: &Name<'_>) {
     record.name = in_case(&record.name, asked);
     match &mut record.rdata {
-        RData::Ns(name) | RData::Cname(name) | RData::Ptr(name) => *name = in_case(name, asked),
+        RData::Ns(name) | RData::Cname(name) | RData::Ptr(name) | RData::Dname(name) => {
+            *name = in_case(name, asked)
+        }
+        RData::Rp(rp) => {
+            rp.mailbox = in_case(&rp.mailbox, asked);
+            rp.text = in_case(&rp.text, asked);
+        }
         RData::Mx { exchange, .. } => *exchange = in_case(exchange, asked),
         RData::Srv { target, .. } => *target = in_case(target, asked),
         RData::Soa(soa) => {
@@ -156,7 +162,22 @@ fn restore_record(record: &mut Record<'static>, asked: &Name<'_>) {
             let restored = in_case(signature.signer_name(), asked);
             *signature = signature.clone().with_signer_name(restored);
         }
-        _ => {}
+        // No name, or a name whose case a signature covers. The next name of NSEC keeps its case
+        // in the canonical form (RFC 6840 section 5.1), so the case it came with is the case its
+        // signature holds. The names above are folded in the canonical form, so their case is
+        // free. Named one by one rather than by a wildcard, so a variant added to `RData` fails to
+        // compile here until it says which kind it is. Review found RP and DNAME missing.
+        RData::A(_)
+        | RData::Aaaa(_)
+        | RData::Txt(_)
+        | RData::Dnskey(_)
+        | RData::Ds(_)
+        | RData::Nsec(_)
+        | RData::Nsec3(_)
+        | RData::Nsec3Param(_)
+        | RData::Dhcid(_)
+        | RData::Hinfo(_)
+        | RData::Unknown(_) => {}
     }
 }
 
@@ -495,6 +516,52 @@ mod tests {
             panic!("{reply:?}");
         };
         assert!(restored.signer_name().eq_exact(&name("www.example.com")));
+    }
+
+    /// The names of RP and the target of DNAME are put back too. Their canonical form folds them,
+    /// so their case is free, and a server that compresses one points it at the question. Review
+    /// found both missing.
+    #[test]
+    fn rp_and_dname_names_are_put_back() {
+        let asked = question("www.example.com");
+        let outbound = name("wWw.ExAmple.cOM");
+        let mut bytes = reply_bytes(&outbound);
+        let Read::Reply(mut reply) = read_reply(&mut bytes, 7, &asked, &outbound, true) else {
+            panic!("a reply to our query");
+        };
+        for rdata in [
+            RData::Rp(dns_proto::Rp {
+                mailbox: name("admin.wWw.ExAmple.cOM"),
+                text: name("info.wWw.ExAmple.cOM"),
+            }),
+            RData::Dname(name("target.wWw.ExAmple.cOM")),
+        ] {
+            reply.answers.push(Record::new(
+                name("wWw.ExAmple.cOM"),
+                Class::IN,
+                Ttl::new(60).unwrap(),
+                rdata,
+            ));
+        }
+        restore(&mut reply, &asked.name);
+        let rdata: Vec<&RData<'_>> = reply
+            .answers
+            .iter()
+            .rev()
+            .take(2)
+            .map(|r| &r.rdata)
+            .collect();
+        assert!(
+            matches!(rdata[1], RData::Rp(rp) if rp.mailbox.eq_exact(&name("admin.www.example.com"))
+                && rp.text.eq_exact(&name("info.www.example.com"))),
+            "{:?}",
+            rdata[1]
+        );
+        assert!(
+            matches!(rdata[0], RData::Dname(target) if target.eq_exact(&name("target.www.example.com"))),
+            "{:?}",
+            rdata[0]
+        );
     }
 
     /// A reply whose question name is compressed is not ours, so the overwrite never runs on a span

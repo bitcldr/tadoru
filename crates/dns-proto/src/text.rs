@@ -11,7 +11,7 @@
 
 use std::net::{Ipv4Addr, Ipv6Addr};
 
-use crate::{Algorithm, Dhcid, DigestType, Ds, Name, RData, RecordType, Soa, TxtData};
+use crate::{Algorithm, Dhcid, DigestType, Ds, Hinfo, Name, RData, RecordType, Rp, Soa, TxtData};
 
 /// The longest presentation text of a name: 255 octets, each written as `\DDD` at most.
 ///
@@ -106,8 +106,8 @@ impl RData<'_> {
     /// Read the data of one record from the words after its type.
     ///
     /// `origin` completes a relative name, and `@` stands for it. A, AAAA, NS, CNAME, PTR, SOA
-    /// and TXT read here, which phase 04 holds in a zone, and DNAME, DS, DHCID, MX and SRV, which
-    /// a zone of phase 09 holds. Another type is [`TextError::NoTextForm`].
+    /// and TXT read here, which phase 04 holds in a zone, and DNAME, DS, DHCID, MX, SRV, HINFO and
+    /// RP, which a zone of phase 09 holds. Another type is [`TextError::NoTextForm`].
     ///
     /// Every type reads from the generic form of RFC 3597 section 5 as well: `\# <length> <hex>`.
     /// The bytes go through the wire codec of the type, so `TYPE5 \# ...` is a CNAME and is held
@@ -239,6 +239,26 @@ impl RData<'_> {
                 }
                 let txt = TxtData::new(&bytes).ok_or(TextError::NoStrings)?;
                 Ok(RData::Txt(txt.into_owned()))
+            }
+            // Two character strings, quoted or bare (RFC 1035 section 3.3.2).
+            RecordType::HINFO => {
+                count(2)?;
+                let (cpu, os) = (string_of(word(0)?)?, string_of(word(1)?)?);
+                let longest = cpu.len().max(os.len());
+                Hinfo::new(cpu, os)
+                    .map(RData::Hinfo)
+                    .ok_or(TextError::StringTooLong {
+                        bytes: longest,
+                        limit: RData::MAX_STRING,
+                    })
+            }
+            // Two names, the mailbox and the name of the TXT records (RFC 1183 section 2.2).
+            RecordType::RP => {
+                count(2)?;
+                Ok(RData::Rp(Rp {
+                    mailbox: name_of(word(0)?, origin)?,
+                    text: name_of(word(1)?, origin)?,
+                }))
             }
             RecordType::DHCID => {
                 // The data in base64, which RFC 4701 section 3.2 lets a file split across words,
@@ -719,6 +739,10 @@ mod tests {
         round_trip(RecordType::MX, "0 .");
         round_trip(RecordType::SRV, "0 5 5060 sip.example.com.");
         round_trip(RecordType::SRV, "0 0 0 .");
+        round_trip(RecordType::HINFO, r#""ARM" "Linux""#);
+        round_trip(RecordType::HINFO, r#"ARM "Linux 6.1""#);
+        round_trip(RecordType::RP, "admin.example.com. info.example.com.");
+        round_trip(RecordType::RP, ". .");
         // The example of RFC 4701 section 3.6.1, then the same split across words.
         round_trip(
             RecordType::DHCID,
