@@ -398,7 +398,7 @@ That fits a Raspberry Pi 4 with room for the cache. The text of the files is bou
 - [x] The truncating writer (`write_within` in `crates/dns-proto/src/message.rs`) drops an optional
       additional record without setting TC, and sets TC only where a required record does not fit.
       RFC 2181 section 9 forbids TC for extra information. Before this task, any dropped record set it.
-- [ ] The DS question at a cut, and at the apex of a child zone that this server also holds.
+- [x] The DS question at a cut, and at the apex of a child zone that this server also holds.
 - [ ] DNAME in `answer_in_zone`, with the mapped name routed like a CNAME target.
 - [ ] The additional section of step 6 for NS, MX and SRV targets in the same zone.
 - [ ] The route below a cut in the `Found::Referral` arm, with the two steps above, for the question
