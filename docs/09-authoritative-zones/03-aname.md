@@ -216,7 +216,8 @@ its refusal with a design of its own. `10-zone-replication/00-phase.md` and
 
 - [ ] `ANAME` in the master file reader, with the refusals of the spec. A target never leads to an
       ANAME owner, and the generic form of the type is refused.
-- [ ] The ANAME map and the set of ANAME-only owners in `Zone`, and `Found::Flattened`.
+- [ ] The ANAME map and the set of ANAME-only owners in `Zone`, and `Found::Flattened`. The owners
+      feed `empty` and `MAX_NAMES`, as the owners of cuts do.
 - [ ] `LeadsTo::of` reads `Found::Flattened` through the addresses of `pipeline::Flattened`, so the
       rebinding check sees where an ANAME owner leads.
 - [ ] `pipeline::Flattened`, and the answers of the spec: A, AAAA, ANY, NODATA and SERVFAIL with

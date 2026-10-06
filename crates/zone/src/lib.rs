@@ -42,6 +42,7 @@ mod served;
 pub use master::Problem;
 
 use std::collections::{HashMap, HashSet};
+use std::sync::Arc;
 
 use dns_proto::{Name, RData, Record, RecordType, Soa, Ttl};
 
@@ -212,13 +213,39 @@ pub enum ZoneError {
     },
 
     /// An NS record below the apex is a delegation, and answering one means a referral with
-    /// glue. That is phase 09's work, so this build refuses the record rather than answering
-    /// it as ordinary data.
+    /// glue. [`Zone::read`] refuses it until the lookup answers a name below a cut with a
+    /// referral. [`Zone::compile`] builds the cut already.
     #[error("zone {id} holds an NS record at {name}, and this build holds one at {apex} only")]
     NsBelowApex {
         id: ZoneId,
         apex: Name<'static>,
         name: Name<'static>,
+    },
+
+    /// A record at a cut other than its NS set, its DS set, and the address of a server that a
+    /// cut of the zone names. The cut hands the name to another zone, so other data there is data
+    /// this zone does not own (RFC 1034 section 4.2.1).
+    #[error(
+        "zone {id} holds a {rtype} record at {name}, which is a cut, and a cut holds NS, DS and \
+         glue only"
+    )]
+    DataAtCut {
+        id: ZoneId,
+        name: Name<'static>,
+        rtype: RecordType,
+    },
+
+    /// A record below a cut that is not the address of a server that a cut of the zone names.
+    /// The names below a cut belong to the zone the cut hands them to.
+    #[error(
+        "zone {id} holds a {rtype} record at {name}, which is below the cut at {cut}, and only \
+         the glue of a cut goes there"
+    )]
+    BelowCut {
+        id: ZoneId,
+        name: Name<'static>,
+        cut: Name<'static>,
+        rtype: RecordType,
     },
 
     /// Other data at the owner of a CNAME, which RFC 1034 section 3.6.2 forbids.
@@ -551,6 +578,24 @@ fn strip_label(key: &[u8]) -> Option<&[u8]> {
     rest.get(usize::from(length)..)
 }
 
+/// The topmost of `owners` at `key` or above it, below the apex. A cut below another cut is data
+/// of the zone below, so the topmost one owns the name.
+fn topmost_cut<'k, V>(
+    key: &'k [u8],
+    owners: &HashMap<Vec<u8>, V>,
+    apex: &[u8],
+) -> Option<&'k [u8]> {
+    let mut top = None;
+    let mut at = Some(key);
+    while let Some(candidate) = at.filter(|candidate| candidate.len() > apex.len()) {
+        if owners.contains_key(candidate) {
+            top = Some(candidate);
+        }
+        at = strip_label(candidate);
+    }
+    top
+}
+
 /// One name's records, sorted by type, and the name itself.
 ///
 /// Sorted so that the records of one type are one run of the slice, which is what lets the
@@ -582,6 +627,83 @@ impl Held {
     }
 }
 
+/// Whether [`Zone::compile`] builds a cut or refuses the NS record that makes one.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Cuts {
+    /// An NS record below the apex is [`ZoneError::NsBelowApex`].
+    Refused,
+    /// An NS record below the apex makes a [`Cut`].
+    #[cfg_attr(not(test), allow(dead_code))]
+    Built,
+}
+
+/// One delegation of this zone: the NS set at the cut, the DS set beside it, and the glue below it.
+///
+/// The glue is the address records of the servers that the NS set names, where those servers sit
+/// below a cut of this zone. No other answer of the zone holds them, so a referral carries them.
+///
+/// Equality compares the glue by the owners it names, not record by record. Each set of glue is
+/// the glue of one owner, and [`Zone`] compares the sets themselves once, through its own map.
+/// Many cuts can share one large set, and comparing it once per cut grows with the product.
+#[derive(Debug, Clone)]
+pub struct Cut {
+    name: Name<'static>,
+    ns: Vec<Record<'static>>,
+    ds: Vec<Record<'static>>,
+    /// The address records of servers named by `ns` whose names are at or below the cut.
+    ///
+    /// Shared with [`Zone::glue`] rather than copied. Many cuts can name one server with many
+    /// addresses, and a copy per cut grows with the product of the two.
+    in_domain: Vec<Arc<[Record<'static>]>>,
+    /// The address records of servers named by `ns` that sit below another cut of the zone.
+    /// `compile` fills it from the glue of that cut, so a referral reads one list.
+    sibling: Vec<Arc<[Record<'static>]>>,
+}
+
+impl PartialEq for Cut {
+    fn eq(&self, other: &Self) -> bool {
+        fn owners<'c>(
+            sets: &'c [Arc<[Record<'static>]>],
+        ) -> impl Iterator<Item = Option<&'c Name<'static>>> {
+            sets.iter()
+                .map(|set| set.first().map(|record| &record.name))
+        }
+        self.name == other.name
+            && self.ns == other.ns
+            && self.ds == other.ds
+            && owners(&self.in_domain).eq(owners(&other.in_domain))
+            && owners(&self.sibling).eq(owners(&other.sibling))
+    }
+}
+
+impl Eq for Cut {}
+
+impl Cut {
+    /// The owner of the NS set, which is the apex of the zone below.
+    pub fn name(&self) -> &Name<'static> {
+        &self.name
+    }
+
+    pub fn ns(&self) -> &[Record<'static>] {
+        &self.ns
+    }
+
+    pub fn ds(&self) -> &[Record<'static>] {
+        &self.ds
+    }
+
+    /// The addresses of the servers at or below this cut. A referral needs them, because a
+    /// resolver cannot ask the zone below for the address of its own server.
+    pub fn glue(&self) -> impl Iterator<Item = &Record<'static>> {
+        self.in_domain.iter().flat_map(|set| set.iter())
+    }
+
+    /// The addresses of the servers that sit below another cut of this zone.
+    pub fn sibling_glue(&self) -> impl Iterator<Item = &Record<'static>> {
+        self.sibling.iter().flat_map(|set| set.iter())
+    }
+}
+
 /// One zone, compiled from its master file, ready to answer.
 ///
 /// Equality is every record of it, because a caller holding two revisions asks whether the zones
@@ -602,6 +724,15 @@ pub struct Zone {
     /// records cannot tell the two apart. Built once, from the names above every record's
     /// owner.
     empty: HashSet<Vec<u8>>,
+    /// Every cut of the zone, by [`key_of`] its owner. The records at a cut and the glue below it
+    /// are not in `names`, because a name at or below a cut is not data of this zone.
+    cuts: HashMap<Vec<u8>, Cut>,
+    /// Every DNAME owner of the zone, by [`key_of`], with its record. The record is in `names`
+    /// too, which answers a question for the DNAME type at the owner.
+    dnames: HashMap<Vec<u8>, Record<'static>>,
+    /// Every glue record of the zone, by [`key_of`] its owner. Each cut shares the glue its NS
+    /// set names, and this keeps each record once for [`Zone::holds`].
+    glue: HashMap<Vec<u8>, Arc<[Record<'static>]>>,
     /// What the zone answers below its apex for a name its file does not hold. [`Shape::Written`]
     /// for every zone an operator wrote, and [`served`] sets the other one.
     shape: Shape,
@@ -621,14 +752,19 @@ impl Zone {
             line: refused.line,
             problem: refused.problem,
         })?;
-        Self::compile(id, apex, records)
+        Self::compile(id, apex, records, Cuts::Refused)
     }
 
     /// Build the zone from records that already parsed.
+    ///
+    /// `cuts` says whether an NS record below the apex makes a cut or a refusal. [`Zone::read`]
+    /// refuses it until the lookup answers a name below a cut with a referral. The tests build
+    /// cuts.
     fn compile(
         id: ZoneId,
         apex: Name<'static>,
         records: Vec<Record<'static>>,
+        cuts: Cuts,
     ) -> Result<Self, ZoneError> {
         if records.len() > MAX_RECORDS {
             return Err(ZoneError::TooManyRecords {
@@ -675,7 +811,7 @@ impl Zone {
                     }
                     soa = Some((fields.clone(), record.ttl));
                 }
-                RData::Ns(_) if !at_apex => {
+                RData::Ns(_) if !at_apex && cuts == Cuts::Refused => {
                     return Err(ZoneError::NsBelowApex {
                         id,
                         apex,
@@ -784,7 +920,15 @@ impl Zone {
             }
         }
 
-        let empty = Self::empty_names(&id, &names, &apex)?;
+        let (cuts, glue) = Self::cuts(&id, &apex, &mut names)?;
+        let dnames = names
+            .iter()
+            .filter_map(|(key, held)| {
+                let dname = held.of(RecordType::DNAME).first()?;
+                Some((key.clone(), dname.clone()))
+            })
+            .collect();
+        let empty = Self::empty_names(&id, &names, &cuts, &apex)?;
         let zone = Self {
             id,
             apex,
@@ -792,6 +936,9 @@ impl Zone {
             soa_ttl,
             names,
             empty,
+            cuts,
+            dnames,
+            glue,
             shape: Shape::Written,
             origin: Origin::Operator,
         };
@@ -799,19 +946,149 @@ impl Zone {
         Ok(zone)
     }
 
+    /// Take the cuts of the zone, and the glue below them, out of `names`.
+    ///
+    /// A cut is a name below the apex that holds an NS set. A cut below another cut is data of the
+    /// zone below, so the topmost cut above a name is the one that owns it. At a cut, the NS set
+    /// and the DS set go to the [`Cut`]. At or below it, the address records of a server that a
+    /// cut of the zone names go to the glue, and anything else is refused.
+    #[allow(clippy::type_complexity)]
+    fn cuts(
+        id: &ZoneId,
+        apex: &Name<'static>,
+        names: &mut HashMap<Vec<u8>, Held>,
+    ) -> Result<
+        (
+            HashMap<Vec<u8>, Cut>,
+            HashMap<Vec<u8>, Arc<[Record<'static>]>>,
+        ),
+        ZoneError,
+    > {
+        let apex_key = key_of(apex);
+        let owners: HashMap<Vec<u8>, Name<'static>> = names
+            .iter()
+            .filter(|(key, held)| **key != apex_key && !held.of(RecordType::NS).is_empty())
+            .map(|(key, held)| (key.clone(), held.name.clone()))
+            .collect();
+        if owners.is_empty() {
+            return Ok((HashMap::new(), HashMap::new()));
+        }
+        let servers: HashSet<Vec<u8>> = owners
+            .keys()
+            .filter_map(|key| names.get(key))
+            .flat_map(|held| held.of(RecordType::NS))
+            .filter_map(|record| match &record.rdata {
+                RData::Ns(server) => Some(key_of(server)),
+                _ => None,
+            })
+            .collect();
+        // Sorted, so that a file with two wrong names is refused for the same one on every run.
+        let mut owned: Vec<(Vec<u8>, Vec<u8>)> = names
+            .keys()
+            .filter_map(|key| Some((key.clone(), topmost_cut(key, &owners, &apex_key)?.to_vec())))
+            .collect();
+        owned.sort();
+
+        let mut cuts: HashMap<Vec<u8>, Cut> = HashMap::new();
+        let mut glue: HashMap<Vec<u8>, Vec<Record<'static>>> = HashMap::new();
+        for (key, cut_key) in owned {
+            let Some(held) = names.remove(&key) else {
+                continue;
+            };
+            let Some(cut_name) = owners.get(&cut_key) else {
+                continue;
+            };
+            let cut = cuts.entry(cut_key.clone()).or_insert_with(|| Cut {
+                name: cut_name.clone(),
+                ns: Vec::new(),
+                ds: Vec::new(),
+                in_domain: Vec::new(),
+                sibling: Vec::new(),
+            });
+            let at_cut = key == cut_key;
+            for record in held.records {
+                let rtype = record.record_type();
+                let address = matches!(rtype, RecordType::A | RecordType::AAAA);
+                if at_cut && rtype == RecordType::NS {
+                    cut.ns.push(record);
+                } else if at_cut && rtype == RecordType::DS {
+                    cut.ds.push(record);
+                } else if address && servers.contains(&key) {
+                    glue.entry(key.clone()).or_default().push(record);
+                } else if at_cut {
+                    return Err(ZoneError::DataAtCut {
+                        id: id.clone(),
+                        name: held.name,
+                        rtype,
+                    });
+                } else {
+                    return Err(ZoneError::BelowCut {
+                        id: id.clone(),
+                        name: held.name,
+                        cut: cut_name.clone(),
+                        rtype,
+                    });
+                }
+            }
+        }
+
+        let glue: HashMap<Vec<u8>, Arc<[Record<'static>]>> = glue
+            .into_iter()
+            .map(|(key, records)| (key, Arc::from(records)))
+            .collect();
+        // Each cut shares the glue of the servers its NS set names: the servers at or below it,
+        // then the servers below another cut. A server the zone holds as data is no glue.
+        for (cut_key, cut) in &mut cuts {
+            let mut seen: HashSet<Vec<u8>> = HashSet::new();
+            for record in &cut.ns {
+                let RData::Ns(server) = &record.rdata else {
+                    continue;
+                };
+                let server = key_of(server);
+                let Some(addresses) = glue.get(&server) else {
+                    continue;
+                };
+                if !seen.insert(server.clone()) {
+                    continue;
+                }
+                match topmost_cut(&server, &owners, &apex_key) == Some(cut_key.as_slice()) {
+                    true => cut.in_domain.push(Arc::clone(addresses)),
+                    false => cut.sibling.push(Arc::clone(addresses)),
+                }
+            }
+        }
+        Ok((cuts, glue))
+    }
+
     /// The names that exist only because something below them does.
     ///
     /// Refuses a zone that names more than [`MAX_NAMES`] of them. A legal file of ten thousand
     /// deep records names a million names above them, and every one of them is a copy of a name
     /// and a hash of it. The limit is what keeps compiling one zone bounded (review found it).
+    ///
+    /// The owner of a cut exists, and so do the names above it. So the walk starts at the owners
+    /// of cuts as well, and they count against the limit. The glue below a cut is not a name of
+    /// this zone, and nothing walks up from it.
     fn empty_names(
         id: &ZoneId,
         names: &HashMap<Vec<u8>, Held>,
+        cuts: &HashMap<Vec<u8>, Cut>,
         apex: &Name<'static>,
     ) -> Result<HashSet<Vec<u8>>, ZoneError> {
         let mut empty = HashSet::new();
-        for held in names.values() {
-            let mut at = held.name.clone();
+        let owners = names
+            .values()
+            .map(|held| &held.name)
+            .chain(cuts.values().map(|cut| &cut.name));
+        if names.len() + cuts.len() > MAX_NAMES {
+            return Err(ZoneError::TooManyNames {
+                id: id.clone(),
+                names: names.len() + cuts.len(),
+                limit: MAX_NAMES,
+            });
+        }
+        for owner in owners {
+            let mut at = owner.clone();
             while let Some(above) = at.parent().map(Name::into_owned) {
                 // The apex holds the SOA, so it is never empty, and nothing above the apex
                 // belongs to this zone.
@@ -819,7 +1096,7 @@ impl Zone {
                     break;
                 }
                 let key = key_of(&above);
-                if names.contains_key(&key) {
+                if names.contains_key(&key) || cuts.contains_key(&key) {
                     // A name a line wrote, so it is not empty. The walk goes on, because a name
                     // above it can still be empty. Review found this key counted as well, which
                     // refused a zone of 49,999 names as a zone of 50,001.
@@ -831,10 +1108,10 @@ impl Zone {
                     // already in the set.
                     break;
                 }
-                if names.len() + empty.len() > MAX_NAMES {
+                if names.len() + cuts.len() + empty.len() > MAX_NAMES {
                     return Err(ZoneError::TooManyNames {
                         id: id.clone(),
-                        names: names.len() + empty.len(),
+                        names: names.len() + cuts.len() + empty.len(),
                         limit: MAX_NAMES,
                     });
                 }
@@ -896,7 +1173,13 @@ impl Zone {
     /// it is a real name in the zone, and a wildcard only ever covers a name with no existence
     /// of its own. A second Codex pass found this order missing here, where a CNAME target that
     /// only an empty non-terminal explains read as a wildcard match and a false loop.
+    ///
+    /// A name at or below a cut is not data of this zone, so the chain leaves the zone there. A
+    /// wildcard above the cut never covers it.
     fn chain_alias(&self, name: &Name<'_>) -> Option<&Record<'static>> {
+        if self.cut_at_or_above(key_in(name, &mut [0; KEY])).is_some() {
+            return None;
+        }
         if let Some(held) = self.held(name) {
             return held.alias();
         }
@@ -907,6 +1190,22 @@ impl Zone {
             WildcardSource::Data(held) => held.alias(),
             WildcardSource::Empty | WildcardSource::None => None,
         }
+    }
+
+    /// The cut at `key` or the closest one above it, up to the apex.
+    fn cut_at_or_above(&self, key: &[u8]) -> Option<&Cut> {
+        if self.cuts.is_empty() {
+            return None;
+        }
+        let apex = key_in(&self.apex, &mut [0; KEY]).len();
+        let mut at = Some(key);
+        while let Some(candidate) = at.filter(|candidate| candidate.len() > apex) {
+            if let Some(cut) = self.cuts.get(candidate) {
+                return Some(cut);
+            }
+            at = strip_label(candidate);
+        }
+        None
     }
 
     pub fn id(&self) -> &ZoneId {
@@ -938,7 +1237,15 @@ impl Zone {
     /// and one built from the records catches a lookup that answers nothing (review found
     /// that).
     pub fn holds(&self) -> impl Iterator<Item = &Record<'static>> {
-        self.names.values().flat_map(|held| held.records.iter())
+        let cuts = self
+            .cuts
+            .values()
+            .flat_map(|cut| cut.ns.iter().chain(cut.ds.iter()));
+        self.names
+            .values()
+            .flat_map(|held| held.records.iter())
+            .chain(cuts)
+            .chain(self.glue.values().flat_map(|set| set.iter()))
     }
 
     /// The SOA record a negative answer carries in its authority section.
@@ -984,6 +1291,11 @@ impl Zone {
                 return Found::NoData;
             }
             if self.empty.contains(key) {
+                return Found::NoData;
+            }
+            // The owner of a cut exists, so no wildcard answers for it. The walk answers it with a
+            // referral once the lookup has one.
+            if !self.cuts.is_empty() && self.cuts.contains_key(key) {
                 return Found::NoData;
             }
             return self.wildcard_look_up(name, rtype);
@@ -1045,7 +1357,11 @@ impl Zone {
                 // that can panic is a query path a bug can stop.
                 return WildcardSource::None;
             };
-            if self.names.contains_key(candidate) || self.empty.contains(candidate) {
+            // The owner of a cut exists, though the zone holds no data there.
+            if self.names.contains_key(candidate)
+                || self.empty.contains(candidate)
+                || (!self.cuts.is_empty() && self.cuts.contains_key(candidate))
+            {
                 break candidate;
             }
             ancestor = strip_label(candidate);
@@ -1838,6 +2154,255 @@ files   IN CNAME nas
             .expect_err("two answers to what the zone is");
         assert!(
             matches!(refused, ZoneError::TwoSoa { found: 2, .. }),
+            "{refused}"
+        );
+    }
+
+    /// The zone of the feature file with `lines` added, built through `compile`, which builds the
+    /// cuts that `read` still refuses. `extra` holds records of the types that the master reader
+    /// does not take yet, such as DNAME and DS.
+    fn compiled(lines: &str, extra: Vec<Record<'static>>) -> Result<Zone, ZoneError> {
+        let apex = name("home.arpa");
+        let mut records = master::read(&format!("{HOME}{lines}"), &apex).expect("lines that read");
+        records.extend(extra);
+        Zone::compile(id("home-arpa"), apex, records, Cuts::Built)
+    }
+
+    /// One record of a type the master reader does not take yet.
+    fn record(owner: &str, rtype: RecordType, data: &str) -> Record<'static> {
+        let words: Vec<dns_proto::text::Word> = data
+            .split(' ')
+            .map(|word| dns_proto::text::Word::new(word, false))
+            .collect();
+        let rdata = RData::from_text(rtype, &words, &name("home.arpa")).expect("data that reads");
+        Record::new(
+            name(owner),
+            dns_proto::Class::IN,
+            Ttl::new(300).unwrap(),
+            rdata,
+        )
+    }
+
+    /// Two cuts, one with its own server below it and one that names the server of the other.
+    const CUTS: &str = "\
+lab        IN NS ns.lab
+lab        IN NS ns.iot
+lab        IN NS ns
+ns.lab     IN A  192.168.5.2
+ns.lab     IN AAAA 2001:db8::5:2
+iot        IN NS ns.iot
+ns.iot     IN A  192.168.6.2
+";
+
+    fn addresses<'r>(records: impl Iterator<Item = &'r Record<'static>>) -> Vec<String> {
+        records
+            .map(|record| format!("{} {}", record.name, record.rdata))
+            .collect()
+    }
+
+    #[test]
+    fn a_cut_holds_its_ns_set_its_ds_set_and_its_glue() {
+        let ds = record("lab.home.arpa", RecordType::DS, "60485 8 2 0A0B");
+        let zone = compiled(CUTS, vec![ds.clone()]).expect("a zone with two cuts");
+        let lab = &zone.cuts[&key_of(&name("lab.home.arpa"))];
+        assert_eq!(lab.name(), &name("lab.home.arpa"));
+        assert_eq!(lab.ns().len(), 3);
+        assert_eq!(lab.ds(), [ds]);
+        assert_eq!(
+            addresses(lab.glue()),
+            [
+                "ns.lab.home.arpa. 192.168.5.2",
+                "ns.lab.home.arpa. 2001:db8::5:2"
+            ]
+        );
+        // `ns.home.arpa` is data of this zone, so it is no glue. `ns.iot` sits below the other cut.
+        assert_eq!(
+            addresses(lab.sibling_glue()),
+            ["ns.iot.home.arpa. 192.168.6.2"]
+        );
+        let iot = &zone.cuts[&key_of(&name("iot.home.arpa"))];
+        assert_eq!(addresses(iot.glue()), ["ns.iot.home.arpa. 192.168.6.2"]);
+        assert_eq!(iot.sibling_glue().count(), 0);
+        // One set of glue for `ns.iot`, which both cuts share rather than copy.
+        assert!(Arc::ptr_eq(&lab.sibling[0], &iot.in_domain[0]));
+        assert!(iot.ds().is_empty());
+    }
+
+    /// Two zones compiled from one file are equal, and a change to one glue address makes them
+    /// differ. The cuts compare the glue by owner, and the zone compares the glue itself.
+    #[test]
+    fn a_zone_with_cuts_compares_its_glue_once() {
+        let zone = compiled(CUTS, Vec::new()).expect("a zone with two cuts");
+        assert_eq!(zone, compiled(CUTS, Vec::new()).expect("the same zone"));
+        let moved = CUTS.replace("192.168.6.2", "192.168.6.3");
+        let other = compiled(&moved, Vec::new()).expect("one glue address moved");
+        assert_eq!(
+            zone.cuts[&key_of(&name("lab.home.arpa"))],
+            other.cuts[&key_of(&name("lab.home.arpa"))],
+            "the cuts name the same owners"
+        );
+        assert_ne!(zone, other);
+    }
+
+    /// A name at or below a cut is not data of this zone, and each record is held once.
+    #[test]
+    fn the_records_of_a_cut_are_not_data_of_the_zone() {
+        let zone = compiled(CUTS, Vec::new()).expect("a zone with two cuts");
+        for owner in ["lab.home.arpa", "ns.lab.home.arpa", "ns.iot.home.arpa"] {
+            assert!(zone.held(&name(owner)).is_none(), "{owner}");
+            assert!(
+                !zone.empty.contains(&key_of(&name(owner))),
+                "{owner} is no empty non-terminal"
+            );
+        }
+        let lines = master::read(&format!("{HOME}{CUTS}"), &name("home.arpa")).unwrap();
+        assert_eq!(zone.records(), lines.len());
+        let mut held: Vec<String> = zone.holds().map(ToString::to_string).collect();
+        let mut written: Vec<String> = lines.iter().map(ToString::to_string).collect();
+        held.sort();
+        written.sort();
+        assert_eq!(held, written);
+    }
+
+    /// The names above a cut exist, so a question for one is NODATA rather than NXDOMAIN, as RFC
+    /// 4592 and BIND have it. NXDOMAIN tells a resolver that follows RFC 8020 that the cut is gone.
+    #[test]
+    fn the_names_above_a_cut_exist() {
+        let zone =
+            compiled("a.b IN NS ns.a.b\nns.a.b IN A 192.168.7.2\n", Vec::new()).expect("a cut");
+        assert_eq!(
+            zone.look_up(&name("b.home.arpa"), RecordType::A),
+            Found::NoData
+        );
+    }
+
+    /// The owner of a cut is an existing name, so a wildcard above it does not cover a name below
+    /// it.
+    #[test]
+    fn the_owner_of_a_cut_is_the_closest_encloser() {
+        let zone = compiled(&format!("{CUTS}* IN TXT \"any\"\n"), Vec::new()).expect("a cut");
+        assert!(matches!(
+            zone.wildcard_source(&name("www.lab.home.arpa")),
+            WildcardSource::None
+        ));
+        assert!(matches!(
+            zone.wildcard_source(&name("other.home.arpa")),
+            WildcardSource::Data(_)
+        ));
+        assert_eq!(
+            zone.look_up(&name("lab.home.arpa"), RecordType::TXT),
+            Found::NoData
+        );
+        assert_eq!(
+            zone.look_up(&name("www.lab.home.arpa"), RecordType::TXT),
+            Found::Missing
+        );
+    }
+
+    /// `read` refuses an NS below the apex at the same point as phase 04, so a file with an earlier
+    /// mistake meets that mistake first.
+    #[test]
+    fn read_refuses_a_cut_in_the_order_of_phase_04() {
+        // The NS comes first, and the check of the SOA runs after every line.
+        let refused = read("$TTL 300\nlab IN NS ns.lab\n").expect_err("no SOA");
+        assert!(
+            matches!(refused, ZoneError::NsBelowApex { .. }),
+            "{refused}"
+        );
+        let refused = read("$TTL 300\nwww.example.org. IN A 192.0.2.1\nlab IN NS ns.lab\n")
+            .expect_err("a name outside the zone");
+        assert!(matches!(refused, ZoneError::Outside { .. }), "{refused}");
+    }
+
+    /// Two wrong names below one cut: the refusal names the same one on every run.
+    #[test]
+    fn a_refusal_below_a_cut_names_one_name_every_time() {
+        let lines = format!("{CUTS}b.lab IN TXT \"x\"\na.lab IN TXT \"x\"\n");
+        for _ in 0..20 {
+            let refused = compiled(&lines, Vec::new()).expect_err("data below a cut");
+            let ZoneError::BelowCut { name: at, .. } = &refused else {
+                panic!("{refused}");
+            };
+            assert_eq!(at, &name("a.lab.home.arpa"));
+        }
+    }
+
+    /// A chain that reaches a cut leaves the zone there. Without the stop, the wildcard covers the
+    /// owner of the cut, and the chain reads as a loop through it.
+    #[test]
+    fn a_chain_stops_at_a_cut() {
+        let lines = format!("{CUTS}* IN CNAME alias\nalias IN CNAME lab\nlate IN CNAME www.lab\n");
+        let zone = compiled(&lines, Vec::new()).expect("a chain into a cut is no loop");
+        assert!(zone.chain_alias(&name("lab.home.arpa")).is_none());
+        assert!(zone.chain_alias(&name("www.lab.home.arpa")).is_none());
+        assert!(zone.chain_alias(&name("alias.home.arpa")).is_some());
+    }
+
+    #[test]
+    fn data_at_a_cut_is_refused() {
+        // An address at the cut that its NS set does not name, and data of another type.
+        for line in ["lab IN A 192.168.5.9", "lab IN TXT \"x\""] {
+            let refused = compiled(&format!("{CUTS}{line}\n"), Vec::new()).expect_err(line);
+            let ZoneError::DataAtCut { name: at, .. } = &refused else {
+                panic!("{line}: {refused}");
+            };
+            assert_eq!(at, &name("lab.home.arpa"));
+        }
+    }
+
+    #[test]
+    fn data_below_a_cut_is_refused() {
+        // An address no cut names, and a cut below a cut, which is data of the zone below.
+        for (line, rtype) in [
+            ("www.lab IN A 192.168.5.9", RecordType::A),
+            ("deep.lab IN NS ns.lab", RecordType::NS),
+        ] {
+            let refused = compiled(&format!("{CUTS}{line}\n"), Vec::new()).expect_err(line);
+            let ZoneError::BelowCut {
+                cut, rtype: found, ..
+            } = &refused
+            else {
+                panic!("{line}: {refused}");
+            };
+            assert_eq!(cut, &name("lab.home.arpa"));
+            assert_eq!(*found, rtype);
+        }
+    }
+
+    #[test]
+    fn a_dname_owner_is_held_beside_its_data() {
+        let dname = record("old.home.arpa", RecordType::DNAME, "home.example.");
+        let zone = compiled("", vec![dname.clone()]).expect("a DNAME");
+        assert_eq!(zone.dnames[&key_of(&name("old.home.arpa"))], dname);
+        assert_eq!(
+            zone.look_up(&name("old.home.arpa"), RecordType::DNAME),
+            Found::Data(&[dname][..])
+        );
+    }
+
+    /// The owner of a cut counts against the limit of names, beside the names above it.
+    #[test]
+    fn the_owners_of_cuts_count_against_the_names_of_a_zone() {
+        let zone = compiled(CUTS, Vec::new()).expect("a zone with two cuts");
+        let mut names = zone.names.clone();
+        let refused = Zone::empty_names(&zone.id, &names, &zone.cuts, &zone.apex);
+        assert!(refused.is_ok());
+        // Fill `names` to the limit less the two cuts, which then pass it.
+        let base = names.len();
+        for n in 0..(MAX_NAMES - base - 1) {
+            let owner = name(&format!("h{n}.home.arpa"));
+            names.insert(
+                key_of(&owner),
+                Held {
+                    name: owner,
+                    records: Vec::new(),
+                },
+            );
+        }
+        let refused = Zone::empty_names(&zone.id, &names, &zone.cuts, &zone.apex)
+            .expect_err("two cuts past the limit");
+        assert!(
+            matches!(refused, ZoneError::TooManyNames { .. }),
             "{refused}"
         );
     }
