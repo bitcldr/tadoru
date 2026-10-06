@@ -468,21 +468,18 @@ pub enum Found<'a> {
     NoData,
     /// The name is not in this zone.
     Missing,
-    /// A cut at or above the name, for the referral that the pipeline builds once its task of
-    /// `09-authoritative-zones/01-zone-lookup.md` lands. Until then it answers SERVFAIL. A
-    /// question for the DS type at the cut itself is answered from the cut instead, because the
-    /// DS set is data of this zone (RFC 4034 section 5).
+    /// A cut at or above the name, which the pipeline answers with a referral. A question for the
+    /// DS type at the cut itself is answered from the cut instead, because the DS set is data of
+    /// this zone (RFC 4034 section 5).
     Referral(&'a Cut),
     /// A DNAME above the name, and the CNAME it makes for the name (RFC 6672 section 3.1). The
-    /// target of the CNAME is the name to look up next, once the pipeline follows it. Until its
-    /// task of `09-authoritative-zones/01-zone-lookup.md` lands, the pipeline answers SERVFAIL.
+    /// target of the CNAME is the name to look up next.
     Rewritten {
         dname: &'a Record<'static>,
         alias: Record<'static>,
     },
-    /// A DNAME above the name whose mapping is longer than a name can be, which RFC 6672 section
-    /// 2.2 answers with YXDOMAIN. The pipeline answers SERVFAIL until its task of
-    /// `09-authoritative-zones/01-zone-lookup.md` lands.
+    /// A DNAME above the name whose mapping is longer than a name can be, which the pipeline
+    /// answers with YXDOMAIN (RFC 6672 section 2.2).
     TooLong(&'a Record<'static>),
 }
 
@@ -919,11 +916,24 @@ impl Zone {
     /// NS record below the apex until the lookup answers a name below a cut for every client.
     #[cfg(any(test, feature = "test-cuts"))]
     pub fn read_with_cuts(id: ZoneId, apex: Name<'static>, text: &str) -> Result<Self, ZoneError> {
-        let records = master::read(text, &apex).map_err(|refused| ZoneError::Line {
+        Self::read_with(id, apex, text, Vec::new())
+    }
+
+    /// [`Zone::read_with_cuts`] with `extra` records beside the file, for a type the master
+    /// file reader does not take yet, such as DNAME.
+    #[cfg(any(test, feature = "test-cuts"))]
+    pub fn read_with(
+        id: ZoneId,
+        apex: Name<'static>,
+        text: &str,
+        extra: Vec<Record<'static>>,
+    ) -> Result<Self, ZoneError> {
+        let mut records = master::read(text, &apex).map_err(|refused| ZoneError::Line {
             id: id.clone(),
             line: refused.line,
             problem: refused.problem,
         })?;
+        records.extend(extra);
         Self::compile(id, apex, records, Cuts::Built)
     }
 
