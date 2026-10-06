@@ -1,0 +1,32 @@
+name: Differential test against BIND
+
+# Serves the zones of `differential/` from this server and from BIND, asks both the questions of
+# `differential/questions.txt`, and fails where an answer differs. `differential/README.md` has the
+# reasoning and the steps to run it on a machine.
+#
+# By hand only. It builds a container and a release binary, which is minutes of a runner for a
+# check that only a change to the zone lookup needs. A change there runs it before review.
+
+on:
+  workflow_dispatch:
+
+jobs:
+  differential:
+    name: the answers agree with BIND
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: Swatinem/rust-cache@v2
+
+      - name: Install dig
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends dnsutils
+
+      - name: Build the binary
+        run: cargo build --release --bin tadoru
+
+      - name: Ask both servers
+        run: ./differential/run.sh

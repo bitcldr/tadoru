@@ -1,0 +1,86 @@
+# The questions of the differential test against BIND, one per line: a name, a type, and options.
+# `rd` sets the recursion bit, which is clear without it. `noedns` sends no EDNS, so the answer has
+# 512 bytes. A name is relative to example.test unless it ends with a dot. run.sh asks each one of both servers, and compare.py compares the
+# answers. Each group follows one group of zones/example-test/records.zone.
+
+# The apex.
+@ SOA
+@ NS
+@ A
+@ DS
+
+# Data, aliases and missing names.
+www A
+www AAAA
+www TXT
+txt TXT
+alias A
+chain A
+chain AAAA
+out A
+nothing A
+nothing.deep A
+deep A
+b.deep A
+a.b.deep A
+
+# The wildcard.
+host.wild A
+host.wild TXT
+host.wild AAAA
+a.b.wild A
+wild A
+*.wild A
+
+# The cut with its glue, asked at it, below it and for its DS set.
+lab NS
+lab A
+lab DS
+www.lab A
+ns.lab A
+lab NS rd
+www.lab A rd
+
+# Sibling glue, and the cut two labels down.
+iot NS
+host.iot A
+iot DS
+x.y A
+y A
+
+# The child zone this server holds too.
+sub NS
+sub SOA
+sub DS
+host.sub A
+nothing.sub A
+ns.sub A
+
+# The DNAME into the zone.
+host.old A
+missing.old A
+old TXT
+old DNAME
+old A
+host.new A
+
+# The DNAME out, and the DNAME that maps too long.
+www.ext A
+www.ext A rd
+aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa.long A
+x.long A
+
+# A wildcard above a cut.
+host.w2 A
+x.c.w2 A
+c.w2 A
+c.w2 NS
+
+# A CNAME and a DNAME into the cut at lab.
+intolab A
+www.tolab A
+tolab A
+
+# A referral that passes 512 bytes with its glue.
+www.big A
+www.big A noedns

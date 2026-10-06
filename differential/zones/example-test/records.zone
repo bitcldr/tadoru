@@ -1,0 +1,101 @@
+; The parent zone of the differential test against BIND. Each group of lines is one case of
+; docs/09-authoritative-zones/01-zone-lookup.md, and questions.txt asks about each of them.
+$TTL 300
+@          IN SOA   ns1 admin ( 1 3600 600 604800 300 )
+@          IN NS    ns1
+@          IN NS    ns2
+ns1        IN A     192.0.2.1
+ns1        IN AAAA  2001:db8::1
+ns2        IN A     192.0.2.2
+
+; Data, aliases, and names that exist only because a name below them does.
+www        IN A     192.0.2.10
+www        IN AAAA  2001:db8::10
+txt        IN TXT   "one" "two words"
+alias      IN CNAME www
+chain      IN CNAME alias
+out        IN CNAME www.example.org.
+a.b.deep   IN A     192.0.2.11
+
+; A wildcard, with an empty non-terminal at its parent.
+*.wild     IN A     192.0.2.12
+*.wild     IN TXT   "wild"
+
+; A cut with its server inside it, glue in both families, a server of the zone itself, and a DS set.
+lab        IN NS    ns.lab
+lab        IN NS    ns1
+ns.lab     IN A     192.0.2.20
+ns.lab     IN AAAA  2001:db8::20
+lab        IN DS    12345 13 2 3E8A8FB6A1E2D9F8C9A0B1C2D3E4F5061728394A5B6C7D8E9F00112233445566
+
+; A cut whose server sits inside the cut above, which is sibling glue.
+iot        IN NS    ns.lab
+
+; A cut two labels down, to servers elsewhere, so y is a name above a cut.
+x.y        IN NS    ns.example.org.
+
+; A cut to a child zone that this server holds too, with its glue and its DS set.
+sub        IN NS    ns.sub
+ns.sub     IN A     192.0.2.30
+sub        IN DS    54321 13 2 3E8A8FB6A1E2D9F8C9A0B1C2D3E4F5061728394A5B6C7D8E9F00112233445566
+
+; A DNAME into the zone, with data of its own at the owner, and the names it maps to.
+old        IN DNAME new.example.test.
+old        IN TXT   "the owner keeps its own records"
+host.new   IN A     192.0.2.40
+
+; A DNAME out of every zone of this server.
+ext        IN DNAME example.org.
+
+; A DNAME whose target is 240 bytes, so a name below it maps past 255 bytes.
+long       IN DNAME aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa.bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb.cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc.ddddddddddddddddddddddddddddddddddddddddddddddd.example.
+
+; A wildcard above a cut. It answers the names it covers, and not the names at or below the cut.
+*.w2       IN A     192.0.2.50
+c.w2       IN NS    ns.example.org.
+
+; A CNAME and a DNAME that lead into the cut at lab.
+intolab    IN CNAME www.lab
+tolab      IN DNAME lab.example.test.
+
+; A cut with thirteen servers inside it, so its referral with the glue in both families passes
+; 512 bytes and fits in 1,232.
+big        IN NS    ns01.big
+big        IN NS    ns02.big
+big        IN NS    ns03.big
+big        IN NS    ns04.big
+big        IN NS    ns05.big
+big        IN NS    ns06.big
+big        IN NS    ns07.big
+big        IN NS    ns08.big
+big        IN NS    ns09.big
+big        IN NS    ns10.big
+big        IN NS    ns11.big
+big        IN NS    ns12.big
+big        IN NS    ns13.big
+ns01.big   IN A     192.0.2.101
+ns01.big   IN AAAA  2001:db8::101
+ns02.big   IN A     192.0.2.102
+ns02.big   IN AAAA  2001:db8::102
+ns03.big   IN A     192.0.2.103
+ns03.big   IN AAAA  2001:db8::103
+ns04.big   IN A     192.0.2.104
+ns04.big   IN AAAA  2001:db8::104
+ns05.big   IN A     192.0.2.105
+ns05.big   IN AAAA  2001:db8::105
+ns06.big   IN A     192.0.2.106
+ns06.big   IN AAAA  2001:db8::106
+ns07.big   IN A     192.0.2.107
+ns07.big   IN AAAA  2001:db8::107
+ns08.big   IN A     192.0.2.108
+ns08.big   IN AAAA  2001:db8::108
+ns09.big   IN A     192.0.2.109
+ns09.big   IN AAAA  2001:db8::109
+ns10.big   IN A     192.0.2.110
+ns10.big   IN AAAA  2001:db8::110
+ns11.big   IN A     192.0.2.111
+ns11.big   IN AAAA  2001:db8::111
+ns12.big   IN A     192.0.2.112
+ns12.big   IN AAAA  2001:db8::112
+ns13.big   IN A     192.0.2.113
+ns13.big   IN AAAA  2001:db8::113

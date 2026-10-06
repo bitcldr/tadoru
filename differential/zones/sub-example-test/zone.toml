@@ -1,0 +1,3 @@
+# The child zone of the differential test, below the cut at sub in the parent.
+name = "sub.example.test"
+kind = "primary"
