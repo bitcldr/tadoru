@@ -168,8 +168,9 @@ impl Document {
 2. An entry that took its owner from the removed entry gets the owner written out. Otherwise the next
    record moves to another owner at the moment the line above it goes.
 3. An added record goes after the last entry of its owner and type, or after the last entry of its
-   owner, or at the end of the file. It is written in the text form of `RData::write_text`, with a
-   name relative to the origin in force at that place.
+   owner, or at the end of the file. Its owner is written relative to the origin in force at that place.
+   Its data is written in the text form of the `Display` of `RData`. `Display` has no origin, so the names
+   inside the data are absolute. Every reader reads an absolute name the same way.
 4. A changed SOA serial changes the serial word in place, inside its parentheses.
 5. A refresh of a record changes its `;refreshed=` comment in place, or adds one at the end of the
    last line of its entry. `Change` carries a refresh as its own kind, never as an add of a record
@@ -205,7 +206,8 @@ refuses them. The comparison with BIND covers zones without ANAME. The rest of t
 - The SOA first, in parentheses with one field per line, then the NS set of the apex.
 - Every other name in the canonical order of RFC 4034 section 6.1, with its records grouped by
   type.
-- Names relative to the apex where they are below it, and absolute otherwise.
+- Owners relative to the apex where they are below it, and absolute otherwise. The names inside the
+  data are absolute, as `Display` writes them.
 - A lifetime written only where it differs from `$TTL`.
 - The generic form for a type that this build holds as opaque data.
 - The disabled records of `07-zone-types.md` as `;off` lines, and the refresh times of

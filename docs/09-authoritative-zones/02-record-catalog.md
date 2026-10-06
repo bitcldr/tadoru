@@ -184,13 +184,18 @@ impl<'a> RData<'a> {
     /// Read the data of one record from the words of its text form.
     pub fn from_text(
         rtype: RecordType,
-        words: &[Word<'_>],
+        words: &[Word],
         origin: &Name<'_>,
     ) -> Result<RData<'static>, TextError>;
-    /// Write the text form of the data, as the master file holds it.
-    pub fn write_text(&self, out: &mut String);
 }
+
+/// The writer: the text form of the data, as the master file holds it.
+impl fmt::Display for RData<'_> { /* ... */ }
 ```
+
+The writer is the `Display` of `RData`, which phase 01 wrote with the quoting of TXT and the generic
+form of RFC 3597. The first plan named a `write_text` method. `Display` already does that job. A
+second writer is a second place that must agree with the reader.
 
 `Word` is a word of the master file: its bytes and whether it was quoted. It is a small public type
 of `dns-proto`, in `dns_proto::text`, because `dns-proto` cannot depend on `zone`. The tokenizer of
@@ -231,9 +236,9 @@ dropped the same way.
 
 ## Tasks
 
-- [ ] `RData::write_text` for every type that `RData` holds, which closes the `Display` task of
-      `01-wire-format-and-transports/03-core-record-types.md`. `01-zone-lookup.md` moved the seven
-      types of phase 04 first.
+- [ ] The `Display` of `RData` for every type that `RData` holds, which closes the `Display` task of
+      `01-wire-format-and-transports/03-core-record-types.md`. `01-zone-lookup.md` moved the reader of
+      the seven types of phase 04 first.
 - [ ] The generic form, read for every type and written for unknown types, with a known type in the
       generic form held to its rules.
 - [ ] `RecordType` constants for HINFO, RP, NAPTR, APL, SSHFP, TLSA, URI, CAA and DHCID, with their
