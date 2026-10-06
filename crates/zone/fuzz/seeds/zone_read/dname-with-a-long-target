@@ -1,0 +1,7 @@
+0$TTL 300
+@       IN SOA  ns admin ( 1 3600 600 604800 300 )
+@       IN NS   ns
+ns      IN A    192.168.1.2
+; A target of 240 bytes, so the name that the target asks one label below the owner maps past 255
+; bytes, and a name of one byte there does not.
+deep    IN DNAME aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa.bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb.cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc.ddddddddddddddddddddddddddddddddddddddddddddddd.example.

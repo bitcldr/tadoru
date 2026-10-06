@@ -218,6 +218,20 @@ fuzz_target!(|data: &[u8]| {
                 }
             }
             if owner == cut {
+                // The names above a cut exist, as the names above any owner do.
+                let mut above = owner.parent().map(Name::into_owned);
+                while let Some(name) = above {
+                    if !name.is_subdomain_of(&apex) || climbs >= CLIMBS {
+                        break;
+                    }
+                    climbs += 1;
+                    assert_ne!(
+                        zone.look_up(&name, RecordType::A),
+                        Found::Missing,
+                        "{name} is above the cut {owner} and went missing"
+                    );
+                    above = name.parent().map(Name::into_owned);
+                }
                 let ds = of_type(held, RecordType::DS);
                 match zone.look_up(owner, RecordType::DS) {
                     Found::Data(records) => assert!(

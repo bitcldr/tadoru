@@ -458,10 +458,10 @@ text refuses such a zone first until then. The text of the files is bounded in
       before it.
 - [x] The new limits, the budget across zones, and `manual/zones.md`.
 - [x] A benchmark of the lookup in a zone with cuts, recorded in `docs/99-reference/benchmarks.md`.
-- [ ] The fuzz target `zone_read` builds zones with cuts and DNAME owners, and asserts that a name
+- [x] The fuzz target `zone_read` builds zones with cuts and DNAME owners, and asserts that a name
       below a cut never answers data. The task that lets `Zone::read` take a cut added the
       checks of a name at and below a cut and below a DNAME owner, because the target failed on a
-      cut without them. The seeds with cuts and DNAME owners are what is left.
+      cut without them. This task added the seeds with cuts, glue, a DS set and DNAME owners.
 - [ ] A differential test against BIND: the same zone files in `named` and in this server, the same
       list of questions, and the sections compared without their order. `named.conf` sets
       `recursion no;` and `minimal-responses no-auth;`, the policy of this server: no NS set beside a
