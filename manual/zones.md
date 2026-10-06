@@ -76,7 +76,7 @@ string. Parentheses join a record across lines, which is what the SOA above uses
 
 ## The types you can write
 
-Nine: SOA, NS, DS, A, AAAA, CNAME, DNAME, PTR and TXT.
+Ten: SOA, NS, DS, A, AAAA, CNAME, DNAME, PTR, TXT and DHCID.
 
 | Type  | Holds                                         | Example data                                               |
 | ----- | --------------------------------------------- | ---------------------------------------------------------- |
@@ -89,6 +89,7 @@ Nine: SOA, NS, DS, A, AAAA, CNAME, DNAME, PTR and TXT.
 | DNAME | Another name that the names below this one map to | `home.arpa.`                                           |
 | PTR   | A name, for a reverse lookup                  | `nas.home.arpa.`                                           |
 | TXT   | One or more strings                           | `"v=spf1 -all"`                                            |
+| DHCID | What a DHCP server keeps beside a name it set, in base64 | `AAIBY2/AuCccgoJbsaxcQc9TUapptP69lOjxfNuVAA2kjEA=` |
 
 The SOA numbers are the serial, the refresh, the retry, the expiry, and the minimum, in that
 order. Nothing transfers a zone in this build, so the refresh, the retry and the expiry change

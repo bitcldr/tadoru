@@ -104,8 +104,11 @@ the two new numbers and marks the old ones as replaced.
   BIND writes a SHA-256 hash of a TLSA record as two words. The reader joins the words before it
   checks a length.
 - **URI.** Priority and weight from 0 to 65535, and a target that is not empty (RFC 7553 section 4.4).
-- **DHCID.** The data in base64, as one word or several, at least three octets once decoded
-  (RFC 4701 section 3.3). The server never looks inside: a DHCP server writes it and reads it back.
+- **DHCID.** The data in base64, as one word or several (RFC 4701 section 3.2). The server never
+  looks inside: a DHCP server writes it and reads it back, and section 3.1 tells a DNS server to
+  treat it as opaque. So data of any length reads. The first plan refused fewer than three octets,
+  and review found that a short record from the wire then had no text form that read back. Empty
+  data writes the generic form, because base64 of nothing is no word.
 
 ### Rules across records (RFC 2181 section 10.3)
 
@@ -178,7 +181,7 @@ pub enum RData<'a> {
     Svcb(ServiceBinding<'a>),
     Https(ServiceBinding<'a>),
     Uri(Uri<'a>),
-    Dhcid(Cow<'a, [u8]>),
+    Dhcid(Dhcid<'a>),
     Dname(Name<'a>),
 }
 
@@ -253,7 +256,12 @@ dropped the same way.
       names in the `NAMED` table of `record_type.rs`, so `types = ["DHCID"]` reads. A blocking rule
       reads `qtype = ["CAA"]` as well, so the examples of a type without a name in the CLI and its
       manual page move from `TYPE257` to `TYPE18`, AFSDB.
-- [ ] DHCID with its base64 text pair, so a zone that BIND exported from a DHCP network imports.
+- [x] DHCID with its base64 text pair, so a zone that BIND exported from a DHCP network imports.
+      `Dhcid` in `crates/dns-proto/src/catalog.rs` holds the bytes of any length, which RFC 4701
+      section 3.1 tells a DNS server to treat as opaque. The base64 of DNSKEY and RRSIG moved to its own module,
+      `base64.rs`, because DHCID reads and writes it too. A zone holds DHCID. RFC 4701 gains a row
+      in the RFC index, `partial`: this file holds the record, and phase 13 builds the DHCP server
+      that writes it.
 - [ ] MX and SRV in a zone, with the null MX rule.
 - [ ] HINFO and RP.
 - [ ] NAPTR.

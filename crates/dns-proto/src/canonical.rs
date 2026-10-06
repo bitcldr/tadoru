@@ -108,6 +108,7 @@ impl RData<'_> {
             Self::Nsec(nsec) => nsec.write(out),
             Self::Nsec3(nsec3) => nsec3.write(out),
             Self::Nsec3Param(param) => param.write(out),
+            Self::Dhcid(dhcid) => out.extend_from_slice(dhcid.data()),
             Self::Unknown(unknown) => {
                 let start = out.len();
                 if let Err(error) = write_unknown(unknown, out) {

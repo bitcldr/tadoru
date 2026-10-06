@@ -8,7 +8,9 @@
 //!
 //! Implementation follows docs/01-wire-format-and-transports/ in file order.
 
+mod base64;
 mod canonical;
+mod catalog;
 mod class;
 mod compress;
 mod dnssec;
@@ -33,6 +35,7 @@ mod svcb;
 pub mod text;
 mod ttl;
 
+pub use catalog::Dhcid;
 pub use class::Class;
 pub use dnssec::{Algorithm, DigestType, Dnskey, DnskeyFlags, Ds, Rrsig};
 pub use ecs::{CLIENT_SUBNET, ClientSubnet, SubnetError};
