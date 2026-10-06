@@ -227,7 +227,7 @@ fn holds_pointer(payload: &[u8]) -> bool {
 /// True for the types that have a typed variant, which [`RData::parse`] turns
 /// into that variant. A DNAME that is not one name is the exception, and stays
 /// opaque. Kept next to that match so the two cannot drift apart.
-const fn is_typed(rtype: RecordType) -> bool {
+pub(crate) const fn is_typed(rtype: RecordType) -> bool {
     matches!(
         rtype,
         RecordType::A

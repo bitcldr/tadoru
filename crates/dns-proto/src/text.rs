@@ -89,6 +89,13 @@ pub enum TextError {
     /// A type that has no text form in this build.
     #[error("{rtype} has no text form that this build reads")]
     NoTextForm { rtype: RecordType },
+    /// The generic form of RFC 3597 section 5 with a length that is not the count of its bytes.
+    #[error("the generic form declares {declared} bytes and holds {found}")]
+    GenericLength { declared: usize, found: usize },
+    /// The generic form of a type that this build reads, holding bytes that are not the wire form
+    /// of that type: a field out of shape, a compressed name, or data that stays opaque.
+    #[error("the generic form holds no {rtype} record: {problem}")]
+    NotItsType { rtype: RecordType, problem: String },
 }
 
 impl RData<'_> {
@@ -97,11 +104,21 @@ impl RData<'_> {
     /// `origin` completes a relative name, and `@` stands for it. A, AAAA, NS, CNAME, PTR, SOA
     /// and TXT read here, which phase 04 holds in a zone, and DNAME and DS, which a zone of phase
     /// 09 holds. Another type is [`TextError::NoTextForm`].
+    ///
+    /// Every type reads from the generic form of RFC 3597 section 5 as well: `\# <length> <hex>`.
+    /// The bytes go through the wire codec of the type, so `TYPE5 \# ...` is a CNAME and is held
+    /// to the rules of one (ADR-066). A type that this build does not know stays opaque.
     pub fn from_text(
         rtype: RecordType,
         words: &[Word],
         origin: &Name<'_>,
     ) -> Result<RData<'static>, TextError> {
+        if let Some((first, rest)) = words.split_first()
+            && !first.quoted
+            && first.text == "\\#"
+        {
+            return generic(rtype, rest);
+        }
         let count = |wanted: usize| -> Result<(), TextError> {
             match words.len() {
                 len if len < wanted => Err(TextError::MissingWords { rtype }),
@@ -202,6 +219,61 @@ impl RData<'_> {
             other => Err(TextError::NoTextForm { rtype: other }),
         }
     }
+}
+
+/// The data of a record in the generic form of RFC 3597 section 5: the length in decimal, then the
+/// bytes in hex across any number of words. `\# 0` is empty data.
+///
+/// The bytes are the wire form of the record, so they go through [`RData::parse`] with nothing
+/// before them. Three things refuse them:
+///
+/// - A field out of the shape of the type, which the wire codec refuses.
+/// - A compressed name. RFC 3597 section 5 holds the data in its uncompressed form, and a pointer
+///   in a text file aims at no message. The bytes must be what the record writes back.
+/// - Data that stays opaque for a type with a variant, such as a DNAME that is not one name.
+///   Such data does not obey the type, and ADR-066 holds the generic form to the rules of the type.
+fn generic(rtype: RecordType, words: &[Word]) -> Result<RData<'static>, TextError> {
+    let (length, hex) = words
+        .split_first()
+        .ok_or(TextError::MissingWords { rtype })?;
+    let declared = usize::try_from(number_of(length)?).unwrap_or(usize::MAX);
+    if declared > RData::MAX_LEN {
+        return Err(TextError::RdataTooLong {
+            bytes: declared,
+            limit: RData::MAX_LEN,
+        });
+    }
+    let bytes = hex_of(hex, 0)?;
+    if bytes.len() != declared {
+        return Err(TextError::GenericLength {
+            declared,
+            found: bytes.len(),
+        });
+    }
+    let not_its_type = |problem: String| TextError::NotItsType { rtype, problem };
+    // RFC 6895 section 3.1 keeps the types 128 to 255 for questions and for the metadata of a
+    // message, TKEY and TSIG among them. None of them is the data of a record. `RData::parse`
+    // takes a TSIG record, because a message carries one, so the refusal is here.
+    if (128..=255).contains(&rtype.value()) {
+        return Err(not_its_type(String::from(
+            "the type is a question or the metadata of a message, not the data of a record",
+        )));
+    }
+    let rdata = RData::parse(&bytes, rtype, 0..bytes.len())
+        .map_err(|error| not_its_type(error.to_string()))?;
+    if let RData::Unknown(_) = rdata
+        && crate::rdata::is_typed(rtype)
+    {
+        return Err(not_its_type(String::from("the data does not read as one")));
+    }
+    let mut written = Vec::with_capacity(bytes.len());
+    rdata.write(&mut written);
+    if written != bytes {
+        return Err(not_its_type(String::from(
+            "a name in it is compressed, and the generic form holds every name in full",
+        )));
+    }
+    Ok(rdata.into_owned())
 }
 
 /// How much of a word a refusal quotes.
@@ -407,7 +479,7 @@ fn string_of(word: &Word) -> Result<Vec<u8>, TextError> {
 #[allow(clippy::unwrap_used, clippy::expect_used)]
 mod tests {
     use super::*;
-    use crate::{Class, Record, Ttl};
+    use crate::{Algorithm, Class, Dnskey, DnskeyFlags, Record, Ttl};
 
     fn origin() -> Name<'static> {
         Name::from_text("home.arpa.").unwrap()
@@ -453,6 +525,118 @@ mod tests {
         record.write(&mut message).unwrap();
         let (back, _) = Record::parse(&message, 0).unwrap();
         assert_eq!(back.rdata.into_owned(), first, "{text} through the wire");
+    }
+
+    /// A known type in the generic form of RFC 3597 section 5 is that type, through its wire
+    /// codec (ADR-066). The hex can stand in several words.
+    #[test]
+    fn a_known_type_in_the_generic_form_is_that_type() {
+        let name = |text: &str| Name::from_text(text).unwrap();
+        assert_eq!(
+            read(RecordType::A, r"\# 4 C0000201"),
+            RData::A(Ipv4Addr::new(192, 0, 2, 1))
+        );
+        assert_eq!(
+            read(RecordType::A, r"\# 4 c000 0201"),
+            RData::A(Ipv4Addr::new(192, 0, 2, 1))
+        );
+        assert_eq!(
+            read(RecordType::CNAME, r"\# 15 036E617304686F6D65046172706100"),
+            RData::Cname(name("nas.home.arpa"))
+        );
+        // A type with no text form in this build reads from the generic form.
+        assert_eq!(
+            read(RecordType::MX, r"\# 8 000A046D61696C00"),
+            RData::Mx {
+                preference: 10,
+                exchange: name("mail"),
+            }
+        );
+        // The generic form that `Display` writes for a key that the text form cannot carry.
+        let empty = RData::Dnskey(Dnskey::new(
+            DnskeyFlags::new(257),
+            3,
+            Algorithm::ECDSAP256SHA256,
+            Vec::new(),
+        ));
+        assert_eq!(read(RecordType::DNSKEY, &empty.to_string()), empty);
+    }
+
+    /// A type that this build does not know is held as its bytes, and writes the generic form back.
+    #[test]
+    fn an_unknown_type_round_trips_in_the_generic_form() {
+        round_trip(RecordType::new(65000), r"\# 4 0A000001");
+        round_trip(RecordType::new(65000), r"\# 0");
+    }
+
+    /// The generic form is refused where it does not hold a record of its type.
+    #[test]
+    fn the_generic_form_is_refused_where_it_holds_no_record_of_its_type() {
+        let refused = |rtype: RecordType, text: &str| {
+            RData::from_text(rtype, &words(text), &origin()).unwrap_err()
+        };
+        assert_eq!(
+            refused(RecordType::A, r"\# 4 C00002"),
+            TextError::GenericLength {
+                declared: 4,
+                found: 3
+            }
+        );
+        assert!(matches!(
+            refused(RecordType::A, r"\# 4 C000020"),
+            TextError::BadHex { .. }
+        ));
+        assert!(matches!(
+            refused(RecordType::A, r"\# 4 GG000201"),
+            TextError::BadHex { .. }
+        ));
+        assert!(matches!(
+            refused(RecordType::A, r"\#"),
+            TextError::MissingWords { .. }
+        ));
+        assert!(matches!(
+            refused(RecordType::A, r"\# 70000"),
+            TextError::RdataTooLong { .. }
+        ));
+        // Three bytes are no address.
+        assert!(matches!(
+            refused(RecordType::A, r"\# 3 C00002"),
+            TextError::NotItsType { .. }
+        ));
+        // An SOA whose second name points at the first: a compressed name, which a text file
+        // cannot hold, because a pointer aims at a message.
+        let soa = format!("\\# 25 016100C000{}", "00000001".repeat(5));
+        assert!(matches!(
+            refused(RecordType::SOA, &soa),
+            TextError::NotItsType { problem, .. } if problem.contains("compressed")
+        ));
+        // A DNAME that is not one name stays opaque on the wire, and the generic form refuses it.
+        assert!(matches!(
+            refused(RecordType::DNAME, r"\# 4 01610000"),
+            TextError::NotItsType { .. }
+        ));
+        // OPT and TSIG are message metadata, ANY is a question, and 200 sits in the range that
+        // RFC 6895 keeps for both.
+        for rtype in [
+            RecordType::OPT,
+            RecordType::TSIG,
+            RecordType::ANY,
+            RecordType::new(200),
+        ] {
+            assert!(matches!(
+                refused(rtype, r"\# 0"),
+                TextError::NotItsType { .. }
+            ));
+        }
+        // A quoted `\#` is a word, not the mark of the generic form.
+        assert!(
+            RData::from_text(
+                RecordType::new(65000),
+                &[Word::new(r"\#", true), Word::new("0", false)],
+                &origin()
+            )
+            .is_err()
+        );
     }
 
     #[test]
