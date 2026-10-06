@@ -11,6 +11,12 @@ thiserror.workspace = true
 # this crate's job too (`docs/04-blocking-and-first-deploy/10-local-zone-lite.md`).
 dns-proto.workspace = true
 
+# Lets a test elsewhere build a zone with cuts, which `Zone::read` refuses until the lookup
+# answers them for every client. Only a dev-dependency turns it on, so no build of the server
+# carries it.
+[features]
+test-cuts = []
+
 [dev-dependencies]
 # The zone lookup against a map from an apex to its zone, which
 # `docs/04-blocking-and-first-deploy/11-first-deploy-safety.md` left open pending a number.
