@@ -8629,23 +8629,14 @@ mod tests {
     /// target in another zone of this server do not.
     #[tokio::test]
     async fn an_mx_answer_carries_the_addresses_of_its_target_in_the_same_zone() {
-        let mx = |owner: &str, exchange: &str| {
-            Record::new(
-                Name::from_text(owner).expect("a name"),
-                Class::IN,
-                Ttl::new(300).expect("a lifetime"),
-                RData::Mx {
-                    preference: 10,
-                    exchange: Name::from_text(exchange).expect("a name"),
-                },
-            )
-        };
         let text = "$TTL 300\n\
                     @    IN SOA ns.example.test. admin.example.test. ( 1 3600 600 604800 300 )\n\
                     @    IN NS  ns.example.test.\n\
                     ns   IN A   192.168.1.1\n\
                     mail IN A   192.168.1.25\n\
-                    mail IN AAAA 2001:db8::25\n";
+                    mail IN AAAA 2001:db8::25\n\
+                    @    IN MX  10 mail.example.test.\n\
+                    @    IN MX  10 mx.other.test.\n";
         let other = "$TTL 300\n\
                      @    IN SOA ns.example.test. admin.example.test. ( 1 3600 600 604800 300 )\n\
                      @    IN NS  ns.example.test.\n\
@@ -8653,14 +8644,10 @@ mod tests {
         let zones = Arc::new(
             zone::Zones::new(
                 vec![
-                    zone::Zone::read_with(
+                    zone::Zone::read(
                         zone::ZoneId::new("example-test").expect("an id"),
                         Name::from_text("example.test.").expect("a name"),
                         text,
-                        vec![
-                            mx("example.test.", "mail.example.test."),
-                            mx("example.test.", "mx.other.test."),
-                        ],
                     )
                     .expect("the zone"),
                     zone::Zone::read(

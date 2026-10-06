@@ -321,6 +321,14 @@ pub enum ZoneError {
     #[error("zone {id} holds a loop of DNAME mappings through {name}")]
     DnameLoops { id: ZoneId, name: Name<'static> },
 
+    /// A null MX beside another MX at one name. The null MX says that the domain takes no mail,
+    /// and RFC 7505 section 3 says that it stands alone.
+    #[error(
+        "zone {id} holds a null MX at {name} beside another MX, and a null MX says that the name \
+         takes no mail"
+    )]
+    NullMxBeside { id: ZoneId, name: Name<'static> },
+
     /// Two DNAME records at one name, so two answers to where the names below it go (RFC 6672
     /// section 2.4).
     #[error("zone {id} holds two DNAME records at {name}, and one name maps one way")]
@@ -958,24 +966,6 @@ impl Zone {
         Self::compile(id, apex, records)
     }
 
-    /// [`Zone::read`] with `extra` records beside the file, for the tests of another crate that need
-    /// a type the master file reader does not take yet, such as MX (`02-record-catalog.md`).
-    #[cfg(any(test, feature = "test-records"))]
-    pub fn read_with(
-        id: ZoneId,
-        apex: Name<'static>,
-        text: &str,
-        extra: Vec<Record<'static>>,
-    ) -> Result<Self, ZoneError> {
-        let mut records = master::read(text, &apex).map_err(|refused| ZoneError::Line {
-            id: id.clone(),
-            line: refused.line,
-            problem: refused.problem,
-        })?;
-        records.extend(extra);
-        Self::compile(id, apex, records)
-    }
-
     /// Build the zone from records that already parsed. An NS set below the apex makes a [`Cut`].
     fn compile(
         id: ZoneId,
@@ -1148,6 +1138,19 @@ impl Zone {
                         expected,
                     });
                 }
+            }
+            // A null MX is the MX with preference 0 and the host `.`, and it stands alone at its
+            // name (RFC 7505 section 3).
+            let mx = held.of(RecordType::MX);
+            if mx.len() > 1
+                && mx.iter().any(|record| {
+                    matches!(&record.rdata, RData::Mx { preference: 0, exchange } if exchange.is_root())
+                })
+            {
+                return Err(ZoneError::NullMxBeside {
+                    id,
+                    name: held.name.clone(),
+                });
             }
             // One name is one alias (RFC 2181 section 10.1). Two CNAME records at it answer a
             // CNAME question with two targets and hand a query one of them, which review
@@ -3749,6 +3752,20 @@ ns.iot     IN A  192.168.6.2
             matches!(refused, ZoneError::DataAtAlias { .. }),
             "{refused}"
         );
+    }
+
+    /// A null MX stands alone at its name (RFC 7505 section 3), and alone it reads.
+    #[test]
+    fn a_null_mx_beside_another_mx_is_refused() {
+        with_line("nas IN MX 0 .").expect("a null MX alone");
+        let refused = with_line("nas IN MX 0 .\nnas IN MX 10 mail.example.")
+            .expect_err("a null MX and another");
+        let ZoneError::NullMxBeside { name: at, .. } = &refused else {
+            panic!("{refused}");
+        };
+        assert_eq!(at, &name("nas.home.arpa"));
+        // The host `.` with another preference is no null MX, so the rule does not reach it.
+        with_line("nas IN MX 10 .\nnas IN MX 20 mail.example.").expect("two ordinary MX");
     }
 
     #[test]

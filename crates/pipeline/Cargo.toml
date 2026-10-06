@@ -37,8 +37,6 @@ rustls.workspace = true
 tempfile.workspace = true
 # The walk's test routing, so a test serves a root on loopback (`crates/resolver/src/iterate.rs`).
 resolver = { workspace = true, features = ["test-routes", "test-signing"] }
-# Zones with records of a type that the master file reader does not take yet, such as MX.
-zone = { workspace = true, features = ["test-records"] }
 tokio = { workspace = true, features = ["macros", "rt", "rt-multi-thread", "test-util"] }
 
 [lints]
