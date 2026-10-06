@@ -438,3 +438,211 @@ impl Apl {
         }
     }
 }
+
+/// The data of a CAA record ([RFC 8659](https://datatracker.ietf.org/doc/html/rfc8659) section
+/// 4.1): the certificate authorities that may issue for a name.
+///
+/// The flags, a tag, and a value that fills the rest of the payload, so it can pass 255 bytes. The
+/// wire form holds any tag. The rules of section 4 on the tag and on the values of `issue`,
+/// `issuewild` and `iodef` are the zone's to hold, through [`Caa::rule_broken`].
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub struct Caa<'a> {
+    flags: u8,
+    tag: Cow<'a, [u8]>,
+    value: Cow<'a, [u8]>,
+}
+
+impl<'a> Caa<'a> {
+    /// The flag that marks a property as critical: a certificate authority that does not know the
+    /// tag must not issue (RFC 8659 section 4.1).
+    pub const CRITICAL: u8 = 0x80;
+
+    /// `None` where the tag passes the 255 bytes that its length byte counts.
+    pub fn new(
+        flags: u8,
+        tag: impl Into<Cow<'a, [u8]>>,
+        value: impl Into<Cow<'a, [u8]>>,
+    ) -> Option<Self> {
+        let (tag, value) = (tag.into(), value.into());
+        (tag.len() <= crate::RData::MAX_STRING).then_some(Self { flags, tag, value })
+    }
+
+    pub fn flags(&self) -> u8 {
+        self.flags
+    }
+
+    pub fn tag(&self) -> &[u8] {
+        &self.tag
+    }
+
+    pub fn value(&self) -> &[u8] {
+        &self.value
+    }
+
+    /// Which rule of RFC 8659 section 4 the record breaks, or `None`.
+    ///
+    /// The flags set no bit but the critical one (section 4.1). The tag holds letters and digits,
+    /// at least one. The value of `issue` and `issuewild` is a domain name of the authority and
+    /// parameters (section 4.2), and the value of `iodef` is a `mailto`, `http` or `https` URL
+    /// (section 4.4). Another tag is held as written.
+    pub fn rule_broken(&self) -> Option<&'static str> {
+        if self.flags & !Self::CRITICAL != 0 {
+            return Some("the flags set no bit but 128, the critical flag");
+        }
+        if self.tag.is_empty() {
+            return Some("a tag holds at least one letter or digit");
+        }
+        if !self.tag.iter().all(u8::is_ascii_alphanumeric) {
+            return Some("a tag holds letters and digits alone");
+        }
+        let tag = |name: &str| self.tag.eq_ignore_ascii_case(name.as_bytes());
+        if (tag("issue") || tag("issuewild")) && !issue_value(&self.value) {
+            return Some("an issue value is the domain name of an authority, then parameters");
+        }
+        if tag("iodef") && !iodef_value(&self.value) {
+            return Some("an iodef value is a mailto, http or https URL");
+        }
+        None
+    }
+
+    /// Take ownership, so the data can outlive the packet it was read from.
+    pub fn into_owned(self) -> Caa<'static> {
+        Caa {
+            flags: self.flags,
+            tag: Cow::Owned(self.tag.into_owned()),
+            value: Cow::Owned(self.value.into_owned()),
+        }
+    }
+
+    /// Whether the text form can hold the tag: letters and digits, at least one.
+    /// [`RData`](crate::RData) writes the generic form where it cannot.
+    pub(crate) fn has_text_form(&self) -> bool {
+        !self.tag.is_empty() && self.tag.iter().all(u8::is_ascii_alphanumeric)
+    }
+
+    /// The tag and the value as the wire form carries them.
+    pub(crate) fn from_wire(flags: u8, tag: &'a [u8], value: &'a [u8]) -> Self {
+        Self {
+            flags,
+            tag: Cow::Borrowed(tag),
+            value: Cow::Borrowed(value),
+        }
+    }
+
+    pub(crate) fn write(&self, out: &mut Vec<u8>) {
+        out.push(self.flags);
+        // `Caa::new` and the reader hold the tag to 255 bytes, so its length fits one byte.
+        out.push(u8::try_from(self.tag.len()).unwrap_or(u8::MAX));
+        out.extend_from_slice(&self.tag);
+        out.extend_from_slice(&self.value);
+    }
+}
+
+/// Whether `value` is the value of an `iodef` property (RFC 8659 section 4.4): a `mailto` URL with a
+/// mailbox of a local part and a domain, in its path or in a `to=` header (RFC 6068 section 2), or
+/// an `http` or `https` URL with a host (RFC 9110 section 4.2). The scheme is in any case.
+///
+/// A check of the scheme and of who the report reaches, not a parser of URLs: the rest of the URL is
+/// the business of whoever sends the report.
+fn iodef_value(value: &[u8]) -> bool {
+    let lower = value.to_ascii_lowercase();
+    if let Some(rest) = lower.strip_prefix(b"mailto:") {
+        // A mailbox in the path, before the headers of `?`, or in a `to=` header, which RFC 6068
+        // section 2 makes the same recipient. Mailboxes are separated by `,`, and `%40` is `@`.
+        let (path, headers) = match rest.iter().position(|byte| *byte == b'?') {
+            Some(at) => (&rest[..at], &rest[at + 1..]),
+            None => (rest, &[][..]),
+        };
+        let to = headers
+            .split(|byte| *byte == b'&')
+            .filter_map(|header| header.strip_prefix(b"to="));
+        return std::iter::once(path)
+            .chain(to)
+            .flat_map(|list| list.split(|byte| *byte == b','))
+            .any(|mailbox| {
+                let mailbox = String::from_utf8_lossy(mailbox).replace("%40", "@");
+                match mailbox.rfind('@') {
+                    Some(at) => at > 0 && at + 1 < mailbox.len(),
+                    None => false,
+                }
+            });
+    }
+    let rest = lower
+        .strip_prefix(b"https://")
+        .or_else(|| lower.strip_prefix(b"http://"));
+    rest.is_some_and(|rest| {
+        let authority = rest
+            .split(|byte| matches!(byte, b'/' | b'?' | b'#'))
+            .next()
+            .unwrap_or_default();
+        // The host is the authority less the user information before `@` and the port after the
+        // last `:`. An IPv6 literal holds colons inside its brackets, so the port follows `]`.
+        let host = match authority.iter().rposition(|byte| *byte == b'@') {
+            Some(at) => &authority[at + 1..],
+            None => authority,
+        };
+        let host = match host.first() {
+            Some(b'[') => match host.iter().position(|byte| *byte == b']') {
+                Some(end) => &host[..=end],
+                None => return false,
+            },
+            _ => host.split(|byte| *byte == b':').next().unwrap_or_default(),
+        };
+        !host.is_empty() && host != b"[]"
+    })
+}
+
+/// Whether `value` is the value of an `issue` or `issuewild` property (RFC 8659 section 4.2):
+/// spaces, an optional domain name of the authority, and an optional `;` with parameters of the
+/// form `tag=value`, separated by `;`.
+fn issue_value(value: &[u8]) -> bool {
+    let Ok(text) = core::str::from_utf8(value) else {
+        return false;
+    };
+    let (domain, parameters) = match text.split_once(';') {
+        Some((domain, parameters)) => (domain, Some(parameters)),
+        None => (text, None),
+    };
+    let label = |label: &str| {
+        let bytes = label.as_bytes();
+        !bytes.is_empty()
+            && bytes.first().is_some_and(u8::is_ascii_alphanumeric)
+            && bytes.last().is_some_and(u8::is_ascii_alphanumeric)
+            && bytes
+                .iter()
+                .all(|byte| byte.is_ascii_alphanumeric() || *byte == b'-')
+    };
+    let domain = domain.trim_matches([' ', '\t']);
+    if !domain.is_empty() && !domain.split('.').all(label) {
+        return false;
+    }
+    let Some(parameters) = parameters else {
+        return true;
+    };
+    let parameters = parameters.trim_matches([' ', '\t']);
+    parameters.is_empty()
+        || parameters.split(';').all(|parameter| {
+            let Some((key, value)) = parameter.split_once('=') else {
+                return false;
+            };
+            label(key.trim_matches([' ', '\t']))
+                && value
+                    .trim_matches([' ', '\t'])
+                    .bytes()
+                    .all(|byte| (0x21..=0x7E).contains(&byte) && byte != b';')
+        })
+}
+
+/// The canonical presentation of RFC 8659 section 4.1.1: the flags, the tag in lower case, and the
+/// value in quotes. The text reader stores the tag in lower case as well, and a tag matches in any
+/// case, so a tag from upstream in capitals writes the same property.
+impl fmt::Display for Caa<'_> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "{} ", self.flags)?;
+        for &byte in self.tag.iter() {
+            fmt::Write::write_char(f, char::from(byte.to_ascii_lowercase()))?;
+        }
+        f.write_str(" ")?;
+        crate::rdata::write_quoted(f, &self.value)
+    }
+}
