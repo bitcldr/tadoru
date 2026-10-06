@@ -298,8 +298,9 @@ apex is not a name of the parent at all, and the parent answers NXDOMAIN. A reso
 RFC 8020 then denies the whole child. So without a cut, the child answers its own DS question with
 NODATA, as in phase 04. `Policy::route` holds this rule beside `ds_goes_upstream`.
 
-`Answer::authoritative` adds the additional section of step 6: the A and AAAA records, in the same
-zone, of each host that an NS, MX or SRV record of the answer names. Feature 02 adds the targets of
+`Answer::with_addresses_in` adds the additional section of step 6 to a local answer: the A and AAAA
+records, in the same zone, of each host that an NS, MX or SRV record of the answer names. A host
+below a cut adds nothing. Feature 02 adds the targets of
 the types that it brings.
 
 ### The route below a cut (ADR-067)
@@ -400,7 +401,7 @@ That fits a Raspberry Pi 4 with room for the cache. The text of the files is bou
       RFC 2181 section 9 forbids TC for extra information. Before this task, any dropped record set it.
 - [x] The DS question at a cut, and at the apex of a child zone that this server also holds.
 - [x] DNAME in `answer_in_zone`, with the mapped name routed like a CNAME target.
-- [ ] The additional section of step 6 for NS, MX and SRV targets in the same zone.
+- [x] The additional section of step 6 for NS, MX and SRV targets in the same zone.
 - [ ] The route below a cut in the `Found::Referral` arm, with the two steps above, for the question
       name and for an alias target.
 - [ ] A referral after an alias keeps the aliases in the answer section with AA set.
