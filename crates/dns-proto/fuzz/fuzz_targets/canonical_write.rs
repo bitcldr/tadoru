@@ -134,6 +134,12 @@ fn recased(rdata: &RData<'_>, case: fn(&u8) -> u8) -> Option<RData<'static>> {
             mailbox: name(&rp.mailbox),
             text: name(&rp.text),
         }),
+        RData::Naptr(naptr) => RData::Naptr(
+            naptr
+                .clone()
+                .into_owned()
+                .with_replacement(name(naptr.replacement())),
+        ),
         RData::Unknown(_) => return None,
         // No name, or a name that the canonical form keeps: NSEC, which RFC 6840 section 5.1 took
         // off the list. Named one by one rather than by a wildcard, so a variant added to `RData`

@@ -11,7 +11,9 @@
 
 use std::net::{Ipv4Addr, Ipv6Addr};
 
-use crate::{Algorithm, Dhcid, DigestType, Ds, Hinfo, Name, RData, RecordType, Rp, Soa, TxtData};
+use crate::{
+    Algorithm, Dhcid, DigestType, Ds, Hinfo, Name, Naptr, RData, RecordType, Rp, Soa, TxtData,
+};
 
 /// The longest presentation text of a name: 255 octets, each written as `\DDD` at most.
 ///
@@ -93,6 +95,12 @@ pub enum TextError {
     /// bits it pads zero.
     #[error("{word} is not bytes in base64")]
     BadBase64 { word: String },
+    /// A record that breaks a rule of its type, in either form.
+    #[error("a {rtype} record breaks a rule of its type: {rule}")]
+    BreaksRule {
+        rtype: RecordType,
+        rule: &'static str,
+    },
     /// The generic form of RFC 3597 section 5 with a length that is not the count of its bytes.
     #[error("the generic form declares {declared} bytes and holds {found}")]
     GenericLength { declared: usize, found: usize },
@@ -106,8 +114,8 @@ impl RData<'_> {
     /// Read the data of one record from the words after its type.
     ///
     /// `origin` completes a relative name, and `@` stands for it. A, AAAA, NS, CNAME, PTR, SOA
-    /// and TXT read here, which phase 04 holds in a zone, and DNAME, DS, DHCID, MX, SRV, HINFO and
-    /// RP, which a zone of phase 09 holds. Another type is [`TextError::NoTextForm`].
+    /// and TXT read here, which phase 04 holds in a zone, and DNAME, DS, DHCID, MX, SRV, HINFO, RP
+    /// and NAPTR, which a zone of phase 09 holds. Another type is [`TextError::NoTextForm`].
     ///
     /// Every type reads from the generic form of RFC 3597 section 5 as well: `\# <length> <hex>`.
     /// The bytes go through the wire codec of the type, so `TYPE5 \# ...` is a CNAME and is held
@@ -117,12 +125,24 @@ impl RData<'_> {
         words: &[Word],
         origin: &Name<'_>,
     ) -> Result<RData<'static>, TextError> {
-        if let Some((first, rest)) = words.split_first()
-            && !first.quoted
-            && first.text == "\\#"
-        {
-            return generic(rtype, rest);
+        let rdata = match words.split_first() {
+            Some((first, rest)) if !first.quoted && first.text == "\\#" => generic(rtype, rest)?,
+            _ => Self::from_words(rtype, words, origin)?,
+        };
+        // The rules of the type hold in both forms, so the generic form cannot step around one
+        // (ADR-066).
+        match rules_broken(&rdata) {
+            Some(rule) => Err(TextError::BreaksRule { rtype, rule }),
+            None => Ok(rdata),
         }
+    }
+
+    /// The text form of the data, before the rules of its type.
+    fn from_words(
+        rtype: RecordType,
+        words: &[Word],
+        origin: &Name<'_>,
+    ) -> Result<RData<'static>, TextError> {
         let count = |wanted: usize| -> Result<(), TextError> {
             match words.len() {
                 len if len < wanted => Err(TextError::MissingWords { rtype }),
@@ -260,6 +280,30 @@ impl RData<'_> {
                     text: name_of(word(1)?, origin)?,
                 }))
             }
+            // Two numbers, three strings and the replacement (RFC 3403 section 4.1).
+            RecordType::NAPTR => {
+                count(6)?;
+                let strings = [
+                    string_of(word(2)?)?,
+                    string_of(word(3)?)?,
+                    string_of(word(4)?)?,
+                ];
+                let longest = strings.iter().map(Vec::len).max().unwrap_or_default();
+                let [flags, services, regexp] = strings;
+                Naptr::new(
+                    small_number_of::<u16>(word(0)?)?,
+                    small_number_of::<u16>(word(1)?)?,
+                    flags,
+                    services,
+                    regexp,
+                    name_of(word(5)?, origin)?,
+                )
+                .map(RData::Naptr)
+                .ok_or(TextError::StringTooLong {
+                    bytes: longest,
+                    limit: RData::MAX_STRING,
+                })
+            }
             RecordType::DHCID => {
                 // The data in base64, which RFC 4701 section 3.2 lets a file split across words,
                 // and which BIND writes as one. The words are joined before the base64 is read, so
@@ -286,6 +330,15 @@ impl RData<'_> {
             }
             other => Err(TextError::NoTextForm { rtype: other }),
         }
+    }
+}
+
+/// The rule of its type that `rdata` breaks, or `None`. The wire form carries such a record, and a
+/// zone refuses it in either text form.
+fn rules_broken(rdata: &RData<'_>) -> Option<&'static str> {
+    match rdata {
+        RData::Naptr(naptr) => naptr.rule_broken(),
+        _ => None,
     }
 }
 
@@ -595,6 +648,44 @@ mod tests {
         assert_eq!(back.rdata.into_owned(), first, "{text} through the wire");
     }
 
+    /// A NAPTR is held to the rules of RFC 3403 section 4.1 in both forms: flags of letters and
+    /// digits, and a regular expression or a replacement, never both.
+    #[test]
+    fn a_naptr_that_breaks_a_rule_of_its_type_is_refused() {
+        let refused =
+            |text: &str| RData::from_text(RecordType::NAPTR, &words(text), &origin()).unwrap_err();
+        assert_eq!(
+            refused(r#"100 10 "S!" "SIP+D2U" "" _sip._udp.example.com."#),
+            TextError::BreaksRule {
+                rtype: RecordType::NAPTR,
+                rule: "the flags hold letters and digits alone"
+            }
+        );
+        let both = TextError::BreaksRule {
+            rtype: RecordType::NAPTR,
+            rule: "a regular expression and a replacement exclude each other",
+        };
+        assert_eq!(
+            refused(r#"100 10 "u" "E2U+sip" "!^.*$!x!" sip.example.com."#),
+            both
+        );
+        // The same record in the generic form: order 100, preference 10, `u`, `E2U+sip`, `!^.*$!x!`
+        // and the name `sip.`. The wire codec reads it, and the rule refuses it all the same.
+        let naptr = Naptr::new(
+            100,
+            10,
+            b"u".to_vec(),
+            b"E2U+sip".to_vec(),
+            b"!^.*$!x!".to_vec(),
+            Name::from_text("sip").unwrap(),
+        )
+        .unwrap();
+        let mut wire = Vec::new();
+        RData::Naptr(naptr).write(&mut wire);
+        let hex: String = wire.iter().map(|byte| format!("{byte:02X}")).collect();
+        assert_eq!(refused(&format!("\\# {} {hex}", wire.len())), both);
+    }
+
     /// A known type in the generic form of RFC 3597 section 5 is that type, through its wire
     /// codec (ADR-066). The hex can stand in several words.
     #[test]
@@ -743,6 +834,15 @@ mod tests {
         round_trip(RecordType::HINFO, r#"ARM "Linux 6.1""#);
         round_trip(RecordType::RP, "admin.example.com. info.example.com.");
         round_trip(RecordType::RP, ". .");
+        // The example of RFC 3403 section 6.2, then a rule with a regular expression.
+        round_trip(
+            RecordType::NAPTR,
+            r#"100 10 "S" "SIP+D2U" "" _sip._udp.example.com."#,
+        );
+        round_trip(
+            RecordType::NAPTR,
+            r#"100 50 "u" "E2U+sip" "!^.*$!sip:info@example.com!" ."#,
+        );
         // The example of RFC 4701 section 3.6.1, then the same split across words.
         round_trip(
             RecordType::DHCID,
