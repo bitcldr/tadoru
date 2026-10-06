@@ -211,9 +211,10 @@ fn endpoint(address: std::net::SocketAddr) -> (std::net::IpAddr, u16, u32) {
 /// A `[[forward]]` that a zone of this server's own already answers is a refused revision.
 ///
 /// Two shapes of the same mistake. A forward for a zone's own name is two answers for one name.
-/// A forward for a name inside a zone is asking for a delegation, and this build has none: a zone
-/// holds every name below its own name, so nothing can hand part of it away
-/// (`10-local-zone-lite.md`). Phase 09 is where that becomes a zone with an NS record in it.
+/// A forward for a name inside a zone is two answers too, because a zone holds every name below
+/// its own name (`10-local-zone-lite.md`). The exception is a name at or below a cut of the zone:
+/// the zone delegates it, and the forward answers a client that has recursion (ADR-067,
+/// `09-authoritative-zones/01-zone-lookup.md`).
 ///
 /// Only a zone an operator wrote counts. A forward that beats a zone this build serves itself is
 /// the point of the feature: the reverse zones of RFC 6303 are exactly what an operator sends to
@@ -233,6 +234,9 @@ fn no_forward_lands_in_a_zone(
         let Some(zone) = zones.covering_in(forward.suffix(), zone::Origin::Operator) else {
             continue;
         };
+        if zone.cut_at_or_above(forward.suffix()).is_some() {
+            continue;
+        }
         let problem = match forward.suffix() == zone.apex() {
             true => format!(
                 "is the name of the zone {}, which this server holds records for. A forward and a \
@@ -240,8 +244,8 @@ fn no_forward_lands_in_a_zone(
                 zone.id()
             ),
             false => format!(
-                "is inside the zone {}, whose name is {}. A zone holds every name below its own \
-                 name, and this build cannot hand part of one to somebody else",
+                "is inside the zone {}, whose name is {}. The zone answers that name itself, so a \
+                 forward for it is a second answer",
                 zone.id(),
                 zone.apex()
             ),
@@ -749,14 +753,14 @@ mod tests {
     /// A forward for a name a zone of this server's own already answers is refused.
     ///
     /// Both shapes, because the two messages differ: the zone's own name is two answers for one
-    /// name, and a name inside the zone is a delegation this build cannot express.
+    /// name, and a name inside the zone that no cut hands away is a second answer for it.
     #[test]
     fn a_forward_that_lands_in_a_zone_is_refused() {
         let zones = with_zone("home.arpa");
         for (suffix, says) in [
             ("home.arpa", "cannot both answer one name"),
-            ("iot.home.arpa", "hand part of one"),
-            ("a.b.home.arpa", "hand part of one"),
+            ("iot.home.arpa", "The zone answers that name itself"),
+            ("a.b.home.arpa", "The zone answers that name itself"),
         ] {
             let server = server(&format!(
                 "[[forward]]\nsuffix = \"{suffix}\"\nto = [\"192.168.1.1\"]\n"
@@ -788,6 +792,81 @@ mod tests {
                 "{suffix} is nothing the zone answers"
             );
         }
+    }
+
+    /// A zone of the operator's own with two cuts: `corp`, whose server is inside it, and `lab.sub`,
+    /// whose server is elsewhere. `sub` is a name above a cut, and `www` is data.
+    fn with_cuts() -> Zones {
+        let name = dns_proto::Name::from_text("example.com").expect("a name this test wrote");
+        let id = zone::ZoneId::new("example-com").expect("an id this test wrote");
+        let text = "$TTL 300\n@ IN SOA ns admin ( 1 3600 600 604800 300 )\n@ IN NS ns\n\
+                    ns IN A 192.0.2.1\nwww IN A 192.0.2.2\n\
+                    corp IN NS dc1.corp\ndc1.corp IN A 192.168.1.10\n\
+                    lab.sub IN NS ns.other.test.\n";
+        let one = zone::Zone::read_with_cuts(id, name, text).expect("the zone this test wrote");
+        Zones::new(vec![one], zone::Served::Locally).expect("one zone and the built-in ones")
+    }
+
+    /// A forward at or below a cut is accepted, and one at a name the zone holds is still refused
+    /// (ADR-067).
+    ///
+    /// The cut hands its names away, so the forward is the only answer a client with recursion
+    /// gets there. `sub` is not below a cut, though a cut sits below it, so the zone answers it.
+    #[test]
+    fn a_forward_at_or_below_a_cut_is_accepted() {
+        let zones = with_cuts();
+        for suffix in [
+            "corp.example.com",
+            "dc1.corp.example.com",
+            "lab.sub.example.com",
+            "a.b.lab.sub.example.com",
+        ] {
+            let server = server(&format!(
+                "[[forward]]\nsuffix = \"{suffix}\"\nto = [\"192.168.1.1\"]\n"
+            ));
+            let checked = check(root(), &blocking(""), &Checked::default(), &server, &zones);
+            assert!(checked.is_ok(), "{suffix} is below a cut: {checked:?}");
+        }
+        for suffix in [
+            "example.com",
+            "www.example.com",
+            "sub.example.com",
+            "x.sub.example.com",
+        ] {
+            let server = server(&format!(
+                "[[forward]]\nsuffix = \"{suffix}\"\nto = [\"192.168.1.1\"]\n"
+            ));
+            let error = check(root(), &blocking(""), &Checked::default(), &server, &zones)
+                .expect_err("the zone answers it");
+            assert_eq!(error.setting.as_deref(), Some("forward[0].suffix"));
+            assert!(error.to_string().contains("example-com"), "{error}");
+        }
+    }
+
+    /// A negative trust anchor below a cut is still refused, beside a forward that validates.
+    ///
+    /// The zones of this server are unsigned, so a chain question at or below the apex of the zone
+    /// reads as Insecure. The forward at the cut then checks no signature there, and the entry
+    /// never acts (`09-authoritative-zones/01-zone-lookup.md`, "Signatures below a cut").
+    #[test]
+    fn a_negative_anchor_below_a_cut_is_refused() {
+        let server = server(
+            "[[forward]]\nsuffix = \"corp.example.com\"\nto = [\"192.168.1.1\"]\n\
+             [[negative_trust_anchor]]\nsuffix = \"corp.example.com\"\n\
+             until = 2026-10-01T18:00:00Z\n",
+        );
+        let error = check(
+            root(),
+            &blocking(""),
+            &Checked::default(),
+            &server,
+            &with_cuts(),
+        )
+        .expect_err("nothing below the cut checks a signature");
+        assert_eq!(
+            error.setting.as_deref(),
+            Some("negative_trust_anchor[0].suffix")
+        );
     }
 
     /// A negative trust anchor at or inside a zone of the operator's own is refused, and one beside

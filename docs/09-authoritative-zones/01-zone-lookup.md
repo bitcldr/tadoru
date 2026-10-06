@@ -410,12 +410,19 @@ That fits a Raspberry Pi 4 with room for the cache. The text of the files is bou
 - [ ] `Zone::read` takes a cut, and the master file reader takes DNAME and DS. The section on refusals
       of `manual/zones.md` names each refusal of this file, and the section on what the server does
       not do drops delegation. `config` logs each `ZoneWarning`, which this task can test.
+      `manual/configuration.md`, the comment of `[[forward]]` in `crates/config/src/defaults.rs`
+      and the advice under the refusal of a forward in `manual/troubleshooting.md` allow a
+      `[[forward]]` at or below a cut, and say that a cut to a server inside the network needs one
+      or a stub. A test of `load` and one of a command accept a forward below a cut that
+      a zone file writes.
 - [x] `Policy::chain_route` and `chain_store` read a chain question at or below the apex of a primary
       zone as Insecure, for the reason under "Signatures below a cut". The pipeline calls
       `Chase::hear_local` where `chain_route` finds a zone of this server for a chain question. The stub half of the
       rule comes with the stub zones of `07-zone-types.md`.
-- [ ] `config` allows a `[[forward]]` at or below a cut, and still refuses one at a name the zone
-      holds as data (ADR-067). `12-reverse-forwarding.md` and `manual/configuration.md` say so.
+- [x] `config` allows a `[[forward]]` at or below a cut, and still refuses one at a name the zone
+      holds as data (ADR-067). `12-reverse-forwarding.md` says so. `manual/configuration.md` says so
+      with the task that lets `Zone::read` take a cut, because no zone of an operator holds one
+      before it.
 - [ ] The new limits, the budget across zones, and `manual/zones.md`.
 - [ ] A benchmark of the lookup in a zone with cuts, recorded in `docs/99-reference/benchmarks.md`.
 - [ ] The fuzz target `zone_read` builds zones with cuts and DNAME owners, and asserts that a name
