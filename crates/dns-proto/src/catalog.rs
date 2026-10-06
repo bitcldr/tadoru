@@ -119,3 +119,152 @@ impl fmt::Display for Rp<'_> {
         write!(f, "{} {}", self.mailbox, self.text)
     }
 }
+
+/// The data of a NAPTR record ([RFC 3403](https://datatracker.ietf.org/doc/html/rfc3403) section
+/// 4.1): a rule of a Dynamic Delegation Discovery System, which rewrites a string into a name or a
+/// URI. The three strings hold at most 255 bytes each.
+///
+/// The wire form holds any three strings. The rules of section 4.1 on the flags and on the regular
+/// expression beside the replacement are the zone's to hold, through [`Naptr::rule_broken`], so a
+/// record from upstream that breaks one still reads.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub struct Naptr<'a> {
+    order: u16,
+    preference: u16,
+    flags: Cow<'a, [u8]>,
+    services: Cow<'a, [u8]>,
+    regexp: Cow<'a, [u8]>,
+    replacement: crate::Name<'a>,
+}
+
+impl<'a> Naptr<'a> {
+    /// `None` where a string passes the 255 bytes that its length byte counts.
+    pub fn new(
+        order: u16,
+        preference: u16,
+        flags: impl Into<Cow<'a, [u8]>>,
+        services: impl Into<Cow<'a, [u8]>>,
+        regexp: impl Into<Cow<'a, [u8]>>,
+        replacement: crate::Name<'a>,
+    ) -> Option<Self> {
+        let (flags, services, regexp) = (flags.into(), services.into(), regexp.into());
+        let fits = |string: &[u8]| string.len() <= crate::RData::MAX_STRING;
+        (fits(&flags) && fits(&services) && fits(&regexp)).then_some(Self {
+            order,
+            preference,
+            flags,
+            services,
+            regexp,
+            replacement,
+        })
+    }
+
+    /// The fields as the wire form carries them. Each string came after its own length byte, so it
+    /// fits that byte.
+    pub(crate) fn from_wire(
+        order: u16,
+        preference: u16,
+        flags: &'a [u8],
+        services: &'a [u8],
+        regexp: &'a [u8],
+        replacement: crate::Name<'a>,
+    ) -> Self {
+        Self {
+            order,
+            preference,
+            flags: Cow::Borrowed(flags),
+            services: Cow::Borrowed(services),
+            regexp: Cow::Borrowed(regexp),
+            replacement,
+        }
+    }
+
+    /// The order in which a client reads the rules, lower first.
+    pub fn order(&self) -> u16 {
+        self.order
+    }
+
+    /// The preference among rules of one order, lower first.
+    pub fn preference(&self) -> u16 {
+        self.preference
+    }
+
+    pub fn flags(&self) -> &[u8] {
+        &self.flags
+    }
+
+    pub fn services(&self) -> &[u8] {
+        &self.services
+    }
+
+    pub fn regexp(&self) -> &[u8] {
+        &self.regexp
+    }
+
+    /// The next name to look up, or the root where the regular expression does the work.
+    pub fn replacement(&self) -> &crate::Name<'a> {
+        &self.replacement
+    }
+
+    /// The same record with another replacement, for a caller that rewrites names.
+    pub fn with_replacement(self, replacement: crate::Name<'a>) -> Self {
+        Self {
+            replacement,
+            ..self
+        }
+    }
+
+    /// Which rule of RFC 3403 section 4.1 the record breaks, or `None`.
+    ///
+    /// The flags hold letters and digits alone. A regular expression and a replacement other than
+    /// the root exclude each other, because a client cannot apply both.
+    pub fn rule_broken(&self) -> Option<&'static str> {
+        if !self.flags.iter().all(u8::is_ascii_alphanumeric) {
+            return Some("the flags hold letters and digits alone");
+        }
+        if !self.regexp.is_empty() && !self.replacement.is_root() {
+            return Some("a regular expression and a replacement exclude each other");
+        }
+        None
+    }
+
+    /// Take ownership, so the data can outlive the packet it was read from.
+    pub fn into_owned(self) -> Naptr<'static> {
+        Naptr {
+            order: self.order,
+            preference: self.preference,
+            flags: Cow::Owned(self.flags.into_owned()),
+            services: Cow::Owned(self.services.into_owned()),
+            regexp: Cow::Owned(self.regexp.into_owned()),
+            replacement: self.replacement.into_owned(),
+        }
+    }
+
+    /// The wire form, with the replacement in full. RFC 3403 section 4.1 forbids compressing it.
+    pub(crate) fn write(
+        &self,
+        out: &mut Vec<u8>,
+        name: impl FnOnce(&crate::Name<'_>, &mut Vec<u8>),
+    ) {
+        out.extend_from_slice(&self.order.to_be_bytes());
+        out.extend_from_slice(&self.preference.to_be_bytes());
+        for string in [&self.flags, &self.services, &self.regexp] {
+            // `Naptr::new` holds each string to 255 bytes, so the length fits one byte.
+            out.push(u8::try_from(string.len()).unwrap_or(u8::MAX));
+            out.extend_from_slice(string);
+        }
+        name(&self.replacement, out);
+    }
+}
+
+/// The master file form: the two numbers, the three strings in quotes, and the replacement.
+impl fmt::Display for Naptr<'_> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "{} {} ", self.order, self.preference)?;
+        for string in [&self.flags, &self.services, &self.regexp] {
+            crate::rdata::write_quoted(f, string)?;
+            f.write_str(" ")?;
+        }
+        write!(f, "{}", self.replacement)
+    }
+}

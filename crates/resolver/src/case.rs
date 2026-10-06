@@ -141,6 +141,10 @@ fn restore_record(record: &mut Record<'static>, asked: &Name<'_>) {
             rp.mailbox = in_case(&rp.mailbox, asked);
             rp.text = in_case(&rp.text, asked);
         }
+        RData::Naptr(naptr) => {
+            let restored = in_case(naptr.replacement(), asked);
+            *naptr = naptr.clone().with_replacement(restored);
+        }
         RData::Mx { exchange, .. } => *exchange = in_case(exchange, asked),
         RData::Srv { target, .. } => *target = in_case(target, asked),
         RData::Soa(soa) => {

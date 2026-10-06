@@ -271,7 +271,12 @@ dropped the same way.
       section 4 for a variant: a compressed RP still reads, and goes out with both names in full.
       RFC 1183 reads `partial` in the RFC index, because RP is the one type of it that a zone
       holds. The tests that used RP as the example of an opaque legacy type move to PX.
-- [ ] NAPTR.
+- [x] NAPTR. `Naptr` in `catalog.rs`, with its replacement folded in the canonical form and
+      restored by the 0x20 check. NAPTR leaves the opaque layouts of RFC 3597 section 4, and a
+      compressed replacement still reads. The rules of RFC 3403 section 4.1 hold in the text form
+      and the generic form, through `RData::from_text` and `TextError::BreaksRule`, and not on the
+      wire, so a record from upstream that breaks one still reads. RFC 3403 gains its row, `done`,
+      and RFC 2915 reads as replaced.
 - [ ] APL.
 - [ ] CAA.
 - [ ] TLSA, with the names of RFC 7218 and the length of each matching type.
@@ -295,9 +300,9 @@ dropped the same way.
 - [ ] The fuzz target `rdata_parse` reads every new type, and a new target `rdata_text` holds
       `from_text` to a round trip through the wire form.
 - [ ] `manual/zones.md`: the types and the generic form, held by its test to the two lists.
-- [ ] `docs/00-project/03-rfc-index.md`: RFC 3123, RFC 3403,
+- [ ] `docs/00-project/03-rfc-index.md`: RFC 3123,
       RFC 4255, RFC 6594, RFC 6698, RFC 7218, RFC 7479, RFC 7553, RFC 8659, RFC 8709 and
-      RFC 9460. RFC 2915 and RFC 6844 are marked as replaced.
+      RFC 9460. RFC 6844 is marked as replaced.
       `manual/rfcs.md` gets the same change for the operator.
 
 ## Testing

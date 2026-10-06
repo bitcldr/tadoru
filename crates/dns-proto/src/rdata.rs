@@ -18,7 +18,7 @@ use core::ops::Range;
 use std::borrow::Cow;
 use std::net::{Ipv4Addr, Ipv6Addr};
 
-use crate::catalog::{Dhcid, Hinfo, Rp};
+use crate::catalog::{Dhcid, Hinfo, Naptr, Rp};
 use crate::compress::NameOffsets;
 use crate::dnssec::{Algorithm, DigestType, Dnskey, DnskeyFlags, Ds, Rrsig};
 use crate::name::label_kind;
@@ -92,6 +92,8 @@ pub enum RData<'a> {
     Hinfo(Hinfo<'a>),
     /// The person responsible for a name (RFC 1183 section 2.2).
     Rp(Rp<'a>),
+    /// A rewrite rule of a Dynamic Delegation Discovery System (RFC 3403 section 4.1).
+    Naptr(Naptr<'a>),
     /// Any type we do not parse. OPT is *not* among them. It is refused at every
     /// construction point, because it is message metadata and not record data.
     /// `Message` routes it to `Edns` instead.
@@ -258,6 +260,7 @@ pub(crate) const fn is_typed(rtype: RecordType) -> bool {
             | RecordType::DHCID
             | RecordType::HINFO
             | RecordType::RP
+            | RecordType::NAPTR
     ) || is_mail_name(rtype)
 }
 
@@ -430,6 +433,7 @@ impl fmt::Display for RData<'_> {
             Self::Dhcid(dhcid) => write!(f, "{dhcid}"),
             Self::Hinfo(hinfo) => write!(f, "{hinfo}"),
             Self::Rp(rp) => write!(f, "{rp}"),
+            Self::Naptr(naptr) => write!(f, "{naptr}"),
             Self::Unknown(unknown) => write_hex_generic(f, unknown.data()),
         }
     }
@@ -690,6 +694,24 @@ impl<'a> RData<'a> {
                 mailbox: reader.name()?,
                 text: reader.name()?,
             }),
+            // Two numbers, three character strings and a name. RFC 3597 section 4 lists NAPTR among
+            // the types whose name a sender could compress, so a pointer reads here, and the name
+            // goes out in full. The rules of RFC 3403 on the strings are the zone's to hold.
+            RecordType::NAPTR => {
+                let order = reader.u16()?;
+                let preference = reader.u16()?;
+                let flags = reader.character_string()?;
+                let services = reader.character_string()?;
+                let regexp = reader.character_string()?;
+                Self::Naptr(Naptr::from_wire(
+                    order,
+                    preference,
+                    flags,
+                    services,
+                    regexp,
+                    reader.name()?,
+                ))
+            }
             // Everything else, preserved byte for byte. Constructed directly
             // rather than through `UnknownRdata::new`. Reaching this arm already
             // proves the type has no typed variant, and the check above ruled
@@ -743,6 +765,12 @@ impl<'a> RData<'a> {
             Self::Dhcid(dhcid) => dhcid.data().len(),
             Self::Hinfo(hinfo) => hinfo.cpu().len() + hinfo.os().len(),
             Self::Rp(rp) => rp.mailbox.wire_len() + rp.text.wire_len(),
+            Self::Naptr(naptr) => {
+                naptr.flags().len()
+                    + naptr.services().len()
+                    + naptr.regexp().len()
+                    + naptr.replacement().wire_len()
+            }
             Self::Unknown(unknown) => unknown.data().len(),
         }
     }
@@ -793,6 +821,7 @@ impl<'a> RData<'a> {
             Self::Dhcid(dhcid) => RData::Dhcid(dhcid.into_owned()),
             Self::Hinfo(hinfo) => RData::Hinfo(hinfo.into_owned()),
             Self::Rp(rp) => RData::Rp(rp.into_owned()),
+            Self::Naptr(naptr) => RData::Naptr(naptr.into_owned()),
             Self::Unknown(unknown) => RData::Unknown(unknown.into_owned()),
         }
     }
@@ -821,6 +850,7 @@ impl<'a> RData<'a> {
             Self::Dhcid(_) => RecordType::DHCID,
             Self::Hinfo(_) => RecordType::HINFO,
             Self::Rp(_) => RecordType::RP,
+            Self::Naptr(_) => RecordType::NAPTR,
             Self::Unknown(unknown) => unknown.record_type(),
         }
     }
@@ -908,6 +938,7 @@ impl<'a> RData<'a> {
                 rp.mailbox.write(out);
                 rp.text.write(out);
             }
+            Self::Naptr(naptr) => naptr.write(out, |name, out| name.write(out)),
             Self::Unknown(unknown) => out.extend_from_slice(unknown.data()),
         }
     }
@@ -931,8 +962,6 @@ impl<'a> RData<'a> {
 pub(crate) enum Legacy {
     /// `prefix` fixed bytes, then `names` names, then nothing.
     Fixed { prefix: usize, names: usize },
-    /// NAPTR: order and preference, three character strings, then one name.
-    Naptr,
     /// SIG: eighteen fixed bytes, the signer's name, then the signature.
     Sig,
     /// NXT: the next name, then a type bitmap.
@@ -941,8 +970,8 @@ pub(crate) enum Legacy {
 
 /// The layout of a legacy type, or `None` for a type we leave alone.
 ///
-/// The list is exactly the one RFC 3597 section 4 gives, less SRV and RP, which
-/// this crate parses into typed variants.
+/// The list is exactly the one RFC 3597 section 4 gives, less SRV, RP and NAPTR,
+/// which this crate parses into typed variants.
 pub(crate) fn legacy_layout(rtype: RecordType) -> Option<Legacy> {
     match rtype.value() {
         18 | 21 | 36 => Some(Legacy::Fixed {
@@ -955,7 +984,6 @@ pub(crate) fn legacy_layout(rtype: RecordType) -> Option<Legacy> {
         }), // PX: preference, then two names
         24 => Some(Legacy::Sig),
         30 => Some(Legacy::Nxt),
-        35 => Some(Legacy::Naptr),
         _ => None,
     }
 }
@@ -1016,15 +1044,6 @@ pub(crate) fn walk_legacy<'a>(
             for _ in 0..names {
                 name(reader, out)?;
             }
-        }
-        Legacy::Naptr => {
-            out.extend_from_slice(reader.take(4)?);
-            for _ in 0..3 {
-                let length = reader.take(1)?;
-                out.extend_from_slice(length);
-                out.extend_from_slice(reader.take(usize::from(length[0]))?);
-            }
-            name(reader, out)?;
         }
         Legacy::Sig => {
             out.extend_from_slice(reader.take(18)?);
@@ -1840,7 +1859,8 @@ mod tests {
     }
 
     /// NAPTR puts three character strings between its numbers and its name, so
-    /// the name is not at a fixed offset.
+    /// the name is not at a fixed offset. A compressed replacement reads, and goes
+    /// out in full.
     #[test]
     fn a_naptr_replacement_is_decompressed() {
         const NAPTR: u16 = 35;
@@ -1855,15 +1875,19 @@ mod tests {
 
         let rdata = RData::parse(&message, RecordType::new(NAPTR), rdata_at..end)
             .expect("a valid NAPTR payload");
-        match rdata {
-            RData::Unknown(unknown) => {
-                let mut expected = vec![0, 10, 0, 20];
-                expected.extend_from_slice(b"\x01u\x07E2U+sip\x00");
-                expected.extend_from_slice(b"\x03sip\x07example\x03com\x00");
-                assert_eq!(unknown.data(), expected);
-            }
-            other => panic!("expected Unknown, got {other:?}"),
-        }
+        let RData::Naptr(naptr) = &rdata else {
+            panic!("expected NAPTR, got {rdata:?}");
+        };
+        assert_eq!((naptr.order(), naptr.preference()), (10, 20));
+        assert_eq!(naptr.flags(), b"u");
+        assert_eq!(naptr.services(), b"E2U+sip");
+        assert_eq!(naptr.regexp(), b"");
+        let mut written = Vec::new();
+        rdata.write(&mut written);
+        let mut expected = vec![0, 10, 0, 20];
+        expected.extend_from_slice(b"\x01u\x07E2U+sip\x00");
+        expected.extend_from_slice(b"\x03sip\x07example\x03com\x00");
+        assert_eq!(written, expected);
     }
 
     #[test]
@@ -2128,12 +2152,13 @@ mod tests {
             RData::Dhcid(_) => 18,
             RData::Hinfo(_) => 19,
             RData::Rp(_) => 20,
-            RData::Unknown(_) => 21,
+            RData::Naptr(_) => 21,
+            RData::Unknown(_) => 22,
         }
     }
 
     /// How many variants `variant` names.
-    const VARIANTS: usize = 22;
+    const VARIANTS: usize = 23;
 
     /// Each typed payload writes its master file form, and a type this crate does not parse
     /// writes the generic form of RFC 3597 section 5. Every variant of `RData` has a case, which
@@ -2224,6 +2249,20 @@ mod tests {
                     text: Name::root(),
                 }),
                 "admin.example. .",
+            ),
+            (
+                RData::Naptr(
+                    Naptr::new(
+                        100,
+                        10,
+                        b"S".to_vec(),
+                        b"SIP+D2U".to_vec(),
+                        Vec::new(),
+                        name("_sip._udp.example"),
+                    )
+                    .unwrap(),
+                ),
+                r#"100 10 "S" "SIP+D2U" "" _sip._udp.example."#,
             ),
             (
                 RData::Ds(Ds::new(

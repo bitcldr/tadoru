@@ -20,7 +20,8 @@ Status values: `planned`, `in-progress`, `done`, `partial`.
 | [2308](https://datatracker.ietf.org/doc/html/rfc2308)                                              | Negative Caching (DNS NCACHE)                          | 02, 04, 05 | partial |
 | [2782](https://datatracker.ietf.org/doc/html/rfc2782)                                              | DNS SRV record                                         | 01         | partial |
 | [2845](https://datatracker.ietf.org/doc/html/rfc2845)                                              | TSIG (obsoleted by 8945)                               | 10         | planned |
-| [2915](https://datatracker.ietf.org/doc/html/rfc2915)                                              | NAPTR record                                           | 09         | planned |
+| [2915](https://datatracker.ietf.org/doc/html/rfc2915)                                              | NAPTR record (replaced by 3403)                        | 09         | done    |
+| [3403](https://datatracker.ietf.org/doc/html/rfc3403)                                              | DDDS Part Three: the NAPTR record                      | 09         | done    |
 | [3007](https://datatracker.ietf.org/doc/html/rfc3007)                                              | Secure Domain Name System (DNS) Dynamic Update         | 09, 10     | planned |
 | [3110](https://datatracker.ietf.org/doc/html/rfc3110)                                              | RSA/SHA-1 SIGs and RSA KEYs in the DNS                 | 07         | partial |
 | [3123](https://datatracker.ietf.org/doc/html/rfc3123)                                              | APL record                                             | 09         | planned |
