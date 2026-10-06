@@ -103,8 +103,14 @@ value. Quotes hold a string with a space, a `;`, a `(` or a `)` in it, and an em
 them too. A backslash in front of one of those characters does the same work as quotes. Inside
 quotes, write `\"` for a quotation mark. A word with none of those characters needs nothing.
 
-A type this build does not hold, such as MX or SRV, is a refused revision. The message names the
-type and the line, so no record sits in a zone that nothing answers.
+Each of these types can also be written in the generic form of RFC 3597: `\#`, the length of the
+data in bytes, and the data in hex, in one word or several. `nas IN A \# 4 C0A8010A` is the address
+192.168.1.10. The bytes are the record as it travels between servers, every name in full, and the
+server reads them as that type, with every rule of the type. A length that does not match the hex,
+or bytes that are not a record of the type, is a refused revision.
+
+A type this build does not hold, such as MX or SRV, is a refused revision in either form. The message
+names the type and the line, so no record sits in a zone that nothing answers.
 
 ## What an answer looks like
 
