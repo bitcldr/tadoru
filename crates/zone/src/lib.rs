@@ -783,7 +783,7 @@ enum Cuts {
     /// An NS record below the apex is [`ZoneError::NsBelowApex`].
     Refused,
     /// An NS record below the apex makes a [`Cut`].
-    #[cfg_attr(not(test), allow(dead_code))]
+    #[cfg_attr(not(any(test, feature = "test-cuts")), allow(dead_code))]
     Built,
 }
 
@@ -913,6 +913,18 @@ impl Zone {
             problem: refused.problem,
         })?;
         Self::compile(id, apex, records, Cuts::Refused)
+    }
+
+    /// [`Zone::read`] with the cuts built, for the tests of another crate. `Zone::read` refuses an
+    /// NS record below the apex until the lookup answers a name below a cut for every client.
+    #[cfg(any(test, feature = "test-cuts"))]
+    pub fn read_with_cuts(id: ZoneId, apex: Name<'static>, text: &str) -> Result<Self, ZoneError> {
+        let records = master::read(text, &apex).map_err(|refused| ZoneError::Line {
+            id: id.clone(),
+            line: refused.line,
+            problem: refused.problem,
+        })?;
+        Self::compile(id, apex, records, Cuts::Built)
     }
 
     /// Build the zone from records that already parsed.
