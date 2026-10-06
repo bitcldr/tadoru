@@ -267,6 +267,12 @@ pub enum ZoneError {
         dname: Name<'static>,
     },
 
+    /// A chain of DNAME mappings that comes back to an owner it already passed. Each mapping
+    /// sends the names below one owner to the names below the next, so the rewrites never end
+    /// until the name is too long (RFC 6672 section 2.2).
+    #[error("zone {id} holds a loop of DNAME mappings through {name}")]
+    DnameLoops { id: ZoneId, name: Name<'static> },
+
     /// Two DNAME records at one name, so two answers to where the names below it go (RFC 6672
     /// section 2.4).
     #[error("zone {id} holds two DNAME records at {name}, and one name maps one way")]
@@ -658,6 +664,52 @@ fn key_of(name: &Name<'_>) -> Vec<u8> {
 fn strip_label(key: &[u8]) -> Option<&[u8]> {
     let (&length, rest) = key.split_first()?;
     rest.get(usize::from(length)..)
+}
+
+/// The longest a name is on the wire (RFC 1035 section 2.3.4).
+const MAX_NAME_WIRE: usize = 255;
+
+/// Where in `owners` the first owner sits, in their order, that a loop of DNAME mappings passes
+/// through.
+///
+/// `next` answers the DNAME at or above a name. Each owner leads to at most one other: the one at
+/// or above its target, which rewrites every name the owner maps to. So the owners and their
+/// mappings are a graph where each node has one way out, and a walk from each owner finds its loop
+/// or its end. A walk stops at an owner an earlier walk finished, so each owner is walked once.
+fn dname_loop<'r>(
+    owners: &[&'r Record<'static>],
+    next: impl Fn(&Name<'_>) -> Option<&'r Record<'static>>,
+) -> Option<usize> {
+    let mut finished: HashSet<Vec<u8>> = HashSet::new();
+    for (index, start) in owners.iter().copied().enumerate() {
+        // A set rather than a list, so a long chain of owners costs its length and not its square.
+        let mut path: HashSet<Vec<u8>> = HashSet::new();
+        let mut at = start;
+        loop {
+            let key = key_of(&at.name);
+            if finished.contains(&key) {
+                break;
+            }
+            if !path.insert(key) {
+                return Some(index);
+            }
+            let RData::Dname(target) = &at.rdata else {
+                break;
+            };
+            // The shortest name below the owner is one label of one byte. Where even that name maps
+            // past the 255 octets of a name, every rewrite is YXDOMAIN (RFC 6672 section 2.2), and
+            // the owner leads nowhere.
+            if target.wire_len() + 2 > MAX_NAME_WIRE {
+                break;
+            }
+            match next(target) {
+                Some(following) => at = following,
+                None => break,
+            }
+        }
+        finished.extend(path);
+    }
+    None
 }
 
 /// The topmost of `owners` at `key` or above it, below the apex. A cut below another cut is data
@@ -1390,14 +1442,15 @@ impl Zone {
     /// Checked here rather than on the query path, because a zone with a mistake in it belongs
     /// to whoever wrote the zone. A chain that leaves the zones ends here: the rest of it is
     /// the resolver's walk, with its own budget.
+    ///
+    /// A DNAME above a name is a link of the chain as well, because the answer carries the CNAME
+    /// it makes (RFC 6672 section 3.1). The bound of [`MAX_CHAIN`] links counts both.
     fn check_chains(&self) -> Result<(), ZoneError> {
+        self.check_dname_loops()?;
         for start in self.names.values() {
             let mut seen: Vec<Name<'static>> = vec![start.name.clone()];
             let mut at = start.name.clone();
-            while let Some(alias) = self.chain_alias(&at) {
-                let RData::Cname(target) = &alias.rdata else {
-                    break;
-                };
+            while let Some(target) = self.chain_step(&at) {
                 if seen.len() > MAX_CHAIN {
                     return Err(ZoneError::ChainTooLong {
                         id: self.id.clone(),
@@ -1405,7 +1458,6 @@ impl Zone {
                         limit: MAX_CHAIN,
                     });
                 }
-                let target = target.clone().into_owned();
                 if seen.contains(&target) {
                     return Err(ZoneError::ChainLoops {
                         id: self.id.clone(),
@@ -1417,6 +1469,65 @@ impl Zone {
             }
         }
         Ok(())
+    }
+
+    /// Refuse a loop of DNAME mappings inside this zone. [`Zones`] checks the loops that cross
+    /// zones.
+    fn check_dname_loops(&self) -> Result<(), ZoneError> {
+        let mut owners: Vec<&Record<'static>> = self.dnames.values().collect();
+        owners.sort_unstable_by_key(|dname| key_of(&dname.name));
+        match dname_loop(&owners, |name| self.dname_at_or_above(name)) {
+            Some(index) => Err(ZoneError::DnameLoops {
+                id: self.id.clone(),
+                name: owners
+                    .get(index)
+                    .map_or_else(|| self.apex.clone(), |dname| dname.name.clone()),
+            }),
+            None => Ok(()),
+        }
+    }
+
+    /// The DNAME of this zone at `name` or above it, up to the apex. A name below a cut is not
+    /// data of this zone, and a DNAME below another is refused, so at most one is on the way.
+    fn dname_at_or_above(&self, name: &Name<'_>) -> Option<&Record<'static>> {
+        if self.dnames.is_empty() || !name.is_subdomain_of(&self.apex) {
+            return None;
+        }
+        let mut buffer = [0u8; KEY];
+        let key = key_in(name, &mut buffer);
+        if self.cut_at_or_above(key).is_some() {
+            return None;
+        }
+        let apex = key_in(&self.apex, &mut [0; KEY]).len();
+        let mut at = Some(key);
+        while let Some(candidate) = at.filter(|candidate| candidate.len() >= apex) {
+            if let Some(dname) = self.dnames.get(candidate) {
+                return Some(dname);
+            }
+            at = strip_label(candidate);
+        }
+        None
+    }
+
+    /// The next name of a chain from `name`: the target of its alias, or the name a DNAME above
+    /// it maps it to. `None` ends the chain, and so does a mapping too long to be a name.
+    fn chain_step(&self, name: &Name<'_>) -> Option<Name<'static>> {
+        if let Some(alias) = self.chain_alias(name) {
+            return match &alias.rdata {
+                RData::Cname(target) => Some(target.clone().into_owned()),
+                _ => None,
+            };
+        }
+        // `chain_alias` answers `None` for a name that holds no alias, and for a name at or below
+        // a cut, which `dname_at_or_above` also leaves alone.
+        let dname = self.dname_at_or_above(name)?;
+        let RData::Dname(target) = &dname.rdata else {
+            return None;
+        };
+        match name.rewritten(&dname.name, target) {
+            dns_proto::Rewrite::Into(mapped) => Some(mapped),
+            dns_proto::Rewrite::NotBelow | dns_proto::Rewrite::TooLong => None,
+        }
     }
 
     /// What one name holds, or `None` for a name this zone does not hold records for.
@@ -1837,8 +1948,37 @@ impl Zones {
         zones.extend(adding.into_iter().filter(|zone| !held.contains(&zone.apex)));
         let zones = Self::indexed(zones);
         zones.check_below_dnames()?;
+        zones.check_dname_loops()?;
         zones.check_chains()?;
         Ok(zones)
+    }
+
+    /// Refuse a loop of DNAME mappings that crosses zones. Each zone checked its own loops, and
+    /// the owner after a target here is the one of the zone that holds the target.
+    fn check_dname_loops(&self) -> Result<(), ZoneError> {
+        let mut owners: Vec<(&ZoneId, &Record<'static>)> = self
+            .zones
+            .iter()
+            .flat_map(|zone| zone.dnames.values().map(move |dname| (&zone.id, dname)))
+            .collect();
+        if owners.is_empty() {
+            return Ok(());
+        }
+        owners.sort_unstable_by(|left, right| {
+            (left.0.as_str(), key_of(&left.1.name)).cmp(&(right.0.as_str(), key_of(&right.1.name)))
+        });
+        let records: Vec<&Record<'static>> = owners.iter().map(|(_, dname)| *dname).collect();
+        let next = |name: &Name<'_>| {
+            self.covering(name)
+                .and_then(|zone| zone.dname_at_or_above(name))
+        };
+        match dname_loop(&records, next).and_then(|index| owners.get(index)) {
+            Some((id, dname)) => Err(ZoneError::DnameLoops {
+                id: (*id).clone(),
+                name: dname.name.clone(),
+            }),
+            None => Ok(()),
+        }
     }
 
     /// Refuse a zone whose apex is below a DNAME owner of another zone of the set. The DNAME maps
@@ -1893,55 +2033,166 @@ impl Zones {
 
         for zone in &self.zones {
             for start in zone.names.values() {
-                if start.alias().is_none() {
-                    continue;
+                if start.alias().is_some() {
+                    self.walk_chain(&mut rest, &zone.id, &start.name)?;
                 }
-                // The names walked from this start, in order, so the loop check is a look at a
-                // list of at most MAX_CHAIN names and the lengths fill in afterwards.
-                let mut path: Vec<Name<'static>> = Vec::new();
-                let mut at = start.name.clone();
-                let tail = loop {
-                    if let Some(known) = rest.get(&key_of(&at)) {
-                        // A name whose chain the walk already followed to its end. It cannot
-                        // lead back into this path, because a memory here means it terminates.
-                        break *known;
+            }
+        }
+
+        // A query below a DNAME owner starts a chain at a name no file holds. One made-up name
+        // below each owner stands for them: one label of one byte, the shortest there is. Its
+        // walk counts the DNAME links and any wildcard alias on the way. Review found a chain of
+        // nine DNAME links that passed.
+        let mut owners: Vec<(&ZoneId, &Record<'static>)> = self
+            .zones
+            .iter()
+            .flat_map(|zone| zone.dnames.values().map(move |dname| (&zone.id, dname)))
+            .collect();
+        if owners.is_empty() {
+            return Ok(());
+        }
+        owners.sort_unstable_by(|left, right| {
+            (left.0.as_str(), key_of(&left.1.name)).cmp(&(right.0.as_str(), key_of(&right.1.name)))
+        });
+        for (id, dname) in &owners {
+            let mut wire = vec![1, 0];
+            wire.extend_from_slice(dname.name.wire());
+            let Ok((below, _)) = Name::parse(&wire, 0) else {
+                // The owner is as long as a name can be, so no name is below it.
+                continue;
+            };
+            self.walk_chain(&mut rest, id, &below.into_owned())?;
+        }
+
+        // A query below a DNAME owner can also map onto a name that starts a chain of aliases.
+        // The links before that name are the DNAME links into the owner, and the owner's own.
+        // `into` counts them for each target, so each name that starts a chain looks up its
+        // ancestors once.
+        //
+        // The count ignores the length of the names on the way. A path whose names pass 255
+        // octets ends with YXDOMAIN before it reaches the aliases, and it counts all the same. So
+        // a zone with names close to the longest a name can be, and a chain within one link of
+        // the bound, can be refused although no query follows the whole chain. An exact count
+        // weighs each path by the length it adds, and this build leaves that corner as it is.
+        let next = |dname: &Record<'static>| -> Option<Vec<u8>> {
+            let RData::Dname(target) = &dname.rdata else {
+                return None;
+            };
+            // As in the loop check: where every rewrite is too long, the owner leads nowhere.
+            if target.wire_len() + 2 > MAX_NAME_WIRE {
+                return None;
+            }
+            let following = self.covering(target)?.dname_at_or_above(target)?;
+            Some(key_of(&following.name))
+        };
+        let mut depth: HashMap<Vec<u8>, usize> = HashMap::new();
+        let mut waiting: HashMap<Vec<u8>, usize> = HashMap::new();
+        for (_, dname) in &owners {
+            if let Some(following) = next(dname) {
+                *waiting.entry(following).or_default() += 1;
+            }
+        }
+        // The owners in order, leaves first, which the loop check left without a cycle.
+        let by_key: HashMap<Vec<u8>, &Record<'static>> = owners
+            .iter()
+            .map(|(_, dname)| (key_of(&dname.name), *dname))
+            .collect();
+        let mut ready: Vec<Vec<u8>> = by_key
+            .keys()
+            .filter(|key| !waiting.contains_key(*key))
+            .cloned()
+            .collect();
+        let mut into: HashMap<Vec<u8>, usize> = HashMap::new();
+        while let Some(key) = ready.pop() {
+            let Some(dname) = by_key.get(&key) else {
+                continue;
+            };
+            let links = depth.get(&key).copied().unwrap_or(0) + 1;
+            if let RData::Dname(target) = &dname.rdata {
+                let slot = into.entry(key_of(target)).or_default();
+                *slot = (*slot).max(links);
+            }
+            if let Some(following) = next(dname) {
+                let slot = depth.entry(following.clone()).or_default();
+                *slot = (*slot).max(links);
+                if let Some(count) = waiting.get_mut(&following) {
+                    *count -= 1;
+                    if *count == 0 {
+                        ready.push(following);
                     }
-                    let target = self
-                        .covering(&at)
-                        .and_then(|zone| zone.chain_alias(&at))
-                        .and_then(|alias| match &alias.rdata {
-                            RData::Cname(target) => Some(target.clone().into_owned()),
-                            _ => None,
-                        });
-                    // A name that is not an alias ends the chain.
-                    let Some(target) = target else { break 0 };
-                    if path.contains(&at) {
-                        return Err(ZoneError::ChainLoops {
-                            id: zone.id.clone(),
-                            name: start.name.clone(),
-                        });
-                    }
-                    path.push(at);
-                    if path.len() > MAX_CHAIN {
+                }
+            }
+        }
+        for zone in &self.zones {
+            for start in zone.names.values() {
+                let Some(links) = rest.get(&key_of(&start.name)) else {
+                    continue;
+                };
+                let mut buffer = [0u8; KEY];
+                let mut at = strip_label(key_in(&start.name, &mut buffer));
+                while let Some(above) = at {
+                    if let Some(before) = into.get(above)
+                        && before + links > MAX_CHAIN
+                    {
                         return Err(ZoneError::ChainTooLong {
                             id: zone.id.clone(),
                             name: start.name.clone(),
                             limit: MAX_CHAIN,
                         });
                     }
-                    at = target;
-                };
-                if path.len() + tail > MAX_CHAIN {
-                    return Err(ZoneError::ChainTooLong {
-                        id: zone.id.clone(),
-                        name: start.name.clone(),
-                        limit: MAX_CHAIN,
-                    });
-                }
-                for (step, name) in path.iter().enumerate() {
-                    rest.insert(key_of(name), path.len() - step + tail);
+                    at = strip_label(above);
                 }
             }
+        }
+        Ok(())
+    }
+
+    /// Walk the chain from `start` and refuse it where it loops or passes [`MAX_CHAIN`] links.
+    /// `rest` holds the links left from each name a walk finished, and gains the names of this one.
+    fn walk_chain(
+        &self,
+        rest: &mut HashMap<Vec<u8>, usize>,
+        id: &ZoneId,
+        start: &Name<'static>,
+    ) -> Result<(), ZoneError> {
+        // The names walked from this start, in order, so the loop check is a look at a list of at
+        // most MAX_CHAIN names and the lengths fill in afterwards.
+        let mut path: Vec<Name<'static>> = Vec::new();
+        let mut at = start.clone();
+        let tail = loop {
+            if let Some(known) = rest.get(&key_of(&at)) {
+                // A name whose chain the walk already followed to its end. It cannot lead back
+                // into this path, because a memory here means it terminates.
+                break *known;
+            }
+            let target = self.covering(&at).and_then(|zone| zone.chain_step(&at));
+            // A name that is not an alias ends the chain.
+            let Some(target) = target else { break 0 };
+            if path.contains(&at) {
+                return Err(ZoneError::ChainLoops {
+                    id: id.clone(),
+                    name: start.clone(),
+                });
+            }
+            path.push(at);
+            if path.len() > MAX_CHAIN {
+                return Err(ZoneError::ChainTooLong {
+                    id: id.clone(),
+                    name: start.clone(),
+                    limit: MAX_CHAIN,
+                });
+            }
+            at = target;
+        };
+        if path.len() + tail > MAX_CHAIN {
+            return Err(ZoneError::ChainTooLong {
+                id: id.clone(),
+                name: start.clone(),
+                limit: MAX_CHAIN,
+            });
+        }
+        for (step, name) in path.iter().enumerate() {
+            rest.insert(key_of(name), path.len() - step + tail);
         }
         Ok(())
     }
@@ -2805,6 +3056,160 @@ ns.iot     IN A  192.168.6.2
         };
         assert_eq!(at, &name("x.old.home.arpa"));
         assert_eq!(dname, &name("old.home.arpa"));
+    }
+
+    fn dname(owner: &str, target: &str) -> Record<'static> {
+        record(owner, RecordType::DNAME, target)
+    }
+
+    /// A zone at `apex` with a SOA and an NS set alone, and `extra`.
+    fn zone_at(apex: &str, extra: Vec<Record<'static>>) -> Zone {
+        let apex = name(apex);
+        let text = "$TTL 300\n@ IN SOA ns.example.org. admin.example.org. ( 1 3600 600 604800 300 )\n\
+                    @ IN NS ns.example.org.\n";
+        let mut records = master::read(text, &apex).expect("lines that read");
+        records.extend(extra);
+        let id = id(&apex.to_string().trim_end_matches('.').replace('.', "-"));
+        Zone::compile(id, apex, records, Cuts::Built).expect("a zone that compiles")
+    }
+
+    /// Two owners that map into each other, and one that maps into its own subtree. Each rewrite
+    /// leads to the next until the name is too long.
+    #[test]
+    fn a_loop_of_dname_mappings_is_refused() {
+        let refused = refusal(
+            "",
+            vec![
+                dname("a.home.arpa", "b.home.arpa."),
+                dname("b.home.arpa", "a.home.arpa."),
+            ],
+        );
+        let ZoneError::DnameLoops { name: at, .. } = &refused else {
+            panic!("{refused}");
+        };
+        assert_eq!(at, &name("a.home.arpa"));
+        assert!(matches!(
+            refusal("", vec![dname("a.home.arpa", "x.a.home.arpa.")]),
+            ZoneError::DnameLoops { .. }
+        ));
+        compiled(
+            "",
+            vec![
+                dname("a.home.arpa", "b.home.arpa."),
+                dname("b.home.arpa", "home.example."),
+            ],
+        )
+        .expect("a chain of mappings that ends");
+    }
+
+    /// A DNAME above a name is a link of a chain, so a loop through an alias and a mapping is
+    /// refused, and a chain through a mapping ends where the mapped name does.
+    #[test]
+    fn a_dname_is_a_link_of_a_chain() {
+        let zone = compiled(
+            "c IN CNAME x.a\n",
+            vec![dname("a.home.arpa", "home.example.")],
+        )
+        .expect("a chain out of the zone");
+        assert_eq!(
+            zone.chain_step(&name("x.a.home.arpa")),
+            Some(name("x.home.example"))
+        );
+        assert_eq!(
+            zone.chain_step(&name("a.home.arpa")),
+            None,
+            "not its own owner"
+        );
+        let refused = refusal(
+            "c IN CNAME x.a\nx IN CNAME c\n",
+            vec![dname("a.home.arpa", "home.arpa.")],
+        );
+        assert!(matches!(refused, ZoneError::ChainLoops { .. }), "{refused}");
+    }
+
+    /// A chain of DNAME links counts against the bound like a chain of aliases. A query below the
+    /// first owner meets each owner in turn.
+    #[test]
+    fn a_chain_of_dname_links_past_the_bound_is_refused() {
+        let chain = |links: usize| -> Vec<Record<'static>> {
+            (0..links)
+                .map(|n| {
+                    let target = match n + 1 == links {
+                        true => "elsewhere.example.".to_string(),
+                        false => format!("a{}.home.arpa.", n + 1),
+                    };
+                    dname(&format!("a{n}.home.arpa"), &target)
+                })
+                .collect()
+        };
+        let eight = zone_at("home.arpa", chain(MAX_CHAIN));
+        Zones::new(vec![eight], Served::Upstream).expect("eight links");
+        let nine = zone_at("home.arpa", chain(MAX_CHAIN + 1));
+        let refused = Zones::new(vec![nine], Served::Upstream).expect_err("nine links");
+        assert!(
+            matches!(refused, ZoneError::ChainTooLong { .. }),
+            "{refused}"
+        );
+    }
+
+    /// A query below a DNAME owner can map onto a name that starts a chain of aliases, and the
+    /// DNAME link counts with the aliases.
+    #[test]
+    fn a_dname_link_before_a_chain_of_aliases_counts() {
+        let aliases = |count: usize| -> String {
+            (0..count)
+                .map(|n| match n == 0 {
+                    true => "x.t IN CNAME c1\n".to_string(),
+                    false => format!("c{n} IN CNAME c{}\n", n + 1),
+                })
+                .collect()
+        };
+        let mapping = || vec![dname("a.home.arpa", "t.home.arpa.")];
+        let fits = compiled(&aliases(MAX_CHAIN - 1), mapping()).expect("seven aliases");
+        Zones::new(vec![fits], Served::Upstream).expect("one DNAME link and seven aliases");
+        let past = compiled(&aliases(MAX_CHAIN), mapping()).expect("eight aliases");
+        let refused =
+            Zones::new(vec![past], Served::Upstream).expect_err("one DNAME link and eight aliases");
+        let ZoneError::ChainTooLong { name: at, .. } = &refused else {
+            panic!("{refused}");
+        };
+        assert_eq!(at, &name("x.t.home.arpa"));
+    }
+
+    /// An owner of 253 octets whose target is one label below it. The shortest name below the
+    /// owner maps past 255 octets, so every rewrite is YXDOMAIN and nothing loops.
+    #[test]
+    fn a_dname_whose_every_rewrite_is_too_long_is_no_loop() {
+        let owner = format!(
+            "{}.{}.{}.{}.home.arpa",
+            "a".repeat(63),
+            "b".repeat(63),
+            "c".repeat(63),
+            "d".repeat(49)
+        );
+        assert_eq!(name(&owner).wire_len(), 253);
+        let zone = compiled("", vec![dname(&owner, &format!("x.{owner}."))])
+            .expect("no rewrite fits, so no loop");
+        Zones::new(vec![zone], Served::Upstream).expect("no chain either");
+    }
+
+    /// Each zone sees one half of the loop, so the set refuses it.
+    #[test]
+    fn a_loop_of_dname_mappings_across_zones_is_refused() {
+        let home = zone_at("home.arpa", vec![dname("a.home.arpa", "b.example.test.")]);
+        let test = zone_at(
+            "example.test",
+            vec![dname("b.example.test", "a.home.arpa.")],
+        );
+        let refused = Zones::new(vec![home, test], Served::Upstream).expect_err("a loop");
+        let ZoneError::DnameLoops { name: at, .. } = &refused else {
+            panic!("{refused}");
+        };
+        assert_eq!(
+            at,
+            &name("b.example.test"),
+            "the first owner in the order of the ids"
+        );
     }
 
     /// `read` refuses an NS below the apex at the same point as phase 04, so a file with an earlier
