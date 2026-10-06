@@ -255,7 +255,7 @@ above, which promised "the address" without saying whose.
 Three blocker constructs are refused on import rather than approximated. A negated query
 type, which a common blocker writes as `;querytype=!A`, has no field here. Any `reply=` value
 beyond the three above. And a `;querytype=` word this build does not name, which covers two
-different things: `CAA` is a query type and the `TYPE257` form takes it, and `OTHER` is a
+different things: `AFSDB` is a query type and the `TYPE18` form takes it, and `OTHER` is a
 blocker class rather than a type. One message names both ways out, because the line cannot say
 which it meant. A refused import names the line and changes nothing. That is
 better than a rule meaning less than the operator's old server made it mean.
