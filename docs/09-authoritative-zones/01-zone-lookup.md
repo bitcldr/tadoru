@@ -132,10 +132,10 @@ pub struct Cut {
     ns: Vec<Record<'static>>,
     ds: Vec<Record<'static>>,
     /// The address records of servers named by `ns` whose names are at or below the cut.
-    in_domain: Vec<Record<'static>>,
+    in_domain: Vec<Arc<[Record<'static>]>>,
     /// The address records of servers named by `ns` that sit below another cut of the zone.
-    /// `compile` fills it from `Zone::sibling`, so a referral reads one list.
-    sibling: Vec<Record<'static>>,
+    /// `compile` fills it from `Zone::glue`, so a referral reads one list.
+    sibling: Vec<Arc<[Record<'static>]>>,
 }
 
 pub struct Zone {
@@ -144,13 +144,26 @@ pub struct Zone {
     cuts: HashMap<Vec<u8>, Cut>,
     /// Every DNAME owner of the zone, by key, with its record.
     dnames: HashMap<Vec<u8>, Record<'static>>,
-    /// The glue of each server name that sits below another cut, by key.
-    sibling: HashMap<Vec<u8>, Vec<Record<'static>>>,
+    /// Every glue record of the zone, by the key of its owner.
+    glue: HashMap<Vec<u8>, Arc<[Record<'static>]>>,
 }
 ```
 
 The glue goes into the cut rather than into `names`. A name below a cut is not data of this zone. It
-must not answer an ordinary question, and it must not make an empty non-terminal.
+must not answer an ordinary question, and it must not make an empty non-terminal. The first plan
+kept a map of sibling glue alone. `Zone::glue` holds all of the glue instead, because a server can be
+glue of its own cut and sibling glue of another. Each cut shares the sets of glue that its NS set
+names, and `Zone::holds` reads each record once from `glue`. A copy per cut was the first build.
+Review found that 5,000 cuts that name one server with 5,000 addresses make 25 million copies. For
+the same reason, two cuts compare their glue by owner, and `Zone` compares each set once in `glue`.
+
+A cut below another cut is data of the zone below, so the topmost cut above a name owns it. A record
+at a cut other than the NS set, the DS set and glue is `DataAtCut`. A record below a cut that is not
+glue is `BelowCut`. `compile` refuses both as it builds the cuts, because the cut has no place for
+that data.
+
+`Zone::read` refuses an NS record below the apex, with `NsBelowApex`, until the lookup answers a name
+below a cut with a referral. `compile` builds the cuts already, and the tests build them through it.
 
 The names above a cut are another matter. The owner of a cut, of a DNAME and of an ANAME alone
 (`03-aname.md`) each exist. So `empty_names` walks up from them as it walks up from the owners in
@@ -201,7 +214,7 @@ name, and the manual page lists them:
 
 | Refusal            | When                                                                       |
 | ------------------ | -------------------------------------------------------------------------- |
-| `DataAtCut`        | A record at a cut other than NS, DS, and A or AAAA that the NS set names  |
+| `DataAtCut`        | A record at a cut other than NS, DS, and A or AAAA of a server a cut names |
 | `BelowCut`         | A record below a cut that is not the address of a server a cut of the zone names |
 | `NoGlue`           | A cut whose every server is inside the cut, and none has an address      |
 | `BelowDname`       | Any record below a DNAME owner, or a zone of the set whose apex is below one |
@@ -341,16 +354,18 @@ That fits a Raspberry Pi 4 with room for the cache. The text of the files is bou
       addresses for it already goes through the check of addresses. `Found::Rewritten` reads as an
       alias to the mapped name, `LeadsTo::Alias`, so the check follows a local DNAME as it follows a
       CNAME. `Found::TooLong` reads as outside.
-- [ ] `Cut`, `cuts`, `dnames` and `sibling` in `Zone`, built by `compile`, with the glue kept out of
-      `names` and `empty`, and the owners of cuts, DNAME records and ANAME records feeding `empty` and
-      `MAX_NAMES`. The owner of a cut is an existing name for the closest encloser of
-      `wildcard_source`. `chain_alias` and the alias check of RFC 2181 stop at a cut. So a target
-      below a cut never reads as covered by a wildcard above it.
+- [x] `Cut`, `cuts`, `dnames` and `glue` in `Zone`, built by `compile`, with the glue kept out of
+      `names` and `empty`, and the owners of cuts and DNAME records feeding `empty` and `MAX_NAMES`.
+      The ANAME owners of `03-aname.md` do the same with the ANAME map. The owner of a cut is an
+      existing name for the closest encloser of `wildcard_source`. `chain_alias` and the alias check
+      of RFC 2181 stop at a cut. So a target below a cut never reads as covered by a wildcard above
+      it. `DataAtCut` and `BelowCut` come with it, and `Zone::read` keeps `NsBelowApex`.
 - [ ] The refusals of the table above, `DsPlace` and `DsDigestLength`, each with a test, and each
       named in the section on refusals of `manual/zones.md`.
 - [ ] The DNAME chain check, with a loop through two owners refused.
 - [ ] The walk from the apex down, behind the flag for zones with no cut and no DNAME.
-- [ ] `Found::Referral`, `Found::Rewritten` and `Found::TooLong`.
+- [ ] `Found::Referral`, `Found::Rewritten` and `Found::TooLong`. `Zone::read` stops refusing an NS
+      record below the apex here.
 - [ ] `Answer::referral` with AA clear and the required glue marked, and TC from the truncating writer
       where required glue does not fit.
 - [ ] The truncating writer (`write_within` in `crates/dns-proto/src/message.rs`) drops an optional
