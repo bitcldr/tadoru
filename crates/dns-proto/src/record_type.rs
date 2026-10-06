@@ -51,10 +51,10 @@ impl RecordType {
     pub const SRV: Self = Self(33);
     /// Redirection of a subtree ([RFC 6672](https://datatracker.ietf.org/doc/html/rfc6672)).
     ///
-    /// The payload stays opaque here, because synthesizing the alias a DNAME implies is the
-    /// zone engine's work in phase 09. This constant is the type number, which is all a reader
-    /// of an answer needs to see that a name below the owner was rewritten
-    /// (`04-blocking-and-first-deploy/08-cname-cloaking.md`).
+    /// The payload reads into `RData::Dname` where it is one name, and stays opaque otherwise.
+    /// Synthesizing the alias a DNAME implies is the work of the query path, not of this crate. A
+    /// reader of an answer needs this type number alone to see that a name below the owner was
+    /// rewritten (`04-blocking-and-first-deploy/08-cname-cloaking.md`).
     pub const DNAME: Self = Self(39);
     /// EDNS pseudo-record (RFC 6891). Never stored in a zone.
     pub const OPT: Self = Self(41);

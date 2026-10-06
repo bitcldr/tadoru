@@ -35,7 +35,9 @@ The hash comes from a certificate that the operator already has, so the server c
 
 - Each type has one text form and one wire form, and a round trip through both gives the same record.
 - A type written in the generic form is decoded by the codec of its type, where this build knows the
-  type, and held to the rules of the type. `TYPE15 \# 7 000a046d61696c00` is an MX record.
+  type, and held to the rules of the type. `TYPE15 \# 7 000a046d61696c00` is an MX record. Data
+  that the codec keeps opaque for a type with a variant, such as a DNAME that is not one name, is
+  refused.
 - A type that this build does not know is held as bytes. The server never looks inside, and never
   compresses or expands a name inside (RFC 3597 section 4).
 - The writer never compresses a name inside the data of a type newer than RFC 1035 (RFC 3597
@@ -240,7 +242,7 @@ dropped the same way.
       `01-wire-format-and-transports/03-core-record-types.md`. `01-zone-lookup.md` moved the reader of
       the seven types of phase 04 first.
 - [ ] The generic form, read for every type and written for unknown types, with a known type in the
-      generic form held to its rules.
+      generic form held to its rules. Opaque data of a type with a variant is refused.
 - [ ] `RecordType` constants for HINFO, RP, NAPTR, APL, SSHFP, TLSA, URI, CAA and DHCID, with their
       names in the `NAMED` table of `record_type.rs`, so `types = ["DHCID"]` reads.
 - [ ] DHCID with its base64 text pair, so a zone that BIND exported from a DHCP network imports.

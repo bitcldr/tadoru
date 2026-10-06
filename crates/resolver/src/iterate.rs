@@ -2832,18 +2832,7 @@ mod tests {
     }
 
     fn dname(owner: &str, target: &str) -> Record<'static> {
-        let mut wire = Vec::new();
-        name(target).write(&mut wire);
-        Record::new(
-            name(owner),
-            Class::IN,
-            ttl(300),
-            RData::Unknown(
-                dns_proto::UnknownRdata::new(RecordType::DNAME, &wire)
-                    .expect("a payload this test wrote")
-                    .into_owned(),
-            ),
-        )
+        Record::new(name(owner), Class::IN, ttl(300), RData::Dname(name(target)))
     }
 
     fn ns(owner: &str, target: &str) -> Record<'static> {

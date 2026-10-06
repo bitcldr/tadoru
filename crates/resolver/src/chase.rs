@@ -1685,9 +1685,7 @@ pub mod testing {
 mod tests {
     use super::*;
     use crate::delegation::{Delegation, Known, Source};
-    use dns_proto::{
-        DigestType, Ds, Nsec, Nsec3, Nsec3Hash, Opcode, Soa, TypeBitmap, UnknownRdata,
-    };
+    use dns_proto::{DigestType, Ds, Nsec, Nsec3, Nsec3Hash, Opcode, Soa, TypeBitmap};
     use std::time::UNIX_EPOCH;
     use tadoru_core::NegativeAnchor;
 
@@ -1768,12 +1766,7 @@ mod tests {
     }
 
     fn dname(owner: &str, target: &str) -> Record<'static> {
-        let mut data = Vec::new();
-        name(target).write_canonical(&mut data);
-        let rdata = UnknownRdata::new(RecordType::DNAME, &data)
-            .unwrap()
-            .into_owned();
-        record(owner, RData::Unknown(rdata))
+        record(owner, RData::Dname(name(target)))
     }
 
     /// A zone signed for the test, with one key that signs everything.

@@ -14,8 +14,9 @@
 use dns_proto::{Name, RData, RecordType, Soa};
 use libfuzzer_sys::fuzz_target;
 
-/// The types with no typed variant whose names fold: the legacy types of RFC 3597 section 4, A6
-/// and DNAME. Every other opaque type writes its bytes as they arrived.
+/// The types whose opaque payloads fold their names: the legacy types of RFC 3597 section 4, A6,
+/// and a DNAME whose payload is not one name, which stays opaque. Every other opaque type
+/// writes its bytes as they arrived.
 const LISTED_OPAQUE: [u16; 10] = [17, 18, 21, 24, 26, 30, 35, 36, 38, 39];
 
 fuzz_target!(|data: &[u8]| {
@@ -91,6 +92,7 @@ fn recased(rdata: &RData<'_>, case: fn(&u8) -> u8) -> Option<RData<'static>> {
         RData::Ns(target) => RData::Ns(name(target)),
         RData::Cname(target) => RData::Cname(name(target)),
         RData::Ptr(target) => RData::Ptr(name(target)),
+        RData::Dname(target) => RData::Dname(name(target)),
         RData::Soa(soa) => RData::Soa(Soa {
             mname: name(&soa.mname),
             rname: name(&soa.rname),

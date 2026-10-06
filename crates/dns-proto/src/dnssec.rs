@@ -105,6 +105,18 @@ impl DigestType {
     pub const fn value(self) -> u8 {
         self.0
     }
+
+    /// The length in bytes of a digest of this type, where the type fixes one. A zone refuses a DS
+    /// whose digest has another length, and the wire form and the text form carry it all the same. SHA-1 is RFC 3658,
+    /// SHA-256 is RFC 4509, SHA-384 is RFC 6605, GOST is RFC 5933 and RFC 9558, and SM3 is RFC 9563.
+    pub const fn digest_len(self) -> Option<usize> {
+        match self {
+            Self::SHA1 => Some(20),
+            Self::SHA256 | Self::GOST | Self::GOST12 | Self::SM3 => Some(32),
+            Self::SHA384 => Some(48),
+            Self(_) => None,
+        }
+    }
 }
 
 /// The name of the IANA registry, or the number for one it does not name here.

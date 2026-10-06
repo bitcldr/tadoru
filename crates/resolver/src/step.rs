@@ -594,17 +594,15 @@ fn link_at(reply: &Message<'_>, name: &Name<'_>, zone: &Name<'_>) -> Link {
     }
 }
 
-/// The name a DNAME points at, read out of its payload.
+/// The name a DNAME points at.
 ///
-/// `dns-proto` keeps the payload opaque, and RFC 6672 section 2.1 forbids compression in it, so
-/// the name parses out of the payload alone. It has to fill the payload. Bytes after the name are
-/// a record this reader does not understand, and following it is a guess.
+/// `dns-proto` types a DNAME whose payload is one name. A DNAME it keeps opaque holds something
+/// else, such as bytes after the name, and following it is a guess. So it has no target.
 pub(crate) fn dname_target(rdata: &RData<'_>) -> Option<Name<'static>> {
-    let RData::Unknown(unknown) = rdata else {
-        return None;
-    };
-    let (target, end) = Name::parse(unknown.data(), 0).ok()?;
-    (end == unknown.data().len()).then(|| target.into_owned())
+    match rdata {
+        RData::Dname(target) => Some(target.clone().into_owned()),
+        _ => None,
+    }
 }
 
 /// The names a chain passed through, which are the owners of its CNAME records.
@@ -941,7 +939,7 @@ pub(crate) fn glue(
 #[allow(clippy::unwrap_used, clippy::expect_used)]
 mod tests {
     use super::*;
-    use dns_proto::{Opcode, Question, Soa, Ttl, UnknownRdata};
+    use dns_proto::{Opcode, Question, Soa, Ttl};
     use std::net::{Ipv4Addr, Ipv6Addr};
 
     fn name(text: &str) -> Name<'static> {
@@ -993,16 +991,7 @@ mod tests {
     }
 
     fn dname(owner: &str, target: &str) -> Record<'static> {
-        let mut wire = Vec::new();
-        name(target).write(&mut wire);
-        record(
-            owner,
-            RData::Unknown(
-                UnknownRdata::new(RecordType::DNAME, &wire)
-                    .expect("a payload this test wrote")
-                    .into_owned(),
-            ),
-        )
+        record(owner, RData::Dname(name(target)))
     }
 
     /// A reply to `qname`/`qtype`, with the response code and the AA bit given.
@@ -1771,14 +1760,19 @@ mod tests {
         let mut wire = Vec::new();
         name("example.net").write(&mut wire);
         wire.push(0);
-        let odd = record(
-            "example.com",
-            RData::Unknown(
-                UnknownRdata::new(RecordType::DNAME, &wire)
-                    .expect("a payload this test wrote")
-                    .into_owned(),
-            ),
-        );
+        // Only the parser makes an opaque DNAME, from a payload that is not one name, so the
+        // test builds the record on the wire and reads it.
+        let mut bytes = Vec::new();
+        name("example.com").write(&mut bytes);
+        bytes.extend_from_slice(&RecordType::DNAME.value().to_be_bytes());
+        bytes.extend_from_slice(&[0, 1]);
+        bytes.extend_from_slice(&300u32.to_be_bytes());
+        let length = u16::try_from(wire.len()).expect("a payload this test wrote");
+        bytes.extend_from_slice(&length.to_be_bytes());
+        bytes.extend_from_slice(&wire);
+        let (odd, _) = Record::parse(&bytes, 0).expect("a record this test wrote");
+        let odd = odd.into_owned();
+        assert!(matches!(odd.rdata, RData::Unknown(_)), "{odd:?}");
         let mut message = reply("www.example.com", RecordType::A, Rcode::NOERROR, true);
         message.answers.push(odd);
 
