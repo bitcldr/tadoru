@@ -282,7 +282,13 @@ fn one(root: &Path, id: &ZoneId, parts: &Parts) -> Result<Zone, ConfigError> {
     let raw: raw::Zone =
         toml::from_str(meta).map_err(|error| ConfigError::unparsable(&meta_path, &error, meta))?;
     let apex = validate_meta(&raw, &meta_path)?;
-    Zone::read(id.clone(), apex, records).map_err(|error| refused(&records_path, &error))
+    let zone =
+        Zone::read(id.clone(), apex, records).map_err(|error| refused(&records_path, &error))?;
+    // The zone is served, and the operator learns what it does not do.
+    for warning in zone.warnings() {
+        tracing::warn!(path = %records_path.display(), "{warning}");
+    }
+    Ok(zone)
 }
 
 /// Check `zone.toml` on its own, and answer with the name it declares.
