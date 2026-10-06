@@ -2843,6 +2843,37 @@ mod tests {
             .expect("a reverse suffix outside the zone");
         let published = live.snapshot();
         assert_eq!(published.server.forwards().len(), 1);
+
+        // A cut at `iot` hands the names below it to another server, so the forward that was
+        // refused above is applied (ADR-067).
+        manager
+            .submit(
+                command(
+                    "c3",
+                    Payload::Batch(vec![
+                        replace(
+                            "zones/home/records.zone",
+                            &format!("{records}iot IN NS ns.iot\nns.iot IN A 192.168.1.9\n"),
+                        ),
+                        replace(
+                            "server.toml",
+                            "[[forward]]\nsuffix = \"iot.home.arpa\"\nto = [\"192.168.1.1\"]\n",
+                        ),
+                    ]),
+                ),
+                300,
+            )
+            .expect("a forward at a cut of the zone");
+        let published = live.snapshot();
+        assert_eq!(
+            published
+                .server
+                .forwards()
+                .iter()
+                .next()
+                .map(|forward| forward.suffix().to_string()),
+            Some(String::from("iot.home.arpa."))
+        );
     }
 
     /// A preflight that refuses stops the change before anything moves.

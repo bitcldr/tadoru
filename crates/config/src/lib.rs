@@ -805,6 +805,22 @@ mod tests {
         .unwrap();
         let config = load(&roots).expect("a reverse suffix the zone says nothing about");
         assert_eq!(config.server.forwards().len(), 1);
+
+        // A cut at `iot` hands the names below it to another server, so the forward that was
+        // refused above loads (ADR-067).
+        std::fs::write(
+            zone.join(zones::RECORDS),
+            "$TTL 300\n@ IN SOA ns admin ( 1 3600 600 604800 300 )\n@ IN NS ns\n\
+             @ IN A 192.168.1.5\niot IN NS ns.iot\nns.iot IN A 192.168.1.9\n",
+        )
+        .unwrap();
+        std::fs::write(
+            roots.config.path.join(server::FILE),
+            forward("iot.home.arpa"),
+        )
+        .unwrap();
+        let config = load(&roots).expect("a forward at a cut of the zone");
+        assert_eq!(config.server.forwards().len(), 1);
     }
 
     /// The same refusal from names and text, which is the path a restore takes.

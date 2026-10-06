@@ -16,14 +16,16 @@
 //! - Every name between an owner and the apex is a name, empty or not.
 //! - A name no line wrote is `Missing` rather than `NoData`, and so is a name from another zone.
 //! - The zone covers its own apex, which is what makes `Zones::covering` able to find it.
+//! - A name at or below a cut answers the referral, for every type it is asked for here. The
+//!   names below a cut belong to the zone below (`09-authoritative-zones/01-zone-lookup.md`).
 //!
 //! `docs/04-blocking-and-first-deploy/10-local-zone-lite.md` has the format and the limits.
 
 #![no_main]
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
-use dns_proto::{Name, RData, Record, RecordType};
+use dns_proto::{Name, RData, Record, RecordType, Rewrite};
 use libfuzzer_sys::fuzz_target;
 use zone::{Found, MAX_RECORDS, Served, Zone, ZoneError, ZoneId, Zones};
 
@@ -37,15 +39,34 @@ use zone::{Found, MAX_RECORDS, Served, Zone, ZoneError, ZoneId, Zones};
 const CLIMBS: usize = 4_096;
 
 /// The types a question asks for. `ANY` is asked on its own, because it answers differently.
-const ASKED: [RecordType; 7] = [
+const ASKED: [RecordType; 8] = [
     RecordType::A,
     RecordType::AAAA,
     RecordType::CNAME,
+    RecordType::DNAME,
     RecordType::NS,
     RecordType::PTR,
     RecordType::SOA,
     RecordType::TXT,
 ];
+
+/// A name one label below `name` that no line wrote, or `None` where even a label of one byte
+/// makes it too long. The long label first, then the shortest, so an owner near 255 bytes still
+/// has a name below it to ask.
+fn below(name: &Name<'_>) -> Option<Name<'static>> {
+    ["no-line-wrote-this", "x"].into_iter().find_map(|label| match name.is_root() {
+        true => Name::from_text(&format!("{label}.")),
+        false => Name::from_text(&format!("{label}.{name}")),
+    })
+}
+
+/// The records of one type among those of one owner, in the order the zone holds them.
+fn of_type<'a>(held: &[&'a Record<'static>], rtype: RecordType) -> Vec<&'a Record<'static>> {
+    held.iter()
+        .copied()
+        .filter(|record| record.record_type() == rtype)
+        .collect()
+}
 
 fuzz_target!(|data: &[u8]| {
     // The first byte chooses the apex, so a short name, a long one and the root are all
@@ -102,8 +123,114 @@ fuzz_target!(|data: &[u8]| {
         owners.entry(record.name.clone()).or_default().push(record);
     }
 
+    // The cuts, from the records rather than from the zone: each owner below the apex with an NS
+    // set. The reader refuses an NS set below a cut, so a name sits below one cut at most.
+    let cuts: HashSet<&Name<'static>> = owners
+        .iter()
+        .filter(|(owner, held)| {
+            **owner != apex
+                && held
+                    .iter()
+                    .any(|record| record.record_type() == RecordType::NS)
+        })
+        .map(|(owner, _)| owner)
+        .collect();
+
+    // A name below a cut that no line wrote is the cut's too, so it answers the same referral.
+    for cut in &cuts {
+        let Some(below) = below(cut) else {
+            continue;
+        };
+        let ns = of_type(&owners[*cut], RecordType::NS);
+        for rtype in [RecordType::A, RecordType::ANY, RecordType::DS] {
+            match zone.look_up(&below, rtype) {
+                Found::Referral(found) => {
+                    assert_eq!(found.name(), *cut, "{rtype} at {below} named another cut");
+                    assert!(
+                        found.ns().iter().eq(ns.iter().copied()),
+                        "{rtype} at {below} referred to {:?} for {ns:?}",
+                        found.ns()
+                    );
+                }
+                other => panic!("{rtype} at {below}, below the cut {cut}, answered {other:?}"),
+            }
+        }
+    }
+
+    // A name below a DNAME owner that no line wrote is mapped, with the CNAME of RFC 6672 section
+    // 3.1, or answers YXDOMAIN where the mapping is longer than a name can be.
+    for (owner, held) in &owners {
+        for dname in of_type(held, RecordType::DNAME) {
+            let RData::Dname(target) = &dname.rdata else {
+                panic!("a DNAME at {owner} holds {:?}", dname.rdata);
+            };
+            let Some(below) = below(owner) else {
+                continue;
+            };
+            match (zone.look_up(&below, RecordType::A), below.rewritten(owner, target)) {
+                (Found::Rewritten { dname: found, alias }, Rewrite::Into(mapped)) => {
+                    assert_eq!(found, dname, "{below} was mapped by another DNAME");
+                    assert_eq!(alias.name, below, "the CNAME of {below} has another owner");
+                    assert_eq!(alias.rdata, RData::Cname(mapped), "{below} was mapped elsewhere");
+                }
+                (Found::TooLong(found), Rewrite::TooLong) => {
+                    assert_eq!(found, dname, "{below} was refused by another DNAME");
+                }
+                (other, rewrite) => panic!("{below}, below a DNAME, answered {other:?} for {rewrite:?}"),
+            }
+        }
+    }
+
     let mut climbs = 0;
     for (owner, held) in &owners {
+        // A cut, or an address below one. Every type asked here answers the referral of that cut,
+        // with the NS set the file holds there. The DS set of the cut is the one answer this zone
+        // gives at it, and it is the DS set of the file.
+        //
+        // The cut is found by walking up from the owner, so the cost is the depth of the names
+        // rather than the owners times the cuts.
+        let mut up = Some(owner.clone());
+        let mut above = None;
+        while let Some(name) = up.filter(|name| *name != apex && name.is_subdomain_of(&apex)) {
+            if let Some(cut) = cuts.get(&name) {
+                above = Some(*cut);
+                break;
+            }
+            up = name.parent().map(Name::into_owned);
+        }
+        if let Some(cut) = above {
+            let ns = of_type(&owners[cut], RecordType::NS);
+            // DS below the cut is the child's question too. At the cut it is this zone's, below.
+            let ds_below = (owner != cut).then_some(RecordType::DS);
+            for rtype in ASKED.into_iter().chain([RecordType::ANY]).chain(ds_below) {
+                match zone.look_up(owner, rtype) {
+                    Found::Referral(found) => {
+                        assert_eq!(found.name(), cut, "{rtype} at {owner} named another cut");
+                        assert!(
+                            found.ns().iter().eq(ns.iter().copied()),
+                            "{rtype} at {owner} referred to {:?} for {ns:?}",
+                            found.ns()
+                        );
+                    }
+                    other => {
+                        panic!("{rtype} at {owner}, at or below the cut {cut}, answered {other:?}")
+                    }
+                }
+            }
+            if owner == cut {
+                let ds = of_type(held, RecordType::DS);
+                match zone.look_up(owner, RecordType::DS) {
+                    Found::Data(records) => assert!(
+                        records.iter().eq(ds.iter().copied()),
+                        "DS at the cut {owner} answered {records:?} for {ds:?}"
+                    ),
+                    Found::NoData => assert!(ds.is_empty(), "DS at {owner} lost {ds:?}"),
+                    other => panic!("DS at the cut {owner} answered {other:?}"),
+                }
+            }
+            continue;
+        }
+
         // ANY answers with everything the name holds, record by record. Review found this
         // comparing the counts, which a lookup answering another owner's one record passed.
         match zone.look_up(owner, RecordType::ANY) {
@@ -152,10 +279,11 @@ fuzz_target!(|data: &[u8]| {
                 Found::MadeAlias(made) => {
                     panic!("{rtype} at {owner} made an alias {made:?}, and the owner is in the file")
                 }
-                // `Zone::read` refuses a cut, and the master file reader takes no DNAME yet. The
-                // task of this target that builds zones with both reads these answers.
+                // The owner is not at or below a cut, and a DNAME maps the names below its owner
+                // but never the owner itself (RFC 6672 section 2.3). Nothing holds data below a
+                // DNAME owner, because the reader refuses it.
                 other @ (Found::Referral(_) | Found::Rewritten { .. } | Found::TooLong(_)) => {
-                    panic!("{rtype} at {owner} answered {other:?}, and the file holds no cut")
+                    panic!("{rtype} at {owner}, which holds records, answered {other:?}")
                 }
             }
         }
@@ -194,8 +322,14 @@ fuzz_target!(|data: &[u8]| {
     let has_wildcard = owners
         .keys()
         .any(|owner| owner.labels().any(|label| label == b"*".as_slice()));
+    // A DNAME at the apex maps every name below it, so a name no line wrote is rewritten.
+    let apex_maps = owners.get(&apex).is_some_and(|held| {
+        held.iter()
+            .any(|record| record.record_type() == RecordType::DNAME)
+    });
     if let Some(absent) = Name::from_text(&absent) {
-        if !has_wildcard && !owners.keys().any(|owner| owner.is_subdomain_of(&absent)) {
+        if !has_wildcard && !apex_maps && !owners.keys().any(|owner| owner.is_subdomain_of(&absent))
+        {
             assert_eq!(
                 zone.look_up(&absent, RecordType::A),
                 Found::Missing,
@@ -227,8 +361,13 @@ fuzz_target!(|data: &[u8]| {
 
     // One zone is a set of one, and it covers the name it is authoritative for.
     let mine = zone.id().clone();
-    let zones = Zones::new(vec![zone.clone()], Served::Upstream)
-        .expect("one zone is inside every set limit");
+    // The set walks the chains that a DNAME starts at a name no file holds, which one zone alone
+    // does not. So a chain too long, or a loop, is the one refusal a set of one can give.
+    let zones = match Zones::new(vec![zone.clone()], Served::Upstream) {
+        Ok(zones) => zones,
+        Err(ZoneError::ChainTooLong { .. } | ZoneError::ChainLoops { .. }) => return,
+        Err(refused) => panic!("a set of one zone refused it: {refused}"),
+    };
     assert!(
         zones.covering(&apex).is_some(),
         "a zone does not cover its own apex"
