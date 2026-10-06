@@ -10,6 +10,9 @@
 //!   asking again must not get a set with records missing.
 //! - Nothing is reordered. What survives is a subsequence of what went in.
 //! - A message that arrived truncated stays truncated.
+//! - TC is set where a record of the answer or the authority section, a TSIG
+//!   record, or an Extended DNS Error went, and only there. An additional record
+//!   that the answer does not need goes without TC (RFC 2181 section 9).
 //! - No record is dropped while an Extended DNS Error remains (RFC 8914
 //!   section 3).
 //! - An Extended DNS Error dropped means TC set.
@@ -43,6 +46,7 @@ use std::num::NonZeroU16;
 
 use dns_proto::{
     EXTENDED_ERROR, Edns, ExtendedError, Kept, Message, PADDING, Padded, Padding, Record,
+    RecordType,
 };
 use libfuzzer_sys::fuzz_target;
 
@@ -141,11 +145,17 @@ fn check_padded(message: &Message<'_>, limit: usize, padding: Padding) {
     let base = stripped.write_within(&mut baseline, limit);
     let mut out = PREFIX.to_vec();
     let padded = message.write_within_padded(&mut out, limit, padding);
-    assert!(out.starts_with(PREFIX), "the padded writer changed the bytes before it");
+    assert!(
+        out.starts_with(PREFIX),
+        "the padded writer changed the bytes before it"
+    );
     let (base, written) = match (base, padded) {
         (Ok(base), Ok(written)) => (base, written),
         (Err(_), Err(_)) => {
-            assert_eq!(out, PREFIX, "a failed padded write must leave the buffer as it was");
+            assert_eq!(
+                out, PREFIX,
+                "a failed padded write must leave the buffer as it was"
+            );
             return;
         }
         (base, padded) => panic!("the baseline gave {base:?} and the padded write {padded:?}"),
@@ -153,14 +163,27 @@ fn check_padded(message: &Message<'_>, limit: usize, padding: Padding) {
     let out = &out[PREFIX.len()..];
     assert_ne!(written.padded, Padded::NotRequested);
     assert_eq!(written.truncated, base.truncated, "padding changed TC");
-    assert_eq!(written.extended_errors, base.extended_errors, "padding changed the EDE step");
-    assert!(out.len() <= limit, "padded to {} past a limit of {limit}", out.len());
+    assert_eq!(
+        written.extended_errors, base.extended_errors,
+        "padding changed the EDE step"
+    );
+    assert!(
+        out.len() <= limit,
+        "padded to {} past a limit of {limit}",
+        out.len()
+    );
 
     let parsed = Message::parse(out).expect("a padded message parses");
     let reference = Message::parse(&baseline).expect("the baseline parses");
     assert_eq!(parsed.flags.truncated(), reference.flags.truncated());
-    assert_eq!(parsed.questions, reference.questions, "padding changed the question");
-    assert_eq!(parsed.answers, reference.answers, "padding changed the answers");
+    assert_eq!(
+        parsed.questions, reference.questions,
+        "padding changed the question"
+    );
+    assert_eq!(
+        parsed.answers, reference.answers,
+        "padding changed the answers"
+    );
     assert_eq!(parsed.authorities, reference.authorities);
     assert_eq!(parsed.additionals, reference.additionals);
     assert_eq!(
@@ -178,7 +201,10 @@ fn check_padded(message: &Message<'_>, limit: usize, padding: Padding) {
     assert!(paddings.len() <= 1, "two padding options");
     if let Some(&index) = paddings.first() {
         assert_eq!(index + 1, options.len(), "the padding option is not last");
-        assert!(options[index].1.iter().all(|byte| *byte == 0), "padding of other octets");
+        assert!(
+            options[index].1.iter().all(|byte| *byte == 0),
+            "padding of other octets"
+        );
     }
 
     let ceiling = limit.min(usize::from(padding.ceiling()));
@@ -194,7 +220,11 @@ fn check_padded(message: &Message<'_>, limit: usize, padding: Padding) {
             );
         }
         exit => {
-            assert_eq!(out, baseline.as_slice(), "the unpadded exit {exit:?} is not the baseline");
+            assert_eq!(
+                out,
+                baseline.as_slice(),
+                "the unpadded exit {exit:?} is not the baseline"
+            );
             let target = (baseline.len() + 4)
                 .div_ceil(block)
                 .saturating_mul(block)
@@ -323,6 +353,24 @@ fuzz_target!(|data: &[u8]| {
     if written.extended_errors == Kept::Nothing {
         assert!(written.truncated, "an error dropped means TC set");
     }
+    // A parsed message requires no additional record, so only these set TC.
+    let needed_went = parsed.answers.len() != message.answers.len()
+        || parsed.authorities.len() != message.authorities.len()
+        || parsed
+            .additionals
+            .iter()
+            .filter(|record| record.record_type() == RecordType::TSIG)
+            .count()
+            != message
+                .additionals
+                .iter()
+                .filter(|record| record.record_type() == RecordType::TSIG)
+                .count();
+    assert_eq!(
+        written.truncated,
+        needed_went || written.extended_errors == Kept::Nothing,
+        "TC does not follow what went"
+    );
     // The writer takes the first step that fits whole. Where the step it took still dropped
     // records, no other step fits whole either.
     let dropped = (

@@ -58,9 +58,10 @@ enum Body {
 /// A struct rather than a second `bool`, so a call site reads what it tests.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Written {
-    /// This call set the TC bit, because it dropped a record or an Extended DNS
-    /// Error. A message that arrived with TC keeps it, and this stays `false`
-    /// for it where the call dropped nothing.
+    /// This call set the TC bit, because it dropped a record that the answer
+    /// needs or an Extended DNS Error. An additional record that is not required
+    /// goes without it. A message that arrived with TC keeps it, and this stays
+    /// `false` for it where the call dropped nothing.
     pub truncated: bool,
     /// How much of the Extended DNS Errors went out.
     pub extended_errors: Kept,
@@ -204,6 +205,12 @@ pub struct Message<'a> {
     ///
     /// A message we built ourselves has no position here, so OPT lands last.
     opt_position: Option<usize>,
+    /// How many records at the front of the additional section the answer needs, such as the
+    /// glue of a referral. The truncating writer drops the other additional records without
+    /// setting TC, because they are extra information (RFC 2181 section 9). It sets TC rather
+    /// than leave out one of these. Zero for a message read from the wire, and for one built
+    /// here until [`Message::set_required_additionals`] says otherwise.
+    required_additionals: usize,
 }
 
 impl<'a> Message<'a> {
@@ -254,6 +261,7 @@ impl<'a> Message<'a> {
             edns,
             rcode: Rcode::from_parts(header.flags.rcode_low4(), extended_rcode),
             opt_position,
+            required_additionals: 0,
         })
     }
 
@@ -269,6 +277,7 @@ impl<'a> Message<'a> {
             edns: None,
             rcode: Rcode::NOERROR,
             opt_position: None,
+            required_additionals: 0,
         }
     }
 
@@ -301,6 +310,7 @@ impl<'a> Message<'a> {
             // OPT goes last in a response we compose: there is no earlier record
             // whose position we are preserving.
             opt_position: None,
+            required_additionals: 0,
         };
 
         // RFC 6891 section 6.1.3: a version we do not implement is answered with
@@ -372,6 +382,7 @@ impl<'a> Message<'a> {
             edns,
             rcode: Rcode::NOERROR,
             opt_position: None,
+            required_additionals: 0,
         };
         let mut response = Self::response_to(&read, payload_size);
         if response.rcode != Rcode::BADVERS {
@@ -415,6 +426,18 @@ impl<'a> Message<'a> {
     /// which is the moment the answer is fixed.
     pub fn set_rcode(&mut self, rcode: Rcode) {
         self.rcode = rcode;
+    }
+
+    /// How many records at the front of the additional section the answer needs.
+    pub fn required_additionals(&self) -> usize {
+        self.required_additionals
+    }
+
+    /// Mark the first `count` additional records as needed by the answer, such as the glue of
+    /// a referral. The truncating writer sets TC rather than leave out one of them, and drops
+    /// the rest without TC.
+    pub fn set_required_additionals(&mut self, count: usize) {
+        self.required_additionals = count;
     }
 
     /// Split the response code across the header and the OPT record for writing.
@@ -487,6 +510,7 @@ impl<'a> Message<'a> {
             edns: self.edns.map(Edns::into_owned),
             rcode: self.rcode,
             opt_position: self.opt_position,
+            required_additionals: self.required_additionals,
         }
     }
 
@@ -536,9 +560,13 @@ impl<'a> Message<'a> {
     /// A step that changes nothing is not tried, so a message with no error
     /// has one step. [`Written`] says which step went out.
     ///
-    /// A dropped record sets the TC bit, and the peer must ask again over TCP
-    /// (RFC 1035 section 4.1.1). A message that already carried TC keeps it, so
-    /// a truncated answer we forward never advertises itself as complete.
+    /// A dropped record that the answer needs sets the TC bit, and the peer must
+    /// ask again over TCP (RFC 1035 section 4.1.1). That is a record of the
+    /// answer or the authority section, or one of the required additional
+    /// records ([`Message::set_required_additionals`]). The other additional
+    /// records are extra information, and the writer drops them without TC
+    /// (RFC 2181 section 9). A message that already carried TC keeps it, so a
+    /// truncated answer we forward never advertises itself as complete.
     ///
     /// What the writer will not do:
     ///
@@ -681,16 +709,10 @@ impl<'a> Message<'a> {
         let mut best: Option<Edns<'static>> = None;
         let mut stale = false;
         for step in [Kept::Codes, Kept::Nothing] {
-            if matches!(
-                result,
-                Ok((
-                    Written {
-                        truncated: false,
-                        ..
-                    },
-                    _
-                ))
-            ) {
+            // The next step runs where this one dropped any record, with TC or without. An
+            // explanation never costs a record (ADR-055), and that holds for an additional record
+            // that is extra information too.
+            if matches!(result, Ok((_, (stop, _))) if stop == SECTIONS) {
                 break;
             }
             let Some(cut) = edns.and_then(|edns| edns.cut_extended_errors(step)) else {
@@ -834,7 +856,34 @@ impl<'a> Message<'a> {
                 len: out.len() - start,
             });
         };
-        let truncated = stop < SECTIONS || dropped_errors;
+        // Only a dropped record that the answer needs sets TC (RFC 2181 section 9): one of the
+        // answer or the authority section, or a required additional record. The rest of the
+        // additional section is extra information, and a client gains nothing from asking again.
+        // A TSIG record counts as needed too: without it a signed message reads as one that was
+        // never signed (RFC 8945 section 5.2).
+        //
+        // Whether an additional record went is read from the plan as `write_body` applies it: past
+        // the cut, or before it in a set that reaches past it, which goes whole.
+        let went = |index: usize| match stop {
+            ADDITIONAL => {
+                index >= cut
+                    || self.additionals.get(index).is_some_and(|record| {
+                        self.additionals
+                            .get(cut..)
+                            .unwrap_or_default()
+                            .iter()
+                            .any(|later| same_set(later, record))
+                    })
+            }
+            stop => stop < ADDITIONAL,
+        };
+        let needed_went = (0..self.required_additionals.min(self.additionals.len())).any(went)
+            || self
+                .additionals
+                .iter()
+                .enumerate()
+                .any(|(index, record)| record.record_type() == RecordType::TSIG && went(index));
+        let truncated = stop < ADDITIONAL || needed_went || dropped_errors;
         self.write_header(out, start, flags, truncated, counts)?;
         Ok((truncated, stop, cut))
     }
@@ -2090,6 +2139,103 @@ mod tests {
             (2, 0),
             "the last attempt gives up the section"
         );
+    }
+
+    /// A message with one answer, then two additional sets: `glue` at the front, which the
+    /// answer can mark required, and `extra` after it.
+    fn with_additionals() -> Message<'static> {
+        let apex = Name::from_text("example.com.").unwrap();
+        let query = Message::query(
+            0x1234,
+            Opcode::QUERY,
+            question_for(apex.clone(), RecordType::A),
+        );
+        let mut message = Message::response_to(&query, Edns::DEFAULT_PAYLOAD_SIZE).into_owned();
+        message.answers.push(Record::new(
+            apex,
+            Class::IN,
+            Ttl::new(300).unwrap(),
+            RData::A(Ipv4Addr::new(10, 0, 0, 1)),
+        ));
+        for (owner, last) in [("glue.example.com.", 2), ("extra.example.org.", 3)] {
+            message.additionals.push(Record::new(
+                Name::from_text(owner).unwrap(),
+                Class::IN,
+                Ttl::new(300).unwrap(),
+                RData::A(Ipv4Addr::new(10, 0, 0, last)),
+            ));
+        }
+        message
+    }
+
+    /// The bytes of `message` without its last additional record, which is how long a limit
+    /// must be to keep everything but that record.
+    fn without_the_last(message: &Message<'_>) -> usize {
+        let mut shorter = message.clone();
+        shorter.additionals.pop();
+        let mut out = Vec::new();
+        shorter.write(&mut out).unwrap();
+        out.len()
+    }
+
+    /// An additional record that the answer does not need goes without TC (RFC 2181 section 9).
+    #[test]
+    fn an_extra_additional_record_goes_without_truncation() {
+        let message = with_additionals();
+        let mut out = Vec::new();
+        let written = message
+            .write_within(&mut out, without_the_last(&message))
+            .unwrap();
+        assert!(!written.truncated);
+        let parsed = Message::parse(&out).unwrap();
+        assert!(!parsed.flags.truncated());
+        assert_eq!(parsed.additionals.len(), 1, "the extra record went");
+    }
+
+    /// A required record in a set that reaches past the cut goes with the whole set, and that
+    /// sets TC although the cut itself sits past the required count.
+    #[test]
+    fn a_required_record_whose_set_goes_whole_sets_truncation() {
+        let mut message = with_additionals();
+        // A second address of the same name, after the first: one set of two, the first marked.
+        let mut second = message.additionals[0].clone();
+        second.rdata = RData::A(Ipv4Addr::new(10, 0, 0, 9));
+        message.additionals.insert(1, second);
+        message.set_required_additionals(1);
+        let mut answer_only = message.clone();
+        answer_only.additionals.clear();
+        let mut short = Vec::new();
+        answer_only.write(&mut short).unwrap();
+        // Room for one address record of 16 octets, so the cut falls after the first.
+        let mut out = Vec::new();
+        let written = message.write_within(&mut out, short.len() + 16).unwrap();
+        let parsed = Message::parse(&out).unwrap();
+        assert!(parsed.additionals.is_empty(), "the set went whole");
+        assert!(written.truncated);
+        assert!(parsed.flags.truncated());
+    }
+
+    /// A required additional record that does not fit sets TC rather than go quietly, and an
+    /// extra one after it that fits still sets nothing.
+    #[test]
+    fn a_required_additional_record_that_does_not_fit_sets_truncation() {
+        let mut message = with_additionals();
+        message.set_required_additionals(1);
+        let mut out = Vec::new();
+        let written = message
+            .write_within(&mut out, without_the_last(&message))
+            .unwrap();
+        assert!(!written.truncated, "the required record fit");
+
+        // Too short for the first additional record, the required one.
+        let mut answer_only = message.clone();
+        answer_only.additionals.clear();
+        let mut short = Vec::new();
+        answer_only.write(&mut short).unwrap();
+        let mut out = Vec::new();
+        let written = message.write_within(&mut out, short.len()).unwrap();
+        assert!(written.truncated);
+        assert!(Message::parse(&out).unwrap().flags.truncated());
     }
 
     /// Truncation and the OPT record together. The OPT record keeps its place
