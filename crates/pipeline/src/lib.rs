@@ -2968,7 +2968,8 @@ impl DnsService {
         // bounded anyway, because a query path with an unbounded walk in it is one bad
         // validation away from a hang.
         for _ in 0..=zone::MAX_CHAIN {
-            match holder.look_up(&name, question.qtype) {
+            // The arms that answer return. The arms of an alias give the name to look up next.
+            let target = match holder.look_up(&name, question.qtype) {
                 zone::Found::Data(records) => {
                     answer.extend(records.iter().cloned());
                     return Answer::authoritative(answer);
@@ -3000,28 +3001,7 @@ impl DnsService {
                     };
                     let target = target.clone();
                     answer.push(alias.clone());
-                    // The same four classes the question's own name went through. A target a
-                    // forward covers leaves this walk even where a zone this build serves holds
-                    // it, because a forward beats that zone (`12-reverse-forwarding.md`). Review
-                    // of the first draft found `Zones::covering` here, which sent such a target
-                    // into the empty served zone instead of to the destination the operator named.
-                    // The chase asks about the target with the question's own type and bits.
-                    let chased = Question {
-                        name: target.clone(),
-                        qtype: question.qtype,
-                        qclass: question.qclass,
-                    };
-                    match policy.route(&chased, dnssec_ok(request)) {
-                        Route::Zone(next) => {
-                            holder = next;
-                            name = target;
-                        }
-                        Route::Forwarded(_) | Route::Upstream => {
-                            return self
-                                .chase_outside(request, answer, target, policy, deciding, recursion)
-                                .await;
-                        }
-                    }
+                    target
                 }
                 // A wildcard's CNAME, its owner already the name that was asked for. The chase
                 // from here is the same as an ordinary alias, on an owned record instead of a
@@ -3032,38 +3012,57 @@ impl DnsService {
                     };
                     let target = target.clone();
                     answer.push(alias);
-                    let chased = Question {
-                        name: target.clone(),
-                        qtype: question.qtype,
-                        qclass: question.qclass,
-                    };
-                    match policy.route(&chased, dnssec_ok(request)) {
-                        Route::Zone(next) => {
-                            holder = next;
-                            name = target;
-                        }
-                        Route::Forwarded(_) | Route::Upstream => {
-                            return self
-                                .chase_outside(request, answer, target, policy, deciding, recursion)
-                                .await;
-                        }
-                    }
+                    target
                 }
-                // A cut and a DNAME. `Zone::read` refuses both until the tasks of
-                // `09-authoritative-zones/01-zone-lookup.md` that answer them, the referral and
-                // the DNAME in this walk, so no published zone answers this way yet. SERVFAIL
-                // rather than a wrong answer, should one do so before then.
+                // A DNAME above the name, and the CNAME it makes (RFC 6672 section 3.1). Both go
+                // in the answer, and the mapped name is routed like the target of a CNAME. So a
+                // mapped name in another local zone continues there, and one outside every zone
+                // goes out with the rights of the client.
+                zone::Found::Rewritten { dname, alias } => {
+                    let RData::Cname(target) = &alias.rdata else {
+                        return Answer::code(Rcode::SERVFAIL);
+                    };
+                    let target = target.clone();
+                    answer.push(dname.clone());
+                    answer.push(alias);
+                    target
+                }
+                // The mapped name is longer than a name can be, which is YXDOMAIN with the DNAME
+                // in the answer (RFC 6672 section 2.2).
+                zone::Found::TooLong(dname) => {
+                    answer.push(dname.clone());
+                    return Answer {
+                        rcode: Rcode::YXDOMAIN,
+                        ..Answer::authoritative(answer)
+                    };
+                }
                 // A cut. The route below it and the aliases before it come with their tasks of
                 // `09-authoritative-zones/01-zone-lookup.md`, and `Zone::read` refuses a cut until
                 // then, so no published zone answers this way yet.
                 zone::Found::Referral(cut) => {
                     return Answer::referral(holder, cut);
                 }
-                // A DNAME. `Zone::read` takes none until the task of
-                // `09-authoritative-zones/01-zone-lookup.md` that answers it. SERVFAIL rather than
-                // a wrong answer, should a zone yield one before then.
-                zone::Found::Rewritten { .. } | zone::Found::TooLong(_) => {
-                    return Answer::code(Rcode::SERVFAIL);
+            };
+            // The same four classes the question's own name went through. A target a forward
+            // covers leaves this walk even where a zone this build serves holds it, because a
+            // forward beats that zone (`12-reverse-forwarding.md`). Review of the first draft
+            // found `Zones::covering` here, which sent such a target into the empty served zone
+            // instead of to the destination the operator named. The chase asks about the target
+            // with the question's own type and bits.
+            let chased = Question {
+                name: target.clone(),
+                qtype: question.qtype,
+                qclass: question.qclass,
+            };
+            match policy.route(&chased, dnssec_ok(request)) {
+                Route::Zone(next) => {
+                    holder = next;
+                    name = target;
+                }
+                Route::Forwarded(_) | Route::Upstream => {
+                    return self
+                        .chase_outside(request, answer, target, policy, deciding, recursion)
+                        .await;
                 }
             }
         }
@@ -8449,6 +8448,79 @@ mod tests {
         )
         .expect("a zone this test wrote");
         Arc::new(zone::Zones::new(vec![one], zone::Served::Upstream).expect("one zone"))
+    }
+
+    /// The zone of [`zoned`] with a DNAME at `old` that maps the names below it into
+    /// `target`.
+    fn dname_zone(target: &str) -> Arc<zone::Zones> {
+        let text = "$TTL 300\n\
+                    @     IN SOA ns.example.test. admin.example.test. ( 1 3600 600 604800 300 )\n\
+                    @     IN NS  ns.example.test.\n\
+                    ns    IN A   192.168.1.1\n\
+                    nas   IN A   192.168.1.10\n";
+        let dname = Record::new(
+            Name::from_text("old.example.test.").expect("a name"),
+            Class::IN,
+            Ttl::new(600).expect("a lifetime"),
+            RData::Dname(Name::from_text(target).expect("a target")),
+        );
+        let one = zone::Zone::read_with(
+            zone::ZoneId::new("example-test").expect("an id"),
+            Name::from_text("example.test.").expect("a name"),
+            text,
+            vec![dname],
+        )
+        .expect("a zone this test wrote");
+        Arc::new(zone::Zones::new(vec![one], zone::Served::Upstream).expect("one zone"))
+    }
+
+    /// A name below a DNAME owner answers with the DNAME, the CNAME it makes with the lifetime of
+    /// the DNAME, and the data of the mapped name (RFC 6672 section 3.1), with AA set.
+    #[tokio::test]
+    async fn a_name_below_a_dname_is_answered_through_the_mapping() {
+        let service = serving(dname_zone("example.test."), Vec::new());
+        let query = query_for(b"\x03nas\x03old\x07example\x04test\x00", RecordType::A);
+
+        let message = answer_from(&service, &query).await;
+
+        assert_eq!(message.rcode(), Rcode::NOERROR);
+        assert!(message.flags.authoritative());
+        let answers: Vec<String> = message
+            .answers
+            .iter()
+            .map(|record| format!("{} {} {}", record.name, record.ttl.seconds(), record.rdata))
+            .collect();
+        assert_eq!(
+            answers,
+            [
+                "old.example.test. 600 example.test.",
+                "nas.old.example.test. 600 nas.example.test.",
+                "nas.example.test. 300 192.168.1.10"
+            ]
+        );
+    }
+
+    /// A mapping past 255 octets is YXDOMAIN, with the DNAME in the answer (RFC 6672 section 2.2).
+    #[tokio::test]
+    async fn a_mapping_too_long_for_a_name_is_yxdomain() {
+        let target = format!(
+            "{}.{}.{}.{}.example.test.",
+            "a".repeat(63),
+            "b".repeat(63),
+            "c".repeat(63),
+            "d".repeat(40)
+        );
+        let service = serving(dname_zone(&target), Vec::new());
+        let mut query_name = vec![20u8];
+        query_name.extend_from_slice(&[b'x'; 20]);
+        query_name.extend_from_slice(b"\x03old\x07example\x04test\x00");
+        let query = query_for(&query_name, RecordType::A);
+
+        let message = answer_from(&service, &query).await;
+
+        assert_eq!(message.rcode(), Rcode::YXDOMAIN);
+        assert_eq!(message.answers.len(), 1);
+        assert_eq!(message.answers[0].record_type(), RecordType::DNAME);
     }
 
     /// A name below a cut gets a referral (RFC 1034 section 4.3.2 step 3b): AA clear, no
