@@ -531,7 +531,7 @@ format refuses.
 
 `Zones::new` takes a `Served` value and appends the built-in zones itself, after the count limit
 and the duplicate apex test. Three things follow from that order. The 103 built-in zones do not
-count against an operator's budget of 50, so `MAX_SET` rather than `MAX_ZONES` is the bound on a
+count against an operator's budget of 50 (200 since phase 09), so `MAX_SET` rather than `MAX_ZONES` is the bound on a
 lookup. A built-in zone whose apex an operator already wrote is dropped. So the operator's zone is
 the only one with that apex, and `covering` finds it. A server with no zones directory at all still
 answers them. That is why `config::zones::read` returns through the same assembly rather than an

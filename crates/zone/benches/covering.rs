@@ -42,7 +42,7 @@ use criterion::{Criterion, criterion_group, criterion_main};
 use dns_proto::Name;
 use zone::{Origin, Served, Zone, ZoneId, Zones};
 
-/// How many zones of their own a homelab has. `at_the_limit` uses the 50 that `MAX_ZONES` allows.
+/// How many zones of their own a homelab has. `at_the_limit` uses the number that `MAX_ZONES` allows.
 const OPERATOR_ZONES: usize = 10;
 
 /// A zone with one address record, which is all the lookup below needs.
@@ -273,7 +273,7 @@ fn upstream_reverse(criterion: &mut Criterion) {
 
 /// The limit of what an operator can write, which is where a walk hurts most.
 fn at_the_limit(criterion: &mut Criterion) {
-    one_set(criterion, 50, Served::Locally, "local");
+    one_set(criterion, zone::MAX_ZONES, Served::Locally, "local");
 }
 
 criterion_group!(benches, homelab, upstream_reverse, at_the_limit);

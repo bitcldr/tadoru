@@ -48,9 +48,11 @@ use dns_proto::{Name, RData, Record, RecordType, Soa, Ttl};
 
 /// How many zones an operator writes.
 ///
-/// A homelab has one or two. Fifty is room, not a plan. This is the limit on the files, and the
-/// zones this build serves itself are added after it, so [`MAX_SET`] is how many one set holds.
-pub const MAX_ZONES: usize = 50;
+/// A homelab has one or two, and a small hosting setup has a few dozen. Two hundred is still one
+/// screen of `zone list`. This is the limit on the files, and the zones this build serves itself
+/// are added after it, so [`MAX_SET`] is how many one set holds
+/// (`09-authoritative-zones/01-zone-lookup.md`).
+pub const MAX_ZONES: usize = 200;
 
 /// How many zones one set holds.
 ///
@@ -61,8 +63,27 @@ pub const MAX_SET: usize = MAX_ZONES + served::SERVED_ZONES;
 
 /// How many records one zone holds.
 ///
-/// A zone this size is a generated zone, and phase 09 is where those belong.
-pub const MAX_RECORDS: usize = 10_000;
+/// A large domain written by hand, or a reverse zone of a /16. Phase 04 held ten thousand, which
+/// was a house.
+pub const MAX_RECORDS: usize = 100_000;
+
+/// How many records the zones of an operator hold together.
+///
+/// One budget for memory, whatever the number of zones. The limits of one zone alone allow twenty
+/// million records. A record in memory costs about 150 bytes with its share of the maps, so one
+/// million cost about 150 MB, which fits a Raspberry Pi 4 beside the cache. [`Budget`] holds it.
+pub const MAX_SET_RECORDS: usize = 1_000_000;
+
+/// How many names the zones of an operator hold together, as [`Zone::names`] counts them.
+///
+/// Three per record, the ratio of [`MAX_NAMES`] to [`MAX_RECORDS`] in one zone. Without it, two
+/// hundred zones of a few thousand deep records each name sixty million names inside the record
+/// budget. A name above an owner comes from no line, so the bound of the text does not hold it.
+/// It costs its key and a slot of a set: under 100 bytes at a typical length, and about 300 bytes
+/// near 255. So three million cost under 300 MB in a typical set and about 900 MB at worst. The
+/// budget is a count rather than bytes, because a count is what an operator reads in a refusal.
+/// [`Budget`] holds it.
+pub const MAX_SET_NAMES: usize = 3 * MAX_SET_RECORDS;
 
 /// How many aliases one chain inside the zones follows.
 ///
@@ -73,14 +94,51 @@ pub const MAX_CHAIN: usize = 8;
 /// How many names one zone holds: every owner, plus every name that exists because something
 /// below it does.
 ///
-/// The second half is what needs a limit. Ten thousand records of 125 labels each name a
-/// million names above them, and a file that does it is legal. Fifty thousand is room for a
-/// homelab and a bound on what compiling one zone costs (review found the gap).
-pub const MAX_NAMES: usize = 50_000;
+/// The second half is what needs a limit. A hundred thousand records of 125 labels each name
+/// twelve million names above them, and a file that does it is legal. Three names per record is
+/// room for deep names, and a bound on what compiling one zone costs (review found the gap).
+pub const MAX_NAMES: usize = 300_000;
 
 /// The longest key a name makes: the 255 bytes a name holds, less the root byte a key leaves
 /// out.
 const KEY: usize = 254;
+
+/// What the zones of an operator spend of [`MAX_SET_RECORDS`] and [`MAX_SET_NAMES`] together.
+///
+/// A caller that compiles zones one at a time adds each one as it goes. A set past the budget then
+/// stops at the zone that passes it, rather than after every zone is in memory. [`Zones::new`]
+/// adds every zone again, so a set whose caller skipped this is still refused.
+#[derive(Debug, Default, Clone, Copy)]
+pub struct Budget {
+    records: usize,
+    names: usize,
+}
+
+impl Budget {
+    /// Spend what `zone` holds, or refuse the set where that passes the budget.
+    pub fn add(&mut self, zone: &Zone) -> Result<(), ZoneError> {
+        self.spend(zone.records(), zone.names())
+    }
+
+    /// The counts alone, so a test holds the boundary without reading a million records.
+    fn spend(&mut self, records: usize, names: usize) -> Result<(), ZoneError> {
+        self.records = self.records.saturating_add(records);
+        self.names = self.names.saturating_add(names);
+        if self.records > MAX_SET_RECORDS {
+            return Err(ZoneError::TooManySetRecords {
+                records: self.records,
+                limit: MAX_SET_RECORDS,
+            });
+        }
+        if self.names > MAX_SET_NAMES {
+            return Err(ZoneError::TooManySetNames {
+                names: self.names,
+                limit: MAX_SET_NAMES,
+            });
+        }
+        Ok(())
+    }
+}
 
 /// Why some text is not a zone id.
 ///
@@ -357,6 +415,14 @@ pub enum ZoneError {
     /// More zones than this build holds.
     #[error("{zones} zones, and this build holds {limit}")]
     TooManyZones { zones: usize, limit: usize },
+
+    /// More records in the zones of an operator together than this build holds.
+    #[error("the zones hold {records} records together, and this build holds {limit} in all")]
+    TooManySetRecords { records: usize, limit: usize },
+
+    /// More names in the zones of an operator together than this build holds.
+    #[error("the zones name {names} names together, and this build holds {limit} in all")]
+    TooManySetNames { names: usize, limit: usize },
 
     /// An address under `localhost` that is not a loopback address.
     ///
@@ -1377,8 +1443,8 @@ impl Zone {
 
     /// The names that exist only because something below them does.
     ///
-    /// Refuses a zone that names more than [`MAX_NAMES`] of them. A legal file of ten thousand
-    /// deep records names a million names above them, and every one of them is a copy of a name
+    /// Refuses a zone that names more than [`MAX_NAMES`] of them. A legal file of a hundred
+    /// thousand deep records names twelve million names above them, and every one of them is a copy of a name
     /// and a hash of it. The limit is what keeps compiling one zone bounded (review found it).
     ///
     /// The owner of a cut exists, and so do the names above it. So the walk starts at the owners
@@ -1406,8 +1472,10 @@ impl Zone {
             let mut at = owner.clone();
             while let Some(above) = at.parent().map(Name::into_owned) {
                 // The apex holds the SOA, so it is never empty, and nothing above the apex
-                // belongs to this zone.
-                if above == *apex || above.is_root() {
+                // belongs to this zone. The apex is an owner too, so its own walk starts above
+                // it. A test of `Zone::names` found the names above the apex counted, such as
+                // `arpa` for `home.arpa`.
+                if above == *apex || !above.is_subdomain_of(apex) {
                     break;
                 }
                 let key = key_of(&above);
@@ -1613,6 +1681,12 @@ impl Zone {
     /// Who put this zone in the set.
     pub fn origin(&self) -> Origin {
         self.origin
+    }
+
+    /// How many names the zone holds: every owner, the owner of every cut, and every name that
+    /// exists because something below it does. [`MAX_NAMES`] bounds this count.
+    pub fn names(&self) -> usize {
+        self.names.len() + self.cuts.len() + self.empty.len()
     }
 
     /// How many records the zone holds.
@@ -1959,8 +2033,9 @@ pub struct Zones {
 impl Zones {
     /// Take the zones of one generation, and the zones this server answers itself.
     ///
-    /// Refuses two zones with one name, and more zones than this build holds. Both are
-    /// refusals about the set rather than about one zone, so they belong here.
+    /// Refuses two zones with one name, more zones than this build holds, and more records or
+    /// names in all of them than the [`Budget`]. Each is a refusal about the set rather than about
+    /// one zone, so it belongs here.
     ///
     /// The served zones are added after both refusals, so they do not count against
     /// [`MAX_ZONES`]: the limit is what an operator wrote, and this build chose the rest. A served
@@ -1978,6 +2053,10 @@ impl Zones {
                 zones: zones.len(),
                 limit: MAX_ZONES,
             });
+        }
+        let mut budget = Budget::default();
+        for zone in &zones {
+            budget.add(zone)?;
         }
         // The root first. A zone there holds every name, `localhost` included, and an operator's
         // zone beats a served one, so this one refusal covers the widest mistake.
@@ -3605,11 +3684,13 @@ ns.iot     IN A  192.168.6.2
     #[test]
     fn a_zone_that_names_more_names_than_the_limit_is_refused() {
         // Every label of an owner names a name above it, so a file well inside the record
-        // limit can still name far more names than the zone holds. Six labels of depth over
-        // eight thousand records is seven names each. Review found the gap.
+        // limit can still name far more names than the zone holds. Each step below names ten.
+        // Review found the gap.
+        let steps = MAX_NAMES / 10 + 1;
+        assert!(steps < MAX_RECORDS, "a file inside the record limit");
         let mut text = String::from(HOME);
-        for step in 0..8_000 {
-            text.push_str(&format!("a.b.c.d.e.f.host{step} IN A 192.168.1.10\n"));
+        for step in 0..steps {
+            text.push_str(&format!("a.b.c.d.e.f.g.h.i.host{step} IN A 192.168.1.10\n"));
         }
         let refused = read(&text).expect_err("more names than the limit");
         let ZoneError::TooManyNames { names, limit, .. } = refused else {
@@ -3623,9 +3704,10 @@ ns.iot     IN A  192.168.6.2
     fn a_name_a_line_wrote_is_counted_once() {
         // A name under the limit stays under it. Review found the count adding a name twice when
         // a line wrote a name that is also above another owner, which refused a zone of about
-        // 48,000 names as a zone of about 53,000. Each step below names eleven of them.
+        // 48,000 names as a zone of about 53,000, under a limit of 50,000. Each step below names
+        // eleven of them, and the steps fill nine tenths of the limit.
         let mut text = String::from(HOME);
-        for step in 0..4_400 {
+        for step in 0..MAX_NAMES * 9 / 10 / 11 {
             text.push_str(&format!(
                 "a.b.c.d.e.f.g.h.i.j.host{step} IN A 192.168.1.10\nhost{step} IN A 192.168.1.11\n"
             ));
@@ -3739,7 +3821,10 @@ ns.iot     IN A  192.168.6.2
         };
         assert_eq!(*line, MAX_RECORDS + 2, "the line that passes the limit");
         assert_eq!(*problem, Problem::TooManyRecords { limit: MAX_RECORDS });
-        assert!(refused.to_string().contains("10000"), "{refused}");
+        assert!(
+            refused.to_string().contains(&MAX_RECORDS.to_string()),
+            "{refused}"
+        );
     }
 
     #[test]
@@ -3882,6 +3967,45 @@ ns.iot     IN A  192.168.6.2
         };
         assert_eq!(first.as_str(), "home-arpa");
         assert_eq!(twin.as_str(), "home-arpa-copy");
+    }
+
+    /// The zones of an operator hold one budget of records and one of names together, and one
+    /// past either is refused. The boundary is held on the counts, because reading a million
+    /// records costs a test far more than the sum it holds to.
+    #[test]
+    fn more_records_or_names_in_all_zones_than_the_budget_are_refused() {
+        let mut budget = Budget::default();
+        budget
+            .spend(MAX_SET_RECORDS - 1, 0)
+            .expect("inside the budget");
+        budget.spend(1, MAX_SET_NAMES).expect("the budget itself");
+        let refused = budget.spend(1, 0).expect_err("one record past the budget");
+        let ZoneError::TooManySetRecords { records, limit } = refused else {
+            panic!("{refused}");
+        };
+        assert_eq!((records, limit), (MAX_SET_RECORDS + 1, MAX_SET_RECORDS));
+        assert!(refused.to_string().contains("1000000"), "{refused}");
+
+        let refused = Budget::default()
+            .spend(1, MAX_SET_NAMES + 1)
+            .expect_err("one name past the budget");
+        let ZoneError::TooManySetNames { names, limit } = refused else {
+            panic!("{refused}");
+        };
+        assert_eq!((names, limit), (MAX_SET_NAMES + 1, MAX_SET_NAMES));
+    }
+
+    /// `Zone::names` is the count that `MAX_NAMES` bounds: owners, cut owners and the names above
+    /// them. The budget of a set spends that count.
+    #[test]
+    fn a_zone_counts_its_owners_its_cuts_and_the_names_above_them() {
+        // The feature file holds the apex, `ns`, `nas`, `printer` and `files`. `a.b` adds `a.b`
+        // and `b`, and the cut at `lab` adds itself.
+        let zone = with_line("a.b IN A 192.168.1.70\nlab IN NS ns.example.org.")
+            .expect("a zone with a deep owner and a cut");
+        assert_eq!(zone.names(), 8);
+        let mut budget = Budget::default();
+        budget.add(&zone).expect("one zone inside the budget");
     }
 
     #[test]
@@ -4297,6 +4421,14 @@ ns.iot     IN A  192.168.6.2
             format!("{} zones", manual::number(MAX_ZONES)),
             format!("{} records in one zone", manual::number(MAX_RECORDS)),
             format!("{} names in one zone", manual::number(MAX_NAMES)),
+            format!(
+                "{} records in all zones together",
+                manual::number(MAX_SET_RECORDS)
+            ),
+            format!(
+                "{} names in all zones together",
+                manual::number(MAX_SET_NAMES)
+            ),
             format!("a chain of {} aliases", manual::number(MAX_CHAIN)),
             format!("follows {} links", manual::number(MAX_CHAIN)),
         ];
