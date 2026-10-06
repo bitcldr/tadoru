@@ -11,11 +11,10 @@ thiserror.workspace = true
 # this crate's job too (`docs/04-blocking-and-first-deploy/10-local-zone-lite.md`).
 dns-proto.workspace = true
 
-# Lets a test elsewhere build a zone with cuts, which `Zone::read` refuses until the lookup
-# answers them for every client. Only a dev-dependency turns it on, so no build of the server
-# carries it.
+# Lets a test elsewhere add records of a type that the master file reader does not take yet, such
+# as MX. Only a dev-dependency turns it on, so no build of the server carries it.
 [features]
-test-cuts = []
+test-records = []
 
 [dev-dependencies]
 # The zone lookup against a map from an apex to its zone, which

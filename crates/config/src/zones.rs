@@ -660,6 +660,65 @@ mod tests {
         ]
     }
 
+    /// A warning of a zone goes to the log of the read, with the file it is about. The zone is
+    /// served, so the log is the one place an operator learns of it.
+    #[test]
+    fn a_zone_warning_is_logged() {
+        use std::sync::{Arc, Mutex};
+
+        /// Somewhere to keep what was logged, so the test can read it.
+        #[derive(Clone, Default)]
+        struct Kept(Arc<Mutex<Vec<u8>>>);
+
+        impl std::io::Write for Kept {
+            fn write(&mut self, buffer: &[u8]) -> std::io::Result<usize> {
+                self.0
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner)
+                    .extend_from_slice(buffer);
+                Ok(buffer.len())
+            }
+
+            fn flush(&mut self) -> std::io::Result<()> {
+                Ok(())
+            }
+        }
+
+        impl<'a> tracing_subscriber::fmt::MakeWriter<'a> for Kept {
+            type Writer = Self;
+
+            fn make_writer(&'a self) -> Self::Writer {
+                self.clone()
+            }
+        }
+
+        // `ns.lab` sits inside the cut with no address, beside a server that a resolver reaches.
+        let records = format!("{RECORDS_TEXT}lab IN NS ns.lab\nlab IN NS ns.elsewhere.example.\n");
+        let kept = Kept::default();
+        let subscriber = tracing_subscriber::fmt()
+            .with_writer(kept.clone())
+            .with_max_level(tracing::Level::WARN)
+            .finish();
+        tracing::subscriber::with_default(subscriber, || {
+            set(&[
+                (&format!("{DIR}/home-arpa/{META}"), META_TEXT),
+                (&format!("{DIR}/home-arpa/{RECORDS}"), &records),
+            ])
+            .expect("a cut that a resolver can follow")
+        });
+        let logged = String::from_utf8_lossy(
+            &kept
+                .0
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .clone(),
+        )
+        .into_owned();
+        assert!(logged.contains("WARN"), "{logged}");
+        assert!(logged.contains("ns.lab.home.arpa."), "{logged}");
+        assert!(logged.contains(RECORDS), "{logged} names the file");
+    }
+
     #[test]
     fn the_two_files_of_one_zone_become_one_zone() {
         let zones = set(&[

@@ -215,7 +215,9 @@ tadoru: ./data/config/server.toml, setting forward[0].suffix: is inside the zone
 ```
 
 A zone of yours answers every name below its own name, so a forward for one of those names has
-nothing left to do. Delete the forward, or take the name out of the zone. A forward for a name
+nothing left to do. Delete the forward, or take the name out of the zone. To send the name to
+another server, write an NS record for it in the zone. That delegation hands the name away, and
+a forward at or below it is allowed. A forward for a name
 this server answers for itself, such as a reverse name of a private range, is not refused: that
 is what a forward is for.
 

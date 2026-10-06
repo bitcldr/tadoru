@@ -17,16 +17,19 @@ use dns_proto::{Class, Name, RData, Record, RecordType, Ttl};
 
 /// The record types a zone of this build holds.
 ///
-/// The ones a homelab writes by hand. A file holding another type is refused rather than read
-/// as opaque data, so nobody discovers the gap from a missing answer
-/// (`04-blocking-and-first-deploy/10-local-zone-lite.md`). TXT is in the list rather than beside
-/// it, so the reader and `manual/zones.md` read one list.
-const HELD: [RecordType; 7] = [
+/// The ones a homelab writes by hand, and the two that a delegation and a mapping need: DS beside
+/// the NS set of a cut, and DNAME (`09-authoritative-zones/01-zone-lookup.md`). A file holding
+/// another type is refused rather than read as opaque data, so nobody discovers the gap from a
+/// missing answer (`04-blocking-and-first-deploy/10-local-zone-lite.md`). TXT is in the list rather
+/// than beside it, so the reader and `manual/zones.md` read one list.
+const HELD: [RecordType; 9] = [
     RecordType::SOA,
     RecordType::NS,
+    RecordType::DS,
     RecordType::A,
     RecordType::AAAA,
     RecordType::CNAME,
+    RecordType::DNAME,
     RecordType::PTR,
     RecordType::TXT,
 ];
@@ -1363,6 +1366,13 @@ mod tests {
                 minimum: 300,
             }),
             RData::Txt(TxtData::new(&txt).unwrap().into_owned()),
+            RData::Dname(odd.clone()),
+            RData::Ds(dns_proto::Ds::new(
+                20326,
+                dns_proto::Algorithm::RSASHA256,
+                dns_proto::DigestType::SHA256,
+                (0..32).collect::<Vec<u8>>(),
+            )),
         ];
         let mut types: Vec<RecordType> = written.iter().map(RData::record_type).collect();
         let mut held = HELD.to_vec();

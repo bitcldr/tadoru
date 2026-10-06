@@ -3060,8 +3060,7 @@ impl DnsService {
                 // is what the RA bit says. Its query takes the route of a name no zone holds: a
                 // `[[forward]]` that covers the name, at or below the cut or above it, and the
                 // ordinary route otherwise. The aliases before the cut stay in front of that answer.
-                // Every other client gets the referral, with the aliases in front of it too. `Zone::read` refuses a cut until the task
-                // that lets it take one, so no published zone answers this way yet.
+                // Every other client gets the referral, with the aliases in front of it too.
                 zone::Found::Referral(cut) => {
                     let recursive =
                         request.flags.recursion_desired() && recursion && policy.offers_recursion();
@@ -8547,8 +8546,7 @@ mod tests {
         assert!(matches!(message.authorities[0].rdata, RData::Soa(_)));
     }
 
-    /// One zone at `example.test` with a cut at `lab`, built with the cuts that `Zone::read`
-    /// refuses until the referral task lifts the guard. `extra` adds lines.
+    /// One zone at `example.test` with a cut at `lab`. `extra` adds lines.
     fn cut_zone(extra: &str) -> Arc<zone::Zones> {
         let text = format!(
             "$TTL 300\n\
@@ -8560,7 +8558,7 @@ mod tests {
              ns.lab IN A   192.168.5.2\n\
              {extra}"
         );
-        let one = zone::Zone::read_with_cuts(
+        let one = zone::Zone::read(
             zone::ZoneId::new("example-test").expect("an id this test wrote"),
             Name::from_text("example.test.").expect("a name this test wrote"),
             &text,
@@ -8572,22 +8570,18 @@ mod tests {
     /// The zone of [`zoned`] with a DNAME at `old` that maps the names below it into
     /// `target`.
     fn dname_zone(target: &str) -> Arc<zone::Zones> {
-        let text = "$TTL 300\n\
-                    @     IN SOA ns.example.test. admin.example.test. ( 1 3600 600 604800 300 )\n\
-                    @     IN NS  ns.example.test.\n\
-                    ns    IN A   192.168.1.1\n\
-                    nas   IN A   192.168.1.10\n";
-        let dname = Record::new(
-            Name::from_text("old.example.test.").expect("a name"),
-            Class::IN,
-            Ttl::new(600).expect("a lifetime"),
-            RData::Dname(Name::from_text(target).expect("a target")),
+        let text = format!(
+            "$TTL 300\n\
+             @     IN SOA ns.example.test. admin.example.test. ( 1 3600 600 604800 300 )\n\
+             @     IN NS  ns.example.test.\n\
+             ns    IN A   192.168.1.1\n\
+             nas   IN A   192.168.1.10\n\
+             old   600 IN DNAME {target}\n"
         );
-        let one = zone::Zone::read_with(
+        let one = zone::Zone::read(
             zone::ZoneId::new("example-test").expect("an id"),
             Name::from_text("example.test.").expect("a name"),
-            text,
-            vec![dname],
+            &text,
         )
         .expect("a zone this test wrote");
         Arc::new(zone::Zones::new(vec![one], zone::Served::Upstream).expect("one zone"))
@@ -8841,7 +8835,7 @@ mod tests {
         const SOA: &str = "$TTL 300\n\
                            @ IN SOA ns.example.org. admin.example.org. ( 1 3600 600 604800 300 )\n\
                            @ IN NS ns.example.org.\n";
-        let top = zone::Zone::read_with_cuts(
+        let top = zone::Zone::read(
             zone::ZoneId::new("example-test").expect("an id"),
             Name::from_text("example.test.").expect("a name"),
             &format!("{SOA}a.b IN NS ns.example.org.\n"),

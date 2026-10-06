@@ -212,16 +212,6 @@ pub enum ZoneError {
         name: Name<'static>,
     },
 
-    /// An NS record below the apex is a delegation, and answering one means a referral with
-    /// glue. [`Zone::read`] refuses it until the lookup answers a name below a cut with a
-    /// referral. [`Zone::compile`] builds the cut already.
-    #[error("zone {id} holds an NS record at {name}, and this build holds one at {apex} only")]
-    NsBelowApex {
-        id: ZoneId,
-        apex: Name<'static>,
-        name: Name<'static>,
-    },
-
     /// A record at a cut other than its NS set, its DS set, and the address of a server that a
     /// cut of the zone names. The cut hands the name to another zone, so other data there is data
     /// this zone does not own (RFC 1034 section 4.2.1).
@@ -774,16 +764,6 @@ impl Held {
     }
 }
 
-/// Whether [`Zone::compile`] builds a cut or refuses the NS record that makes one.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum Cuts {
-    /// An NS record below the apex is [`ZoneError::NsBelowApex`].
-    Refused,
-    /// An NS record below the apex makes a [`Cut`].
-    #[cfg_attr(not(any(test, feature = "test-cuts")), allow(dead_code))]
-    Built,
-}
-
 /// One delegation of this zone: the NS set at the cut, the DS set beside it, and the glue below it.
 ///
 /// The glue is the address records of the servers that the NS set names, where those servers sit
@@ -909,19 +889,12 @@ impl Zone {
             line: refused.line,
             problem: refused.problem,
         })?;
-        Self::compile(id, apex, records, Cuts::Refused)
+        Self::compile(id, apex, records)
     }
 
-    /// [`Zone::read`] with the cuts built, for the tests of another crate. `Zone::read` refuses an
-    /// NS record below the apex until the lookup answers a name below a cut for every client.
-    #[cfg(any(test, feature = "test-cuts"))]
-    pub fn read_with_cuts(id: ZoneId, apex: Name<'static>, text: &str) -> Result<Self, ZoneError> {
-        Self::read_with(id, apex, text, Vec::new())
-    }
-
-    /// [`Zone::read_with_cuts`] with `extra` records beside the file, for a type the master
-    /// file reader does not take yet, such as DNAME.
-    #[cfg(any(test, feature = "test-cuts"))]
+    /// [`Zone::read`] with `extra` records beside the file, for the tests of another crate that need
+    /// a type the master file reader does not take yet, such as MX (`02-record-catalog.md`).
+    #[cfg(any(test, feature = "test-records"))]
     pub fn read_with(
         id: ZoneId,
         apex: Name<'static>,
@@ -934,19 +907,14 @@ impl Zone {
             problem: refused.problem,
         })?;
         records.extend(extra);
-        Self::compile(id, apex, records, Cuts::Built)
+        Self::compile(id, apex, records)
     }
 
-    /// Build the zone from records that already parsed.
-    ///
-    /// `cuts` says whether an NS record below the apex makes a cut or a refusal. [`Zone::read`]
-    /// refuses it until the lookup answers a name below a cut with a referral. The tests build
-    /// cuts.
+    /// Build the zone from records that already parsed. An NS set below the apex makes a [`Cut`].
     fn compile(
         id: ZoneId,
         apex: Name<'static>,
         records: Vec<Record<'static>>,
-        cuts: Cuts,
     ) -> Result<Self, ZoneError> {
         if records.len() > MAX_RECORDS {
             return Err(ZoneError::TooManyRecords {
@@ -992,13 +960,6 @@ impl Zone {
                         });
                     }
                     soa = Some((fields.clone(), record.ttl));
-                }
-                RData::Ns(_) if !at_apex && cuts == Cuts::Refused => {
-                    return Err(ZoneError::NsBelowApex {
-                        id,
-                        apex,
-                        name: record.name.clone(),
-                    });
                 }
                 // `localhost` is the one name an operator's own zone cannot answer its own way.
                 // A program that connects to `localhost` connects to this machine, and a zone
@@ -2829,17 +2790,16 @@ files   IN CNAME nas
         );
     }
 
-    /// The zone of the feature file with `lines` added, built through `compile`, which builds the
-    /// cuts that `read` still refuses. `extra` holds records of the types that the master reader
-    /// does not take yet, such as DNAME and DS.
+    /// The zone of the feature file with `lines` added, built through `compile`. `extra` holds
+    /// records that a test builds in code rather than writes as a line.
     fn compiled(lines: &str, extra: Vec<Record<'static>>) -> Result<Zone, ZoneError> {
         let apex = name("home.arpa");
         let mut records = master::read(&format!("{HOME}{lines}"), &apex).expect("lines that read");
         records.extend(extra);
-        Zone::compile(id("home-arpa"), apex, records, Cuts::Built)
+        Zone::compile(id("home-arpa"), apex, records)
     }
 
-    /// One record of a type the master reader does not take yet.
+    /// One record from the text of its data, built in code beside the master file.
     fn record(owner: &str, rtype: RecordType, data: &str) -> Record<'static> {
         let words: Vec<dns_proto::text::Word> = data
             .split(' ')
@@ -3313,7 +3273,7 @@ ns.iot     IN A  192.168.6.2
         let mut records = master::read(text, &apex).expect("lines that read");
         records.extend(extra);
         let id = id(&apex.to_string().trim_end_matches('.').replace('.', "-"));
-        Zone::compile(id, apex, records, Cuts::Built).expect("a zone that compiles")
+        Zone::compile(id, apex, records).expect("a zone that compiles")
     }
 
     /// Two owners that map into each other, and one that maps into its own subtree. Each rewrite
@@ -3455,19 +3415,30 @@ ns.iot     IN A  192.168.6.2
         );
     }
 
-    /// `read` refuses an NS below the apex at the same point as phase 04, so a file with an earlier
-    /// mistake meets that mistake first.
+    /// `read` takes a cut with its DS set, and a DNAME, from the lines of a file.
+    ///
+    /// Each answers as it does when a test compiles the records: the cut with a referral below it
+    /// and its DS set at it, and the DNAME with the mapping of a name below its owner.
     #[test]
-    fn read_refuses_a_cut_in_the_order_of_phase_04() {
-        // The NS comes first, and the check of the SOA runs after every line.
-        let refused = read("$TTL 300\nlab IN NS ns.lab\n").expect_err("no SOA");
-        assert!(
-            matches!(refused, ZoneError::NsBelowApex { .. }),
-            "{refused}"
-        );
-        let refused = read("$TTL 300\nwww.example.org. IN A 192.0.2.1\nlab IN NS ns.lab\n")
-            .expect_err("a name outside the zone");
-        assert!(matches!(refused, ZoneError::Outside { .. }), "{refused}");
+    fn read_takes_a_cut_a_ds_set_and_a_dname_from_the_file() {
+        let zone = with_line(&format!(
+            "lab IN NS ns.lab\nns.lab IN A 192.168.5.2\nlab IN DS 12345 13 2 {SHA256}\n\
+             old IN DNAME nas.home.arpa."
+        ))
+        .expect("a cut, its DS set and a DNAME");
+        assert!(matches!(
+            zone.look_up(&name("www.lab.home.arpa"), RecordType::A),
+            Found::Referral(_)
+        ));
+        let Found::Data(ds) = zone.look_up(&name("lab.home.arpa"), RecordType::DS) else {
+            panic!("the DS set of the cut");
+        };
+        assert_eq!(ds.len(), 1);
+        let Found::Rewritten { alias, .. } = zone.look_up(&name("x.old.home.arpa"), RecordType::A)
+        else {
+            panic!("the mapping of the DNAME");
+        };
+        assert_eq!(alias.rdata, RData::Cname(name("x.nas.home.arpa")));
     }
 
     /// Two wrong names below one cut: the refusal names the same one on every run.
@@ -3674,12 +3645,10 @@ ns.iot     IN A  192.168.6.2
     }
 
     #[test]
-    fn an_ns_below_the_apex_is_refused_and_one_at_it_is_not() {
-        let refused = with_line("iot IN NS ns").expect_err("a delegation");
-        assert!(
-            matches!(refused, ZoneError::NsBelowApex { .. }),
-            "{refused}"
-        );
+    fn an_ns_below_the_apex_makes_a_cut_and_one_at_it_does_not() {
+        let zone = with_line("iot IN NS ns").expect("a delegation");
+        assert!(zone.cut_at(&name("iot.home.arpa")).is_some());
+        assert!(zone.cut_at(&name("home.arpa")).is_none());
 
         let zone = with_line("@ IN NS ns2").expect("a second name server for the zone itself");
         let Found::Data(records) = zone.look_up(&name("home.arpa"), RecordType::NS) else {
