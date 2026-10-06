@@ -191,8 +191,8 @@ pub enum Found<'a> {
 }
 ```
 
-Until the tasks that answer them land, `answer_in_zone` answers the three with SERVFAIL, and
-`LeadsTo::of` reads them as inside. No zone that `Zone::read` takes yields them before then.
+Until the task of the rebinding check lands, `LeadsTo::of` reads the three as inside. No zone that
+`Zone::read` takes yields them before then.
 
 `Cut` is public, with private fields, and the accessors `ns()`, `glue()` and `sibling_glue()`. The pipeline builds the
 referral from them.
@@ -399,7 +399,7 @@ That fits a Raspberry Pi 4 with room for the cache. The text of the files is bou
       additional record without setting TC, and sets TC only where a required record does not fit.
       RFC 2181 section 9 forbids TC for extra information. Before this task, any dropped record set it.
 - [x] The DS question at a cut, and at the apex of a child zone that this server also holds.
-- [ ] DNAME in `answer_in_zone`, with the mapped name routed like a CNAME target.
+- [x] DNAME in `answer_in_zone`, with the mapped name routed like a CNAME target.
 - [ ] The additional section of step 6 for NS, MX and SRV targets in the same zone.
 - [ ] The route below a cut in the `Found::Referral` arm, with the two steps above, for the question
       name and for an alias target.
