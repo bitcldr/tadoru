@@ -238,9 +238,11 @@ dropped the same way.
 
 ## Tasks
 
-- [ ] The `Display` of `RData` for every type that `RData` holds, which closes the `Display` task of
+- [x] The `Display` of `RData` for every type that `RData` holds, which closes the `Display` task of
       `01-wire-format-and-transports/03-core-record-types.md`. `01-zone-lookup.md` moved the reader of
-      the seven types of phase 04 first.
+      the seven types of phase 04 first. Each variant already wrote its form. The test
+      `each_payload_writes_its_master_file_form` now holds every variant to a text, through a match
+      with no wildcard arm, so a variant added without a case does not compile.
 - [ ] The generic form, read for every type and written for unknown types, with a known type in the
       generic form held to its rules. Opaque data of a type with a variant is refused.
 - [ ] `RecordType` constants for HINFO, RP, NAPTR, APL, SSHFP, TLSA, URI, CAA and DHCID, with their
