@@ -186,6 +186,78 @@ pub enum AcmeCommand {
     RotateAccountKey,
 }
 
+/// What a zone command asks for.
+#[derive(Debug, Clone, clap::Subcommand)]
+pub enum ZoneCommand {
+    /// Print the TLSA record that matches a certificate, for a zone file.
+    ///
+    /// It reads the first certificate of a PEM file and prints one line of the master file. The
+    /// defaults are `3 1 1`: the key of the server's own certificate, as a SHA-256 hash. A
+    /// certificate that renews with the same key keeps the record valid.
+    Tlsa {
+        /// The PEM file that holds the certificate, first in the file.
+        #[arg(value_name = "CERTIFICATE")]
+        certificate: PathBuf,
+        /// How a client uses the record. The command hashes the first certificate of the file, so
+        /// for `dane-ta` or `pkix-ta` give the file of the issuing certificate.
+        #[arg(long, value_enum, default_value = "dane-ee")]
+        usage: crate::tlsa::Usage,
+        /// Whether the data stands for the whole certificate or its public key.
+        #[arg(long, value_enum, default_value = "spki")]
+        selector: crate::tlsa::Selector,
+        /// Whether the data is the selected bytes or a hash of them.
+        #[arg(long, value_enum, default_value = "sha2-256")]
+        matching: crate::tlsa::Matching,
+        /// The port of the service.
+        #[arg(long, default_value_t = 443)]
+        port: u16,
+        /// The transport of the service.
+        #[arg(long, value_enum, default_value = "tcp")]
+        protocol: crate::tlsa::Protocol,
+        /// The host name. Without it the line starts with the two labels of the port, which a zone
+        /// file completes with its origin.
+        #[arg(long)]
+        name: Option<String>,
+    },
+}
+
+/// Run a zone command, and say what went wrong the way a person reads it.
+pub fn zone(command: ZoneCommand) -> std::process::ExitCode {
+    match command {
+        ZoneCommand::Tlsa {
+            certificate,
+            usage,
+            selector,
+            matching,
+            port,
+            protocol,
+            name,
+        } => {
+            let request = crate::tlsa::Request {
+                usage,
+                selector,
+                matching,
+                port,
+                protocol,
+                name,
+            };
+            let printed = std::fs::read(&certificate)
+                .map_err(|error| format!("{}: {error}", certificate.display()))
+                .and_then(|pem| crate::tlsa::line(&pem, &request));
+            match printed {
+                Ok(line) => {
+                    println!("{line}");
+                    std::process::ExitCode::SUCCESS
+                }
+                Err(problem) => {
+                    eprintln!("tadoru zone tlsa: {problem}");
+                    std::process::ExitCode::FAILURE
+                }
+            }
+        }
+    }
+}
+
 /// What a cache command asks for.
 #[derive(Debug, Clone, clap::Subcommand)]
 pub enum CacheCommand {
