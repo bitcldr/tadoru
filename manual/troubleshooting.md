@@ -280,6 +280,11 @@ Set `forwarders`, set `resolution = "recurse"`, or add a `[[forward]]` for the n
 `No route reaches`. Where a CNAME of your zones leads out of them, the message names that name, and
 the forward must cover it. All your zones together hold at most 1,000 names with an ANAME.
 
+A name with an ANAME answers A, AAAA and ANY with SERVFAIL and Extended DNS Error 14, Not Ready,
+while it has no addresses yet. This build reads and checks ANAME records, but it does not look up
+their targets yet. So such a name answers Not Ready for those three types, and every other type
+from its records.
+
 ## A `[[forward]]` the server will not take
 
 Each refusal names the entry by its place in the file, counting from zero, and the key inside it.

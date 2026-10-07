@@ -124,6 +124,10 @@ fuzz_target!(|data: &[u8]| {
         owners.entry(record.name.clone()).or_default().push(record);
     }
 
+    // The owners of ANAME records, which the zone holds apart from its records.
+    let anames: Vec<&Name<'static>> =
+        zone.anames().into_iter().map(|owner| owner.name()).collect();
+
     // The cuts, from the records rather than from the zone: each owner below the apex with an NS
     // set. The reader refuses an NS set below a cut, so a name sits below one cut at most.
     let cuts: HashSet<&Name<'static>> = owners
@@ -248,11 +252,20 @@ fuzz_target!(|data: &[u8]| {
 
         // ANY answers with everything the name holds, record by record. Review found this
         // comparing the counts, which a lookup answering another owner's one record passed.
+        // An ANAME owner carries the same records beside its set.
+        let flattened = anames.contains(&owner);
         match zone.look_up(owner, RecordType::ANY) {
-            Found::Data(records) => assert!(
+            Found::Data(records) if !flattened => assert!(
                 records.iter().eq(held.iter().copied()),
                 "ANY at {owner} answered {records:?} for {held:?}"
             ),
+            Found::Flattened { owner: found, data } if flattened => {
+                assert_eq!(found, owner, "ANY at {owner} read the set of {found}");
+                assert!(
+                    data.iter().eq(held.iter().copied()),
+                    "ANY at {owner} answered {data:?} for {held:?}"
+                );
+            }
             other => panic!("ANY at {owner}, which holds records, answered {other:?}"),
         }
 
@@ -278,6 +291,16 @@ fuzz_target!(|data: &[u8]| {
                         .find(|held| held.record_type() == RecordType::CNAME)
                         .expect("the CNAME the owner holds");
                     assert_eq!(record, *alias, "an alias that is not the one at {owner}");
+                }
+                // A and AAAA at an ANAME owner, which holds no record of either type.
+                Found::Flattened { owner: found, data } => {
+                    assert!(flattened, "{rtype} at {owner}, which holds no ANAME, read a set");
+                    assert!(
+                        matches!(rtype, RecordType::A | RecordType::AAAA),
+                        "{rtype} at {owner} read a set, and only A, AAAA and ANY do"
+                    );
+                    assert_eq!(found, owner, "{rtype} at {owner} read the set of {found}");
+                    assert!(want.is_empty() && data.is_empty(), "{rtype} at {owner} lost {want:?}");
                 }
                 Found::NoData => {
                     assert!(want.is_empty(), "{rtype} at {owner} answered NODATA with records");
@@ -322,9 +345,8 @@ fuzz_target!(|data: &[u8]| {
 
     // The owners of ANAME records are names of the zone as well, so they and the names above them
     // exist. An ANAME at or below a cut, beside a CNAME or below a DNAME is refused, so an owner
-    // answers MX from its own records. MX is a type that an ANAME leaves to the zone.
-    let anames: Vec<&Name<'static>> =
-        zone.anames().into_iter().map(|owner| owner.name()).collect();
+    // answers MX from its own records. MX is a type that an ANAME leaves to the zone. An address
+    // question reads the set of the owner itself.
     for owner in &anames {
         assert!(
             matches!(
@@ -333,6 +355,15 @@ fuzz_target!(|data: &[u8]| {
             ),
             "the ANAME owner {owner} is no name of the zone"
         );
+        for rtype in [RecordType::A, RecordType::AAAA] {
+            match zone.look_up(owner, rtype) {
+                Found::Flattened { owner: found, data } => {
+                    assert_eq!(found, *owner, "{rtype} at {owner} read the set of {found}");
+                    assert!(data.is_empty(), "{rtype} at {owner} carried {data:?}");
+                }
+                other => panic!("{rtype} at the ANAME owner {owner} answered {other:?}"),
+            }
+        }
         let mut above = owner.parent().map(Name::into_owned);
         while let Some(name) = above {
             if !name.is_subdomain_of(&apex) || climbs >= CLIMBS {

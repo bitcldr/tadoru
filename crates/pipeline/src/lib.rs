@@ -3022,6 +3022,13 @@ impl DnsService {
                 zone::Found::Missing => {
                     return Answer::denied_locally(Rcode::NXDOMAIN, holder, answer);
                 }
+                // An address question at an ANAME owner. No flattened set exists before the task
+                // that keeps one, and an owner with no set yet answers SERVFAIL with Extended DNS
+                // Error 14, Not Ready (`09-authoritative-zones/03-aname.md`). NODATA would stay in
+                // the cache of a resolver after the first set arrives.
+                zone::Found::Flattened { .. } => {
+                    return Answer::code(Rcode::SERVFAIL).with_extended(InfoCode::NOT_READY);
+                }
                 zone::Found::Alias(alias) => {
                     let RData::Cname(target) = &alias.rdata else {
                         // `Found::Alias` is a CNAME record by construction, so this arm is
@@ -6849,6 +6856,9 @@ impl LeadsTo {
         match found {
             zone::Found::Data(records) => Self::from_records(records, rebinding),
             zone::Found::Made(records) => Self::from_records(&records, rebinding),
+            // The other records of an ANAME owner. No flattened set exists before the task that
+            // keeps one, so the owner leads where its own records lead.
+            zone::Found::Flattened { data, .. } => Self::from_records(&data, rebinding),
             zone::Found::Alias(record) => match &record.rdata {
                 RData::Cname(target) => Self::Alias(target.clone().into_owned()),
                 // A zone answers `Alias` for a CNAME and nothing else, so this arm is unreachable
@@ -8699,6 +8709,51 @@ mod tests {
         assert_eq!(message.authorities.len(), 1, "the SOA is still there");
         assert_eq!(message.authorities[0].name.to_string(), "example.test.");
         assert!(matches!(message.authorities[0].rdata, RData::Soa(_)));
+    }
+
+    /// An ANAME owner with no set yet answers an A, AAAA or ANY question with SERVFAIL and Extended
+    /// DNS Error 14, Not Ready, and so does a name under a wildcard owner. Every other type answers
+    /// from the records of the owner, with the AA bit.
+    #[tokio::test]
+    async fn an_aname_owner_with_no_set_answers_not_ready() {
+        let zones = zones_from(&[(
+            "example-test",
+            "example.test.",
+            "$TTL 300\n\
+             @   IN SOA ns.example.test. admin.example.test. ( 1 3600 600 604800 60 )\n\
+             @   IN NS  ns.example.test.\n\
+             @   IN ANAME lb.example.net.\n\
+             @   IN MX  10 mail.example.net.\n\
+             *.w IN ANAME lb.example.net.\n\
+             *.w IN TXT \"any\"\n",
+        )]);
+        let service = serving(zones, Vec::new());
+        let apex = b"\x07example\x04test\x00".as_slice();
+        let under = b"\x01a\x01w\x07example\x04test\x00".as_slice();
+        for (name, qtype) in [
+            (apex, RecordType::A),
+            (apex, RecordType::AAAA),
+            (apex, RecordType::ANY),
+            (under, RecordType::A),
+            (under, RecordType::ANY),
+        ] {
+            let message = answer_from(&service, &query_with_edns(name, qtype, 1232)).await;
+            assert_eq!(message.rcode(), Rcode::SERVFAIL, "{qtype}");
+            assert!(message.answers.is_empty(), "{qtype}");
+            let codes: Vec<u16> = message.edns.as_ref().map_or_else(Vec::new, |edns| {
+                edns.extended_errors()
+                    .map(|error| error.expect("an option this server wrote").code().value())
+                    .collect()
+            });
+            assert_eq!(codes, [14], "{qtype}");
+        }
+
+        let message = answer_from(&service, &query_for(apex, RecordType::MX)).await;
+        assert_eq!(message.rcode(), Rcode::NOERROR);
+        assert!(message.flags.authoritative());
+        assert!(matches!(message.answers[0].rdata, RData::Mx { .. }));
+        let message = answer_from(&service, &query_for(under, RecordType::TXT)).await;
+        assert_eq!(message.answers[0].name.to_string(), "a.w.example.test.");
     }
 
     /// One zone at `example.test` with a cut at `lab`. `extra` adds lines.
