@@ -435,9 +435,14 @@ ServiceMode leads to the addresses of its target, or of its owner for a target o
       `the_manual_names_every_type` holds the table and the sentence to `HELD`, and
       `the_manual_names_every_signed_type_and_the_generic_form` holds the paragraph of the signer
       to `SIGNED`, with the types that are no record data and the generic form.
-- [ ] `docs/00-project/03-rfc-index.md`:
+- [x] `docs/00-project/03-rfc-index.md`:
       RFC 9460.
-      `manual/rfcs.md` gets the same change for the operator.
+      `manual/rfcs.md` gets the same change for the operator. RFC 9460 stays `partial`. The
+      server reads, writes and holds both types with the checks of sections 2.2, 2.4 and 8, and
+      an answer carries the records of a target in its zone where it has room (section 4.1). Two
+      parts wait: the resolver adds no records of a target to an answer it resolves (section 4.2),
+      and no zone is signed to carry the signatures of section 4.3. The row of `manual/rfcs.md`
+      says the same.
 
 ## Testing
 
