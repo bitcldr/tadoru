@@ -11,7 +11,7 @@
 use std::path::{Path, PathBuf};
 
 use dns_proto::{Name, RecordType};
-use zone::{Found, Zone, ZoneError, ZoneId};
+use zone::{Found, Served, Zone, ZoneError, ZoneId, Zones};
 
 fn regressions_dir() -> PathBuf {
     PathBuf::from(env!("CARGO_MANIFEST_DIR"))
@@ -88,6 +88,23 @@ fn a_wildcard_in_the_middle_of_an_owner_answers_nodata() {
     assert_eq!(apex.to_string(), "iot.home.arpa.");
     let absent = Name::from_text("no-line-wrote-this.iot.home.arpa").expect("a name");
     assert_eq!(zone.look_up(&absent, RecordType::A), Found::NoData);
+}
+
+/// An NS target below a DNAME at the apex. `Zone::read` does not check targets, so the zone reads.
+/// A set of one checks them, and refuses the target as `Zone::check_targets` does (RFC 6672 section
+/// 5.1). The fuzz target took the refusal of the set for a crash.
+#[test]
+fn a_target_below_a_dname_reads_alone_and_is_refused_in_a_set() {
+    let (apex, read) = as_the_target_reads(&fixture("ns-below-a-dname-at-the-apex"));
+    let zone = read.expect("the file reads");
+    assert_eq!(apex.to_string(), "iot.home.arpa.");
+    let alone = zone.check_targets().expect_err("a target below a DNAME");
+    assert!(
+        matches!(alone, ZoneError::TargetBelowDname { .. }),
+        "{alone}"
+    );
+    let set = Zones::new(vec![zone], Served::Upstream).expect_err("a target below a DNAME");
+    assert_eq!(alone, set);
 }
 
 /// Every input reads to a zone or a refusal without a panic, and a zone holds a SOA at its apex.
