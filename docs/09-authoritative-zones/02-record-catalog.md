@@ -152,7 +152,12 @@ The records of an SVCB or HTTPS target go in the additional section, where the s
 target of `.` in ServiceMode means the owner of the record itself, so the additional section then
 carries the addresses of the owner. A target of `.` in AliasMode means that the service is not
 available, and adds nothing. So do those of an MX and SRV target, which `01-zone-lookup.md`
-adds.
+adds. A target that is an alias, which RFC 9460 allows, adds its CNAME and what the end of the chain
+holds in the zone, within the bound of a chain. A DNAME on the way adds itself and the CNAME it
+makes, and two chains that end at one name add its records once.
+
+A signed answer carries the RRSIG of each set it adds here (RFC 9460 section 4.3). No zone of this
+build is signed yet, so the section adds none. The signer of phase 11 owns that part.
 
 ### A TLSA record from a certificate
 
@@ -389,8 +394,11 @@ dropped the same way.
       which `Zone::compile` checks as
       `ZoneError::AliasModeBeside`. A CNAME beside an HTTPS record in AliasMode is refused as data
       beside an alias, as before.
-- [ ] The additional section for SVCB and HTTPS targets: their addresses, their records of the same
-      type, and the meaning of `.` in each mode.
+- [x] The additional section for SVCB and HTTPS targets: their addresses, their records of the same
+      type, and the meaning of `.` in each mode. `with_addresses_in` of the pipeline adds them
+      beside the targets of NS, MX and SRV, one look per host and type: a named target adds its
+      A, AAAA and records of the same type, a target of `.` in ServiceMode adds the addresses of
+      the owner, and one in AliasMode adds nothing. A target in another zone adds nothing.
 - [ ] The rebinding check reads `ipv4hint` and `ipv6hint`, which closes the open task of
       `04-blocking-and-first-deploy/11-first-deploy-safety.md`.
 - [ ] `tadoru zone tlsa`, with `manual/cli.md`.
