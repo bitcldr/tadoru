@@ -136,8 +136,9 @@ of an authority and parameters such as `; account=230123`, and the value of `iod
 such as `DANE-EE SPKI SHA2-256`, and the server writes them back as numbers. A number that has no
 name yet reads too, because a client skips a TLSA record it does not understand. A SHA-256 hash
 holds 32 bytes, a SHA-512 hash holds 64, and a full certificate or key holds at least one
-(RFC 6698, RFC 7218). The two numbers of an SSHFP record are the algorithm of the key and the type
-of the fingerprint. Any number reads, because an SSH client skips a record for a key it does not
+(RFC 6698, RFC 7218). `tadoru zone tlsa` prints the TLSA record for a certificate, so the hash comes
+from the certificate itself ([The command line](cli.md)). The two numbers of an SSHFP record are
+the algorithm of the key and the type of the fingerprint. Any number reads, because an SSH client skips a record for a key it does not
 hold. A SHA-1 fingerprint, type 1, holds 20 bytes, and a SHA-256 fingerprint, type 2, holds 32
 (RFC 4255, RFC 6594). On the SSH server, `ssh-keygen -r <name>` prints the records of the host
 keys in `/etc/ssh`, and `ssh-keygen -r <name> -f <key file>` prints the records of one key, one
