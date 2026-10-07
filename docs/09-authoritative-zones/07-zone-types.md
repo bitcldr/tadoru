@@ -263,7 +263,9 @@ The commands follow the routes: `tadoru zone list`, `create`, `delete`, `records
       snapshot leaving the entries of a stub route out.
 - [ ] `Via::Stub(apex)` for the spans of aggressive NSEC under a stub.
 - [ ] Each stub in `AnswerIdentity`, so a change of its `rebind_protection` or `dnssec` moves the
-      cache generation, and the snapshot form moves.
+      cache generation, and the snapshot form moves. Its `rebind_protection` also joins the rule of
+      `dropped_after` in the pipeline, so a change drops the flattened sets of ANAME owners
+      (`03-aname.md`).
 - [ ] The files of a zone by kind, in `config` and in `POST /api/zones`.
 - [ ] `Policy::offers_recursion` counts the stub zones, for the RA bit and the recursion gate.
 - [ ] `tadoru_core::Forward` holds `Forwarder` values, and `[[forward]]` reads `tls://`, `https://`
