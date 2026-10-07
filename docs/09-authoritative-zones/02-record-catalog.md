@@ -431,7 +431,10 @@ ServiceMode leads to the addresses of its target, or of its owner for a target o
       tokenizer of `zone` does, paired words included, and passes over text that the tokenizer
       refuses. It holds what reads to the wire round trip and to the text round trip, by bytes,
       where the type has a text form. Both targets run in CI and in the nightly fuzz.
-- [ ] `manual/zones.md`: the types and the generic form, held by its test to the two lists.
+- [x] `manual/zones.md`: the types and the generic form, held by its test to the two lists.
+      `the_manual_names_every_type` holds the table and the sentence to `HELD`, and
+      `the_manual_names_every_signed_type_and_the_generic_form` holds the paragraph of the signer
+      to `SIGNED`, with the types that are no record data and the generic form.
 - [ ] `docs/00-project/03-rfc-index.md`:
       RFC 9460.
       `manual/rfcs.md` gets the same change for the operator.
