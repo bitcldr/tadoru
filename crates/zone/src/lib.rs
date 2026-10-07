@@ -1636,6 +1636,12 @@ impl Zone {
         sorted.into_iter().map(|(_, owner)| owner).collect()
     }
 
+    /// The ANAME records of `owner`, the name that [`Found::Flattened`] names, or `None` for a name
+    /// that holds none.
+    pub fn aname(&self, owner: &Name<'_>) -> Option<&AnameOwner> {
+        self.anames.get(key_in(owner, &mut [0; KEY]))
+    }
+
     /// Whether a name of this zone holds an ANAME, or is covered by a wildcard owner of one.
     ///
     /// A name covered by a wildcard is a name that does not exist, under a closest encloser whose

@@ -158,6 +158,30 @@ finds no slot, or a slot that nothing reads, so it cannot bring the owner back.
 A question with no fresh set answers SERVFAIL with Extended DNS Error 14. NODATA there would stay in
 the cache of a resolver after the set arrives.
 
+The rebinding check follows an alias from outside into the zones of this server
+(`04-blocking-and-first-deploy/11-first-deploy-safety.md`). An ANAME owner leads where its targets
+lead and where its set leads, for the family asked for. `Policy` does not hold the map of sets, so
+the check takes it from `DnsService` as an argument.
+
+The targets come first, each read as the flattening task asks it: A and AAAA. A target in a local
+zone leads where its records lead, and a target behind a `[[forward]]` without rebinding protection
+leads inside. A name in `rebind_allow` on the way leads inside too, at the target or behind a local
+alias, because the task can get an address of this network for it. `Policy::target_leads_inside`
+holds that walk. The set alone is not enough. A set changes without a revision, and the cache
+does not run the check again. So an alias that passed under an old set, or before the first lookup,
+would stay in the cache after a set of this network arrived. The targets give the same answer at
+every moment.
+
+The targets are read with no map of sets, so an ANAME owner met on the way reads as leading inside.
+The zones refuse a target that leads to an owner, so that is a shape that changed, and refusing is
+the safe answer. It also ends each walk at the first owner, which an HTTPS record in AliasMode
+could otherwise lead back to.
+
+Then the addresses of the set, through `LeadsTo::of_set`. A set counts until its stale limit, fresh
+or not, because a stale set can still answer. A set from a target outside passed the rebinding check
+of the lookup, so it agrees with the targets. The set stays in the rule as a second reading of the
+same fact.
+
 ### Where each rule is checked
 
 The master file reader returns the ANAME records apart from the records, in `master::File`. An ANAME
@@ -261,7 +285,7 @@ its refusal with a design of its own. `10-zone-replication/00-phase.md` and
 - [x] `Found::Flattened`: an A, AAAA or ANY question at an ANAME owner, a wildcard owner included.
 - [x] `pipeline::Flattened`, and the answers of the spec: A, AAAA, ANY, NODATA and SERVFAIL with
       Extended DNS Error 14.
-- [ ] `LeadsTo::of` reads `Found::Flattened` through the addresses of `pipeline::Flattened`, so the
+- [x] `LeadsTo::of` reads `Found::Flattened` through the addresses of `pipeline::Flattened`, so the
       rebinding check sees where an ANAME owner leads.
 - [ ] The lifetime rule, and the 30 seconds of a stale set.
 - [ ] The flattening task in `tadoru/src/aname.rs`: the timers, the join of the targets, the rebinding
