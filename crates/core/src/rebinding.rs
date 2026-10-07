@@ -2,7 +2,7 @@
 
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
 
-use dns_proto::{Name, Question, RData, Record, RecordType};
+use dns_proto::{Name, Question, RData, Record, RecordType, SvcParam};
 
 use crate::IpNet;
 
@@ -285,17 +285,45 @@ impl Rebinding {
             return None;
         }
         records.iter().find_map(|record| {
-            if !asked_for(question.qtype, record.record_type())
-                || !reach.holds(&question.name, &record.name)
-            {
+            // A hint of SVCB or HTTPS counts whatever the question asked for: a client connects
+            // to it, and an answer for another type can carry one.
+            let read = asked_for(question.qtype, record.record_type())
+                || carries_hints(record.record_type());
+            if !read || !reach.holds(&question.name, &record.name) {
                 return None;
             }
             if exempt(&record.name) {
                 return None;
             }
-            let address = address_of(&record.rdata)?;
-            self.points_inside(address).then_some((record, address))
+            self.address_inside(&record.rdata)
+                .map(|address| (record, address))
         })
+    }
+
+    /// The first address of `rdata` that points inside, of those a client connects to: the one of
+    /// an A or AAAA record, and each `ipv4hint` and `ipv6hint` of an SVCB or HTTPS record in
+    /// ServiceMode (RFC 9460 section 7.3).
+    #[must_use]
+    pub fn address_inside(&self, rdata: &RData<'_>) -> Option<IpAddr> {
+        let inside = |address: IpAddr| self.points_inside(address).then_some(address);
+        match rdata {
+            RData::A(four) => inside(IpAddr::V4(*four)),
+            RData::Aaaa(six) => inside(IpAddr::V6(*six)),
+            // A client ignores the keys of a record in AliasMode (RFC 9460 section 2.4.2), so its
+            // hints are no address it connects to.
+            RData::Svcb(binding) | RData::Https(binding) if binding.priority() != 0 => {
+                binding.params().iter().find_map(|param| match param {
+                    SvcParam::Ipv4Hint(addresses) => {
+                        addresses.iter().find_map(|four| inside(IpAddr::V4(*four)))
+                    }
+                    SvcParam::Ipv6Hint(addresses) => {
+                        addresses.iter().find_map(|six| inside(IpAddr::V6(*six)))
+                    }
+                    _ => None,
+                })
+            }
+            _ => None,
+        }
     }
 }
 
@@ -343,13 +371,9 @@ fn asked_for(qtype: RecordType, rtype: RecordType) -> bool {
     qtype == rtype || qtype == RecordType::ANY
 }
 
-/// The address a record carries, where it carries one.
-fn address_of(rdata: &RData<'_>) -> Option<IpAddr> {
-    match rdata {
-        RData::A(four) => Some(IpAddr::V4(*four)),
-        RData::Aaaa(six) => Some(IpAddr::V6(*six)),
-        _ => None,
-    }
+/// Whether a record of this type carries the address hints of RFC 9460 section 7.3.
+fn carries_hints(rtype: RecordType) -> bool {
+    matches!(rtype, RecordType::SVCB | RecordType::HTTPS)
 }
 
 /// Whether this address is inside the network by a rule this build holds.
@@ -770,6 +794,83 @@ mod tests {
         // And a public one in the same prefix is still served.
         let public: IpAddr = "2001:db8:122:344:c0:2:2100::".parse().expect("an address");
         assert!(!translated.points_inside(public));
+    }
+
+    /// A hint of an SVCB or HTTPS record that points inside is refused, in an answer for that type
+    /// and in an answer for another type that carries the record, because a client connects to
+    /// the hint (RFC 9460 section 7.3). A public hint passes.
+    #[test]
+    fn a_hint_inside_this_network_is_refused() {
+        let binding = |hints: Vec<SvcParam<'static>>| {
+            dns_proto::ServiceBinding::new(1, Name::root(), hints).expect("a binding")
+        };
+        let inside = record(
+            "evil.example",
+            RData::Https(binding(vec![SvcParam::Ipv4Hint(vec![Ipv4Addr::new(
+                192, 168, 1, 1,
+            )])])),
+        );
+        let inside_six = record(
+            "evil.example",
+            RData::Svcb(binding(vec![SvcParam::Ipv6Hint(vec![
+                "fd00::1".parse().expect("an address"),
+            ])])),
+        );
+        let public = record(
+            "evil.example",
+            RData::Https(binding(vec![SvcParam::Ipv4Hint(vec![Ipv4Addr::new(
+                192, 0, 2, 1,
+            )])])),
+        );
+        let check = Rebinding::default();
+        for (qtype, found) in [
+            (RecordType::HTTPS, &inside),
+            (RecordType::A, &inside),
+            (RecordType::SVCB, &inside_six),
+        ] {
+            let records = vec![found.clone()];
+            let refused = check.refuses(
+                &question("evil.example", qtype),
+                Reach::Walked(&[]),
+                &records,
+                |_| false,
+            );
+            assert!(refused.is_some(), "{qtype}");
+        }
+        // A client ignores the keys of a record in AliasMode, so a hint there is no address.
+        let alias = record(
+            "evil.example",
+            RData::Https(
+                dns_proto::ServiceBinding::new(
+                    0,
+                    name("cdn.example.net"),
+                    vec![SvcParam::Ipv4Hint(vec![Ipv4Addr::new(192, 168, 1, 1)])],
+                )
+                .expect("a binding"),
+            ),
+        );
+        let records = vec![alias];
+        assert!(
+            check
+                .refuses(
+                    &question("evil.example", RecordType::HTTPS),
+                    Reach::Walked(&[]),
+                    &records,
+                    |_| false
+                )
+                .is_none()
+        );
+        let records = vec![public];
+        assert!(
+            check
+                .refuses(
+                    &question("evil.example", RecordType::HTTPS),
+                    Reach::Walked(&[]),
+                    &records,
+                    |_| false
+                )
+                .is_none()
+        );
     }
 
     /// An answer that carries an address in one of those prefixes is refused.
