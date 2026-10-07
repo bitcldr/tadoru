@@ -234,10 +234,11 @@ dynamic zone cannot use `$INCLUDE`.
 
 ### The export writer
 
-`Zone::export` writes text that BIND and Knot read without a warning, for a zone without ANAME. ANAME
-is a type of this server alone (`03-aname.md`). The export of a zone that holds one writes the ANAME
-lines, which this server reads back. It prints a warning that names them, because another server
-refuses them. The comparison with BIND covers zones without ANAME. The rest of the export:
+`Zone::export` writes text that BIND and Knot read without a warning, for a zone without ANAME.
+ANAME is a type of this server alone (`03-aname.md`). The export of a zone that holds one writes the
+ANAME lines, which this server reads back. `tadoru zone export` prints a warning that names them,
+from `Zone::anames`, because another server refuses them. `zone` prints nothing. The comparison with
+BIND covers zones without ANAME. The rest of the export:
 
 - `$ORIGIN` the apex, then `$TTL` with the most common lifetime of the zone.
 - The SOA first, in parentheses with one field per line, then the NS set of the apex.
@@ -251,6 +252,23 @@ refuses them. The comparison with BIND covers zones without ANAME. The rest of t
   form that the reader refuses, so the export writes the bytes instead, and the zone reads back.
 - The disabled records of `07-zone-types.md` as `;off` lines, and the refresh times of
   `05-dynamic-updates.md` as comments (ADR-069).
+
+The writer is `crates/zone/src/export.rs`. It writes every record that `Zone::holds` gives and every
+ANAME set, sorted by owner in the canonical order and, within an owner, SOA, then NS, then the other
+types by number, then ANAME. The sort is stable, so the records of one type keep the order the zone
+holds them in, and a second export of an imported export is the same text. A tie of two lifetimes
+for `$TTL` takes the smaller. The numbers of the SOA carry their names in comments. An owner keeps
+the case of its record. A zone keeps one lifetime per ANAME owner, the smallest of its lines, so
+each ANAME line of an owner goes out with that one.
+
+The zone holds no disabled record and no refresh time yet, so the export writes neither. Each comes
+with the feature that adds it to the zone.
+
+The export reads back into the same zone where it fits the bounds of the reader. It can be larger
+than the files it came from, because the names inside the data are absolute, the columns are padded,
+and the generic form writes two hex digits for each byte. So the export of a zone near 32 MiB of
+text can pass that bound, and one file of it can pass the 16 MiB of one file. The import refuses
+such a file with the message of the bound.
 
 ### The commands
 
@@ -300,8 +318,12 @@ a generation is never written after it is staged, so a link shares nothing that 
 - [x] `config` reads every `*.zone` file of a zone directory without following a link, and
       `placement_of` accepts them.
 - [ ] `Document` and `apply`, with the eight rules and the canonical fallback.
-- [ ] `Zone::export`.
+- [x] `Zone::export`.
+- [ ] `Zone::export` writes the `;off` lines and the `;refreshed=` comments (needs the `;off` line of
+      `07-zone-types.md` and the aging of `05-dynamic-updates.md`).
 - [ ] `tadoru zone export` and `tadoru zone import`, with `manual/cli.md`.
+- [ ] The differential test serves BIND the export of each zone, so `named` reads the export and
+      answers each question the same way (needs `tadoru zone export`).
 - [ ] The stage step of `03-config-store-and-api/03-generations.md` links an unchanged file.
 - [ ] The fuzz target `zone_read` takes several files and `$INCLUDE`, and a new target
       `zone_rewrite` holds `apply` to the rule that the result reads as the changed zone.
