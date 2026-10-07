@@ -162,9 +162,18 @@ reader and writer and the text pair beside them.
 
 The wire reader of each type checks only what the wire needs: lengths that fit, and fields that
 exist. The rules of "What each type refuses" run where a zone is compiled and where text is read,
-never on an upstream reply. A record from upstream whose data does not read as its type is kept as
-opaque data of that type. Phase 01 keeps every type it does not know the same way. So one HTTPS record with its
-keys out of order, or a TLSA hash of the wrong length, never makes a whole reply unreadable.
+never on an upstream reply. So a TLSA hash of the wrong length reads as a TLSA record.
+
+A record from upstream whose data does not read as its type at all is kept as opaque data of that
+type, where every build before phase 09 kept the type opaque. Phase 01 keeps every type it does
+not know the same way. So a record that an upstream server wrote wrong never makes a whole reply
+unreadable where it did not before. `opaque_when_unread`, beside `is_typed` in `rdata.rs`, names
+those types: HINFO, APL, CAA, TLSA and SSHFP, and SVCB, HTTPS and URI with their variants. RP and
+NAPTR are not on it. Phase 01 read them by the layouts of RFC 3597 section 4, which refuse a
+payload out of shape, because a pointer in one of their names aims at another name in the next
+message. The generic form of a zone file reads through `RData::parse_as_type`, which has no way
+back to opaque data, so the operator learns which field is wrong.
+
 `ServiceBinding::parse` refuses keys out of order today, and it moves its checks out of the wire
 reader into the zone checks.
 
@@ -306,15 +315,20 @@ dropped the same way.
       of a host key is the job of the SSH client. RFC 6594 reads `partial` for the same reason:
       section 4.1 tells the client to prefer SHA-256. RFC 8709 reads `partial`: an SSHFP record of
       an Ed448 key, algorithm 6, reads, and the key formats of SSH are not the job of a DNS server.
-- [ ] The wire readers check the wire alone, and a record from upstream that does not read as its
+- [x] The wire readers check the wire alone, and a record from upstream that does not read as its
       type stays opaque. A test sends an upstream reply with a malformed HTTPS record and gets the
-      rest of the answer.
+      rest of the answer. `RData::parse` keeps a payload of HINFO, APL, CAA, TLSA or SSHFP that
+      does not read as its type as opaque data of that type, and `opaque_when_unread` names them.
+      RP and NAPTR stay refused when out of shape, as phase 01 refused them. The generic form reads
+      through `RData::parse_as_type`, which keeps the error of the field. The pipeline test sends a
+      record out of shape of each of those types and of HTTPS, beside one that reads, and the
+      client gets both.
 - [ ] SVCB and HTTPS as variants of `RData`, with the text pair and the checks of RFC 9460 sections
       2.2 and 8. `crates/pipeline/src/designation.rs` builds `RData::Svcb` in place of
-      `UnknownRdata::new(RecordType::SVCB, ..)`, which returns `None` for a typed type.
-      `UnknownRdata` gains a constructor for a record of a typed type whose data did not read. The
-      rule beside `is_typed` allows it for a record from upstream alone.
-- [ ] URI.
+      `UnknownRdata::new(RecordType::SVCB, ..)`, which returns `None` for a typed type. SVCB and
+      HTTPS join `opaque_when_unread`, so a record from upstream that does not read stays opaque,
+      and HTTPS joins `TYPED` in the pipeline test of the wire task.
+- [ ] URI, which joins `opaque_when_unread`.
 - [ ] The refusals of ADR-066: the meta types, OPT and the five signer types, in both forms.
 - [ ] The alias check of RFC 2181 section 10.3 across the zones of a set, and the AliasMode rule.
 - [ ] The additional section for SVCB and HTTPS targets: their addresses, their records of the same
