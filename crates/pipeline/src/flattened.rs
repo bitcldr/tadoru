@@ -7,10 +7,15 @@
 //! set after each lookup, and a target with a short lifetime is looked up every few seconds. So a
 //! write to an owner that the map holds swaps the pointer of that owner alone, and copies nothing.
 //! The map is copied only where an owner comes or goes.
+//!
+//! Each reload hands its revision to the map before queries see the new policy. A set from a lookup
+//! of another revision is refused. The hand-over drops the set of an owner whose ANAME records
+//! changed, and every set where a rebinding setting changed, so no query reads a set that the
+//! policy it runs under forbids or that answers for other targets.
 
 use std::collections::HashMap;
 use std::net::{Ipv4Addr, Ipv6Addr};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, Instant};
 
 use arc_swap::{ArcSwap, ArcSwapOption};
@@ -239,32 +244,64 @@ pub fn chain(target: &Name<'static>, answers: &[Record<'static>]) -> Vec<Name<'s
 /// The last good address set of each ANAME owner, written by the flattening task and read by a
 /// query.
 #[derive(Debug, Default)]
-pub struct Flattened(ArcSwap<HashMap<OwnerKey, Arc<ArcSwapOption<FlatSet>>>>);
+pub struct Flattened {
+    slots: ArcSwap<HashMap<OwnerKey, Arc<ArcSwapOption<FlatSet>>>>,
+    /// The revision that the last reload handed over. A write of a set and a hand-over take this
+    /// lock, so no set of an older revision lands after the hand-over dropped the sets. A query
+    /// takes no lock.
+    revision: Mutex<u64>,
+}
+
+/// The sets that a new revision drops at its hand-over.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum Dropped {
+    /// The sets of these owners, whose ANAME records changed. Every other set stays.
+    These(Vec<OwnerKey>),
+    /// Every set, because a rebinding setting changed and the check is on.
+    All,
+}
 
 impl Flattened {
+    /// A map with no owner, that takes the sets of lookups of `revision`. A service built with new
+    /// settings keeps its revision and gets a map of its own.
+    pub(crate) fn at(revision: u64) -> Self {
+        Self {
+            slots: ArcSwap::default(),
+            revision: Mutex::new(revision),
+        }
+    }
+
     /// The set of one owner, as it is now.
     pub fn get(&self, key: &OwnerKey) -> Option<Arc<FlatSet>> {
-        self.0.load().get(key)?.load_full()
+        self.slots.load().get(key)?.load_full()
     }
 
     /// Make a slot for the set of an owner, with no set in it yet. An owner that the map holds
     /// keeps its slot and its set.
     pub fn add(&self, key: OwnerKey) {
-        if self.0.load().contains_key(&key) {
+        if self.slots.load().contains_key(&key) {
             return;
         }
-        self.0.rcu(|map| {
+        self.slots.rcu(|map| {
             let mut next = HashMap::clone(map);
             next.entry(key.clone()).or_default();
             next
         });
     }
 
-    /// Write the set of an owner that the map holds, in place of the one it had, and say whether
-    /// it was written. Only the slot changes. A set for an owner that the map does not hold is
-    /// dropped: a lookup can end after its owner is gone, and its set must not bring it back.
-    pub fn insert(&self, key: &OwnerKey, set: FlatSet) -> bool {
-        match self.0.load().get(key) {
+    /// Write the set that a lookup of `revision` read for an owner that the map holds, in place of
+    /// the one it had, and say whether it was written. Only the slot changes.
+    ///
+    /// A set is refused for an owner that the map does not hold: a lookup can end after its owner
+    /// is gone, and its set must not bring it back. A set is refused where `revision` is not the
+    /// revision that the last reload handed over: the lookup ran under a policy that queries no
+    /// longer read.
+    pub fn insert(&self, key: &OwnerKey, revision: u64, set: FlatSet) -> bool {
+        let handed = self.revision.lock().unwrap_or_else(PoisonError::into_inner);
+        if *handed != revision {
+            return false;
+        }
+        match self.slots.load().get(key) {
             Some(slot) => {
                 slot.store(Some(Arc::new(set)));
                 true
@@ -273,10 +310,31 @@ impl Flattened {
         }
     }
 
+    /// Take the revision that a reload is about to put in force, before any query reads it. From
+    /// here on, only a set of this revision is written. Each owner that `dropped` names keeps its
+    /// slot and loses its set, and answers Not Ready until its next lookup.
+    pub(crate) fn hand_over(&self, revision: u64, dropped: &Dropped) {
+        let mut handed = self.revision.lock().unwrap_or_else(PoisonError::into_inner);
+        *handed = revision;
+        let slots = self.slots.load();
+        match dropped {
+            Dropped::These(owners) => {
+                for slot in owners.iter().filter_map(|owner| slots.get(owner)) {
+                    slot.store(None);
+                }
+            }
+            Dropped::All => {
+                for slot in slots.values() {
+                    slot.store(None);
+                }
+            }
+        }
+    }
+
     /// Drop an owner and its set, for an owner that is gone. A lookup that ends after this finds
     /// no slot, or writes into the slot that it read before, which nothing reads any more.
     pub fn remove(&self, key: &OwnerKey) {
-        self.0.rcu(|map| {
+        self.slots.rcu(|map| {
             let mut next = HashMap::clone(map);
             next.remove(key);
             next
@@ -521,14 +579,14 @@ mod tests {
         let set = FlatSet::new(vec![Ipv4Addr::new(192, 0, 2, 1)], Vec::new(), now, now);
         flattened.add(key("home", "home.arpa"));
         assert_eq!(flattened.get(&key("home", "home.arpa")), None);
-        assert!(flattened.insert(&key("home", "home.arpa"), set.clone()));
+        assert!(flattened.insert(&key("home", "home.arpa"), 0, set.clone()));
         assert_eq!(
             flattened.get(&key("home", "HOME.arpa")).as_deref(),
             Some(&set)
         );
         assert_eq!(flattened.get(&key("other", "home.arpa")), None);
         flattened.add(key("other", "home.arpa"));
-        assert!(flattened.insert(&key("other", "home.arpa"), set.clone()));
+        assert!(flattened.insert(&key("other", "home.arpa"), 0, set.clone()));
         flattened.remove(&key("home", "home.arpa"));
         assert_eq!(flattened.get(&key("home", "home.arpa")), None);
         assert_eq!(
@@ -545,17 +603,17 @@ mod tests {
         let now = Instant::now();
         let flattened = Flattened::default();
         let set = FlatSet::new(vec![Ipv4Addr::new(192, 0, 2, 1)], Vec::new(), now, now);
-        assert!(!flattened.insert(&key("home", "home.arpa"), set.clone()));
+        assert!(!flattened.insert(&key("home", "home.arpa"), 0, set.clone()));
         assert_eq!(flattened.get(&key("home", "home.arpa")), None);
 
         flattened.add(key("home", "home.arpa"));
-        let read_before = flattened.0.load_full();
+        let read_before = flattened.slots.load_full();
         flattened.remove(&key("home", "home.arpa"));
         if let Some(slot) = read_before.get(&key("home", "home.arpa")) {
             slot.store(Some(Arc::new(set.clone())));
         }
         assert_eq!(flattened.get(&key("home", "home.arpa")), None);
-        assert!(!flattened.insert(&key("home", "home.arpa"), set));
+        assert!(!flattened.insert(&key("home", "home.arpa"), 0, set));
         assert_eq!(flattened.get(&key("home", "home.arpa")), None);
     }
 
@@ -568,15 +626,52 @@ mod tests {
         let first = FlatSet::new(vec![Ipv4Addr::new(192, 0, 2, 1)], Vec::new(), now, now);
         let second = FlatSet::new(vec![Ipv4Addr::new(192, 0, 2, 2)], Vec::new(), now, now);
         flattened.add(key("home", "home.arpa"));
-        assert!(flattened.insert(&key("home", "home.arpa"), first));
-        let before = flattened.0.load_full();
-        assert!(flattened.insert(&key("home", "home.arpa"), second.clone()));
+        assert!(flattened.insert(&key("home", "home.arpa"), 0, first));
+        let before = flattened.slots.load_full();
+        assert!(flattened.insert(&key("home", "home.arpa"), 0, second.clone()));
         flattened.add(key("home", "home.arpa"));
-        assert!(Arc::ptr_eq(&before, &flattened.0.load_full()));
+        assert!(Arc::ptr_eq(&before, &flattened.slots.load_full()));
         assert_eq!(
             flattened.get(&key("home", "home.arpa")).as_deref(),
             Some(&second)
         );
+    }
+
+    /// A hand-over takes the revision before any query reads it. A set of another revision is
+    /// refused from then on. A hand-over drops the sets of the owners it names, or every set, and
+    /// keeps every slot.
+    #[test]
+    fn a_hand_over_refuses_another_revision_and_can_drop_every_set() {
+        let now = Instant::now();
+        let flattened = Flattened::default();
+        let set = FlatSet::new(vec![Ipv4Addr::new(192, 0, 2, 1)], Vec::new(), now, now);
+        let home = key("home", "home.arpa");
+        flattened.add(home.clone());
+        assert!(flattened.insert(&home, 0, set.clone()));
+
+        flattened.hand_over(1, &Dropped::These(Vec::new()));
+        assert_eq!(flattened.get(&home).as_deref(), Some(&set));
+        assert!(
+            !flattened.insert(&home, 0, set.clone()),
+            "an older revision"
+        );
+        assert!(
+            !flattened.insert(&home, 2, set.clone()),
+            "a revision not handed over"
+        );
+        assert!(flattened.insert(&home, 1, set.clone()));
+
+        let other = key("other", "home.arpa");
+        flattened.add(other.clone());
+        assert!(flattened.insert(&other, 1, set.clone()));
+        flattened.hand_over(2, &Dropped::These(vec![other.clone()]));
+        assert_eq!(flattened.get(&home).as_deref(), Some(&set));
+        assert_eq!(flattened.get(&other), None);
+
+        flattened.hand_over(3, &Dropped::All);
+        assert_eq!(flattened.get(&home), None);
+        assert!(flattened.insert(&home, 3, set.clone()), "the slot stays");
+        assert_eq!(flattened.get(&home).as_deref(), Some(&set));
     }
 
     /// The addresses of a lookup are those at the end of the chain from the target. An address
