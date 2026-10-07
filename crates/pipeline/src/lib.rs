@@ -3113,11 +3113,12 @@ impl DnsService {
                 zone::Found::Missing => {
                     return Answer::denied_locally(Rcode::NXDOMAIN, holder, answer);
                 }
-                // An A, AAAA or ANY question at an ANAME owner, answered from the fresh set of the
+                // An A, AAAA or ANY question at an ANAME owner, answered from the set of the
                 // owner: its addresses, owned by the name that was looked up, with the other
-                // records of the name for ANY (`09-authoritative-zones/03-aname.md`). A family with
-                // no address is NODATA with the SOA. An owner with no fresh set answers SERVFAIL
-                // with Extended DNS Error 14, Not Ready. NODATA there would stay in the cache of a
+                // records of the name for ANY, and the lifetime that the set gives at this moment
+                // (`09-authoritative-zones/03-aname.md`). A family with no address is NODATA with
+                // the SOA. An owner with no set within its stale limit answers SERVFAIL with
+                // Extended DNS Error 14, Not Ready. NODATA there would stay in the cache of a
                 // resolver after the set arrives.
                 zone::Found::Flattened { owner, data } => {
                     let key = flattened::OwnerKey::new(holder.id().clone(), owner.clone());
@@ -9093,20 +9094,78 @@ mod tests {
         );
     }
 
-    /// An owner with no set, with a set that is no longer fresh, or with the set of another zone
+    /// The lifetime of an answer follows the set: zero for a set whose lifetime ran out within the
+    /// wait for its next lookup, 30 seconds for a set whose lookup failed, and the seconds left for
+    /// a stale set near its stale limit.
+    #[tokio::test]
+    async fn an_answer_from_a_set_carries_the_lifetime_of_the_set() {
+        let service = serving(aname_zone(), Vec::new());
+        let key = flattened::OwnerKey::new(
+            zone::ZoneId::new("example-test").expect("an id"),
+            Name::from_text("example.test").expect("a name"),
+        );
+        service.flattened().add(key.clone());
+        let apex = b"\x07example\x04test\x00".as_slice();
+        let address = || vec![std::net::Ipv4Addr::new(192, 0, 2, 1)];
+        // Each set from its own reading of the clock, right before its query, so a slow run of an
+        // earlier case cannot move the lifetime of a later one.
+        let lifetime_zero =
+            |now: Instant| flattened::FlatSet::read(address(), Vec::new(), now, Ttl::ZERO);
+        let stale_for_an_hour = |now: Instant| {
+            flattened::FlatSet::new(address(), Vec::new(), now, now + Duration::from_secs(3_600))
+                .with_failed(true)
+        };
+        // Below the 30 seconds of a stale answer, and far enough from the limit for a slow runner.
+        let stale_near_the_limit = |now: Instant| {
+            flattened::FlatSet::new(address(), Vec::new(), now, now + Duration::from_secs(25))
+                .with_failed(true)
+        };
+        // The highest lifetime of each case, and whether it counts down while the test runs.
+        type Make<'a> = &'a dyn Fn(Instant) -> flattened::FlatSet;
+        let cases: [(Make<'_>, u32, bool); 3] = [
+            (&lifetime_zero, 0, false),
+            (&stale_for_an_hour, 30, false),
+            (&stale_near_the_limit, 25, true),
+        ];
+        for (make, highest, counts_down) in cases {
+            let made = Instant::now();
+            assert!(service.flattened().insert(&key, make(made)));
+            let message = answer_from(&service, &query_for(apex, RecordType::A)).await;
+            assert_eq!(message.rcode(), Rcode::NOERROR);
+            let ttl = message.answers[0].ttl.seconds();
+            // A slow run moves a lifetime that counts down by the seconds it took, and no more.
+            let taken = u32::try_from(made.elapsed().as_secs()).unwrap_or(u32::MAX);
+            let lowest = match counts_down {
+                true => highest.saturating_sub(taken + 1),
+                false => highest,
+            };
+            assert!(
+                (lowest..=highest).contains(&ttl),
+                "{ttl} for {lowest}..={highest}"
+            );
+        }
+    }
+
+    /// An owner with no set, with a set past its stale limit, or with the set of another zone
     /// answers SERVFAIL with Extended DNS Error 14, Not Ready, and so does a name under a wildcard
     /// owner. An alias that led there stays in the answer. Every other type answers from the
     /// records of the owner, with the AA bit.
     #[tokio::test]
-    async fn an_aname_owner_with_no_fresh_set_answers_not_ready() {
+    async fn an_aname_owner_with_no_set_answers_not_ready() {
         let service = serving(aname_zone(), Vec::new());
-        flatten(
-            &service,
-            "example.test",
-            &["192.0.2.1"],
-            &[],
-            Duration::ZERO,
+        let apex_key = flattened::OwnerKey::new(
+            zone::ZoneId::new("example-test").expect("an id"),
+            Name::from_text("example.test").expect("a name"),
         );
+        service.flattened().add(apex_key.clone());
+        let now = Instant::now();
+        let dropped = flattened::FlatSet::new(
+            vec![std::net::Ipv4Addr::new(192, 0, 2, 1)],
+            Vec::new(),
+            now,
+            now,
+        );
+        assert!(service.flattened().insert(&apex_key, dropped));
         let other = flattened::OwnerKey::new(
             zone::ZoneId::new("other").expect("an id"),
             Name::from_text("*.w.example.test").expect("a name"),
