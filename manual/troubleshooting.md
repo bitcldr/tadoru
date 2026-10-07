@@ -231,6 +231,16 @@ zone home holds the file old.zone, and no $INCLUDE line reads it
 
 Add an `$INCLUDE` line for the file, or delete the file.
 
+`zone import` refuses an `$INCLUDE` in the file it imports, because the file that the line names is
+on the machine the zone came from:
+
+```
+tadoru zone import: home.zone, line 7: an $INCLUDE names a file on the machine this zone came from. An imported file holds all the records of its zone, so write the records of that file in place of the line
+```
+
+Write the records of that file in place of the line. For a zone from BIND,
+`named-compilezone -o - <zone> <file>` writes the zone as one file.
+
 ## A record type that a zone file refuses
 
 A zone file holds the types that [Local Zones](zones.md) lists in their text form, and other types in
@@ -772,9 +782,10 @@ connection that closed halfway. A request that outlives the timeout is the third
 
 ## The command line refuses
 
-One command is refused while the server runs, and that is `restore`. It replaces the files
-the server is reading, so it takes the state root's own lock. The message is two lines, and
-the second one is the way out. It is quoted here as the binary prints it, one line each:
+Four commands are refused while the server runs: `restore`, `blocklist import`, `zone import`
+and `acme rotate-account-key`. Each takes the state root's own lock. The message is two lines,
+and the second one is the way out. Here it is for `restore`, quoted as the binary prints it, one
+line each:
 
 ```
 tadoru: ./data/state/owner.sqlite: is locked by another process. One Tadoru process at a time holds this lock, and it holds it while it writes configuration generations, backs up or restores. Stop the one that is running, or use another --data-dir
@@ -782,7 +793,9 @@ this needs the state root to itself. Stop the process that holds it, which is us
 ```
 
 Usually the server holds it. Another command line under the lock holds it the same way,
-such as an offline `config apply` in a script that is still running.
+such as an offline `config apply` in a script that is still running. The second line of
+`zone import` names one more way: write the files of the zone into the config root, and the
+server applies them.
 
 [The command line](cli.md) has the table of which command needs what.
 

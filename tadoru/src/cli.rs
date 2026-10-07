@@ -219,11 +219,45 @@ pub enum ZoneCommand {
         #[arg(long)]
         name: Option<String>,
     },
+    /// Print a zone as a master file, as the running configuration holds it.
+    ///
+    /// It reads the active revision and takes no lock, so it works with the server running. BIND
+    /// reads the text, and so does `zone import`. ANAME lines are the exception: this server alone
+    /// reads them, and the command names them on standard error.
+    Export {
+        /// The zone, by the name of its directory under `zones/`.
+        #[arg(value_name = "ZONE")]
+        zone: String,
+    },
+    /// Make a zone from a master file, or replace the records of a zone.
+    ///
+    /// The file must hold all the records of the zone, so an `$INCLUDE` in it is refused. It needs
+    /// the server stopped, because the server takes no zone over its socket yet.
+    Import {
+        /// The zone, by the name of its directory under `zones/`.
+        #[arg(value_name = "ZONE")]
+        zone: String,
+        /// The name a new zone answers for, such as `home.arpa`.
+        #[arg(long, value_name = "NAME", required_unless_present = "replace")]
+        name: Option<String>,
+        /// Replace the records of a zone that exists, rather than make a new one.
+        #[arg(long, conflicts_with = "name")]
+        replace: bool,
+        /// The master file, or `-` for standard input.
+        #[arg(value_name = "FILE")]
+        file: String,
+    },
 }
 
 /// Run a zone command, and say what went wrong the way a person reads it.
-pub fn zone(command: ZoneCommand) -> std::process::ExitCode {
-    match command {
+///
+/// `roots` is called only by the commands that read the configuration, so `zone tlsa` reads no
+/// `bootstrap.toml`, and a damaged one does not stop it.
+pub fn zone(
+    command: ZoneCommand,
+    roots: impl FnOnce() -> Result<Roots, String>,
+) -> std::process::ExitCode {
+    let (word, outcome) = match command {
         ZoneCommand::Tlsa {
             certificate,
             usage,
@@ -241,21 +275,271 @@ pub fn zone(command: ZoneCommand) -> std::process::ExitCode {
                 protocol,
                 name,
             };
-            let printed = std::fs::read(&certificate)
-                .map_err(|error| format!("{}: {error}", certificate.display()))
-                .and_then(|pem| crate::tlsa::line(&pem, &request));
-            match printed {
-                Ok(line) => {
-                    println!("{line}");
-                    std::process::ExitCode::SUCCESS
-                }
-                Err(problem) => {
-                    eprintln!("tadoru zone tlsa: {problem}");
-                    std::process::ExitCode::FAILURE
-                }
-            }
+            ("tlsa", tlsa(&certificate, &request))
+        }
+        ZoneCommand::Export { zone } => (
+            "export",
+            roots().and_then(|roots| export_zone(&roots, &zone)),
+        ),
+        ZoneCommand::Import {
+            zone,
+            name,
+            replace: _,
+            file,
+        } => (
+            "import",
+            roots().and_then(|roots| import_zone(&roots, &zone, name.as_deref(), &file)),
+        ),
+    };
+    match outcome {
+        Ok(()) => std::process::ExitCode::SUCCESS,
+        Err(problem) => {
+            eprintln!("tadoru zone {word}: {problem}");
+            std::process::ExitCode::FAILURE
         }
     }
+}
+
+/// `zone tlsa`, which reads one certificate and no root.
+fn tlsa(certificate: &Path, request: &crate::tlsa::Request) -> Result<(), String> {
+    let pem = std::fs::read(certificate)
+        .map_err(|error| format!("{}: {error}", certificate.display()))?;
+    println!("{}", crate::tlsa::line(&pem, request)?);
+    Ok(())
+}
+
+/// `zone export`: the zone as the active revision holds it, as master file text on standard
+/// output.
+///
+/// It reads the generation the way `config show` does, so it takes no lock and needs no server.
+/// The ANAME warning goes to standard error, so the text on standard output is the file alone
+/// (`09-authoritative-zones/04-zone-files.md`).
+fn export_zone(roots: &Roots, zone: &str) -> Result<(), String> {
+    let (text, anames) = zone_text(roots, zone)?;
+    // Written whole and checked, rather than through `print!`, which panics where the reader of a
+    // pipe went away, as `head` does.
+    let mut out = std::io::stdout().lock();
+    std::io::Write::write_all(&mut out, text.as_bytes())
+        .and_then(|()| std::io::Write::flush(&mut out))
+        .map_err(|error| format!("standard output: {error}"))?;
+    if !anames.is_empty() {
+        eprintln!(
+            "tadoru zone export: zone {zone} holds ANAME records at {}. This server reads those \
+             lines, and another server refuses them",
+            anames.join(", ")
+        );
+    }
+    Ok(())
+}
+
+/// The text of `zone export`, and the owners of the ANAME records in it.
+fn zone_text(roots: &Roots, zone: &str) -> Result<(String, Vec<String>), String> {
+    let id = zone_id(zone)?;
+    let generations = config::Generations::new(&roots.state.path);
+    let revision = generations
+        .current()
+        .map_err(|error| error.to_string())?
+        .ok_or("there is no configuration yet: nothing has been adopted")?;
+    let files = generations
+        .files(revision)
+        .map_err(|error| error.to_string())?;
+    let held = config::zones::zone_of(&generations.directory(revision), &files, &id)
+        .map_err(|error| error.to_string())?
+        .ok_or_else(|| format!("revision {revision} holds no zone {id}"))?;
+    let anames = held
+        .anames()
+        .iter()
+        .map(|owner| owner.name().to_string())
+        .collect();
+    Ok((held.export(), anames))
+}
+
+/// What `zone import` says when it holds neither the socket nor the lock.
+///
+/// No API route serves a zone yet, so the way out is a stopped server, or the files written
+/// into the config root, which the watcher applies as one revision.
+const ZONE_IMPORT_WAY_OUT: &str = "Stop the server, run this again, and start it afterwards. Or \
+                                   write the files of the zone into the config root, and the \
+                                   server applies them";
+
+/// `zone import`: a new zone from a master file, or new records for a zone that exists, as one
+/// revision.
+///
+/// `name` is the apex of a new zone. Without it, the zone exists and its records are replaced,
+/// and every other master file of the zone goes, because the file holds all the records.
+fn import_zone(roots: &Roots, zone: &str, name: Option<&str>, from: &str) -> Result<(), String> {
+    let id = zone_id(zone)?;
+    // A file is read before the lock is taken, and standard input after it, for the reasons
+    // `import` of a blocklist gives.
+    let limit = config::MAX_ZONE_FILE_BYTES;
+    let (body, claim) = match from {
+        "-" => {
+            let claim = claim(roots, ZONE_IMPORT_WAY_OUT)?;
+            let body = bounded_to(&mut std::io::stdin().lock(), "standard input", limit)?;
+            (body, claim)
+        }
+        path => {
+            let mut file =
+                std::fs::File::open(Path::new(path)).map_err(|error| format!("{path}: {error}"))?;
+            let body = bounded_to(&mut file, path, limit)?;
+            (body, claim(roots, ZONE_IMPORT_WAY_OUT)?)
+        }
+    };
+    let text = String::from_utf8(body)
+        .map_err(|_| format!("{from} is not text, so it is no zone file"))?;
+
+    let manager = open(roots)?;
+    // What runs: the active generation, or the config root before the first one, which is the
+    // base the write path itself takes then. Review found a first boot read as an empty set, so a
+    // zone that the config root held was missing to `--replace` and new to `--name`.
+    let revision = manager
+        .generations()
+        .current()
+        .map_err(|error| error.to_string())?;
+    let running = match revision {
+        Some(revision) => manager
+            .files_of(revision)
+            .map_err(|error| error.to_string())?,
+        None => config::command::read_set(&roots.config.path).map_err(|error| error.to_string())?,
+    };
+    // The files of the zone in the config root must be what runs, or this cannot tell which of the
+    // two the operator means. An edit the server has not applied yet is one, and the import would
+    // replace it. Review found `--name` writing over such a zone. The directory of the zone alone,
+    // so a file elsewhere in the root does not stop an import, which review found too.
+    if let Some(revision) = revision {
+        let set = manager.generations().directory(revision);
+        let mine =
+            config::zones::parts_in_set(&set, &running, &id).map_err(|error| error.to_string())?;
+        let checkout = config::zones::parts_in_root(&roots.config.path, &id)
+            .map_err(|error| error.to_string())?;
+        if mine != checkout {
+            return Err(format!(
+                "the files of zones/{id} in the config root are not what revision {revision} \
+                 holds. The root holds an edit the server has not applied, or misses a revision \
+                 the server has not written into it. Nothing was imported. Start the server, which \
+                 settles the two, and import again"
+            ));
+        }
+    }
+    let directory = PathBuf::from(config::zones::DIR).join(id.as_str());
+    let meta_path = directory.join(config::zones::META);
+    let records_path = directory.join(config::zones::RECORDS);
+    let held = running.contains_key(&meta_path);
+
+    let payload = match name {
+        Some(name) => {
+            if held {
+                return Err(format!(
+                    "zone {id} exists. Give --replace rather than --name to replace its records"
+                ));
+            }
+            let apex = dns_proto::Name::from_text(name)
+                .ok_or_else(|| format!("{name} is not a domain name"))?;
+            let meta = format!(
+                "name = {}\nkind = \"{}\"\n",
+                toml::Value::String(name.to_owned()),
+                config::zones::KIND
+            );
+            config::check_file(&meta_path, &meta).map_err(|error| error.to_string())?;
+            imported(&id, apex, &text, from)?;
+            Payload::Batch(vec![
+                Payload::CreateFile {
+                    path: meta_path,
+                    content: meta,
+                },
+                Payload::CreateFile {
+                    path: records_path,
+                    content: text,
+                },
+            ])
+        }
+        None => {
+            let Some((meta, _)) = running.get(&meta_path) else {
+                return Err(format!(
+                    "there is no zone {id} in the configuration. Give --name with the name it \
+                     answers for to make it"
+                ));
+            };
+            let meta = String::from_utf8_lossy(meta);
+            let raw: config::raw::Zone =
+                toml::from_str(&meta).map_err(|error| error.to_string())?;
+            let apex = config::zones::validate_meta(&raw, &meta_path)
+                .map_err(|error| error.to_string())?;
+            imported(&id, apex, &text, from)?;
+            // The other master files of the zone go, because the file holds every record and no
+            // line of it reads them.
+            let mut changes: Vec<Payload> = running
+                .keys()
+                .filter(|path| {
+                    matches!(
+                        config::zones::placement_of(path),
+                        Ok(config::zones::Placement::Part(owner, config::zones::Part::Included(_)))
+                            if owner == id
+                    )
+                })
+                .map(|path| Payload::DeleteFile { path: path.clone() })
+                .collect();
+            let same = running
+                .get(&records_path)
+                .is_some_and(|(held, _)| held.as_slice() == text.as_bytes());
+            if !same {
+                changes.push(Payload::ReplaceFile {
+                    path: records_path,
+                    content: text,
+                });
+            }
+            match changes.len() {
+                0 => {
+                    println!("zone {id} is unchanged");
+                    return Ok(());
+                }
+                1 => changes.remove(0),
+                _ => Payload::Batch(changes),
+            }
+        }
+    };
+    let applied = submit_payload(&manager, payload, None)?;
+    drop(claim);
+    println!("revision {applied}");
+    Ok(())
+}
+
+/// Read `text` as the records of zone `id` at `apex`, and say what is wrong where it does not
+/// read. An `$INCLUDE` gets its own refusal: the file it names is on the machine the zone came
+/// from, and an imported file holds all its records.
+fn imported(
+    id: &zone::ZoneId,
+    apex: dns_proto::Name<'static>,
+    text: &str,
+    from: &str,
+) -> Result<(), String> {
+    use zone::Problem;
+    match zone::Zone::read(id.clone(), apex, text) {
+        Ok(_) => Ok(()),
+        Err(zone::ZoneError::Line {
+            line,
+            problem:
+                Problem::IncludeName { .. }
+                | Problem::IncludeMissing { .. }
+                | Problem::IncludeLoop { .. }
+                | Problem::IncludeDepth { .. }
+                | Problem::TooManyFiles { .. },
+            ..
+        }) => Err(format!(
+            "{from}, line {line}: an $INCLUDE names a file on the machine this zone came from. \
+             An imported file holds all the records of its zone, so write the records of that \
+             file in place of the line"
+        )),
+        Err(zone::ZoneError::Line { line, problem, .. }) => {
+            Err(format!("{from}, line {line}: {problem}"))
+        }
+        Err(other) => Err(format!("{from}: {other}")),
+    }
+}
+
+/// A zone id, or a sentence about why the text is not one.
+fn zone_id(zone: &str) -> Result<zone::ZoneId, String> {
+    zone::ZoneId::new(zone).map_err(|problem| format!("{zone} is not a zone id, because {problem}"))
 }
 
 /// What a cache command asks for.
@@ -2668,14 +2952,19 @@ fn say(what: std::fmt::Arguments) {
 
 /// Read at most `MAX_IMPORT_BYTES`, and refuse anything longer.
 fn bounded(from: &mut impl Read, what: &str) -> Result<Vec<u8>, String> {
+    bounded_to(from, what, MAX_IMPORT_BYTES)
+}
+
+/// The same, to `limit` bytes, the bound of the file the import becomes.
+fn bounded_to(from: &mut impl Read, what: &str, limit: u64) -> Result<Vec<u8>, String> {
     let mut body = Vec::new();
-    from.take(MAX_IMPORT_BYTES.saturating_add(1))
+    from.take(limit.saturating_add(1))
         .read_to_end(&mut body)
         .map_err(|error| format!("{what}: {error}"))?;
-    if body.len() as u64 > MAX_IMPORT_BYTES {
+    if body.len() as u64 > limit {
         return Err(format!(
-            "{what} is more than {MAX_IMPORT_BYTES} bytes, which is what one configuration file \
-             holds. Nothing was imported"
+            "{what} is more than {limit} bytes, which is what one file of its kind holds. Nothing \
+             was imported"
         ));
     }
     Ok(body)
@@ -6397,5 +6686,282 @@ mod tests {
 
         let problem = rotate_account_key(&roots).expect_err("no ACME entries");
         assert!(problem.contains("names no acme_names"), "{problem}");
+    }
+
+    /// The records of the zones these tests import, in the layout an operator writes.
+    const ZONE: &str = "$TTL 300\n; the house\n@    IN SOA ns admin ( 1 3600 600 604800 300 )\n\
+                        @    IN NS  ns\nns   IN A   192.168.1.1\nnas  IN A   192.168.1.10\n";
+
+    /// A master file in the directory of the test, to import.
+    fn zone_file(dir: &tempfile::TempDir, name: &str, text: &str) -> String {
+        let path = dir.path().join(name);
+        std::fs::write(&path, text).unwrap();
+        path.to_str().unwrap().to_string()
+    }
+
+    /// What the active revision holds at `path`, as text.
+    fn held(roots: &Roots, path: &str) -> Option<String> {
+        let manager = open(roots).unwrap();
+        running_bytes(&manager, path)
+            .unwrap()
+            .map(|bytes| String::from_utf8(bytes).unwrap())
+    }
+
+    /// A new zone goes in as one revision, `zone.toml` and `records.zone` together, and the
+    /// records keep the text as it was written. Its export reads back as the same zone.
+    #[test]
+    fn an_import_makes_a_zone_in_one_revision() {
+        let (dir, roots) = adopted();
+        let file = zone_file(&dir, "home.zone", ZONE);
+        import_zone(&roots, "home-arpa", Some("home.arpa"), &file).unwrap();
+
+        let manager = open(&roots).unwrap();
+        assert_eq!(
+            manager.generations().current().unwrap(),
+            Some(2),
+            "one revision"
+        );
+        assert_eq!(
+            held(&roots, "zones/home-arpa/records.zone").as_deref(),
+            Some(ZONE),
+            "the text as written, its comment included"
+        );
+        let meta = held(&roots, "zones/home-arpa/zone.toml").expect("zone.toml");
+        assert_eq!(meta, "name = \"home.arpa\"\nkind = \"primary\"\n");
+
+        let (text, anames) = zone_text(&roots, "home-arpa").unwrap();
+        assert!(anames.is_empty());
+        assert!(text.starts_with("$ORIGIN home.arpa.\n"), "{text}");
+        let again = zone::Zone::read(
+            zone::ZoneId::new("home-arpa").unwrap(),
+            dns_proto::Name::from_text("home.arpa").unwrap(),
+            &text,
+        )
+        .expect("the export reads back");
+        assert_eq!(again.records(), 4);
+    }
+
+    /// `--name` makes a zone and `--replace` replaces one, and each refuses the other's case.
+    #[test]
+    fn an_import_names_the_zone_it_needs() {
+        let (dir, roots) = adopted();
+        let file = zone_file(&dir, "home.zone", ZONE);
+        let missing = import_zone(&roots, "home-arpa", None, &file).expect_err("no zone yet");
+        assert!(missing.contains("there is no zone home-arpa"), "{missing}");
+
+        import_zone(&roots, "home-arpa", Some("home.arpa"), &file).unwrap();
+        let exists =
+            import_zone(&roots, "home-arpa", Some("home.arpa"), &file).expect_err("a second one");
+        assert!(exists.contains("--replace"), "{exists}");
+
+        let bad = import_zone(&roots, "Home_Arpa", Some("home.arpa"), &file).expect_err("an id");
+        assert!(bad.contains("is not a zone id"), "{bad}");
+    }
+
+    /// `--replace` puts in the new records and takes out every other master file of the zone,
+    /// because the imported file holds all the records. The same text again changes nothing.
+    #[test]
+    fn a_replace_takes_the_included_files_out() {
+        let (dir, roots) = adopted();
+        let manager = open(&roots).unwrap();
+        let directory = PathBuf::from("zones/home-arpa");
+        submit_payload(
+            &manager,
+            Payload::Batch(vec![
+                Payload::CreateFile {
+                    path: directory.join("zone.toml"),
+                    content: "name = \"home.arpa\"\nkind = \"primary\"\n".to_string(),
+                },
+                Payload::CreateFile {
+                    path: directory.join("records.zone"),
+                    content: format!("{ZONE}$INCLUDE iot.zone iot\n"),
+                },
+                Payload::CreateFile {
+                    path: directory.join("iot.zone"),
+                    content: "plug IN A 192.168.2.1\n".to_string(),
+                },
+            ]),
+            None,
+        )
+        .unwrap();
+        drop(manager);
+
+        let file = zone_file(&dir, "home.zone", ZONE);
+        import_zone(&roots, "home-arpa", None, &file).unwrap();
+        assert_eq!(
+            held(&roots, "zones/home-arpa/records.zone").as_deref(),
+            Some(ZONE)
+        );
+        assert_eq!(
+            held(&roots, "zones/home-arpa/iot.zone"),
+            None,
+            "the included file went"
+        );
+
+        let manager = open(&roots).unwrap();
+        let before = manager.generations().current().unwrap();
+        drop(manager);
+        import_zone(&roots, "home-arpa", None, &file).unwrap();
+        let manager = open(&roots).unwrap();
+        assert_eq!(
+            manager.generations().current().unwrap(),
+            before,
+            "no new revision"
+        );
+    }
+
+    /// An imported file holds all its records, so an `$INCLUDE` in it is refused with a message
+    /// that says so, and nothing is written.
+    #[test]
+    fn an_import_with_an_include_is_refused() {
+        let (dir, roots) = adopted();
+        let file = zone_file(&dir, "home.zone", &format!("{ZONE}$INCLUDE iot.zone\n"));
+        let refused =
+            import_zone(&roots, "home-arpa", Some("home.arpa"), &file).expect_err("an include");
+        assert!(refused.contains("line 7"), "{refused}");
+        assert!(refused.contains("holds all the records"), "{refused}");
+        assert_eq!(held(&roots, "zones/home-arpa/zone.toml"), None);
+
+        // A line that does not read names its line and the problem.
+        let file = zone_file(
+            &dir,
+            "bad.zone",
+            &format!("{ZONE}lamp IN A not-an-address\n"),
+        );
+        let refused =
+            import_zone(&roots, "home-arpa", Some("home.arpa"), &file).expect_err("a bad line");
+        assert!(refused.contains("line 7"), "{refused}");
+        assert!(refused.contains("not-an-address"), "{refused}");
+    }
+
+    /// The state root held by somebody else, as a running server holds it, refuses the import with
+    /// the two ways out.
+    #[test]
+    fn an_import_beside_a_running_server_names_the_way_out() {
+        let (dir, roots) = adopted();
+        let file = zone_file(&dir, "home.zone", ZONE);
+        let _held = Owner::take(&roots.state.path).unwrap();
+        let refused = import_zone(&roots, "home-arpa", Some("home.arpa"), &file)
+            .expect_err("the lock is taken");
+        assert!(refused.contains("Stop the server"), "{refused}");
+        assert!(refused.contains("config root"), "{refused}");
+    }
+
+    /// Before the first start, the config root is what runs, so a zone there exists to both forms.
+    #[test]
+    fn an_import_before_the_first_start_reads_the_config_root() {
+        let dir = tempfile::tempdir().unwrap();
+        let decided = |name: &str| Decided {
+            path: dir.path().join(name),
+            source: Source::Flag,
+        };
+        let roots = Roots {
+            config: decided("config"),
+            state: decided("state"),
+            runtime: decided("run"),
+        };
+        config::prepare(&roots).unwrap();
+        let zone = roots.config.path.join("zones/home-arpa");
+        std::fs::create_dir_all(&zone).unwrap();
+        std::fs::write(zone.join("zone.toml"), "name = \"home.arpa\"\n").unwrap();
+        std::fs::write(zone.join("records.zone"), ZONE).unwrap();
+
+        let file = zone_file(
+            &dir,
+            "new.zone",
+            &format!("{ZONE}printer IN A 192.168.1.20\n"),
+        );
+        let exists =
+            import_zone(&roots, "home-arpa", Some("home.arpa"), &file).expect_err("it is there");
+        assert!(exists.contains("--replace"), "{exists}");
+        import_zone(&roots, "home-arpa", None, &file).unwrap();
+        let records = held(&roots, "zones/home-arpa/records.zone").unwrap();
+        assert!(records.contains("printer"), "{records}");
+    }
+
+    /// A zone in the config root that the server has not applied yet is not written over.
+    #[test]
+    fn an_import_refuses_a_zone_the_config_root_holds_unapplied() {
+        let (dir, roots) = adopted();
+        let zone = roots.config.path.join("zones/lab");
+        std::fs::create_dir_all(&zone).unwrap();
+        std::fs::write(zone.join("zone.toml"), "name = \"lab.home.arpa\"\n").unwrap();
+        std::fs::write(zone.join("records.zone"), ZONE).unwrap();
+
+        let file = zone_file(&dir, "lab.zone", ZONE);
+        let refused =
+            import_zone(&roots, "lab", Some("lab.home.arpa"), &file).expect_err("an edit waits");
+        assert!(refused.contains("not what revision 1 holds"), "{refused}");
+        assert!(refused.contains("Start the server"), "{refused}");
+        assert_eq!(
+            std::fs::read_to_string(zone.join("records.zone")).unwrap(),
+            ZONE
+        );
+    }
+
+    /// The comparison with the config root reads the directory of the zone alone, so a link
+    /// elsewhere in the root, which a read of the whole root refuses, does not stop the import.
+    #[cfg(unix)]
+    #[test]
+    fn an_import_reads_the_directory_of_its_zone_alone() {
+        let (dir, roots) = adopted();
+        let file = zone_file(&dir, "home.zone", ZONE);
+        import_zone(&roots, "home-arpa", Some("home.arpa"), &file).unwrap();
+        std::os::unix::fs::symlink("/etc/hosts", roots.config.path.join("notes.toml")).unwrap();
+
+        let file = zone_file(
+            &dir,
+            "new.zone",
+            &format!("{ZONE}printer IN A 192.168.1.20\n"),
+        );
+        import_zone(&roots, "home-arpa", None, &file).unwrap();
+        let records = held(&roots, "zones/home-arpa/records.zone").unwrap();
+        assert!(records.contains("printer"), "{records}");
+    }
+
+    /// A `zones/` that is a link is refused, as the start refuses it, even where the tree it leads
+    /// to holds the same files.
+    #[cfg(unix)]
+    #[test]
+    fn an_import_refuses_a_zones_directory_that_is_a_link() {
+        let (dir, roots) = adopted();
+        let file = zone_file(&dir, "home.zone", ZONE);
+        import_zone(&roots, "home-arpa", Some("home.arpa"), &file).unwrap();
+        let zones = roots.config.path.join("zones");
+        let elsewhere = dir.path().join("elsewhere");
+        std::fs::rename(&zones, &elsewhere).unwrap();
+        std::os::unix::fs::symlink(&elsewhere, &zones).unwrap();
+
+        let refused = import_zone(&roots, "home-arpa", None, &file).expect_err("a linked zones/");
+        assert!(refused.contains("symbolic link"), "{refused}");
+    }
+
+    /// A zone directory spelled in another case is refused, as the start refuses it. On a
+    /// filesystem that folds case the path lookup finds it, so only the entry tells.
+    #[test]
+    fn an_import_refuses_a_zone_directory_spelled_another_way() {
+        let (dir, roots) = adopted();
+        let file = zone_file(&dir, "home.zone", ZONE);
+        import_zone(&roots, "home-arpa", Some("home.arpa"), &file).unwrap();
+        let zones = roots.config.path.join("zones");
+        std::fs::rename(zones.join("home-arpa"), zones.join("Home-Arpa")).unwrap();
+
+        let refused = import_zone(&roots, "home-arpa", None, &file).expect_err("another spelling");
+        assert!(refused.contains("spelled another way"), "{refused}");
+    }
+
+    /// The export names the ANAME owners, which the command prints on standard error, and a zone
+    /// that the revision does not hold is refused by name.
+    #[test]
+    fn an_export_names_the_aname_owners() {
+        let (dir, roots) = adopted();
+        let file = zone_file(&dir, "home.zone", &format!("{ZONE}www IN ANAME nas\n"));
+        import_zone(&roots, "home-arpa", Some("home.arpa"), &file).unwrap();
+        let (text, anames) = zone_text(&roots, "home-arpa").unwrap();
+        assert_eq!(anames, ["www.home.arpa."]);
+        assert!(text.contains("ANAME"), "{text}");
+
+        let missing = zone_text(&roots, "other").expect_err("no such zone");
+        assert!(missing.contains("holds no zone other"), "{missing}");
     }
 }

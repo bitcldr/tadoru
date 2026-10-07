@@ -232,7 +232,7 @@ fn part_of(path: &Path, name: &std::ffi::OsStr) -> Result<Part, ConfigError> {
 /// half is the refusal this type exists to make possible. The text is borrowed from a file set
 /// where one holds it, so a check of a generation does not copy every zone of it, and owned where
 /// a start reads it from disk.
-#[derive(Debug, Default, Clone)]
+#[derive(Debug, Default, Clone, PartialEq, Eq)]
 pub struct Parts<'a> {
     pub meta: Option<Cow<'a, str>>,
     pub records: Option<Cow<'a, str>>,
@@ -295,6 +295,114 @@ pub fn assemble(
         zones.push(zone);
     }
     Zones::new(zones, served).map_err(|error| refused(root, &error))
+}
+
+/// One zone of a file set, compiled alone, or `None` where the set holds no file of it.
+///
+/// For `tadoru zone export`, which reads one zone of the active generation. Alone, because the
+/// export is the records of the zone, and the checks across zones ran when the generation was
+/// made. `root` is only what a refusal names. A file of the zone that is not text is refused, as
+/// the write path refuses it.
+pub fn zone_of(
+    root: &Path,
+    files: &crate::generation::FileSet,
+    id: &ZoneId,
+) -> Result<Option<Zone>, ConfigError> {
+    let parts = parts_in_set(root, files, id)?;
+    if parts == Parts::default() {
+        return Ok(None);
+    }
+    one(root, id, &parts).map(Some)
+}
+
+/// The files of zone `id` in a file set, or no files where the set holds none of it.
+///
+/// `root` is only what a refusal names. A file of the zone that is not text is refused, as the
+/// write path refuses it.
+pub fn parts_in_set<'a>(
+    root: &Path,
+    files: &'a crate::generation::FileSet,
+    id: &ZoneId,
+) -> Result<Parts<'a>, ConfigError> {
+    let mut parts: BTreeMap<ZoneId, Parts<'a>> = BTreeMap::new();
+    for (path, (contents, _)) in files {
+        let placement = placement_of(path)?;
+        if !matches!(&placement, Placement::Part(owner, _) if owner == id) {
+            continue;
+        }
+        let text = std::str::from_utf8(contents).map_err(|_| {
+            ConfigError::invalid(
+                &root.join(path),
+                "content",
+                "is not text, so it cannot be a configuration file",
+            )
+        })?;
+        put(&placement, text, &mut parts);
+    }
+    Ok(parts.remove(id).unwrap_or_default())
+}
+
+/// The files of zone `id` in a config root, read from its directory alone, or no files where the
+/// root holds no directory for it.
+///
+/// For a command that compares one zone of the config root with a generation. A file of another
+/// zone, or outside `zones/`, does not stop it. The directory is read as the start reads it: no
+/// link, no file that is not a zone's, and the bound of each part. `zones/` itself is no link
+/// either, as [`read`] holds it, or the comparison reads a tree that the projection then refuses to
+/// write into. Review found that. Both directories are found among the entries of their parent by
+/// their exact names, as [`read`] finds `zones/`, so `Zones/` or `Home-Arpa/` on a filesystem that
+/// folds case is refused here as the start refuses it. Review found that too.
+pub fn parts_in_root(root: &Path, id: &ZoneId) -> Result<Parts<'static>, ConfigError> {
+    let zones = root.join(DIR);
+    let directory = zones.join(id.as_str());
+    for (parent, name) in [(root, DIR), (zones.as_path(), id.as_str())] {
+        let each = parent.join(name);
+        if !spelled_exactly(parent, name)? {
+            return Ok(Parts::default());
+        }
+        if !kind_of(&each)?.is_dir() {
+            return Err(ConfigError::invalid(
+                &each,
+                "zones",
+                format!(
+                    "is not a directory, and a zone is a directory holding {META} and {RECORDS}"
+                ),
+            ));
+        }
+    }
+    parts_of(&directory, &mut 0)
+}
+
+/// Whether `parent` holds an entry called `name`, letter for letter. An entry that is `name` in
+/// another case is refused: the start refuses it, as `zones` spelled another way or as a name
+/// that is not a zone id. No entry at all, or no `parent`, is `false`.
+fn spelled_exactly(parent: &Path, name: &str) -> Result<bool, ConfigError> {
+    let entries = match std::fs::read_dir(parent) {
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(false),
+        Err(error) => return Err(ConfigError::unreadable(parent, &error)),
+        Ok(entries) => entries,
+    };
+    for entry in entries {
+        let entry = entry.map_err(|error| ConfigError::unreadable(parent, &error))?;
+        let found = entry.file_name();
+        if found == std::ffi::OsStr::new(name) {
+            return Ok(true);
+        }
+        if found
+            .to_str()
+            .is_some_and(|text| text.eq_ignore_ascii_case(name))
+        {
+            return Err(match name {
+                DIR => another_spelling(Path::new(&found)),
+                _ => ConfigError::invalid(
+                    &parent.join(&found),
+                    "zones",
+                    format!("is the zone directory {name} spelled another way. Write it as {name}"),
+                ),
+            });
+        }
+    }
+    Ok(false)
 }
 
 /// One zone, from the text of its files.
