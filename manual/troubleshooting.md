@@ -290,6 +290,16 @@ outside your zones also needs a place for background work, which takes at most h
 Ready. One failed target fails the whole name, because a part of its addresses would hide the
 failure.
 
+When the lookups of a name start to fail, the server logs one warning with the name, the target and
+the response code that failed it. When a lookup reads the targets again, it logs one line that says
+so. Two metrics show the same from outside. `dns_aname_refreshes_total` counts the lookups by
+`result`: `ok`, `failed`, and `skipped` for a lookup that stopped because the server had no place
+for background work or too many questions in flight. `dns_aname_sets` counts the names by `state`.
+`fresh` is a name whose addresses are within their lifetime, or just past it while the next lookup
+has time. `stale` is a name whose addresses are past their lifetime, after a failed lookup or a wait
+that ran out. `missing` is a name with no set of addresses yet, or with one past its limit of one
+day, which answers Not Ready.
+
 A change of the rebinding settings while the check is on also clears the addresses of every such
 name: `rebind_protection` turned on, another `rebind_allow`, `rebind_inside` or `rebind_nat64`, or
 another `rebind_protection` on a `[[forward]]`. Each name answers Not Ready until its next lookup.
