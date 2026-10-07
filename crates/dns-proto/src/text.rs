@@ -13,7 +13,7 @@ use std::net::{Ipv4Addr, Ipv6Addr};
 
 use crate::{
     Algorithm, Apl, AplItem, Caa, Dhcid, DigestType, Ds, Hinfo, Name, Naptr, RData, RecordType, Rp,
-    ServiceBinding, Soa, Sshfp, SvcbError, Tlsa, TxtData,
+    ServiceBinding, Soa, Sshfp, SvcbError, Tlsa, TxtData, Uri,
 };
 
 /// The longest presentation text of a name: 255 octets, each written as `\DDD` at most.
@@ -152,8 +152,8 @@ impl RData<'_> {
     ///
     /// `origin` completes a relative name, and `@` stands for it. A, AAAA, NS, CNAME, PTR, SOA
     /// and TXT read here, which phase 04 holds in a zone, and DNAME, DS, DHCID, MX, SRV, HINFO, RP,
-    /// NAPTR, APL, CAA, TLSA, SSHFP, SVCB and HTTPS, which a zone of phase 09 holds. Another type
-    /// is [`TextError::NoTextForm`].
+    /// NAPTR, APL, CAA, TLSA, SSHFP, SVCB, HTTPS and URI, which a zone of phase 09 holds. Another
+    /// type is [`TextError::NoTextForm`].
     ///
     /// Every type reads from the generic form of RFC 3597 section 5 as well: `\# <length> <hex>`.
     /// The bytes go through the wire codec of the type, so `TYPE5 \# ...` is a CNAME and is held
@@ -393,6 +393,16 @@ impl RData<'_> {
             }
             // The flags, the tag and the value, which is one word, quoted or not, of any length the
             // record holds (RFC 8659 section 4.1.1).
+            // The priority, the weight, and the target, which RFC 7553 section 4.4 writes in quotes.
+            // A bare target reads too, beyond the RFC, as the value of CAA does. It has no limit of
+            // 255 octets.
+            RecordType::URI => {
+                count(3)?;
+                let priority = small_number_of::<u16>(word(0)?)?;
+                let weight = small_number_of::<u16>(word(1)?)?;
+                let target = bytes_of(word(2)?, RData::MAX_LEN - 4)?;
+                Ok(RData::Uri(Uri::new(priority, weight, target)))
+            }
             RecordType::CAA => {
                 count(3)?;
                 let flags = small_number_of::<u8>(word(0)?)?;
@@ -492,6 +502,7 @@ fn rules_broken(rdata: &RData<'_>) -> Option<&'static str> {
         RData::Tlsa(tlsa) => tlsa.rule_broken(),
         RData::Sshfp(sshfp) => sshfp.rule_broken(),
         RData::Svcb(binding) | RData::Https(binding) => binding.rule_broken(),
+        RData::Uri(uri) => uri.rule_broken(),
         _ => None,
     }
 }
@@ -1052,6 +1063,69 @@ mod tests {
         }
     }
 
+    /// A URI reads its target quoted or bare, of any length the record holds, and refuses an empty
+    /// one in both forms (RFC 7553 section 4.4).
+    #[test]
+    fn a_uri_takes_a_target_that_is_not_empty() {
+        assert_eq!(
+            read(RecordType::URI, r#"10 1 "ftp://ftp1.example.com/public""#),
+            RData::Uri(Uri::new(10, 1, b"ftp://ftp1.example.com/public".to_vec()))
+        );
+        assert_eq!(
+            read(RecordType::URI, "10 1 ftp://ftp1.example.com/public"),
+            read(RecordType::URI, r#"10 1 "ftp://ftp1.example.com/public""#)
+        );
+        let long = format!("https://example.com/{}", "a".repeat(300));
+        assert_eq!(
+            read(RecordType::URI, &format!("1 1 \"{long}\"")).to_string(),
+            format!("1 1 \"{long}\"")
+        );
+        let empty = TextError::BreaksRule {
+            rtype: RecordType::URI,
+            rule: "a URI is not empty",
+        };
+        for text in [r#"10 1 """#, r"\# 4 000A0001"] {
+            assert_eq!(
+                RData::from_text(RecordType::URI, &words(text), &origin()),
+                Err(empty.clone()),
+                "{text}"
+            );
+        }
+        assert!(matches!(
+            RData::from_text(RecordType::URI, &words("65536 1 \"x:\""), &origin()),
+            Err(TextError::BadNumber { .. })
+        ));
+        let scheme = "a URI starts with a scheme and a colon";
+        let characters = "a URI holds the characters of RFC 3986 alone, and % with two hex digits \
+                          for any other byte";
+        for (target, broken) in [
+            ("not-a-uri", scheme),
+            (":x", scheme),
+            ("1http://x", scheme),
+            ("https://a b", characters),
+            ("https://x/%zz", characters),
+            ("https://x/%2", characters),
+        ] {
+            let text = format!("1 1 \"{target}\"");
+            assert_eq!(
+                RData::from_text(RecordType::URI, &words(&text), &origin()),
+                Err(TextError::BreaksRule {
+                    rtype: RecordType::URI,
+                    rule: broken,
+                }),
+                "{target}"
+            );
+        }
+        // The target takes all the record holds after its two numbers, and not one octet more.
+        let longest = format!("https://x/{}", "a".repeat(RData::MAX_LEN - 4 - 10));
+        let text = format!("1 1 {longest}");
+        assert!(RData::from_text(RecordType::URI, &words(&text), &origin()).is_ok());
+        assert!(matches!(
+            RData::from_text(RecordType::URI, &words(&format!("{text}a")), &origin()),
+            Err(TextError::StringTooLong { limit: 65_531, .. })
+        ));
+    }
+
     /// A TLSA reads the names of RFC 7218 in any case, writes numbers, takes any value, and is
     /// held to the length that its matching type makes.
     #[test]
@@ -1521,6 +1595,12 @@ mod tests {
         round_trip(
             RecordType::HTTPS,
             r#"1 . alpn=h3 no-default-alpn ech=AQID key65000 key65001="a b""#,
+        );
+        // The example of RFC 7553, and a target with characters that a master file quotes.
+        round_trip(RecordType::URI, r#"10 1 "ftp://ftp1.example.com/public""#);
+        round_trip(
+            RecordType::URI,
+            r#"0 0 "https://example.com/a;b(c)?d=e#f%20""#,
         );
         // The example of RFC 3403 section 6.2, then a rule with a regular expression.
         round_trip(

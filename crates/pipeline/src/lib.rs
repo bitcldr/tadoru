@@ -13981,21 +13981,20 @@ mod tests {
 
     /// A record from upstream that does not read as its type reaches the client as it came, beside
     /// the record of the same set that reads, and the reply is no failure. Every payload of HINFO,
-    /// APL, CAA, TLSA and SSHFP passed this way before they had variants. HTTPS has no variant yet,
-    /// so both of its records are opaque today. Its case fails the day HTTPS reads as a variant
-    /// and does not fall back, and its variant task makes `TYPED` hold it.
+    /// APL, CAA, TLSA, SSHFP, HTTPS and URI passed this way before they had variants.
     #[tokio::test]
     async fn a_record_out_of_shape_from_upstream_leaves_the_rest_of_the_answer() {
-        const TYPED: [RecordType; 6] = [
+        const TYPED: [RecordType; 7] = [
             RecordType::HINFO,
             RecordType::APL,
             RecordType::CAA,
             RecordType::TLSA,
             RecordType::SSHFP,
             RecordType::HTTPS,
+            RecordType::URI,
         ];
         let hash = [0xAB; 32];
-        let cases: [(RecordType, Vec<u8>, Vec<u8>); 6] = [
+        let cases: [(RecordType, Vec<u8>, Vec<u8>); 7] = [
             (
                 RecordType::HINFO,
                 b"\x03ARM\x05Linux".to_vec(),
@@ -14017,6 +14016,12 @@ mod tests {
                 vec![3, 1],
             ),
             (RecordType::SSHFP, [&[4, 2][..], &hash].concat(), vec![4]),
+            // A priority and no weight.
+            (
+                RecordType::URI,
+                b"\x00\x0a\x00\x01https://example.com/".to_vec(),
+                vec![0, 10, 0],
+            ),
             // An `alpn` value that claims nine bytes and holds three. Keys out of order would not
             // do, because they read as a variant and only a zone refuses them.
             (

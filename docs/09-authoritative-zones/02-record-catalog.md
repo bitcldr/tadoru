@@ -115,7 +115,13 @@ the two new numbers and marks the old ones as replaced.
   DHCID, can stand in any number of words. RFC 6698 section 2.2 and RFC 3597 section 5 allow it, and
   BIND writes a SHA-256 hash of a TLSA record as two words. The reader joins the words before it
   checks a length.
-- **URI.** Priority and weight from 0 to 65535, and a target that is not empty (RFC 7553 section 4.4).
+- **URI.** Priority and weight from 0 to 65535, and a target that is a URI of RFC 3986 (RFC 7553
+  section 4.4): not empty, a scheme and a colon at its start, and the characters of RFC 3986
+  section 2 alone, with `%` and two hex digits for any other byte. The plan checked only that the
+  target is not empty. Review found that it then took any bytes, and section 4.4 asks for a URI.
+  The check stops at the scheme and the characters. It does not parse the rest of the grammar of
+  RFC 3986, such as where a bracket stands, because the client that uses the URI parses it, and
+  the check is there for the mistakes a zone file makes: no scheme, and a space.
 - **DHCID.** The data in base64, as one word or several (RFC 4701 section 3.2). The server never
   looks inside: a DHCP server writes it and reads it back, and section 3.1 tells a DNS server to
   treat it as opaque. So data of any length reads. The first plan refused fewer than three octets,
@@ -353,7 +359,11 @@ dropped the same way.
       a refusal names the rule. The vectors of RFC 9460 Appendix D read from their text into their
       bytes, and the failures of Appendix D.3 are refused. RFC 9460 stays `partial`: the additional
       section and the AliasMode rule are tasks below.
-- [ ] URI, which joins `opaque_when_unread`.
+- [x] URI, which joins `opaque_when_unread`. `Uri` in `catalog.rs`. The target fills the rest of
+      the data with no length byte, so it can pass 255 octets. The text reader takes it quoted, as
+      RFC 7553 section 4.4 writes it, or bare beyond the RFC, as it takes the value of CAA. The
+      shared check refuses, in both forms, a target that is empty, has no scheme, or holds a byte
+      that RFC 3986 does not. RFC 7553 reads `done`.
 - [ ] The refusals of ADR-066: the meta types, OPT and the five signer types, in both forms.
 - [ ] The alias check of RFC 2181 section 10.3 across the zones of a set, and the AliasMode rule.
 - [ ] The additional section for SVCB and HTTPS targets: their addresses, their records of the same
@@ -365,7 +375,7 @@ dropped the same way.
       `from_text` to a round trip through the wire form.
 - [ ] `manual/zones.md`: the types and the generic form, held by its test to the two lists.
 - [ ] `docs/00-project/03-rfc-index.md`:
-      RFC 7553 and RFC 9460.
+      RFC 9460.
       `manual/rfcs.md` gets the same change for the operator.
 
 ## Testing

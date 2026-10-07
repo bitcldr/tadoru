@@ -160,6 +160,7 @@ fn recased(rdata: &RData<'_>, case: fn(&u8) -> u8) -> Option<RData<'static>> {
         | RData::Tlsa(_)
         | RData::Sshfp(_)
         | RData::Svcb(_)
-        | RData::Https(_) => rdata.clone().into_owned(),
+        | RData::Https(_)
+        | RData::Uri(_) => rdata.clone().into_owned(),
     })
 }

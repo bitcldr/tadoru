@@ -187,6 +187,7 @@ fn restore_record(record: &mut Record<'static>, asked: &Name<'_>) {
         | RData::Sshfp(_)
         | RData::Svcb(_)
         | RData::Https(_)
+        | RData::Uri(_)
         | RData::Unknown(_) => {}
     }
 }

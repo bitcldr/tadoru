@@ -824,3 +824,105 @@ impl fmt::Display for Sshfp<'_> {
         Ok(())
     }
 }
+
+/// The data of a URI record ([RFC 7553](https://datatracker.ietf.org/doc/html/rfc7553) section
+/// 4): a URI where a service runs, with the priority and the weight of SRV.
+///
+/// The target fills the rest of the data, with no length byte, so it can pass 255 octets. Any
+/// target reads from the wire. A zone holds it to the rules of section 4.4 through
+/// [`Uri::rule_broken`].
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub struct Uri<'a> {
+    priority: u16,
+    weight: u16,
+    target: Cow<'a, [u8]>,
+}
+
+impl<'a> Uri<'a> {
+    pub fn new(priority: u16, weight: u16, target: impl Into<Cow<'a, [u8]>>) -> Self {
+        Self {
+            priority,
+            weight,
+            target: target.into(),
+        }
+    }
+
+    /// A client tries the lowest priority first (RFC 7553 section 4.2).
+    pub fn priority(&self) -> u16 {
+        self.priority
+    }
+
+    /// Among the targets of one priority, a client picks by weight (RFC 7553 section 4.3).
+    pub fn weight(&self) -> u16 {
+        self.weight
+    }
+
+    /// The URI, as the octets of RFC 3986 without the quotes of the text form.
+    pub fn target(&self) -> &[u8] {
+        &self.target
+    }
+
+    /// Which rule of RFC 7553 section 4.4 the record breaks, or `None`. The target is a URI of RFC
+    /// 3986: not empty, a scheme and a colon at its start (section 3.1), and only the characters
+    /// of section 2, with `%` and two hex digits for any other byte.
+    pub fn rule_broken(&self) -> Option<&'static str> {
+        if self.target.is_empty() {
+            return Some("a URI is not empty");
+        }
+        let scheme = self.target.iter().position(|&byte| byte == b':');
+        let schemed = scheme.is_some_and(|end| {
+            let (first, rest) = self.target.split_at(1);
+            end > 0
+                && first[0].is_ascii_alphabetic()
+                && rest[..end - 1]
+                    .iter()
+                    .all(|&byte| byte.is_ascii_alphanumeric() || b"+-.".contains(&byte))
+        });
+        if !schemed {
+            return Some("a URI starts with a scheme and a colon");
+        }
+        let allowed =
+            |byte: u8| byte.is_ascii_alphanumeric() || b"-._~:/?#[]@!$&'()*+,;=".contains(&byte);
+        let mut at = 0;
+        while let Some(&byte) = self.target.get(at) {
+            let escaped = byte == b'%'
+                && self
+                    .target
+                    .get(at + 1..at + 3)
+                    .is_some_and(|digits| digits.iter().all(u8::is_ascii_hexdigit));
+            match (allowed(byte), escaped) {
+                (true, _) => at += 1,
+                (false, true) => at += 3,
+                (false, false) => {
+                    return Some(
+                        "a URI holds the characters of RFC 3986 alone, and % with two hex digits for any other byte",
+                    );
+                }
+            }
+        }
+        None
+    }
+
+    /// Take ownership, so the target can outlive the packet it was read from.
+    pub fn into_owned(self) -> Uri<'static> {
+        Uri {
+            target: Cow::Owned(self.target.into_owned()),
+            ..self
+        }
+    }
+
+    pub(crate) fn write(&self, out: &mut Vec<u8>) {
+        out.extend_from_slice(&self.priority.to_be_bytes());
+        out.extend_from_slice(&self.weight.to_be_bytes());
+        out.extend_from_slice(&self.target);
+    }
+}
+
+/// The master file form of RFC 7553 section 4.4: the priority, the weight, and the target in
+/// quotes.
+impl fmt::Display for Uri<'_> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "{} {} ", self.priority, self.weight)?;
+        crate::rdata::write_quoted(f, &self.target)
+    }
+}
