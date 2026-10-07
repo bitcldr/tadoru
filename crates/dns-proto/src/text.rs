@@ -1063,6 +1063,115 @@ mod tests {
         }
     }
 
+    /// One record of each type that a zone holds, in its text form: the type, a label for the seed
+    /// file, and the text. The seeds of the fuzz targets `rdata_parse` and `rdata_text` come from
+    /// here, the wire form of each for the first and the text for the second.
+    const SAMPLES: [(RecordType, &str, &str); 23] = [
+        (RecordType::A, "a", "192.0.2.1"),
+        (RecordType::AAAA, "aaaa", "2001:db8::1"),
+        (RecordType::NS, "ns", "ns.example.test."),
+        (RecordType::CNAME, "cname", "www.example.test."),
+        (RecordType::PTR, "ptr", "host.example.test."),
+        (
+            RecordType::SOA,
+            "soa",
+            "ns.example.test. admin.example.test. 1 3600 600 604800 300",
+        ),
+        (RecordType::TXT, "txt", r#""v=spf1 -all" "a \"b\" c""#),
+        (RecordType::MX, "mx", "10 mail.example.test."),
+        (RecordType::SRV, "srv", "0 5 5060 sip.example.test."),
+        (RecordType::DNAME, "dname", "example.net."),
+        (
+            RecordType::DS,
+            "ds",
+            "60485 8 2 D4B7D520E7BB5F0F67674A0CCEB1E3E0614B93C4F9E99B8383F6A1E4469DA50A",
+        ),
+        (
+            RecordType::DHCID,
+            "dhcid",
+            "AAIBY2/AuCccgoJbsaxcQc9TUapptP69lOjxfNuVAA2kjEA=",
+        ),
+        (RecordType::HINFO, "hinfo", r#""ARM" "Linux 6.1""#),
+        (
+            RecordType::RP,
+            "rp",
+            "admin.example.test. info.example.test.",
+        ),
+        (
+            RecordType::NAPTR,
+            "naptr",
+            r#"100 10 "S" "SIP+D2U" "" _sip._udp.example.test."#,
+        ),
+        (
+            RecordType::APL,
+            "apl",
+            "1:192.168.32.0/21 !1:192.168.38.0/28",
+        ),
+        (
+            RecordType::CAA,
+            "caa",
+            r#"0 issue "ca.example.net; account=230123""#,
+        ),
+        (
+            RecordType::TLSA,
+            "tlsa",
+            "3 1 1 DD6D23ED338B24A325764C9639D762089DC276A9E83FEF2D74E9042BCADA9A77",
+        ),
+        (
+            RecordType::SSHFP,
+            "sshfp",
+            "4 2 9D3E11F6B4E8D2A9C1C4F6A7B0E3D5C218A9B6E4F2C7D3A1B5E9F0C8D6A4B2E1",
+        ),
+        (
+            RecordType::SVCB,
+            "svcb",
+            r#"1 svc.example.test. alpn="h2,h3" port=8443 ipv4hint=192.0.2.1 dohpath="/q{?dns}""#,
+        ),
+        (
+            RecordType::HTTPS,
+            "https",
+            "1 . alpn=h2 no-default-alpn ech=AQID key65000=a",
+        ),
+        (
+            RecordType::URI,
+            "uri",
+            r#"10 1 "https://www.example.test/""#,
+        ),
+        (RecordType::new(65000), "generic", r"\# 4 0A000001"),
+    ];
+
+    /// The seeds of `rdata_parse` and `rdata_text`, one per sample, and each sample reads.
+    #[test]
+    fn seeds_for_the_rdata_targets() {
+        let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("fuzz/seeds");
+        let write = std::env::var_os("TADORU_WRITE_FUZZ_SEEDS").is_some();
+        for (rtype, label, text) in SAMPLES {
+            let rdata = RData::from_text(rtype, &words(text), &origin())
+                .unwrap_or_else(|error| panic!("{label}: {error}"));
+            let mut wire = Vec::new();
+            rdata.write(&mut wire);
+            // Two bytes of type, a range from 0 over the whole payload, then the payload.
+            let mut parse_seed = rtype.value().to_be_bytes().to_vec();
+            parse_seed.extend([0, u8::try_from(wire.len()).unwrap()]);
+            parse_seed.extend(&wire);
+            let mut text_seed = rtype.value().to_be_bytes().to_vec();
+            text_seed.extend(text.as_bytes());
+            for (target, bytes) in [("rdata_parse", parse_seed), ("rdata_text", text_seed)] {
+                let path = root.join(target).join(format!("catalog_{label}"));
+                if write {
+                    std::fs::create_dir_all(root.join(target)).unwrap();
+                    std::fs::write(&path, &bytes).unwrap();
+                }
+                assert_eq!(
+                    std::fs::read(&path).unwrap_or_default(),
+                    bytes,
+                    "{} is stale: TADORU_WRITE_FUZZ_SEEDS=1 cargo test -p dns-proto seeds",
+                    path.display()
+                );
+            }
+        }
+    }
+
     /// A URI reads its target quoted or bare, of any length the record holds, and refuses an empty
     /// one in both forms (RFC 7553 section 4.4).
     #[test]

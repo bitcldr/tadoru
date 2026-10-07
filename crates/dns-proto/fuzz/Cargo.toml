@@ -92,3 +92,10 @@ path = "fuzz_targets/svcb_parse.rs"
 test = false
 doc = false
 bench = false
+
+[[bin]]
+name = "rdata_text"
+path = "fuzz_targets/rdata_text.rs"
+test = false
+doc = false
+bench = false
