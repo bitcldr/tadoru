@@ -218,7 +218,10 @@ second writer is a second place that must agree with the reader.
 
 `Word` is a word of the master file: its bytes and whether it was quoted. It is a small public type
 of `dns-proto`, in `dns_proto::text`, because `dns-proto` cannot depend on `zone`. The tokenizer of
-`zone` produces it. The quoting matters to TXT, HINFO, NAPTR, CAA and URI. `TextError` names what
+`zone` produces it. A bare `key=` with a quoted value right after it, such as `alpn="h3,h2"`, is one
+paired word, because RFC 9460 Appendix A writes a parameter of SVCB and HTTPS that way. The
+tokenizer cuts one only where the entry so far has the type SVCB or HTTPS, and refuses the quote
+anywhere else as two words with no space between them, as it did before. The quoting matters to TXT, HINFO, NAPTR, CAA and URI. `TextError` names what
 is wrong without a line number, and `zone` adds the line, as it does for `Name::from_text` today.
 
 `from_text` reads the generic form first: a first word `\#` sends the rest to the wire reader of the
@@ -323,6 +326,11 @@ dropped the same way.
       through `RData::parse_as_type`, which keeps the error of the field. The pipeline test sends a
       record out of shape of each of those types and of HTTPS, beside one that reads, and the
       client gets both.
+- [x] The tokenizer of `zone` cuts a bare `key=` and the quoted value right after it into one
+      paired word, `Word::new_paired`, where the entry so far has the type SVCB or HTTPS.
+      Anywhere else the quote is refused where and as it was before, as two words with no space
+      between them. `RData::from_text` refuses a paired word for every type until SVCB and HTTPS
+      take it.
 - [ ] SVCB and HTTPS as variants of `RData`, with the text pair and the checks of RFC 9460 sections
       2.2 and 8. `crates/pipeline/src/designation.rs` builds `RData::Svcb` in place of
       `UnknownRdata::new(RecordType::SVCB, ..)`, which returns `None` for a typed type. SVCB and

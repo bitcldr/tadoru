@@ -258,6 +258,7 @@ impl From<TextError> for Problem {
             TextError::BadBase64 { word } => Self::BadBase64 { word },
             TextError::BreaksRule { rtype, rule } => Self::BreaksRule { rtype, rule },
             TextError::BadAplItem { word } => Self::BadAplItem { word },
+            TextError::PairedWord => Self::JoinedWords,
         }
     }
 }
@@ -385,9 +386,7 @@ pub fn read(text: &str, apex: &Name<'_>) -> Result<Vec<Record<'static>>, Refused
         let (word, rest) = rest
             .split_first()
             .ok_or_else(|| refuse(Problem::NothingAfterTheOwner))?;
-        if word.quoted() {
-            return Err(refuse(Problem::QuotedWord));
-        }
+        plain(word, line)?;
         let rtype = RecordType::parse(word.text()).ok_or_else(|| {
             refuse(Problem::UnknownType {
                 word: word.text().to_owned(),
@@ -413,6 +412,43 @@ pub fn read(text: &str, apex: &Name<'_>) -> Result<Vec<Record<'static>>, Refused
     Ok(records)
 }
 
+/// Whether the next word of `entry`, the entry the tokenizer is cutting, stands after the type
+/// SVCB or HTTPS: the one place that takes a key and a quoted value as one word (RFC 9460
+/// Appendix A).
+///
+/// The type is the first word after the owner that is no lifetime and no class, as the reader of
+/// the entry finds it. A directive has no type, and neither has an entry that has not started.
+fn takes_paired(entry: Option<&Entry>) -> bool {
+    let Some(entry) = entry else {
+        return false;
+    };
+    let first = entry.words.first();
+    if !entry.indented && first.is_some_and(|word| word.text().starts_with('$')) {
+        return false;
+    }
+    let owner = usize::from(!entry.indented);
+    let before = entry.words.get(owner..).unwrap_or_default();
+    // One lifetime at most, then any class words, as the loop of the entry reads them.
+    let mut lifetime = false;
+    let rtype = before.iter().find(|word| {
+        if word.quoted() {
+            return true;
+        }
+        if !lifetime && word.text().bytes().all(|byte| byte.is_ascii_digit()) {
+            lifetime = true;
+            return false;
+        }
+        !is_class(word.text())
+    });
+    rtype.is_some_and(|word| {
+        !word.quoted()
+            && matches!(
+                RecordType::parse(word.text()),
+                Some(RecordType::SVCB | RecordType::HTTPS)
+            )
+    })
+}
+
 /// True for a word that names a class, which is what tells a class from a type.
 ///
 /// `CLASS1` is the numbered form (RFC 3597 section 5). Every class word is refused except IN,
@@ -432,15 +468,14 @@ fn is_class(text: &str) -> bool {
     }
 }
 
-/// The text of a word that must not be quoted.
+/// The text of a word that must not be quoted, nor be a key and a quoted value.
 fn plain(word: &Word, line: usize) -> Result<&str, Refused> {
-    match word.quoted() {
-        true => Err(Refused {
-            line,
-            problem: Problem::QuotedWord,
-        }),
-        false => Ok(word.text()),
-    }
+    let problem = match (word.quoted(), word.paired()) {
+        (true, _) => Problem::QuotedWord,
+        (_, true) => Problem::JoinedWords,
+        (false, false) => return Ok(word.text()),
+    };
+    Err(Refused { line, problem })
 }
 
 /// One lifetime, in seconds.
@@ -538,13 +573,30 @@ impl<'a> Cut<'a> {
                 }
                 b'"' => {
                     let (bytes, next) = quoted(self.raw, self.pos, self.line)?;
-                    push_word(&mut self.current, self.line, self.indented, bytes, true)?;
+                    let word = word_of(bytes, self.line, |text| Word::new(text, true))?;
+                    push_word(&mut self.current, self.line, self.indented, word)?;
                     self.pos = next;
                     separated(self.raw, self.pos, self.line)?;
                 }
                 _ => {
-                    let (bytes, next) = bare(self.raw, self.pos, self.line)?;
-                    push_word(&mut self.current, self.line, self.indented, bytes, false)?;
+                    let (mut bytes, mut next) = bare(self.raw, self.pos, self.line)?;
+                    // A bare `key=` and a quoted value right after it are one word, the way RFC
+                    // 9460 Appendix A writes a parameter of SVCB and HTTPS: `alpn="h3,h2"`.
+                    // Anywhere else the quote is a second word with no space before it, which
+                    // `separated` refuses below.
+                    let paired = ends_in_equals(&bytes)
+                        && self.raw.get(next) == Some(&b'"')
+                        && takes_paired(self.current.as_ref());
+                    if paired {
+                        let (value, after) = quoted(self.raw, next, self.line)?;
+                        bytes.extend_from_slice(&value);
+                        next = after;
+                    }
+                    let word = word_of(bytes, self.line, |text| match paired {
+                        true => Word::new_paired(text),
+                        false => Word::new(text, false),
+                    })?;
+                    push_word(&mut self.current, self.line, self.indented, word)?;
                     self.pos = next;
                     separated(self.raw, self.pos, self.line)?;
                 }
@@ -561,18 +613,39 @@ impl<'a> Cut<'a> {
     }
 }
 
+/// The bytes of a word as text, which `make` turns into the word.
+fn word_of(
+    bytes: Vec<u8>,
+    line: usize,
+    make: impl FnOnce(String) -> Word,
+) -> Result<Word, Refused> {
+    String::from_utf8(bytes).map(make).map_err(|_| Refused {
+        line,
+        problem: Problem::NotText,
+    })
+}
+
+/// Whether a bare word ends in an `=` that no backslash escapes: an even count of backslashes
+/// stands before it, each pair of them one escaped backslash.
+fn ends_in_equals(bytes: &[u8]) -> bool {
+    let Some((b'=', before)) = bytes.split_last() else {
+        return false;
+    };
+    let escapes = before
+        .iter()
+        .rev()
+        .take_while(|&&byte| byte == b'\\')
+        .count();
+    escapes % 2 == 0
+}
+
 /// Add one word to the entry being built, starting the entry where there is none.
 fn push_word(
     current: &mut Option<Entry>,
     line: usize,
     indented: bool,
-    bytes: Vec<u8>,
-    quoted: bool,
+    word: Word,
 ) -> Result<(), Refused> {
-    let text = String::from_utf8(bytes).map_err(|_| Refused {
-        line,
-        problem: Problem::NotText,
-    })?;
     let entry = current.get_or_insert_with(|| Entry {
         line,
         indented,
@@ -584,7 +657,7 @@ fn push_word(
             problem: Problem::TooManyWords { limit: MAX_WORDS },
         });
     }
-    entry.words.push(Word::new(text, quoted));
+    entry.words.push(word);
     Ok(())
 }
 
@@ -1146,6 +1219,80 @@ mod tests {
                 .expect("a soa with no space inside its parentheses")
                 .len(),
             1
+        );
+    }
+
+    /// A bare `key=` and a quoted value right after it are one word, the form of a parameter of
+    /// SVCB and HTTPS (RFC 9460 Appendix A). Its escapes stay as written, as in any word.
+    #[test]
+    fn a_key_and_a_quoted_value_are_one_paired_word() {
+        let mut cut = Cut::new("@ IN SVCB 1 . alpn=\"h3,h2\" key65000=\"a\\\"b c\" port=53\n");
+        let entry = cut.next_entry().unwrap().unwrap();
+        let words: Vec<(&str, bool, bool)> = entry
+            .words
+            .iter()
+            .map(|word| (word.text(), word.quoted(), word.paired()))
+            .collect();
+        assert_eq!(
+            words[5..],
+            [
+                ("alpn=h3,h2", false, true),
+                ("key65000=a\\\"b c", false, true),
+                ("port=53", false, false),
+            ]
+        );
+    }
+
+    /// No record this build holds takes a paired word, and neither does the owner, the class or
+    /// the type. Each refuses it as two words with no space between them, as before it was one.
+    #[test]
+    fn a_paired_word_outside_a_service_binding_is_refused_as_joined() {
+        for line in [
+            "note IN TXT a=\"b\"",
+            "note IN TXT \"x\" a=\"b c\"",
+            "a=\"b\" IN A 192.168.1.10",
+            "host IN A=\"x\" 192.168.1.10",
+            "host 300=\"x\" IN A 192.168.1.10",
+            "host IN CAA 0 issue=\"ca.example.net\"",
+            "svcb IN A=\"x\" 192.168.1.10",
+            "host 300 NSEC a=\"b\"",
+            "host BOGUS SVCB a=\"b\"",
+            "host \"SVCB\" a=\"b\"",
+            "host 300 400 SVCB a=\"b\"",
+        ] {
+            assert_eq!(refusal(line).problem, Problem::JoinedWords, "{line}");
+        }
+        // The same before any other problem of the entry: no lifetime, no owner, a directive, and a
+        // broken quote after it, on the line of the word.
+        assert_eq!(
+            refusal("note IN TXT a=\"b\" \"unterminated").problem,
+            Problem::JoinedWords
+        );
+        assert_eq!(
+            refusal("note IN TXT a=\"unterminated").problem,
+            Problem::JoinedWords
+        );
+        let refused = records("$TTL 300\nnote IN TXT (\n a=\"b\"\n)\n").expect_err("joined");
+        assert_eq!((refused.line, refused.problem), (3, Problem::JoinedWords));
+        for file in [
+            "host 300=\"x\" IN A 192.168.1.10\n",
+            "host IN=\"x\" A 192.168.1.10\n",
+            "  a=\"b\" IN A 192.168.1.10\n",
+            "$TTL=\"300\"\n",
+            "$ORIGIN SVCB a=\"b\"\n",
+        ] {
+            let refused = records(file).expect_err(file);
+            assert_eq!(refused.problem, Problem::JoinedWords, "{file}");
+        }
+        // An `=` that a backslash escapes ends no key, so the quote after it still joins two words,
+        // in the data of SVCB too. An escaped backslash before the `=` leaves the `=` bare.
+        let mut cut = Cut::new("@ SVCB 1 . a\\=\"b\"\n");
+        assert_eq!(cut.next_entry().unwrap_err().problem, Problem::JoinedWords);
+        let mut cut = Cut::new("@ SVCB 1 . a\\\\=\"b\"\n");
+        let entry = cut.next_entry().unwrap().unwrap();
+        assert!(
+            entry.words[4].paired(),
+            "an escaped backslash leaves the = bare"
         );
     }
 
