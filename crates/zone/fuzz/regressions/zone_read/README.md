@@ -9,3 +9,5 @@ bug cannot come back quietly between fuzz runs (`AGENTS.md`).
   target counted a wildcard only in the first label.
 - `ns-below-a-dname-at-the-apex`: an NS target below a DNAME at the apex. The zone reads alone, and
   a set of one refuses the target. The target took that refusal for a crash.
+- `aname-owner-above-a-cut`: a wildcard name that holds an ANAME alone, above a cut. The zone left
+  the owner out of its names, so the owner answered NXDOMAIN while a cut stood below it.

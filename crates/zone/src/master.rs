@@ -164,6 +164,10 @@ pub enum Problem {
     GenericLength { declared: usize, found: usize },
     /// The generic form of a type, holding bytes that are not a record of that type.
     NotItsType { rtype: RecordType, problem: String },
+    /// An ANAME written in the generic form. ANAME has no type number, so `\#` cannot hold it.
+    AnameGeneric,
+    /// An ANAME with no target, or with more than the one name it holds.
+    AnameWords,
     /// More records than one zone of this build holds. Refused here, at the line that passes
     /// the limit, so a file of any size cannot grow the records in memory first.
     TooManyRecords { limit: usize },
@@ -265,6 +269,12 @@ impl core::fmt::Display for Problem {
             Self::NotItsType { rtype, problem } => {
                 write!(out, "the generic form holds no {rtype} record: {problem}")
             }
+            Self::AnameGeneric => write!(
+                out,
+                "an ANAME record has no type number, so the generic form cannot hold it. Write the \
+                 target as a name"
+            ),
+            Self::AnameWords => write!(out, "an ANAME record holds one name, its target"),
             Self::TooManyRecords { limit } => {
                 write!(out, "the file passes the {limit} records one zone holds")
             }
@@ -329,11 +339,18 @@ struct Entry {
     words: Vec<Word>,
 }
 
+/// What a master file holds: its records, and its ANAME records apart from them.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct File {
+    pub records: Vec<Record<'static>>,
+    pub anames: Vec<crate::Aname>,
+}
+
 /// Read a master file into records.
 ///
 /// `apex` is the zone's own name, which is the origin every relative name is read against
 /// until a `$ORIGIN` line changes it.
-pub fn read(text: &str, apex: &Name<'_>) -> Result<Vec<Record<'static>>, Refused> {
+pub fn read(text: &str, apex: &Name<'_>) -> Result<File, Refused> {
     let mut origin = apex.clone().into_owned();
     let mut every_ttl: Option<Ttl> = None;
     // The last lifetime a record stated for itself, which a record with none inherits when no
@@ -341,6 +358,7 @@ pub fn read(text: &str, apex: &Name<'_>) -> Result<Vec<Record<'static>>, Refused
     let mut last_ttl: Option<Ttl> = None;
     let mut owner: Option<Name<'static>> = None;
     let mut records = Vec::new();
+    let mut anames: Vec<crate::Aname> = Vec::new();
 
     let mut cut = Cut::new(text);
     while let Some(entry) = cut.next_entry()? {
@@ -434,6 +452,28 @@ pub fn read(text: &str, apex: &Name<'_>) -> Result<Vec<Record<'static>>, Refused
             .split_first()
             .ok_or_else(|| refuse(Problem::NothingAfterTheOwner))?;
         plain(word, line)?;
+        // ANAME has no type number (ADR-068), so its word names it here rather than a type. Its
+        // data is one name, the target, and the generic form of RFC 3597 has no number to write.
+        if word.text().eq_ignore_ascii_case("ANAME") {
+            let target = match rest {
+                [first, ..] if !first.quoted() && first.text() == r"\#" => {
+                    return Err(refuse(Problem::AnameGeneric));
+                }
+                [target] => name_of(target, &origin, line)?,
+                _ => return Err(refuse(Problem::AnameWords)),
+            };
+            if records.len() + anames.len() >= crate::MAX_RECORDS {
+                return Err(refuse(Problem::TooManyRecords {
+                    limit: crate::MAX_RECORDS,
+                }));
+            }
+            anames.push(crate::Aname {
+                owner: at,
+                ttl,
+                target,
+            });
+            continue;
+        }
         let rtype = RecordType::parse(word.text()).ok_or_else(|| {
             refuse(Problem::UnknownType {
                 word: word.text().to_owned(),
@@ -458,7 +498,7 @@ pub fn read(text: &str, apex: &Name<'_>) -> Result<Vec<Record<'static>>, Refused
         // The limit stops the reader here, at the line that passes it, rather than after the
         // whole file is records in memory. A file of any size then costs the text and one
         // entry, which is what review asked for.
-        if records.len() >= crate::MAX_RECORDS {
+        if records.len() + anames.len() >= crate::MAX_RECORDS {
             return Err(refuse(Problem::TooManyRecords {
                 limit: crate::MAX_RECORDS,
             }));
@@ -466,7 +506,7 @@ pub fn read(text: &str, apex: &Name<'_>) -> Result<Vec<Record<'static>>, Refused
         records.push(Record::new(at, Class::IN, ttl, rdata));
     }
 
-    Ok(records)
+    Ok(File { records, anames })
 }
 
 /// Whether the next word of `entry`, the entry the tokenizer is cutting, stands after the type
@@ -819,7 +859,7 @@ mod tests {
     }
 
     fn records(text: &str) -> Result<Vec<Record<'static>>, Refused> {
-        read(text, &name("home.arpa"))
+        read(text, &name("home.arpa")).map(|file| file.records)
     }
 
     /// The one record of a file, so a test says what it reads and nothing else.
@@ -833,6 +873,47 @@ mod tests {
 
     fn refusal(text: &str) -> Refused {
         records(&format!("$TTL 300\n{text}\n")).expect_err("a refusal")
+    }
+
+    /// An ANAME reads apart from the records, with its owner, its lifetime and a target read
+    /// against the origin. The type word reads in any case, as every type word does.
+    #[test]
+    fn an_aname_reads_apart_from_the_records() {
+        let file = read(
+            "$TTL 300\n@ IN ANAME lb.example.net.\nwww 60 aname web\nnas IN A 192.168.1.10\n",
+            &name("home.arpa"),
+        )
+        .expect("a file with ANAME records");
+        assert_eq!(file.records.len(), 1);
+        assert_eq!(
+            file.anames,
+            vec![
+                crate::Aname {
+                    owner: name("home.arpa"),
+                    ttl: Ttl::new(300).expect("a lifetime"),
+                    target: name("lb.example.net"),
+                },
+                crate::Aname {
+                    owner: name("www.home.arpa"),
+                    ttl: Ttl::new(60).expect("a lifetime"),
+                    target: name("web.home.arpa"),
+                },
+            ]
+        );
+    }
+
+    /// ANAME has no type number, so the generic form cannot hold it. An ANAME with no target or
+    /// with two is refused, and so is a target that is not a name.
+    #[test]
+    fn an_aname_that_is_not_one_name_is_refused() {
+        assert_eq!(
+            refusal(r"@ IN ANAME \# 4 C0A8010A").problem,
+            Problem::AnameGeneric
+        );
+        for text in ["@ IN ANAME", "@ IN ANAME lb.example.net. lb2.example.net."] {
+            assert_eq!(refusal(text).problem, Problem::AnameWords, "{text}");
+        }
+        assert_eq!(refusal(r#"@ IN ANAME "a b""#).line, 2);
     }
 
     /// A type this build holds reads from the generic form of RFC 3597 as well, and is that type

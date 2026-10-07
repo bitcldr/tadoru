@@ -103,8 +103,9 @@ those few seconds.
 ### The zone holds the targets, and the query path holds the result
 
 `Zone` keeps ANAME records in a map of their own, by owner key. They are not in `names`, so the
-lookup never answers one. The owner is a name of the zone. It is in `names` with its other records, or
-in a set of owners that hold an ANAME alone. The lookup reads that set as names that exist.
+lookup never answers one. The owner is a name of the zone. It is in `names` with its other records.
+An owner that holds an ANAME alone is in `empty`, the names that hold no record, so the lookup reads
+it as a name that exists.
 
 `Found` gains one answer:
 
@@ -139,6 +140,27 @@ pub struct FlatSet {
 
 `OwnerKey` is the id of the zone and the key of the owner, so two zones never share a set. A query
 reads the map once and never waits.
+
+### Where each rule is checked
+
+The master file reader returns the ANAME records apart from the records, in `master::File`. An ANAME
+has no type number, so no `Record` can hold it. `Zone::compile` groups them by owner into the ANAME
+map. It refuses an owner beside an A, AAAA or CNAME record, at or below a cut, below a DNAME owner,
+or with a ninth target. A name that holds an ANAME alone goes into `empty`, with each name above it
+that holds nothing. So it counts toward `MAX_NAMES`, and it answers NODATA until `Found::Flattened`
+answers its addresses.
+
+`Zones::new` refuses a target that leads to an ANAME owner, and more than 1,000 owners in all zones.
+It follows the chain from each target through the zones of the set, one CNAME or DNAME step at a
+time. `Zone::check_targets` runs the same walk in one zone, for `tadoru config validate`. A deeper
+zone of the set can answer for an owner. That owner is never flattened, so neither check reads its
+targets.
+
+The rule of the route needs `server.toml`, so `config::cross_file` holds it. `Zones::exit` gives the
+name where the chain from a target leaves the zones of the set: a name of no zone, or one at or below
+a cut. A server with forwarders or recursion has a route for every such name. Without them, a
+`[[forward]]` that covers the name is the only route, and a target with no route is refused. The two
+rules of `query_from` wait for that setting (`08-zone-defaults.md`).
 
 ### The flattening task
 
@@ -214,10 +236,12 @@ its refusal with a design of its own. `10-zone-replication/00-phase.md` and
 
 ## Tasks
 
-- [ ] `ANAME` in the master file reader, with the refusals of the spec. A target never leads to an
-      ANAME owner, and the generic form of the type is refused.
-- [ ] The ANAME map and the set of ANAME-only owners in `Zone`, and `Found::Flattened`. The owners
-      feed `empty` and `MAX_NAMES`, as the owners of cuts do.
+- [x] `ANAME` in the master file reader and the ANAME map in `Zone`, with the refusals of the spec.
+      The owners feed `empty` and `MAX_NAMES`, as the owners of cuts do. A target never leads to an
+      ANAME owner, a target with no route is refused, and the generic form of the type is refused.
+- [ ] The two refusals of `query_from`: a target in a narrower zone, and a target behind a forward
+      for a public owner (needs `query_from` from `08-zone-defaults.md`).
+- [ ] `Found::Flattened`: an A, AAAA or ANY question at an ANAME owner, a wildcard owner included.
 - [ ] `LeadsTo::of` reads `Found::Flattened` through the addresses of `pipeline::Flattened`, so the
       rebinding check sees where an ANAME owner leads.
 - [ ] `pipeline::Flattened`, and the answers of the spec: A, AAAA, ANY, NODATA and SERVFAIL with
@@ -228,7 +252,8 @@ its refusal with a design of its own. `10-zone-replication/00-phase.md` and
 - [ ] The task follows a new revision: it keeps, starts and drops sets.
 - [ ] The two metrics and the warning.
 - [ ] The notes in `10-zone-replication/00-phase.md` and `11-dnssec-signing/00-phase.md`.
-- [ ] `manual/zones.md`: ANAME, what it answers, and that only this server reads it.
+- [ ] `manual/zones.md`: ANAME, what it answers, what is refused, and that only this server reads
+      it.
 
 ## Testing
 
