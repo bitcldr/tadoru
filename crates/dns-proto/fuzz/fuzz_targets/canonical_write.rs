@@ -157,6 +157,7 @@ fn recased(rdata: &RData<'_>, case: fn(&u8) -> u8) -> Option<RData<'static>> {
         | RData::Hinfo(_)
         | RData::Apl(_)
         | RData::Caa(_)
-        | RData::Tlsa(_) => rdata.clone().into_owned(),
+        | RData::Tlsa(_)
+        | RData::Sshfp(_) => rdata.clone().into_owned(),
     })
 }
