@@ -281,13 +281,19 @@ Set `forwarders`, set `resolution = "recurse"`, or add a `[[forward]]` for the n
 the forward must cover it. All your zones together hold at most 1,000 names with an ANAME.
 
 A name with an ANAME answers A, AAAA and ANY with SERVFAIL and Extended DNS Error 14, Not Ready,
-while it has no addresses yet. The server looks up the targets when the zone loads, and again before
-the addresses expire. Every other type answers from the records of the name. Not Ready that stays
-means a lookup fails: a target that does not exist, or one that does not resolve. Ask for the
-target yourself, through this server, to see why. A target outside your zones also needs a place
-for background work, which takes at most half of `max_concurrent_resolutions`. With that setting at
-1, no place is left, and such a name stays Not Ready. One failed target fails the whole name, because
-a part of its addresses would hide the failure.
+while it has no addresses yet. The server looks up the targets when the zone loads or the ANAME
+records of the name change, and again before the addresses expire. Every other type answers from the
+records of the name. Not Ready that stays means a lookup fails: a target that does not exist, or one
+that does not resolve. Ask for the target yourself, through this server, to see why. A target
+outside your zones also needs a place for background work, which takes at most half of
+`max_concurrent_resolutions`. With that setting at 1, no place is left, and such a name stays Not
+Ready. One failed target fails the whole name, because a part of its addresses would hide the
+failure.
+
+A change of the rebinding settings while the check is on also clears the addresses of every such
+name: `rebind_protection` turned on, another `rebind_allow`, `rebind_inside` or `rebind_nat64`, or
+another `rebind_protection` on a `[[forward]]`. Each name answers Not Ready until its next lookup.
+The lookups start at once, sixteen at a time.
 
 ## A `[[forward]]` the server will not take
 

@@ -9,8 +9,8 @@
 //! reads the last set.
 //!
 //! The task keeps one rule about revisions: every running lookup started from the owners of the
-//! revision that the task follows. A new revision ends every running lookup, and their owners
-//! start again at once.
+//! revision that the task follows. A new revision ends every running lookup, and every owner is
+//! looked up again at once, with its set kept until that lookup ends.
 
 use std::collections::HashMap;
 use std::collections::hash_map::Entry;
@@ -119,7 +119,7 @@ impl Task {
     /// Follow the owners of the revision in force. Under the revision that the task follows, this
     /// reads one number and returns.
     ///
-    /// A new revision ends every running lookup, and their owners are due again at once. Each of
+    /// A new revision ends every running lookup, and every owner is due again at once. Each of
     /// those lookups started from the owners of an older revision, so `finish` drops what it finds:
     /// ending it at once frees one of the lookups in flight for a lookup that counts. A new owner
     /// gets a slot in `Flattened` and is due at once. An owner whose ANAME records changed starts
@@ -150,6 +150,12 @@ impl Task {
                 false
             }
         });
+        // Every owner is due at once, and keeps its set until its lookup ends. A route of a target
+        // can differ under the new revision, and its reload can have dropped the set. A revision is
+        // an edit of the operator, so a lookup per owner is cheap.
+        for owner in self.owners.values_mut() {
+            owner.due = now;
+        }
         for (key, aname) in current {
             if let Entry::Vacant(vacant) = self.owners.entry(key) {
                 flattened.add(vacant.key().clone());
@@ -217,7 +223,7 @@ impl Task {
             return;
         }
         if let Some(owner) = self.owners.get_mut(&started.key) {
-            owner.settle(service, &started.key, outcome, now);
+            owner.settle(service, &started.key, started.revision, outcome, now);
         }
     }
 }
@@ -247,8 +253,16 @@ impl Owner {
         }
     }
 
-    /// Write what one lookup found, and set the time of the next one.
-    fn settle(&mut self, service: &DnsService, key: &OwnerKey, outcome: Outcome, now: Instant) {
+    /// Write what one lookup of `revision` found, and set the time of the next one. `Flattened`
+    /// refuses the write where a reload handed over another revision since.
+    fn settle(
+        &mut self,
+        service: &DnsService,
+        key: &OwnerKey,
+        revision: u64,
+        outcome: Outcome,
+        now: Instant,
+    ) {
         let flattened = service.flattened();
         match outcome {
             Outcome::Read { set, read_at } => {
@@ -257,9 +271,15 @@ impl Owner {
                 // From the read, as the lifetime of the set counts. A lookup that ends later than
                 // that starts the next one at once.
                 let left = set.expires().saturating_duration_since(read_at);
-                self.due = (read_at + wait_after_read(left)).max(now);
-                // The owner left the map while the lookup ran: the set stays out.
-                flattened.insert(key, set);
+                let due = (read_at + wait_after_read(left)).max(now);
+                // The owner left the map, or a reload handed over another revision, while the
+                // lookup ran: the set stays out. Its lifetime then says nothing of the set in the
+                // map, so the next lookup is due at once. The task follows the new revision first.
+                self.due = if flattened.insert(key, revision, set) {
+                    due
+                } else {
+                    now
+                };
             }
             Outcome::Failed => {
                 self.failures = self.failures.saturating_add(1);
@@ -270,7 +290,7 @@ impl Owner {
                     && !set.failed()
                     && now < set.stale_until()
                 {
-                    flattened.insert(key, FlatSet::clone(&set).with_failed(true));
+                    flattened.insert(key, revision, FlatSet::clone(&set).with_failed(true));
                 }
             }
             Outcome::Skipped => {
@@ -614,7 +634,13 @@ mod tests {
         let key = key("example.test");
         let owner = task.owners.get_mut(&key).unwrap();
         let failed_at = Instant::now();
-        owner.settle(&service, &key, Outcome::Failed, failed_at);
+        owner.settle(
+            &service,
+            &key,
+            service.revision(),
+            Outcome::Failed,
+            failed_at,
+        );
         assert_eq!(owner.failures, 1);
         assert!(owner.due >= failed_at + Duration::from_secs(30));
         let set = service.flattened().get(&key).unwrap();
@@ -627,15 +653,51 @@ mod tests {
             Instant::now(),
             Ttl::new(60).unwrap(),
         );
-        assert!(service.flattened().insert(&key, old.clone()));
-        owner.settle(&service, &key, Outcome::Failed, old.stale_until());
+        assert!(
+            service
+                .flattened()
+                .insert(&key, service.revision(), old.clone())
+        );
+        owner.settle(
+            &service,
+            &key,
+            service.revision(),
+            Outcome::Failed,
+            old.stale_until(),
+        );
         assert_eq!(service.flattened().get(&key).as_deref(), Some(&old));
         assert_eq!(old.ttl_at(old.stale_until()), None);
 
         service.flattened().remove(&key);
         service.flattened().add(key.clone());
-        owner.settle(&service, &key, Outcome::Failed, Instant::now());
+        owner.settle(
+            &service,
+            &key,
+            service.revision(),
+            Outcome::Failed,
+            Instant::now(),
+        );
         assert_eq!(service.flattened().get(&key), None);
+    }
+
+    /// A set that `Flattened` refused, because a reload handed over another revision while the
+    /// lookup ran, sets no timer: the next lookup is due at once.
+    #[test]
+    fn a_refused_set_makes_the_next_lookup_due_at_once() {
+        let service = serving("@ IN ANAME host.example.test.\nhost IN A 192.0.2.10\n", 30);
+        let key = key("example.test");
+        service.flattened().add(key.clone());
+        let now = Instant::now();
+        let mut owner = Owner::new(service.aname_owners().1[0].1.clone(), now);
+        let read = || Outcome::Read {
+            set: FlatSet::read(Vec::new(), Vec::new(), now, Ttl::new(300).unwrap()),
+            read_at: now,
+        };
+        owner.settle(&service, &key, service.revision() + 1, read(), now);
+        assert_eq!(owner.due, now);
+        assert_eq!(service.flattened().get(&key), None);
+        owner.settle(&service, &key, service.revision(), read(), now);
+        assert_eq!(owner.due, now + Duration::from_secs(270));
     }
 
     /// A skipped lookup waits a second, then two, and so on, and a lookup that read a set starts
@@ -647,17 +709,17 @@ mod tests {
         service.flattened().add(key.clone());
         let now = Instant::now();
         let mut owner = Owner::new(service.aname_owners().1[0].1.clone(), now);
-        owner.settle(&service, &key, Outcome::Skipped, now);
+        owner.settle(&service, &key, service.revision(), Outcome::Skipped, now);
         assert_eq!(owner.due, now + Duration::from_secs(1));
-        owner.settle(&service, &key, Outcome::Skipped, now);
+        owner.settle(&service, &key, service.revision(), Outcome::Skipped, now);
         assert_eq!(owner.due, now + Duration::from_secs(2));
         assert_eq!(owner.failures, 0, "a skip is no failure");
         let read = Outcome::Read {
             set: FlatSet::read(Vec::new(), Vec::new(), now, Ttl::new(30).unwrap()),
             read_at: now,
         };
-        owner.settle(&service, &key, read, now);
-        owner.settle(&service, &key, Outcome::Skipped, now);
+        owner.settle(&service, &key, service.revision(), read, now);
+        owner.settle(&service, &key, service.revision(), Outcome::Skipped, now);
         assert_eq!(owner.due, now + Duration::from_secs(1));
     }
 
@@ -698,6 +760,50 @@ mod tests {
         assert_eq!(service.flattened().get(&key("example.test")), None);
     }
 
+    /// A new revision makes every owner due at once, rather than at the time its last set gave. A
+    /// reload that keeps the sets keeps them until the lookup ends, and one where a rebinding
+    /// setting changed drops them.
+    #[tokio::test]
+    async fn a_new_revision_looks_every_owner_up_at_once() {
+        let service = serving(
+            "@ IN ANAME host.example.test.\nhost IN A 192.0.2.10\nhost IN AAAA ::1\n",
+            300,
+        );
+        let check = |on: bool| tadoru_core::Rebinding::new(on, Vec::new(), Vec::new(), Vec::new());
+        let mut task = Task::default();
+        turn(&service, &mut task).await;
+        let owner = key("example.test");
+        let due = task.owners[&owner].due;
+        assert!(due > Instant::now() + Duration::from_secs(60));
+
+        let settings = Settings {
+            rebinding: check(false),
+            ..service.settings()
+        };
+        service.reload(1, settings);
+        let now = Instant::now();
+        task.follow(&service, now);
+        assert_eq!(task.owners[&owner].due, now);
+        assert!(
+            service.flattened().get(&owner).is_some(),
+            "the check off keeps the set"
+        );
+        turn(&service, &mut task).await;
+        assert!(task.owners[&owner].due > Instant::now() + Duration::from_secs(60));
+
+        let settings = Settings {
+            rebinding: check(true),
+            ..service.settings()
+        };
+        service.reload(2, settings);
+        assert_eq!(service.flattened().get(&owner), None);
+        let now = Instant::now();
+        task.follow(&service, now);
+        assert_eq!(task.owners[&owner].due, now);
+        turn(&service, &mut task).await;
+        assert!(service.flattened().get(&owner).is_some());
+    }
+
     /// A revision that adds an owner starts its lookup, one that changes the targets of an owner
     /// starts it again with no set, and one that takes an owner away drops its slot.
     #[tokio::test]
@@ -722,7 +828,9 @@ mod tests {
         assert!(!task.owners.contains_key(&key("old.example.test")));
         let unused = FlatSet::read(Vec::new(), Vec::new(), Instant::now(), Ttl::ZERO);
         assert!(
-            !service.flattened().insert(&key("old.example.test"), unused),
+            !service
+                .flattened()
+                .insert(&key("old.example.test"), service.revision(), unused),
             "the slot of a gone owner is gone"
         );
         assert!(task.owners[&key("new.example.test")].due <= Instant::now());
@@ -750,9 +858,15 @@ mod tests {
             read_at,
         };
         let ended = read_at + Duration::from_secs(40);
-        owner.settle(&service, &key, read(), ended);
+        owner.settle(&service, &key, service.revision(), read(), ended);
         assert_eq!(owner.due, ended);
-        owner.settle(&service, &key, read(), read_at + Duration::from_secs(1));
+        owner.settle(
+            &service,
+            &key,
+            service.revision(),
+            read(),
+            read_at + Duration::from_secs(1),
+        );
         assert_eq!(owner.due, read_at + Duration::from_secs(27));
     }
 
@@ -827,7 +941,7 @@ mod tests {
         revise(&service, 2, "host 2 IN A 192.0.2.11\n", 2);
         let until = Instant::now() + Duration::from_secs(10);
         let unused = FlatSet::read(Vec::new(), Vec::new(), Instant::now(), Ttl::ZERO);
-        while service.flattened().insert(&owner, unused.clone()) {
+        while service.flattened().insert(&owner, 2, unused.clone()) {
             assert!(Instant::now() < until, "the slot of a gone owner stayed");
             tokio::time::sleep(Duration::from_millis(20)).await;
         }
