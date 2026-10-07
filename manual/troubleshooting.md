@@ -24,8 +24,8 @@ before the server sees the file.
 
 ## A file that is too large
 
-A configuration file holds 4 MiB at most, and the master file of a zone, `records.zone`, holds
-16 MiB. All the files of a configuration together hold 64 MiB. A file past its bound is refused, and
+A configuration file holds 4 MiB at most, and a master file of a zone, such as `records.zone`,
+holds 16 MiB. All the files of a configuration together hold 64 MiB. A file past its bound is refused, and
 the last good configuration keeps serving:
 
 ```
@@ -200,6 +200,36 @@ Your own zone does take over the rest of what this server answers for itself: th
 the private ranges, `test`, `invalid`, `home.arpa` and `local`. [Configuration](configuration.md)
 has the `local_zones` setting that sends the reverse names upstream instead, and
 [Local Zones](zones.md) lists what each of them answers until you write one.
+
+## An `$INCLUDE` that is refused
+
+An `$INCLUDE` line names a file of the zone's directory. A refusal names the file and the line of
+the `$INCLUDE`, and the last good configuration keeps serving:
+
+```
+tadoru config: ./data/config/zones/home/records.zone, line 6: iot.zone is not a file of the zone's directory
+```
+
+| The refusal says                          | What to change                                                       |
+| ----------------------------------------- | -------------------------------------------------------------------- |
+| `is not a file of this zone`              | Name a `*.zone` file of the zone's directory, in letters, digits, `-` and `_`, with no leading dot |
+| `is not a file of the zone's directory`   | Write the file beside `records.zone`, or correct the name            |
+| `is already open above this line`         | Remove the `$INCLUDE` that leads back to a file above it              |
+| `levels one zone nests`                   | Move the records of the deepest file into the file that includes it  |
+| `files one zone reads`                    | Join small files, or move a subtree into a zone of its own            |
+| `bytes of text one zone reads`            | Include a large file once, or move a subtree into a zone of its own   |
+| `takes a file and an origin`              | Remove the third value from the `$INCLUDE` line                       |
+
+A refusal on a line of an included file names that file, such as `zones/home/iot.zone, line 2`.
+
+A `*.zone` file that no `$INCLUDE` line reads is no refusal. The server serves the zone without it,
+and logs a warning:
+
+```
+zone home holds the file old.zone, and no $INCLUDE line reads it
+```
+
+Add an `$INCLUDE` line for the file, or delete the file.
 
 ## A record type that a zone file refuses
 
