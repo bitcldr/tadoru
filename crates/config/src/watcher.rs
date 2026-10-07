@@ -133,8 +133,8 @@ impl Reconciler {
     /// boundary would be an accident of timing, and a failure in one file would
     /// reject the other.
     ///
-    /// A zone is the exception, because a zone is two files and half of one is
-    /// refused. [`grouped`] says why.
+    /// A zone is the exception, because a zone is several files and half of one
+    /// is refused. [`grouped`] says why.
     pub fn reconcile(&self, now: i64) -> Result<Reconciled, CommandError> {
         let root = self.manager.roots().config.path.clone();
         let manager = Arc::clone(&self.manager);
@@ -255,11 +255,11 @@ struct Pass {
     stale: Vec<PathBuf>,
     /// Which commands are deletions, so a refused deletion can be told from a
     /// refused edit without guessing. A list per command, because one command
-    /// can delete a zone's two files together.
+    /// can delete the files of a zone together.
     deleted: std::collections::HashMap<CommandId, Vec<PathBuf>>,
     /// Every file each command touches, so the log can name it instead of only
     /// the command's id. A list per command, because [`grouped`] puts every
-    /// zone file of the pass into one command, not only one zone's two files.
+    /// zone file of the pass into one command, not only the files of one zone.
     paths: std::collections::HashMap<CommandId, Vec<PathBuf>>,
     /// Why nothing was judged, when nothing was.
     unjudged: Option<Unjudged>,
@@ -517,7 +517,7 @@ fn grouped(changes: Vec<Change>) -> Vec<Vec<Change>> {
     groups
 }
 
-/// Whether a path is one of the two files of a zone.
+/// Whether a path is a file of a zone.
 ///
 /// A path under `zones/` that is not a zone's file is not one: the write path refuses it, and
 /// grouping it with the zones would make their edit fail with it.

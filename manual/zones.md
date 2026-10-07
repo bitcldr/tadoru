@@ -526,15 +526,15 @@ name gives the zone its answer back.
 
 ## Checking a zone
 
-Read both files before the server does. The argument is the directory, because neither file
-means anything alone:
+Read the files of a zone before the server does. The argument is the directory, because no file
+of a zone means anything alone:
 
 ```bash
 tadoru config validate zones/home-arpa
 ```
 
-A zone with one of the two files is refused, and so is a file under `zones/` that is neither
-`zone.toml` nor `records.zone`. What your editor leaves behind is the exception: a name
+A zone with only one of `zone.toml` and `records.zone` is refused. So is a file under `zones/`
+that is not `zone.toml` or a `*.zone` file in a zone directory. What your editor leaves behind is the exception: a name
 starting with `.`, or ending with `~` or `.tmp`, is skipped.
 
 The server checks a revision whole. So one zone that does not read refuses every other change
