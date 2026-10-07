@@ -284,6 +284,30 @@ such a file with the message of the bound.
 Both commands run against the running server through the socket, as `tadoru config edit` does
 (ADR-025). `/api/zones/{id}/export` serves the same text (`07-zone-types.md`).
 
+What is built until the zone routes of `07-zone-types.md` exist:
+
+- `zone export` reads the active generation, as `tadoru config show` does, and compiles the zone
+  alone with `config::zones::zone_of`. It takes no lock and needs no server. While no journal
+  exists, the active generation is the head of the zone. The ANAME warning goes to standard error,
+  so standard output is the file alone.
+- `zone import` takes the lock of the state root, as `tadoru blocklist import` does, and sends its
+  change through the command write path. A running server holds the lock, so the import refuses and
+  names two ways out: stop the server, or write the files of the zone into the config root, which
+  the watcher applies as one revision. The socket serves `server.toml` and `node.toml` alone.
+- `--name` makes `zone.toml` with that name and the kind `primary`, and sends one `Batch` of two
+  `CreateFile`. A zone that exists is refused, and the message names `--replace`.
+- `--replace` sends `ReplaceFile` for `records.zone` and `DeleteFile` for each other master file of
+  the zone, in one `Batch`. The imported file holds every record, so a file it does not include is a
+  file nobody reads. The same text again with no other file is no change, and makes no revision.
+- The file keeps its text, comments included. It is read to 16 MiB, the bound of one master file.
+  An `$INCLUDE` in it is refused with its own message.
+- What runs is the active generation, or the config root before the first one, which is the base
+  the write path takes then. The files of the zone in the config root must be what runs. Where they
+  differ, the root holds an edit that the server has not applied, or misses a revision that the
+  server has not written into it, and the import refuses, as `blocklist import` does for
+  `blocking.toml`. The start settles the two. The comparison reads the directory of the zone alone
+  (`config::zones::parts_in_root`), so a file elsewhere in the root does not stop it.
+
 ### Large files and generations
 
 A generation stages the whole configuration (ADR-013), and phase 04 zones were small. A zone of
@@ -321,7 +345,11 @@ a generation is never written after it is staged, so a link shares nothing that 
 - [x] `Zone::export`.
 - [ ] `Zone::export` writes the `;off` lines and the `;refreshed=` comments (needs the `;off` line of
       `07-zone-types.md` and the aging of `05-dynamic-updates.md`).
-- [ ] `tadoru zone export` and `tadoru zone import`, with `manual/cli.md`.
+- [x] `tadoru zone export` and `tadoru zone import`, with `manual/cli.md`.
+- [ ] `tadoru zone import` against a running server, through the zone routes of `07-zone-types.md`
+      (needs `POST /api/zones` and the export route).
+- [ ] `tadoru zone export` writes the zone at its head, with the journal applied (needs the journal
+      of `05-dynamic-updates.md`).
 - [ ] The differential test serves BIND the export of each zone, so `named` reads the export and
       answers each question the same way (needs `tadoru zone export`).
 - [ ] The stage step of `03-config-store-and-api/03-generations.md` links an unchanged file.

@@ -47,6 +47,8 @@ one command's own.
 | `blocklist accept`  | Works. The same way                                             |
 | `regex-test`        | Works. Both forms read only, and neither takes a lock           |
 | `zone tlsa`         | Works. It reads one certificate and no root                     |
+| `zone export`       | Works. It reads the running configuration                       |
+| `zone import`       | Refused. Nothing serves a zone over the socket yet              |
 | `cache show`        | Needs it. The cache is in the server's memory                   |
 | `cache flush`       | Needs it, except `--all`, which then deletes the snapshot       |
 | `acme rotate-account-key` | Refused. The server writes the ACME account itself       |
@@ -54,10 +56,11 @@ one command's own.
 | `backup`            | Works. With the lock where it is free, and live where it is not |
 | `restore`           | Refused. It replaces what the server is reading                 |
 
-Three commands need the server stopped. `restore` replaces the files the server is reading,
-so it takes the state root's lock. `blocklist import` writes a configuration file, and the
-socket serves `server.toml` and `node.toml` and no others yet, so it takes the lock as well.
-`acme rotate-account-key` writes the account key, which the running server writes too.
+Four commands need the server stopped. `restore` replaces the files the server is reading,
+so it takes the state root's lock. `blocklist import` and `zone import` write configuration
+files, and the socket serves `server.toml` and `node.toml` and no others yet, so they take the
+lock as well. `acme rotate-account-key` writes the account key, which the running server writes
+too.
 
 A `config` command asks the socket first. A configuration change writes files and flips
 one pointer, and only one writer at a time can do that. A server that answers does the
@@ -350,7 +353,8 @@ the one to look at first.
 
 ## `tadoru zone`
 
-Print a record that a tool computes, for a zone file, rather than you by hand.
+Print a record that a tool computes, take a zone out of the configuration as one master file, or
+put one in.
 
 `zone tlsa` prints the TLSA record that matches a certificate. A DANE client compares the
 certificate that a TLS server shows with this record, and a wrong hash makes it refuse the
@@ -363,9 +367,11 @@ tadoru zone tlsa certificate.pem --port 853
 # _853._tcp IN TLSA 3 1 1 DD6D23ED...
 ```
 
-| Command     | Argument               | Options                                                                  |
-| ----------- | ---------------------- | ------------------------------------------------------------------------ |
-| `zone tlsa` | A PEM certificate file | `--usage`, `--selector`, `--matching`, `--port`, `--protocol`, `--name` |
+| Command       | Argument                                         | Options                                                                  |
+| ------------- | ------------------------------------------------ | ------------------------------------------------------------------------ |
+| `zone tlsa`   | A PEM certificate file                           | `--usage`, `--selector`, `--matching`, `--port`, `--protocol`, `--name` |
+| `zone export` | A zone, by its directory under `zones/`          | none                                                                     |
+| `zone import` | A zone, and a master file or `-` for standard input | `--name`, `--replace`                                                 |
 
 | Option       | Default    | Values                                                     |
 | ------------ | ---------- | ---------------------------------------------------------- |
@@ -385,6 +391,31 @@ certificate serves only after a client's cached TLSA set has expired: wait the l
 before you switch, then delete the old record (RFC 7671 section 8.1). The command hashes the first
 certificate of the file. For `dane-ta` or `pkix-ta`, give the file of the issuing certificate. The
 command takes no lock and reads no root, so it works with or without a server.
+
+`zone export` prints a zone as one master file, as the running configuration holds it. BIND reads
+the text, and so does `zone import`. The command reads the active revision and takes no lock, so it
+works with the server running. A zone with ANAME records prints them too, and the command names
+them on standard error, because this server alone reads those lines.
+
+`zone import` makes a zone from a master file, or replaces the records of a zone, in one revision.
+`--name` makes a new zone that answers for that name, with its `zone.toml` and its `records.zone`.
+`--replace` replaces the records of a zone that exists, and takes out the other master files of
+that zone. The file must hold all the records of the zone, so an `$INCLUDE` in it is refused. The
+command keeps the text of the file as it is, with its comments. It needs the server stopped,
+because the server takes no zone over its socket yet. While the server runs, write the files of
+the zone into the config root instead, and the server applies them. Where the files of the zone in
+the config root differ from the running configuration, the import refuses: the root holds an edit
+that the server has not applied, or misses a revision that the server has not written into it.
+Start the server, which settles the two, and import again.
+
+```bash
+tadoru zone export home-arpa > home.arpa.zone
+tadoru zone import home-arpa --replace home.arpa.zone
+tadoru zone import lab --name lab.example.org lab.zone
+```
+
+The export can be larger than the files of the zone, because it writes every name in full. An
+export of more than 16 MiB, which is what one master file holds, does not import.
 
 ## `tadoru blocking`
 
