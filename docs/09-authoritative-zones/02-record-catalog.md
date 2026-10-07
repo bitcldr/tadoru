@@ -11,7 +11,8 @@ URI and DHCID. DNAME and DS arrive with `01-zone-lookup.md`, because the lookup 
 
 A type outside the list can still go in a zone, in the generic form of
 [RFC 3597](https://datatracker.ietf.org/doc/html/rfc3597) section 5: `\# <length> <hex>`. The server
-holds it as opaque data and serves it as it came.
+holds a type that `dns-proto` does not know as opaque data and serves it as it came. A type that
+`dns-proto` decodes, such as MB or AFSDB, reads as that type.
 
 `tadoru zone tlsa` reads a certificate and prints the TLSA record that matches it, so that nobody
 computes a hash by hand.
@@ -313,8 +314,9 @@ ServiceMode leads to the addresses of its target, or of its owner for a target o
       generic form held to its rules. Opaque data of a type with a variant is refused.
       `RData::from_text` reads it for every type, and refuses a length that does not match its hex,
       bytes that the wire codec refuses, a compressed name, and opaque data of a type with a
-      variant. A zone reads it for the types that it holds. A type that it does not hold, known or
-      unknown, stays refused until the refusals of ADR-066 below decide what a zone takes.
+      variant. A zone reads it for the types that it holds. A type that it does not hold stayed
+      refused until the refusals of ADR-066 below decided what a zone takes. Since
+      `04-zone-files.md`, a zone reads such a type from the generic form alone.
 - [x] `RecordType` constants for HINFO, RP, NAPTR, APL, SSHFP, TLSA, URI, CAA and DHCID, with their
       names in the `NAMED` table of `record_type.rs`, so `types = ["DHCID"]` reads. A blocking rule
       reads `qtype = ["CAA"]` as well, so the examples of a type without a name in the CLI and its

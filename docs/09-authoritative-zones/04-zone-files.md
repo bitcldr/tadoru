@@ -172,9 +172,11 @@ impl Document {
 2. An entry that took its owner from the removed entry gets the owner written out. Otherwise the next
    record moves to another owner at the moment the line above it goes.
 3. An added record goes after the last entry of its owner and type, or after the last entry of its
-   owner, or at the end of the file. Its owner is written relative to the origin in force at that place.
-   Its data is written in the text form of the `Display` of `RData`. `Display` has no origin, so the names
-   inside the data are absolute. Every reader reads an absolute name the same way.
+   owner, or at the end of the file. Its owner is written relative to the origin in force at that
+   place. The data of a type in the text list of the reader is written in the text form of the
+   `Display` of `RData`. The data of every other type is written in the generic form, its wire bytes
+   in hex, as the export writes it. `Display` has no origin, so the names inside the data are
+   absolute. Every reader reads an absolute name the same way.
 4. A changed SOA serial changes the serial word in place, inside its parentheses.
 5. A refresh of a record changes its `;refreshed=` comment in place, or adds one at the end of the
    last line of its entry. `Change` carries a refresh as its own kind, never as an add of a record
@@ -213,7 +215,9 @@ refuses them. The comparison with BIND covers zones without ANAME. The rest of t
 - Owners relative to the apex where they are below it, and absolute otherwise. The names inside the
   data are absolute, as `Display` writes them.
 - A lifetime written only where it differs from `$TTL`.
-- The generic form for a type that this build holds as opaque data.
+- The generic form for every type outside the text list of the reader, a type that `dns-proto`
+  decodes as a variant included, such as MB or AFSDB. The `Display` of such a variant writes a text
+  form that the reader refuses, so the export writes the bytes instead, and the zone reads back.
 - The disabled records of `07-zone-types.md` as `;off` lines, and the refresh times of
   `05-dynamic-updates.md` as comments (ADR-069).
 
@@ -252,7 +256,9 @@ a generation is never written after it is staged, so a link shares nothing that 
 - [x] The lifetime and the class in either order.
 - [x] `\DDD` and `\X` in every word, the owner included, through `Name::from_text` and
       `RData::from_text`.
-- [ ] The generic form in the reader (with `02-record-catalog.md`).
+- [x] The generic form in the reader (with `02-record-catalog.md`). A type with no text form here
+      reads from the generic form alone, as its bytes or as the variant that `dns-proto` decodes,
+      and its text form is refused with a message that names the generic form (ADR-066).
 - [ ] Two identical records in one set refused.
 - [x] `$GENERATE` and every unknown directive refused by name.
 - [ ] `Files`, and `$INCLUDE` with its origin, its depth, its count, its loop check and the limit of
@@ -281,7 +287,8 @@ a generation is never written after it is staged, so a link shares nothing that 
 - **The export reads in BIND.** `named-checkzone` accepts the export of every zone in the test set,
   and `named` answers each question of the differential test the same way.
 - **The export of a zone with an ANAME warns**, and this server imports it back.
-- **A round trip is stable.** Export, import and export again give the same text.
+- **A round trip is stable.** Export, import and export again give the same text, an unknown type
+  and a decoded type outside the text list, such as MB, included.
 - **A removed record leaves the rest of the file.** A file with comments and blank lines loses the
   lines of one record, and every other byte stays.
 - **A removed owner line moves its owner down.** Removing the first record of a name whose next line
