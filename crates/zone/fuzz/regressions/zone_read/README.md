@@ -7,3 +7,5 @@ bug cannot come back quietly between fuzz runs (`AGENTS.md`).
 
 - `wildcard-in-the-middle`: an owner with `*` in a middle label. The zone answered right, and the
   target counted a wildcard only in the first label.
+- `ns-below-a-dname-at-the-apex`: an NS target below a DNAME at the apex. The zone reads alone, and
+  a set of one refuses the target. The target took that refusal for a crash.

@@ -240,6 +240,16 @@ so is a chain that arrives back where it started. The count crosses zones, so fi
 zone and four in another are nine. A chain that leaves your zones is not counted here. The
 answer to that part comes from the upstream in one message, whatever length it is.
 
+An NS, MX, SRV or PTR record names a host, never an alias (RFC 2181). One whose target is an alias
+in your zones is a refused revision: a CNAME owner, a name that a wildcard CNAME covers, or a name
+below a DNAME owner (RFC 6672). Name the host that the alias points to. A target outside your
+zones is not checked.
+
+An SVCB or HTTPS record in AliasMode, priority 0, works as a CNAME does for its type: a client
+follows it and ignores every other record of that type at the name. So a second record of that
+type beside it is a refused revision. Records of other types can stand beside it, such as the A
+record of the apex.
+
 ## Handing a name to another server
 
 An NS record below the apex hands that name, and every name below it, to other servers. That point
