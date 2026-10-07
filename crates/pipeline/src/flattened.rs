@@ -11,10 +11,10 @@
 use std::collections::HashMap;
 use std::net::{Ipv4Addr, Ipv6Addr};
 use std::sync::Arc;
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use arc_swap::{ArcSwap, ArcSwapOption};
-use dns_proto::{Name, Ttl};
+use dns_proto::{Name, RData, Record, RecordType, Ttl};
 use zone::ZoneId;
 
 /// Which set: the zone that holds the owner, and the name of the owner. Two zones never share a
@@ -32,15 +32,32 @@ impl OwnerKey {
     }
 }
 
+/// How long after its last good lookup a set is kept, stale or not. A set past it is dropped, and
+/// the owner answers SERVFAIL.
+pub const STALE_LIMIT: Duration = Duration::from_secs(86_400);
+
+/// The lifetime of an answer from a stale set, in seconds: the figure of RFC 8767 section 4.
+pub const STALE_TTL: u32 = 30;
+
+/// How long past its lifetime a set that has not failed answers with zero: the time its next
+/// lookup has to replace it. The clock alone decides, so a set that no new set replaced by then is
+/// stale, whatever its lookup does later. A task that stopped, or a timer that never fired, cannot
+/// keep a set fresh until its stale limit.
+pub const LOOKUP_WAIT: Duration = Duration::from_secs(30);
+
 /// The addresses of one owner, joined from all its targets, and how long they hold.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct FlatSet {
     a: Vec<Ipv4Addr>,
     aaaa: Vec<Ipv6Addr>,
-    /// When the set stops being fresh.
-    fresh_until: Instant,
+    /// When the lifetime of the set ends. An answer counts down to it, and a set past it that has
+    /// not failed answers with zero for [`LOOKUP_WAIT`].
+    expires: Instant,
     /// When the set is dropped.
     stale_until: Instant,
+    /// Whether a lookup after the one that made the set failed. A failed set is stale past its
+    /// lifetime, and so is one that no new set replaced within [`LOOKUP_WAIT`] of it.
+    failed: bool,
 }
 
 impl FlatSet {
@@ -48,7 +65,7 @@ impl FlatSet {
     pub fn new(
         mut a: Vec<Ipv4Addr>,
         mut aaaa: Vec<Ipv6Addr>,
-        fresh_until: Instant,
+        expires: Instant,
         stale_until: Instant,
     ) -> Self {
         a.sort_unstable();
@@ -58,9 +75,37 @@ impl FlatSet {
         Self {
             a,
             aaaa,
-            fresh_until,
+            expires,
             stale_until,
+            failed: false,
         }
+    }
+
+    /// The set that a lookup read at `read_at`, with `lifetime` as the lifetime of the set: the
+    /// smallest lifetime of the ANAME records and of every record that the lookup read.
+    ///
+    /// A lifetime under two seconds, zero included, counts as zero. The set answers with zero from
+    /// the read on, so no client keeps an address that the next lookup, a second later, can change,
+    /// and its [`LOOKUP_WAIT`] starts at the read. The set is dropped [`STALE_LIMIT`] after the
+    /// read.
+    pub fn read(a: Vec<Ipv4Addr>, aaaa: Vec<Ipv6Addr>, read_at: Instant, lifetime: Ttl) -> Self {
+        let lifetime = match lifetime.seconds() {
+            0 | 1 => Duration::ZERO,
+            seconds => Duration::from_secs(u64::from(seconds)),
+        };
+        Self::new(a, aaaa, read_at + lifetime, read_at + STALE_LIMIT)
+    }
+
+    /// The same set after a lookup that failed, or after a lookup that did not. A failed set
+    /// answers as before until its lifetime ends, and then as stale until its stale limit.
+    #[must_use]
+    pub fn with_failed(self, failed: bool) -> Self {
+        Self { failed, ..self }
+    }
+
+    /// Whether a lookup after the one that made the set failed.
+    pub fn failed(&self) -> bool {
+        self.failed
     }
 
     pub fn a(&self) -> &[Ipv4Addr] {
@@ -71,27 +116,64 @@ impl FlatSet {
         &self.aaaa
     }
 
-    pub fn fresh_until(&self) -> Instant {
-        self.fresh_until
+    pub fn expires(&self) -> Instant {
+        self.expires
     }
 
     pub fn stale_until(&self) -> Instant {
         self.stale_until
     }
 
-    /// The lifetime of an answer from this set at `now`: the whole seconds left until the set
-    /// stops being fresh, so no client holds it past the lifetime of its sources. `None` for a set
-    /// that is not fresh at `now`.
+    /// The lifetime of an answer from this set at `now`, or `None` for a set past its stale
+    /// limit, which answers nothing.
+    ///
+    /// - A fresh set answers with the whole seconds left until its lifetime ends, so no client
+    ///   holds it past the lifetime of its sources, and never past its stale limit.
+    /// - Past that, a set whose next lookup has not failed answers with zero for [`LOOKUP_WAIT`],
+    ///   the time that lookup has to replace it. The clock alone decides, whether the lookup runs
+    ///   or not.
+    /// - Then the set is stale: a set whose lookup failed, and one that no new set replaced within
+    ///   [`LOOKUP_WAIT`], whatever its lookup does later. A stale set answers with [`STALE_TTL`],
+    ///   never past its stale limit: a query a few seconds before the limit gets those few seconds.
     pub fn ttl_at(&self, now: Instant) -> Option<Ttl> {
-        let left = self.fresh_until.checked_duration_since(now)?;
-        if left.is_zero() {
+        let dropped = self.stale_until.checked_duration_since(now)?;
+        if dropped.is_zero() {
             return None;
         }
-        let seconds = u32::try_from(left.as_secs())
-            .unwrap_or(u32::MAX)
-            .min(Ttl::MAX);
-        Ttl::new(seconds)
+        let seconds = |left: Duration| u32::try_from(left.as_secs()).unwrap_or(u32::MAX);
+        let fresh = self.expires.saturating_duration_since(now);
+        let waiting = now < self.expires + LOOKUP_WAIT;
+        let left = match (fresh.is_zero(), self.failed, waiting) {
+            (false, _, _) => seconds(fresh.min(dropped)),
+            (true, false, true) => 0,
+            (true, _, _) => seconds(dropped).min(STALE_TTL),
+        };
+        Ttl::new(left.min(Ttl::MAX))
     }
+}
+
+/// The lifetime that one answer of a lookup gives a set: the smallest lifetime of the records of
+/// `answers`, each CNAME and DNAME of a chain included, so a short-lived alias over a long-lived
+/// address gives a short lifetime.
+///
+/// An answer with no record of `qtype` is a denial, and the lifetime of the denial counts too: the
+/// smaller of the lifetime of the SOA in `authorities` and its minimum (RFC 2308 section 5). So an
+/// AAAA record added at a target appears within the negative lifetime. A denial with no SOA counts
+/// as zero, because nothing says how long it holds. The flattening task takes the smallest of these
+/// over every answer of a lookup, and the lifetime of the ANAME records.
+pub fn lifetime_of(answers: &[Record<'_>], authorities: &[Record<'_>], qtype: RecordType) -> Ttl {
+    let mut least = answers
+        .iter()
+        .map(|record| record.ttl.seconds())
+        .fold(Ttl::MAX, u32::min);
+    if !answers.iter().any(|record| record.record_type() == qtype) {
+        let denial = authorities.iter().find_map(|record| match &record.rdata {
+            RData::Soa(soa) => Some(record.ttl.seconds().min(soa.minimum)),
+            _ => None,
+        });
+        least = least.min(denial.unwrap_or(0));
+    }
+    Ttl::new(least).unwrap_or(Ttl::ZERO)
 }
 
 /// The last good address set of each ANAME owner, written by the flattening task and read by a
@@ -186,25 +268,145 @@ mod tests {
         );
     }
 
-    /// An answer carries the whole seconds left until the set stops being fresh, and a set past
-    /// that answers nothing.
+    /// An answer carries the whole seconds left until the set stops being fresh: with a lifetime of
+    /// 100, an answer at the read carries 100, and one 60 seconds later carries 40. Past the
+    /// lifetime, the set answers with zero until [`LOOKUP_WAIT`] ends, and as stale after it.
     #[test]
-    fn the_lifetime_of_an_answer_is_the_time_left() {
+    fn the_lifetime_of_an_answer_counts_down_to_the_end_of_the_set() {
         let now = Instant::now();
-        let set = FlatSet::new(
-            Vec::new(),
-            Vec::new(),
-            now + Duration::from_millis(100_500),
-            now + Duration::from_secs(86_400),
-        );
+        let set = FlatSet::read(Vec::new(), Vec::new(), now, Ttl::new(100).unwrap());
         assert_eq!(set.ttl_at(now), Ttl::new(100));
         assert_eq!(set.ttl_at(now + Duration::from_secs(60)), Ttl::new(40));
+        assert_eq!(set.ttl_at(now + Duration::from_millis(99_500)), Ttl::new(0));
+        assert_eq!(set.ttl_at(now + Duration::from_secs(100)), Ttl::new(0));
+        assert_eq!(set.ttl_at(now + Duration::from_secs(129)), Ttl::new(0));
+        assert_eq!(set.ttl_at(now + STALE_LIMIT), None);
+    }
+
+    /// A set whose next lookup has not ended [`LOOKUP_WAIT`] past its lifetime answers as stale, so a
+    /// task that stopped cannot keep it fresh.
+    #[test]
+    fn a_set_that_nothing_replaces_goes_stale_after_the_wait() {
+        let now = Instant::now();
+        let set = FlatSet::read(Vec::new(), Vec::new(), now, Ttl::new(100).unwrap());
+        let end = now + Duration::from_secs(100);
         assert_eq!(
-            set.ttl_at(now + Duration::from_millis(100_400)),
+            set.ttl_at(end + LOOKUP_WAIT - Duration::from_secs(1)),
             Ttl::new(0)
         );
-        assert_eq!(set.ttl_at(now + Duration::from_millis(100_500)), None);
-        assert_eq!(set.ttl_at(now + Duration::from_secs(200)), None);
+        assert_eq!(set.ttl_at(end + LOOKUP_WAIT), Ttl::new(STALE_TTL));
+        assert!(!set.failed());
+        assert!(set.with_failed(true).failed());
+    }
+
+    /// A lifetime longer than the stale limit answers with no more than the time left before the
+    /// limit, because the set is dropped there.
+    #[test]
+    fn a_fresh_answer_never_reaches_past_the_stale_limit() {
+        let now = Instant::now();
+        let set = FlatSet::read(Vec::new(), Vec::new(), now, Ttl::new(172_800).unwrap());
+        assert_eq!(set.ttl_at(now), Ttl::new(86_400));
+        assert_eq!(set.ttl_at(now + Duration::from_secs(86_000)), Ttl::new(400));
+    }
+
+    fn record(owner: &str, ttl: u32, rdata: RData<'static>) -> Record<'static> {
+        Record::new(
+            Name::from_text(owner).expect("a name"),
+            dns_proto::Class::IN,
+            Ttl::new(ttl).expect("a lifetime"),
+            rdata,
+        )
+    }
+
+    fn soa(ttl: u32, minimum: u32) -> Record<'static> {
+        record(
+            "example.org",
+            ttl,
+            RData::Soa(dns_proto::Soa {
+                mname: Name::from_text("ns.example.org").expect("a name"),
+                rname: Name::from_text("admin.example.org").expect("a name"),
+                serial: 1,
+                refresh: 3_600,
+                retry: 600,
+                expire: 604_800,
+                minimum,
+            }),
+        )
+    }
+
+    /// The lifetime of an answer is the smallest of its records, the aliases of a chain included,
+    /// and of its denial where it holds no record of the type asked for.
+    #[test]
+    fn the_lifetime_of_an_answer_is_its_shortest_record() {
+        let alias = record(
+            "www.example.org",
+            5,
+            RData::Cname(Name::from_text("cdn.example.org").expect("a name")),
+        );
+        let address = record(
+            "cdn.example.org",
+            3_600,
+            RData::A(Ipv4Addr::new(192, 0, 2, 1)),
+        );
+        assert_eq!(
+            lifetime_of(&[alias.clone(), address.clone()], &[], RecordType::A),
+            Ttl::new(5).unwrap()
+        );
+        assert_eq!(
+            lifetime_of(&[address], &[soa(60, 30)], RecordType::A),
+            Ttl::new(3_600).unwrap()
+        );
+        // NODATA for AAAA: the smaller of the SOA lifetime and its minimum.
+        assert_eq!(
+            lifetime_of(&[], &[soa(3_600, 30)], RecordType::AAAA),
+            Ttl::new(30).unwrap()
+        );
+        assert_eq!(
+            lifetime_of(&[alias], &[soa(3_600, 60)], RecordType::AAAA),
+            Ttl::new(5).unwrap()
+        );
+        assert_eq!(lifetime_of(&[], &[], RecordType::AAAA), Ttl::ZERO);
+    }
+
+    /// A lifetime of zero or one answers with zero right after the read and a second later, and a
+    /// lifetime of two answers with two.
+    #[test]
+    fn a_lifetime_under_two_seconds_answers_with_zero() {
+        let now = Instant::now();
+        for lifetime in [0, 1] {
+            let set = FlatSet::read(Vec::new(), Vec::new(), now, Ttl::new(lifetime).unwrap());
+            assert_eq!(set.ttl_at(now), Ttl::new(0), "{lifetime}");
+            assert_eq!(
+                set.ttl_at(now + Duration::from_secs(1)),
+                Ttl::new(0),
+                "{lifetime}"
+            );
+        }
+        let set = FlatSet::read(Vec::new(), Vec::new(), now, Ttl::new(2).unwrap());
+        assert_eq!(set.ttl_at(now), Ttl::new(2));
+        // A lifetime of one counts as zero, so its wait ends 30 seconds after the read.
+        let set = FlatSet::read(Vec::new(), Vec::new(), now, Ttl::new(1).unwrap());
+        assert_eq!(
+            set.ttl_at(now + LOOKUP_WAIT - Duration::from_secs(1)),
+            Ttl::new(0)
+        );
+        assert_eq!(set.ttl_at(now + LOOKUP_WAIT), Ttl::new(STALE_TTL));
+    }
+
+    /// A failed lookup keeps the set. It answers as before until its lifetime ends, then with 30
+    /// seconds, then with the seconds left before the stale limit, and past the limit with
+    /// nothing.
+    #[test]
+    fn a_failed_lookup_keeps_the_set_as_stale_until_the_limit() {
+        let now = Instant::now();
+        let set =
+            FlatSet::read(Vec::new(), Vec::new(), now, Ttl::new(100).unwrap()).with_failed(true);
+        assert_eq!(set.ttl_at(now + Duration::from_secs(90)), Ttl::new(10));
+        assert_eq!(set.ttl_at(now + Duration::from_secs(100)), Ttl::new(30));
+        assert_eq!(set.ttl_at(now + Duration::from_secs(43_200)), Ttl::new(30));
+        let near = now + STALE_LIMIT - Duration::from_secs(10);
+        assert_eq!(set.ttl_at(near), Ttl::new(10));
+        assert_eq!(set.ttl_at(now + STALE_LIMIT), None);
     }
 
     /// A set belongs to one owner of one zone, and a write or a removal touches that one alone.
