@@ -847,7 +847,12 @@ setting keeps out of the logs.
 
 The refused IPv4 ranges are `10.0.0.0/8`, `172.16.0.0/12`, `192.168.0.0/16`, `127.0.0.0/8`,
 `169.254.0.0/16`, `100.64.0.0/10`, `198.18.0.0/15`, `192.0.0.0/29` and `0.0.0.0/8`. The refused
-IPv6 ranges are `::1`, `fe80::/10` and `fc00::/7`. An IPv4 address written as an IPv6 address counts as the IPv4 address
+IPv6 ranges are `::1`, `fe80::/10` and `fc00::/7`. The `ipv4hint` and `ipv6hint` addresses of an
+SVCB or HTTPS record count as addresses, because a browser connects to them. A record with
+priority 0 is the exception, because a browser ignores its keys. An SVCB or HTTPS
+record from outside that does not read as its type leaves the answer with the rest of its set,
+because the server cannot read its hints. A name in `rebind_allow` keeps such a set. An IPv4
+address written as an IPv6 address counts as the IPv4 address
 it is. The two addresses `0.0.0.0` and `::` are the exception: an upstream that filters a name
 answers with one of them, and that answer is served.
 
@@ -904,6 +909,11 @@ An address on your network means three things: the ranges above, the prefixes yo
 `rebind_inside`, and a translated address that carries one of those. The same settings decide it for
 both rules. A global IPv6 prefix of your own covers your zone's answers as well as the answers that
 arrive from outside.
+
+An SVCB or HTTPS record counts as an alias for an SVCB or HTTPS question, because a browser connects to
+what it names for the page that asked. Its target counts as the target of an alias. So does a record
+of your own zone that such an alias reaches: one with priority 0 leads on to its target, and one with
+another priority leads to the addresses of its target, or of its own name for a target of `.`.
 
 A target in an empty zone is served. The zones this server answers for the private reverse ranges and
 for `test` and `invalid` hold no address, so an alias there leads nowhere. `localhost` is not one of
