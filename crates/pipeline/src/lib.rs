@@ -1536,6 +1536,26 @@ pub enum RootKeys {
     Skipped,
 }
 
+/// How many resolutions may run where background work starts one: half the cap (ADR-039). A
+/// server with a cap of one has none, so a query that a client waits on always finds its place.
+fn background_places(settings: &Settings) -> usize {
+    settings.max_resolutions / 2
+}
+
+/// What one lookup of the flattening task found (`09-authoritative-zones/03-aname.md`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Lookup {
+    /// The answer of the zones or of the resolver: its code, and its answer and authority
+    /// sections. A lookup that met an ANAME owner on its chain answers SERVFAIL.
+    Answered {
+        rcode: Rcode,
+        answers: Vec<Record<'static>>,
+        authorities: Vec<Record<'static>>,
+    },
+    /// Nothing was asked, because the server has no place left for background work.
+    Skipped,
+}
+
 impl Default for DnsService {
     fn default() -> Self {
         Self::new()
@@ -1859,7 +1879,7 @@ impl DnsService {
     /// The probe of [`DnsService::probe`], with no count.
     async fn probe_uncounted(&self, suffix: &Name<'static>) -> Probed {
         let policy = self.policy.load_full();
-        let Some(_running) = self.capacity.start(policy.settings.max_resolutions / 2) else {
+        let Some(_running) = self.capacity.start(background_places(&policy.settings)) else {
             return Probed::Skipped;
         };
         let question = Question {
@@ -1890,6 +1910,117 @@ impl DnsService {
         Probed::of(&forwarder.probe(validator, &question, &policy).await)
     }
 
+    /// Ask for `qtype` of `target`, the target of an ANAME, as the server itself, for the
+    /// flattening task (`09-authoritative-zones/03-aname.md`).
+    ///
+    /// The question takes the path of a client's question that has recursion: the zones first,
+    /// then the cache and the resolver, so a target in a local zone answers from that zone. It is
+    /// no client's question, so no client group, no blocklist and no recursion list apply. An
+    /// answer from outside goes through the rebinding check of its route, as any answer does.
+    ///
+    /// A lookup never reads another flattened set. One that meets an ANAME owner on its chain
+    /// answers SERVFAIL: a local chain to an owner, and an outside alias that leads to one. The
+    /// zones refuse a target that leads to an owner, so only an outside alias that changed meets
+    /// one here.
+    ///
+    /// It is background work under ADR-039. A resolution it starts takes a place only where fewer
+    /// than half are in use, and charges no client's budget. Where it finds no place, the lookup
+    /// answers [`Lookup::Skipped`]. A local answer and a cache hit need no place. It holds the
+    /// deadline of a query.
+    pub async fn flatten_lookup(&self, target: &Name<'static>, qtype: RecordType) -> Lookup {
+        let policy = self.policy.load_full();
+        let question = Question {
+            name: target.clone(),
+            qtype,
+            qclass: Class::IN,
+        };
+        let mut request = Message::query(0, Opcode::QUERY, question);
+        request.flags = request.flags.with_recursion_desired(true);
+        let held = self.sources.load_full();
+        // A group that tests nothing, so no list blocks what the operator wrote as a target.
+        let group = Group {
+            blocking: false,
+            cname_blocking: false,
+            canary: false,
+            ..Group::default()
+        };
+        let deciding = Deciding {
+            asker: Asker {
+                client: tadoru_core::ClientId::FALLBACK,
+                group: &group,
+            },
+            origin: Origin::Server,
+            subnet: Subnet::Absent,
+            held: &held,
+        };
+        let deadline = tokio::time::Instant::now() + policy.settings.deadline;
+        let answer = tokio::time::timeout_at(
+            deadline,
+            self.resolve_or_answer_locally(&request, &policy, deciding, true),
+        )
+        .await
+        .unwrap_or_else(|_| Answer::code(Rcode::SERVFAIL));
+        // A resolution that found no place under half the cap. A local answer and a cache hit
+        // need none, so only a lookup that had to ask outside gets here.
+        if answer.skipped {
+            return Lookup::Skipped;
+        }
+        // An alias from outside that leads to an ANAME owner of this server. The answer from
+        // there stops at the alias, and the address behind it is the set of that owner. Only the
+        // chain from the target counts, as the task reads it: a record of another name is no step.
+        let owned: Vec<Record<'static>> = answer
+            .records
+            .iter()
+            .map(|record| record.clone().into_owned())
+            .collect();
+        let meets_owner = flattened::chain(target, &owned).iter().skip(1).any(|name| {
+            policy.settings.zones.covering(name).is_some_and(|zone| {
+                matches!(zone.look_up(name, qtype), zone::Found::Flattened { .. })
+            })
+        });
+        // An answer that failed validation is SERVFAIL to a client, and it fails the lookup the
+        // same way, before anything reads its records. Stale data never gets here: `resolve` serves
+        // none to the server.
+        if meets_owner || bogus(answer.verdict.as_ref()) {
+            return Lookup::Answered {
+                rcode: Rcode::SERVFAIL,
+                answers: Vec::new(),
+                authorities: Vec::new(),
+            };
+        }
+        Lookup::Answered {
+            rcode: answer.rcode,
+            answers: answer.records.into_iter().map(Record::into_owned).collect(),
+            authorities: answer
+                .authorities
+                .into_iter()
+                .map(Record::into_owned)
+                .collect(),
+        }
+    }
+
+    /// The revision in force, and the ANAME owners of its zones that this server answers for, each
+    /// with the id of its zone, from one read of the policy. So the number is the revision of these
+    /// owners. An owner that a deeper zone answers for is never flattened.
+    pub fn aname_owners(&self) -> (u64, Vec<(zone::ZoneId, zone::AnameOwner)>) {
+        let policy = self.policy.load_full();
+        let zones = &policy.settings.zones;
+        let owners = zones
+            .iter()
+            .flat_map(|zone| {
+                zone.anames()
+                    .into_iter()
+                    .filter(|owner| {
+                        zones
+                            .covering(owner.name())
+                            .is_some_and(|answering| answering.apex() == zone.apex())
+                    })
+                    .map(|owner| (zone.id().clone(), owner.clone()))
+            })
+            .collect();
+        (policy.revision, owners)
+    }
+
     /// Ask the route of the root for its DNSKEY set, with DO and CD set, for the anchor task.
     ///
     /// The fetch reads no cache and writes none, because the tracker judges the set against its
@@ -1897,7 +2028,7 @@ impl DnsService {
     /// it takes a place only where fewer than half are in use (ADR-039).
     pub async fn root_keys(&self) -> RootKeys {
         let policy = self.policy.load_full();
-        let Some(_running) = self.capacity.start(policy.settings.max_resolutions / 2) else {
+        let Some(_running) = self.capacity.start(background_places(&policy.settings)) else {
             return RootKeys::Skipped;
         };
         if policy.settings.dnssec.is_none() {
@@ -2520,7 +2651,7 @@ impl DnsService {
         // synchronous and separate from the timed call.
         let deciding = Deciding {
             asker,
-            client: ctx.client_ip(),
+            origin: Origin::Client(ctx.client_ip()),
             subnet,
             held: &held,
         };
@@ -3121,6 +3252,11 @@ impl DnsService {
                 // Extended DNS Error 14, Not Ready. NODATA there would stay in the cache of a
                 // resolver after the set arrives.
                 zone::Found::Flattened { owner, data } => {
+                    // A lookup of the flattening task never reads a set. Two owners that lead to
+                    // each other would feed each other their last good set forever.
+                    if deciding.origin == Origin::Server {
+                        return Answer::code(Rcode::SERVFAIL);
+                    }
                     let key = flattened::OwnerKey::new(holder.id().clone(), owner.clone());
                     let Some((set, ttl)) = self
                         .flattened
@@ -3361,9 +3497,10 @@ impl DnsService {
         // had blocking turned off. Found by review, in the first version of this fix.
         if !self.switch_is_off()
             && deciding.asker.group.cname_blocking
+            && let Some(client) = deciding.client()
             && let (Some(blocked), _) = self.blocked(
                 &chased,
-                deciding.client,
+                client,
                 deciding.asker.group,
                 policy,
                 deciding.held,
@@ -3397,7 +3534,7 @@ impl DnsService {
                 &forwarder,
                 &outside,
                 policy,
-                deciding.client,
+                deciding.origin,
                 deciding.asker(),
             )
             .await;
@@ -3438,7 +3575,6 @@ impl DnsService {
         suffix: Option<Arc<Forwarder>>,
         deciding: &Deciding<'_>,
     ) -> Answer<'a> {
-        let client = deciding.client;
         // The forwarder of this name's suffix, where it has one, and the ordinary list otherwise.
         // A suffix that names a destination is never NXDOMAIN for want of somewhere to ask, even on
         // a server with an empty `forwarders` (`12-reverse-forwarding.md`).
@@ -3465,7 +3601,7 @@ impl DnsService {
         // somebody else's, and the option is for the authoritative server that answers.
         if forwarder.walk.is_some() {
             forward.client_subnet =
-                outbound_subnet(deciding.subnet, client, &policy.settings.subnets);
+                outbound_subnet(deciding.subnet, deciding.client(), &policy.settings.subnets);
         }
 
         // RD clear means the client wants an answer only from this server's own data, which is
@@ -3488,8 +3624,14 @@ impl DnsService {
             });
         }
 
-        self.resolve(&forwarder, &forward, policy, client, deciding.asker())
-            .await
+        self.resolve(
+            &forwarder,
+            &forward,
+            policy,
+            deciding.origin,
+            deciding.asker(),
+        )
+        .await
     }
 
     /// Whether blocking is off right now.
@@ -3888,22 +4030,26 @@ impl DnsService {
         forwarder: &Arc<Forwarder>,
         request: &Request<'_>,
         policy: &Arc<Policy>,
-        client: std::net::IpAddr,
+        origin: Origin,
         asker: Option<scoped::Asker>,
     ) -> Answer<'static> {
         let bypass = bypassed(request, forwarder);
+        // The server's own lookup claims no prefetch, marks no name asked, is held off nothing, and
+        // takes no stale answer: those are a client's. A stale answer would renew a flattened set
+        // from data past its lifetime, and a claim it does not use would take the one prefetch of
+        // the entry from the next client.
+        let client = origin.client();
+        let prefetch = client.and(policy.settings.prefetch);
 
         // A tailored answer for this client's network comes before the plain cache, for a name the
         // store holds one for. The plain cache first answered from the general entry for ever, and
         // broke the longest-prefix rule of RFC 7871 section 7.3.2.
-        if !bypass
-            && let Some((answer, claimed)) =
-                self.tailored(request, policy, asker, policy.settings.prefetch)
+        if !bypass && let Some((answer, claimed)) = self.tailored(request, policy, asker, prefetch)
         {
             // A due hit on a tailored answer refreshes with the client's own request, whose option
             // `outbound_subnet` built. That carries the longest SOURCE this server caches, unless
             // the client's own trusted option asked for fewer bits (RFC 7871 section 7.1.1).
-            if claimed {
+            if claimed && let Some(client) = client {
                 self.prefetch(forwarder, request, policy, client);
             }
             return answer;
@@ -3912,16 +4058,18 @@ impl DnsService {
         // in its own counter, and not as a hit or a miss as well (`06-advanced-cache/01-serve-stale.md`).
         let mut stale = None;
         if !bypass {
-            match self.look(request, policy, forwarder, policy.settings.prefetch) {
+            match self.look(request, policy, forwarder, prefetch) {
                 Some(found) if found.negative() != Some("failed") => {
                     // This read claimed the one prefetch of a due link's life, so the question is
                     // refreshed behind the answer (`06-advanced-cache/02-prefetch.md`).
-                    if found.claimed {
+                    if found.claimed
+                        && let Some(client) = client
+                    {
                         self.prefetch(forwarder, request, policy, client);
                     }
                     // A client asked for this name in the entry's life, which the late counter of
                     // `02-prefetch.md` reads. Only here, after a client's hit.
-                    if policy.settings.prefetch.is_some() {
+                    if policy.settings.prefetch.is_some() && client.is_some() {
                         let key = tadoru_core::CacheKey::new(
                             request.question.name.clone().into_owned(),
                             request.question.qclass,
@@ -3938,12 +4086,17 @@ impl DnsService {
                 // A failure holds the question. Stale data behind it answers at once, with no
                 // refresh: that is the failure recheck timer of RFC 8767 section 5.
                 Some(failure) => {
-                    if let Some(old) = self.stale(request, policy) {
+                    if client.is_some()
+                        && let Some(old) = self.stale(request, policy)
+                    {
                         counter!(cache::telemetry::STALE_SERVED, "reason" => "held").increment(1);
                         return from_cache(old, Source::Stale);
                     }
                     return read_answer(failure);
                 }
+                // The miss counter counts what clients miss. The server's own lookup is no
+                // client's, and one that then finds no place would count a miss for every retry.
+                None if client.is_none() => {}
                 None => {
                     self.note_late(request, policy);
                     stale = self.stale(request, policy);
@@ -3965,8 +4118,8 @@ impl DnsService {
         // only ever share with another that asked the same.
         // A name whose resolution failed at a cost for this client's prefix a second ago fails
         // again at once, rather than walking again for a failure nobody caches.
-        let suppressible = !policy.settings.rates.bypasses(client);
-        if suppressible
+        let suppressible = client.filter(|client| !policy.settings.rates.bypasses(*client));
+        if let Some(client) = suppressible
             && self
                 .suppressed
                 .holds(client, &request.question, Instant::now())
@@ -3990,15 +4143,17 @@ impl DnsService {
             }
             return Answer::code(Rcode::SERVFAIL);
         }
-        if let Some(old) = stale {
+        if let (Some(old), Some(client)) = (stale, client) {
             return self
                 .race(forwarder, request, policy, client, asker, old)
                 .await;
         }
         let answer = self
-            .resolve_new(forwarder, request, policy, client, asker, bypass)
+            .resolve_new(forwarder, request, policy, origin, asker, bypass)
             .await;
-        if suppressible && answer.costly.is_some() {
+        if let Some(client) = suppressible
+            && answer.costly.is_some()
+        {
             self.suppressed
                 .hold(client, &request.question, Instant::now());
         }
@@ -4012,7 +4167,7 @@ impl DnsService {
         forwarder: &Arc<Forwarder>,
         request: &Request<'_>,
         policy: &Arc<Policy>,
-        client: std::net::IpAddr,
+        origin: Origin,
         asker: Option<scoped::Asker>,
         bypass: bool,
     ) -> Answer<'static> {
@@ -4022,7 +4177,10 @@ impl DnsService {
             &request,
             policy,
             bypass,
-            Trigger::Query { client },
+            match origin {
+                Origin::Client(client) => Trigger::Query { client },
+                Origin::Server => Trigger::Background,
+            },
         ) {
             Refresh::Leader(mut answer) => received(answer.recv().await),
             Refresh::Waiter(mut answer) => {
@@ -4056,6 +4214,15 @@ impl DnsService {
                     return read_answer(found);
                 }
                 received(answer.recv().await)
+            }
+            // The server's own lookup asked nothing, because the cap or the table of questions in
+            // flight was full, and no client waits on it: no refusal is counted, and the task tries
+            // again a moment later.
+            Refresh::Refused(Refusal::Capacity | Refusal::Full) if origin == Origin::Server => {
+                Answer {
+                    skipped: true,
+                    ..Answer::code(Rcode::SERVFAIL)
+                }
             }
             Refresh::Refused(refusal) => refused(refusal),
         }
@@ -4269,13 +4436,22 @@ impl DnsService {
             Trigger::Prefetch { client } => {
                 let running = self
                     .capacity
-                    .start(policy.settings.max_resolutions / 2)
+                    .start(background_places(&policy.settings))
                     .ok_or(Refusal::Capacity)?;
                 let permit = self
                     .rates
                     .start_prefetch(client, &policy.settings.rates, Instant::now())
                     .ok_or(Refusal::Spent)?;
                 Ok((running, permit))
+            }
+            // Half the cap, as for a prefetch, and no client's budget, because no client asked
+            // (ADR-039).
+            Trigger::Background => {
+                let running = self
+                    .capacity
+                    .start(background_places(&policy.settings))
+                    .ok_or(Refusal::Capacity)?;
+                Ok((running, rate::Permit::uncounted_resolution()))
             }
         });
         match joined {
@@ -4295,8 +4471,9 @@ impl DnsService {
                 // makes the coalesced answer consistent: every waiter gets the
                 // answer the leader fetched under one generation.
                 let policy = Arc::clone(policy);
-                let client = trigger.client();
-                let suppressible = trigger.waited_on() && !policy.settings.rates.bypasses(client);
+                let suppressible = trigger.client().filter(|client| {
+                    trigger.waited_on() && !policy.settings.rates.bypasses(*client)
+                });
                 tokio::spawn(async move {
                     let fetched = service
                         .fetch(&forwarder, &request, bypass, policy, trigger)
@@ -4319,7 +4496,9 @@ impl DnsService {
                     // cache is written before it. A query from that prefix arriving between the
                     // two otherwise walked again. Found by review. Each waiter holds its own
                     // prefix when its answer comes back.
-                    if suppressible && fetched.costly.is_some() {
+                    if let Some(client) = suppressible
+                        && fetched.costly.is_some()
+                    {
                         service
                             .suppressed
                             .hold(client, &request.question, Instant::now());
@@ -4996,6 +5175,7 @@ impl Forwarder {
                     authoritative: false,
                     blocked: None,
                     limited: false,
+                    skipped: false,
                     costly: None,
                     scope: 0,
                     verdict,
@@ -5285,6 +5465,7 @@ impl Forwarder {
                     authoritative: false,
                     blocked: None,
                     limited: false,
+                    skipped: false,
                     costly: None,
                 }
             }
@@ -5393,13 +5574,38 @@ enum Trigger {
     /// A client's hit found the entry due, and the client pays. Nobody waits
     /// (`06-advanced-cache/02-prefetch.md`).
     Prefetch { client: std::net::IpAddr },
+    /// The server asked for itself, for the flattening task of an ANAME. No client pays, and the
+    /// task waits (`09-authoritative-zones/03-aname.md`).
+    Background,
+}
+
+/// Who a query comes from: a client at its address, or the server itself, for the flattening task
+/// of an ANAME (`09-authoritative-zones/03-aname.md`). The server has no address, so nothing that
+/// reads the address of a client can read one for it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Origin {
+    Client(std::net::IpAddr),
+    Server,
+}
+
+impl Origin {
+    /// The address of the client, or `None` for the server.
+    fn client(self) -> Option<std::net::IpAddr> {
+        match self {
+            Self::Client(client) => Some(client),
+            Self::Server => None,
+        }
+    }
 }
 
 impl Trigger {
-    /// The client whose query caused the work.
-    fn client(self) -> std::net::IpAddr {
+    /// The client whose query caused the work, or `None` for work of the server.
+    fn client(self) -> Option<std::net::IpAddr> {
         match self {
-            Self::Query { client } | Self::Stale { client } | Self::Prefetch { client } => client,
+            Self::Query { client } | Self::Stale { client } | Self::Prefetch { client } => {
+                Some(client)
+            }
+            Self::Background => None,
         }
     }
 
@@ -5408,7 +5614,8 @@ impl Trigger {
     fn waited_on(self) -> bool {
         match self {
             Self::Query { .. } | Self::Stale { .. } => true,
-            Self::Prefetch { .. } => false,
+            // The task waits, but no client asked, so no prefix is held.
+            Self::Prefetch { .. } | Self::Background => false,
         }
     }
 
@@ -5416,7 +5623,7 @@ impl Trigger {
     /// counter counts.
     fn refresh_label(self) -> Option<&'static str> {
         match self {
-            Self::Query { .. } => None,
+            Self::Query { .. } | Self::Background => None,
             Self::Stale { .. } => Some("stale"),
             Self::Prefetch { .. } => Some("prefetch"),
         }
@@ -5977,6 +6184,7 @@ fn from_cache(found: resolver::CachedAnswer, source: Source) -> Answer<'static> 
         authoritative: false,
         blocked: None,
         limited: false,
+        skipped: false,
         costly: None,
         scope: 0,
         // The weakest state of the links it was read from. No set of it is judged again.
@@ -6077,6 +6285,11 @@ impl Subnet {
 }
 
 impl Deciding<'_> {
+    /// The address of the client that asked, or `None` for the server.
+    fn client(&self) -> Option<std::net::IpAddr> {
+        self.origin.client()
+    }
+
     /// Who this query reads the network-aware store as, or `None` where it reads nothing there.
     ///
     /// An honoured option is read by the network it names, SOURCE included, so a SOURCE of zero
@@ -6090,8 +6303,9 @@ impl Deciding<'_> {
                 source: Some(option.source()),
             }),
             Subnet::Ignored(_) => None,
-            Subnet::Absent => Some(scoped::Asker {
-                address: self.client,
+            // The server's own lookup has no address, and reads nothing there.
+            Subnet::Absent => self.client().map(|address| scoped::Asker {
+                address,
                 source: None,
             }),
         }
@@ -6139,13 +6353,14 @@ fn inbound_subnet(
 /// address, truncated to the shorter of the configured bits and the client's own SOURCE.
 fn outbound_subnet(
     subnet: Subnet,
-    client: std::net::IpAddr,
+    client: Option<std::net::IpAddr>,
     policy: &tadoru_core::SubnetPolicy,
 ) -> Option<ClientSubnet> {
     let (address, asked) = match subnet {
         Subnet::Ignored(_) => return None,
         Subnet::Honoured(option) => (option.address(), Some(option.source())),
-        Subnet::Absent => (client, None),
+        // The server's own lookup has no address, and sends no option.
+        Subnet::Absent => (client?, None),
     };
     let most = policy.bits_for(address)?;
     let bits = asked.map_or(most, |asked| asked.min(most));
@@ -6313,8 +6528,10 @@ struct Asker<'a> {
 #[derive(Clone, Copy)]
 struct Deciding<'a> {
     asker: Asker<'a>,
-    /// The address the query came from, which the bypass list reads.
-    client: std::net::IpAddr,
+    /// Who asked: a client at the address the query came from, which the bypass list reads, or the
+    /// server itself for the flattening task. The lookup of that task never reads a flattened
+    /// set, so an ANAME owner on its chain fails it (`09-authoritative-zones/03-aname.md`).
+    origin: Origin,
     /// The query's client subnet option, and whether it was honoured
     /// (`05-recursive-resolver/08-ecs.md`).
     subnet: Subnet,
@@ -6481,6 +6698,11 @@ struct Answer<'a> {
     /// over UDP and refused with the connection closed over a stream, as a query over the query
     /// limit is (`05-recursive-resolver/07-rate-limiting.md`).
     limited: bool,
+    /// Whether the server's own lookup found no place in the background budget, or a full table of
+    /// questions in flight, so it asked nothing. The flattening task tries such a lookup again a
+    /// moment later, rather than count it as a failure of the target
+    /// (`09-authoritative-zones/03-aname.md`).
+    skipped: bool,
     /// Whether the resolution failed at a cost, and of which kind: it spent its budget, reached
     /// its deadline, or found this server at capacity. Such a failure is not cached, so the same
     /// client asking again walks again, and the one-second suppression is what stops that
@@ -7781,6 +8003,7 @@ impl<'a> Answer<'a> {
             scope: 0,
             verdict: None,
             held: None,
+            skipped: false,
         }
     }
 
@@ -7932,6 +8155,7 @@ impl<'a> Answer<'a> {
             authoritative: false,
             blocked,
             limited: false,
+            skipped: false,
             costly: None,
             scope: 0,
             verdict: None,
@@ -8111,6 +8335,7 @@ impl<'a> Answer<'a> {
             authoritative: true,
             blocked: None,
             limited: false,
+            skipped: false,
             costly: None,
             scope: 0,
             verdict: None,
@@ -9144,6 +9369,189 @@ mod tests {
                 "{ttl} for {lowest}..={highest}"
             );
         }
+    }
+
+    /// The service with the zone of the ANAME tests, the default rebinding check, and `upstream`.
+    fn flattening(upstream: Upstream) -> DnsService {
+        let service = service();
+        service.reload(
+            1,
+            Settings {
+                forwarding: Forwarding::to(vec![upstream]),
+                rebinding: tadoru_core::Rebinding::default(),
+                zones: aname_zone(),
+                ..settings()
+            },
+        );
+        service
+    }
+
+    /// The code and the answer section of one lookup of the flattening task.
+    async fn looked_up(service: &DnsService, target: &str, qtype: RecordType) -> (Rcode, usize) {
+        match service.flatten_lookup(&name_of(target), qtype).await {
+            Lookup::Answered { rcode, answers, .. } => (rcode, answers.len()),
+            Lookup::Skipped => panic!("{target}: no place"),
+        }
+    }
+
+    /// A lookup of the flattening task takes the path of a query with recursion: a target outside
+    /// the zones goes to the upstream, and an answer from there that points into this network is
+    /// refused by the rebinding check of its route, as it is for a client.
+    #[tokio::test]
+    async fn a_lookup_of_the_flattening_task_takes_the_path_of_a_query() {
+        let (upstream, asked) =
+            answering_upstream(vec![address_of("lb.example.net", [203, 0, 113, 9])]).await;
+        let service = flattening(upstream);
+        assert_eq!(
+            looked_up(&service, "lb.example.net", RecordType::A).await,
+            (Rcode::NOERROR, 1)
+        );
+        assert_eq!(asked.load(Ordering::Relaxed), 1);
+
+        let (upstream, _) =
+            answering_upstream(vec![address_of("lb.example.net", [192, 168, 1, 10])]).await;
+        let service = flattening(upstream);
+        assert_eq!(
+            looked_up(&service, "lb.example.net", RecordType::A).await,
+            (Rcode::SERVFAIL, 0)
+        );
+    }
+
+    /// A lookup of the flattening task never reads a flattened set. A local alias to an owner fails
+    /// it, where a client gets the set, and so does an alias from outside that leads to an owner.
+    /// An alias to an owner off the chain of the target is no step of it, and fails nothing.
+    #[tokio::test]
+    async fn a_lookup_of_the_flattening_task_never_reads_a_set() {
+        let (upstream, _) = answering_upstream(vec![alias("lb.example.net", "example.test")]).await;
+        let service = flattening(upstream);
+        flatten(
+            &service,
+            "example.test",
+            &["192.0.2.1"],
+            &[],
+            Duration::from_secs(120),
+        );
+        let www = b"\x03www\x07example\x04test\x00".as_slice();
+        let client = answer_from(&service, &query_for(www, RecordType::A)).await;
+        assert_eq!(
+            client.answers.len(),
+            2,
+            "a client gets the alias and the set"
+        );
+        assert_eq!(
+            looked_up(&service, "www.example.test", RecordType::A).await,
+            (Rcode::SERVFAIL, 0)
+        );
+        assert_eq!(
+            looked_up(&service, "lb.example.net", RecordType::A).await,
+            (Rcode::SERVFAIL, 0)
+        );
+
+        // An alias to an owner off the chain of the target is no step of it. The forward path
+        // leaves such a record out of the answer, and the lookup stands.
+        let (upstream, _) = answering_upstream(vec![
+            address_of("lb.example.net", [203, 0, 113, 9]),
+            alias("other.example.net", "example.test"),
+        ])
+        .await;
+        let service = flattening(upstream);
+        assert_eq!(
+            looked_up(&service, "lb.example.net", RecordType::A).await,
+            (Rcode::NOERROR, 1)
+        );
+    }
+
+    /// The flattening task is background work. Where fewer than half the places are free, a lookup
+    /// that has to ask outside does not run, also behind a local alias. A local answer needs no
+    /// place.
+    #[tokio::test]
+    async fn a_lookup_of_the_flattening_task_needs_a_place() {
+        let (upstream, asked) =
+            answering_upstream(vec![address_of("lb.example.net", [203, 0, 113, 9])]).await;
+        let service = flattening(upstream);
+        service.reload(
+            2,
+            Settings {
+                zones: zones_from(&[(
+                    "example-test",
+                    "example.test.",
+                    "$TTL 300\n\
+                     @   IN SOA ns.example.test. admin.example.test. ( 1 3600 600 604800 60 )\n\
+                     @   IN NS  ns.example.test.\n\
+                     @   IN MX  10 mail.example.net.\n\
+                     out IN CNAME lb.example.net.\n",
+                )]),
+                ..service.settings()
+            },
+        );
+        let half = background_places(&service.settings());
+        let _held: Vec<_> = (0..half)
+            .map(|_| service.capacity.start(usize::MAX).unwrap())
+            .collect();
+        for target in ["lb.example.net", "out.example.test"] {
+            assert_eq!(
+                service
+                    .flatten_lookup(&name_of(target), RecordType::A)
+                    .await,
+                Lookup::Skipped,
+                "{target}"
+            );
+        }
+        assert_eq!(asked.load(Ordering::Relaxed), 0);
+        // A target in a local zone needs no place, so it answers while the budget is full.
+        assert_eq!(
+            looked_up(&service, "example.test", RecordType::MX).await,
+            (Rcode::NOERROR, 1)
+        );
+    }
+
+    /// The lookups of the flattening task are no client's, so they charge no rate budget: with one
+    /// resolution a minute allowed, three lookups of three names that miss the cache all go out. A
+    /// cap of two leaves one place for them, and a cap of one leaves none.
+    #[tokio::test]
+    async fn the_lookups_of_the_flattening_task_charge_no_client() {
+        let (upstream, asked) =
+            answering_upstream(vec![address_of("lb.example.net", [203, 0, 113, 9])]).await;
+        let service = service();
+        service.reload(
+            1,
+            Settings {
+                forwarding: Forwarding::to(vec![upstream]),
+                zones: aname_zone(),
+                rates: tadoru_core::RateLimits::new(1_000, Vec::new()).with_resolutions(1, 1),
+                max_resolutions: 2,
+                ..settings()
+            },
+        );
+        for target in ["a.example.net", "b.example.net", "c.example.net"] {
+            let looked = service
+                .flatten_lookup(&name_of(target), RecordType::A)
+                .await;
+            assert!(
+                matches!(
+                    looked,
+                    Lookup::Answered {
+                        rcode: Rcode::NOERROR,
+                        ..
+                    }
+                ),
+                "{target}: {looked:?}"
+            );
+        }
+        assert_eq!(asked.load(Ordering::Relaxed), 3);
+        service.reload(
+            2,
+            Settings {
+                max_resolutions: 1,
+                ..service.settings()
+            },
+        );
+        assert_eq!(
+            service
+                .flatten_lookup(&name_of("d.example.net"), RecordType::A)
+                .await,
+            Lookup::Skipped
+        );
     }
 
     /// An owner with no set, with a set past its stale limit, or with the set of another zone
@@ -15123,6 +15531,45 @@ mod tests {
         );
     }
 
+    /// An answer that fails validation fails a lookup of the flattening task, as it is SERVFAIL to
+    /// a client, so its addresses never enter a flattened set. The same answer signed as it was
+    /// answers.
+    #[tokio::test]
+    async fn a_bogus_answer_fails_a_lookup_of_the_flattening_task() {
+        let (service, _) = signed_forwarding(|example| {
+            let mut signed = example.sign(vec![a_record("www.example")]);
+            signed[0] = Record {
+                rdata: RData::A([192, 0, 2, 99].into()),
+                ..signed[0].clone()
+            };
+            signed
+        })
+        .await;
+        let looked = service
+            .flatten_lookup(&name_of("www.example"), RecordType::A)
+            .await;
+        let Lookup::Answered { rcode, answers, .. } = &looked else {
+            panic!("{looked:?}");
+        };
+        assert_eq!((*rcode, answers.len()), (Rcode::SERVFAIL, 0), "{looked:?}");
+
+        let (service, _) =
+            signed_forwarding(|example| example.sign(vec![a_record("www.example")])).await;
+        let looked = service
+            .flatten_lookup(&name_of("www.example"), RecordType::A)
+            .await;
+        assert!(
+            matches!(
+                looked,
+                Lookup::Answered {
+                    rcode: Rcode::NOERROR,
+                    ..
+                }
+            ),
+            "{looked:?}"
+        );
+    }
+
     /// A signed root and a signed `example`, behind an upstream that denies every other name with
     /// a signed SOA and one NSEC from the apex to `www.example`. That NSEC covers every name
     /// between the two, and the wildcard of the apex. Gives the upstream, the questions it was
@@ -15536,7 +15983,7 @@ mod tests {
         );
 
         let service = probed_route(Some(root.key_set()), Some(validating(root.anchor()))).await;
-        let half = service.policy.load().settings.max_resolutions / 2;
+        let half = background_places(&service.policy.load().settings);
         let _held: Vec<_> = (0..half)
             .map(|_| service.capacity.start(usize::MAX).unwrap())
             .collect();
@@ -24473,6 +24920,33 @@ mod tests {
             tokio::time::sleep(Duration::from_millis(900)).await;
             assert_eq!(ask(&service, WWW).await.rcode(), Rcode::NOERROR);
             assert_eq!(settled(&asked).await, 2, "the refreshed entry answered");
+        }
+
+        /// A lookup of the flattening task that hits a due entry claims no prefetch. The claim
+        /// stays for the next client, whose hit refreshes behind the answer.
+        #[tokio::test]
+        async fn a_lookup_of_the_flattening_task_leaves_the_prefetch_to_a_client() {
+            let (upstream, asked) = counting(usize::MAX).await;
+            let service = prefetching(upstream, true, tadoru_core::RateLimits::off());
+            assert_eq!(ask(&service, WWW).await.rcode(), Rcode::NOERROR);
+            tokio::time::sleep(Duration::from_millis(1_200)).await;
+
+            let looked = service
+                .flatten_lookup(&name_of("www.example.com"), RecordType::A)
+                .await;
+            assert!(
+                matches!(
+                    looked,
+                    Lookup::Answered {
+                        rcode: Rcode::NOERROR,
+                        ..
+                    }
+                ),
+                "{looked:?}"
+            );
+            assert_eq!(settled(&asked).await, 1, "the lookup refreshed nothing");
+            assert_eq!(ask(&service, WWW).await.rcode(), Rcode::NOERROR);
+            assert_eq!(heard(&asked, 2).await, 2, "the client's due hit refreshed");
         }
 
         /// One prefetch per life. The refresh fails, so the same entry stays live and claimed, and
