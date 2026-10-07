@@ -132,6 +132,8 @@ pub enum Problem {
     BadAddress { word: String },
     /// Text that is not one of the numbers a record carries.
     BadNumber { word: String },
+    /// A timer of a SOA record that is not a lifetime.
+    BadLifetime { word: String },
     /// Text that is not a DNSSEC algorithm, as a number or as a mnemonic.
     BadAlgorithm { word: String },
     /// Text that is not bytes in hex.
@@ -203,9 +205,11 @@ impl core::fmt::Display for Problem {
             Self::ExtraAfterDirective { word } => {
                 write!(out, "{word} takes one value, and this line holds more")
             }
-            Self::BadTtl { word } => {
-                write!(out, "{word} is not a number of seconds a lifetime holds")
-            }
+            Self::BadTtl { word } => write!(
+                out,
+                "{word} is not a lifetime: write seconds, or units such as 1h30m, at most 2147483647 \
+                 seconds"
+            ),
             Self::NoTtl => write!(
                 out,
                 "it carries no lifetime, and no $TTL line above it gives one"
@@ -233,6 +237,10 @@ impl core::fmt::Display for Problem {
             Self::BadName { text } => write!(out, "{text} is not a domain name"),
             Self::BadAddress { word } => write!(out, "{word} is not an address of that kind"),
             Self::BadNumber { word } => write!(out, "{word} is not a number"),
+            Self::BadLifetime { word } => write!(
+                out,
+                "{word} is not a lifetime: write seconds, or units such as 1h30m"
+            ),
             Self::BadAlgorithm { word } => write!(out, "{word} is not a DNSSEC algorithm"),
             Self::BadHex { word } => write!(out, "{word} is not bytes in hex"),
             Self::MissingWords { rtype } => write!(out, "a {rtype} record needs more words"),
@@ -300,6 +308,7 @@ impl From<TextError> for Problem {
             TextError::BadName { text } => Self::BadName { text },
             TextError::BadAddress { word } => Self::BadAddress { word },
             TextError::BadNumber { word } => Self::BadNumber { word },
+            TextError::BadLifetime { word } => Self::BadLifetime { word },
             TextError::BadAlgorithm { word } => Self::BadAlgorithm { word },
             TextError::BadHex { word } => Self::BadHex { word },
             TextError::MissingWords { rtype } => Self::MissingWords { rtype },
@@ -420,7 +429,7 @@ pub fn read(text: &str, apex: &Name<'_>) -> Result<File, Refused> {
             if word.quoted() {
                 break;
             }
-            if ttl.is_none() && word.text().bytes().all(|byte| byte.is_ascii_digit()) {
+            if ttl.is_none() && is_lifetime(word.text()) {
                 ttl = Some(ttl_of(word, line)?);
                 rest = rest.get(1..).unwrap_or_default();
                 continue;
@@ -538,7 +547,7 @@ fn takes_paired(entry: Option<&Entry>) -> bool {
         if word.quoted() {
             return true;
         }
-        if !lifetime && word.text().bytes().all(|byte| byte.is_ascii_digit()) {
+        if !lifetime && is_lifetime(word.text()) {
             lifetime = true;
             return false;
         }
@@ -555,6 +564,14 @@ fn takes_paired(entry: Option<&Entry>) -> bool {
                 Some(RecordType::SVCB | RecordType::HTTPS)
             )
     })
+}
+
+/// True for a word in the place of the lifetime: one that starts with a digit, which is seconds or
+/// units such as `1h30m`. No class and no type starts with one, so a broken lifetime is refused as
+/// a lifetime. The reader of an entry and the tokenizer of SVCB and HTTPS both ask this, so they
+/// find the type at the same word.
+fn is_lifetime(text: &str) -> bool {
+    text.starts_with(|letter: char| letter.is_ascii_digit())
 }
 
 /// True for a word that names a class, which is what tells a class from a type.
@@ -599,8 +616,10 @@ fn ttl_of(word: &Word, line: usize) -> Result<Ttl, Refused> {
             word: word.text().to_owned(),
         },
     };
-    plain(word, line)?
-        .parse::<u32>()
+    // Through the reader of `dns-proto`, so the lifetime column, `$TTL` and the timers of the SOA
+    // read one form: seconds, or units such as `1h30m`.
+    plain(word, line)?;
+    text::seconds_of(word)
         .ok()
         .and_then(Ttl::new)
         .ok_or_else(bad)
@@ -1328,6 +1347,35 @@ mod tests {
                 .problem,
             Problem::BadTtl { .. }
         ));
+    }
+
+    /// The lifetime column and `$TTL` read units, as BIND writes them, and a record holds the
+    /// seconds. A lifetime past 2147483647 seconds is refused, as it was in seconds.
+    #[test]
+    fn a_lifetime_reads_with_units_in_the_column_and_in_ttl() {
+        let read = records("$TTL 1h\nnas IN A 192.0.2.1\nprinter 1H30M IN A 192.0.2.2\n")
+            .expect("lifetimes with units");
+        let seconds: Vec<u32> = read.iter().map(|record| record.ttl.seconds()).collect();
+        assert_eq!(seconds, [3_600, 5_400]);
+        assert_eq!(one("nas 2d IN A 192.0.2.1").ttl.seconds(), 172_800);
+        for text in ["nas 1h30 IN A 192.0.2.1", "nas 1x IN A 192.0.2.1"] {
+            let refused = records(&format!("$TTL 300\n{text}\n")).expect_err(text);
+            assert!(
+                refused.to_string().contains("units such as 1h30m"),
+                "{text}: {refused}"
+            );
+        }
+        let refused =
+            records("$TTL 300\nnas 2147483648 IN A 192.0.2.1\n").expect_err("past the cap");
+        assert!(matches!(refused.problem, Problem::BadTtl { .. }));
+        assert_eq!(
+            one("nas 2147483647 IN A 192.0.2.1").ttl.seconds(),
+            2_147_483_647
+        );
+        // The tokenizer of SVCB and HTTPS finds the type past a lifetime with units as well.
+        let https = one(r#"@ 1h IN HTTPS 1 . alpn="h3,h2""#);
+        assert_eq!(https.ttl.seconds(), 3_600);
+        assert_eq!(https.record_type(), RecordType::HTTPS);
     }
 
     /// A directive this build does not read is refused by its name, `$GENERATE` included: a file

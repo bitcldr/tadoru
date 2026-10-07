@@ -48,8 +48,10 @@ truth.
 ### Lifetimes with units
 
 BIND, Knot and the reference server write lifetimes such as `1h30m` and `2d`. No RFC defines the units, and
-every common server reads them, so the reader takes them: `w`, `d`, `h`, `m` and `s`, in any case,
-each at most once, largest first. The writer writes seconds.
+every common server reads them, so the reader takes them: `w`, `d`, `h`, `m` and `s`, in any case.
+The numbers add up in any order, as BIND reads them, so `30m1h` is 5400. The plan was each unit at
+most once and the largest first, and a file that BIND loads was then refused here for nothing. The
+last number carries its unit, so `1h30` is refused, as BIND refuses it. The writer writes seconds.
 
 The same units hold in the four timer fields of the SOA: REFRESH, RETRY, EXPIRE and MINIMUM, as in
 `( 2024010101 1d 2h 4w 1h )`. The SOA is read by `RData::from_text` in `dns-proto`. So the reader of
@@ -250,7 +252,7 @@ a generation is never written after it is staged, so a link shares nothing that 
       set and the set on disk whole.
 - [ ] A body of 32 MiB on the zone routes, with a test at its edge (needs the zone routes of
       `07-zone-types.md`).
-- [ ] Lifetimes with units, read in any case and written as seconds, in the lifetime column and in the
+- [x] Lifetimes with units, read in any case and written as seconds, in the lifetime column and in the
       four timer fields of the SOA, through one reader in `dns_proto::text`.
 - [x] The tokenizer reads `key="value"` as one word, and `Word` keeps the quoted part.
 - [x] The lifetime and the class in either order.
