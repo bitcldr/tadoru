@@ -113,13 +113,18 @@ it as a name that exists.
 pub enum Found<'a> {
     // ...
     /// An A, AAAA or ANY question at an ANAME owner. The query path reads the flattened set.
-    Flattened { owner: &'a Name<'static>, data: &'a [Record<'static>] },
+    Flattened { owner: &'a Name<'static>, data: Cow<'a, [Record<'static>]> },
 }
 ```
 
 `data` holds the other records of the owner for an ANY question, and is empty for A and AAAA. For
-a wildcard owner, the records are named `*.<something>`. So the pipeline renames each one to the
-question name, as `Found::Made` does for a wildcard.
+a wildcard owner, the records are named `*.<something>`. So the zone copies each one with the
+question name, as it does for `Found::Made`, and the records of an owner itself stay borrowed. The
+first plan had the pipeline rename them. The zone already does that for every other wildcard
+answer, so one place does it. `owner` is the name that keys the set: the wildcard owner, for a name
+it covers. Until `pipeline::Flattened` exists, no owner has a set. So the pipeline answers SERVFAIL
+with Extended DNS Error 14, the answer of an owner that no lookup reached yet. NODATA would stay in
+the cache of a resolver after the first set arrives.
 
 `pipeline` holds the results:
 
@@ -241,11 +246,11 @@ its refusal with a design of its own. `10-zone-replication/00-phase.md` and
       ANAME owner, a target with no route is refused, and the generic form of the type is refused.
 - [ ] The two refusals of `query_from`: a target in a narrower zone, and a target behind a forward
       for a public owner (needs `query_from` from `08-zone-defaults.md`).
-- [ ] `Found::Flattened`: an A, AAAA or ANY question at an ANAME owner, a wildcard owner included.
-- [ ] `LeadsTo::of` reads `Found::Flattened` through the addresses of `pipeline::Flattened`, so the
-      rebinding check sees where an ANAME owner leads.
+- [x] `Found::Flattened`: an A, AAAA or ANY question at an ANAME owner, a wildcard owner included.
 - [ ] `pipeline::Flattened`, and the answers of the spec: A, AAAA, ANY, NODATA and SERVFAIL with
       Extended DNS Error 14.
+- [ ] `LeadsTo::of` reads `Found::Flattened` through the addresses of `pipeline::Flattened`, so the
+      rebinding check sees where an ANAME owner leads.
 - [ ] The lifetime rule, and the 30 seconds of a stale set.
 - [ ] The flattening task in `tadoru/src/aname.rs`: the timers, the join of the targets, the rebinding
       check, the stale limit and the background budget.

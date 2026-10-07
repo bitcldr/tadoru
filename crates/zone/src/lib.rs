@@ -41,6 +41,7 @@ mod served;
 
 pub use master::Problem;
 
+use std::borrow::Cow;
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
@@ -665,6 +666,17 @@ pub enum Found<'a> {
     /// A DNAME above the name whose mapping is longer than a name can be, which the pipeline
     /// answers with YXDOMAIN (RFC 6672 section 2.2).
     TooLong(&'a Record<'static>),
+    /// An A, AAAA or ANY question at the owner of an ANAME, or at a name that a wildcard owner of
+    /// one covers. The query path answers the addresses from the set that the flattening task
+    /// keeps for `owner` (`09-authoritative-zones/03-aname.md`).
+    ///
+    /// `data` holds the other records of the owner for an ANY question, and nothing for A and
+    /// AAAA. The records of a wildcard owner are copies named for the name that was asked for, as
+    /// [`Found::Made`] holds them. The records of an owner itself are borrowed.
+    Flattened {
+        owner: &'a Name<'static>,
+        data: Cow<'a, [Record<'static>]>,
+    },
 }
 
 /// What [`Zone::wildcard_source`] found standing in for a name no more specific name covers.
@@ -672,6 +684,8 @@ pub enum Found<'a> {
 enum WildcardSource<'z> {
     /// A wildcard owner with records of its own.
     Data(&'z Held),
+    /// A wildcard owner that holds an ANAME, and its records where it holds any beside it.
+    Aname(&'z AnameOwner, Option<&'z Held>),
     /// A wildcard owner that exists only because a name below it does.
     Empty,
     /// No wildcard covers this name.
@@ -2102,7 +2116,8 @@ impl Zone {
         }
         match self.wildcard_source(name) {
             WildcardSource::Data(held) => held.alias(),
-            WildcardSource::Empty | WildcardSource::None => None,
+            // An ANAME owner holds no CNAME, because the zone refuses one beside it.
+            WildcardSource::Aname(..) | WildcardSource::Empty | WildcardSource::None => None,
         }
     }
 
@@ -2234,6 +2249,15 @@ impl Zone {
                 return Found::NoData;
             }
             if self.empty.contains(key) {
+                // A name that holds an ANAME alone is one of these names.
+                if Self::flattens(rtype)
+                    && let Some(owner) = self.anames.get(key)
+                {
+                    return Found::Flattened {
+                        owner: &owner.name,
+                        data: Cow::Borrowed(&[]),
+                    };
+                }
                 return Found::NoData;
             }
             return self.wildcard_look_up(name, rtype);
@@ -2244,6 +2268,21 @@ impl Zone {
         // (`04-blocking-and-first-deploy/11-first-deploy-safety.md`).
         if self.shape == Shape::Nothing {
             return Found::Missing;
+        }
+
+        // An owner of an ANAME answers its addresses from the set, and holds no A or AAAA record of
+        // its own. ANY carries the set and the other records of the name.
+        if Self::flattens(rtype)
+            && let Some(owner) = self.anames.get(key)
+        {
+            let data: &[Record<'static>] = match rtype {
+                RecordType::ANY => &held.records,
+                _ => &[],
+            };
+            return Found::Flattened {
+                owner: &owner.name,
+                data: Cow::Borrowed(data),
+            };
         }
 
         // ANY answers with everything the name holds, including a CNAME. A client that sends
@@ -2373,11 +2412,19 @@ impl Zone {
         wildcard_key.push(1u8);
         wildcard_key.push(b'*');
         wildcard_key.extend_from_slice(closest);
+        if let Some(owner) = self.anames.get(wildcard_key.as_slice()) {
+            return WildcardSource::Aname(owner, self.names.get(wildcard_key.as_slice()));
+        }
         match self.names.get(wildcard_key.as_slice()) {
             Some(held) => WildcardSource::Data(held),
             None if self.empty.contains(wildcard_key.as_slice()) => WildcardSource::Empty,
             None => WildcardSource::None,
         }
+    }
+
+    /// Whether a question of `rtype` at an ANAME owner reads the flattened set: A, AAAA and ANY.
+    fn flattens(rtype: RecordType) -> bool {
+        matches!(rtype, RecordType::A | RecordType::AAAA | RecordType::ANY)
     }
 
     /// What a wildcard owner in this zone answers for a name no more specific name covers.
@@ -2387,6 +2434,32 @@ impl Zone {
     fn wildcard_look_up<'z>(&'z self, name: &Name<'_>, rtype: RecordType) -> Found<'z> {
         let held = match self.wildcard_source(name) {
             WildcardSource::Data(held) => held,
+            // The addresses come from the set of the wildcard owner, and every other type from its
+            // records, as for any wildcard owner.
+            WildcardSource::Aname(owner, held) => {
+                if Self::flattens(rtype) {
+                    let data: Vec<Record<'static>> = match (rtype, held) {
+                        (RecordType::ANY, Some(held)) => held
+                            .records
+                            .iter()
+                            .map(|record| {
+                                let mut copy = record.clone();
+                                copy.name = name.clone().into_owned();
+                                copy
+                            })
+                            .collect(),
+                        _ => Vec::new(),
+                    };
+                    return Found::Flattened {
+                        owner: &owner.name,
+                        data: Cow::Owned(data),
+                    };
+                }
+                match held {
+                    Some(held) => held,
+                    None => return Found::NoData,
+                }
+            }
             // The wildcard exists only because a name below it does, such as `x.*.example.com`
             // with nothing owned by `*.example.com` itself (RFC 4592 section 4.9). It is still
             // the source of synthesis for `name`, so this answers NODATA rather than NXDOMAIN.
@@ -4050,6 +4123,105 @@ ns.iot     IN A  192.168.6.2
         );
         assert!(zone.check_targets().is_ok());
         assert!(Zones::new(vec![zone], Served::Upstream).is_ok());
+    }
+
+    /// An A, AAAA or ANY question at an ANAME owner reads the set of the owner, and every other
+    /// type reads the zone. ANY carries the other records of the owner, and an owner of an ANAME
+    /// alone carries none. A DNAME at the owner maps the names below it, not the owner.
+    #[test]
+    fn an_address_question_at_an_aname_owner_reads_its_set() {
+        let dname = record("old.home.arpa", RecordType::DNAME, "home.example.");
+        let zone = compiled(
+            "@ IN ANAME lb.example.net.\nalone IN ANAME lb.example.net.\n\
+             old IN ANAME lb.example.net.\n",
+            vec![dname],
+        )
+        .expect("a zone with ANAME owners");
+        let apex = name("home.arpa");
+        let held = zone.held(&apex).expect("the apex").records.clone();
+        for (asked, rtype, data) in [
+            ("home.arpa", RecordType::A, Vec::new()),
+            ("home.arpa", RecordType::AAAA, Vec::new()),
+            ("home.arpa", RecordType::ANY, held),
+            ("alone.home.arpa", RecordType::A, Vec::new()),
+            ("alone.home.arpa", RecordType::ANY, Vec::new()),
+            ("old.home.arpa", RecordType::AAAA, Vec::new()),
+        ] {
+            let owner = name(asked);
+            assert_eq!(
+                zone.look_up(&owner, rtype),
+                Found::Flattened {
+                    owner: &owner,
+                    data: Cow::Owned(data),
+                },
+                "{rtype} at {asked}"
+            );
+        }
+        assert!(matches!(
+            zone.look_up(&apex, RecordType::SOA),
+            Found::Data(_)
+        ));
+        assert_eq!(
+            zone.look_up(&name("alone.home.arpa"), RecordType::MX),
+            Found::NoData
+        );
+        assert!(matches!(
+            zone.look_up(&name("x.old.home.arpa"), RecordType::A),
+            Found::Rewritten { .. }
+        ));
+    }
+
+    /// A name that a wildcard owner of an ANAME covers reads the set of the wildcard owner. ANY
+    /// carries the other records of the wildcard, named for the name that was asked for, and every
+    /// other type answers as a wildcard does. A name that exists answers for itself.
+    #[test]
+    fn a_name_under_a_wildcard_aname_reads_the_set_of_the_wildcard() {
+        let zone = compiled(
+            "*.w IN ANAME lb.example.net.\n*.w IN MX 10 nas\nb.w IN A 192.168.1.9\n\
+             *.v IN ANAME lb.example.net.\n",
+            Vec::new(),
+        )
+        .expect("a zone with wildcard ANAME owners");
+        let asked = name("a.w.home.arpa");
+        let wildcard = name("*.w.home.arpa");
+        let mx = Record::new(
+            asked.clone(),
+            dns_proto::Class::IN,
+            Ttl::new(300).expect("a lifetime"),
+            RData::Mx {
+                preference: 10,
+                exchange: name("nas.home.arpa"),
+            },
+        );
+        assert_eq!(
+            zone.look_up(&asked, RecordType::A),
+            Found::Flattened {
+                owner: &wildcard,
+                data: Cow::Owned(Vec::new()),
+            }
+        );
+        assert_eq!(
+            zone.look_up(&asked, RecordType::ANY),
+            Found::Flattened {
+                owner: &wildcard,
+                data: Cow::Owned(vec![mx.clone()]),
+            }
+        );
+        assert_eq!(zone.look_up(&asked, RecordType::MX), Found::Made(vec![mx]));
+        assert_eq!(zone.look_up(&asked, RecordType::TXT), Found::NoData);
+        assert!(matches!(
+            zone.look_up(&name("b.w.home.arpa"), RecordType::A),
+            Found::Data(_)
+        ));
+        let under = name("x.y.v.home.arpa");
+        assert_eq!(
+            zone.look_up(&under, RecordType::AAAA),
+            Found::Flattened {
+                owner: &name("*.v.home.arpa"),
+                data: Cow::Owned(Vec::new()),
+            }
+        );
+        assert_eq!(zone.look_up(&under, RecordType::MX), Found::NoData);
     }
 
     /// An ANAME where the zone cannot hold one is refused: beside an address or an alias, at or
