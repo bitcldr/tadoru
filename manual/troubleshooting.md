@@ -22,6 +22,23 @@ Over the API the same refusal is a 422 with a problem document, and the document
 file, the setting and the line. `tadoru config validate <file>` gives you the same answer
 before the server sees the file.
 
+## A file that is too large
+
+A configuration file holds 4 MiB at most, and the master file of a zone, `records.zone`, holds
+16 MiB. All the files of a configuration together hold 64 MiB. A file past its bound is refused, and
+the last good configuration keeps serving:
+
+```
+tadoru config: ./data/config/zones/home/records.zone, setting configuration: is 16777300 bytes, and one zone file holds 16777216
+```
+
+| The refusal says                                       | What to change                                              |
+| ------------------------------------------------------ | ----------------------------------------------------------- |
+| `one zone file holds 16777216`                         | Make the master file smaller, or move a subtree of its names into a zone of its own |
+| `one configuration file holds 4194304`                 | Make the file smaller                                       |
+| `the most that a file of its kind holds`               | The same two bounds, met while the server read the file     |
+| `bytes in total` or `what a whole configuration holds` | Make the configuration smaller, the largest zones first. Four master files at their bound fill it |
+
 ## A blocklist this server will not take
 
 `blocking.toml` holds entries rather than settings. So a refusal names the source or the

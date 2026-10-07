@@ -347,7 +347,8 @@ that can be called to write, however convenient it would be.
       Done in phase 04 with `blocking.toml`, which is the first file with thousands of
       entries in it. One file holds 4 mebibytes, and the counts per list are in
       `04-blocking-and-first-deploy/01-blocklist-engine.md`. The whole-set bounds were
-      already here, and one file could be all of them on its own.
+      already here, and one file could be all of them on its own. The master file of a
+      zone holds 16 mebibytes since `09-authoritative-zones/04-zone-files.md`.
 - [x] Refuse a symbolic link and a path that leaves the config root. The root
       itself is checked in `01-storage-roots.md`, and a path inside it was not, because
       no setting named a path. Done in phase 04 with a `path` source, and the check sits

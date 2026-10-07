@@ -342,9 +342,12 @@ because they are about revision 5. Review found it.
 Three rules, and each one keeps what the others do not:
 
 - The last N generations by number, N defaulting to 10. This is what bounds the
-  directory. A generation is the whole file set, which is kilobytes; keeping ten
-  is nothing and keeping all of them is unbounded growth from a directory nobody
-  watches.
+  directory. A generation is the whole file set. Without zones it is kilobytes, and
+  keeping ten is nothing. Keeping all of them is unbounded growth from a directory
+  nobody watches. A zone makes a generation larger: its master file holds 16 MiB, and
+  a generation holds 64 MiB. `09-authoritative-zones/04-zone-files.md` raises the bound
+  of a generation only once the stage step links an unchanged file rather than
+  copying it.
 - The active one, however old. Staging does not activate, so the pointer can name
   a revision far below the newest. Pruning by number alone then deletes what is
   running.
