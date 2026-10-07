@@ -245,20 +245,63 @@ The binary runs one task, in `tadoru/src/aname.rs`. It holds a timer per owner:
    is local data, and the check does not apply to it.
 5. The task joins the addresses of all targets, removes duplicates, and sorts them, so the same
    addresses make the same set.
-6. The next lookup is at nine tenths of the lifetime of the set after the read, at most one hour
-   after it. A lifetime of less than two seconds, zero included, counts as zero, and gets the next
-   lookup one second after the read. So its 30 seconds below start at the read. Unless that lookup
-   fails, such a set stays fresh for 30 seconds past its lifetime,
-   the time that lookup has to replace it, and it answers with a lifetime of zero, so no client
-   caches it. A set goes stale where a lookup failed,
-   or where no lookup replaced it within 30 seconds of the end of the lifetime. The background budget
-   bounds what a target with a short lifetime costs. A failed lookup tries again after 30 seconds,
-   then after a time that doubles up to five minutes.
-7. The stale limit is one day after the last success. A set past it is dropped.
+6. The next lookup is at nine tenths of the lifetime of the set after the read, at least one second
+   and at most one hour after it. A lifetime of less than two seconds, zero included, counts as
+   zero, and gets the next lookup one second after the read. So its 30 seconds below start at the
+   read. Unless that lookup fails, such a set stays fresh for 30 seconds past its lifetime, the time
+   that lookup has to replace it, and it answers with a lifetime of zero, so no client caches it. A
+   set goes stale where a lookup failed, or where no lookup replaced it within 30 seconds of the end
+   of the lifetime. The background budget bounds what a target with a short lifetime costs. A failed
+   lookup tries again after 30 seconds, then after a time that doubles up to five minutes.
+7. The stale limit is one day after the last success. A set past it answers nothing.
 
 A set is failed where any target fails, rather than where all of them fail. A partial set answers
 with the addresses of some targets and hides the failure of the rest, which an operator cannot see
-from outside.
+from outside. A target fails where its answer is not NOERROR: a target that does not exist fails,
+as one that does not resolve does.
+
+`DnsService::flatten_lookup` asks one question for the task. It takes the path of a client's
+question that has recursion, under a group that tests nothing, as the server: no client address
+counts, so no client rule applies and no client is charged. A lookup that meets an ANAME owner
+answers SERVFAIL: a flag on the query fails a local chain at the owner, and an alias from outside
+that leads to an owner fails the same way. A lookup that misses the cache resolves under its own
+trigger, `Trigger::Background`: it takes a place under half the cap, and charges no client's rate
+budget, because no client asked. A server with a cap of one has no place for it, as it has none for
+a prefetch (ADR-039), so an owner whose target is outside its zones gets no set there. A resolution
+that finds no place, or a full table of questions in flight, asks nothing, and the lookup answers
+`Lookup::Skipped`. A local answer and a cache hit need no place, so a target in a local zone
+refreshes under any load. With sixteen lookups running, a due owner waits for one to end.
+`DnsService::aname_owners` names the owners of the running revision that this server answers for.
+
+The lookups of the owners run beside one another, sixteen owners at most, so a slow owner holds up
+no other one. The targets of one owner are asked in turn, so an owner takes one place at a time. A
+lookup that finds no place ends the turn of its owner at once. The owner tries again after one
+second, then after a time that doubles up to 30 seconds, so a server under load gets fewer lookups.
+A wait for a place would keep the lookup in flight, and an owner with a local target, which needs no
+place, would wait behind it. A lookup of the server never takes stale data from the cache, and never
+claims the prefetch of an entry, which belongs to the next client. An answer that failed validation
+fails the lookup, as it is SERVFAIL to a client. A lookup reads the records of the chain of aliases
+from the target alone: the addresses at its end, and the lifetime of the chain and of its denial. No
+other record of the answer section counts. Each answer runs out at the time it arrived plus that
+lifetime. The set is read when the last answer arrives. It is fresh until the first answer runs out,
+and never past the read plus the lifetime of the ANAME records. So a slow target does not stretch
+the lifetime of a fast one. A set counts as zero by the whole seconds of its answers, not by the
+time left at the read, which is always a little less. The next lookup is due at nine tenths of the
+time left at the read, and one second after the read at least. So a slow lookup that leaves little
+time starts the next one a second later. A set read after its first answer ran out counts as zero:
+it is the replacement of the last set, so it is not stale.
+
+The task keeps one rule: every running lookup started from the owners of the revision that the task
+follows. At each turn, and when a lookup ends, the task compares the revision in force with its own.
+A new revision ends every running lookup, and their owners are due again at once. Each of those
+lookups started from the owners of an older revision, so its result would be dropped, and ending it
+at once frees one of the lookups in flight for a lookup that counts. An owner whose lookup does not
+run keeps its set and its timer: the drop of a set that the new revision forbids is the task of the
+commit step below. A new owner gets a slot in `Flattened` and a lookup at once. An owner whose ANAME
+records changed loses its set, because the set of the old targets is no answer for the new ones, and
+starts again. An owner that is gone loses its slot. A lookup carries the revision it started from,
+and one that ends under another writes nothing. A lookup that panics counts as a failed one, so its
+owner keeps going. The task keeps no copy of a set: a failed lookup marks the set in `Flattened`.
 
 A new configuration revision changes the list of owners and the zones. Each set records the zones of
 this server that its last lookup reached. The task keeps a set under two conditions. The owner's
@@ -267,9 +310,12 @@ owner's zone and for every zone that the set recorded. It drops every other set 
 So a zone that narrows its list, and an owner zone that widens its own, take effect with the
 revision.
 
-Each lookup carries the revision that it started under. `Flattened` refuses a result from a revision
-older than the newest one that the commit step handed it, and the task starts that lookup again. A
-lookup that started before a narrowing revision and ended after the drop therefore stores nothing.
+The flattening task holds the rule of revisions itself now. The task of the commit step in the list
+below adds a second reading of the same rule in `Flattened`, which then refuses a result from a
+revision older than the newest one that the commit step handed it, and the task starts that lookup
+again. The abort in the task stays. The fence in `Flattened` covers a lookup that ends after the
+commit step handed over the revision and before the task reads it. A lookup that started before a
+narrowing revision and ended after the drop therefore stores nothing.
 
 A revision also drops a set where the rebinding configuration of the route of a target changed:
 `rebind_protection` of a forward or a stub, `rebind_inside` or `rebind_nat64`. The comparison is the
@@ -307,18 +353,23 @@ its refusal with a design of its own. `10-zone-replication/00-phase.md` and
       The owners feed `empty` and `MAX_NAMES`, as the owners of cuts do. A target never leads to an
       ANAME owner, a target with no route is refused, and the generic form of the type is refused.
 - [ ] The two refusals of `query_from`: a target in a narrower zone, and a target behind a forward
-      for a public owner (needs `query_from` from `08-zone-defaults.md`).
+      for a public owner. The task checks the rule again at each lookup, for every zone that the
+      chain of the lookup reached (step 3 of "The flattening task" above). Needs `query_from` from
+      `08-zone-defaults.md`.
 - [x] `Found::Flattened`: an A, AAAA or ANY question at an ANAME owner, a wildcard owner included.
 - [x] `pipeline::Flattened`, and the answers of the spec: A, AAAA, ANY, NODATA and SERVFAIL with
       Extended DNS Error 14.
 - [x] `LeadsTo::of` reads `Found::Flattened` through the addresses of `pipeline::Flattened`, so the
       rebinding check sees where an ANAME owner leads.
 - [x] The lifetime rule, and the 30 seconds of a stale set.
-- [ ] The flattening task in `tadoru/src/aname.rs`: the timers, the join of the targets, the rebinding
+- [x] The flattening task in `tadoru/src/aname.rs`: the timers, the join of the targets, the rebinding
       check, the stale limit and the background budget. It builds each set through `lifetime_of` and
       `FlatSet::read`, and marks it with `FlatSet::with_failed` after a failed lookup. A test holds
       the lifetime that a client gets from the ANAME TTL, an alias and a denial, end to end.
-- [ ] The task follows a new revision: it keeps, starts and drops sets.
+- [ ] The task follows a new revision before its snapshot is published: the commit step hands the
+      revision to `Flattened` first, and a set whose rebinding configuration changed is dropped. The
+      task already keeps an unchanged owner, starts a new one, drops a changed or a gone one at its
+      next turn, and stores nothing from a lookup that started under an older revision.
 - [ ] The two metrics and the warning.
 - [ ] The notes in `10-zone-replication/00-phase.md` and `11-dnssec-signing/00-phase.md`.
 - [ ] `manual/zones.md`: ANAME, what it answers, what is refused, and that only this server reads

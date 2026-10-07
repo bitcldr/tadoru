@@ -4,6 +4,7 @@
 //! wires the crates together, and runs. See `docs/00-project/01-architecture.md`.
 
 mod accounts;
+mod aname;
 mod anchors;
 mod cache_routes;
 mod certificates;
@@ -616,6 +617,7 @@ fn start(args: &Args) -> Result<(), Box<dyn std::error::Error>> {
             Arc::clone(&live),
             Arc::clone(&clock),
         );
+        aname::watch(service.clone(), Arc::clone(&live));
     }
     let (listeners, stopping) = listeners::Listeners::new(
         MAX_UDP_PAYLOAD,

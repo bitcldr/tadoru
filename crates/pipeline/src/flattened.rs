@@ -81,19 +81,37 @@ impl FlatSet {
         }
     }
 
-    /// The set that a lookup read at `read_at`, with `lifetime` as the lifetime of the set: the
-    /// smallest lifetime of the ANAME records and of every record that the lookup read.
-    ///
-    /// A lifetime under two seconds, zero included, counts as zero. The set answers with zero from
-    /// the read on, so no client keeps an address that the next lookup, a second later, can change,
-    /// and its [`LOOKUP_WAIT`] starts at the read. The set is dropped [`STALE_LIMIT`] after the
-    /// read.
+    /// The set that a lookup read at `read_at`, where every answer arrived at `read_at` and the
+    /// first runs out `lifetime` later. [`FlatSet::read_until`] has the rules.
     pub fn read(a: Vec<Ipv4Addr>, aaaa: Vec<Ipv6Addr>, read_at: Instant, lifetime: Ttl) -> Self {
-        let lifetime = match lifetime.seconds() {
-            0 | 1 => Duration::ZERO,
-            seconds => Duration::from_secs(u64::from(seconds)),
+        let expires = read_at + Duration::from_secs(u64::from(lifetime.seconds()));
+        Self::read_until(a, aaaa, read_at, expires, lifetime)
+    }
+
+    /// The set that a lookup read at `read_at`, the moment its last answer arrived. It is fresh
+    /// until `expires`, the moment its first answer runs out. `least` is the smallest lifetime
+    /// that an answer or the ANAME records gave, in whole seconds as they gave it.
+    ///
+    /// A set whose `least` is under two seconds, zero included, counts as zero. The set answers
+    /// with zero from the read on, so no client keeps an address that the next lookup, a second
+    /// later, can change, and its [`LOOKUP_WAIT`] starts at the read. The class goes by `least`
+    /// rather than by the time left at the read, because that time is always a little less than
+    /// the whole seconds of the answer. A set that a slow lookup read after `expires` counts as
+    /// zero too. It is the replacement of the last set, so it is not stale, and its wait starts at
+    /// the read. The set is dropped [`STALE_LIMIT`] after the read.
+    pub fn read_until(
+        a: Vec<Ipv4Addr>,
+        aaaa: Vec<Ipv6Addr>,
+        read_at: Instant,
+        expires: Instant,
+        least: Ttl,
+    ) -> Self {
+        let expires = if least.seconds() < 2 || expires <= read_at {
+            read_at
+        } else {
+            expires
         };
-        Self::new(a, aaaa, read_at + lifetime, read_at + STALE_LIMIT)
+        Self::new(a, aaaa, expires, read_at + STALE_LIMIT)
     }
 
     /// The same set after a lookup that failed, or after a lookup that did not. A failed set
@@ -174,6 +192,48 @@ pub fn lifetime_of(answers: &[Record<'_>], authorities: &[Record<'_>], qtype: Re
         least = least.min(denial.unwrap_or(0));
     }
     Ttl::new(least).unwrap_or(Ttl::ZERO)
+}
+
+/// Whether `record` is a record of the chain of `names`: one owned by a name of the chain, or a
+/// DNAME owned by a name above one of them, which made the CNAME of that step (RFC 6672 section
+/// 2.3). Its lifetime bounds the chain as the lifetime of the CNAME does.
+pub fn on_chain(names: &[Name<'static>], record: &Record<'static>) -> bool {
+    names.contains(&record.name)
+        || (record.record_type() == RecordType::DNAME
+            && names
+                .iter()
+                .any(|name| *name != record.name && name.is_subdomain_of(&record.name)))
+}
+
+/// The names of the chain of aliases from `target` in `answers`, in order: the target, then the
+/// target of each CNAME owned by the name reached so far. Where no CNAME is, a DNAME above the name
+/// rewrites it, as a server that synthesizes no CNAME leaves it to the reader (RFC 6672 section
+/// 3.3). The walk stops at the bound of a chain, and at a name it met before, so a loop ends.
+pub fn chain(target: &Name<'static>, answers: &[Record<'static>]) -> Vec<Name<'static>> {
+    let mut names = vec![target.clone()];
+    for _ in 0..zone::MAX_CHAIN {
+        let at = names.last().unwrap_or(target);
+        let alias = answers.iter().find_map(|record| match &record.rdata {
+            RData::Cname(next) if record.name == *at => Some(next.clone()),
+            _ => None,
+        });
+        let next = alias.or_else(|| {
+            answers.iter().find_map(|record| match &record.rdata {
+                RData::Dname(into) if record.name != *at && at.is_subdomain_of(&record.name) => {
+                    match at.rewritten(&record.name, into) {
+                        dns_proto::Rewrite::Into(next) => Some(next),
+                        dns_proto::Rewrite::NotBelow | dns_proto::Rewrite::TooLong => None,
+                    }
+                }
+                _ => None,
+            })
+        });
+        match next {
+            Some(next) if !names.contains(&next) => names.push(next),
+            _ => break,
+        }
+    }
+    names
 }
 
 /// The last good address set of each ANAME owner, written by the flattening task and read by a
@@ -393,6 +453,50 @@ mod tests {
         assert_eq!(set.ttl_at(now + LOOKUP_WAIT), Ttl::new(STALE_TTL));
     }
 
+    /// The class of a set goes by the whole seconds of its answers. An answer of two seconds that
+    /// arrived a moment before the read leaves a little less than two seconds, and the set still
+    /// keeps them. An answer of one second makes a set of zero, whatever time it leaves, and so
+    /// does a read after the first answer ran out.
+    #[test]
+    fn the_class_of_a_set_goes_by_the_lifetime_of_its_answers() {
+        let arrived = Instant::now();
+        let read_at = arrived + Duration::from_millis(5);
+        let two = Ttl::new(2).unwrap();
+        let set = FlatSet::read_until(
+            Vec::new(),
+            Vec::new(),
+            read_at,
+            arrived + Duration::from_secs(2),
+            two,
+        );
+        assert_eq!(set.expires(), arrived + Duration::from_secs(2));
+        assert_eq!(set.ttl_at(read_at), Ttl::new(1));
+        let one = Ttl::new(1).unwrap();
+        let set = FlatSet::read_until(
+            Vec::new(),
+            Vec::new(),
+            read_at,
+            read_at + Duration::from_secs(5),
+            one,
+        );
+        assert_eq!(set.expires(), read_at);
+        assert_eq!(set.ttl_at(read_at), Ttl::new(0));
+
+        // A slow lookup read the set 40 seconds after its first answer of 20 seconds ran out.
+        // The set answers zero while its next lookup has time, and never as stale.
+        let late = read_at + Duration::from_secs(60);
+        let set = FlatSet::read_until(
+            Vec::new(),
+            Vec::new(),
+            late,
+            read_at + Duration::from_secs(20),
+            Ttl::new(20).unwrap(),
+        );
+        assert_eq!(set.expires(), late);
+        assert_eq!(set.ttl_at(late), Ttl::new(0));
+        assert_eq!(set.ttl_at(late + Duration::from_secs(29)), Ttl::new(0));
+    }
+
     /// A failed lookup keeps the set. It answers as before until its lifetime ends, then with 30
     /// seconds, then with the seconds left before the stale limit, and past the limit with
     /// nothing.
@@ -473,5 +577,103 @@ mod tests {
             flattened.get(&key("home", "home.arpa")).as_deref(),
             Some(&second)
         );
+    }
+
+    /// The addresses of a lookup are those at the end of the chain from the target. An address
+    /// record of another name in the same answer section stays out, and a loop of aliases ends.
+    #[test]
+    fn only_the_chain_counts() {
+        let record = |owner: &str, ttl: u32, rdata: RData<'static>| {
+            Record::new(
+                Name::from_text(owner).unwrap(),
+                dns_proto::Class::IN,
+                Ttl::new(ttl).unwrap(),
+                rdata,
+            )
+        };
+        let name = |text: &str| Name::from_text(text).unwrap();
+        let target = name("www.example.org");
+        let answers = vec![
+            record(
+                "other.example.org",
+                5,
+                RData::A(Ipv4Addr::new(192, 168, 1, 1)),
+            ),
+            record(
+                "www.example.org",
+                300,
+                RData::Cname(name("cdn.example.net")),
+            ),
+            record(
+                "cdn.example.net",
+                300,
+                RData::A(Ipv4Addr::new(192, 0, 2, 10)),
+            ),
+        ];
+        assert_eq!(
+            chain(&target, &answers),
+            [name("www.example.org"), name("cdn.example.net")]
+        );
+        let looped = vec![
+            record("a.example", 300, RData::Cname(name("b.example"))),
+            record("b.example", 300, RData::Cname(name("a.example"))),
+        ];
+        assert_eq!(
+            chain(&name("a.example"), &looped),
+            [name("a.example"), name("b.example")]
+        );
+    }
+
+    /// A DNAME with no CNAME beside it rewrites the name it covers, so the chain reaches the
+    /// address under the new name.
+    #[test]
+    fn a_dname_alone_rewrites_the_chain() {
+        let name = |text: &str| Name::from_text(text).unwrap();
+        let answers = vec![
+            Record::new(
+                name("old.example.org"),
+                dns_proto::Class::IN,
+                Ttl::new(5).unwrap(),
+                RData::Dname(name("new.example.org")),
+            ),
+            Record::new(
+                name("www.new.example.org"),
+                dns_proto::Class::IN,
+                Ttl::new(300).unwrap(),
+                RData::A(Ipv4Addr::new(192, 0, 2, 10)),
+            ),
+        ];
+        assert_eq!(
+            chain(&name("www.old.example.org"), &answers),
+            [name("www.old.example.org"), name("www.new.example.org")]
+        );
+    }
+
+    /// A DNAME above a name of the chain is a record of the chain, so its lifetime bounds the set.
+    /// A DNAME of another tree is not.
+    #[test]
+    fn a_dname_above_the_chain_belongs_to_it() {
+        let name = |text: &str| Name::from_text(text).unwrap();
+        let record = |owner: &str, rdata: RData<'static>| {
+            Record::new(
+                name(owner),
+                dns_proto::Class::IN,
+                Ttl::new(5).unwrap(),
+                rdata,
+            )
+        };
+        let names = [name("www.old.example.org"), name("www.new.example.org")];
+        assert!(on_chain(
+            &names,
+            &record("old.example.org", RData::Dname(name("new.example.org")))
+        ));
+        assert!(!on_chain(
+            &names,
+            &record("other.example.org", RData::Dname(name("x.example")))
+        ));
+        assert!(!on_chain(
+            &names,
+            &record("old.example.org", RData::A(Ipv4Addr::new(192, 0, 2, 1)))
+        ));
     }
 }
