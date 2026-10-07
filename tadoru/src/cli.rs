@@ -791,15 +791,16 @@ fn usable(staged: &state::backup::Staged) -> Result<(), String> {
     //
     // The files on disk rather than the archive's own list of them. The list is what the archive
     // says it holds, and the disk is what the server reads after the restore.
-    let mut sets: std::collections::BTreeMap<PathBuf, Vec<(String, String)>> =
-        std::collections::BTreeMap::new();
+    //
+    // One generation at a time, read, checked and dropped before the next, with its text borrowed
+    // from the set rather than copied. A generation holds up to `MAX_TOTAL_BYTES`, and an archive
+    // carries every kept generation, so holding them all at once was gigabytes. Review found it. So
+    // the refusal an operator reads is the first fault of the earliest generation that has one, and
+    // a fault of a later generation shows on the next attempt.
     for generation in generations_in(&staged.directory.path().join("state"))? {
         let files = config::command::read_set(&generation.path)
             .map_err(|error| refuse(error.to_string()))?;
-        // Before the loop, so a generation whose every file is skipped below still reaches the
-        // check for the two files every configuration has. Without this an archive of one
-        // picture passed as a configuration. Found by review.
-        sets.entry(generation.name.clone()).or_default();
+        let mut pairs: Vec<(&str, &str)> = Vec::new();
         for (inside, (bytes, _)) in files.iter() {
             // Where the path sits, first, and for every file whatever is in it. This is the
             // rule the write path applies before it reads any bytes
@@ -840,32 +841,23 @@ fn usable(staged: &state::backup::Staged) -> Result<(), String> {
             {
                 config::check_file(inside, text).map_err(|error| refuse(error.to_string()))?;
             }
-            sets.entry(generation.name.clone())
-                .or_default()
-                .push((String::from(key), String::from(text)));
+            pairs.push((key, text));
         }
-    }
-    // A generation the write path would never have committed. `check_set` reads what is there
-    // and says nothing about what is absent, so an archive whose generation lost `server.toml`
-    // passes every check above, starts on the defaults, and then refuses every change an
-    // operator makes, because the write path wants both files in the set. Found by review.
-    for (directory, files) in &sets {
+        // A generation the write path would never have committed. `check_set` reads what is
+        // there and says nothing about what is absent, so an archive whose generation lost
+        // `server.toml` passes every check above, starts on the defaults, and then refuses every
+        // change an operator makes, because the write path wants both files in the set. Found by
+        // review.
         for wanted in [config::ConfigFile::Node, config::ConfigFile::Server] {
             let name = wanted.name();
-            if !files.iter().any(|(key, _)| key == name) {
+            if !pairs.iter().any(|(key, _)| *key == name) {
                 return Err(refuse(format!(
                     "{} has no {name}, and every configuration has one",
-                    directory.display()
+                    generation.name.display()
                 )));
             }
         }
-    }
-    for (directory, files) in &sets {
-        let pairs: Vec<(&str, &str)> = files
-            .iter()
-            .map(|(name, text)| (name.as_str(), text.as_str()))
-            .collect();
-        config::check_set(directory, &pairs).map_err(|error| refuse(error.to_string()))?;
+        config::check_set(&generation.name, &pairs).map_err(|error| refuse(error.to_string()))?;
     }
 
     let state_root = staged.directory.path().join("state");
@@ -993,13 +985,21 @@ fn generations_in(state_root: &Path) -> Result<Vec<StagedGeneration>, String> {
         {
             continue;
         }
-        found.push(StagedGeneration {
-            name: Path::new("generations").join(revision),
-            path: entry.path(),
-        });
+        found.push((
+            number,
+            StagedGeneration {
+                name: Path::new("generations").join(revision),
+                path: entry.path(),
+            },
+        ));
     }
-    found.sort_by(|one, other| one.name.cmp(&other.name));
-    Ok(found)
+    // By the number of the revision, not by the name: `10` sorts before `2` as text, and the
+    // restore refuses with the first fault of the earliest generation. Review found it.
+    found.sort_by_key(|(number, _)| *number);
+    Ok(found
+        .into_iter()
+        .map(|(_, generation)| generation)
+        .collect())
 }
 
 /// Whether the generation a staged archive points at matches its own record.
@@ -4334,6 +4334,23 @@ mod tests {
             super::health_line(12, &serde_json::json!({})),
             "ok, revision 12"
         );
+    }
+
+    /// The generations of an archive come in the order of their numbers, so a restore that
+    /// refuses names the fault of the earliest one: `2` before `10`, which sorts first as text.
+    #[test]
+    fn the_generations_of_an_archive_come_in_the_order_of_their_numbers() {
+        let root = tempfile::tempdir().expect("a temporary directory");
+        for name in ["10", "2", "1"] {
+            std::fs::create_dir_all(root.path().join("generations").join(name))
+                .expect("a generation directory");
+        }
+        let names: Vec<String> = generations_in(root.path())
+            .expect("the generations")
+            .into_iter()
+            .map(|generation| generation.name.display().to_string())
+            .collect();
+        assert_eq!(names, ["generations/1", "generations/2", "generations/10"]);
     }
 
     /// A time an operator reads, against times somebody can check by hand.

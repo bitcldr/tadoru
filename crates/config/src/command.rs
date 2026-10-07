@@ -1123,12 +1123,16 @@ const MAX_FILES: usize = 10_000;
 /// this is a bound on memory. Far past any real installation and far below
 /// anything that hurts.
 ///
+/// `09-authoritative-zones/04-zone-files.md` raises it to 256 MiB, once the stage step links an
+/// unchanged file and a pass of the watcher no longer holds two whole sets in memory. Until then a
+/// master file of a zone holds a quarter of it.
+///
 /// Public because a restore reads a staged generation into memory as well, and it must hold the
 /// same bound (`tadoru::cli::usable`).
 pub const MAX_TOTAL_BYTES: u64 = 64 * 1024 * 1024;
 
-/// How large one file in it may be, from the crate root so every reader uses one number.
-use crate::MAX_FILE_BYTES;
+/// How large one file in it may be, from the crate root so every reader uses one rule.
+use crate::{kind_of_file, max_bytes_of};
 
 /// The four bounds of a config root, applied to a set somebody else read.
 ///
@@ -1166,12 +1170,16 @@ pub fn set_within_bounds<'a>(
         // One file's own size, as well as the total. Phase 03 left this for the first file
         // that can hold thousands of entries, which is `blocking.toml`
         // (`03-config-store-and-api/02-config-files.md`). Without it one file could be the
-        // whole 64 megabytes on its own, and every generation check would read it.
-        if size > MAX_FILE_BYTES {
+        // whole of the total on its own, and every generation check would read it.
+        let limit = max_bytes_of(path);
+        if size > limit {
             return Err(ConfigError::invalid(
                 &root.join(path),
                 "configuration",
-                format!("would be {size} bytes, and one configuration file holds {MAX_FILE_BYTES}"),
+                format!(
+                    "would be {size} bytes, and {} holds {limit}",
+                    kind_of_file(path)
+                ),
             ));
         }
         total = total.saturating_add(size);
@@ -1291,21 +1299,23 @@ fn collect_into(
                 format!("holds more than {MAX_FILES} files"),
             ));
         }
+        let Ok(relative) = path.strip_prefix(root) else {
+            continue;
+        };
         // Before the read below, from the size the directory entry already knows. One file
         // past the bound was read into memory whole and refused afterwards.
-        if metadata.len() > MAX_FILE_BYTES {
+        let limit = max_bytes_of(relative);
+        if metadata.len() > limit {
             return Err(ConfigError::invalid(
                 &path,
                 "configuration",
                 format!(
-                    "is {} bytes, and one configuration file holds {MAX_FILE_BYTES}",
-                    metadata.len()
+                    "is {} bytes, and {} holds {limit}",
+                    metadata.len(),
+                    kind_of_file(relative)
                 ),
             ));
         }
-        let Ok(relative) = path.strip_prefix(root) else {
-            continue;
-        };
         // Opened without following a link, and judged by the descriptor rather than by the
         // name. A stat and then an open by path are two looks at a name that can change
         // between them: a regular file at the first look and a symbolic link at the second is
@@ -1322,13 +1332,14 @@ fn collect_into(
                 "is not a regular file",
             ));
         }
-        if held.len() > MAX_FILE_BYTES {
+        if held.len() > limit {
             return Err(ConfigError::invalid(
                 &path,
                 "configuration",
                 format!(
-                    "is {} bytes, and one configuration file holds {MAX_FILE_BYTES}",
-                    held.len()
+                    "is {} bytes, and {} holds {limit}",
+                    held.len(),
+                    kind_of_file(relative)
                 ),
             ));
         }
@@ -1345,7 +1356,7 @@ fn collect_into(
         }
         // Bounded as it reads, not only by the size above. A file that grows between the two
         // is the race that makes a metadata check on its own a suggestion.
-        let contents = read_open(opened, &path, MAX_FILE_BYTES)?;
+        let contents = read_open(opened, &path, limit)?;
         files.insert(relative.to_path_buf(), (contents, scope_of(relative)));
     }
     Ok(())
@@ -1407,7 +1418,7 @@ fn read_open(
         return Err(ConfigError::invalid(
             path,
             "configuration",
-            format!("is larger than {limit} bytes, which is what one configuration file holds"),
+            format!("is larger than {limit} bytes, the most that a file of its kind holds"),
         ));
     }
     Ok(contents)
@@ -4396,7 +4407,7 @@ mod tests {
                     "big",
                     Payload::CreateFile {
                         path: PathBuf::from("big.toml"),
-                        content: "x".repeat(MAX_FILE_BYTES as usize + 1),
+                        content: "x".repeat(crate::MAX_FILE_BYTES as usize + 1),
                     },
                 ),
                 200,
@@ -4409,8 +4420,8 @@ mod tests {
 
         // And larger than the reader holds in total, from files that each fit. One batch, so
         // this is one command that is refused rather than a run of commands that commit.
-        let each = "x".repeat(MAX_FILE_BYTES as usize);
-        let parts = (0..=(MAX_TOTAL_BYTES / MAX_FILE_BYTES))
+        let each = "x".repeat(crate::MAX_FILE_BYTES as usize);
+        let parts = (0..=(MAX_TOTAL_BYTES / crate::MAX_FILE_BYTES))
             .map(|at| Payload::CreateFile {
                 path: PathBuf::from(format!("part-{at}.toml")),
                 content: each.clone(),
@@ -4422,6 +4433,115 @@ mod tests {
         assert!(error.to_string().contains("larger than"), "{error}");
 
         assert_eq!(manager.generations.current().unwrap(), None);
+    }
+
+    /// A master file of exactly 16 MiB commits through a command and reads back from the config
+    /// root, and one byte more is refused by the command.
+    #[test]
+    fn a_zone_file_at_its_bound_commits_and_one_past_it_does_not() {
+        let (dir, manager) = manager();
+        let at_bound = padded(ZONE_RECORDS, crate::MAX_ZONE_FILE_BYTES);
+        let zone = |records: String| {
+            Payload::Batch(vec![
+                Payload::CreateFile {
+                    path: PathBuf::from("zones/example-test/zone.toml"),
+                    content: ZONE_META.into(),
+                },
+                Payload::CreateFile {
+                    path: PathBuf::from("zones/example-test/records.zone"),
+                    content: records,
+                },
+            ])
+        };
+        let error = manager
+            .submit(command("over", zone(format!("{at_bound};"))), 100)
+            .expect_err("one byte past the bound of a master file");
+        assert!(error.to_string().contains("one zone file holds"), "{error}");
+        manager
+            .submit(command("at", zone(at_bound.clone())), 200)
+            .expect("a master file at its bound");
+        let read = read_set(&dir.path().join("config")).expect("the config root");
+        assert_eq!(
+            read[Path::new("zones/example-test/records.zone")].0.len() as u64,
+            crate::MAX_ZONE_FILE_BYTES
+        );
+    }
+
+    /// `text` with one comment line after it, so the whole is `size` bytes and still reads.
+    fn padded(text: &str, size: u64) -> String {
+        let mut padded = String::from(text);
+        padded.push(';');
+        let fill = usize::try_from(size).unwrap() - padded.len() - 1;
+        padded.push_str(&"x".repeat(fill));
+        padded.push('\n');
+        assert_eq!(padded.len() as u64, size);
+        padded
+    }
+
+    /// The bounds read sizes alone, so a test at their edges needs no file of that size. A master
+    /// file of a zone holds 16 MiB, every other file 4 MiB, and the whole set 64 MiB. The sets
+    /// here are bytes and paths alone: whether a set is a whole configuration is another check.
+    #[test]
+    fn the_bounds_hold_at_their_edges() {
+        use crate::{MAX_FILE_BYTES, MAX_ZONE_FILE_BYTES};
+        let root = Path::new("/config");
+        let zone = Path::new("zones/home-arpa/records.zone");
+        let other = Path::new("blocking.toml");
+        assert!(set_within_bounds(root, [(zone, MAX_ZONE_FILE_BYTES)]).is_ok());
+        let error = set_within_bounds(root, [(zone, MAX_ZONE_FILE_BYTES + 1)]).unwrap_err();
+        assert!(error.to_string().contains("one zone file holds"), "{error}");
+        assert!(set_within_bounds(root, [(other, MAX_FILE_BYTES)]).is_ok());
+        let error = set_within_bounds(root, [(other, MAX_FILE_BYTES + 1)]).unwrap_err();
+        assert!(
+            error.to_string().contains("one configuration file holds"),
+            "{error}"
+        );
+        // A `.zone` name outside a zone directory is no master file, and keeps the bound of
+        // every other file.
+        let loose = Path::new("records.zone");
+        assert!(set_within_bounds(root, [(loose, MAX_FILE_BYTES + 1)]).is_err());
+
+        // Zone files at their bound that fill the whole set, and one byte more is past it.
+        let count = MAX_TOTAL_BYTES / MAX_ZONE_FILE_BYTES;
+        assert_eq!(MAX_ZONE_FILE_BYTES * count, MAX_TOTAL_BYTES);
+        let zones: Vec<PathBuf> = (0..count)
+            .map(|at| PathBuf::from(format!("zones/z{at}/records.zone")))
+            .collect();
+        let full = || {
+            zones
+                .iter()
+                .map(|path| (path.as_path(), MAX_ZONE_FILE_BYTES))
+        };
+        assert!(set_within_bounds(root, full()).is_ok());
+        let error = set_within_bounds(root, full().chain([(other, 1)])).unwrap_err();
+        assert!(error.to_string().contains("larger than"), "{error}");
+    }
+
+    /// The walk of a config root reads a zone file past the bound of other files and within its
+    /// own, and refuses another file of the same size.
+    #[test]
+    fn the_walk_reads_a_zone_file_past_the_bound_of_other_files() {
+        let dir = tempfile::tempdir().unwrap();
+        let zone = dir.path().join("zones/home-arpa");
+        std::fs::create_dir_all(&zone).unwrap();
+        std::fs::write(zone.join("zone.toml"), ZONE_META).unwrap();
+        let mut records = String::from(ZONE_RECORDS);
+        while records.len() as u64 <= crate::MAX_FILE_BYTES {
+            records.push_str("; a comment nobody reads\n");
+        }
+        std::fs::write(zone.join("records.zone"), &records).unwrap();
+        let read = read_set(dir.path()).expect("a zone file within its own bound");
+        assert_eq!(
+            read[Path::new("zones/home-arpa/records.zone")].0.len(),
+            records.len()
+        );
+
+        std::fs::write(dir.path().join("big.toml"), &records).unwrap();
+        let error = read_set(dir.path()).expect_err("another file of that size");
+        assert!(
+            error.to_string().contains("one configuration file holds"),
+            "{error}"
+        );
     }
 
     /// The config root follows what is running, so a person reading it sees the
