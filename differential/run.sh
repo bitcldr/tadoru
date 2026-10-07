@@ -13,6 +13,9 @@
 #   --ours PORT     where this server answers on 127.0.0.1. Default 5300
 #   --theirs PORT   where BIND answers on 127.0.0.1. Default 5301
 #   --base IMAGE    the image BIND is installed on. Default the Debian of bind/Dockerfile
+#   --exports       BIND serves what `tadoru zone export` prints for each zone, rather than the
+#                   files. named-checkzone reads each export, and it must warn about nothing that
+#                   it does not warn about in the file itself. The answers must still agree.
 
 set -euo pipefail
 
@@ -22,6 +25,7 @@ BINARY="$repo/target/release/tadoru"
 OURS=5300
 THEIRS=5301
 BASE=""
+EXPORTS=""
 IMAGE="tadoru-differential-bind"
 CONTAINER="tadoru-differential-bind-$$"
 
@@ -36,6 +40,7 @@ while [ $# -gt 0 ]; do
 	--ours) OURS="$2"; shift 2 ;;
 	--theirs) THEIRS="$2"; shift 2 ;;
 	--base) BASE="$2"; shift 2 ;;
+	--exports) EXPORTS=1; shift ;;
 	*) die "unknown option $1" ;;
 	esac
 done
@@ -108,12 +113,6 @@ build=(docker build -q -t "$IMAGE")
 [ -n "$BASE" ] && build+=(--build-arg "BASE=$BASE")
 "${build[@]}" "$here/bind" >/dev/null || die "the image of BIND did not build"
 
-docker run -d --name "$CONTAINER" \
-	-p "127.0.0.1:$THEIRS:53/udp" -p "127.0.0.1:$THEIRS:53/tcp" \
-	-v "$here/zones:/zones:ro" \
-	-v "$SCRATCH/named.conf:/etc/bind/named.conf:ro" \
-	"$IMAGE" >/dev/null || die "BIND did not start"
-
 "$BINARY" --config-dir "$SCRATCH/config" --state-dir "$SCRATCH/state" \
 	--runtime-dir "$SCRATCH/run" >"$SCRATCH/tadoru.log" 2>&1 &
 PID=$!
@@ -127,7 +126,49 @@ ready() {
 	return 1
 }
 ready "$OURS" || { cat "$SCRATCH/tadoru.log" >&2; die "this server did not answer"; }
+
+# The files BIND serves: the fixture, or with --exports what this server prints for each zone. This
+# server adopted the fixture when it started, so the export is of the zones it answers from.
+zones="$here/zones"
+if [ -n "$EXPORTS" ]; then
+	zones="$SCRATCH/exports"
+	for directory in "$here"/zones/*/; do
+		id=$(basename "$directory")
+		mkdir -p "$zones/$id"
+		"$BINARY" --config-dir "$SCRATCH/config" --state-dir "$SCRATCH/state" \
+			--runtime-dir "$SCRATCH/run" zone export "$id" >"$zones/$id/records.zone" ||
+			die "this server did not export the zone $id"
+	done
+	chmod -R a+rX "$zones"
+fi
+
+docker run -d --name "$CONTAINER" \
+	-p "127.0.0.1:$THEIRS:53/udp" -p "127.0.0.1:$THEIRS:53/tcp" \
+	-v "$zones:/zones:ro" \
+	-v "$here/zones:/fixture:ro" \
+	-v "$SCRATCH/named.conf:/etc/bind/named.conf:ro" \
+	"$IMAGE" >/dev/null || die "BIND did not start"
+
 ready "$THEIRS" || { docker logs "$CONTAINER" >&2; die "BIND did not answer"; }
+
+# Each export reads in BIND, and adds no warning to those of the file it came from. The fixture
+# has delegations with no glue on purpose, and named-checkzone warns about those in both.
+if [ -n "$EXPORTS" ]; then
+	for meta in "$here"/zones/*/zone.toml; do
+		id=$(basename "$(dirname "$meta")")
+		name=$(sed -n 's/^name = "\(.*\)"$/\1/p' "$meta")
+		written=$(docker exec "$CONTAINER" named-checkzone "$name" "/fixture/$id/records.zone" 2>&1) ||
+			{ echo "$written" >&2; die "named-checkzone refuses the fixture of $id"; }
+		exported=$(docker exec "$CONTAINER" named-checkzone "$name" "/zones/$id/records.zone" 2>&1) ||
+			{ echo "$exported" >&2; die "named-checkzone refuses the export of $id"; }
+		# Sorted into files, so a failed sort stops the run rather than feed comm nothing.
+		printf '%s\n' "$written" | sort >"$SCRATCH/written.txt" || die "sort failed"
+		printf '%s\n' "$exported" | sort >"$SCRATCH/exported.txt" || die "sort failed"
+		added=$(comm -13 "$SCRATCH/written.txt" "$SCRATCH/exported.txt")
+		[ -z "$added" ] || { echo "$added" >&2; die "named-checkzone warns about the export of $id"; }
+	done
+	echo "named-checkzone reads the export of each zone, with no warning the fixture does not have"
+fi
 # Both are still the two that were started: this server's process, and BIND's container.
 kill -0 "$PID" 2>/dev/null || { cat "$SCRATCH/tadoru.log" >&2; die "this server stopped"; }
 [ "$(docker inspect -f '{{.State.Running}}' "$CONTAINER" 2>/dev/null)" = "true" ] ||
