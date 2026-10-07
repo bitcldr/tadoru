@@ -419,7 +419,11 @@ ServiceMode leads to the addresses of its target, or of its owner for a target o
       With the check on, `without_unread_bindings` takes an SVCB or HTTPS set out of an upstream
       answer and out of the sets the cache keeps, where a record of it stays opaque, with its
       signatures. The rule of an alias into this network runs for SVCB and HTTPS questions too.
-- [ ] `tadoru zone tlsa`, with `manual/cli.md`.
+- [x] `tadoru zone tlsa`, with `manual/cli.md`. `tadoru/src/tlsa.rs` reads the first certificate
+      of a PEM file with the reader of the listeners, takes the SubjectPublicKeyInfo with
+      `x509-parser`, and hashes with ring. The line is the `Display` of the TLSA record. A fixed
+      certificate in `tadoru/tests/fixtures/tlsa/` gives the hash that the `openssl` pipeline
+      gives, for SHA-256 of the key and of the certificate, and for SHA-512 of the key.
 - [ ] The fuzz target `rdata_parse` reads every new type, and a new target `rdata_text` holds
       `from_text` to a round trip through the wire form.
 - [ ] `manual/zones.md`: the types and the generic form, held by its test to the two lists.
