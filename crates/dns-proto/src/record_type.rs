@@ -126,6 +126,13 @@ impl RecordType {
     /// record that goes last in the additional section, and that phase 10 reads. The truncating
     /// writer sets TC rather than drop one without a word.
     pub const TSIG: Self = Self(250);
+    /// Transaction key ([RFC 2930](https://datatracker.ietf.org/doc/html/rfc2930)). A meta record
+    /// of a message, which no build reads.
+    pub const TKEY: Self = Self(249);
+    /// Mailbox records, a question type of RFC 1035 section 3.2.3.
+    pub const MAILB: Self = Self(253);
+    /// Mail agent records, a question type of RFC 1035 section 3.2.3, obsolete since RFC 973.
+    pub const MAILA: Self = Self(254);
     /// Zone transfer (RFC 5936). Phase 10.
     pub const AXFR: Self = Self(252);
     /// Incremental zone transfer (RFC 1995). Phase 10.
@@ -161,7 +168,7 @@ impl RecordType {
 /// One table, read by [`RecordType::fmt`] and by [`RecordType::parse`]. Two lists would be
 /// two places to add a type, and a type in one of them is a name that prints and does not
 /// read back.
-const NAMED: [(RecordType, &str); 38] = [
+const NAMED: [(RecordType, &str); 41] = [
     (RecordType::A, "A"),
     (RecordType::NS, "NS"),
     (RecordType::MD, "MD"),
@@ -194,9 +201,12 @@ const NAMED: [(RecordType, &str); 38] = [
     (RecordType::TLSA, "TLSA"),
     (RecordType::SVCB, "SVCB"),
     (RecordType::HTTPS, "HTTPS"),
+    (RecordType::TKEY, "TKEY"),
     (RecordType::TSIG, "TSIG"),
     (RecordType::IXFR, "IXFR"),
     (RecordType::AXFR, "AXFR"),
+    (RecordType::MAILB, "MAILB"),
+    (RecordType::MAILA, "MAILA"),
     (RecordType::ANY, "ANY"),
     (RecordType::URI, "URI"),
     (RecordType::CAA, "CAA"),
@@ -384,6 +394,9 @@ mod tests {
             (RecordType::IXFR, "IXFR"),
             (RecordType::AXFR, "AXFR"),
             (RecordType::ANY, "ANY"),
+            (RecordType::TKEY, "TKEY"),
+            (RecordType::MAILB, "MAILB"),
+            (RecordType::MAILA, "MAILA"),
             (RecordType::HINFO, "HINFO"),
             (RecordType::RP, "RP"),
             (RecordType::NAPTR, "NAPTR"),

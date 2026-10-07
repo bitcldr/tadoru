@@ -184,6 +184,30 @@ the private ranges, `test`, `invalid`, `home.arpa` and `local`. [Configuration](
 has the `local_zones` setting that sends the reverse names upstream instead, and
 [Local Zones](zones.md) lists what each of them answers until you write one.
 
+## A record type that a zone file refuses
+
+A zone file holds the types that [Local Zones](zones.md) lists. A line of another type is a
+refused revision, and the message names the file, the line and the reason:
+
+```
+tadoru config: ./data/config/zones/home/records.zone, line 5: RRSIG records come from signing a zone, and a zone file does not hold them
+```
+
+The DNSSEC records RRSIG, NSEC, NSEC3, NSEC3PARAM and DNSKEY get that message. A signer makes them
+from the other records of the zone, so a copy in the file is out of date as soon as a record
+changes. Delete the line. A DS record is the one DNSSEC record a zone file holds, at a delegation.
+
+OPT, the types from 128 to 255 such as AXFR and ANY, and the reserved TYPE0 and TYPE65535 get this
+message instead:
+
+```
+tadoru config: ./data/config/zones/home/records.zone, line 5: OPT is reserved, a question type or the metadata of a message, not the data of a record
+```
+
+No record holds these as data. Delete the line. Any other type that the build does not hold gets
+`is a type this build does not hold in a zone`. Write the record as a type of the list, or leave
+it out.
+
 ## A `[[forward]]` the server will not take
 
 Each refusal names the entry by its place in the file, counting from zero, and the key inside it.

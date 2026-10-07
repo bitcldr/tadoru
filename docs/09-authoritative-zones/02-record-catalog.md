@@ -364,7 +364,13 @@ dropped the same way.
       RFC 7553 section 4.4 writes it, or bare beyond the RFC, as it takes the value of CAA. The
       shared check refuses, in both forms, a target that is empty, has no scheme, or holds a byte
       that RFC 3986 does not. RFC 7553 reads `done`.
-- [ ] The refusals of ADR-066: the meta types, OPT and the five signer types, in both forms.
+- [x] The refusals of ADR-066: the meta types, OPT and the five signer types, in both forms. The
+      reader of `master.rs` refuses each by its type word, so `TYPE46 \# ...` is refused as RRSIG
+      is, and before the data reads. A signer type is `Problem::SignedType`, and OPT, a type from
+      128 to 255, or the reserved 0 and 65535 is `Problem::NotRecordData`, so neither reads as a
+      type that a later build can hold. `SIGNED` beside `HELD` names the five, and `RecordType`
+      names TKEY, MAILA and MAILB. The entry reader takes one class at most, so `IN ANY` names
+      the type. `manual/troubleshooting.md` gives both messages.
 - [ ] The alias check of RFC 2181 section 10.3 across the zones of a set, and the AliasMode rule.
 - [ ] The additional section for SVCB and HTTPS targets: their addresses, their records of the same
       type, and the meaning of `.` in each mode.
