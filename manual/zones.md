@@ -173,8 +173,12 @@ A zone can also hold ANAME records, which are not a type that travels between se
 [A name with the addresses of another name](#a-name-with-the-addresses-of-another-name) says what
 they do.
 
-A type this build does not hold, such as AFSDB, is a refused revision in either form. The message
-names the type and the line, so no record sits in a zone that nothing answers.
+A type with no row in the table goes in a zone in the generic form alone, under its number: `TYPE18`
+for AFSDB, as in `nas IN TYPE18 \# 7 0001 03616673 00`. The server keeps its bytes and serves them
+as they came. Where the type holds a name at a known place, as AFSDB does, the bytes must hold one
+there. A line that writes such a type in a text form of its own is a refused revision, and the
+message names the generic form. `dig` prints a record of a type it does not know in the generic
+form, so you can copy it from there.
 
 Two kinds of type are refused for their own reason, by their name and in the generic form, such as
 `TYPE46 \# ...`. RRSIG, NSEC, NSEC3, NSEC3PARAM and DNSKEY records come from signing a zone, and a

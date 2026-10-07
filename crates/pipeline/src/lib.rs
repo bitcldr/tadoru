@@ -9722,6 +9722,30 @@ mod tests {
         assert!(matches!(message.answers[0].rdata, RData::Cname(_)));
     }
 
+    /// A type that this build does not know goes in a zone in the generic form, and is served with
+    /// the bytes it was written with (RFC 3597 section 5, `02-record-catalog.md`).
+    #[tokio::test]
+    async fn an_unknown_type_is_served_as_it_was_written() {
+        let zones = zones_from(&[(
+            "example-test",
+            "example.test.",
+            "$TTL 300\n\
+             @     IN SOA ns.example.test. admin.example.test. ( 1 3600 600 604800 60 )\n\
+             @     IN NS  ns.example.test.\n\
+             thing IN TYPE65000 \\# 4 0A000001\n",
+        )]);
+        let service = serving(zones, Vec::new());
+        let query = query_for(b"\x05thing\x07example\x04test\x00", RecordType::new(65000));
+        let message = answer_from(&service, &query).await;
+        assert_eq!(message.rcode(), Rcode::NOERROR);
+        assert!(message.flags.authoritative());
+        assert_eq!(message.answers.len(), 1);
+        assert_eq!(message.answers[0].record_type(), RecordType::new(65000));
+        let mut wire = Vec::new();
+        message.answers[0].rdata.write(&mut wire);
+        assert_eq!(wire, [0x0a, 0, 0, 1]);
+    }
+
     /// A reload where a rebinding setting changed with the check on drops every set before a query
     /// reads the new policy, and the owner answers Not Ready until its next lookup: the check
     /// turned on, another list of what it refuses, a name no longer allowed, and a forward that

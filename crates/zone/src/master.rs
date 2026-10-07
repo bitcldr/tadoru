@@ -15,15 +15,16 @@
 use dns_proto::text::{self, TextError, Word};
 use dns_proto::{Class, Name, RData, Record, RecordType, Ttl};
 
-/// The record types a zone of this build holds.
+/// The record types a zone of this build reads in a text form.
 ///
 /// The ones a homelab writes by hand, and the two that a delegation and a mapping need: DS beside
 /// the NS set of a cut, and DNAME (`09-authoritative-zones/01-zone-lookup.md`). The record catalog
 /// adds the types of a real domain, such as MX, SRV and DHCID
-/// (`09-authoritative-zones/02-record-catalog.md`). A file holding
-/// another type is refused rather than read as opaque data, so nobody discovers the gap from a
-/// missing answer (`04-blocking-and-first-deploy/10-local-zone-lite.md`). TXT is in the list rather
-/// than beside it, so the reader and `manual/zones.md` read one list.
+/// (`09-authoritative-zones/02-record-catalog.md`). Any other type that is not a signer type or a
+/// meta type reads from the generic form of RFC 3597 alone, as its bytes or as the variant that
+/// `dns-proto` decodes (ADR-066), and its text form is refused with a message that names the
+/// generic form. TXT is in the list rather than beside it, so the reader and `manual/zones.md`
+/// read one list.
 const HELD: [RecordType; 22] = [
     RecordType::SOA,
     RecordType::NS,
@@ -114,7 +115,8 @@ pub enum Problem {
     Class { word: String },
     /// A word where a type belongs that is not a type at all.
     UnknownType { word: String },
-    /// A type this build does not hold in a zone.
+    /// A type with no text form in this build, written in a text form. It reads from the generic
+    /// form alone.
     TypeNotHeld { rtype: RecordType },
     /// A DNSSEC type that a signer makes, which a zone file never holds (ADR-066).
     SignedType { rtype: RecordType },
@@ -210,9 +212,11 @@ impl core::fmt::Display for Problem {
             ),
             Self::Class { word } => write!(out, "{word} is not the IN class"),
             Self::UnknownType { word } => write!(out, "{word} is not a record type"),
-            Self::TypeNotHeld { rtype } => {
-                write!(out, "{rtype} is a type this build does not hold in a zone")
-            }
+            Self::TypeNotHeld { rtype } => write!(
+                out,
+                "{rtype} has no text form in this build, so write its data in the generic form: \\# \
+                 with the length of the data and its bytes in hex"
+            ),
             Self::SignedType { rtype } => write!(
                 out,
                 "{rtype} records come from signing a zone, and a zone file does not hold them"
@@ -456,7 +460,7 @@ pub fn read(text: &str, apex: &Name<'_>) -> Result<File, Refused> {
         // data is one name, the target, and the generic form of RFC 3597 has no number to write.
         if word.text().eq_ignore_ascii_case("ANAME") {
             let target = match rest {
-                [first, ..] if !first.quoted() && first.text() == r"\#" => {
+                [first, ..] if generic(first) => {
                     return Err(refuse(Problem::AnameGeneric));
                 }
                 [target] => name_of(target, &origin, line)?,
@@ -489,7 +493,10 @@ pub fn read(text: &str, apex: &Name<'_>) -> Result<File, Refused> {
         if SIGNED.contains(&rtype) {
             return Err(refuse(Problem::SignedType { rtype }));
         }
-        if !HELD.contains(&rtype) {
+        // A type with no text form here reads from the generic form alone, as its bytes, or as
+        // its variant where `dns-proto` decodes the type (ADR-066). Its text form is refused, and
+        // the message names the generic form.
+        if !HELD.contains(&rtype) && !rest.first().is_some_and(generic) {
             return Err(refuse(Problem::TypeNotHeld { rtype }));
         }
 
@@ -567,6 +574,11 @@ fn is_class(text: &str) -> bool {
         }
         None => false,
     }
+}
+
+/// Whether a word starts the generic form of RFC 3597: `\#`, unquoted.
+fn generic(word: &Word) -> bool {
+    !word.quoted() && word.text() == r"\#"
 }
 
 /// The text of a word that must not be quoted, nor be a key and a quoted value.
@@ -1226,18 +1238,35 @@ mod tests {
         assert!(refused.to_string().contains("WIDGET"), "{refused}");
     }
 
+    /// A type with no text form here reads from the generic form alone, and its text form is
+    /// refused with a message that names the generic form (ADR-066). An unknown type keeps its
+    /// bytes as they came.
     #[test]
-    fn a_type_this_build_does_not_hold_is_refused_by_name() {
+    fn a_type_with_no_text_form_reads_from_the_generic_form_alone() {
         for (text, rtype) in [
             ("nas IN TYPE18 1 host", RecordType::new(18)),
             ("nas IN TYPE9999 1", RecordType::new(9999)),
         ] {
-            assert_eq!(
-                refusal(text).problem,
-                Problem::TypeNotHeld { rtype },
-                "{text}"
-            );
+            let refused = refusal(text);
+            assert_eq!(refused.problem, Problem::TypeNotHeld { rtype }, "{text}");
+            assert!(refused.to_string().contains("generic form"), "{refused}");
         }
+        let unknown = one(r"nas IN TYPE65000 \# 4 0A000001");
+        assert_eq!(unknown.record_type(), RecordType::new(65000));
+        assert_eq!(unknown.rdata.to_string(), r"\# 4 0A000001");
+        // AFSDB holds a number and a host (RFC 3597 section 4), so its bytes are read as that.
+        let afsdb = one(r"nas IN TYPE18 \# 7 0001 03616673 00");
+        assert_eq!(afsdb.record_type(), RecordType::new(18));
+        assert!(
+            afsdb.rdata.to_string().starts_with(r"\# 7 "),
+            "{}",
+            afsdb.rdata
+        );
+        let refused = refusal(r"nas IN TYPE18 \# 0");
+        assert!(
+            refused.to_string().contains("generic form holds no TYPE18"),
+            "{refused}"
+        );
     }
 
     #[test]
@@ -1421,12 +1450,9 @@ mod tests {
         ] {
             assert_eq!(refusal(line).problem, problem, "{line}");
         }
-        assert_eq!(
-            refusal("@ IN TYPE18 \\# 0").problem,
-            Problem::TypeNotHeld {
-                rtype: RecordType::new(18)
-            }
-        );
+        // A type that is neither a signer type nor a meta type reads from the generic form.
+        let afsdb = one(r"@ IN TYPE18 \# 7 0001 03616673 00");
+        assert_eq!(afsdb.record_type(), RecordType::new(18));
         assert!(HELD.iter().all(|rtype| !SIGNED.contains(rtype)));
         // ANY first is the class, which the reader refuses as a class.
         assert_eq!(
