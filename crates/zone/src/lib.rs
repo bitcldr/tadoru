@@ -39,7 +39,7 @@
 mod master;
 mod served;
 
-pub use master::Problem;
+pub use master::{Files, Problem};
 
 use std::borrow::Cow;
 use std::collections::{HashMap, HashSet};
@@ -106,6 +106,18 @@ const KEY: usize = 254;
 
 /// How many ANAME records one name holds (`03-aname.md`).
 pub const MAX_ANAMES: usize = 8;
+
+/// How deep the `$INCLUDE` lines of one zone nest. `records.zone` is level 0, and a file it
+/// includes is level 1. Deeper nesting is a layout nobody edits by hand (`04-zone-files.md`).
+pub const MAX_INCLUDE_DEPTH: usize = 4;
+
+/// How many files one zone reads, `records.zone` and each `$INCLUDE` counted. A zone split by
+/// subdomain, with room.
+pub const MAX_FILES: usize = 64;
+
+/// How many bytes of text one zone reads, `records.zone` and each `$INCLUDE` counted. Twice the
+/// 16 MiB that one file holds, so an include cannot multiply the bound of one file.
+pub const MAX_TEXT_BYTES: usize = 32 * 1024 * 1024;
 
 /// How many names hold an ANAME, in all the zones of a set together. Each one costs the
 /// flattening task a lookup on a timer of its own.
@@ -262,10 +274,12 @@ impl core::fmt::Display for ZoneId {
 /// What can go wrong turning a master file into a zone.
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 pub enum ZoneError {
-    /// One line of the master file does not read.
-    #[error("zone {id} line {line}: {problem}")]
+    /// One line of a master file does not read. `file` is the name of that file in the zone's
+    /// directory, such as `records.zone`.
+    #[error("zone {id} {file} line {line}: {problem}")]
     Line {
         id: ZoneId,
+        file: String,
         line: usize,
         problem: Problem,
     },
@@ -637,6 +651,10 @@ pub enum ZoneWarning {
         owner: Name<'static>,
         rtype: RecordType,
     },
+    /// A master file of the zone's directory that no `$INCLUDE` reads. Its records are not served,
+    /// and a file that looks like part of the zone and is not misleads whoever reads the directory.
+    #[error("zone {id} holds the file {file}, and no $INCLUDE line reads it")]
+    Unread { id: ZoneId, file: String },
 }
 
 /// What the lookup found.
@@ -1239,17 +1257,35 @@ pub struct Zone {
 }
 
 impl Zone {
-    /// Compile a zone from its identity, its name, and its master file.
+    /// Compile a zone from its identity, its name, and its master file, `records.zone`.
     ///
     /// The apex is the `name` field of `zone.toml`, and it is the origin every relative name
-    /// in the file is read against.
+    /// in the file is read against. The zone is one file, so an `$INCLUDE` in it names a file the
+    /// zone does not hold. [`Zone::read_files`] reads a zone of several files.
     pub fn read(id: ZoneId, apex: Name<'static>, text: &str) -> Result<Self, ZoneError> {
-        let file = master::read(text, &apex).map_err(|refused| ZoneError::Line {
+        Self::read_files(id, apex, &Files::one(text))
+    }
+
+    /// Compile a zone from its identity, its name, and the master files of its directory. The
+    /// reader starts from [`Files::START`] and reads each other file where an `$INCLUDE` names it.
+    pub fn read_files(
+        id: ZoneId,
+        apex: Name<'static>,
+        files: &Files<'_>,
+    ) -> Result<Self, ZoneError> {
+        let file = master::read_files(files, &apex).map_err(|in_file| ZoneError::Line {
             id: id.clone(),
-            line: refused.line,
-            problem: refused.problem,
+            file: in_file.file,
+            line: in_file.refused.line,
+            problem: in_file.refused.problem,
         })?;
-        Self::compile(id, apex, file.records, file.anames)
+        let mut zone = Self::compile(id, apex, file.records, file.anames)?;
+        let unread = file.unread.into_iter().map(|file| ZoneWarning::Unread {
+            id: zone.id.clone(),
+            file,
+        });
+        zone.warnings.extend(unread);
+        Ok(zone)
     }
 
     /// Build the zone from records that already parsed. An NS set below the apex makes a [`Cut`].
@@ -5748,6 +5784,37 @@ ns.iot     IN A  192.168.6.2
         );
     }
 
+    /// A zone of several files names the file of a refused line, and warns about a file that no
+    /// `$INCLUDE` reads.
+    #[test]
+    fn a_zone_of_several_files_names_its_files() {
+        let start = format!("{HOME}$INCLUDE iot.zone iot\n");
+        let mut files = Files::one(&start);
+        files.insert(
+            "iot.zone",
+            "plug IN A 192.168.2.1\nlamp IN A not-an-address\n",
+        );
+        let refused = Zone::read_files(id("home-arpa"), name("home.arpa"), &files)
+            .expect_err("an address that is not one");
+        assert!(
+            matches!(&refused, ZoneError::Line { file, line: 2, .. } if file == "iot.zone"),
+            "{refused:?}"
+        );
+        assert!(refused.to_string().contains("iot.zone line 2"), "{refused}");
+
+        files.insert("iot.zone", "plug IN A 192.168.2.1\n");
+        files.insert("old.zone", "nas IN A 192.168.1.99\n");
+        let zone = Zone::read_files(id("home-arpa"), name("home.arpa"), &files)
+            .expect("an unread file is no refusal");
+        assert_eq!(
+            zone.warnings(),
+            [ZoneWarning::Unread {
+                id: id("home-arpa"),
+                file: String::from("old.zone")
+            }]
+        );
+    }
+
     /// The manual page names every limit this file sets, with the number this file sets it to.
     ///
     /// The phrase around each number is part of the test. A page that holds the bare digits
@@ -5769,6 +5836,12 @@ ns.iot     IN A  192.168.6.2
             ),
             format!("a chain of {} aliases", manual::number(MAX_CHAIN)),
             format!("follows {} links", manual::number(MAX_CHAIN)),
+            format!("nest {} deep", manual::number(MAX_INCLUDE_DEPTH)),
+            format!(
+                "reads {} files and {} MiB of text",
+                manual::number(MAX_FILES),
+                MAX_TEXT_BYTES / (1024 * 1024)
+            ),
         ];
         let missing: Vec<&String> = said.iter().filter(|text| !page.contains(*text)).collect();
         assert!(
