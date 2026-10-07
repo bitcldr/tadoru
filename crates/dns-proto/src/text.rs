@@ -30,6 +30,7 @@ const MAX_NAME_TEXT: usize = 4 * 255;
 pub struct Word {
     text: String,
     quoted: bool,
+    paired: bool,
 }
 
 impl Word {
@@ -38,6 +39,20 @@ impl Word {
         Self {
             text: text.into(),
             quoted,
+            paired: false,
+        }
+    }
+
+    /// A bare `key=` and the quoted value right after it, with no space between, such as
+    /// `alpn="h3,h2"`. The text is the key, the `=` and the value without its quotes.
+    ///
+    /// RFC 9460 Appendix A writes a parameter of SVCB and HTTPS this way. A word of any other
+    /// place is refused, as two words with no space between them.
+    pub fn new_paired(text: impl Into<String>) -> Self {
+        Self {
+            text: text.into(),
+            quoted: false,
+            paired: true,
         }
     }
 
@@ -47,6 +62,11 @@ impl Word {
 
     pub fn quoted(&self) -> bool {
         self.quoted
+    }
+
+    /// Whether the word is a key and a quoted value, as [`Word::new_paired`] builds it.
+    pub fn paired(&self) -> bool {
+        self.paired
     }
 }
 
@@ -113,6 +133,10 @@ pub enum TextError {
     /// of that type: a field out of shape, a compressed name, or data that stays opaque.
     #[error("the generic form holds no {rtype} record: {problem}")]
     NotItsType { rtype: RecordType, problem: String },
+    /// A key and a quoted value with no space between, such as `a="b"`, where the record does not
+    /// take a parameter of SVCB or HTTPS. See [`Word::new_paired`].
+    #[error("two words have no space between them")]
+    PairedWord,
 }
 
 impl RData<'_> {
@@ -131,6 +155,10 @@ impl RData<'_> {
         words: &[Word],
         origin: &Name<'_>,
     ) -> Result<RData<'static>, TextError> {
+        // No type reads a key and a quoted value yet. SVCB and HTTPS take one with their text form.
+        if words.iter().any(Word::paired) {
+            return Err(TextError::PairedWord);
+        }
         let rdata = match words.split_first() {
             Some((first, rest)) if !first.quoted && first.text == "\\#" => generic(rtype, rest)?,
             _ => Self::from_words(rtype, words, origin)?,
@@ -529,9 +557,10 @@ fn preview(text: &str) -> String {
 
 /// The text of a word that must not be quoted.
 fn plain(word: &Word) -> Result<&str, TextError> {
-    match word.quoted {
-        true => Err(TextError::QuotedWord),
-        false => Ok(&word.text),
+    match (word.quoted, word.paired) {
+        (true, _) => Err(TextError::QuotedWord),
+        (_, true) => Err(TextError::PairedWord),
+        (false, false) => Ok(&word.text),
     }
 }
 
