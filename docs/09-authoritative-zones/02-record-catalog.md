@@ -85,10 +85,13 @@ the two new numbers and marks the old ones as replaced.
 - **CAA.** Flags from 0 to 255, a tag of letters and digits of at least one octet, and a value
   (RFC 8659 section 4.1). The tags `issue`, `issuewild` and `iodef` are read for their syntax. Another
   tag is held as written, and the flag 128 marks it as critical for a certificate authority.
-- **TLSA.** A usage, a selector and a matching type, then the data in hex. Each number takes its
-  assigned values or 255. The text reader takes the names of RFC 7218 as well, such as `DANE-EE SPKI
-  SHA2-256`, and the writer writes numbers. A matching type of 1 needs 32 octets of data, 2 needs 64,
-  and 0 needs at least one.
+- **TLSA.** A usage, a selector and a matching type, then the data in hex. Each number reads with
+  any value. The plan was to take only the assigned values and 255, but a client treats a value it
+  does not know as unusable (RFC 6698 section 4.1), and IANA still assigns values: the selector
+  C509 came in 2026. A refusal would make an operator wait for a new build. The text reader takes
+  the names of RFC 7218 as well, such as `DANE-EE SPKI SHA2-256`, and the writer writes numbers. A
+  matching type of 1 needs 32 octets of data, 2 needs 64, and 0 needs at least one. A matching type
+  of 255, or one with no assignment, takes data of any length.
 - **SSHFP.** An algorithm (1 RSA, 2 DSA, 3 ECDSA, 4 Ed25519, 6 Ed448), a fingerprint type (1 SHA-1,
   2 SHA-256) and the fingerprint in hex. The length must match the type: 20 octets for SHA-1 and 32 for
   SHA-256.
@@ -159,7 +162,7 @@ The wire reader of each type checks only what the wire needs: lengths that fit, 
 exist. The rules of "What each type refuses" run where a zone is compiled and where text is read,
 never on an upstream reply. A record from upstream whose data does not read as its type is kept as
 opaque data of that type. Phase 01 keeps every type it does not know the same way. So one HTTPS record with its
-keys out of order, or a TLSA record with an unassigned usage, never makes a whole reply unreadable.
+keys out of order, or a TLSA hash of the wrong length, never makes a whole reply unreadable.
 `ServiceBinding::parse` refuses keys out of order today, and it moves its checks out of the wire
 reader into the zone checks.
 
@@ -287,7 +290,12 @@ dropped the same way.
       letters and digits, at least one, the syntax of `issue` and `issuewild` (section 4.2), and a
       `mailto`, `http` or `https` URL for `iodef` (section 4.4). A tag of another kind from upstream
       writes the generic form. RFC 8659 reads `done`, and RFC 6844 reads as replaced by it.
-- [ ] TLSA, with the names of RFC 7218 and the length of each matching type.
+- [x] TLSA, with the names of RFC 7218 and the length of each matching type. `Tlsa` in `catalog.rs`.
+      The reader takes a number or a name of RFC 7218 in any case for each of the three fields,
+      and the hash in any number of words. The writer writes numbers. Any value of the three fields
+      reads. The shared check refuses a full certificate or key with no data, and a SHA-256 or
+      SHA-512 hash of another length. RFC 7218 reads `done`. RFC 6698 reads `partial`: this server
+      holds and serves TLSA records, and the client side of DANE is not its job.
 - [ ] SSHFP, with the length of each fingerprint type.
 - [ ] The wire readers check the wire alone, and a record from upstream that does not read as its
       type stays opaque. A test sends an upstream reply with a malformed HTTPS record and gets the
@@ -309,7 +317,7 @@ dropped the same way.
       `from_text` to a round trip through the wire form.
 - [ ] `manual/zones.md`: the types and the generic form, held by its test to the two lists.
 - [ ] `docs/00-project/03-rfc-index.md`:
-      RFC 4255, RFC 6594, RFC 6698, RFC 7218, RFC 7479, RFC 7553, RFC 8709 and RFC 9460.
+      RFC 4255, RFC 6594, RFC 7479, RFC 7553, RFC 8709 and RFC 9460.
       `manual/rfcs.md` gets the same change for the operator.
 
 ## Testing

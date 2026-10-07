@@ -13,7 +13,7 @@ use std::net::{Ipv4Addr, Ipv6Addr};
 
 use crate::{
     Algorithm, Apl, AplItem, Caa, Dhcid, DigestType, Ds, Hinfo, Name, Naptr, RData, RecordType, Rp,
-    Soa, TxtData,
+    Soa, Tlsa, TxtData,
 };
 
 /// The longest presentation text of a name: 255 octets, each written as `\DDD` at most.
@@ -120,7 +120,8 @@ impl RData<'_> {
     ///
     /// `origin` completes a relative name, and `@` stands for it. A, AAAA, NS, CNAME, PTR, SOA
     /// and TXT read here, which phase 04 holds in a zone, and DNAME, DS, DHCID, MX, SRV, HINFO, RP,
-    /// NAPTR, APL and CAA, which a zone of phase 09 holds. Another type is [`TextError::NoTextForm`].
+    /// NAPTR, APL, CAA and TLSA, which a zone of phase 09 holds. Another type is
+    /// [`TextError::NoTextForm`].
     ///
     /// Every type reads from the generic form of RFC 3597 section 5 as well: `\# <length> <hex>`.
     /// The bytes go through the wire codec of the type, so `TYPE5 \# ...` is a CNAME and is held
@@ -317,6 +318,26 @@ impl RData<'_> {
                     .collect::<Result<Vec<_>, _>>()?;
                 Ok(RData::Apl(Apl::new(items)))
             }
+            // The usage, the selector and the matching type, each a number or a name of RFC 7218,
+            // then the data in hex, which RFC 6698 section 2.2 lets a file split across words.
+            RecordType::TLSA => {
+                let number = |at: usize, names: &[(&str, u8)]| -> Result<u8, TextError> {
+                    let word = word(at)?;
+                    let text = plain(word)?;
+                    match names
+                        .iter()
+                        .find(|(name, _)| name.eq_ignore_ascii_case(text))
+                    {
+                        Some((_, value)) => Ok(*value),
+                        None => small_number_of::<u8>(word),
+                    }
+                };
+                let usage = number(0, &crate::catalog::TLSA_USAGES)?;
+                let selector = number(1, &crate::catalog::TLSA_SELECTORS)?;
+                let matching = number(2, &crate::catalog::TLSA_MATCHING)?;
+                let data = hex_of(words.get(3..).unwrap_or_default(), 3)?;
+                Ok(RData::Tlsa(Tlsa::new(usage, selector, matching, data)))
+            }
             // The flags, the tag and the value, which is one word, quoted or not, of any length the
             // record holds (RFC 8659 section 4.1.1).
             RecordType::CAA => {
@@ -415,6 +436,7 @@ fn rules_broken(rdata: &RData<'_>) -> Option<&'static str> {
         RData::Naptr(naptr) => naptr.rule_broken(),
         RData::Apl(apl) => apl.rule_broken(),
         RData::Caa(caa) => caa.rule_broken(),
+        RData::Tlsa(tlsa) => tlsa.rule_broken(),
         _ => None,
     }
 }
@@ -725,6 +747,65 @@ mod tests {
         record.write(&mut message).unwrap();
         let (back, _) = Record::parse(&message, 0).unwrap();
         assert_eq!(back.rdata.into_owned(), first, "{text} through the wire");
+    }
+
+    /// A TLSA reads the names of RFC 7218 in any case, writes numbers, takes any value, and is
+    /// held to the length that its matching type makes.
+    #[test]
+    fn a_tlsa_reads_its_names_and_is_held_to_its_lengths() {
+        let hash = "AB".repeat(32);
+        assert_eq!(
+            read(RecordType::TLSA, &format!("DANE-EE SPKI SHA2-256 {hash}")),
+            read(RecordType::TLSA, &format!("3 1 1 {hash}"))
+        );
+        assert_eq!(
+            read(RecordType::TLSA, &format!("dane-ee spki sha2-256 {hash}")).to_string(),
+            format!("3 1 1 {hash}")
+        );
+        // BIND writes a SHA-256 hash as two words, and the reader joins them.
+        let (left, right) = hash.split_at(28);
+        assert_eq!(
+            read(RecordType::TLSA, &format!("3 1 1 {left} {right}")),
+            read(RecordType::TLSA, &format!("3 1 1 {hash}"))
+        );
+
+        let refused =
+            |text: &str| RData::from_text(RecordType::TLSA, &words(text), &origin()).unwrap_err();
+        let rule = |rule: &'static str| TextError::BreaksRule {
+            rtype: RecordType::TLSA,
+            rule,
+        };
+        assert_eq!(
+            refused("3 1 1 ABCD"),
+            rule("a SHA-256 hash holds 32 octets")
+        );
+        assert_eq!(
+            refused(&format!("3 1 2 {hash}")),
+            rule("a SHA-512 hash holds 64 octets")
+        );
+        assert_eq!(
+            refused("3 1 0"),
+            rule("a certificate or a key in full holds some data")
+        );
+        assert!(matches!(
+            refused("DANE-XX 1 0 AB"),
+            TextError::BadNumber { .. }
+        ));
+        // A value the registry adds later reads, and so does private use with any data, because a
+        // client treats a value it does not know as unusable (RFC 6698 section 4.1).
+        for text in [
+            "4 1 0 AB",
+            "3 3 0 AB",
+            "3 1 3 AB",
+            "255 255 255",
+            "3 C509 1 AB",
+        ] {
+            let text = text.replace(" AB", &format!(" {hash}"));
+            assert!(
+                RData::from_text(RecordType::TLSA, &words(&text), &origin()).is_ok(),
+                "{text}"
+            );
+        }
     }
 
     /// A CAA is held to the rules of RFC 8659 section 4: a tag of letters and digits, the syntax of
@@ -1048,6 +1129,14 @@ mod tests {
         round_trip(RecordType::APL, "1:224.0.0.0/4 2:ff00::/8");
         round_trip(RecordType::APL, "");
         round_trip(RecordType::APL, "!1:0.0.0.0/0");
+        // A SHA-256 hash of a key, the same hash in two words as BIND writes it, a certificate in
+        // full, and private use with no data.
+        let hash = "2BB183AF5ACB7A1B8C3E7FA80C4D6A2F6E5E7C3D9A0B1C2D3E4F506172834A3C";
+        round_trip(RecordType::TLSA, &format!("3 1 1 {hash}"));
+        let (left, right) = hash.split_at(32);
+        round_trip(RecordType::TLSA, &format!("3 1 1 {left} {right}"));
+        round_trip(RecordType::TLSA, "2 0 0 30820122");
+        round_trip(RecordType::TLSA, "255 255 255");
         // The example of RFC 3403 section 6.2, then a rule with a regular expression.
         round_trip(
             RecordType::NAPTR,
