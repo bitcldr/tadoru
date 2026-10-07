@@ -520,9 +520,11 @@ A delegation and a DNAME have rules of their own, and each mistake is a refused 
 
 A null MX beside another MX at one name is refused, because a null MX says that the name takes no
 mail. One name is one alias, so two CNAME records at one name are refused. Other data at the owner
-of a CNAME is refused as well, because a name is an alias or it is data. Records of one name
-and one type with different lifetimes are refused. They travel in one answer, and one answer
-carries one lifetime. Two types at one name keep their own lifetimes.
+of a CNAME is refused as well, because a name is an alias or it is data. Records of one name and one
+type with different lifetimes are refused. They travel in one answer, and one answer carries one
+lifetime. Two types at one name keep their own lifetimes. One record written twice at one name is
+refused as well, because a set holds each record once. A name inside the data of MX, NS, CNAME, PTR
+or SRV that differs in case alone, such as `MAIL.home.arpa.`, counts as the same record.
 
 Two zones cannot have one apex, and that refusal names both directories. One zone under another
 is allowed. With zones for `home.arpa` and `iot.home.arpa`, the longer apex answers every name
