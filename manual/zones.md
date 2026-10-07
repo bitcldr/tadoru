@@ -522,7 +522,8 @@ below it.
 
 The limits: 200 zones, 100,000 records in one zone, 300,000 names in one zone, 1,000,000 records in
 all zones together, 3,000,000 names in all zones together, and a chain of 8 aliases. A
-`records.zone` file holds 4 MiB at most, and one record's data holds 65,535 bytes.
+`records.zone` file holds 16 MiB at most, and one record's data holds 65,535 bytes. All the files
+of the configuration together hold 64 MiB, so four master files at their bound fill it.
 The name limit is the one to know about, because a zone names more than it lists. A record for
 `a.b.c.home.arpa` names `b.c.home.arpa` and `c.home.arpa` as well.
 

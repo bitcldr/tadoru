@@ -68,8 +68,34 @@ pub const DIRECTORY_MODE: u32 = 0o750;
 /// 03 left the bound for the first file that could reach it
 /// (`03-config-store-and-api/02-config-files.md`).
 ///
-/// The whole set has its own bound, which is larger. One file could be all of it before this.
+/// The whole set has its own bound, which is larger. One file could be all of it before this. A
+/// master file of a zone has a bound of its own, [`MAX_ZONE_FILE_BYTES`].
 pub const MAX_FILE_BYTES: u64 = 4 * 1024 * 1024;
+
+/// How large one master file of a zone may be: a `*.zone` file under `zones/`.
+///
+/// Room for 100,000 records with their comments, which is the record limit of one zone
+/// (`09-authoritative-zones/04-zone-files.md`). A zone from another server arrives as one file,
+/// so the bound of every other configuration file is too small for it.
+pub const MAX_ZONE_FILE_BYTES: u64 = 16 * 1024 * 1024;
+
+/// How large the file at `relative`, a path inside the config root, may be. A file of a zone has
+/// the bound of its part, and every other file [`MAX_FILE_BYTES`].
+pub fn max_bytes_of(relative: &std::path::Path) -> u64 {
+    match zones::placement_of(relative) {
+        Ok(zones::Placement::Part(_, part)) => part.max_bytes(),
+        _ => MAX_FILE_BYTES,
+    }
+}
+
+/// The words that name the bound of the file at `relative` in a refusal.
+fn kind_of_file(relative: &std::path::Path) -> &'static str {
+    if zones::is_zone_file(relative) {
+        "one zone file"
+    } else {
+        "one configuration file"
+    }
+}
 
 /// Make the roots, write any config file that is missing, and say what happened.
 ///

@@ -22,6 +22,7 @@
 //!
 //! See `docs/04-blocking-and-first-deploy/10-local-zone-lite.md`.
 
+use std::borrow::Cow;
 use std::collections::BTreeMap;
 use std::path::{Component, Path};
 
@@ -54,6 +55,18 @@ pub enum Part {
     Meta,
     /// `records.zone`.
     Records,
+}
+
+impl Part {
+    /// How large the file of this part may be. The master file holds
+    /// [`crate::MAX_ZONE_FILE_BYTES`], because a zone from another server arrives as one file, and
+    /// `zone.toml` is a configuration file like any other.
+    pub fn max_bytes(self) -> u64 {
+        match self {
+            Self::Meta => crate::MAX_FILE_BYTES,
+            Self::Records => crate::MAX_ZONE_FILE_BYTES,
+        }
+    }
 }
 
 /// Where a path inside the config root sits, as far as zones are concerned.
@@ -179,6 +192,14 @@ fn another_spelling(relative: &Path) -> ConfigError {
     )
 }
 
+/// Whether `relative`, a path inside the config root, is the master file of a zone.
+pub fn is_zone_file(relative: &Path) -> bool {
+    matches!(
+        placement_of(relative),
+        Ok(Placement::Part(_, Part::Records))
+    )
+}
+
 /// Which of a zone's two files one name inside a zone directory is.
 ///
 /// [`placement_of`] answers that for a path inside the config root, and this answers it for one entry
@@ -199,21 +220,23 @@ fn part_of(path: &Path, name: &std::ffi::OsStr) -> Result<Part, ConfigError> {
 /// The two files of one zone, as a file set holds them.
 ///
 /// Each is an `Option` because a set is read one file at a time, and the missing half is the
-/// refusal this type exists to make possible.
+/// refusal this type exists to make possible. The text is borrowed from a file set where one holds
+/// it, so a check of a generation does not copy every zone of it, and owned where a start reads it
+/// from disk.
 #[derive(Debug, Default, Clone)]
-pub struct Parts {
-    pub meta: Option<String>,
-    pub records: Option<String>,
+pub struct Parts<'a> {
+    pub meta: Option<Cow<'a, str>>,
+    pub records: Option<Cow<'a, str>>,
 }
 
 /// Put one file's text where its zone will read it.
 ///
 /// Call it for every file of a set. A file outside `zones/` is left alone, and a file inside it
 /// that is not one of the two is refused (see [`placement_of`]).
-pub fn collect(
+pub fn collect<'a>(
     relative: &Path,
-    text: &str,
-    into: &mut BTreeMap<ZoneId, Parts>,
+    text: &'a str,
+    into: &mut BTreeMap<ZoneId, Parts<'a>>,
 ) -> Result<(), ConfigError> {
     put(&placement_of(relative)?, text, into);
     Ok(())
@@ -223,14 +246,14 @@ pub fn collect(
 ///
 /// The write path classifies every path before it reads the bytes, because a path under
 /// `zones/` that is not one of the two files is refused whatever is in it.
-pub fn put(placement: &Placement, text: &str, into: &mut BTreeMap<ZoneId, Parts>) {
+pub fn put<'a>(placement: &Placement, text: &'a str, into: &mut BTreeMap<ZoneId, Parts<'a>>) {
     let Placement::Part(id, part) = placement else {
         return;
     };
     let parts = into.entry(id.clone()).or_default();
     match part {
-        Part::Meta => parts.meta = Some(String::from(text)),
-        Part::Records => parts.records = Some(String::from(text)),
+        Part::Meta => parts.meta = Some(Cow::Borrowed(text)),
+        Part::Records => parts.records = Some(Cow::Borrowed(text)),
     }
 }
 
@@ -245,7 +268,7 @@ pub fn put(placement: &Placement, text: &str, into: &mut BTreeMap<ZoneId, Parts>
 /// without an operator's zone still holds them (`11-first-deploy-safety.md`).
 pub fn assemble(
     root: &Path,
-    parts: BTreeMap<ZoneId, Parts>,
+    parts: BTreeMap<ZoneId, Parts<'_>>,
     served: Served,
 ) -> Result<Zones, ConfigError> {
     // The budget of the set as each zone compiles, so a set past it stops at the zone that passes
@@ -261,7 +284,7 @@ pub fn assemble(
 }
 
 /// One zone, from the text of its two files.
-fn one(root: &Path, id: &ZoneId, parts: &Parts) -> Result<Zone, ConfigError> {
+fn one(root: &Path, id: &ZoneId, parts: &Parts<'_>) -> Result<Zone, ConfigError> {
     let directory = root.join(DIR).join(id.as_str());
     let meta_path = directory.join(META);
     let records_path = directory.join(RECORDS);
@@ -446,7 +469,7 @@ pub fn read(root: &Path, served: Served) -> Result<Zones, ConfigError> {
     // which review found. A config root over the bound is refused either way, because the zones
     // are part of it.
     let mut total = 0u64;
-    let mut parts: BTreeMap<ZoneId, Parts> = BTreeMap::new();
+    let mut parts: BTreeMap<ZoneId, Parts<'static>> = BTreeMap::new();
     for entry in entries {
         let entry = entry.map_err(|error| ConfigError::unreadable(&directory, &error))?;
         let path = entry.path();
@@ -507,7 +530,7 @@ fn id_of(directory: &Path) -> Result<ZoneId, ConfigError> {
 ///
 /// `total` is what every zone read so far came to, because the bound is on the set and not on
 /// one file.
-fn parts_of(directory: &Path, total: &mut u64) -> Result<Parts, ConfigError> {
+fn parts_of(directory: &Path, total: &mut u64) -> Result<Parts<'static>, ConfigError> {
     // A directory, and not a link to one. `read_dir` follows a link, and `check_one` reaches
     // here with whatever path an operator typed. The write path refuses a linked zone directory,
     // so a zone behind one cannot be committed and must not read as valid. Review found it.
@@ -530,10 +553,10 @@ fn parts_of(directory: &Path, total: &mut u64) -> Result<Parts, ConfigError> {
         // Judged before it is read, the same order the write path uses: a file that is not one
         // of a zone's two is refused whatever is in it.
         let part = part_of(directory, &name)?;
-        let text = text_of(&entry.path(), total)?;
+        let text = text_of(&entry.path(), part, total)?;
         match part {
-            Part::Meta => parts.meta = Some(text),
-            Part::Records => parts.records = Some(text),
+            Part::Meta => parts.meta = Some(Cow::Owned(text)),
+            Part::Records => parts.records = Some(Cow::Owned(text)),
         }
     }
     Ok(parts)
@@ -566,11 +589,12 @@ fn kind_of(path: &Path) -> Result<std::fs::FileType, ConfigError> {
 /// unbounded read here accepted a file the next revision would refuse, which review found.
 /// Not a pipe and not a socket either: reading one can block for as long as nobody writes to
 /// it, and this runs while the server starts.
-fn text_of(path: &Path, total: &mut u64) -> Result<String, ConfigError> {
+fn text_of(path: &Path, part: Part, total: &mut u64) -> Result<String, ConfigError> {
     if !kind_of(path)?.is_file() {
         return Err(ConfigError::invalid(path, "zones", "is not a regular file"));
     }
-    let bytes = crate::command::read_bounded(path, crate::MAX_FILE_BYTES)?;
+    // The bound of the part, the one `crate::max_bytes_of` gives on the write path.
+    let bytes = crate::command::read_bounded(path, part.max_bytes())?;
     *total = total.saturating_add(bytes.len() as u64);
     if *total > crate::command::MAX_TOTAL_BYTES {
         return Err(ConfigError::invalid(
@@ -962,21 +986,28 @@ mod tests {
     fn each_of_the_three_limits_refuses_a_set() {
         // More zones than this build holds. Each one is its own name, or the pair refusal
         // would fire first.
+        // The texts first, because the parts borrow them.
+        let texts: Vec<(String, String, String)> = (0..=zone::MAX_ZONES)
+            .map(|number| {
+                let name = format!("z{number}.test");
+                (
+                    format!("zone-{number}"),
+                    format!("name = {name:?}\n"),
+                    format!(
+                        "$TTL 300\n\
+                         @ IN SOA ns.{name}. admin.{name}. ( 1 3600 600 604800 300 )\n\
+                         @ IN NS  ns.{name}.\n"
+                    ),
+                )
+            })
+            .collect();
         let mut parts = BTreeMap::new();
-        for number in 0..=zone::MAX_ZONES {
-            let id = format!("zone-{number}");
-            let name = format!("z{number}.test");
-            let meta = format!("name = {name:?}\n");
-            let records = format!(
-                "$TTL 300\n\
-                 @ IN SOA ns.{name}. admin.{name}. ( 1 3600 600 604800 300 )\n\
-                 @ IN NS  ns.{name}.\n"
-            );
-            collect(Path::new(&format!("{DIR}/{id}/{META}")), &meta, &mut parts)
+        for (id, meta, records) in &texts {
+            collect(Path::new(&format!("{DIR}/{id}/{META}")), meta, &mut parts)
                 .expect("a zone file");
             collect(
                 Path::new(&format!("{DIR}/{id}/{RECORDS}")),
-                &records,
+                records,
                 &mut parts,
             )
             .expect("a records file");
@@ -1179,7 +1210,7 @@ mod tests {
         std::fs::create_dir_all(&directory).expect("the zone directory");
         std::fs::write(directory.join(META), META_TEXT).expect("the metadata");
         let mut records = String::from(RECORDS_TEXT);
-        while records.len() as u64 <= crate::MAX_FILE_BYTES {
+        while records.len() as u64 <= crate::MAX_ZONE_FILE_BYTES {
             records.push_str("; a comment nobody reads\n");
         }
         std::fs::write(directory.join(RECORDS), &records).expect("a large records file");
@@ -1189,15 +1220,42 @@ mod tests {
         assert!(
             refused
                 .to_string()
-                .contains(&crate::MAX_FILE_BYTES.to_string()),
+                .contains(&crate::MAX_ZONE_FILE_BYTES.to_string()),
             "{refused}"
         );
         let refused = check_one(&directory).expect_err("a records file past the bound");
         assert!(
             refused
                 .to_string()
-                .contains(&crate::MAX_FILE_BYTES.to_string()),
+                .contains(&crate::MAX_ZONE_FILE_BYTES.to_string()),
             "{refused}"
+        );
+    }
+
+    /// `zone.toml` keeps the bound of every configuration file, on both paths: the master file
+    /// beside it holds more, and the metadata does not.
+    #[test]
+    fn a_zone_toml_keeps_the_bound_of_a_configuration_file() {
+        let root = tempfile::tempdir().expect("a temporary directory");
+        let directory = root.path().join(DIR).join("home-arpa");
+        std::fs::create_dir_all(&directory).expect("the zone directory");
+        let mut meta = String::from(META_TEXT);
+        while meta.len() as u64 <= crate::MAX_FILE_BYTES {
+            meta.push_str("# a comment nobody reads\n");
+        }
+        std::fs::write(directory.join(META), &meta).expect("a large metadata file");
+        std::fs::write(directory.join(RECORDS), RECORDS_TEXT).expect("the records");
+        let limit = crate::MAX_FILE_BYTES.to_string();
+        let refused = check_one(&directory).expect_err("a zone.toml past its bound");
+        assert!(refused.to_string().contains(&limit), "{refused}");
+        let refused = read(root.path(), Served::Upstream).expect_err("a zone.toml past its bound");
+        assert!(refused.to_string().contains(&limit), "{refused}");
+        let meta_path = Path::new("zones/home-arpa/zone.toml");
+        assert_eq!(crate::max_bytes_of(meta_path), crate::MAX_FILE_BYTES);
+        let records_path = Path::new("zones/home-arpa/records.zone");
+        assert_eq!(
+            crate::max_bytes_of(records_path),
+            crate::MAX_ZONE_FILE_BYTES
         );
     }
 
@@ -1374,7 +1432,7 @@ mod tests {
     fn the_manual_names_the_file_limit() {
         let said = format!(
             "holds {} MiB at most",
-            crate::MAX_FILE_BYTES / (1024 * 1024)
+            crate::MAX_ZONE_FILE_BYTES / (1024 * 1024)
         );
         assert!(
             flowed().contains(&said),

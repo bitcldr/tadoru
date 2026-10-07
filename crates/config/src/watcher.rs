@@ -290,7 +290,10 @@ fn decide(
         }
     };
 
-    let changes = changes(&running, &on_disk, &record);
+    // The two sets go into `changes`, which moves the bytes of each edited file out of the one from
+    // disk and drops both when it returns. A generation holds up to `MAX_TOTAL_BYTES`, and a copy
+    // of each edited file beside both sets was memory a large edit paid twice. Review found it.
+    let changes = changes(running, on_disk, &record);
     let mut commands = Vec::new();
     let mut deleted = std::collections::HashMap::new();
     let mut paths = std::collections::HashMap::new();
@@ -393,8 +396,8 @@ struct Changes {
 }
 
 fn changes(
-    running: &crate::generation::FileSet,
-    on_disk: &crate::generation::FileSet,
+    running: crate::generation::FileSet,
+    mut on_disk: crate::generation::FileSet,
     record: &Projection,
 ) -> Changes {
     let mut changes = Vec::new();
@@ -407,9 +410,9 @@ fn changes(
         if ignored(&path) {
             continue;
         }
-        let here = on_disk.get(&path).map(|(bytes, _)| bytes);
+        let here = on_disk.remove(&path).map(|(bytes, _)| bytes);
         let there = running.get(&path).map(|(bytes, _)| bytes);
-        if here == there {
+        if here.as_ref() == there {
             continue;
         }
 
@@ -417,7 +420,7 @@ fn changes(
         // is the question `03-generations.md` answers, and the answer is the
         // record of what this server last wrote. A record that cannot answer it
         // never reaches here: the pass judges nothing instead.
-        if record.matches(&path, here.map(|bytes| bytes.as_slice())) {
+        if record.matches(&path, here.as_deref()) {
             // This server's. Nothing here turns it into a command, or the
             // server would keep undoing its own configuration. The projection
             // is what puts it back.
@@ -426,14 +429,14 @@ fn changes(
         }
 
         match (here, there) {
-            (Some(bytes), Some(_)) => match String::from_utf8(bytes.clone()) {
+            (Some(bytes), Some(_)) => match String::from_utf8(bytes) {
                 Ok(text) => changes.push(Change::Edited(path, text)),
                 Err(_) => tracing::warn!(
                     file = %path.display(),
                     "an edited file is not text, so it is left alone"
                 ),
             },
-            (Some(bytes), None) => match String::from_utf8(bytes.clone()) {
+            (Some(bytes), None) => match String::from_utf8(bytes) {
                 Ok(text) => changes.push(Change::Added(path, text)),
                 Err(_) => tracing::warn!(
                     file = %path.display(),
