@@ -27,7 +27,7 @@ use dns_proto::{Class, Name, RData, Record, RecordType, Ttl};
 /// `dns-proto` decodes (ADR-066), and its text form is refused with a message that names the
 /// generic form. TXT is in the list rather than beside it, so the reader and `manual/zones.md`
 /// read one list.
-const HELD: [RecordType; 22] = [
+pub(crate) const HELD: [RecordType; 22] = [
     RecordType::SOA,
     RecordType::NS,
     RecordType::DS,
