@@ -173,11 +173,12 @@ enum Command {
         #[arg(long, conflicts_with = "running")]
         invert: bool,
     },
-    /// Write the records of a zone that a tool computes, rather than you by hand.
+    /// Write a record that a tool computes, and take a zone out of the configuration or put one in.
     ///
-    /// It reads no root and needs no server, so it works anywhere the file is.
-    // The design is `09-authoritative-zones/02-record-catalog.md`. It is not in the doc comment
-    // above, because that comment is what `--help` prints.
+    /// `zone tlsa` reads no root and needs no server. `zone export` reads the running
+    /// configuration, and `zone import` needs the server stopped.
+    // The design is `09-authoritative-zones/02-record-catalog.md` and `04-zone-files.md`. It is not
+    // in the doc comment above, because that comment is what `--help` prints.
     Zone {
         #[command(subcommand)]
         what: cli::ZoneCommand,
@@ -345,9 +346,15 @@ fn main() -> std::process::ExitCode {
         return cli::acme(what, &roots);
     }
 
-    // A record that a tool computes from a file. It reads no root and takes no lock.
+    // A record that a tool computes from a file, which reads no root, and the export and the import
+    // of a zone, which read `bootstrap.toml` for the roots. Only those two read it, so a damaged
+    // file does not stop `zone tlsa`.
     if let Some(Command::Zone { what }) = args.command.clone() {
-        return cli::zone(what);
+        return cli::zone(what, || {
+            Bootstrap::read(&Roots::bootstrap_path(&args.roots()))
+                .map(|bootstrap| Roots::resolve(&args.roots(), &bootstrap))
+                .map_err(|error| error.to_string())
+        });
     }
 
     // What a pattern matches. The first form reads no root at all, and the second reads
