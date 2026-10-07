@@ -880,15 +880,46 @@ impl Policy {
     /// `qtype` is the question's own type, so a name with a public address of the type asked for and a
     /// private one of the other type is not refused. The caller only asks about an address question at
     /// all.
-    fn leads_into_this_network(&self, name: &Name<'_>, qtype: RecordType) -> bool {
+    ///
+    /// `flattened` holds the sets of the ANAME owners, whose addresses an owner answers with. `None`
+    /// reads every ANAME owner as leading inside, which is how the targets of an owner are read.
+    fn leads_into_this_network(
+        &self,
+        name: &Name<'_>,
+        qtype: RecordType,
+        flattened: Option<&flattened::Flattened>,
+    ) -> bool {
         let mut at = name.clone().into_owned();
         for _ in 0..zone::MAX_CHAIN {
-            match self.local_answer(&at, qtype) {
+            match self.local_answer(&at, qtype, flattened) {
                 LeadsTo::Inside => return true,
                 LeadsTo::Outside => return false,
                 LeadsTo::Alias(target) => at = target,
                 // An address record never names an endpoint, so this goes one level deep.
-                LeadsTo::Endpoints(hosts) => return self.hosts_lead_inside(&hosts),
+                LeadsTo::Endpoints(hosts) => return self.hosts_lead_inside(&hosts, flattened),
+            }
+        }
+        true
+    }
+
+    /// Whether the target of an ANAME leads into this network for `family`, read as the flattening
+    /// task asks it: A or AAAA, so no other type walks from it, and with no map of sets.
+    ///
+    /// Each name of the walk is tested against the allow list as well. The task asks for each name
+    /// a local alias leads it to, and an answer for a name in the allow list can carry an address
+    /// of this network into the set. So a name in the list on the way leads inside here.
+    fn target_leads_inside(&self, target: &Name<'_>, family: RecordType) -> bool {
+        let mut at = target.clone().into_owned();
+        for _ in 0..zone::MAX_CHAIN {
+            if self.settings.rebinding.allows(&at) {
+                return true;
+            }
+            match self.local_answer(&at, family, None) {
+                LeadsTo::Inside => return true,
+                LeadsTo::Outside => return false,
+                LeadsTo::Alias(next) => at = next,
+                // An address question never meets an endpoint, which only SVCB and HTTPS give.
+                LeadsTo::Endpoints(hosts) => return self.hosts_lead_inside(&hosts, None),
             }
         }
         true
@@ -896,11 +927,15 @@ impl Policy {
 
     /// Whether the A or AAAA records of any of `hosts` lead into this network, as the endpoints of
     /// an SVCB or HTTPS record do.
-    fn hosts_lead_inside(&self, hosts: &[Name<'_>]) -> bool {
+    fn hosts_lead_inside(
+        &self,
+        hosts: &[Name<'_>],
+        flattened: Option<&flattened::Flattened>,
+    ) -> bool {
         hosts.iter().any(|host| {
             [RecordType::A, RecordType::AAAA]
                 .into_iter()
-                .any(|rtype| self.leads_into_this_network(host, rtype))
+                .any(|rtype| self.leads_into_this_network(host, rtype, flattened))
         })
     }
 
@@ -911,7 +946,52 @@ impl Policy {
     /// route: a `[[forward]]` that covers the name, at, below or above the cut, decides as it does
     /// for any name it covers. With no forward, the query goes to the ordinary route, and the check
     /// of addresses reads its answer, so the name leads nowhere here.
-    fn local_answer(&self, name: &Name<'_>, qtype: RecordType) -> LeadsTo {
+    ///
+    /// An ANAME owner leads where the addresses of its set lead, as a client that asks it gets them.
+    fn local_answer(
+        &self,
+        name: &Name<'_>,
+        qtype: RecordType,
+        flattened: Option<&flattened::Flattened>,
+    ) -> LeadsTo {
+        // What one zone answers, with an ANAME owner read through its targets and its set. Each
+        // class of zone reads it the same way, so neither rests on the other holding no ANAME.
+        let read = |zone: &zone::Zone, found: zone::Found<'_>| match found {
+            zone::Found::Flattened { owner, data } => {
+                let rebinding = &self.settings.rebinding;
+                // The targets of another owner are read with no map, and the zones refuse a target
+                // that leads to an owner. An owner met there is a shape that changed, and refusing
+                // is the safe answer. It also ends every walk at the first owner.
+                let Some(flattened) = flattened else {
+                    return LeadsTo::Inside;
+                };
+                // The targets come first. A set changes without a revision, and the cache does not
+                // run this check again, so a decision from the set alone lets an alias in the cache
+                // outlive it. A target that can lead inside makes the owner one that can, set or
+                // no set.
+                let families: &[RecordType] = match qtype {
+                    RecordType::A => &[RecordType::A],
+                    RecordType::AAAA => &[RecordType::AAAA],
+                    _ => &[RecordType::A, RecordType::AAAA],
+                };
+                let targets_inside = zone.aname(owner).is_some_and(|aname| {
+                    aname.targets().iter().any(|target| {
+                        families
+                            .iter()
+                            .any(|family| self.target_leads_inside(target, *family))
+                    })
+                });
+                if targets_inside {
+                    return LeadsTo::Inside;
+                }
+                // A set past its stale limit answers nothing, so it decides nothing either.
+                let key = flattened::OwnerKey::new(zone.id().clone(), owner.clone());
+                let now = Instant::now();
+                let set = flattened.get(&key).filter(|set| now < set.stale_until());
+                LeadsTo::of_set(set.as_deref(), &data, qtype, rebinding)
+            }
+            found => LeadsTo::of(found, &self.settings.rebinding),
+        };
         if let Some(zone) = self
             .settings
             .zones
@@ -919,7 +999,7 @@ impl Policy {
         {
             return match zone.look_up(name, qtype) {
                 zone::Found::Referral(_) => self.forwarded(name).unwrap_or(LeadsTo::Outside),
-                found => LeadsTo::of(found, &self.settings.rebinding),
+                found => read(zone, found),
             };
         }
         // A forward beats a zone this build serves, which is what `route` does. An operator who sends
@@ -929,7 +1009,7 @@ impl Policy {
             return leads;
         }
         if let Some(zone) = self.settings.zones.covering_in(name, zone::Origin::BuiltIn) {
-            return LeadsTo::of(zone.look_up(name, qtype), &self.settings.rebinding);
+            return read(zone, zone.look_up(name, qtype));
         }
         LeadsTo::Outside
     }
@@ -4722,7 +4802,13 @@ impl DnsService {
         // `evil.example CNAME nas.home.arpa` carries no address and passes it, the client asks for
         // the target next, and a zone here answers it with the private address. The browser's origin
         // stays `evil.example`, which is the whole of a rebinding attack.
-        if let Some((record, target)) = alias_inside(&request.question, answer, policy, forwarder) {
+        if let Some((record, target)) = alias_inside(
+            &request.question,
+            answer,
+            policy,
+            forwarder,
+            &self.flattened,
+        ) {
             if rebinding.allows(&request.question.name) {
                 return Rebound::Allowed;
             }
@@ -6801,6 +6887,7 @@ fn alias_inside<'a>(
     answer: &'a Answer<'a>,
     policy: &Policy,
     forwarder: &Forwarder,
+    flattened: &flattened::Flattened,
 ) -> Option<(&'a Record<'a>, Name<'a>)> {
     // The types that carry an address a client connects to: the address records, and SVCB and
     // HTTPS with their hints (RFC 9460 section 7.3).
@@ -6831,13 +6918,17 @@ fn alias_inside<'a>(
             RData::Svcb(service) | RData::Https(service) if !service.target().is_root() => {
                 let target = service.target();
                 let leads = match service.priority() {
-                    0 => policy.leads_into_this_network(target, record.record_type()),
-                    _ => policy.hosts_lead_inside(std::slice::from_ref(target)),
+                    0 => policy.leads_into_this_network(
+                        target,
+                        record.record_type(),
+                        Some(flattened),
+                    ),
+                    _ => policy.hosts_lead_inside(std::slice::from_ref(target), Some(flattened)),
                 };
                 leads.then(|| (record, target.clone()))
             }
             RData::Cname(target) => policy
-                .leads_into_this_network(target, question.qtype)
+                .leads_into_this_network(target, question.qtype, Some(flattened))
                 .then(|| (record, target.clone())),
             // A DNAME rewrites the question rather than naming one name, so the name a client ends
             // up asking for is worked out and then read by the same rule. A first version tested the
@@ -6847,7 +6938,7 @@ fn alias_inside<'a>(
                 let target = dname_target(&record.rdata)?;
                 let asked = rewritten_by(&question.name, &record.name, &target)?;
                 policy
-                    .leads_into_this_network(&asked, question.qtype)
+                    .leads_into_this_network(&asked, question.qtype, Some(flattened))
                     .then_some((record, asked))
             }
             _ => None,
@@ -6916,9 +7007,9 @@ impl LeadsTo {
         match found {
             zone::Found::Data(records) => Self::from_records(records, rebinding),
             zone::Found::Made(records) => Self::from_records(&records, rebinding),
-            // The other records of an ANAME owner. No flattened set exists before the task that
-            // keeps one, so the owner leads where its own records lead.
-            zone::Found::Flattened { data, .. } => Self::from_records(&data, rebinding),
+            // An ANAME owner needs its set, so [`Policy::local_answer`] reads it before this, for
+            // every class of zone. Refusing is the safe answer to a shape that changed.
+            zone::Found::Flattened { .. } => Self::Inside,
             zone::Found::Alias(record) => match &record.rdata {
                 RData::Cname(target) => Self::Alias(target.clone().into_owned()),
                 // A zone answers `Alias` for a CNAME and nothing else, so this arm is unreachable
@@ -6942,6 +7033,40 @@ impl LeadsTo {
             // this. A zone this build serves holds no cut. Refusing is the safe answer to a shape
             // that changed.
             zone::Found::Referral(_) => Self::Inside,
+        }
+    }
+
+    /// What an A, AAAA or ANY question at an ANAME owner leads to: the addresses of the family
+    /// asked for in the set of the owner, both for ANY, and the other records of the name.
+    ///
+    /// Any set that the map holds counts, fresh or not, because a set past its lifetime can still
+    /// answer within the stale limit. A set from a target in a local zone is local data, and it can
+    /// hold an address of this network. An alias from outside to such an owner is the attack.
+    ///
+    /// [`Policy::local_answer`] reads the targets of the owner before this, so no set leads where
+    /// the other records lead.
+    fn of_set(
+        set: Option<&flattened::FlatSet>,
+        data: &[Record<'_>],
+        qtype: RecordType,
+        rebinding: &tadoru_core::Rebinding,
+    ) -> Self {
+        let four = matches!(qtype, RecordType::A | RecordType::ANY);
+        let six = matches!(qtype, RecordType::AAAA | RecordType::ANY);
+        let inside = set.is_some_and(|set| {
+            let fours = set.a().iter().filter(|_| four).map(|four| RData::A(*four));
+            let sixes = set
+                .aaaa()
+                .iter()
+                .filter(|_| six)
+                .map(|six| RData::Aaaa(*six));
+            fours
+                .chain(sixes)
+                .any(|rdata| rebinding.address_inside(&rdata).is_some())
+        });
+        match inside {
+            true => Self::Inside,
+            false => Self::from_records(data, rebinding),
         }
     }
 
@@ -20577,6 +20702,155 @@ mod tests {
             )
             .await;
             assert_eq!(message.rcode(), rcode, "{shown}");
+        }
+    }
+
+    /// An alias from upstream to an ANAME owner leads where the set of the owner leads, for the
+    /// family asked for. A set that holds an address of this network makes the alias the attack,
+    /// so the answer is refused. A set of public addresses, a set with no address of the family
+    /// asked for, and no set at all let the alias through, because the target is outside.
+    #[tokio::test]
+    async fn an_alias_to_an_aname_owner_reads_its_set() {
+        let text = "$TTL 300\n\
+                    @   IN SOA ns.example.test. admin.example.test. ( 1 3600 600 604800 300 )\n\
+                    @   IN NS  ns.example.test.\n\
+                    ns  IN A   192.0.2.53\n\
+                    lb  IN ANAME www.example.org.\n";
+        let inside: &[&str] = &["192.168.1.10"];
+        let public: &[&str] = &["192.0.2.10"];
+        let inside_six: &[&str] = &["fd00::10"];
+        for (set, qtype, rcode) in [
+            (Some((inside, &[][..])), RecordType::A, Rcode::SERVFAIL),
+            (Some((inside, &[][..])), RecordType::ANY, Rcode::SERVFAIL),
+            (Some((public, &[][..])), RecordType::A, Rcode::NOERROR),
+            (Some((inside, &[][..])), RecordType::AAAA, Rcode::NOERROR),
+            (
+                Some((&[][..], inside_six)),
+                RecordType::AAAA,
+                Rcode::SERVFAIL,
+            ),
+            (None, RecordType::A, Rcode::NOERROR),
+        ] {
+            let (upstream, _) =
+                answering_upstream(vec![alias("www.example.com", "lb.example.test")]).await;
+            let service = service();
+            service.reload(
+                1,
+                Settings {
+                    forwarding: Forwarding::to(vec![upstream]),
+                    zones: zones_from(&[("example-test", "example.test.", text)]),
+                    ..settings()
+                },
+            );
+            if let Some((a, aaaa)) = set {
+                let key = flattened::OwnerKey::new(
+                    zone::ZoneId::new("example-test").expect("an id"),
+                    name_of("lb.example.test"),
+                );
+                service.flattened().add(key.clone());
+                let now = Instant::now();
+                let written = service.flattened().insert(
+                    &key,
+                    flattened::FlatSet::new(
+                        a.iter()
+                            .map(|text| text.parse().expect("an address"))
+                            .collect(),
+                        aaaa.iter()
+                            .map(|text| text.parse().expect("an address"))
+                            .collect(),
+                        now + Duration::from_secs(120),
+                        now + Duration::from_secs(86_400),
+                    ),
+                );
+                assert!(written);
+            }
+            let message =
+                answer_from(&service, &query_for(&wire_of("www.example.com"), qtype)).await;
+            assert_eq!(message.rcode(), rcode, "{set:?} {qtype}");
+        }
+    }
+
+    /// An ANAME owner leads where its targets lead, set or no set, for the family asked for. A
+    /// target in a local zone with an address of this network makes an alias to the owner the
+    /// attack before any lookup has run, so no such alias waits in the cache for the set. A target
+    /// behind an alias of the zone counts the same.
+    #[tokio::test]
+    async fn an_alias_to_an_aname_owner_reads_its_targets() {
+        let text = "$TTL 300\n\
+                    @    IN SOA ns.example.test. admin.example.test. ( 1 3600 600 604800 300 )\n\
+                    @    IN NS  ns.example.test.\n\
+                    ns   IN A   192.0.2.53\n\
+                    nas  IN A   192.168.1.10\n\
+                    open IN A   192.0.2.10\n\
+                    via  IN CNAME nas\n\
+                    lb   IN ANAME nas.example.test.\n\
+                    lb2  IN ANAME via.example.test.\n\
+                    lb3  IN ANAME open.example.test.\n";
+        for (owner, qtype, rcode) in [
+            ("lb.example.test", RecordType::A, Rcode::SERVFAIL),
+            ("lb.example.test", RecordType::AAAA, Rcode::NOERROR),
+            ("lb2.example.test", RecordType::A, Rcode::SERVFAIL),
+            ("lb3.example.test", RecordType::A, Rcode::NOERROR),
+        ] {
+            let (upstream, _) = answering_upstream(vec![alias("www.example.com", owner)]).await;
+            let service = service();
+            service.reload(
+                1,
+                Settings {
+                    forwarding: Forwarding::to(vec![upstream]),
+                    zones: zones_from(&[("example-test", "example.test.", text)]),
+                    ..settings()
+                },
+            );
+            let message =
+                answer_from(&service, &query_for(&wire_of("www.example.com"), qtype)).await;
+            assert_eq!(message.rcode(), rcode, "{owner} {qtype}");
+        }
+    }
+
+    /// A target in the allow list can answer an address of this network to the flattening task, so
+    /// an alias to its owner is refused before any set exists, and so is one to an owner whose
+    /// target is a local alias to such a name. An HTTPS record in AliasMode at a
+    /// target that leads back to the owner ends the reading at the owner, so an ANY question
+    /// through it is answered rather than walked forever.
+    #[tokio::test]
+    async fn an_owner_whose_target_can_answer_inside_is_read_as_inside() {
+        let text = "$TTL 300\n\
+                    @   IN SOA ns.example.test. admin.example.test. ( 1 3600 600 604800 300 )\n\
+                    @   IN NS  ns.example.test.\n\
+                    ns  IN A   192.0.2.53\n\
+                    lb  IN ANAME router.example.org.\n\
+                    lb2 IN ANAME svc.example.test.\n\
+                    svc IN HTTPS 0 lb2.example.test.\n\
+                    svc IN A   192.0.2.20\n\
+                    lb3 IN ANAME src.example.test.\n\
+                    src IN CNAME router.example.org.\n";
+        let allowed = tadoru_core::Rebinding::new(
+            true,
+            vec![name_of("router.example.org")],
+            Vec::new(),
+            Vec::new(),
+        );
+        for (owner, qtype, rcode) in [
+            ("lb.example.test", RecordType::A, Rcode::SERVFAIL),
+            ("lb3.example.test", RecordType::A, Rcode::SERVFAIL),
+            ("lb2.example.test", RecordType::A, Rcode::NOERROR),
+            ("lb2.example.test", RecordType::ANY, Rcode::NOERROR),
+        ] {
+            let (upstream, _) = answering_upstream(vec![alias("www.example.com", owner)]).await;
+            let service = service();
+            service.reload(
+                1,
+                Settings {
+                    forwarding: Forwarding::to(vec![upstream]),
+                    zones: zones_from(&[("example-test", "example.test.", text)]),
+                    rebinding: allowed.clone(),
+                    ..settings()
+                },
+            );
+            let message =
+                answer_from(&service, &query_for(&wire_of("www.example.com"), qtype)).await;
+            assert_eq!(message.rcode(), rcode, "{owner} {qtype}");
         }
     }
 
