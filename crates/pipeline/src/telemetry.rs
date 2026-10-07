@@ -236,6 +236,17 @@ pub const TRUST_ANCHOR_REFRESHES: &str = "dns_trust_anchor_refreshes_total";
 /// seconds.
 pub const TRUST_ANCHOR_KEYS: &str = "dns_trust_anchor_keys";
 
+/// Lookups of the flattening task, one per lookup of an ANAME owner, labelled by `result`: `ok` for
+/// a lookup that read a set, `failed` for one where a target failed or the lookup panicked, and
+/// `skipped` for one that stopped because one of its questions found no place for background work
+/// or a full table of questions in flight (`09-authoritative-zones/03-aname.md`).
+pub const ANAME_REFRESHES: &str = "dns_aname_refreshes_total";
+
+/// The ANAME owners by the state of their set, labelled by `state`: `fresh`, `stale` and `missing`.
+/// A set that answers nothing, past its stale limit, counts as missing. The binary samples the sets
+/// every ten seconds.
+pub const ANAME_SETS: &str = "dns_aname_sets";
+
 /// Bucket edges for [`QUERY_DURATION`], in seconds.
 ///
 /// The default buckets of most exporters start at a few milliseconds, which is
@@ -294,6 +305,8 @@ mod tests {
         DESIGNATION_ANSWERS,
         TRUST_ANCHOR_REFRESHES,
         TRUST_ANCHOR_KEYS,
+        ANAME_REFRESHES,
+        ANAME_SETS,
     ];
 
     /// Counters, named apart from the rest because only they end in `_total`.
@@ -325,6 +338,7 @@ mod tests {
         NTA_ANSWERS,
         DESIGNATION_ANSWERS,
         TRUST_ANCHOR_REFRESHES,
+        ANAME_REFRESHES,
     ];
 
     /// A dashboard breaks when a metric is renamed, so the names follow one rule
@@ -351,6 +365,7 @@ mod tests {
         assert!(!TRUST_ANCHOR_KEYS.ends_with("_total"));
         assert!(!TLS_CERTIFICATE_EXPIRY.ends_with("_total"));
         assert!(!ACME_NEXT_ATTEMPT.ends_with("_total"));
+        assert!(!ANAME_SETS.ends_with("_total"));
         // A histogram carries its unit instead.
         assert!(QUERY_DURATION.ends_with("_seconds"));
     }

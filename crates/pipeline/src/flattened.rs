@@ -37,6 +37,13 @@ impl OwnerKey {
     }
 }
 
+/// The owner, then the zone that holds it, as a log line names an owner.
+impl core::fmt::Display for OwnerKey {
+    fn fmt(&self, out: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        write!(out, "{} in {}", self.owner, self.zone)
+    }
+}
+
 /// How long after its last good lookup a set is kept, stale or not. A set past it is dropped, and
 /// the owner answers SERVFAIL.
 pub const STALE_LIMIT: Duration = Duration::from_secs(86_400);
@@ -147,6 +154,21 @@ impl FlatSet {
         self.stale_until
     }
 
+    /// The state of this set at `now`, or `None` for a set past its stale limit, which answers
+    /// nothing. It reads the clock as [`FlatSet::ttl_at`] does: a set that answers with zero while
+    /// its next lookup has time is fresh.
+    pub fn state_at(&self, now: Instant) -> Option<State> {
+        if now >= self.stale_until {
+            return None;
+        }
+        let waiting = now < self.expires + LOOKUP_WAIT;
+        if now < self.expires || (!self.failed && waiting) {
+            Some(State::Fresh)
+        } else {
+            Some(State::Stale)
+        }
+    }
+
     /// The lifetime of an answer from this set at `now`, or `None` for a set past its stale
     /// limit, which answers nothing.
     ///
@@ -172,6 +194,27 @@ impl FlatSet {
             (true, _, _) => seconds(dropped).min(STALE_TTL),
         };
         Ttl::new(left.min(Ttl::MAX))
+    }
+}
+
+/// What a set is to a query at a moment, as [`FlatSet::state_at`] reads it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum State {
+    /// Within its lifetime, or past it and waiting for a lookup that has not failed.
+    Fresh,
+    /// Past its lifetime, after a failed lookup or a wait that ran out, and before its stale limit.
+    Stale,
+}
+
+impl State {
+    /// The label of `state` in `dns_aname_sets`, with `missing` for no state: an owner with no
+    /// set, or with a set past its stale limit.
+    pub fn label(state: Option<Self>) -> &'static str {
+        match state {
+            Some(Self::Fresh) => "fresh",
+            Some(Self::Stale) => "stale",
+            None => "missing",
+        }
     }
 }
 
@@ -308,6 +351,36 @@ impl Flattened {
             }
             None => false,
         }
+    }
+
+    /// Take a failed lookup of `revision` for an owner that the map holds, and say whether it was
+    /// taken. The set of the owner, where it has one, is marked failed, so it answers as stale past
+    /// its lifetime. A set past its stale limit answers nothing, failed or not, and stays as it is.
+    ///
+    /// The failure is refused for an owner that the map does not hold, or where `revision` is not
+    /// the revision that the last reload handed over, as a set is. The check and the mark take the
+    /// lock of the hand-over, so a failure that a reload discards marks nothing.
+    pub fn fail(&self, key: &OwnerKey, revision: u64, now: Instant) -> bool {
+        let handed = self.revision.lock().unwrap_or_else(PoisonError::into_inner);
+        if *handed != revision {
+            return false;
+        }
+        let slots = self.slots.load();
+        let Some(slot) = slots.get(key) else {
+            return false;
+        };
+        if let Some(set) = slot.load_full()
+            && !set.failed
+            && now < set.stale_until
+        {
+            slot.store(Some(Arc::new(FlatSet::clone(&set).with_failed(true))));
+        }
+        true
+    }
+
+    /// The revision that the last reload handed over: the one revision whose sets are written.
+    pub fn revision(&self) -> u64 {
+        *self.revision.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
     /// Take the revision that a reload is about to put in force, before any query reads it. From
@@ -637,6 +710,28 @@ mod tests {
         );
     }
 
+    /// A set is fresh while it answers with its lifetime or with zero, stale while it answers
+    /// with the 30 seconds of a stale set, and nothing past its stale limit.
+    #[test]
+    fn the_state_of_a_set_follows_its_answers() {
+        let now = Instant::now();
+        let set = FlatSet::read(Vec::new(), Vec::new(), now, Ttl::new(100).unwrap());
+        let failed = set.clone().with_failed(true);
+        let after = |seconds| now + Duration::from_secs(seconds);
+        for (at, state, of_failed) in [
+            (0, Some(State::Fresh), Some(State::Fresh)),
+            (100, Some(State::Fresh), Some(State::Stale)),
+            (129, Some(State::Fresh), Some(State::Stale)),
+            (130, Some(State::Stale), Some(State::Stale)),
+            (86_400, None, None),
+        ] {
+            assert_eq!(set.state_at(after(at)), state, "{at}");
+            assert_eq!(failed.state_at(after(at)), of_failed, "{at} failed");
+            let stale = set.ttl_at(after(at)) == Ttl::new(STALE_TTL);
+            assert_eq!(state == Some(State::Stale), stale, "{at}");
+        }
+    }
+
     /// A hand-over takes the revision before any query reads it. A set of another revision is
     /// refused from then on. A hand-over drops the sets of the owners it names, or every set, and
     /// keeps every slot.
@@ -671,6 +766,36 @@ mod tests {
         flattened.hand_over(3, &Dropped::All);
         assert_eq!(flattened.get(&home), None);
         assert!(flattened.insert(&home, 3, set.clone()), "the slot stays");
+        assert_eq!(flattened.get(&home).as_deref(), Some(&set));
+    }
+
+    /// A failure marks the set failed, once, and leaves a set past its stale limit as it is. It is
+    /// refused, as a set is, for an owner that the map does not hold or another revision.
+    #[test]
+    fn a_failure_marks_the_set_of_its_revision() {
+        let now = Instant::now();
+        let flattened = Flattened::default();
+        let home = key("home", "home.arpa");
+        assert!(!flattened.fail(&home, 0, now), "no slot");
+        flattened.add(home.clone());
+        assert!(flattened.fail(&home, 0, now), "a slot with no set");
+        assert_eq!(flattened.get(&home), None);
+        let set = FlatSet::read(Vec::new(), Vec::new(), now, Ttl::new(60).unwrap());
+        assert!(flattened.insert(&home, 0, set.clone()));
+        assert!(flattened.fail(&home, 0, now));
+        assert_eq!(
+            flattened.get(&home).as_deref(),
+            Some(&set.clone().with_failed(true))
+        );
+        assert!(flattened.insert(&home, 0, set.clone()));
+        assert!(flattened.fail(&home, 0, set.stale_until()));
+        assert_eq!(
+            flattened.get(&home).as_deref(),
+            Some(&set),
+            "past its limit"
+        );
+        flattened.hand_over(1, &Dropped::These(Vec::new()));
+        assert!(!flattened.fail(&home, 0, now), "another revision");
         assert_eq!(flattened.get(&home).as_deref(), Some(&set));
     }
 
