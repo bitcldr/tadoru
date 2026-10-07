@@ -208,6 +208,31 @@ No record holds these as data. Delete the line. Any other type that the build do
 `is a type this build does not hold in a zone`. Write the record as a type of the list, or leave
 it out.
 
+## A target that is an alias
+
+An NS, MX, SRV or PTR record names a host. A target that is an alias in your zones is refused: a
+CNAME owner, a name that a wildcard CNAME covers, or a name below a DNAME owner:
+
+```
+tadoru config: ./data/config/zones/home/records.zone, setting zones: zone home holds a MX record at home.arpa. whose target files.home.arpa. is an alias. Name the host that the alias points to
+```
+
+Write the name that the CNAME points to as the target instead. Under a DNAME, write the name the
+DNAME maps the target to. `tadoru config validate` on the zone finds a target inside the zone. A
+target in another of your zones needs both zones, so that refusal comes from any change you apply.
+Validate reads one zone alone, so it also refuses a target below the zone's name that a deeper zone
+of yours holds as a host. The server reads all your zones, and that deeper zone answers for the
+target, so applying the change works.
+
+An SVCB or HTTPS record in AliasMode, priority 0, stands alone among the records of its type at a
+name, as a CNAME stands alone at its name:
+
+```
+tadoru config: ./data/config/zones/home/records.zone, setting zones: zone home holds a HTTPS record in AliasMode at www.home.arpa. beside another HTTPS record. A client follows the alias and ignores the rest
+```
+
+Keep the record in AliasMode and delete the others of that type, or give it a priority above 0.
+
 ## A `[[forward]]` the server will not take
 
 Each refusal names the entry by its place in the file, counting from zero, and the key inside it.
