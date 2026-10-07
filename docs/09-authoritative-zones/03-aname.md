@@ -122,16 +122,14 @@ a wildcard owner, the records are named `*.<something>`. So the zone copies each
 question name, as it does for `Found::Made`, and the records of an owner itself stay borrowed. The
 first plan had the pipeline rename them. The zone already does that for every other wildcard
 answer, so one place does it. `owner` is the name that keys the set: the wildcard owner, for a name
-it covers. Until `pipeline::Flattened` exists, no owner has a set. So the pipeline answers SERVFAIL
-with Extended DNS Error 14, the answer of an owner that no lookup reached yet. NODATA would stay in
-the cache of a resolver after the first set arrives.
+it covers.
 
 `pipeline` holds the results:
 
 ```rust
 /// The last good address set of each ANAME owner, written by the flattening task and read by a
-/// query. One pointer for the whole map, swapped whole, as the snapshot is.
-pub struct Flattened(ArcSwap<HashMap<OwnerKey, FlatSet>>);
+/// query. One pointer for the map of owners, and one pointer per owner for its set.
+pub struct Flattened(ArcSwap<HashMap<OwnerKey, Arc<ArcSwapOption<FlatSet>>>>);
 
 pub struct FlatSet {
     a: Vec<Ipv4Addr>,
@@ -143,8 +141,22 @@ pub struct FlatSet {
 }
 ```
 
-`OwnerKey` is the id of the zone and the key of the owner, so two zones never share a set. A query
-reads the map once and never waits.
+`OwnerKey` is the id of the zone and the name of the owner, so two zones never share a set. A query
+reads the map once and never waits. `DnsService` holds the map behind an `Arc` and hands it to the
+flattening task. A query takes the set out of the map as an `Arc`, so it builds its answer with no
+lock held.
+
+The first plan swapped the whole map at each write. The task writes a set after each lookup, and a
+target with a lifetime of 5 seconds is looked up every 4.5 seconds. With 1,000 owners, each write
+copied the map of 1,000 owners. So each owner has a slot of its own, and a write to an owner that
+the map holds swaps that slot alone. The map is copied only where an owner comes or goes.
+
+`add` makes the slot of an owner, `insert` writes a set into a slot that exists, and `remove` drops
+the slot. A write never makes a slot. A lookup can end after its owner is gone, and its set then
+finds no slot, or a slot that nothing reads, so it cannot bring the owner back.
+
+A question with no fresh set answers SERVFAIL with Extended DNS Error 14. NODATA there would stay in
+the cache of a resolver after the set arrives.
 
 ### Where each rule is checked
 
@@ -247,7 +259,7 @@ its refusal with a design of its own. `10-zone-replication/00-phase.md` and
 - [ ] The two refusals of `query_from`: a target in a narrower zone, and a target behind a forward
       for a public owner (needs `query_from` from `08-zone-defaults.md`).
 - [x] `Found::Flattened`: an A, AAAA or ANY question at an ANAME owner, a wildcard owner included.
-- [ ] `pipeline::Flattened`, and the answers of the spec: A, AAAA, ANY, NODATA and SERVFAIL with
+- [x] `pipeline::Flattened`, and the answers of the spec: A, AAAA, ANY, NODATA and SERVFAIL with
       Extended DNS Error 14.
 - [ ] `LeadsTo::of` reads `Found::Flattened` through the addresses of `pipeline::Flattened`, so the
       rebinding check sees where an ANAME owner leads.
