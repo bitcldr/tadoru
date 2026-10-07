@@ -7702,38 +7702,93 @@ impl<'a> Answer<'a> {
     }
 
     /// The additional section of RFC 1034 section 4.3.2 step 6: the A and AAAA records that `zone`
-    /// holds for each host that an NS, MX or SRV record of the answer names. A host in another
-    /// zone, or below a cut of this one, adds nothing. The section is a help and not a promise,
-    /// so the truncating writer drops it without TC.
+    /// holds for each host that an NS, MX, SRV, SVCB or HTTPS record of the answer names. A host in
+    /// another zone, or below a cut of this one, adds nothing. The section is a help and not a
+    /// promise, so the truncating writer drops it without TC.
+    ///
+    /// An SVCB or HTTPS target adds its records of the same type as well (RFC 9460 section 4.1).
+    /// A target of `.` is the owner itself in ServiceMode, so the owner's addresses go, and no
+    /// service in AliasMode, so nothing goes (RFC 9460 section 2.5).
     fn with_addresses_in(mut self, zone: &zone::Zone) -> Self {
-        // One look per host, and a set the answer already holds is not repeated, as an ANY answer
-        // at the apex of `localhost` would. Review found a scan of the section per address, which
-        // grows with the square of a large set.
-        let mut hosts: std::collections::HashSet<&Name<'_>> = std::collections::HashSet::new();
+        // One look per host and type, and a set the answer already holds is not repeated, as an
+        // ANY answer at the apex of `localhost` would. Review found a scan of the section per
+        // address, which grows with the square of a large set.
+        let mut asked: std::collections::HashSet<(&Name<'_>, RecordType)> =
+            std::collections::HashSet::new();
         let held: std::collections::HashSet<(&Name<'_>, RecordType)> = self
             .records
             .iter()
             .map(|record| (&record.name, record.record_type()))
             .collect();
         let mut additionals: Vec<Record<'a>> = Vec::new();
+        let mut ended: std::collections::HashSet<(Name<'static>, RecordType)> =
+            std::collections::HashSet::new();
         for record in &self.records {
-            let host = match &record.rdata {
-                RData::Ns(host) => host,
-                RData::Mx { exchange, .. } => exchange,
-                RData::Srv { target, .. } => target,
+            let (host, same) = match &record.rdata {
+                RData::Ns(host) => (host, None),
+                RData::Mx { exchange, .. } => (exchange, None),
+                RData::Srv { target, .. } => (target, None),
+                RData::Svcb(binding) | RData::Https(binding) => {
+                    match (binding.target().is_root(), binding.priority()) {
+                        (true, 0) => continue,
+                        (true, _) => (&record.name, None),
+                        (false, _) => (binding.target(), Some(record.record_type())),
+                    }
+                }
                 _ => continue,
             };
-            if !host.is_subdomain_of(zone.apex()) || !hosts.insert(host) {
+            if !host.is_subdomain_of(zone.apex()) {
                 continue;
             }
-            for rtype in [RecordType::A, RecordType::AAAA] {
-                if held.contains(&(host, rtype)) {
+            let rtypes = [Some(RecordType::A), Some(RecordType::AAAA), same];
+            for rtype in rtypes.into_iter().flatten() {
+                if held.contains(&(host, rtype)) || !asked.insert((host, rtype)) {
                     continue;
                 }
-                match zone.look_up(host, rtype) {
-                    zone::Found::Data(found) => additionals.extend(found.iter().cloned()),
-                    zone::Found::Made(made) => additionals.extend(made),
-                    _ => {}
+                // A target that is an alias leads to the records at the end of its chain, inside
+                // the zone and within the bound of a chain, with each CNAME on the way. RFC 9460
+                // lets an SVCB target be an alias, and the zone refuses one for the other types.
+                // Two chains that end at one name add its records once, and a DNAME on the way adds
+                // itself and the CNAME it makes, as an answer through it does.
+                let mut at: Name<'static> = host.clone().into_owned();
+                for _ in 0..=zone::MAX_CHAIN {
+                    let alias = match zone.look_up(&at, rtype) {
+                        zone::Found::Data(found) => {
+                            if !held.contains(&(&at, rtype)) && ended.insert((at, rtype)) {
+                                additionals.extend(found.iter().cloned());
+                            }
+                            break;
+                        }
+                        zone::Found::Made(made) => {
+                            if !held.contains(&(&at, rtype)) && ended.insert((at, rtype)) {
+                                additionals.extend(made);
+                            }
+                            break;
+                        }
+                        zone::Found::Alias(alias) => alias.clone(),
+                        zone::Found::MadeAlias(alias) => alias,
+                        zone::Found::Rewritten { dname, alias } => {
+                            let answered = held.contains(&(&dname.name, RecordType::DNAME));
+                            if !answered && !additionals.contains(dname) {
+                                additionals.push(dname.clone());
+                            }
+                            alias
+                        }
+                        _ => break,
+                    };
+                    let RData::Cname(target) = &alias.rdata else {
+                        break;
+                    };
+                    let next = target.clone().into_owned();
+                    // A CNAME that the answer holds already is not repeated.
+                    let answered = held.contains(&(&alias.name, RecordType::CNAME));
+                    if !answered && !additionals.contains(&alias) {
+                        additionals.push(alias);
+                    }
+                    if !next.is_subdomain_of(zone.apex()) {
+                        break;
+                    }
+                    at = next;
                 }
             }
         }
@@ -8679,6 +8734,110 @@ mod tests {
                 "mail.example.test. 2001:db8::25"
             ]
         );
+    }
+
+    /// An HTTPS answer carries what its target holds (RFC 9460 section 4.1): the addresses and the
+    /// HTTPS records of a named target, the addresses of the owner for a target of `.` in
+    /// ServiceMode, and nothing for a target of `.` in AliasMode. A target that is an alias adds
+    /// its CNAME and what the end of the chain holds.
+    #[tokio::test]
+    async fn an_https_answer_carries_what_its_target_holds() {
+        let text = "$TTL 300\n\
+                    @     IN SOA ns.example.test. admin.example.test. ( 1 3600 600 604800 300 )\n\
+                    @     IN NS  ns.example.test.\n\
+                    ns    IN A   192.168.1.1\n\
+                    @     IN A   192.168.1.80\n\
+                    @     IN AAAA 2001:db8::80\n\
+                    @     IN HTTPS 1 . alpn=h2\n\
+                    www   IN HTTPS 1 svc.example.test. alpn=h2\n\
+                    svc   IN A   192.168.1.81\n\
+                    svc   IN HTTPS 1 . alpn=h3\n\
+                    alias IN HTTPS 0 svc.example.test.\n\
+                    gone  IN HTTPS 0 .\n\
+                    away  IN HTTPS 1 cdn.example.net. alpn=h2\n\
+                    via   IN HTTPS 1 svc-alias.example.test. alpn=h2\n\
+                    svc-alias IN CNAME svc\n\
+                    two   IN HTTPS 1 svc-alias.example.test. alpn=h2\n\
+                    two   IN HTTPS 2 svc-other.example.test. alpn=h2\n\
+                    svc-other IN CNAME svc\n\
+                    old   IN DNAME new.example.test.\n\
+                    host.new IN A 192.168.1.82\n\
+                    mapped IN HTTPS 1 host.old.example.test. alpn=h2\n\
+                    back  IN HTTPS 1 home.example.test. alpn=h2\n\
+                    home  IN CNAME back\n\
+                    loop  IN CNAME svc2\n\
+                    svc2  IN HTTPS 1 loop.example.test. alpn=h2\n";
+        let service = serving(
+            zones_from(&[("example-test", "example.test.", text)]),
+            Vec::new(),
+        );
+        for (asked, expected) in [
+            (
+                &b"\x07example\x04test\x00"[..],
+                &["example.test. 192.168.1.80", "example.test. 2001:db8::80"][..],
+            ),
+            (
+                b"\x03www\x07example\x04test\x00",
+                &[
+                    "svc.example.test. 192.168.1.81",
+                    "svc.example.test. 1 . alpn=h3",
+                ],
+            ),
+            (
+                b"\x05alias\x07example\x04test\x00",
+                &[
+                    "svc.example.test. 192.168.1.81",
+                    "svc.example.test. 1 . alpn=h3",
+                ],
+            ),
+            (b"\x04gone\x07example\x04test\x00", &[]),
+            // A target that is an alias: the CNAME, then what its target holds.
+            (
+                b"\x03via\x07example\x04test\x00",
+                &[
+                    "svc-alias.example.test. svc.example.test.",
+                    "svc.example.test. 192.168.1.81",
+                    "svc.example.test. 1 . alpn=h3",
+                ],
+            ),
+            // Two aliases that end at one host add its records once.
+            (
+                b"\x03two\x07example\x04test\x00",
+                &[
+                    "svc-alias.example.test. svc.example.test.",
+                    "svc.example.test. 192.168.1.81",
+                    "svc.example.test. 1 . alpn=h3",
+                    "svc-other.example.test. svc.example.test.",
+                ],
+            ),
+            // A chain back to the owner adds its CNAME, and not the set the answer holds.
+            (
+                b"\x04back\x07example\x04test\x00",
+                &["home.example.test. back.example.test."],
+            ),
+            // The answer holds the CNAME and the set already, so nothing repeats.
+            (b"\x04loop\x07example\x04test\x00", &[]),
+            // A target below a DNAME: the DNAME, the CNAME it makes, and the mapped host.
+            (
+                b"\x06mapped\x07example\x04test\x00",
+                &[
+                    "old.example.test. new.example.test.",
+                    "host.old.example.test. host.new.example.test.",
+                    "host.new.example.test. 192.168.1.82",
+                ],
+            ),
+            (b"\x04away\x07example\x04test\x00", &[]),
+        ] {
+            let query = query_for(asked, RecordType::HTTPS);
+            let message = answer_from(&service, &query).await;
+            assert!(!message.answers.is_empty(), "{message:?}");
+            let additionals: Vec<String> = message
+                .additionals
+                .iter()
+                .map(|record| format!("{} {}", record.name, record.rdata))
+                .collect();
+            assert_eq!(additionals, expected, "{:?}", message.answers);
+        }
     }
 
     /// A name below a DNAME owner answers with the DNAME, the CNAME it makes with the lifetime of
