@@ -1542,6 +1542,99 @@ fn background_places(settings: &Settings) -> usize {
     settings.max_resolutions / 2
 }
 
+/// The ANAME owners of `zones` that this server answers for, each with the zone that holds it. An
+/// owner that a deeper zone covers is left out, because that zone answers its name.
+fn aname_owners_of(zones: &zone::Zones) -> Vec<(zone::ZoneId, zone::AnameOwner)> {
+    zones
+        .iter()
+        .flat_map(|zone| {
+            zone.anames()
+                .into_iter()
+                .filter(|owner| {
+                    zones
+                        .covering(owner.name())
+                        .is_some_and(|answering| answering.apex() == zone.apex())
+                })
+                .map(|owner| (zone.id().clone(), owner.clone()))
+        })
+        .collect()
+}
+
+/// The sets that the revision of `after` drops at its hand-over, after the revision of `before`
+/// (`09-authoritative-zones/03-aname.md`).
+///
+/// Every set goes where a rebinding setting changed and the check of `after` is on: the check
+/// turned on, another `rebind_allow`, `rebind_inside` or `rebind_nat64`, or another
+/// `rebind_protection` in the `[[forward]]` map, a suffix that comes or goes included. A change
+/// that only widens the check drops them too, because such an edit is rare and one lookup per
+/// owner is cheap. A set does not record the route of its lookup, so a change of one route drops
+/// them all. With the check off, it refuses nothing. Another destination of a forward keeps the
+/// sets: the check reads the route, not the address it went to. Each list is compared as a set, so
+/// the same entries in another order keep the sets.
+///
+/// Otherwise the set of each owner whose ANAME records differ between the two goes, because it
+/// answers for other targets. That counts an owner that comes or goes: the task removes the slot of
+/// a gone owner at its next turn, and a revision can bring the owner back with other targets first.
+fn dropped_after(before: &Settings, after: &Settings) -> flattened::Dropped {
+    let protections = |settings: &Settings| {
+        let mut protections: Vec<(String, bool)> = settings
+            .forwards
+            .iter()
+            .map(|forward| {
+                (
+                    forward.suffix().to_string().to_ascii_lowercase(),
+                    forward.rebind_protection(),
+                )
+            })
+            .collect();
+        protections.sort();
+        protections
+    };
+    let lists = |settings: &Settings| {
+        let sorted = |mut list: Vec<String>| {
+            list.sort();
+            list.dedup();
+            list
+        };
+        let rebinding = &settings.rebinding;
+        (
+            sorted(
+                rebinding
+                    .allowed()
+                    .iter()
+                    .map(|name| name.to_string().to_ascii_lowercase())
+                    .collect(),
+            ),
+            sorted(rebinding.inside().iter().map(ToString::to_string).collect()),
+            sorted(rebinding.nat64().iter().map(ToString::to_string).collect()),
+        )
+    };
+    let rebinding_changed = after.rebinding.is_on()
+        && (!before.rebinding.is_on()
+            || lists(after) != lists(before)
+            || protections(after) != protections(before));
+    if rebinding_changed {
+        return flattened::Dropped::All;
+    }
+    if Arc::ptr_eq(&before.zones, &after.zones) {
+        return flattened::Dropped::These(Vec::new());
+    }
+    let owners = |settings: &Settings| -> std::collections::HashMap<_, _> {
+        aname_owners_of(&settings.zones)
+            .into_iter()
+            .map(|(zone, owner)| (flattened::OwnerKey::new(zone, owner.name().clone()), owner))
+            .collect()
+    };
+    let (earlier, later) = (owners(before), owners(after));
+    let changed = earlier
+        .keys()
+        .chain(later.keys().filter(|owner| !earlier.contains_key(*owner)))
+        .filter(|owner| earlier.get(*owner) != later.get(*owner))
+        .cloned()
+        .collect();
+    flattened::Dropped::These(changed)
+}
+
 /// What one lookup of the flattening task found (`09-authoritative-zones/03-aname.md`).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Lookup {
@@ -2004,21 +2097,7 @@ impl DnsService {
     /// owners. An owner that a deeper zone answers for is never flattened.
     pub fn aname_owners(&self) -> (u64, Vec<(zone::ZoneId, zone::AnameOwner)>) {
         let policy = self.policy.load_full();
-        let zones = &policy.settings.zones;
-        let owners = zones
-            .iter()
-            .flat_map(|zone| {
-                zone.anames()
-                    .into_iter()
-                    .filter(|owner| {
-                        zones
-                            .covering(owner.name())
-                            .is_some_and(|answering| answering.apex() == zone.apex())
-                    })
-                    .map(|owner| (zone.id().clone(), owner.clone()))
-            })
-            .collect();
-        (policy.revision, owners)
+        (policy.revision, aname_owners_of(&policy.settings.zones))
     }
 
     /// Ask the route of the root for its DNSKEY set, with DO and CD set, for the anchor task.
@@ -2361,6 +2440,9 @@ impl DnsService {
     fn built_with(mut self, settings: Settings) -> Self {
         let running = self.policy.load();
         let cache_generation = Policy::cache_generation_after(&running, &settings);
+        // A map of sets of its own, as it has a policy of its own: a set read under the zones of
+        // the clone is no answer under these (`09-authoritative-zones/03-aname.md`).
+        self.flattened = Arc::new(flattened::Flattened::at(running.revision));
         self.policy = Arc::new(ArcSwap::from_pointee(Policy {
             revision: running.revision,
             cache_generation,
@@ -2433,6 +2515,12 @@ impl DnsService {
             .dnssec
             .as_ref()
             .is_some_and(|validator| validator.aggressive);
+        // The flattened sets take the revision before any query reads it, so no query under the
+        // new policy meets a set that its rebinding check forbids or that answers for other
+        // targets, and no lookup under the old one writes a set after this
+        // (`09-authoritative-zones/03-aname.md`).
+        self.flattened
+            .hand_over(revision, &dropped_after(&running.settings, &settings));
 
         self.policy.store(Arc::new(Policy {
             revision,
@@ -9149,6 +9237,7 @@ mod tests {
         service.flattened().add(key.clone());
         let written = service.flattened().insert(
             &key,
+            service.revision(),
             flattened::FlatSet::new(
                 a.iter()
                     .map(|text| text.parse().expect("an address"))
@@ -9354,7 +9443,11 @@ mod tests {
         ];
         for (make, highest, counts_down) in cases {
             let made = Instant::now();
-            assert!(service.flattened().insert(&key, make(made)));
+            assert!(
+                service
+                    .flattened()
+                    .insert(&key, service.revision(), make(made))
+            );
             let message = answer_from(&service, &query_for(apex, RecordType::A)).await;
             assert_eq!(message.rcode(), Rcode::NOERROR);
             let ttl = message.answers[0].ttl.seconds();
@@ -9573,7 +9666,11 @@ mod tests {
             now,
             now,
         );
-        assert!(service.flattened().insert(&apex_key, dropped));
+        assert!(
+            service
+                .flattened()
+                .insert(&apex_key, service.revision(), dropped)
+        );
         let other = flattened::OwnerKey::new(
             zone::ZoneId::new("other").expect("an id"),
             Name::from_text("*.w.example.test").expect("a name"),
@@ -9581,6 +9678,7 @@ mod tests {
         service.flattened().add(other.clone());
         let written = service.flattened().insert(
             &other,
+            service.revision(),
             flattened::FlatSet::new(
                 vec![std::net::Ipv4Addr::new(192, 0, 2, 9)],
                 Vec::new(),
@@ -9622,6 +9720,303 @@ mod tests {
         assert_eq!(message.rcode(), Rcode::SERVFAIL);
         assert_eq!(message.answers.len(), 1);
         assert!(matches!(message.answers[0].rdata, RData::Cname(_)));
+    }
+
+    /// A reload where a rebinding setting changed with the check on drops every set before a query
+    /// reads the new policy, and the owner answers Not Ready until its next lookup: the check
+    /// turned on, another list of what it refuses, a name no longer allowed, and a forward that
+    /// turns its `rebind_protection` on. A reload that changes anything else, or that turns the
+    /// check off, keeps the sets. A set that a lookup of the revision before read is refused from
+    /// then on.
+    #[tokio::test]
+    async fn a_reload_that_changes_a_rebinding_setting_drops_the_sets() {
+        let service = serving(aname_zone(), Vec::new());
+        let apex = flattened::OwnerKey::new(
+            zone::ZoneId::new("example-test").expect("an id"),
+            Name::from_text("example.test").expect("a name"),
+        );
+        let forward = |destination: [u8; 4], protection: bool| {
+            tadoru_core::Forwards::of(vec![tadoru_core::Forward::new(
+                Name::from_text("example.net").expect("a name"),
+                SocketAddr::from((destination, 53)),
+                Vec::new(),
+                tadoru_core::Dnssec::Insecure { note: None },
+                protection,
+            )])
+        };
+        let check = |on: bool, inside: &[&str]| {
+            tadoru_core::Rebinding::new(
+                on,
+                vec![
+                    Name::from_text("lb.example.net").expect("a name"),
+                    Name::from_text("other.example.net").expect("a name"),
+                ],
+                inside
+                    .iter()
+                    .map(|prefix| tadoru_core::IpNet::parse(prefix).expect("a prefix"))
+                    .collect(),
+                Vec::new(),
+            )
+        };
+        let steps: [(&str, Settings, bool); 10] = [
+            (
+                "the check off",
+                Settings {
+                    forwards: forward([192, 0, 2, 53], false),
+                    rebinding: check(false, &[]),
+                    ..service.settings()
+                },
+                true,
+            ),
+            (
+                "another deadline",
+                Settings {
+                    forwards: forward([192, 0, 2, 53], false),
+                    rebinding: check(false, &[]),
+                    deadline: Duration::from_secs(3),
+                    ..service.settings()
+                },
+                true,
+            ),
+            (
+                "the check on",
+                Settings {
+                    forwards: forward([192, 0, 2, 53], false),
+                    rebinding: check(true, &[]),
+                    ..service.settings()
+                },
+                false,
+            ),
+            (
+                "a prefix inside",
+                Settings {
+                    forwards: forward([192, 0, 2, 53], false),
+                    rebinding: check(true, &["198.51.100.0/24"]),
+                    ..service.settings()
+                },
+                false,
+            ),
+            (
+                "the same entries in another order",
+                Settings {
+                    forwards: forward([192, 0, 2, 53], false),
+                    rebinding: tadoru_core::Rebinding::new(
+                        true,
+                        vec![
+                            Name::from_text("OTHER.example.net").expect("a name"),
+                            Name::from_text("lb.example.net").expect("a name"),
+                        ],
+                        vec![tadoru_core::IpNet::parse("198.51.100.0/24").expect("a prefix")],
+                        Vec::new(),
+                    ),
+                    ..service.settings()
+                },
+                true,
+            ),
+            (
+                "a forward that comes",
+                Settings {
+                    forwards: tadoru_core::Forwards::of(vec![
+                        tadoru_core::Forward::new(
+                            Name::from_text("example.net").expect("a name"),
+                            SocketAddr::from(([192, 0, 2, 53], 53)),
+                            Vec::new(),
+                            tadoru_core::Dnssec::Insecure { note: None },
+                            false,
+                        ),
+                        tadoru_core::Forward::new(
+                            Name::from_text("example.org").expect("a name"),
+                            SocketAddr::from(([192, 0, 2, 55], 53)),
+                            Vec::new(),
+                            tadoru_core::Dnssec::Insecure { note: None },
+                            true,
+                        ),
+                    ]),
+                    rebinding: check(true, &["198.51.100.0/24"]),
+                    ..service.settings()
+                },
+                false,
+            ),
+            (
+                "a forward that protects",
+                Settings {
+                    forwards: forward([192, 0, 2, 53], true),
+                    rebinding: check(true, &["198.51.100.0/24"]),
+                    ..service.settings()
+                },
+                false,
+            ),
+            (
+                "another destination of the forward",
+                Settings {
+                    forwards: forward([192, 0, 2, 54], true),
+                    rebinding: check(true, &["198.51.100.0/24"]),
+                    ..service.settings()
+                },
+                true,
+            ),
+            (
+                "a name no longer allowed",
+                Settings {
+                    forwards: forward([192, 0, 2, 54], true),
+                    rebinding: tadoru_core::Rebinding::new(
+                        true,
+                        Vec::new(),
+                        vec![tadoru_core::IpNet::parse("198.51.100.0/24").expect("a prefix")],
+                        Vec::new(),
+                    ),
+                    ..service.settings()
+                },
+                false,
+            ),
+            (
+                "the check off again",
+                Settings {
+                    forwards: forward([192, 0, 2, 54], true),
+                    rebinding: check(false, &[]),
+                    ..service.settings()
+                },
+                true,
+            ),
+        ];
+        let query = query_with_edns(b"\x07example\x04test\x00", RecordType::A, 1232);
+        for (revision, (step, settings, kept)) in (1..).zip(steps) {
+            flatten(
+                &service,
+                "example.test",
+                &["192.0.2.10"],
+                &[],
+                Duration::from_secs(300),
+            );
+            let before = service.flattened().get(&apex).expect("a set");
+            service.reload(revision, settings);
+            assert_eq!(service.flattened().get(&apex).is_some(), kept, "{step}");
+            let message = answer_from(&service, &query).await;
+            let rcode = if kept {
+                Rcode::NOERROR
+            } else {
+                Rcode::SERVFAIL
+            };
+            assert_eq!(message.rcode(), rcode, "{step}");
+            assert!(
+                !service
+                    .flattened()
+                    .insert(&apex, revision - 1, (*before).clone()),
+                "{step}: a set of the revision before"
+            );
+        }
+    }
+
+    /// A reload that changes the ANAME records of an owner drops its set before a query reads the
+    /// new zones, because the set answers for the old targets, and so does a reload where the owner
+    /// goes or comes. An owner whose records stay keeps its set.
+    #[tokio::test]
+    async fn a_reload_drops_the_set_of_an_owner_whose_records_changed() {
+        let service = serving(aname_zone(), Vec::new());
+        flatten(
+            &service,
+            "example.test",
+            &["192.0.2.10"],
+            &[],
+            Duration::from_secs(300),
+        );
+        flatten(
+            &service,
+            "*.w.example.test",
+            &["192.0.2.11"],
+            &[],
+            Duration::from_secs(300),
+        );
+        let changed = zones_from(&[(
+            "example-test",
+            "example.test.",
+            "$TTL 300\n\
+             @   IN SOA ns.example.test. admin.example.test. ( 1 3600 600 604800 60 )\n\
+             @   IN NS  ns.example.test.\n\
+             @   IN ANAME other.example.net.\n\
+             *.w IN ANAME lb.example.net.\n",
+        )]);
+        service.reload(
+            1,
+            Settings {
+                zones: changed,
+                ..service.settings()
+            },
+        );
+        let key = |owner: &str| {
+            flattened::OwnerKey::new(
+                zone::ZoneId::new("example-test").expect("an id"),
+                Name::from_text(owner).expect("a name"),
+            )
+        };
+        assert_eq!(service.flattened().get(&key("example.test")), None);
+        assert!(service.flattened().get(&key("*.w.example.test")).is_some());
+        let message = answer_from(
+            &service,
+            &query_for(b"\x07example\x04test\x00", RecordType::A),
+        )
+        .await;
+        assert_eq!(message.rcode(), Rcode::SERVFAIL);
+
+        // An owner that goes loses its set at once, and so does one that comes back with other
+        // targets before the task removed its slot.
+        let zone_with = |apex: &str| {
+            zones_from(&[(
+                "example-test",
+                "example.test.",
+                &format!(
+                    "$TTL 300\n\
+                     @   IN SOA ns.example.test. admin.example.test. ( 1 3600 600 604800 60 )\n\
+                     @   IN NS  ns.example.test.\n\
+                     {apex}\
+                     *.w IN ANAME lb.example.net.\n"
+                ),
+            )])
+        };
+        for (revision, apex) in [(2, ""), (3, "@ IN ANAME lb.example.net.\n")] {
+            flatten(
+                &service,
+                "example.test",
+                &["192.0.2.10"],
+                &[],
+                Duration::from_secs(300),
+            );
+            service.reload(
+                revision,
+                Settings {
+                    zones: zone_with(apex),
+                    ..service.settings()
+                },
+            );
+            assert_eq!(
+                service.flattened().get(&key("example.test")),
+                None,
+                "{revision}"
+            );
+            assert!(service.flattened().get(&key("*.w.example.test")).is_some());
+        }
+    }
+
+    /// A service built with new settings has a map of sets of its own, as it has a policy of its
+    /// own, so a set read under the zones of the service it came from does not answer under its
+    /// zones.
+    #[test]
+    fn a_built_service_has_its_own_sets() {
+        let first = serving(aname_zone(), Vec::new());
+        flatten(
+            &first,
+            "example.test",
+            &["192.0.2.10"],
+            &[],
+            Duration::from_secs(300),
+        );
+        let second = first.clone().with_zones(aname_zone());
+        let apex = flattened::OwnerKey::new(
+            zone::ZoneId::new("example-test").expect("an id"),
+            Name::from_text("example.test").expect("a name"),
+        );
+        assert_eq!(second.flattened().get(&apex), None);
+        assert!(first.flattened().get(&apex).is_some());
     }
 
     /// One zone at `example.test` with a cut at `lab`. `extra` adds lines.
@@ -21257,6 +21652,7 @@ mod tests {
                 let now = Instant::now();
                 let written = service.flattened().insert(
                     &key,
+                    service.revision(),
                     flattened::FlatSet::new(
                         a.iter()
                             .map(|text| text.parse().expect("an address"))

@@ -133,7 +133,12 @@ it covers.
 ```rust
 /// The last good address set of each ANAME owner, written by the flattening task and read by a
 /// query. One pointer for the map of owners, and one pointer per owner for its set.
-pub struct Flattened(ArcSwap<HashMap<OwnerKey, Arc<ArcSwapOption<FlatSet>>>>);
+pub struct Flattened {
+    slots: ArcSwap<HashMap<OwnerKey, Arc<ArcSwapOption<FlatSet>>>>,
+    /// The revision that the last reload handed over. A write of a set and a hand-over take this
+    /// lock, and a query takes none.
+    revision: Mutex<u64>,
+}
 
 pub struct FlatSet {
     a: Vec<Ipv4Addr>,
@@ -293,40 +298,57 @@ it is the replacement of the last set, so it is not stale.
 
 The task keeps one rule: every running lookup started from the owners of the revision that the task
 follows. At each turn, and when a lookup ends, the task compares the revision in force with its own.
-A new revision ends every running lookup, and their owners are due again at once. Each of those
+A new revision ends every running lookup, and every owner is due again at once. Each of those
 lookups started from the owners of an older revision, so its result would be dropped, and ending it
-at once frees one of the lookups in flight for a lookup that counts. An owner whose lookup does not
-run keeps its set and its timer: the drop of a set that the new revision forbids is the task of the
-commit step below. A new owner gets a slot in `Flattened` and a lookup at once. An owner whose ANAME
-records changed loses its set, because the set of the old targets is no answer for the new ones, and
-starts again. An owner that is gone loses its slot. A lookup carries the revision it started from,
-and one that ends under another writes nothing. A lookup that panics counts as a failed one, so its
-owner keeps going. The task keeps no copy of a set: a failed lookup marks the set in `Flattened`.
+at once frees one of the lookups in flight for a lookup that counts. An owner keeps its set until
+its new lookup ends: a route of a target can differ under the new revision, and the reload drops a
+set that the new revision forbids. A revision is an edit of the operator, because a dynamic update
+makes none (ADR-070), so a lookup per owner is cheap. A new owner gets a slot in `Flattened` and a
+lookup at once. An owner whose ANAME records changed loses its set, because the set of the old
+targets is no answer for the new ones, and starts again. An owner that is gone loses its slot. A
+lookup carries the revision it started from, and one that ends under another writes nothing. A
+lookup that panics counts as a failed one, so its owner keeps going. The task keeps no copy of a
+set: a failed lookup marks the set in `Flattened`.
 
-A new configuration revision changes the list of owners and the zones. Each set records the zones of
-this server that its last lookup reached. The task keeps a set under two conditions. The owner's
-targets did not change. And the `query_from` rule still holds under the new revision, for the
-owner's zone and for every zone that the set recorded. It drops every other set at once, and it starts a lookup at once.
-So a zone that narrows its list, and an owner zone that widens its own, take effect with the
-revision.
+The `query_from` task adds one more rule to the hand-over, with the setting it reads
+(`08-zone-defaults.md`). Each set then records the zones of this server that its last lookup
+reached. The hand-over keeps a set where the `query_from` rule still holds under the new revision,
+for the owner's zone and for every zone that the set recorded, and drops every other set. So a zone
+that narrows its list, and an owner zone that widens its own, take effect with the revision. Until
+then a set records no zone, and the hand-over drops what the rules above name.
 
-The flattening task holds the rule of revisions itself now. The task of the commit step in the list
-below adds a second reading of the same rule in `Flattened`, which then refuses a result from a
-revision older than the newest one that the commit step handed it, and the task starts that lookup
-again. The abort in the task stays. The fence in `Flattened` covers a lookup that ends after the
-commit step handed over the revision and before the task reads it. A lookup that started before a
-narrowing revision and ended after the drop therefore stores nothing.
+Each reload hands its revision to `Flattened` before queries read it. `DnsService::reload` calls
+`Flattened::hand_over` just before it swaps the policy that queries read, and the commit step of the
+binary calls `reload` inside the activation of `Live::publish_after`, before the snapshot pointer
+moves. From the hand-over on, `Flattened::insert` refuses a set from any revision but the one handed
+over. A write of a set and a hand-over take one lock, and a query takes none. So a lookup that
+started before a revision and ended after the hand-over stores nothing, and the task starts that
+lookup again. The abort in the task stays. The fence in `Flattened` covers a lookup that ends after
+the hand-over and before the task reads the new revision.
 
-A revision also drops a set where the rebinding configuration of the route of a target changed:
-`rebind_protection` of a forward or a stub, `rebind_inside` or `rebind_nat64`. The comparison is the
-one that moves the generation of the cache (`Policy::cache_generation_after`). Without it, a failed
-lookup keeps the last good set, which the new setting forbids, for up to a day.
+A revision drops every set where a rebinding setting changed and its check is on: the check turned
+on, another `rebind_allow`, `rebind_inside` or `rebind_nat64`, or another `rebind_protection` in the
+`[[forward]]` map, a suffix that comes or goes included. A change that only widens the check drops
+the sets too, because such an edit is rare and one lookup per owner is cheap. `dropped_after` in the
+pipeline holds that rule, and compares each list as a set, so the same entries in another order keep
+the sets. The check turned off, or another destination of a forward, keeps the sets, because the
+check reads the route, not the address it went to. Without the drop, a failed lookup keeps the last
+good set, which the new setting forbids, for up to a day. The `rebind_protection` of a stub joins
+the rule with the stub zones (`07-zone-types.md`). Otherwise the hand-over drops the set of each
+owner whose ANAME records differ between the two revisions, an owner that comes or goes included. So
+no query reads the set of the old targets under the new records, also where a revision takes an
+owner away and the next one brings it back before the task removed its slot.
 
-The check runs before the new snapshot is published, not after. The commit step of the binary hands
-the new revision to `Flattened` first, and `Flattened` drops the sets that fail under it. Then the
-step publishes the snapshot. No query reads a new snapshot beside a set that the new revision forbids. The lookups that
-the drop starts run after the publication, on the timer of the task. It also starts a lookup at once for a new owner, and it drops
-the set of an owner that is gone.
+The drop takes every set, not only the sets whose route changed, because a set does not record the
+route of its lookup. A change of the rebinding configuration is rare, and each owner gets a lookup
+at once. The drop runs inside the hand-over, so no query reads the new policy beside a set that it
+forbids. An owner whose set was dropped answers Not Ready until its next lookup. The task makes
+every owner due at once when it reads a new revision, so the lookups that the drop needs run right
+after the publication. Another destination of a forward, another upstream, or a target whose route
+moves from a local zone to the outside keeps the set until that lookup ends. Its addresses passed
+the check of their route, and a lookup that fails keeps a set as stale, as it does for a record
+deleted from a zone. A service that a builder makes with new settings gets a map of sets of its own,
+as it gets a policy of its own.
 
 The lookups spend from the background budget of ADR-039, the same budget as prefetch. So a zone with
 many ANAME owners cannot starve the clients.
@@ -366,10 +388,11 @@ its refusal with a design of its own. `10-zone-replication/00-phase.md` and
       check, the stale limit and the background budget. It builds each set through `lifetime_of` and
       `FlatSet::read`, and marks it with `FlatSet::with_failed` after a failed lookup. A test holds
       the lifetime that a client gets from the ANAME TTL, an alias and a denial, end to end.
-- [ ] The task follows a new revision before its snapshot is published: the commit step hands the
-      revision to `Flattened` first, and a set whose rebinding configuration changed is dropped. The
-      task already keeps an unchanged owner, starts a new one, drops a changed or a gone one at its
-      next turn, and stores nothing from a lookup that started under an older revision.
+- [x] Each revision reaches `Flattened` before its snapshot is published: the reload hands it over,
+      and drops every set where a rebinding setting changed, and the set of an owner whose ANAME
+      records changed. The task keeps an unchanged owner, starts a new one, drops a changed
+      or a gone one at its next turn, stores nothing from a lookup that started under an older
+      revision, and looks every owner up again at once.
 - [ ] The two metrics and the warning.
 - [ ] The notes in `10-zone-replication/00-phase.md` and `11-dnssec-signing/00-phase.md`.
 - [ ] `manual/zones.md`: ANAME, what it answers, what is refused, and that only this server reads
@@ -434,7 +457,8 @@ its refusal with a design of its own. `10-zone-replication/00-phase.md` and
   local zone is not.
 - **A query never waits for a lookup.** With an upstream that never answers, an A question at an owner
   with a fresh set answers at once.
-- **A new revision keeps an unchanged set** and looks up a new owner at once.
+- **A new revision keeps an unchanged set** until a lookup replaces it, and looks every owner up
+  again at once, a new owner included.
 
 ## References
 
