@@ -88,18 +88,22 @@ units lives there, in `dns_proto::text`, and `zone` calls it for the lifetime co
 
 | Limit                               | Value  | Because                                                    |
 | ----------------------------------- | ------ | ---------------------------------------------------------- |
-| One file                            | 16 MiB | Room for 100,000 records with comments                     |
+| One master file (`*.zone`)          | 16 MiB | Room for 100,000 records with comments                     |
 | All files of one zone               | 32 MiB | Includes cannot multiply the first limit                    |
 | Files of one zone                   | 64     | A zone split by subdomain, with room                        |
 | Depth of `$INCLUDE`                 | 4      | Deeper nesting is a layout nobody edits by hand            |
 
 The limits of records and names are in `01-zone-lookup.md`.
 
-The code holds three caps that are smaller today. `MAX_FILE_BYTES` in `crates/config/src/lib.rs`
-bounds every configuration file at 4 MiB. The command path bounds a whole generation at 64 MiB, and
-the API bounds a request body at 8 MiB. A `*.zone` file gets its own cap of 16 MiB, and the generation
-cap rises to 256 MiB. The routes that carry a zone take a body of 32 MiB. One million records of
-about 50 octets each fit in that generation cap, with room for the rest of the configuration.
+`MAX_FILE_BYTES` in `crates/config/src/lib.rs` bounds every configuration file at 4 MiB, and
+`MAX_ZONE_FILE_BYTES` bounds the master file of a zone at 16 MiB. `max_bytes_of` gives the bound of
+a file by its path, so the walk of a config root, the check of a command and the reader of a zone
+use one rule. The command path bounds a whole generation at 64 MiB. It rises to 256 MiB once the
+stage step links an unchanged file, and once a pass of the watcher no longer holds the running set
+and the set on disk whole. Until then each revision stages every file, and ten kept generations at
+256 MiB would be 2.5 GiB of disk. One million records of about 50 octets each fit in 256 MiB, with
+room for the rest of the configuration. The API bounds a request body at 8 MiB. The routes that
+carry a zone will take a body of 32 MiB, and they come with `07-zone-types.md`.
 
 ## Design
 
@@ -236,8 +240,12 @@ a generation is never written after it is staged, so a link shares nothing that 
 
 ## Tasks
 
-- [ ] The cap of a `*.zone` file at 16 MiB, the cap of a generation at 256 MiB, and a body of 32 MiB
-      on the zone routes, each with a test at its edge.
+- [x] The cap of a `*.zone` file at 16 MiB, with a test at its edge.
+- [ ] The cap of a generation at 256 MiB, with a test at its edge. It waits for the stage step to
+      link an unchanged file (below), and for a pass of the watcher that does not hold the running
+      set and the set on disk whole.
+- [ ] A body of 32 MiB on the zone routes, with a test at its edge (needs the zone routes of
+      `07-zone-types.md`).
 - [ ] Lifetimes with units, read in any case and written as seconds, in the lifetime column and in the
       four timer fields of the SOA, through one reader in `dns_proto::text`.
 - [ ] The tokenizer reads `key="value"` as one word, and `Word` keeps the quoted part.

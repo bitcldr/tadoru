@@ -415,10 +415,9 @@ zone compiles, so a set past the budget stops at the zone that passes it, with a
 more in memory. `Zones::new` adds them all again. The served zones of this build hold a few records
 each and do not count.
 
-The text of a file stays bounded at 4 MiB until `04-zone-files.md` raises it. 100,000 short records,
-such as A records, fit in that. 100,000 PTR records with long targets do not, so the bound of the
-text refuses such a zone first until then. The text of the files is bounded in
-`04-zone-files.md`.
+The text of the master file of a zone is bounded at 16 MiB, and `04-zone-files.md` holds that
+bound. 100,000 records with long names and their comments fit in it, PTR records with long targets
+included. It was 4 MiB before, which refused 100,000 such PTR records by the bound of the text.
 
 ## Tasks
 
