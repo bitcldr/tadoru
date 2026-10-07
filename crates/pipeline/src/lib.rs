@@ -13981,6 +13981,120 @@ mod tests {
         Upstream::udp([local])
     }
 
+    /// A record from upstream that does not read as its type reaches the client as it came, beside
+    /// the record of the same set that reads, and the reply is no failure. Every payload of HINFO,
+    /// APL, CAA, TLSA and SSHFP passed this way before they had variants. HTTPS has no variant yet,
+    /// so both of its records are opaque today. Its case fails the day HTTPS reads as a variant
+    /// and does not fall back, and its variant task makes `TYPED` hold it.
+    #[tokio::test]
+    async fn a_record_out_of_shape_from_upstream_leaves_the_rest_of_the_answer() {
+        const TYPED: [RecordType; 5] = [
+            RecordType::HINFO,
+            RecordType::APL,
+            RecordType::CAA,
+            RecordType::TLSA,
+            RecordType::SSHFP,
+        ];
+        let hash = [0xAB; 32];
+        let cases: [(RecordType, Vec<u8>, Vec<u8>); 6] = [
+            (
+                RecordType::HINFO,
+                b"\x03ARM\x05Linux".to_vec(),
+                b"\x03ARM".to_vec(),
+            ),
+            (
+                RecordType::APL,
+                vec![0, 1, 24, 3, 192, 0, 2],
+                vec![0, 1, 24, 3, 192],
+            ),
+            (
+                RecordType::CAA,
+                b"\x00\x05issueca.example.net".to_vec(),
+                b"\x00\x09issue".to_vec(),
+            ),
+            (
+                RecordType::TLSA,
+                [&[3, 1, 1][..], &hash].concat(),
+                vec![3, 1],
+            ),
+            (RecordType::SSHFP, [&[4, 2][..], &hash].concat(), vec![4]),
+            // An `alpn` value that claims nine bytes and holds three. Keys out of order would not
+            // do, because they read as a variant and only a zone refuses them.
+            (
+                RecordType::HTTPS,
+                vec![0, 1, 0, 0, 1, 0, 3, 2, b'h', b'2'],
+                vec![0, 1, 0, 0, 1, 0, 9, 2, b'h', b'2'],
+            ),
+        ];
+        for (rtype, good, bad) in cases {
+            let service = service().with_upstreams(vec![raw_upstream(&good, &bad).await]);
+            let query = query_for(b"\x03www\x07example\x03com\x00", rtype);
+            let mut out = Vec::new();
+            service
+                .handle(&query, context(Transport::Udp), &mut out)
+                .await;
+            let message = Message::parse(&out).unwrap();
+            assert_eq!(message.rcode(), Rcode::NOERROR, "{rtype}: {message:?}");
+            let mut payloads = Vec::new();
+            for record in &message.answers {
+                assert_eq!(record.rdata.record_type(), rtype);
+                let mut data = Vec::new();
+                record.rdata.write(&mut data);
+                // The record that reads is its variant, and the one out of shape is opaque.
+                let opaque = matches!(record.rdata, RData::Unknown(_));
+                if data == good {
+                    assert_eq!(opaque, !TYPED.contains(&rtype), "{rtype}: {record:?}");
+                } else {
+                    assert!(opaque, "{rtype}: {record:?}");
+                }
+                payloads.push(data);
+            }
+            payloads.sort();
+            let mut expected = vec![good, bad];
+            expected.sort();
+            assert_eq!(
+                payloads, expected,
+                "{rtype}: the bytes came back as they went"
+            );
+        }
+    }
+
+    /// An upstream that answers each query with two records of the asked type, `good` and `bad`,
+    /// each payload as it is. A record built here cannot hold a payload that does not read as its
+    /// type, so each goes out with a private type, and the type is written over afterwards.
+    async fn raw_upstream(good: &[u8], bad: &[u8]) -> Upstream {
+        const PRIVATE: u16 = 65_280;
+        let socket = tokio::net::UdpSocket::bind(("127.0.0.1", 0)).await.unwrap();
+        let local = socket.local_addr().unwrap();
+        let payloads = [(PRIVATE, good.to_vec()), (PRIVATE + 1, bad.to_vec())];
+        tokio::spawn(async move {
+            let mut buffer = vec![0u8; 4096];
+            while let Ok((len, from)) = socket.recv_from(&mut buffer).await {
+                let query = Message::parse(&buffer[..len]).unwrap();
+                let asked = query.questions[0].qtype;
+                let mut reply = Message::response_to(&query, 1232).into_owned();
+                for (private, payload) in &payloads {
+                    let data = dns_proto::UnknownRdata::new(RecordType::new(*private), payload);
+                    reply.answers.push(Record {
+                        name: query.questions[0].name.clone().into_owned(),
+                        class: Class::IN,
+                        ttl: Ttl::new(300).unwrap(),
+                        rdata: RData::Unknown(data.unwrap().into_owned()),
+                    });
+                }
+                let mut out = Vec::new();
+                reply.write(&mut out).unwrap();
+                for (private, _) in &payloads {
+                    let header = [private.to_be_bytes(), Class::IN.value().to_be_bytes()].concat();
+                    let at = out.windows(4).position(|bytes| bytes == header).unwrap();
+                    out[at..at + 2].copy_from_slice(&asked.value().to_be_bytes());
+                }
+                let _ = socket.send_to(&out, from).await;
+            }
+        });
+        Upstream::udp([local])
+    }
+
     /// One answer from a server that holds the test zone and forwards the rest.
     async fn answer_forwarding(query: &[u8], upstreams: Vec<Upstream>) -> (Response, Vec<u8>) {
         let mut out = Vec::new();
