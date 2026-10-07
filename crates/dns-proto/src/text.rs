@@ -88,6 +88,9 @@ pub enum TextError {
     /// Text that is not one of the numbers that the record carries.
     #[error("{word} is not a number")]
     BadNumber { word: String },
+    /// Text that is not a lifetime: seconds, or numbers with the units `w`, `d`, `h`, `m` and `s`.
+    #[error("{word} is not a lifetime: write seconds, or units such as 1h30m")]
+    BadLifetime { word: String },
     /// Text that is not a DNSSEC algorithm, as a number or as a mnemonic.
     #[error("{word} is not a DNSSEC algorithm")]
     BadAlgorithm { word: String },
@@ -269,11 +272,13 @@ impl RData<'_> {
                 Ok(RData::Soa(Soa {
                     mname: name_of(word(0)?, origin)?,
                     rname: name_of(word(1)?, origin)?,
+                    // The serial is a number. The four timers are lifetimes, so they read the
+                    // units that BIND and Knot write, `( 2024010101 1d 2h 4w 1h )`.
                     serial: number_of(word(2)?)?,
-                    refresh: number_of(word(3)?)?,
-                    retry: number_of(word(4)?)?,
-                    expire: number_of(word(5)?)?,
-                    minimum: number_of(word(6)?)?,
+                    refresh: seconds_of(word(3)?)?,
+                    retry: seconds_of(word(4)?)?,
+                    expire: seconds_of(word(5)?)?,
+                    minimum: seconds_of(word(6)?)?,
                 }))
             }
             RecordType::TXT => {
@@ -602,6 +607,54 @@ fn number_of(word: &Word) -> Result<u32, TextError> {
     text.parse::<u32>().map_err(|_| bad())
 }
 
+/// A lifetime in seconds, as a master file writes it: a number of seconds, or numbers each with a
+/// unit, as BIND, Knot and the reference server write `1h30m` and `2d`
+/// (`09-authoritative-zones/04-zone-files.md`). No RFC defines the units. Each of `w`, `d`, `h`, `m`
+/// and `s` reads in any case, and the numbers add up in any order, as BIND reads them: `30m1h` is
+/// 5400. The last number carries its unit, so `1h30` is refused, as BIND refuses it. A total past
+/// `u32::MAX` is refused. A writer writes the seconds back.
+pub fn seconds_of(word: &Word) -> Result<u32, TextError> {
+    const UNITS: [(u8, u64); 5] = [
+        (b'w', 604_800),
+        (b'd', 86_400),
+        (b'h', 3_600),
+        (b'm', 60),
+        (b's', 1),
+    ];
+    let text = plain(word)?;
+    let bad = || TextError::BadLifetime {
+        word: preview(text),
+    };
+    if text.is_empty() {
+        return Err(bad());
+    }
+    if text.bytes().all(|byte| byte.is_ascii_digit()) {
+        return text.parse::<u32>().map_err(|_| bad());
+    }
+    let bytes = text.as_bytes();
+    let (mut total, mut at) = (0_u64, 0_usize);
+    while at < bytes.len() {
+        let start = at;
+        while bytes.get(at).is_some_and(u8::is_ascii_digit) {
+            at += 1;
+        }
+        let (Some(digits), Some(unit)) = (text.get(start..at), bytes.get(at)) else {
+            return Err(bad());
+        };
+        let number: u64 = digits.parse().map_err(|_| bad())?;
+        let (_, seconds) = UNITS
+            .iter()
+            .find(|(letter, _)| *letter == unit.to_ascii_lowercase())
+            .ok_or_else(bad)?;
+        total = number
+            .checked_mul(*seconds)
+            .and_then(|span| total.checked_add(span))
+            .ok_or_else(bad)?;
+        at += 1;
+    }
+    u32::try_from(total).map_err(|_| bad())
+}
+
 /// A number that fits a field narrower than 32 bits.
 pub(crate) fn small_number_of<T: TryFrom<u32>>(word: &Word) -> Result<T, TextError> {
     T::try_from(number_of(word)?).map_err(|_| TextError::BadNumber {
@@ -814,6 +867,71 @@ mod tests {
 
     fn read(rtype: RecordType, text: &str) -> RData<'static> {
         RData::from_text(rtype, &words(text), &origin()).unwrap()
+    }
+
+    /// A lifetime reads as seconds, or as numbers with units in any case that add up in any order,
+    /// as BIND reads them. The last number carries its unit. A total past `u32::MAX` is refused.
+    #[test]
+    fn a_lifetime_reads_with_units() {
+        let seconds = |text: &str| seconds_of(&Word::new(text, false));
+        for (text, value) in [
+            ("300", 300),
+            ("0", 0),
+            ("0s", 0),
+            ("1h30m", 5_400),
+            ("1H30M", 5_400),
+            ("2d", 172_800),
+            ("4w", 2_419_200),
+            ("1w2d3h4m5s", 788_645),
+            ("90m", 5_400),
+            ("30m1h", 5_400),
+            ("1h1h", 7_200),
+            ("4294967295", u32::MAX),
+            ("7101w3d6h28m15s", u32::MAX),
+        ] {
+            assert_eq!(seconds(text), Ok(value), "{text}");
+        }
+        for text in [
+            "",
+            "h",
+            "1h30",
+            "h1",
+            "1x",
+            "-1",
+            "1.5h",
+            "4294967296",
+            "7101w3d6h28m16s",
+            "99999999999999999999999w",
+        ] {
+            assert!(
+                matches!(seconds(text), Err(TextError::BadLifetime { .. })),
+                "{text}"
+            );
+        }
+        assert_eq!(
+            seconds_of(&Word::new("1h", true)),
+            Err(TextError::QuotedWord)
+        );
+    }
+
+    /// The four timers of a SOA read lifetimes with units, and the serial reads a number alone.
+    #[test]
+    fn the_timers_of_a_soa_read_units() {
+        let RData::Soa(soa) = read(RecordType::SOA, "ns admin 2024010101 1d 2h 4w 1h") else {
+            panic!("a SOA");
+        };
+        assert_eq!(
+            (soa.serial, soa.refresh, soa.retry, soa.expire, soa.minimum),
+            (2_024_010_101, 86_400, 7_200, 2_419_200, 3_600)
+        );
+        assert_eq!(
+            read(RecordType::SOA, "ns admin 1 1d 2h 4w 1h").to_string(),
+            "ns.home.arpa. admin.home.arpa. 1 86400 7200 2419200 3600"
+        );
+        assert!(matches!(
+            RData::from_text(RecordType::SOA, &words("ns admin 1d 1 1 1 1"), &origin()),
+            Err(TextError::BadNumber { .. })
+        ));
     }
 
     /// Text to data, data to text, and text to data again, which must give the same data. Then the

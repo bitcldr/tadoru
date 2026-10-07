@@ -62,9 +62,13 @@ nas  IN A    192.168.1.10
      IN AAAA 2001:db8::10
 ```
 
-`$TTL 300` sets the lifetime for every line below it. A line with a lifetime of its own uses
-that one. Without a `$TTL` line, a line with no lifetime takes the last one another line
-stated, and the first such line is refused.
+`$TTL 300` sets the lifetime for every line below it. A line with a lifetime of its own uses that
+one. Without a `$TTL` line, a line with no lifetime takes the last one another line stated, and the
+first such line is refused. A lifetime is a number of seconds, or numbers with units as BIND writes
+them: `1h30m`, `2d` or `1w`. The letters `w`, `d`, `h`, `m` and `s` read in any case, and the
+numbers add up, as BIND reads them. The last number needs its letter, so `1h30` is refused. The
+server keeps the seconds, so `1h30m` reads as 5400. The four timers of the SOA read the same units,
+as in `( 2024010101 1d 2h 4w 1h )`.
 
 `$ORIGIN iot` changes what a relative name below it means, to `iot.home.arpa` here. Write the
 name relative to the new origin after it. `$TTL` and `$ORIGIN` are the two directives this
