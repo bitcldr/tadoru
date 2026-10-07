@@ -12,6 +12,8 @@
 //! wire codec of each type (`docs/00-project/02-decisions.md`, ADR-066). This file keeps the syntax
 //! of the file itself: the words, the directives, the owner, the lifetime and the class.
 
+use std::collections::{BTreeMap, BTreeSet};
+
 use dns_proto::text::{self, TextError, Word};
 use dns_proto::{Class, Name, RData, Record, RecordType, Ttl};
 
@@ -61,10 +63,11 @@ const SIGNED: [RecordType; 5] = [
     RecordType::NSEC3PARAM,
 ];
 
-/// The directives a master file of this build carries, each taking one value.
+/// The directives a master file of this build carries. `$TTL` and `$ORIGIN` take one value, and
+/// `$INCLUDE` takes a file and an origin of its own.
 ///
 /// One list, because the reader and the manual page have to agree about it.
-const DIRECTIVES: [&str; 2] = ["$TTL", "$ORIGIN"];
+const DIRECTIVES: [&str; 3] = ["$TTL", "$ORIGIN", "$INCLUDE"];
 
 /// The class words a record line can carry. Both mean the internet class.
 ///
@@ -100,13 +103,26 @@ pub enum Problem {
     NothingAfterTheOwner,
     /// The first entry of the file left its owner out, so there is no earlier one to take.
     NoOwner,
-    /// A word starting with `$` that is not `$TTL` or `$ORIGIN`.
+    /// A word starting with `$` that is not `$TTL`, `$ORIGIN` or `$INCLUDE`.
     UnknownDirective { word: String },
     /// A directive with nothing after it.
     EmptyDirective { word: String },
-    /// A directive with more after it than the one value it takes. Ignoring the rest hides a
-    /// typing mistake in the line that says what every relative name below it means.
+    /// A directive with more after it than it takes. Ignoring the rest hides a typing mistake in
+    /// the line that says what every relative name below it means.
     ExtraAfterDirective { word: String },
+    /// An `$INCLUDE` of a name that is not a `*.zone` file of the zone's own directory, as
+    /// [`Files::is_file_name`] reads it: a path, a name that starts with a dot, or another character.
+    IncludeName { file: String },
+    /// An `$INCLUDE` of a file that the zone's directory does not hold.
+    IncludeMissing { file: String },
+    /// An `$INCLUDE` of a file that is already open above it, which would read forever.
+    IncludeLoop { file: String },
+    /// An `$INCLUDE` deeper than the files of one zone nest.
+    IncludeDepth { limit: usize },
+    /// More files read than one zone reads, each `$INCLUDE` counted.
+    TooManyFiles { limit: usize },
+    /// More text read than one zone reads, the start and each `$INCLUDE` counted.
+    TooMuchText { limit: usize },
     /// A lifetime that is not a number of seconds inside the range a lifetime holds.
     BadTtl { word: String },
     /// No `$TTL` and no lifetime on the record, so nothing says how long it lasts.
@@ -202,9 +218,45 @@ impl core::fmt::Display for Problem {
                 write!(out, "{word} is not a directive this build reads")
             }
             Self::EmptyDirective { word } => write!(out, "{word} says nothing"),
+            Self::ExtraAfterDirective { word } if word == "$INCLUDE" => {
+                write!(
+                    out,
+                    "{word} takes a file and an origin, and this line holds more"
+                )
+            }
             Self::ExtraAfterDirective { word } => {
                 write!(out, "{word} takes one value, and this line holds more")
             }
+            Self::IncludeName { file } => write!(
+                out,
+                "{file} is not a file of this zone: name a *.zone file of the zone's directory, in \
+                 letters, digits, - and _ with no leading dot"
+            ),
+            Self::IncludeMissing { file } => {
+                write!(out, "{file} is not a file of the zone's directory")
+            }
+            Self::IncludeLoop { file } => {
+                write!(
+                    out,
+                    "{file} is already open above this line, so it would read forever"
+                )
+            }
+            Self::IncludeDepth { limit } => {
+                write!(
+                    out,
+                    "it includes a file deeper than the {limit} levels one zone nests"
+                )
+            }
+            Self::TooManyFiles { limit } => {
+                write!(
+                    out,
+                    "it passes the {limit} files one zone reads, each include counted"
+                )
+            }
+            Self::TooMuchText { limit } => write!(
+                out,
+                "it passes the {limit} bytes of text one zone reads, each include counted"
+            ),
             Self::BadTtl { word } => write!(
                 out,
                 "{word} is not a lifetime: write seconds, or units such as 1h30m, at most 2147483647 \
@@ -352,33 +404,243 @@ struct Entry {
     words: Vec<Word>,
 }
 
-/// What a master file holds: its records, and its ANAME records apart from them.
+/// What the master files of a zone hold: the records, and the ANAME records apart from them.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct File {
     pub records: Vec<Record<'static>>,
     pub anames: Vec<crate::Aname>,
+    /// The files of the map that no `$INCLUDE` reached, by name.
+    pub unread: Vec<String>,
 }
 
-/// Read a master file into records.
+/// The master files of one zone, by file name. The reader starts from [`Files::START`], and an
+/// `$INCLUDE` line names another file of the map (`09-authoritative-zones/04-zone-files.md`).
+/// `zone` opens no file: `config` reads the files of a zone directory, and hands them over here.
+#[derive(Debug, Clone)]
+pub struct Files<'a> {
+    files: BTreeMap<&'a str, &'a str>,
+}
+
+impl<'a> Files<'a> {
+    /// The file the reader starts from.
+    pub const START: &'static str = "records.zone";
+
+    /// The files of a zone that is one file, [`Files::START`]. Every map starts here, so every
+    /// map holds the file the reader starts from.
+    pub fn one(text: &'a str) -> Self {
+        Self {
+            files: BTreeMap::from([(Self::START, text)]),
+        }
+    }
+
+    /// Add the file `name` with its text, in place of one of that name.
+    pub fn insert(&mut self, name: &'a str, text: &'a str) {
+        self.files.insert(name, text);
+    }
+
+    /// Whether `name` is a name that an `$INCLUDE` can give: a `*.zone` file of the zone's own
+    /// directory, with no leading dot, in letters, digits, `-`, `_` and `.` alone. `config` asks it
+    /// of the files of a directory, so the files a zone holds and the files an include can name are
+    /// one set. The characters are the ones a bare word of a line carries as they are, so a path, a
+    /// space, a quote or an escape is never part of a name. Review found a file called
+    /// `my hosts.zone` that the directory held and no line could name.
+    pub fn is_file_name(name: &str) -> bool {
+        name.ends_with(".zone")
+            && !name.starts_with('.')
+            && name
+                .bytes()
+                .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_' | b'.'))
+    }
+}
+
+/// A refusal, and the file of the zone whose line it is about.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct InFile {
+    pub file: String,
+    pub refused: Refused,
+}
+
+/// An `$INCLUDE` line: the file it names, and the origin the file reads against.
+struct Include {
+    line: usize,
+    file: String,
+    origin: Name<'static>,
+}
+
+/// Read one master file into records, for the tests of a line.
 ///
 /// `apex` is the zone's own name, which is the origin every relative name is read against
-/// until a `$ORIGIN` line changes it.
+/// until a `$ORIGIN` line changes it. An `$INCLUDE` line is refused here, because one text holds
+/// no other file to name.
+#[cfg(test)]
 pub fn read(text: &str, apex: &Name<'_>) -> Result<File, Refused> {
-    let mut origin = apex.clone().into_owned();
-    let mut every_ttl: Option<Ttl> = None;
-    // The last lifetime a record stated for itself, which a record with none inherits when no
-    // `$TTL` line gives one (RFC 1035 section 5.1).
-    let mut last_ttl: Option<Ttl> = None;
-    let mut owner: Option<Name<'static>> = None;
-    let mut records = Vec::new();
-    let mut anames: Vec<crate::Aname> = Vec::new();
+    read_files(&Files::one(text), apex).map_err(|in_file| in_file.refused)
+}
 
-    let mut cut = Cut::new(text);
-    while let Some(entry) = cut.next_entry()? {
+/// Read the master files of one zone into records, from [`Files::START`] through every
+/// `$INCLUDE` (RFC 1035 section 5.1).
+///
+/// An included file reads against the origin that its line names, or against the origin in force
+/// where none is named, and starts with the owner in force. Both come back after it, as RFC 1035
+/// section 5.1 says for the origin and as BIND does for the owner. `$TTL` and the last lifetime a
+/// record stated carry on across files, as BIND reads them. A refusal names the file whose line
+/// it is about.
+pub fn read_files(files: &Files<'_>, apex: &Name<'_>) -> Result<File, InFile> {
+    // [`Files::one`] puts the start in every map, and nothing takes a file out.
+    let start = files.files.get(Files::START).copied().unwrap_or_default();
+    // The start counts against the text of the zone as an include does. `config` bounds one file
+    // at 16 MiB, and this holds the bound for every other caller. The refusal is about the whole
+    // file, so it names the first line.
+    if start.len() > crate::MAX_TEXT_BYTES {
+        return Err(InFile {
+            file: Files::START.to_owned(),
+            refused: Refused {
+                line: 1,
+                problem: Problem::TooMuchText {
+                    limit: crate::MAX_TEXT_BYTES,
+                },
+            },
+        });
+    }
+    let mut reader = Reader {
+        files,
+        every_ttl: None,
+        last_ttl: None,
+        file: File::default(),
+        read: 1,
+        bytes: start.len(),
+        reached: BTreeSet::from([Files::START]),
+    };
+    let mut chain = vec![Files::START];
+    reader.read_file(
+        Files::START,
+        start,
+        apex.clone().into_owned(),
+        None,
+        &mut chain,
+    )?;
+    let mut file = reader.file;
+    file.unread = files
+        .files
+        .keys()
+        .filter(|name| !reader.reached.contains(*name))
+        .map(|name| (*name).to_owned())
+        .collect();
+    Ok(file)
+}
+
+/// What the reader of a zone carries from file to file.
+struct Reader<'f, 'a> {
+    files: &'f Files<'a>,
+    /// The lifetime of `$TTL`, for a record that states none.
+    every_ttl: Option<Ttl>,
+    /// The last lifetime a record stated for itself, which a record with none inherits when no
+    /// `$TTL` line gives one (RFC 1035 section 5.1).
+    last_ttl: Option<Ttl>,
+    file: File,
+    /// How many files the zone read, each `$INCLUDE` counted.
+    read: usize,
+    /// How many bytes of text the zone read, each `$INCLUDE` counted.
+    bytes: usize,
+    /// The files that the start or an `$INCLUDE` reached.
+    reached: BTreeSet<&'a str>,
+}
+
+impl<'a> Reader<'_, 'a> {
+    /// Read one file, `name`, against `origin`, with `owner` as the owner of an indented first
+    /// line. `chain` holds the files that included it, the start first.
+    fn read_file(
+        &mut self,
+        name: &str,
+        text: &str,
+        mut origin: Name<'static>,
+        mut owner: Option<Name<'static>>,
+        chain: &mut Vec<&'a str>,
+    ) -> Result<(), InFile> {
+        let in_file = |refused: Refused| InFile {
+            file: name.to_owned(),
+            refused,
+        };
+        let mut cut = Cut::new(text);
+        while let Some(entry) = cut.next_entry().map_err(in_file)? {
+            let Some(include) = self
+                .entry(&entry, &mut origin, &mut owner)
+                .map_err(in_file)?
+            else {
+                continue;
+            };
+            let (file, text) = self.included(&include, chain).map_err(in_file)?;
+            chain.push(file);
+            self.read_file(file, text, include.origin, owner.clone(), chain)?;
+            chain.pop();
+        }
+        Ok(())
+    }
+
+    /// The file that an `$INCLUDE` line names, and its text, under the rules of
+    /// `04-zone-files.md`: a `*.zone` file of the same directory, no deeper than
+    /// [`crate::MAX_INCLUDE_DEPTH`], no file twice in one chain, and [`crate::MAX_FILES`] files and
+    /// [`crate::MAX_TEXT_BYTES`] bytes in all.
+    fn included(
+        &mut self,
+        include: &Include,
+        chain: &[&'a str],
+    ) -> Result<(&'a str, &'a str), Refused> {
+        let refuse = |problem: Problem| Refused {
+            line: include.line,
+            problem,
+        };
+        let name = include.file.as_str();
+        if !Files::is_file_name(name) {
+            return Err(refuse(Problem::IncludeName {
+                file: name.to_owned(),
+            }));
+        }
+        let Some((&file, &text)) = self.files.files.get_key_value(name) else {
+            return Err(refuse(Problem::IncludeMissing {
+                file: name.to_owned(),
+            }));
+        };
+        if chain.contains(&file) {
+            return Err(refuse(Problem::IncludeLoop {
+                file: name.to_owned(),
+            }));
+        }
+        // The chain holds the start and the files above this one, so its length is the depth of
+        // the file this line would include.
+        if chain.len() > crate::MAX_INCLUDE_DEPTH {
+            return Err(refuse(Problem::IncludeDepth {
+                limit: crate::MAX_INCLUDE_DEPTH,
+            }));
+        }
+        self.read += 1;
+        if self.read > crate::MAX_FILES {
+            return Err(refuse(Problem::TooManyFiles {
+                limit: crate::MAX_FILES,
+            }));
+        }
+        self.bytes = self.bytes.saturating_add(text.len());
+        if self.bytes > crate::MAX_TEXT_BYTES {
+            return Err(refuse(Problem::TooMuchText {
+                limit: crate::MAX_TEXT_BYTES,
+            }));
+        }
+        self.reached.insert(file);
+        Ok((file, text))
+    }
+
+    /// Read one entry into the file, or say which file it includes. `origin` and `owner` are those
+    /// of the file the entry is in.
+    fn entry(
+        &mut self,
+        entry: &Entry,
+        origin: &mut Name<'static>,
+        owner: &mut Option<Name<'static>>,
+    ) -> Result<Option<Include>, Refused> {
         let line = entry.line;
         let refuse = |problem: Problem| Refused { line, problem };
         let Some(first) = entry.words.first() else {
-            continue;
+            return Ok(None);
         };
 
         if !entry.indented && first.text().starts_with('$') {
@@ -392,18 +654,32 @@ pub fn read(text: &str, apex: &Name<'_>) -> Result<File, Refused> {
                     word: first.text().to_owned(),
                 }));
             }
-            // Both directives take one value. A third word is a mistake, and reading the line
-            // and dropping the rest of it hides the mistake. Review found that.
-            if entry.words.len() > 2 {
+            // `$INCLUDE` takes a file and an origin of its own. The other two take one value. A
+            // word past that is a mistake, and reading the line and dropping the rest of it hides
+            // the mistake. Review found that.
+            let include = first.text() == "$INCLUDE";
+            if entry.words.len() > if include { 3 } else { 2 } {
                 return Err(refuse(Problem::ExtraAfterDirective {
                     word: first.text().to_owned(),
                 }));
             }
             match first.text() {
-                "$TTL" => every_ttl = Some(ttl_of(value, line)?),
-                _ => origin = name_of(value, &origin, line)?,
+                "$TTL" => self.every_ttl = Some(ttl_of(value, line)?),
+                "$INCLUDE" => {
+                    let file = plain(value, line)?.to_owned();
+                    let at = match entry.words.get(2) {
+                        Some(word) => name_of(word, origin, line)?,
+                        None => origin.clone(),
+                    };
+                    return Ok(Some(Include {
+                        line,
+                        file,
+                        origin: at,
+                    }));
+                }
+                _ => *origin = name_of(value, origin, line)?,
             }
-            continue;
+            return Ok(None);
         }
 
         // The owner, then the lifetime and the class in either order, then the type.
@@ -413,10 +689,10 @@ pub fn read(text: &str, apex: &Name<'_>) -> Result<File, Refused> {
             false => {
                 let (first, tail) = rest.split_first().ok_or_else(|| refuse(Problem::NoOwner))?;
                 rest = tail;
-                name_of(first, &origin, line)?
+                name_of(first, origin, line)?
             }
         };
-        owner = Some(at.clone());
+        *owner = Some(at.clone());
 
         // One lifetime and one class at most, in either order (RFC 1035 section 5.1). A second
         // class word is the type, so `IN ANY` names the type ANY.
@@ -454,11 +730,11 @@ pub fn read(text: &str, apex: &Name<'_>) -> Result<File, Refused> {
         // written to either rule reads. Review found the third fallback missing.
         let stated = ttl;
         let ttl = stated
-            .or(every_ttl)
-            .or(last_ttl)
+            .or(self.every_ttl)
+            .or(self.last_ttl)
             .ok_or_else(|| refuse(Problem::NoTtl))?;
         if stated.is_some() {
-            last_ttl = stated;
+            self.last_ttl = stated;
         }
 
         let (word, rest) = rest
@@ -472,20 +748,20 @@ pub fn read(text: &str, apex: &Name<'_>) -> Result<File, Refused> {
                 [first, ..] if generic(first) => {
                     return Err(refuse(Problem::AnameGeneric));
                 }
-                [target] => name_of(target, &origin, line)?,
+                [target] => name_of(target, origin, line)?,
                 _ => return Err(refuse(Problem::AnameWords)),
             };
-            if records.len() + anames.len() >= crate::MAX_RECORDS {
+            if self.file.records.len() + self.file.anames.len() >= crate::MAX_RECORDS {
                 return Err(refuse(Problem::TooManyRecords {
                     limit: crate::MAX_RECORDS,
                 }));
             }
-            anames.push(crate::Aname {
+            self.file.anames.push(crate::Aname {
                 owner: at,
                 ttl,
                 target,
             });
-            continue;
+            return Ok(None);
         }
         let rtype = RecordType::parse(word.text()).ok_or_else(|| {
             refuse(Problem::UnknownType {
@@ -510,19 +786,20 @@ pub fn read(text: &str, apex: &Name<'_>) -> Result<File, Refused> {
         }
 
         let rdata =
-            RData::from_text(rtype, rest, &origin).map_err(|problem| refuse(problem.into()))?;
+            RData::from_text(rtype, rest, origin).map_err(|problem| refuse(problem.into()))?;
         // The limit stops the reader here, at the line that passes it, rather than after the
         // whole file is records in memory. A file of any size then costs the text and one
         // entry, which is what review asked for.
-        if records.len() + anames.len() >= crate::MAX_RECORDS {
+        if self.file.records.len() + self.file.anames.len() >= crate::MAX_RECORDS {
             return Err(refuse(Problem::TooManyRecords {
                 limit: crate::MAX_RECORDS,
             }));
         }
-        records.push(Record::new(at, Class::IN, ttl, rdata));
+        self.file
+            .records
+            .push(Record::new(at, Class::IN, ttl, rdata));
+        Ok(None)
     }
-
-    Ok(File { records, anames })
 }
 
 /// Whether the next word of `entry`, the entry the tokenizer is cutting, stands after the type
@@ -1382,12 +1659,15 @@ mod tests {
     /// that uses it is expanded first, by the server that wrote it.
     #[test]
     fn a_directive_this_build_does_not_read_is_refused() {
-        assert!(matches!(
+        // One text holds no other file, so an include from it names a file that is not there.
+        assert_eq!(
             records("$INCLUDE other.zone\n")
-                .expect_err("no includes here")
+                .expect_err("no other file here")
                 .problem,
-            Problem::UnknownDirective { .. }
-        ));
+            Problem::IncludeMissing {
+                file: "other.zone".to_owned()
+            }
+        );
         let refused = records("$GENERATE 1-10 host$ A 192.0.2.$\n").expect_err("no generate here");
         assert!(matches!(refused.problem, Problem::UnknownDirective { .. }));
         assert!(refused.to_string().contains("$GENERATE"), "{refused}");
@@ -1413,6 +1693,268 @@ mod tests {
                 .problem,
             Problem::ExtraAfterDirective { .. }
         ));
+        let refused =
+            records("$INCLUDE iot.zone iot garbage\n").expect_err("two values, not three");
+        assert!(
+            matches!(refused.problem, Problem::ExtraAfterDirective { .. }),
+            "{refused:?}"
+        );
+        assert!(
+            refused.to_string().contains("a file and an origin"),
+            "{refused}"
+        );
+    }
+
+    /// The SOA and NS of `home.arpa`, which every zone of the include tests starts with.
+    const TOP: &str = "$TTL 300\n@ SOA ns admin 1 3600 600 604800 300\n@ NS ns\n";
+
+    /// Read `start` as `records.zone`, with `others` beside it in the zone's directory.
+    fn with_files(start: &str, others: &[(&str, &str)]) -> Result<File, InFile> {
+        let mut files = Files::one(start);
+        for (file, text) in others {
+            files.insert(file, text);
+        }
+        read_files(&files, &name("home.arpa"))
+    }
+
+    /// The owner and the data of every A record, in the order the files gave them.
+    fn addresses(file: &File) -> Vec<(String, String)> {
+        file.records
+            .iter()
+            .filter(|record| record.record_type() == RecordType::A)
+            .map(|record| (record.name.to_string(), record.rdata.to_string()))
+            .collect()
+    }
+
+    fn pair(owner: &str, address: &str) -> (String, String) {
+        (owner.to_owned(), address.to_owned())
+    }
+
+    /// An include reads against the origin its line names, and the origin of the file that
+    /// includes it comes back after it (RFC 1035 section 5.1). A `$ORIGIN` inside the included file
+    /// stays inside it.
+    #[test]
+    fn an_include_reads_with_its_own_origin() {
+        let start = format!("{TOP}$INCLUDE iot.zone iot\nnas A 192.168.1.10\n");
+        let iot = "plug A 192.168.2.1\n$ORIGIN cams.iot.home.arpa.\ndoor A 192.168.2.2\n";
+        let file = with_files(&start, &[("iot.zone", iot)]).expect("a zone of two files");
+        assert_eq!(
+            addresses(&file),
+            [
+                pair("plug.iot.home.arpa.", "192.168.2.1"),
+                pair("door.cams.iot.home.arpa.", "192.168.2.2"),
+                pair("nas.home.arpa.", "192.168.1.10"),
+            ]
+        );
+
+        // With no origin on its line, the included file reads against the origin in force.
+        let start = format!("{TOP}$ORIGIN lab\n$INCLUDE hosts.zone\n");
+        let file = with_files(&start, &[("hosts.zone", "box A 192.168.3.1\n")])
+            .expect("a zone of two files");
+        assert_eq!(
+            addresses(&file),
+            [pair("box.lab.home.arpa.", "192.168.3.1")]
+        );
+    }
+
+    /// An included file starts with the owner in force, and the file that includes it keeps its
+    /// own owner after it, as BIND reads them. So the first line of the included file can start
+    /// with a space, and an indented line after the include takes the owner from above the
+    /// include.
+    #[test]
+    fn an_include_starts_with_the_owner_in_force() {
+        let start = format!("{TOP}nas A 192.168.1.10\n$INCLUDE more.zone\n  A 192.168.1.11\n");
+        let more = "  A 192.168.1.12\nprinter A 192.168.1.20\n";
+        let file = with_files(&start, &[("more.zone", more)]).expect("a zone of two files");
+        assert_eq!(
+            addresses(&file),
+            [
+                pair("nas.home.arpa.", "192.168.1.10"),
+                pair("nas.home.arpa.", "192.168.1.12"),
+                pair("printer.home.arpa.", "192.168.1.20"),
+                pair("nas.home.arpa.", "192.168.1.11"),
+            ]
+        );
+    }
+
+    /// `$TTL` and the last lifetime a record stated carry on across files, as BIND reads them, so
+    /// a `$TTL` in an included file holds below its `$INCLUDE` line too.
+    #[test]
+    fn a_lifetime_carries_across_files() {
+        let start = format!("{TOP}$INCLUDE ttl.zone\nnas A 192.168.1.10\n");
+        let file = with_files(&start, &[("ttl.zone", "$TTL 60\n")]).expect("a zone of two files");
+        let nas = file
+            .records
+            .iter()
+            .find(|record| record.record_type() == RecordType::A)
+            .expect("the record of nas");
+        assert_eq!(Some(nas.ttl), Ttl::new(60));
+    }
+
+    /// One file included twice, side by side, is no loop: a template read at two origins.
+    #[test]
+    fn a_file_included_twice_side_by_side_reads_twice() {
+        let start = format!("{TOP}$INCLUDE host.zone one\n$INCLUDE host.zone two\n");
+        let file = with_files(&start, &[("host.zone", "@ A 192.168.4.1\n")])
+            .expect("a template read twice");
+        assert_eq!(
+            addresses(&file),
+            [
+                pair("one.home.arpa.", "192.168.4.1"),
+                pair("two.home.arpa.", "192.168.4.1"),
+            ]
+        );
+    }
+
+    /// A file that is already open above an include would read forever, so the include is refused,
+    /// and the refusal names the file whose line it is.
+    #[test]
+    fn an_include_loop_is_refused() {
+        let start = format!("{TOP}$INCLUDE a.zone\n");
+        let refused = with_files(
+            &start,
+            &[
+                ("a.zone", "$INCLUDE b.zone\n"),
+                ("b.zone", "\n$INCLUDE a.zone\n"),
+            ],
+        )
+        .expect_err("a loop");
+        assert_eq!(refused.file, "b.zone");
+        assert_eq!(refused.refused.line, 2);
+        assert_eq!(
+            refused.refused.problem,
+            Problem::IncludeLoop {
+                file: "a.zone".to_owned()
+            }
+        );
+        // The start is in every chain.
+        let start = format!("{TOP}$INCLUDE records.zone\n");
+        let refused = with_files(&start, &[]).expect_err("a loop through the start");
+        assert_eq!(refused.file, Files::START);
+        assert!(matches!(
+            refused.refused.problem,
+            Problem::IncludeLoop { .. }
+        ));
+    }
+
+    /// Includes nest four deep. The start is level 0, so the file at level 4 reads, and an include
+    /// in it is refused.
+    #[test]
+    fn a_fifth_level_of_include_is_refused() {
+        let levels: Vec<(String, String)> = (1..=5)
+            .map(|level| {
+                let next = format!("$INCLUDE level{}.zone\n", level + 1);
+                (
+                    format!("level{level}.zone"),
+                    format!("host{level} A 192.168.5.{level}\n"),
+                    next,
+                )
+            })
+            .map(|(file, record, next)| (file, format!("{record}{next}")))
+            .collect();
+        let others: Vec<(&str, &str)> = levels
+            .iter()
+            .map(|(file, text)| (file.as_str(), text.as_str()))
+            .collect();
+        let start = format!("{TOP}$INCLUDE level1.zone\n");
+
+        let refused = with_files(&start, &others).expect_err("a fifth level");
+        assert_eq!(refused.file, "level4.zone");
+        assert_eq!(
+            refused.refused.problem,
+            Problem::IncludeDepth {
+                limit: crate::MAX_INCLUDE_DEPTH
+            }
+        );
+
+        // Level 4 with no include of its own reads, so four levels is the edge.
+        let mut four = others.clone();
+        four[3] = ("level4.zone", "host4 A 192.168.5.4\n");
+        let file = with_files(&start, &four).expect("four levels");
+        assert_eq!(addresses(&file).len(), crate::MAX_INCLUDE_DEPTH);
+    }
+
+    /// An include names a `*.zone` file of the zone's own directory, by its name alone.
+    #[test]
+    fn an_include_of_a_path_is_refused() {
+        for name in [
+            "sub/hosts.zone",
+            "../other/records.zone",
+            "/etc/hosts.zone",
+            "sub\\\\hosts.zone",
+            ".hidden.zone",
+            ".zone",
+            "zone.toml",
+            "hosts",
+            "h\\032osts.zone",
+            "caf\u{e9}.zone",
+            "$hosts.zone",
+        ] {
+            let start = format!("{TOP}$INCLUDE {name}\n");
+            let refused = with_files(&start, &[(name, "")]).expect_err("not a file of the zone");
+            assert!(
+                matches!(refused.refused.problem, Problem::IncludeName { .. }),
+                "{name}: {:?}",
+                refused.refused
+            );
+        }
+    }
+
+    /// One zone reads 64 files, the start and each include counted, so one file included again and
+    /// again reaches the limit.
+    #[test]
+    fn an_include_past_the_count_of_files_is_refused() {
+        let includes = |count: usize| format!("{TOP}{}", "$INCLUDE host.zone\n".repeat(count));
+        let others = [("host.zone", ";\n")];
+        with_files(&includes(crate::MAX_FILES - 1), &others).expect("64 files, the start counted");
+        let refused = with_files(&includes(crate::MAX_FILES), &others).expect_err("65 files");
+        assert_eq!(refused.refused.line, 4 + crate::MAX_FILES - 1);
+        assert_eq!(
+            refused.refused.problem,
+            Problem::TooManyFiles {
+                limit: crate::MAX_FILES
+            }
+        );
+    }
+
+    /// The text of one zone is 32 MiB at most, the start and each include counted, so an include
+    /// cannot multiply the bound of one file. Two files of half the bound each are the shape that
+    /// `config` passes, which bounds one file at 16 MiB.
+    #[test]
+    fn an_include_past_the_bytes_of_text_is_refused() {
+        let start = format!("{TOP}$INCLUDE a.zone\n$INCLUDE b.zone\n");
+        // A comment line of `bytes` bytes.
+        let comment = |bytes: usize| format!(";{}\n", "x".repeat(bytes - 2));
+        let half = crate::MAX_TEXT_BYTES / 2;
+        let a = comment(half);
+        let edge = comment(crate::MAX_TEXT_BYTES - half - start.len());
+        with_files(&start, &[("a.zone", &a), ("b.zone", &edge)]).expect("32 MiB of text in all");
+
+        let over = comment(crate::MAX_TEXT_BYTES - half - start.len() + 1);
+        let refused =
+            with_files(&start, &[("a.zone", &a), ("b.zone", &over)]).expect_err("one byte past");
+        assert_eq!(refused.file, Files::START);
+        assert_eq!(refused.refused.line, 5, "the line of the second include");
+        assert_eq!(
+            refused.refused.problem,
+            Problem::TooMuchText {
+                limit: crate::MAX_TEXT_BYTES
+            }
+        );
+    }
+
+    /// The start counts against the text of the zone too, for a caller that reads one text.
+    #[test]
+    fn a_start_past_the_bytes_of_text_is_refused() {
+        let text = format!("{TOP};{}\n", "x".repeat(crate::MAX_TEXT_BYTES));
+        let refused = read(&text, &name("home.arpa")).expect_err("one file past the bound");
+        assert_eq!(refused.line, 1);
+        assert_eq!(
+            refused.problem,
+            Problem::TooMuchText {
+                limit: crate::MAX_TEXT_BYTES
+            }
+        );
     }
 
     #[test]

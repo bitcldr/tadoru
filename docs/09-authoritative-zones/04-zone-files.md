@@ -78,10 +78,22 @@ units lives there, in `dns_proto::text`, and `zone` calls it for the lifetime co
 ### `$INCLUDE`
 
 - The file named by `$INCLUDE` is a file of the same zone directory, with a name that ends in
-  `.zone`. A path with a `/` in it, an absolute path, and a name that starts with a dot are refused.
-- Includes nest four deep at most, and one zone reads 64 files at most.
-- A file included twice in one chain is a loop, and it is refused.
-- The bytes of all files of one zone together count against one limit.
+  `.zone`. A path, an absolute path, and a name that starts with a dot are refused. The name holds
+  letters, digits, `-`, `_` and `.` alone. Those are the characters that a bare word of a line
+  carries as they are, so `config` accepts no file in a zone directory that no line can name.
+- Includes nest four deep at most, and one zone reads 64 files at most. `records.zone` is level 0.
+- A file included twice in one chain is a loop, and it is refused. One file included twice side by
+  side is no loop: a template read at two origins.
+- The bytes of all files of one zone together count against one limit. The count and the bytes
+  count each include, so a file read twice counts twice. If the limit counted each file once, a file
+  of 16 MiB included 63 times reads about 1 GiB of text.
+- An included file reads against the origin its line names, or the origin in force where the line
+  names none. It starts with the owner in force, so an indented first line takes it, as BIND reads
+  it. The origin and the owner of the including file come back after it. `$TTL` and the last
+  lifetime a record stated carry on across files, as BIND keeps them for the whole load.
+- A `*.zone` file of the directory that no `$INCLUDE` reaches is no refusal. The zone warns about
+  it (`ZoneWarning::Unread`), because its records are not served. A refusal would refuse the
+  revision that saves a new file before the edit that includes it.
 - A zone that takes dynamic updates or record changes through the API is one file. `$INCLUDE` there
   is refused, because the checkpoint rewrites the zone. A record in another file makes that rewrite
   touch a file that the operator did not expect.
@@ -122,14 +134,31 @@ pub struct Files<'a> {
     files: BTreeMap<&'a str, &'a str>,
 }
 
+impl Files<'_> {
+    pub const START: &'static str = "records.zone";
+    /// A name that an `$INCLUDE` can give.
+    pub fn is_file_name(name: &str) -> bool;
+}
+
 impl Zone {
-    pub fn read(id: ZoneId, apex: Name<'static>, files: &Files<'_>) -> Result<Self, ZoneError>;
+    /// A zone of one file, `records.zone`.
+    pub fn read(id: ZoneId, apex: Name<'static>, text: &str) -> Result<Self, ZoneError>;
+    pub fn read_files(id: ZoneId, apex: Name<'static>, files: &Files<'_>)
+        -> Result<Self, ZoneError>;
 }
 ```
 
+The plan was one `Zone::read` that takes `&Files`. Fifty-five callers read a zone of one text, the
+zones this server serves itself among them, so `Zone::read` keeps the text and calls
+`Zone::read_files` with `Files::one`. A map always holds `records.zone`, because `Files::one` is the
+only way to make one.
+
 An `$INCLUDE` looks its file up in the map. A name that the map does not hold is a refusal that names
-the line. The watcher and `placement_of` in `crates/config/src/zones.rs` accept `*.zone` files beside
-`zone.toml`, so an included file is part of the generation like `records.zone`.
+the line. `placement_of` in `crates/config/src/zones.rs` accepts a file beside `zone.toml` whose name
+`Files::is_file_name` accepts, as `Part::Included`, so an included file is part of the generation
+like `records.zone`. One rule decides both the files a zone directory holds and the names an include
+can give. `ZoneError::Line` names the file of the line, and the refusal of `config` names that file
+beside `records.zone`.
 
 ### The document keeps the text
 
@@ -266,7 +295,7 @@ a generation is never written after it is staged, so a link shares nothing that 
       SRV, is the same record in another case. ANAME is no record set: a target written twice at
       one owner is folded into one, as `03-aname.md` reads it.
 - [x] `$GENERATE` and every unknown directive refused by name.
-- [ ] `Files`, and `$INCLUDE` with its origin, its depth, its count, its loop check and the limit of
+- [x] `Files`, and `$INCLUDE` with its origin, its depth, its count, its loop check and the limit of
       all files together.
 - [ ] `config` reads every `*.zone` file of a zone directory without following a link, and
       `placement_of` accepts them.
