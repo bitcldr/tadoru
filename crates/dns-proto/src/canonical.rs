@@ -109,7 +109,9 @@ impl RData<'_> {
             Self::Nsec3(nsec3) => nsec3.write(out),
             Self::Nsec3Param(param) => param.write(out),
             Self::Dhcid(dhcid) => out.extend_from_slice(dhcid.data()),
-            Self::Hinfo(_) | Self::Apl(_) | Self::Caa(_) | Self::Tlsa(_) => self.write(out),
+            Self::Hinfo(_) | Self::Apl(_) | Self::Caa(_) | Self::Tlsa(_) | Self::Sshfp(_) => {
+                self.write(out)
+            }
             // RP folds both names: it is on the list of RFC 4034 section 6.2, which RFC 6840
             // section 5.1 keeps.
             Self::Rp(rp) => {

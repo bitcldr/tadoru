@@ -13,7 +13,7 @@ use std::net::{Ipv4Addr, Ipv6Addr};
 
 use crate::{
     Algorithm, Apl, AplItem, Caa, Dhcid, DigestType, Ds, Hinfo, Name, Naptr, RData, RecordType, Rp,
-    Soa, Tlsa, TxtData,
+    Soa, Sshfp, Tlsa, TxtData,
 };
 
 /// The longest presentation text of a name: 255 octets, each written as `\DDD` at most.
@@ -120,7 +120,7 @@ impl RData<'_> {
     ///
     /// `origin` completes a relative name, and `@` stands for it. A, AAAA, NS, CNAME, PTR, SOA
     /// and TXT read here, which phase 04 holds in a zone, and DNAME, DS, DHCID, MX, SRV, HINFO, RP,
-    /// NAPTR, APL, CAA and TLSA, which a zone of phase 09 holds. Another type is
+    /// NAPTR, APL, CAA, TLSA and SSHFP, which a zone of phase 09 holds. Another type is
     /// [`TextError::NoTextForm`].
     ///
     /// Every type reads from the generic form of RFC 3597 section 5 as well: `\# <length> <hex>`.
@@ -338,6 +338,18 @@ impl RData<'_> {
                 let data = hex_of(words.get(3..).unwrap_or_default(), 3)?;
                 Ok(RData::Tlsa(Tlsa::new(usage, selector, matching, data)))
             }
+            // The algorithm and the fingerprint type as numbers, then the fingerprint in hex, which
+            // can stand in several words as the hex of TLSA does.
+            RecordType::SSHFP => {
+                let algorithm = small_number_of::<u8>(word(0)?)?;
+                let fingerprint_type = small_number_of::<u8>(word(1)?)?;
+                let fingerprint = hex_of(words.get(2..).unwrap_or_default(), 2)?;
+                Ok(RData::Sshfp(Sshfp::new(
+                    algorithm,
+                    fingerprint_type,
+                    fingerprint,
+                )))
+            }
             // The flags, the tag and the value, which is one word, quoted or not, of any length the
             // record holds (RFC 8659 section 4.1.1).
             RecordType::CAA => {
@@ -437,6 +449,7 @@ fn rules_broken(rdata: &RData<'_>) -> Option<&'static str> {
         RData::Apl(apl) => apl.rule_broken(),
         RData::Caa(caa) => caa.rule_broken(),
         RData::Tlsa(tlsa) => tlsa.rule_broken(),
+        RData::Sshfp(sshfp) => sshfp.rule_broken(),
         _ => None,
     }
 }
@@ -808,6 +821,64 @@ mod tests {
         }
     }
 
+    /// An SSHFP reads two numbers and a fingerprint in any number of words, takes any value, and
+    /// is held to the length that its fingerprint type makes.
+    #[test]
+    fn an_sshfp_takes_any_number_and_is_held_to_its_lengths() {
+        let sha256 = "0F".repeat(32);
+        let sha1 = "0F".repeat(20);
+        assert_eq!(
+            read(RecordType::SSHFP, &format!("4 2 {}", sha256.to_lowercase())).to_string(),
+            format!("4 2 {sha256}")
+        );
+        let (left, right) = sha256.split_at(28);
+        assert_eq!(
+            read(RecordType::SSHFP, &format!("4 2 {left} {right}")),
+            read(RecordType::SSHFP, &format!("4 2 {sha256}"))
+        );
+        assert_eq!(
+            read(RecordType::SSHFP, &format!("1 1 {sha1}")),
+            RData::Sshfp(Sshfp::new(1, 1, vec![0x0F; 20]))
+        );
+
+        let refused =
+            |text: &str| RData::from_text(RecordType::SSHFP, &words(text), &origin()).unwrap_err();
+        let rule = |rule: &'static str| TextError::BreaksRule {
+            rtype: RecordType::SSHFP,
+            rule,
+        };
+        assert_eq!(
+            refused(&format!("4 1 {sha256}")),
+            rule("a SHA-1 fingerprint holds 20 octets")
+        );
+        assert_eq!(
+            refused(&format!("4 2 {sha1}")),
+            rule("a SHA-256 fingerprint holds 32 octets")
+        );
+        assert_eq!(
+            refused("4 2"),
+            rule("a SHA-256 fingerprint holds 32 octets")
+        );
+        // The generic form is held to the same rule.
+        assert_eq!(
+            refused("\\# 4 04020F0F"),
+            rule("a SHA-256 fingerprint holds 32 octets")
+        );
+        assert!(matches!(
+            refused("Ed25519 2 0F"),
+            TextError::BadNumber { .. }
+        ));
+        // An algorithm or a fingerprint type that has no assignment reads, because a client passes
+        // over a record that names a key or a hash it does not hold (RFC 4255 section 2.1).
+        for text in ["5 2 SHA256", "4 3 0F0F", "200 9 0F", "4 0"] {
+            let text = text.replace("SHA256", &sha256);
+            assert!(
+                RData::from_text(RecordType::SSHFP, &words(&text), &origin()).is_ok(),
+                "{text}"
+            );
+        }
+    }
+
     /// A CAA is held to the rules of RFC 8659 section 4: a tag of letters and digits, the syntax of
     /// `issue` and `issuewild`, and a URL of `iodef`.
     #[test]
@@ -1137,6 +1208,17 @@ mod tests {
         round_trip(RecordType::TLSA, &format!("3 1 1 {left} {right}"));
         round_trip(RecordType::TLSA, "2 0 0 30820122");
         round_trip(RecordType::TLSA, "255 255 255");
+        // The example of RFC 4255 section 3.2, an Ed25519 key with a SHA-256 fingerprint in two
+        // words, and the reserved fingerprint type 0 with no data.
+        round_trip(
+            RecordType::SSHFP,
+            "2 1 123456789abcdef67890123456789abcdef67890",
+        );
+        round_trip(
+            RecordType::SSHFP,
+            "4 2 9D3E11F6B4E8D2A9C1C4F6A7B0E3D5C2 18A9B6E4F2C7D3A1B5E9F0C8D6A4B2E1",
+        );
+        round_trip(RecordType::SSHFP, "4 0");
         // The example of RFC 3403 section 6.2, then a rule with a regular expression.
         round_trip(
             RecordType::NAPTR,

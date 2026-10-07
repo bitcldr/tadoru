@@ -35,7 +35,7 @@ mod svcb;
 pub mod text;
 mod ttl;
 
-pub use catalog::{Apl, AplItem, Caa, Dhcid, Hinfo, Naptr, Rp, Tlsa};
+pub use catalog::{Apl, AplItem, Caa, Dhcid, Hinfo, Naptr, Rp, Sshfp, Tlsa};
 pub use class::Class;
 pub use dnssec::{Algorithm, DigestType, Dnskey, DnskeyFlags, Ds, Rrsig};
 pub use ecs::{CLIENT_SUBNET, ClientSubnet, SubnetError};

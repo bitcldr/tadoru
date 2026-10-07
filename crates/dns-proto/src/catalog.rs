@@ -749,3 +749,78 @@ impl fmt::Display for Tlsa<'_> {
         Ok(())
     }
 }
+
+/// The data of an SSHFP record ([RFC 4255](https://datatracker.ietf.org/doc/html/rfc4255) section
+/// 3.1): the fingerprint of the host key of an SSH server.
+///
+/// Any numbers read, in both forms, because a client compares the algorithm and the type of the key
+/// it holds and passes over a record that names another (RFC 4255 section 2.1). The rules on the
+/// length that a fingerprint type makes are the zone's to hold, through [`Sshfp::rule_broken`].
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub struct Sshfp<'a> {
+    algorithm: u8,
+    fingerprint_type: u8,
+    fingerprint: Cow<'a, [u8]>,
+}
+
+impl<'a> Sshfp<'a> {
+    pub fn new(algorithm: u8, fingerprint_type: u8, fingerprint: impl Into<Cow<'a, [u8]>>) -> Self {
+        Self {
+            algorithm,
+            fingerprint_type,
+            fingerprint: fingerprint.into(),
+        }
+    }
+
+    /// The algorithm of the key: 1 RSA, 2 DSA, 3 ECDSA, 4 Ed25519, 6 Ed448.
+    pub fn algorithm(&self) -> u8 {
+        self.algorithm
+    }
+
+    /// How the fingerprint is made: 1 SHA-1, 2 SHA-256.
+    pub fn fingerprint_type(&self) -> u8 {
+        self.fingerprint_type
+    }
+
+    pub fn fingerprint(&self) -> &[u8] {
+        &self.fingerprint
+    }
+
+    /// Which rule of RFC 4255 section 3.1.3 and RFC 6594 the record breaks, or `None`.
+    ///
+    /// SHA-1 makes 20 octets and SHA-256 makes 32. Another fingerprint type holds what it holds.
+    pub fn rule_broken(&self) -> Option<&'static str> {
+        match (self.fingerprint_type, self.fingerprint.len()) {
+            (1, len) if len != 20 => Some("a SHA-1 fingerprint holds 20 octets"),
+            (2, len) if len != 32 => Some("a SHA-256 fingerprint holds 32 octets"),
+            _ => None,
+        }
+    }
+
+    /// Take ownership, so the fingerprint can outlive the packet it was read from.
+    pub fn into_owned(self) -> Sshfp<'static> {
+        Sshfp {
+            fingerprint: Cow::Owned(self.fingerprint.into_owned()),
+            ..self
+        }
+    }
+
+    pub(crate) fn write(&self, out: &mut Vec<u8>) {
+        out.extend_from_slice(&[self.algorithm, self.fingerprint_type]);
+        out.extend_from_slice(&self.fingerprint);
+    }
+}
+
+/// The master file form of RFC 4255 section 3.2: the two numbers, then the fingerprint in hex.
+impl fmt::Display for Sshfp<'_> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "{} {}", self.algorithm, self.fingerprint_type)?;
+        if !self.fingerprint.is_empty() {
+            f.write_str(" ")?;
+        }
+        for byte in self.fingerprint.iter() {
+            write!(f, "{byte:02X}")?;
+        }
+        Ok(())
+    }
+}

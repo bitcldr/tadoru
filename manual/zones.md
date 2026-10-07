@@ -76,7 +76,7 @@ string. Parentheses join a record across lines, which is what the SOA above uses
 
 ## The types you can write
 
-Eighteen: SOA, NS, DS, A, AAAA, CNAME, DNAME, PTR, TXT, MX, SRV, HINFO, RP, NAPTR, APL, CAA, TLSA and DHCID.
+Nineteen: SOA, NS, DS, A, AAAA, CNAME, DNAME, PTR, TXT, MX, SRV, HINFO, RP, NAPTR, APL, CAA, TLSA, SSHFP and DHCID.
 
 | Type  | Holds                                         | Example data                                               |
 | ----- | --------------------------------------------- | ---------------------------------------------------------- |
@@ -97,6 +97,7 @@ Eighteen: SOA, NS, DS, A, AAAA, CNAME, DNAME, PTR, TXT, MX, SRV, HINFO, RP, NAPT
 | APL   | A list of networks, each with `!` where it is left out | `1:192.168.0.0/16 !1:192.168.1.0/24`          |
 | CAA   | A certificate authority that may issue for this name    | `0 issue "letsencrypt.org"`                    |
 | TLSA  | The certificate or key of a TLS server, for DANE         | `3 1 1 2BB183AF...4A3C`, with the whole hash   |
+| SSHFP | The fingerprint of the key of an SSH server              | `4 2 9D3E11F6...B2E1`, with the whole fingerprint |
 | DHCID | What a DHCP server keeps beside a name it set, in base64 | `AAIBY2/AuCccgoJbsaxcQc9TUapptP69lOjxfNuVAA2kjEA=` |
 
 The SOA numbers are the serial, the refresh, the retry, the expiry, and the minimum, in that
@@ -132,7 +133,12 @@ of an authority and parameters such as `; account=230123`, and the value of `iod
 such as `DANE-EE SPKI SHA2-256`, and the server writes them back as numbers. A number that has no
 name yet reads too, because a client skips a TLSA record it does not understand. A SHA-256 hash
 holds 32 bytes, a SHA-512 hash holds 64, and a full certificate or key holds at least one
-(RFC 6698, RFC 7218). A record that breaks one of these rules is a refused revision, in either
+(RFC 6698, RFC 7218). The two numbers of an SSHFP record are the algorithm of the key and the type
+of the fingerprint. Any number reads, because an SSH client skips a record for a key it does not
+hold. A SHA-1 fingerprint, type 1, holds 20 bytes, and a SHA-256 fingerprint, type 2, holds 32
+(RFC 4255, RFC 6594). On the SSH server, `ssh-keygen -r <name>` prints the records of the host
+keys in `/etc/ssh`, and `ssh-keygen -r <name> -f <key file>` prints the records of one key, one
+for each fingerprint type. A record that breaks one of these rules is a refused revision, in either
 form.
 
 A type this build does not hold, such as AFSDB, is a refused revision in either form. The message

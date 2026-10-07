@@ -31,7 +31,7 @@ Status values: `planned`, `in-progress`, `done`, `partial`.
 | [4033](https://datatracker.ietf.org/doc/html/rfc4033)                                              | DNSSEC Introduction and Requirements                   | 07, 11     | partial |
 | [4034](https://datatracker.ietf.org/doc/html/rfc4034)                                              | Resource Records for DNSSEC                            | 06, 07, 11 | partial |
 | [4035](https://datatracker.ietf.org/doc/html/rfc4035)                                              | Protocol Modifications for DNSSEC                      | 05, 07, 11 | partial |
-| [4255](https://datatracker.ietf.org/doc/html/rfc4255)                                              | SSHFP record                                           | 09         | planned |
+| [4255](https://datatracker.ietf.org/doc/html/rfc4255)                                              | SSHFP record                                           | 09         | partial |
 | [4343](https://datatracker.ietf.org/doc/html/rfc4343)                                              | DNS Case Insensitivity Clarification                   | 01, 02, 05 | partial |
 | [4509](https://datatracker.ietf.org/doc/html/rfc4509)                                              | SHA-256 in DS records                                  | 07, 11     | partial |
 | [4592](https://datatracker.ietf.org/doc/html/rfc4592)                                              | Wildcards in the DNS                                   | 04, 07, 09 | partial |
@@ -50,7 +50,7 @@ Status values: `planned`, `in-progress`, `done`, `partial`.
 | [6052](https://datatracker.ietf.org/doc/html/rfc6052)                                              | IPv6 Addressing of IPv4/IPv6 Translators               | 04         | partial |
 | [6147](https://datatracker.ietf.org/doc/html/rfc6147)                                              | DNS64                                                  | 15         | planned |
 | [6303](https://datatracker.ietf.org/doc/html/rfc6303)                                              | Locally Served DNS Zones                               | 04         | partial |
-| [6594](https://datatracker.ietf.org/doc/html/rfc6594)                                              | SHA-256/ECDSA in SSHFP                                 | 09         | planned |
+| [6594](https://datatracker.ietf.org/doc/html/rfc6594)                                              | SHA-256/ECDSA in SSHFP                                 | 09         | partial |
 | [6605](https://datatracker.ietf.org/doc/html/rfc6605)                                              | ECDSA for DNSSEC                                       | 07, 11     | partial |
 | [6672](https://datatracker.ietf.org/doc/html/rfc6672)                                              | DNAME Redirection                                      | 04, 05, 09 | partial |
 | [6698](https://datatracker.ietf.org/doc/html/rfc6698)                                              | DANE TLSA                                              | 09         | partial |
@@ -64,7 +64,7 @@ Status values: `planned`, `in-progress`, `done`, `partial`.
 | [7129](https://datatracker.ietf.org/doc/html/rfc7129)                                              | Authenticated Denial of Existence                      | 07         | done    |
 | [7218](https://datatracker.ietf.org/doc/html/rfc7218)                                              | DANE Acronyms                                          | 09         | done    |
 | [7314](https://datatracker.ietf.org/doc/html/rfc7314)                                              | EDNS EXPIRE Option                                     | 10         | planned |
-| [7479](https://datatracker.ietf.org/doc/html/rfc7479)                                              | Ed25519 in SSHFP                                       | 09         | planned |
+| [7479](https://datatracker.ietf.org/doc/html/rfc7479)                                              | Ed25519 in SSHFP                                       | 09         | done    |
 | [7505](https://datatracker.ietf.org/doc/html/rfc7505)                                              | A "Null MX" No Service Resource Record                 | 09         | done    |
 | [8659](https://datatracker.ietf.org/doc/html/rfc8659)                                              | DNS Certification Authority Authorization (CAA)        | 09         | done    |
 | [7553](https://datatracker.ietf.org/doc/html/rfc7553)                                              | URI record                                             | 09         | planned |
@@ -89,7 +89,7 @@ Status values: `planned`, `in-progress`, `done`, `partial`.
 | [8375](https://datatracker.ietf.org/doc/html/rfc8375)                                              | Special-Use Domain 'home.arpa.'                        | 04         | partial |
 | [8467](https://datatracker.ietf.org/doc/html/rfc8467)                                              | Padding Policies for EDNS(0)                           | 08         | partial |
 | [8484](https://datatracker.ietf.org/doc/html/rfc8484)                                              | DNS over HTTPS (DoH)                                   | 08         | done    |
-| [8709](https://datatracker.ietf.org/doc/html/rfc8709)                                              | Ed25519/Ed448 for SSH                                  | 09         | planned |
+| [8709](https://datatracker.ietf.org/doc/html/rfc8709)                                              | Ed25519/Ed448 for SSH                                  | 09         | partial |
 | [8767](https://datatracker.ietf.org/doc/html/rfc8767)                                              | Serving Stale Data                                     | 06         | done    |
 | [8806](https://datatracker.ietf.org/doc/html/rfc8806)                                              | Running a Root Server Local to a Resolver              | 16         | planned |
 | [8914](https://datatracker.ietf.org/doc/html/rfc8914)                                              | Extended DNS Errors                                    | 07         | partial |
