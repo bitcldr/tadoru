@@ -250,11 +250,11 @@ a generation is never written after it is staged, so a link shares nothing that 
       four timer fields of the SOA, through one reader in `dns_proto::text`.
 - [x] The tokenizer reads `key="value"` as one word, and `Word` keeps the quoted part.
 - [x] The lifetime and the class in either order.
-- [ ] `\DDD` and `\X` in every word, the owner included, through `Name::from_text` and
+- [x] `\DDD` and `\X` in every word, the owner included, through `Name::from_text` and
       `RData::from_text`.
 - [ ] The generic form in the reader (with `02-record-catalog.md`).
 - [ ] Two identical records in one set refused.
-- [ ] `$GENERATE` and every unknown directive refused by name.
+- [x] `$GENERATE` and every unknown directive refused by name.
 - [ ] `Files`, and `$INCLUDE` with its origin, its depth, its count, its loop check and the limit of
       all files together.
 - [ ] `config` reads every `*.zone` file of a zone directory without following a link, and
