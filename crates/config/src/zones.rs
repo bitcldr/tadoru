@@ -1,7 +1,8 @@
 //! `zones/<zone-id>/`: the names this server answers for itself.
 //!
 //! Two files per zone, and both are configuration. `zone.toml` says what the zone is called
-//! and what kind it is. `records.zone` holds the records, as an RFC 1035 master file. A zone
+//! and what kind it is. `records.zone` holds the records, as an RFC 1035 master file. Beside them,
+//! a zone can hold more `*.zone` files, which an `$INCLUDE` line reads in place. A zone
 //! edit is a revision with an audit row, a validation pass and a rollback, the same as any
 //! other file (ADR-005, ADR-013).
 //!
@@ -13,7 +14,7 @@
 //! ADR-022 is the reason: an identity stays while the content changes, so a zone renamed from
 //! `home.arpa` to `house.arpa` keeps its history and its rollbacks.
 //!
-//! The two files are validated together, because neither means anything alone. The records are
+//! The files of a zone are validated together, because none means anything alone. The records are
 //! read against the apex that `zone.toml` names, so a file without its partner is a refused
 //! revision rather than half a zone.
 //!
@@ -27,7 +28,7 @@ use std::collections::BTreeMap;
 use std::path::{Component, Path};
 
 use dns_proto::Name;
-use zone::{Served, Zone, ZoneError, ZoneId, Zones};
+use zone::{Files, Served, Zone, ZoneError, ZoneId, Zones};
 
 use crate::error::ConfigError;
 use crate::raw;
@@ -48,23 +49,25 @@ pub const RECORDS: &str = "records.zone";
 /// says what it is does not change meaning when the second kind arrives.
 pub const KIND: &str = "primary";
 
-/// Which of a zone's two files a path is.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+/// Which file of a zone a path is.
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Part {
     /// `zone.toml`.
     Meta,
-    /// `records.zone`.
+    /// `records.zone`, the master file the reader starts from.
     Records,
+    /// Another master file, by its name in the zone's directory, which an `$INCLUDE` line reads.
+    Included(String),
 }
 
 impl Part {
-    /// How large the file of this part may be. The master file holds
+    /// How large the file of this part may be. A master file holds
     /// [`crate::MAX_ZONE_FILE_BYTES`], because a zone from another server arrives as one file, and
     /// `zone.toml` is a configuration file like any other.
-    pub fn max_bytes(self) -> u64 {
+    pub fn max_bytes(&self) -> u64 {
         match self {
             Self::Meta => crate::MAX_FILE_BYTES,
-            Self::Records => crate::MAX_ZONE_FILE_BYTES,
+            Self::Records | Self::Included(_) => crate::MAX_ZONE_FILE_BYTES,
         }
     }
 }
@@ -74,14 +77,14 @@ impl Part {
 pub enum Placement {
     /// Not under `zones/`, so not this module's business.
     Elsewhere,
-    /// One of the two files of one zone.
+    /// One file of one zone.
     Part(ZoneId, Part),
 }
 
 /// Which zone a path inside the config root belongs to, if any.
 ///
 /// Three answers rather than two. A path outside `zones/` is somebody else's, and a path inside
-/// it that is not one of the two files is a **refusal**: a file there that nothing reads looks
+/// it that is not a file of a zone is a **refusal**: a file there that nothing reads looks
 /// like a zone the server answers for, and it does not. The top level of the config root is
 /// laxer on purpose, because a note beside `server.toml` costs nobody an answer.
 ///
@@ -126,8 +129,8 @@ pub fn placement_of(relative: &Path) -> Result<Placement, ConfigError> {
     };
     if parts.next().is_some() {
         return Err(refuse(
-            "is below a zone directory, and a zone holds zone.toml and records.zone \
-             and nothing else",
+            "is below a zone directory, and a zone holds zone.toml and *.zone files \
+             and no directory",
         ));
     }
     part_of(&Path::new(DIR).join(directory), file).map(|part| Placement::Part(id, part))
@@ -136,7 +139,7 @@ pub fn placement_of(relative: &Path) -> Result<Placement, ConfigError> {
 /// Whether a directory can sit at this path inside the config root.
 ///
 /// For the walk that builds a file set, which meets a directory before it meets the files in it.
-/// `zones/` holds zone directories, a zone directory holds two files, and nothing else is a
+/// `zones/` holds zone directories, a zone directory holds files, and nothing else is a
 /// directory. A file set cannot answer this: an empty directory carries no file, so it was
 /// invisible to the rule that refuses a stray name, and `zones/home-arpa/junk/` committed as a
 /// revision that the next start then refused to read. Review found it.
@@ -160,8 +163,8 @@ pub fn directory_allowed(relative: &Path) -> Result<(), ConfigError> {
     ZoneId::new(name).map_err(|problem| refuse(format!("is not a zone id, because {problem}")))?;
     if parts.next().is_some() {
         return Err(refuse(format!(
-            "is a directory inside a zone, and a zone holds {META} and {RECORDS} and \
-             nothing else"
+            "is a directory inside a zone, and a zone holds {META} and *.zone files and \
+             no directory"
         )));
     }
     Ok(())
@@ -192,47 +195,55 @@ fn another_spelling(relative: &Path) -> ConfigError {
     )
 }
 
-/// Whether `relative`, a path inside the config root, is the master file of a zone.
+/// Whether `relative`, a path inside the config root, is a master file of a zone.
 pub fn is_zone_file(relative: &Path) -> bool {
     matches!(
         placement_of(relative),
-        Ok(Placement::Part(_, Part::Records))
+        Ok(Placement::Part(_, Part::Records | Part::Included(_)))
     )
 }
 
-/// Which of a zone's two files one name inside a zone directory is.
+/// Which file of a zone one name inside a zone directory is.
 ///
 /// [`placement_of`] answers that for a path inside the config root, and this answers it for one entry
-/// of a directory. Both go through here, so the set and the directory accept the same two names
-/// and refuse a third with the same words. Review found the two paths disagreeing.
+/// of a directory. Both go through here, so the set and the directory accept the same names
+/// and refuse another with the same words. Review found the two paths disagreeing. A master file
+/// beside `records.zone` is any name an `$INCLUDE` line can give ([`Files::is_file_name`]), so a
+/// file the zone holds is a file an include can read.
 fn part_of(path: &Path, name: &std::ffi::OsStr) -> Result<Part, ConfigError> {
     match name.to_str() {
         Some(META) => Ok(Part::Meta),
         Some(RECORDS) => Ok(Part::Records),
+        Some(name) if Files::is_file_name(name) => Ok(Part::Included(name.to_owned())),
         _ => Err(ConfigError::invalid(
             &path.join(name),
             "zones",
-            format!("is not a file of a zone, and a zone holds {META} and {RECORDS}"),
+            format!(
+                "is not a file of a zone, and a zone holds {META}, {RECORDS} and the *.zone \
+                 files that $INCLUDE lines read"
+            ),
         )),
     }
 }
 
-/// The two files of one zone, as a file set holds them.
+/// The files of one zone, as a file set holds them.
 ///
-/// Each is an `Option` because a set is read one file at a time, and the missing half is the
-/// refusal this type exists to make possible. The text is borrowed from a file set where one holds
-/// it, so a check of a generation does not copy every zone of it, and owned where a start reads it
-/// from disk.
+/// The two halves are each an `Option` because a set is read one file at a time, and the missing
+/// half is the refusal this type exists to make possible. The text is borrowed from a file set
+/// where one holds it, so a check of a generation does not copy every zone of it, and owned where
+/// a start reads it from disk.
 #[derive(Debug, Default, Clone)]
 pub struct Parts<'a> {
     pub meta: Option<Cow<'a, str>>,
     pub records: Option<Cow<'a, str>>,
+    /// The other master files, by name, which `$INCLUDE` lines read.
+    pub included: BTreeMap<String, Cow<'a, str>>,
 }
 
 /// Put one file's text where its zone will read it.
 ///
 /// Call it for every file of a set. A file outside `zones/` is left alone, and a file inside it
-/// that is not one of the two is refused (see [`placement_of`]).
+/// that is not a file of a zone is refused (see [`placement_of`]).
 pub fn collect<'a>(
     relative: &Path,
     text: &'a str,
@@ -245,7 +256,7 @@ pub fn collect<'a>(
 /// Put one file's text where its zone will read it, for a caller that already classified it.
 ///
 /// The write path classifies every path before it reads the bytes, because a path under
-/// `zones/` that is not one of the two files is refused whatever is in it.
+/// `zones/` that is not a file of a zone is refused whatever is in it.
 pub fn put<'a>(placement: &Placement, text: &'a str, into: &mut BTreeMap<ZoneId, Parts<'a>>) {
     let Placement::Part(id, part) = placement else {
         return;
@@ -254,6 +265,9 @@ pub fn put<'a>(placement: &Placement, text: &'a str, into: &mut BTreeMap<ZoneId,
     match part {
         Part::Meta => parts.meta = Some(Cow::Borrowed(text)),
         Part::Records => parts.records = Some(Cow::Borrowed(text)),
+        Part::Included(name) => {
+            parts.included.insert(name.clone(), Cow::Borrowed(text));
+        }
     }
 }
 
@@ -283,7 +297,7 @@ pub fn assemble(
     Zones::new(zones, served).map_err(|error| refused(root, &error))
 }
 
-/// One zone, from the text of its two files.
+/// One zone, from the text of its files.
 fn one(root: &Path, id: &ZoneId, parts: &Parts<'_>) -> Result<Zone, ConfigError> {
     let directory = root.join(DIR).join(id.as_str());
     let meta_path = directory.join(META);
@@ -310,8 +324,12 @@ fn one(root: &Path, id: &ZoneId, parts: &Parts<'_>) -> Result<Zone, ConfigError>
     let raw: raw::Zone =
         toml::from_str(meta).map_err(|error| ConfigError::unparsable(&meta_path, &error, meta))?;
     let apex = validate_meta(&raw, &meta_path)?;
-    let zone =
-        Zone::read(id.clone(), apex, records).map_err(|error| refused(&records_path, &error))?;
+    let mut files = Files::one(records);
+    for (name, text) in &parts.included {
+        files.insert(name, text);
+    }
+    let zone = Zone::read_files(id.clone(), apex, &files)
+        .map_err(|error| refused(&records_path, &error))?;
     // The zone is served, and the operator learns what it does not do.
     for warning in zone.warnings() {
         tracing::warn!(path = %records_path.display(), "{warning}");
@@ -394,11 +412,18 @@ pub fn validate_meta(raw: &raw::Zone, meta: &Path) -> Result<Name<'static>, Conf
 /// A zone refusal as a configuration refusal, with the line when there is one.
 ///
 /// The line is what a hand-written file needs, and `ConfigError` already carries it for a TOML
-/// file. A master file gets the same treatment rather than the number buried in a sentence.
+/// file. A master file gets the same treatment rather than the number buried in a sentence. The
+/// line is in the master file the refusal names, so `file` is `records.zone` and the refusal
+/// names its neighbor where an `$INCLUDE` reached one.
 fn refused(file: &Path, error: &ZoneError) -> ConfigError {
     match error {
-        ZoneError::Line { line, problem, .. } => ConfigError {
-            file: file.to_path_buf(),
+        ZoneError::Line {
+            file: name,
+            line,
+            problem,
+            ..
+        } => ConfigError {
+            file: file.with_file_name(name),
             setting: None,
             line: Some(*line),
             problem: problem.to_string(),
@@ -499,7 +524,7 @@ pub fn read(root: &Path, served: Served) -> Result<Zones, ConfigError> {
         // nothing refuses it. A version of this refused the start instead, which stopped a
         // server over a directory an operator made and had not filled in. Review found it. One
         // of the two files is still half a zone, and still a refusal.
-        if found.meta.is_none() && found.records.is_none() {
+        if found.meta.is_none() && found.records.is_none() && found.included.is_empty() {
             continue;
         }
         parts.insert(id, found);
@@ -522,7 +547,7 @@ fn id_of(directory: &Path) -> Result<ZoneId, ConfigError> {
     })
 }
 
-/// The two files of one zone, read from the directory that holds them.
+/// The files of one zone, read from the directory that holds them.
 ///
 /// Every entry is judged, rather than the two known names being opened and the rest ignored. A
 /// third file in a zone directory is a refused revision on the write path, so it must be a
@@ -553,10 +578,13 @@ fn parts_of(directory: &Path, total: &mut u64) -> Result<Parts<'static>, ConfigE
         // Judged before it is read, the same order the write path uses: a file that is not one
         // of a zone's two is refused whatever is in it.
         let part = part_of(directory, &name)?;
-        let text = text_of(&entry.path(), part, total)?;
+        let text = text_of(&entry.path(), &part, total)?;
         match part {
             Part::Meta => parts.meta = Some(Cow::Owned(text)),
             Part::Records => parts.records = Some(Cow::Owned(text)),
+            Part::Included(name) => {
+                parts.included.insert(name, Cow::Owned(text));
+            }
         }
     }
     Ok(parts)
@@ -589,12 +617,14 @@ fn kind_of(path: &Path) -> Result<std::fs::FileType, ConfigError> {
 /// unbounded read here accepted a file the next revision would refuse, which review found.
 /// Not a pipe and not a socket either: reading one can block for as long as nobody writes to
 /// it, and this runs while the server starts.
-fn text_of(path: &Path, part: Part, total: &mut u64) -> Result<String, ConfigError> {
+fn text_of(path: &Path, part: &Part, total: &mut u64) -> Result<String, ConfigError> {
     if !kind_of(path)?.is_file() {
         return Err(ConfigError::invalid(path, "zones", "is not a regular file"));
     }
-    // The bound of the part, the one `crate::max_bytes_of` gives on the write path.
-    let bytes = crate::command::read_bounded(path, part.max_bytes())?;
+    // The bound of the part, the one `crate::max_bytes_of` gives on the write path. The look above
+    // gives the message about a link, and this read opens without following one, so a swap
+    // between the two reads nothing from outside the directory.
+    let bytes = crate::command::read_regular(path, part.max_bytes())?;
     *total = total.saturating_add(bytes.len() as u64);
     if *total > crate::command::MAX_TOTAL_BYTES {
         return Err(ConfigError::invalid(
@@ -615,7 +645,7 @@ fn text_of(path: &Path, part: Part, total: &mut u64) -> Result<String, ConfigErr
     })
 }
 
-/// Check one zone's two files, from the directory that holds them.
+/// Check the files of one zone, from the directory that holds them.
 ///
 /// What `tadoru config validate` calls for a path that is a directory. One file of a zone
 /// cannot be checked alone: the records are read against the apex that `zone.toml` names, so a
@@ -1066,6 +1096,88 @@ mod tests {
         assert!(refused.file.ends_with(RECORDS), "{:?}", refused.file);
     }
 
+    /// A zone of several files, on the path of a file set: `records.zone` includes `iot.zone`, and
+    /// a refusal in the included file names that file and its own line.
+    #[test]
+    fn an_included_file_reads_and_a_refusal_names_it() {
+        let records = format!("{RECORDS_TEXT}$INCLUDE iot.zone iot\n");
+        let iot = "plug IN A 192.168.2.1\n";
+        let zones = set(&[
+            (&format!("{DIR}/home-arpa/{META}"), META_TEXT),
+            (&format!("{DIR}/home-arpa/{RECORDS}"), &records),
+            (&format!("{DIR}/home-arpa/iot.zone"), iot),
+        ])
+        .expect("a zone of three files");
+        let zone = zones.iter().next().expect("the one zone");
+        assert_eq!(zone.records(), 5, "the record of iot.zone counts");
+        assert!(zone.warnings().is_empty(), "{:?}", zone.warnings());
+
+        let iot = "plug IN A 192.168.2.1\nlamp IN A not-an-address\n";
+        let refused = set(&[
+            (&format!("{DIR}/home-arpa/{META}"), META_TEXT),
+            (&format!("{DIR}/home-arpa/{RECORDS}"), &records),
+            (&format!("{DIR}/home-arpa/iot.zone"), iot),
+        ])
+        .expect_err("an address that is not one");
+        assert_eq!(refused.line, Some(2));
+        assert!(
+            refused.file.ends_with("home-arpa/iot.zone"),
+            "{:?}",
+            refused.file
+        );
+    }
+
+    /// A master file that no `$INCLUDE` reads is served by nobody, and the zone says so.
+    #[test]
+    fn a_master_file_no_include_reads_is_a_warning() {
+        let zones = set(&[
+            (&format!("{DIR}/home-arpa/{META}"), META_TEXT),
+            (&format!("{DIR}/home-arpa/{RECORDS}"), RECORDS_TEXT),
+            (
+                &format!("{DIR}/home-arpa/old.zone"),
+                "nas IN A 192.168.1.99\n",
+            ),
+        ])
+        .expect("an unread file is no refusal");
+        let zone = zones.iter().next().expect("the one zone");
+        assert_eq!(zone.records(), 4, "the record of old.zone is not served");
+        let warnings: Vec<String> = zone.warnings().iter().map(ToString::to_string).collect();
+        assert_eq!(warnings.len(), 1, "{warnings:?}");
+        assert!(warnings[0].contains("old.zone"), "{warnings:?}");
+    }
+
+    /// The start reads the included files from the directory as the write path reads them from a
+    /// file set, and refuses a link in place of one.
+    #[test]
+    fn an_included_file_reads_on_both_paths_and_a_link_is_refused() {
+        let root = tempfile::tempdir().expect("a temporary directory");
+        let directory = good_zone(root.path());
+        std::fs::write(
+            directory.join(RECORDS),
+            format!("{RECORDS_TEXT}$INCLUDE iot.zone iot\n"),
+        )
+        .expect("the records");
+        std::fs::write(directory.join("iot.zone"), "plug IN A 192.168.2.1\n").expect("iot.zone");
+        let zones = read(root.path(), Served::Upstream).expect("a zone of three files");
+        let zone = zones.iter().find(|zone| zone.id().as_str() == "home-arpa");
+        assert_eq!(zone.expect("the zone").records(), 5);
+        written(root.path()).expect("the write path reads it too");
+        check_one(&directory).expect("and the check of one directory");
+
+        #[cfg(unix)]
+        {
+            let elsewhere = tempfile::tempdir().expect("another temporary directory");
+            let target = elsewhere.path().join("iot.zone");
+            std::fs::write(&target, "plug IN A 192.168.2.1\n").expect("the target");
+            std::fs::remove_file(directory.join("iot.zone")).expect("the file goes");
+            std::os::unix::fs::symlink(&target, directory.join("iot.zone")).expect("a link");
+            let refused = read(root.path(), Served::Upstream).expect_err("a linked file");
+            assert!(refused.to_string().contains("symbolic link"), "{refused}");
+            let refused = check_one(&directory).expect_err("a linked file");
+            assert!(refused.to_string().contains("symbolic link"), "{refused}");
+        }
+    }
+
     #[test]
     fn a_file_outside_the_zones_directory_is_not_a_zone_file() {
         assert_eq!(
@@ -1092,6 +1204,21 @@ mod tests {
         );
     }
 
+    /// A master file beside `records.zone` is a part of the zone, with the bound of a master file.
+    #[test]
+    fn another_master_file_is_a_part_of_the_zone() {
+        let path = Path::new("zones/home-arpa/iot.zone");
+        assert_eq!(
+            placement_of(path).expect("a file an include reads"),
+            Placement::Part(
+                ZoneId::new("home-arpa").unwrap(),
+                Part::Included(String::from("iot.zone"))
+            )
+        );
+        assert!(is_zone_file(path));
+        assert_eq!(crate::max_bytes_of(path), crate::MAX_ZONE_FILE_BYTES);
+    }
+
     /// Strict here and lax at the top level, because a file under `zones/` that nothing reads
     /// looks like a zone that answers.
     #[test]
@@ -1102,6 +1229,10 @@ mod tests {
             "zones/home-arpa/notes.txt",
             "zones/home-arpa/deeper/records.zone",
             "zones/Home_Arpa/zone.toml",
+            "zones/home-arpa/.zone",
+            "zones/home-arpa/iot.zone.bak",
+            "zones/home-arpa/back\\slash.zone",
+            "zones/home-arpa/my hosts.zone",
         ] {
             assert!(
                 placement_of(Path::new(path)).is_err(),

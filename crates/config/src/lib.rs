@@ -394,7 +394,7 @@ pub struct Config {
     /// compile can fail and the commit path cannot. Validating is building what the server will
     /// run (`command::validate`), so what a query reads is built here or nowhere.
     pub patterns: std::collections::BTreeMap<tadoru_core::GroupName, blocklist::GroupPatterns>,
-    /// The names this server answers for itself, compiled from the two files of each zone
+    /// The names this server answers for itself, compiled from the files of each zone
     /// under `zones/` (`04-blocking-and-first-deploy/10-local-zone-lite.md`).
     ///
     /// Behind an `Arc` because a zone holds every record of itself, and a `Config` is cloned

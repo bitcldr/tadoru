@@ -297,7 +297,7 @@ a generation is never written after it is staged, so a link shares nothing that 
 - [x] `$GENERATE` and every unknown directive refused by name.
 - [x] `Files`, and `$INCLUDE` with its origin, its depth, its count, its loop check and the limit of
       all files together.
-- [ ] `config` reads every `*.zone` file of a zone directory without following a link, and
+- [x] `config` reads every `*.zone` file of a zone directory without following a link, and
       `placement_of` accepts them.
 - [ ] `Document` and `apply`, with the eight rules and the canonical fallback.
 - [ ] `Zone::export`.
