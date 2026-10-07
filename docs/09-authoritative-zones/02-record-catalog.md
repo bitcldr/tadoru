@@ -206,8 +206,12 @@ promises not to hold. A record from upstream that breaks one of them stays opaqu
 checks hold the rules that a value can hold: key65535 and the form of a `dohpath`.
 
 The rebinding check reads the hints of an SVCB or HTTPS record that reads as its type. An SVCB or
-HTTPS record from upstream that stays opaque is dropped from the answer, because the check cannot
-read its hints (`04-blocking-and-first-deploy/11-first-deploy-safety.md`).
+HTTPS set from upstream that holds a record which stays opaque is dropped from the answer, with
+its signatures, because the check cannot read its hints
+(`04-blocking-and-first-deploy/11-first-deploy-safety.md`). The plan dropped the one record. A
+client rejects the whole set over one malformed record (RFC 9460 section 2.2), so the set goes
+whole, and no signature is left over a set that changed. It leaves the sets the cache would keep as
+well. A name of `rebind_allow` keeps such a set, because its answer can point inside anyway.
 
 
 ```rust
@@ -249,7 +253,8 @@ of `dns-proto`, in `dns_proto::text`, because `dns-proto` cannot depend on `zone
 `zone` produces it. A bare `key=` with a quoted value right after it, such as `alpn="h3,h2"`, is one
 paired word, because RFC 9460 Appendix A writes a parameter of SVCB and HTTPS that way. The
 tokenizer cuts one only where the entry so far has the type SVCB or HTTPS, and refuses the quote
-anywhere else as two words with no space between them, as it did before. The quoting matters to TXT, HINFO, NAPTR, CAA and URI. `TextError` names what
+anywhere else as two words with no space between them, as it did before. The quoting matters to
+TXT, HINFO, NAPTR, CAA and URI. `TextError` names what
 is wrong without a line number, and `zone` adds the line, as it does for `Name::from_text` today.
 
 `from_text` reads the generic form first: a first word `\#` sends the rest to the wire reader of the
@@ -286,7 +291,16 @@ listeners use. It takes the DER of the certificate or of its SubjectPublicKeyInf
 `11-first-deploy-safety.md` left a task open: the addresses inside `ipv4hint` and `ipv6hint` reach a
 client without the rebinding check. With SVCB and HTTPS as variants of `RData`, the check reads them.
 A hint that points into this network is the same attack as an A record that does, and the answer is
-dropped the same way.
+dropped the same way. `Rebinding::address_inside` in `core` reads the address of an A or AAAA
+record and each hint, and both the check of an upstream answer and the rule of an alias into this
+network read it. The check reads the hints of an SVCB or HTTPS record whatever type the question
+asked for, because an answer for another type can carry one. A record in AliasMode is the exception:
+a client ignores its keys (RFC 9460 section 2.4.2), so its hints are no address. The alias rule
+follows such a record to its target instead, as it follows a CNAME, because a client goes there.
+The alias rule reads an SVCB or HTTPS record from upstream as an alias for an SVCB, HTTPS or ANY
+question: its target leads in where the zones of this server lead that name in. A local record in
+ServiceMode leads to the addresses of its target, or of its owner for a target of `.`, which is
+`LeadsTo::Endpoints`.
 
 ## Tasks
 
@@ -399,8 +413,12 @@ dropped the same way.
       beside the targets of NS, MX and SRV, one look per host and type: a named target adds its
       A, AAAA and records of the same type, a target of `.` in ServiceMode adds the addresses of
       the owner, and one in AliasMode adds nothing. A target in another zone adds nothing.
-- [ ] The rebinding check reads `ipv4hint` and `ipv6hint`, which closes the open task of
-      `04-blocking-and-first-deploy/11-first-deploy-safety.md`.
+- [x] The rebinding check reads `ipv4hint` and `ipv6hint`, which closes the open task of
+      `04-blocking-and-first-deploy/11-first-deploy-safety.md`. `Rebinding::address_inside` reads
+      them beside the address records, for the check of an upstream answer and for the alias rule.
+      With the check on, `without_unread_bindings` takes an SVCB or HTTPS set out of an upstream
+      answer and out of the sets the cache keeps, where a record of it stays opaque, with its
+      signatures. The rule of an alias into this network runs for SVCB and HTTPS questions too.
 - [ ] `tadoru zone tlsa`, with `manual/cli.md`.
 - [ ] The fuzz target `rdata_parse` reads every new type, and a new target `rdata_text` holds
       `from_text` to a round trip through the wire form.

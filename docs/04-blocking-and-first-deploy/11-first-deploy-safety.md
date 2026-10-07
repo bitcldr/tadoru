@@ -318,9 +318,10 @@ directly. No exception names that target. Review found it, with `allowed.example
 target.example` and the address at `target.example`. The cost is one forwarded query per client that
 asks for an allowed name.
 
-One gap stays open, and it is a task below. An SVCB or HTTPS record carries `ipv4hint` and
-`ipv6hint` values a client connects to. This server keeps both types as opaque bytes (RFC 3597), so
-the check cannot read them.
+An SVCB or HTTPS record carries `ipv4hint` and `ipv6hint` values a client connects to. Phase 09
+gave both types their variants, and the check reads the hints as it reads an A record, whatever
+type the question asked for. A set with a record that does not read as its type leaves the answer,
+because the check cannot read its hints (`09-authoritative-zones/02-record-catalog.md`).
 
 The other gaps this file listed are closed. `rebind_inside` names the prefixes no constant can guess,
 and `rebind_nat64` reads the address a translated one carries. An alias that leads into this network
@@ -648,13 +649,14 @@ it.
       check was off does not answer past it. An edit to `rebind_inside` moves it as well, because
       that edit makes the check refuse more than it did. Review found the first version keeping the
       cache. An edit to `rebind_allow` alone keeps the cache.
-- [ ] `ipv4hint` and `ipv6hint` in an SVCB or HTTPS record read by the check. It needs those two
-      types parsed in `dns-proto` first, because they are opaque bytes there today, and phase 09
-      brings them. Until then an address inside a hint reaches a client without being read. A
-      signed public name can point a browser at a machine on this network through that field alone.
-      Nothing bounds the gap. The check reads the records of the
-      type the question asked for. The answer carries every record the upstream sent, so a hint
-      rides in an answer for another type. Review found the earlier claim of a bound.
+- [x] `ipv4hint` and `ipv6hint` in an SVCB or HTTPS record read by the check. Phase 09 parses
+      both types (`09-authoritative-zones/02-record-catalog.md`), and `Rebinding::address_inside`
+      reads the hints beside the address records. The check reads the hints whatever type the
+      question asked for, because an answer for another type can carry a hint. An SVCB or HTTPS
+      set with a record that stays opaque leaves the answer and the cache, because no rule can read
+      its hints, unless `rebind_allow` names the question. The rule of an alias into this network
+      reads hints for an SVCB or HTTPS question, and reads the target of an SVCB or HTTPS record
+      as the target of an alias.
 - [x] A setting for the prefixes this house calls inside. The one it exists for is the routed IPv6
       prefix a provider delegates, which reaches the inside of one network only.
       `rebind_inside` in `server.toml`, beside the two settings it belongs with, and at most 16

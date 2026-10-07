@@ -882,9 +882,21 @@ impl Policy {
                 LeadsTo::Inside => return true,
                 LeadsTo::Outside => return false,
                 LeadsTo::Alias(target) => at = target,
+                // An address record never names an endpoint, so this goes one level deep.
+                LeadsTo::Endpoints(hosts) => return self.hosts_lead_inside(&hosts),
             }
         }
         true
+    }
+
+    /// Whether the A or AAAA records of any of `hosts` lead into this network, as the endpoints of
+    /// an SVCB or HTTPS record do.
+    fn hosts_lead_inside(&self, hosts: &[Name<'_>]) -> bool {
+        hosts.iter().any(|host| {
+            [RecordType::A, RecordType::AAAA]
+                .into_iter()
+                .any(|rtype| self.leads_into_this_network(host, rtype))
+        })
     }
 
     /// What this server's own data says about one name, for the rule above.
@@ -4384,6 +4396,9 @@ impl DnsService {
             Rebound::Allowed => return without_volunteered(request, answer),
         }
         let mut answer = without_volunteered(request, answer);
+        if policy.settings.rebinding.is_on() {
+            answer = without_unread_bindings(answer);
+        }
         if bypass {
             // A query with DNSSEC OK or checking disabled skips the failure cache, so a failure it
             // met is held off for its prefix instead. Each one otherwise spent a whole deadline
@@ -6704,9 +6719,8 @@ enum Cut {
 ///
 /// Only for a question that carries an address, because the attack needs a client to connect. A
 /// question for MX or TXT that gets an alias into a local zone leads to an MX or a TXT record there,
-/// and nothing connects to one. `ANY` counts, because an address is among what it asks for. An
-/// address inside an SVCB or HTTPS hint is a gap this shares with the address rule, and it is a task
-/// of its own.
+/// and nothing connects to one. `ANY` counts, because an address is among what it asks for, and so
+/// do SVCB and HTTPS, whose hints a client connects to (RFC 9460 section 7.3).
 ///
 /// A rewrite the exemption covers is skipped, which is [`Policy::exempts`] and the same rule the
 /// address check reads. A `[[forward]]` to a router exists to answer the names of its own suffix, and
@@ -6721,21 +6735,40 @@ fn alias_inside<'a>(
     policy: &Policy,
     forwarder: &Forwarder,
 ) -> Option<(&'a Record<'a>, Name<'a>)> {
+    // The types that carry an address a client connects to: the address records, and SVCB and
+    // HTTPS with their hints (RFC 9460 section 7.3).
     if !matches!(
         question.qtype,
-        RecordType::A | RecordType::AAAA | RecordType::ANY
+        RecordType::A | RecordType::AAAA | RecordType::ANY | RecordType::SVCB | RecordType::HTTPS
     ) {
         return None;
     }
     answer.records.iter().find_map(|record| {
         // The type first, because most records in an answer are not a rewrite, and both tests after
         // this one walk something. Review found this the other way round.
-        let rewrites =
-            matches!(&record.rdata, RData::Cname(_)) || record.record_type() == RecordType::DNAME;
+        let binding = matches!(
+            question.qtype,
+            RecordType::SVCB | RecordType::HTTPS | RecordType::ANY
+        ) && matches!(&record.rdata, RData::Svcb(_) | RData::Https(_));
+        let rewrites = binding
+            || matches!(&record.rdata, RData::Cname(_))
+            || record.record_type() == RecordType::DNAME;
         if !rewrites || policy.exempts(forwarder.exempt.as_ref(), &record.name) {
             return None;
         }
         match &record.rdata {
+            // An SVCB or HTTPS record from upstream sends a client to its target as an alias does:
+            // in AliasMode to the records of the same type there, and in ServiceMode to its
+            // addresses (RFC 9460 sections 2.4.2 and 2.5.2). A target of `.` is the owner, whose
+            // addresses the address check reads.
+            RData::Svcb(service) | RData::Https(service) if !service.target().is_root() => {
+                let target = service.target();
+                let leads = match service.priority() {
+                    0 => policy.leads_into_this_network(target, record.record_type()),
+                    _ => policy.hosts_lead_inside(std::slice::from_ref(target)),
+                };
+                leads.then(|| (record, target.clone()))
+            }
             RData::Cname(target) => policy
                 .leads_into_this_network(target, question.qtype)
                 .then(|| (record, target.clone())),
@@ -6799,6 +6832,9 @@ enum LeadsTo {
     Outside,
     /// An alias of this server's own, to follow.
     Alias(Name<'static>),
+    /// The hosts that SVCB or HTTPS records in ServiceMode send a client to: each named target,
+    /// and the owner for a target of `.`. Their addresses decide (RFC 9460 section 2.5.2).
+    Endpoints(Vec<Name<'static>>),
 }
 
 impl LeadsTo {
@@ -6840,23 +6876,87 @@ impl LeadsTo {
     }
 
     fn from_records(records: &[Record<'_>], rebinding: &tadoru_core::Rebinding) -> Self {
-        match records
+        if records
             .iter()
             .any(|record| record_points_inside(record, rebinding))
         {
-            true => Self::Inside,
-            false => Self::Outside,
+            return Self::Inside;
+        }
+        // An SVCB or HTTPS record in AliasMode sends a client on to its target, as a CNAME does
+        // (RFC 9460 section 2.4.2). A target of `.` names no service, and leads nowhere.
+        let alias = records.iter().find_map(|record| match &record.rdata {
+            RData::Svcb(binding) | RData::Https(binding)
+                if binding.priority() == 0 && !binding.target().is_root() =>
+            {
+                Some(binding.target().clone().into_owned())
+            }
+            _ => None,
+        });
+        if let Some(target) = alias {
+            return Self::Alias(target);
+        }
+        // One in ServiceMode sends a client to the addresses of its target, or of its owner for a
+        // target of `.` (RFC 9460 section 2.5.2).
+        let hosts: Vec<Name<'static>> = records
+            .iter()
+            .filter_map(|record| match &record.rdata {
+                RData::Svcb(binding) | RData::Https(binding) if binding.priority() != 0 => {
+                    let host = match binding.target().is_root() {
+                        true => &record.name,
+                        false => binding.target(),
+                    };
+                    Some(host.clone().into_owned())
+                }
+                _ => None,
+            })
+            .collect();
+        match hosts.is_empty() {
+            true => Self::Outside,
+            false => Self::Endpoints(hosts),
         }
     }
 }
 
-/// Whether one record holds an address that belongs to this network.
+/// Whether one record holds an address that belongs to this network: an address record, or a hint
+/// of SVCB or HTTPS.
 fn record_points_inside(record: &Record<'_>, rebinding: &tadoru_core::Rebinding) -> bool {
-    match &record.rdata {
-        RData::A(four) => rebinding.points_inside(std::net::IpAddr::V4(*four)),
-        RData::Aaaa(six) => rebinding.points_inside(std::net::IpAddr::V6(*six)),
-        _ => false,
+    rebinding.address_inside(&record.rdata).is_some()
+}
+
+/// The answer without each SVCB or HTTPS set that holds a record which does not read as its type,
+/// and without the signatures over that set.
+///
+/// The rebinding check cannot read the hints inside such a record, so an address of this network
+/// could pass in it. A client rejects the whole set anyway, because one record of it is malformed
+/// (RFC 9460 section 2.2), so the set goes whole rather than one record of it.
+fn without_unread_bindings(mut answer: Answer<'_>) -> Answer<'_> {
+    let unread = |rdata: &RData<'_>| {
+        matches!(rdata, RData::Unknown(data)
+            if matches!(data.record_type(), RecordType::SVCB | RecordType::HTTPS))
+    };
+    // The sets the cache would keep go the same way, or a later question gets the set from there.
+    answer
+        .cacheable
+        .retain(|set| !set.rdata().iter().any(&unread));
+    let unread: Vec<(Name<'static>, RecordType)> = answer
+        .records
+        .iter()
+        .filter(|record| unread(&record.rdata))
+        .map(|record| (record.name.clone().into_owned(), record.record_type()))
+        .collect();
+    if unread.is_empty() {
+        return answer;
     }
+    answer.records.retain(|record| {
+        let rtype = match &record.rdata {
+            RData::Rrsig(rrsig) => rrsig.type_covered(),
+            _ => record.record_type(),
+        };
+        !unread
+            .iter()
+            .any(|(name, unread)| *unread == rtype && *name == record.name)
+    });
+    answer
 }
 
 /// What the rebinding check says about an answer that arrived from outside.
@@ -14140,7 +14240,8 @@ mod tests {
 
     /// A record from upstream that does not read as its type reaches the client as it came, beside
     /// the record of the same set that reads, and the reply is no failure. Every payload of HINFO,
-    /// APL, CAA, TLSA, SSHFP, HTTPS and URI passed this way before they had variants.
+    /// APL, CAA, TLSA, SSHFP, HTTPS and URI passed this way before they had variants. The HTTPS
+    /// set is the exception: the rebinding check cannot read its hints, so it leaves the answer.
     #[tokio::test]
     async fn a_record_out_of_shape_from_upstream_leaves_the_rest_of_the_answer() {
         const TYPED: [RecordType; 7] = [
@@ -14213,13 +14314,58 @@ mod tests {
                 payloads.push(data);
             }
             payloads.sort();
-            let mut expected = vec![good, bad];
+            // The rebinding check, on by default, cannot read the hints of an HTTPS record out of
+            // shape, so that set leaves the answer whole, as a client would reject it whole.
+            let mut expected = match rtype {
+                RecordType::HTTPS => Vec::new(),
+                _ => vec![good, bad],
+            };
             expected.sort();
             assert_eq!(
                 payloads, expected,
                 "{rtype}: the bytes came back as they went"
             );
+            // The cache did not keep the set either, so the next question does not get it.
+            if rtype == RecordType::HTTPS {
+                let mut out = Vec::new();
+                service
+                    .handle(&query, context(Transport::Udp), &mut out)
+                    .await;
+                let again = Message::parse(&out).unwrap();
+                assert!(again.answers.is_empty(), "{again:?}");
+            }
         }
+    }
+
+    /// An HTTPS record from upstream whose `ipv4hint` points into this network makes the answer a
+    /// SERVFAIL, as an A record there does, and one with public hints is served.
+    #[tokio::test]
+    async fn a_hint_into_this_network_drops_the_answer() {
+        // Priority 1, target `.`, then `alpn=h2` and an `ipv4hint` of one address.
+        let hinted = |address: [u8; 4]| {
+            [
+                &[0, 1, 0, 0, 1, 0, 3, 2, b'h', b'2', 0, 4, 0, 4][..],
+                &address,
+            ]
+            .concat()
+        };
+        let query = query_for(b"\x03www\x07example\x03com\x00", RecordType::HTTPS);
+        let ask = |upstream| async {
+            let service = service().with_upstreams(vec![upstream]);
+            let mut out = Vec::new();
+            service
+                .handle(&query, context(Transport::Udp), &mut out)
+                .await;
+            Message::parse(&out).unwrap().into_owned()
+        };
+        let refused =
+            ask(raw_upstream(&hinted([192, 0, 2, 1]), &hinted([192, 168, 1, 1])).await).await;
+        assert_eq!(refused.rcode(), Rcode::SERVFAIL, "{refused:?}");
+        assert!(refused.answers.is_empty());
+        let served =
+            ask(raw_upstream(&hinted([192, 0, 2, 1]), &hinted([198, 51, 100, 1])).await).await;
+        assert_eq!(served.rcode(), Rcode::NOERROR, "{served:?}");
+        assert_eq!(served.answers.len(), 2);
     }
 
     /// An upstream that answers each query with two records of the asked type, `good` and `bad`,
@@ -20007,6 +20153,100 @@ mod tests {
             Rcode::SERVFAIL,
             "the cache answered past the NAT64 prefix that arrived"
         );
+    }
+
+    /// An alias into a local name whose HTTPS record carries a private hint is refused for an
+    /// HTTPS question, as an alias to a private address is for an A question. One into a local name
+    /// with a public hint is served.
+    #[tokio::test]
+    async fn an_alias_into_a_local_hint_is_refused() {
+        let text = "$TTL 300\n\
+                    @   IN SOA ns.example.test. admin.example.test. ( 1 3600 600 604800 300 )\n\
+                    @   IN NS  ns.example.test.\n\
+                    ns  IN A   192.0.2.53\n\
+                    svc IN HTTPS 1 . alpn=h2 ipv4hint=192.168.1.20\n\
+                    pub IN HTTPS 1 . alpn=h2 ipv4hint=192.0.2.20\n\
+                    via IN HTTPS 0 svc.example.test.\n\
+                    out IN HTTPS 0 pub.example.test.\n\
+                    gone IN HTTPS 0 .\n";
+        // An HTTPS record in AliasMode sends a client on to its target, as a CNAME does.
+        for (target, rcode) in [
+            ("svc.example.test", Rcode::SERVFAIL),
+            ("pub.example.test", Rcode::NOERROR),
+            ("via.example.test", Rcode::SERVFAIL),
+            ("out.example.test", Rcode::NOERROR),
+            ("gone.example.test", Rcode::NOERROR),
+        ] {
+            let (upstream, _) = answering_upstream(vec![alias("www.example.com", target)]).await;
+            let service = service();
+            service.reload(
+                1,
+                Settings {
+                    forwarding: Forwarding::to(vec![upstream]),
+                    zones: zones_from(&[("example-test", "example.test.", text)]),
+                    ..settings()
+                },
+            );
+            let message = answer_from(
+                &service,
+                &query_for(&wire_of("www.example.com"), RecordType::HTTPS),
+            )
+            .await;
+            assert_eq!(message.rcode(), rcode, "{target}");
+        }
+    }
+
+    /// An HTTPS record from upstream whose target is a host of this network sends a browser there
+    /// for the origin it asked about, as an alias does (RFC 9460 sections 2.4.2 and 2.5.2). So does
+    /// an alias to a local HTTPS record whose target is such a host. Each is refused, and a target
+    /// with public addresses is served.
+    #[tokio::test]
+    async fn a_service_target_into_this_network_is_refused() {
+        let text = "$TTL 300\n\
+                    @    IN SOA ns.example.test. admin.example.test. ( 1 3600 600 604800 300 )\n\
+                    @    IN NS  ns.example.test.\n\
+                    ns   IN A   192.0.2.53\n\
+                    nas  IN A   192.168.1.10\n\
+                    open IN A   192.0.2.10\n\
+                    home IN HTTPS 1 . alpn=h2\n\
+                    home IN A   192.168.1.30\n\
+                    far  IN HTTPS 1 nas.example.test. alpn=h2\n";
+        let https = |priority: u16, target: &str| Record {
+            name: name_of("www.example.com"),
+            class: Class::IN,
+            ttl: Ttl::new(300).expect("a lifetime"),
+            rdata: RData::Https(
+                dns_proto::ServiceBinding::new(priority, name_of(target), Vec::new())
+                    .expect("a binding"),
+            ),
+        };
+        for (record, rcode) in [
+            (https(1, "nas.example.test"), Rcode::SERVFAIL),
+            (https(1, "open.example.test"), Rcode::NOERROR),
+            (https(0, "home.example.test"), Rcode::SERVFAIL),
+            (
+                alias("www.example.com", "far.example.test"),
+                Rcode::SERVFAIL,
+            ),
+        ] {
+            let shown = format!("{} {}", record.name, record.rdata);
+            let (upstream, _) = answering_upstream(vec![record]).await;
+            let service = service();
+            service.reload(
+                1,
+                Settings {
+                    forwarding: Forwarding::to(vec![upstream]),
+                    zones: zones_from(&[("example-test", "example.test.", text)]),
+                    ..settings()
+                },
+            );
+            let message = answer_from(
+                &service,
+                &query_for(&wire_of("www.example.com"), RecordType::HTTPS),
+            )
+            .await;
+            assert_eq!(message.rcode(), rcode, "{shown}");
+        }
     }
 
     /// The same alias, one hop further along a chain.
