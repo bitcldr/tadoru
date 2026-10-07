@@ -407,7 +407,7 @@ its refusal with a design of its own. `10-zone-replication/00-phase.md` and
       or a gone one at its next turn, stores nothing from a lookup that started under an older
       revision, and looks every owner up again at once.
 - [x] The two metrics and the warning.
-- [ ] The notes in `10-zone-replication/00-phase.md` and `11-dnssec-signing/00-phase.md`.
+- [x] The notes in `10-zone-replication/00-phase.md` and `11-dnssec-signing/00-phase.md`.
 - [ ] `manual/zones.md`: ANAME, what it answers, what is refused, and that only this server reads
       it.
 
