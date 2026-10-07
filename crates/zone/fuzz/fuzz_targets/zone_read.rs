@@ -19,6 +19,8 @@
 //! - The zone covers its own apex, which is what makes `Zones::covering` able to find it.
 //! - A name at or below a cut answers the referral, for every type it is asked for here. The
 //!   names below a cut belong to the zone below (`09-authoritative-zones/01-zone-lookup.md`).
+//! - The export of the zone reads back into the same records, each name in its case, and the same
+//!   ANAME sets, where it fits the text one zone reads (`09-authoritative-zones/04-zone-files.md`).
 //!
 //! `docs/04-blocking-and-first-deploy/10-local-zone-lite.md` has the format and the limits.
 
@@ -28,7 +30,7 @@ use std::collections::{HashMap, HashSet};
 
 use dns_proto::{Name, RData, Record, RecordType, Rewrite};
 use libfuzzer_sys::fuzz_target;
-use zone::{Found, MAX_RECORDS, Served, Zone, ZoneError, ZoneId, Zones};
+use zone::{Found, MAX_RECORDS, MAX_TEXT_BYTES, Served, Zone, ZoneError, ZoneId, Zones};
 
 /// How many names above an owner get looked up, across the whole file.
 ///
@@ -55,10 +57,40 @@ const ASKED: [RecordType; 8] = [
 /// makes it too long. The long label first, then the shortest, so an owner near 255 bytes still
 /// has a name below it to ask.
 fn below(name: &Name<'_>) -> Option<Name<'static>> {
-    ["no-line-wrote-this", "x"].into_iter().find_map(|label| match name.is_root() {
-        true => Name::from_text(&format!("{label}.")),
-        false => Name::from_text(&format!("{label}.{name}")),
-    })
+    ["no-line-wrote-this", "x"]
+        .into_iter()
+        .find_map(|label| match name.is_root() {
+            true => Name::from_text(&format!("{label}.")),
+            false => Name::from_text(&format!("{label}.{name}")),
+        })
+}
+
+/// What a zone holds, as text that keeps the case of every name: each record with its bytes, and
+/// each ANAME set, sorted.
+fn content(zone: &Zone) -> (Vec<String>, Vec<String>) {
+    let mut records: Vec<String> = zone
+        .holds()
+        .map(|record| {
+            let mut wire = Vec::new();
+            record.rdata.write(&mut wire);
+            format!(
+                "{} {} {} {wire:02X?}",
+                record.name,
+                record.ttl.seconds(),
+                record.record_type()
+            )
+        })
+        .collect();
+    records.sort();
+    let anames = zone
+        .anames()
+        .iter()
+        .map(|owner| {
+            let targets: Vec<String> = owner.targets().iter().map(ToString::to_string).collect();
+            format!("{} {} {targets:?}", owner.name(), owner.ttl().seconds())
+        })
+        .collect();
+    (records, anames)
 }
 
 /// The records of one type among those of one owner, in the order the zone holds them.
@@ -103,13 +135,35 @@ fuzz_target!(|data: &[u8]| {
     );
     assert_eq!(zone.apex(), &apex, "the zone moved its own apex");
 
+    // The export is the text an operator takes to another server and back, so whatever reads must
+    // read back from it, unchanged. An export past the text one zone reads is the one exception:
+    // the names of the data are whole in it and its columns padded, so it can be larger than the
+    // text it came from. The reader refuses it, and the spec says so.
+    let exported = zone.export();
+    if exported.len() <= MAX_TEXT_BYTES {
+        let again = Zone::read(
+            ZoneId::new("fuzzed").expect("an id this target writes"),
+            apex.clone(),
+            &exported,
+        )
+        .unwrap_or_else(|error| panic!("the export does not read back: {error}\n{exported}"));
+        assert_eq!(
+            content(&again),
+            content(&zone),
+            "the export changed the zone:\n{exported}"
+        );
+    }
+
     // A zone that read holds its SOA at the apex, which is what a negative answer carries.
     match zone.look_up(&apex, RecordType::SOA) {
         Found::Data(records) => assert_eq!(records.len(), 1, "one SOA at the apex"),
         other => panic!("a zone without a SOA at its apex: {other:?}"),
     }
     let negative = zone.negative_soa();
-    assert_eq!(negative.name, apex, "the negative answer names another zone");
+    assert_eq!(
+        negative.name, apex,
+        "the negative answer names another zone"
+    );
     assert!(matches!(negative.rdata, RData::Soa(_)));
 
     // What the zone holds, taken from the records rather than from another lookup. This is the
@@ -125,8 +179,11 @@ fuzz_target!(|data: &[u8]| {
     }
 
     // The owners of ANAME records, which the zone holds apart from its records.
-    let anames: Vec<&Name<'static>> =
-        zone.anames().into_iter().map(|owner| owner.name()).collect();
+    let anames: Vec<&Name<'static>> = zone
+        .anames()
+        .into_iter()
+        .map(|owner| owner.name())
+        .collect();
 
     // The cuts, from the records rather than from the zone: each owner below the apex with an NS
     // set. The reader refuses an NS set below a cut, so a name sits below one cut at most.
@@ -172,16 +229,31 @@ fuzz_target!(|data: &[u8]| {
             let Some(below) = below(owner) else {
                 continue;
             };
-            match (zone.look_up(&below, RecordType::A), below.rewritten(owner, target)) {
-                (Found::Rewritten { dname: found, alias }, Rewrite::Into(mapped)) => {
+            match (
+                zone.look_up(&below, RecordType::A),
+                below.rewritten(owner, target),
+            ) {
+                (
+                    Found::Rewritten {
+                        dname: found,
+                        alias,
+                    },
+                    Rewrite::Into(mapped),
+                ) => {
                     assert_eq!(found, dname, "{below} was mapped by another DNAME");
                     assert_eq!(alias.name, below, "the CNAME of {below} has another owner");
-                    assert_eq!(alias.rdata, RData::Cname(mapped), "{below} was mapped elsewhere");
+                    assert_eq!(
+                        alias.rdata,
+                        RData::Cname(mapped),
+                        "{below} was mapped elsewhere"
+                    );
                 }
                 (Found::TooLong(found), Rewrite::TooLong) => {
                     assert_eq!(found, dname, "{below} was refused by another DNAME");
                 }
-                (other, rewrite) => panic!("{below}, below a DNAME, answered {other:?} for {rewrite:?}"),
+                (other, rewrite) => {
+                    panic!("{below}, below a DNAME, answered {other:?} for {rewrite:?}")
+                }
             }
         }
     }
@@ -269,7 +341,9 @@ fuzz_target!(|data: &[u8]| {
             other => panic!("ANY at {owner}, which holds records, answered {other:?}"),
         }
 
-        let aliased = held.iter().any(|record| record.record_type() == RecordType::CNAME);
+        let aliased = held
+            .iter()
+            .any(|record| record.record_type() == RecordType::CNAME);
         for rtype in ASKED {
             // The records of this type at this owner, in the order the zone holds them. An answer
             // has to equal these, not merely count the same.
@@ -284,7 +358,10 @@ fuzz_target!(|data: &[u8]| {
                     "{rtype} at {owner} answered {records:?} for {want:?}"
                 ),
                 Found::Alias(record) => {
-                    assert!(want.is_empty(), "{rtype} at {owner} was chased, not answered");
+                    assert!(
+                        want.is_empty(),
+                        "{rtype} at {owner} was chased, not answered"
+                    );
                     assert!(aliased, "an alias at {owner}, which holds no CNAME");
                     let alias = held
                         .iter()
@@ -294,16 +371,25 @@ fuzz_target!(|data: &[u8]| {
                 }
                 // A and AAAA at an ANAME owner, which holds no record of either type.
                 Found::Flattened { owner: found, data } => {
-                    assert!(flattened, "{rtype} at {owner}, which holds no ANAME, read a set");
+                    assert!(
+                        flattened,
+                        "{rtype} at {owner}, which holds no ANAME, read a set"
+                    );
                     assert!(
                         matches!(rtype, RecordType::A | RecordType::AAAA),
                         "{rtype} at {owner} read a set, and only A, AAAA and ANY do"
                     );
                     assert_eq!(found, owner, "{rtype} at {owner} read the set of {found}");
-                    assert!(want.is_empty() && data.is_empty(), "{rtype} at {owner} lost {want:?}");
+                    assert!(
+                        want.is_empty() && data.is_empty(),
+                        "{rtype} at {owner} lost {want:?}"
+                    );
                 }
                 Found::NoData => {
-                    assert!(want.is_empty(), "{rtype} at {owner} answered NODATA with records");
+                    assert!(
+                        want.is_empty(),
+                        "{rtype} at {owner} answered NODATA with records"
+                    );
                     assert!(!aliased, "{rtype} at {owner} answered NODATA past a CNAME");
                 }
                 Found::Missing => panic!("{owner} holds records and went missing"),
@@ -315,7 +401,9 @@ fuzz_target!(|data: &[u8]| {
                 // `owner` is a name the file holds, so it is always the exact match `look_up`
                 // finds in `names`, never a name `wildcard_look_up` synthesized one for.
                 Found::MadeAlias(made) => {
-                    panic!("{rtype} at {owner} made an alias {made:?}, and the owner is in the file")
+                    panic!(
+                        "{rtype} at {owner} made an alias {made:?}, and the owner is in the file"
+                    )
                 }
                 // The owner is not at or below a cut, and a DNAME maps the names below its owner
                 // but never the owner itself (RFC 6672 section 2.3). Nothing holds data below a
@@ -451,7 +539,11 @@ fuzz_target!(|data: &[u8]| {
     // for the count of the ANAME owners, which comes before the check of their targets.
     let zones = match Zones::new(vec![zone.clone()], Served::Upstream) {
         Ok(zones) => {
-            assert_eq!(alone, Ok(()), "the zone alone refused a target that the set took");
+            assert_eq!(
+                alone,
+                Ok(()),
+                "the zone alone refused a target that the set took"
+            );
             zones
         }
         Err(
