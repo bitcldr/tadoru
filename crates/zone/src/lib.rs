@@ -504,6 +504,17 @@ pub enum ZoneWarning {
         cut: Name<'static>,
         server: Name<'static>,
     },
+    /// An SVCB or HTTPS record in AliasMode, priority 0, that holds keys. A client ignores them
+    /// (RFC 9460 section 2.4.2), and the section lets a reader of a zone file warn about them.
+    #[error(
+        "zone {id} holds a {rtype} record at {owner} in AliasMode with keys. A client ignores the \
+         keys of a record with priority 0"
+    )]
+    AliasKeys {
+        id: ZoneId,
+        owner: Name<'static>,
+        rtype: RecordType,
+    },
 }
 
 /// What the lookup found.
@@ -1218,6 +1229,8 @@ impl Zone {
                 Some((key.clone(), dname.clone()))
             })
             .collect();
+        let mut warnings = warnings;
+        warnings.extend(Self::alias_keys(&id, &names));
         let empty = Self::empty_names(&id, &names, &cuts, &apex)?;
         let zone = Self {
             id,
@@ -1235,6 +1248,28 @@ impl Zone {
         };
         zone.check_chains()?;
         Ok(zone)
+    }
+
+    /// A warning for each SVCB or HTTPS record in AliasMode that holds keys, in the order of the
+    /// owners. The record is served with its keys, as it reads.
+    fn alias_keys(id: &ZoneId, names: &HashMap<Vec<u8>, Held>) -> Vec<ZoneWarning> {
+        let mut owners: Vec<(&Vec<u8>, &Held)> = names.iter().collect();
+        owners.sort_by(|left, right| left.0.cmp(right.0));
+        owners
+            .into_iter()
+            .flat_map(|(_, held)| &held.records)
+            .filter(|record| match &record.rdata {
+                RData::Svcb(binding) | RData::Https(binding) => {
+                    binding.priority() == 0 && !binding.params().is_empty()
+                }
+                _ => false,
+            })
+            .map(|record| ZoneWarning::AliasKeys {
+                id: id.clone(),
+                owner: record.name.clone(),
+                rtype: record.record_type(),
+            })
+            .collect()
     }
 
     /// Take the cuts of the zone, and the glue below them, out of `names`.
@@ -3204,6 +3239,35 @@ ns.iot     IN A  192.168.6.2
             }]
         );
         assert!(home().warnings().is_empty());
+    }
+
+    /// An SVCB or HTTPS record in AliasMode with keys is served with them, and is a warning (RFC
+    /// 9460 section 2.4.2). One in ServiceMode, or in AliasMode with no keys, is none.
+    #[test]
+    fn an_alias_mode_record_with_keys_is_a_warning() {
+        let zone = compiled(
+            "www IN HTTPS 0 cdn.example.net. alpn=h2\n\
+             @ IN HTTPS 1 . alpn=h2\n\
+             svc IN SVCB 0 svc.example.net.\n\
+             _8443._foo IN SVCB 0 svc.example.net. port=8443\n",
+            Vec::new(),
+        )
+        .expect("records that a client reads");
+        let mut warned: Vec<String> = zone.warnings().iter().map(ToString::to_string).collect();
+        warned.sort();
+        assert_eq!(
+            warned,
+            [
+                "zone home-arpa holds a HTTPS record at www.home.arpa. in AliasMode with keys. A \
+                 client ignores the keys of a record with priority 0",
+                "zone home-arpa holds a SVCB record at _8443._foo.home.arpa. in AliasMode with \
+                 keys. A client ignores the keys of a record with priority 0",
+            ]
+        );
+        let Found::Data(records) = zone.look_up(&name("www.home.arpa"), RecordType::HTTPS) else {
+            panic!("the record is served");
+        };
+        assert!(matches!(&records[0].rdata, RData::Https(binding) if binding.params().len() == 1));
     }
 
     /// A server named by its own cut gets its glue, at the owner of the cut itself.

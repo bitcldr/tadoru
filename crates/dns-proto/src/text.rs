@@ -13,7 +13,7 @@ use std::net::{Ipv4Addr, Ipv6Addr};
 
 use crate::{
     Algorithm, Apl, AplItem, Caa, Dhcid, DigestType, Ds, Hinfo, Name, Naptr, RData, RecordType, Rp,
-    Soa, Sshfp, Tlsa, TxtData,
+    ServiceBinding, Soa, Sshfp, SvcbError, Tlsa, TxtData,
 };
 
 /// The longest presentation text of a name: 255 octets, each written as `\DDD` at most.
@@ -137,6 +137,14 @@ pub enum TextError {
     /// take a parameter of SVCB or HTTPS. See [`Word::new_paired`].
     #[error("two words have no space between them")]
     PairedWord,
+    /// A word of an SVCB or HTTPS record that is not a parameter of RFC 9460 section 2.1: a key
+    /// that is none, or a value that does not have the format of its key.
+    #[error("{word} is not a parameter of SVCB or HTTPS: {problem}")]
+    BadParam { word: String, problem: &'static str },
+    /// Parameters that each read, and that break a rule of RFC 9460 together, such as a key twice
+    /// or a `mandatory` key that the record does not hold.
+    #[error("a {rtype} record breaks RFC 9460: {error}")]
+    Binding { rtype: RecordType, error: SvcbError },
 }
 
 impl RData<'_> {
@@ -144,8 +152,8 @@ impl RData<'_> {
     ///
     /// `origin` completes a relative name, and `@` stands for it. A, AAAA, NS, CNAME, PTR, SOA
     /// and TXT read here, which phase 04 holds in a zone, and DNAME, DS, DHCID, MX, SRV, HINFO, RP,
-    /// NAPTR, APL, CAA, TLSA and SSHFP, which a zone of phase 09 holds. Another type is
-    /// [`TextError::NoTextForm`].
+    /// NAPTR, APL, CAA, TLSA, SSHFP, SVCB and HTTPS, which a zone of phase 09 holds. Another type
+    /// is [`TextError::NoTextForm`].
     ///
     /// Every type reads from the generic form of RFC 3597 section 5 as well: `\# <length> <hex>`.
     /// The bytes go through the wire codec of the type, so `TYPE5 \# ...` is a CNAME and is held
@@ -155,8 +163,10 @@ impl RData<'_> {
         words: &[Word],
         origin: &Name<'_>,
     ) -> Result<RData<'static>, TextError> {
-        // No type reads a key and a quoted value yet. SVCB and HTTPS take one with their text form.
-        if words.iter().any(Word::paired) {
+        // A key and a quoted value are one word in the data of SVCB and HTTPS alone (RFC 9460
+        // Appendix A).
+        let service = matches!(rtype, RecordType::SVCB | RecordType::HTTPS);
+        if !service && words.iter().any(Word::paired) {
             return Err(TextError::PairedWord);
         }
         let rdata = match words.split_first() {
@@ -368,6 +378,9 @@ impl RData<'_> {
             }
             // The algorithm and the fingerprint type as numbers, then the fingerprint in hex, which
             // can stand in several words as the hex of TLSA does.
+            // The priority, the target, and the parameters in any order (RFC 9460 section 2.1).
+            RecordType::SVCB => ServiceBinding::from_words(rtype, words, origin).map(RData::Svcb),
+            RecordType::HTTPS => ServiceBinding::from_words(rtype, words, origin).map(RData::Https),
             RecordType::SSHFP => {
                 let algorithm = small_number_of::<u8>(word(0)?)?;
                 let fingerprint_type = small_number_of::<u8>(word(1)?)?;
@@ -478,6 +491,7 @@ fn rules_broken(rdata: &RData<'_>) -> Option<&'static str> {
         RData::Caa(caa) => caa.rule_broken(),
         RData::Tlsa(tlsa) => tlsa.rule_broken(),
         RData::Sshfp(sshfp) => sshfp.rule_broken(),
+        RData::Svcb(binding) | RData::Https(binding) => binding.rule_broken(),
         _ => None,
     }
 }
@@ -544,7 +558,7 @@ const PREVIEW: usize = 64;
 ///
 /// A refusal names the word so the operator finds it. A word of any length can reach the reader,
 /// and the whole of it in the message is a second copy and a line nobody reads.
-fn preview(text: &str) -> String {
+pub(crate) fn preview(text: &str) -> String {
     if text.len() <= PREVIEW {
         return text.to_owned();
     }
@@ -578,7 +592,7 @@ fn number_of(word: &Word) -> Result<u32, TextError> {
 }
 
 /// A number that fits a field narrower than 32 bits.
-fn small_number_of<T: TryFrom<u32>>(word: &Word) -> Result<T, TextError> {
+pub(crate) fn small_number_of<T: TryFrom<u32>>(word: &Word) -> Result<T, TextError> {
     T::try_from(number_of(word)?).map_err(|_| TextError::BadNumber {
         word: preview(&word.text),
     })
@@ -692,7 +706,7 @@ fn string_of(word: &Word) -> Result<Vec<u8>, TextError> {
 }
 
 /// The bytes of a word, quoted or not, with its escapes read, and at most `limit` of them.
-fn bytes_of(word: &Word, limit: usize) -> Result<Vec<u8>, TextError> {
+pub(crate) fn bytes_of(word: &Word, limit: usize) -> Result<Vec<u8>, TextError> {
     let bad = || TextError::BadName {
         text: preview(&word.text),
     };
@@ -752,16 +766,31 @@ mod tests {
     /// Cut the text the way the tokenizer of `zone` does, for the simple lines these tests use: a
     /// space separates words, and a word in quotes keeps its spaces.
     fn words(text: &str) -> Vec<Word> {
+        // The length of a quoted string up to its closing quote, past each escape.
+        let quoted = |after: &str| {
+            let mut end = 0;
+            let bytes = after.as_bytes();
+            while end < bytes.len() && bytes[end] != b'"' {
+                end += if bytes[end] == b'\\' { 2 } else { 1 };
+            }
+            end.min(after.len())
+        };
         let mut out = Vec::new();
         let mut rest = text.trim();
         while !rest.is_empty() {
+            let key = rest.find(['"', ' ']).map(|at| rest.split_at(at));
             if let Some(after) = rest.strip_prefix('"') {
-                let mut end = 0;
-                let bytes = after.as_bytes();
-                while end < bytes.len() && bytes[end] != b'"' {
-                    end += if bytes[end] == b'\\' { 2 } else { 1 };
-                }
+                let end = quoted(after);
                 out.push(Word::new(&after[..end], true));
+                rest = after[(end + 1).min(after.len())..].trim_start();
+            } else if let Some((bare, tail)) =
+                key.filter(|(bare, tail)| bare.ends_with('=') && tail.starts_with('"'))
+            {
+                // A bare `key=` and the quoted value right after it, as the tokenizer of `zone`
+                // cuts them.
+                let after = &tail[1..];
+                let end = quoted(after);
+                out.push(Word::new_paired(format!("{bare}{}", &after[..end])));
                 rest = after[(end + 1).min(after.len())..].trim_start();
             } else {
                 let end = rest.find(' ').unwrap_or(rest.len());
@@ -789,6 +818,238 @@ mod tests {
         record.write(&mut message).unwrap();
         let (back, _) = Record::parse(&message, 0).unwrap();
         assert_eq!(back.rdata.into_owned(), first, "{text} through the wire");
+    }
+
+    /// The presentation forms of RFC 9460 Appendix D read into the bytes that the appendix gives,
+    /// and each writes a text that reads into them again.
+    #[test]
+    fn the_service_bindings_of_rfc_9460_read_as_their_bytes() {
+        let foo_com: &[u8] = b"\x03foo\x07example\x03com\x00";
+        let foo_org: &[u8] = b"\x03foo\x07example\x03org\x00";
+        let six = |text: &str| text.parse::<Ipv6Addr>().unwrap().octets().to_vec();
+        let cases: [(&str, Vec<u8>); 10] = [
+            ("0 foo.example.com.", [b"\x00\x00", foo_com].concat()),
+            ("1 .", b"\x00\x01\x00".to_vec()),
+            (
+                "16 foo.example.com. port=53",
+                [b"\x00\x10", foo_com, b"\x00\x03\x00\x02\x00\x35"].concat(),
+            ),
+            (
+                "1 foo.example.com. key667=hello",
+                [b"\x00\x01", foo_com, b"\x02\x9b\x00\x05hello"].concat(),
+            ),
+            (
+                r#"1 foo.example.com. key667="hello\210qoo""#,
+                [b"\x00\x01", foo_com, b"\x02\x9b\x00\x09hello\xd2qoo"].concat(),
+            ),
+            (
+                r#"1 foo.example.com. ipv6hint="2001:db8::1,2001:db8::53:1""#,
+                [
+                    b"\x00\x01",
+                    foo_com,
+                    b"\x00\x06\x00\x20",
+                    &six("2001:db8::1"),
+                    &six("2001:db8::53:1"),
+                ]
+                .concat(),
+            ),
+            (
+                r#"1 example.com. ipv6hint="2001:db8:122:344::192.0.2.33""#,
+                [
+                    &b"\x00\x01"[..],
+                    b"\x07example\x03com\x00",
+                    b"\x00\x06\x00\x10",
+                    &six("2001:db8:122:344::192.0.2.33"),
+                ]
+                .concat(),
+            ),
+            (
+                "16 foo.example.org. alpn=h2,h3-19 mandatory=ipv4hint,alpn ipv4hint=192.0.2.1",
+                [
+                    b"\x00\x10",
+                    foo_org,
+                    b"\x00\x00\x00\x04\x00\x01\x00\x04",
+                    b"\x00\x01\x00\x09\x02h2\x05h3-19",
+                    b"\x00\x04\x00\x04\xc0\x00\x02\x01",
+                ]
+                .concat(),
+            ),
+            (
+                r#"16 foo.example.org. alpn="f\\\\oo\\,bar,h2""#,
+                [b"\x00\x10", foo_org, b"\x00\x01\x00\x0c\x08f\\oo,bar\x02h2"].concat(),
+            ),
+            (
+                r"16 foo.example.org. alpn=f\\\092oo\092,bar,h2",
+                [b"\x00\x10", foo_org, b"\x00\x01\x00\x0c\x08f\\oo,bar\x02h2"].concat(),
+            ),
+        ];
+        for (text, bytes) in cases {
+            let read = RData::from_text(RecordType::SVCB, &words(text), &Name::root()).unwrap();
+            let mut out = Vec::new();
+            read.write(&mut out);
+            assert_eq!(out, bytes, "{text}");
+            let written = read.to_string();
+            let again = RData::from_text(RecordType::SVCB, &words(&written), &Name::root());
+            assert_eq!(again, Ok(read), "{text} wrote {written}");
+        }
+    }
+
+    /// The failure cases of RFC 9460 Appendix D.3 are refused, and so is a key that is none. The
+    /// rules of the zone hold in the text form and in the generic form.
+    #[test]
+    fn a_service_binding_that_breaks_rfc_9460_is_refused() {
+        let refused = |text: &str| {
+            RData::from_text(RecordType::SVCB, &words(text), &Name::root()).unwrap_err()
+        };
+        let binding = |error| TextError::Binding {
+            rtype: RecordType::SVCB,
+            error,
+        };
+        assert_eq!(
+            refused("1 foo.example.com. key123=abc key123=def"),
+            binding(SvcbError::Twice { key: 123 })
+        );
+        assert_eq!(
+            refused("1 foo.example.com. mandatory=key123"),
+            binding(SvcbError::Unlisted { key: 123 })
+        );
+        assert_eq!(
+            refused("1 foo.example.com. no-default-alpn port=53"),
+            binding(SvcbError::NoAlpn)
+        );
+        assert_eq!(
+            refused("1 foo.example.com. alpn"),
+            binding(SvcbError::Value { key: 1 })
+        );
+        for text in [
+            "1 foo.example.com. mandatory",
+            "1 foo.example.com. port",
+            "1 foo.example.com. ipv4hint",
+            "1 foo.example.com. ipv6hint",
+            "1 foo.example.com. no-default-alpn=abc",
+            "1 foo.example.com. mandatory=mandatory",
+            "1 foo.example.com. mandatory=key123,key123 key123=abc",
+            "1 . ALPN=h2",
+            "1 . key01=a",
+            "1 . port=+53",
+            "1 . ech=***",
+            "1 . key1=h2",
+        ] {
+            assert!(
+                matches!(refused(text), TextError::BadParam { .. }),
+                "{text}: {:?}",
+                refused(text)
+            );
+        }
+        assert_eq!(refused(r#"1 . "alpn=h2""#), TextError::QuotedWord);
+        assert_eq!(
+            refused("1"),
+            TextError::MissingWords {
+                rtype: RecordType::SVCB
+            }
+        );
+
+        let rule = |rule| TextError::BreaksRule {
+            rtype: RecordType::SVCB,
+            rule,
+        };
+        assert_eq!(
+            refused("1 . key65535"),
+            rule("key65535 is reserved, and names no key")
+        );
+        assert_eq!(
+            refused(r"\# 7 000100FFFF0000"),
+            rule("key65535 is reserved, and names no key")
+        );
+        assert_eq!(
+            refused("1 . alpn=h2 dohpath=/dns-query"),
+            rule("a dohpath holds the variable dns")
+        );
+        // Keys out of order read nowhere, so the generic form says why.
+        assert!(matches!(
+            refused(r"\# 16 00010000030002003500010003026832"),
+            TextError::NotItsType { .. }
+        ));
+        // The wire form of a known key reads under its number, as RFC 9460 section 2.1 says.
+        assert_eq!(
+            read(RecordType::SVCB, r#"1 . key3="\000\053""#),
+            read(RecordType::SVCB, "1 . port=53")
+        );
+        // A record in AliasMode keeps its keys, self-consistent or not, because a client ignores
+        // them (RFC 9460 section 2.4.2). The zone warns about them.
+        let RData::Svcb(alias) = read(RecordType::SVCB, "0 foo.example.com. alpn=h2") else {
+            panic!("an SVCB record");
+        };
+        assert_eq!((alias.priority(), alias.params().len()), (0, 1));
+        for text in [
+            "0 foo.example.com. mandatory=key123",
+            "0 foo.example.com. no-default-alpn",
+        ] {
+            assert!(
+                RData::from_text(RecordType::SVCB, &words(text), &Name::root()).is_ok(),
+                "{text}"
+            );
+        }
+
+        // RFC 9460 sections 7.2, 7.3 and 8 keep escapes out of these values, and a list escapes
+        // a comma and a backslash alone (Appendix A.1).
+        for text in [
+            r"1 . port=\05243",
+            r"1 . ipv4hint=192.0.2.\049",
+            r#"1 . ipv6hint="2001:db8::\049""#,
+            r"1 . alpn=h2 mandatory=alp\110",
+            r#"1 . alpn="h2\\x""#,
+        ] {
+            assert!(
+                matches!(refused(text), TextError::BadParam { .. }),
+                "{text}: {:?}",
+                refused(text)
+            );
+        }
+    }
+
+    /// A `dohpath` holds the variable `dns` in any expression of its template (RFC 9461 section 5,
+    /// RFC 6570 section 2.2).
+    #[test]
+    fn a_dohpath_names_the_variable_dns() {
+        for template in [
+            "/dns-query{?dns}",
+            "/q{/dns}",
+            "/{?x,dns}",
+            "/q{?dns:20}",
+            "/q{?dns*}",
+        ] {
+            assert!(
+                RData::from_text(
+                    RecordType::SVCB,
+                    &words(&format!("1 . alpn=h2 dohpath={template}")),
+                    &Name::root()
+                )
+                .is_ok(),
+                "{template}"
+            );
+        }
+        for template in [
+            "/dns-query",
+            "/q{?dnsx}",
+            "/q?dns",
+            "/q{?xdns}",
+            "https://example.net/{dns}",
+            "{?dns}",
+            "/{dns}{",
+            "/{dns}}",
+            "/{{dns}}",
+        ] {
+            assert!(
+                RData::from_text(
+                    RecordType::SVCB,
+                    &words(&format!("1 . alpn=h2 dohpath={template}")),
+                    &Name::root()
+                )
+                .is_err(),
+                "{template}"
+            );
+        }
     }
 
     /// A TLSA reads the names of RFC 7218 in any case, writes numbers, takes any value, and is
@@ -1248,6 +1509,19 @@ mod tests {
             "4 2 9D3E11F6B4E8D2A9C1C4F6A7B0E3D5C2 18A9B6E4F2C7D3A1B5E9F0C8D6A4B2E1",
         );
         round_trip(RecordType::SSHFP, "4 0");
+        // A service binding of each mode, the forms that a quote and an escape take, and a key of
+        // each format.
+        round_trip(RecordType::SVCB, "1 svc.example.com. alpn=h2 port=8443");
+        round_trip(RecordType::HTTPS, r#"1 . alpn="h3,h2" ipv4hint=192.0.2.1"#);
+        round_trip(RecordType::HTTPS, "0 www.example.net.");
+        round_trip(
+            RecordType::SVCB,
+            r#"1 dns.example.net. alpn=h2 dohpath="/dns-query{?dns}" ipv6hint=2001:db8::53"#,
+        );
+        round_trip(
+            RecordType::HTTPS,
+            r#"1 . alpn=h3 no-default-alpn ech=AQID key65000 key65001="a b""#,
+        );
         // The example of RFC 3403 section 6.2, then a rule with a regular expression.
         round_trip(
             RecordType::NAPTR,
