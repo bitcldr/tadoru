@@ -598,7 +598,8 @@ fn text_of(path: &Path, total: &mut u64) -> Result<String, ConfigError> {
 /// pass over the records without it would report nothing about the rule that matters.
 ///
 /// The set is not checked, because one directory is not the set. Two zones with one name, and
-/// more zones than this build holds, are refusals the write path makes.
+/// more zones than this build holds, are refusals the write path makes. A target that is an alias
+/// inside the zone is checked here, against the zone alone.
 ///
 /// An empty directory is half a zone here and no zone to [`read`]. The two answers are both right
 /// for who asks: a sweep over the config root passes a directory an operator made and has not
@@ -614,7 +615,12 @@ pub fn check_one(directory: &Path) -> Result<(), ConfigError> {
         .parent()
         .and_then(Path::parent)
         .unwrap_or(Path::new(""));
-    one(root, &id, &parts).map(|_| ())
+    let zone = one(root, &id, &parts)?;
+    // A target inside the zone is checked against the zone alone. The set checks it again, where
+    // a deeper zone can hold the target instead.
+    let records_path = root.join(DIR).join(id.as_str()).join(RECORDS);
+    zone.check_targets()
+        .map_err(|error| refused(&records_path, &error))
 }
 
 #[cfg(test)]
@@ -870,6 +876,27 @@ mod tests {
             kind: None,
         };
         assert!(validate_meta(&raw, Path::new(META)).is_ok());
+    }
+
+    #[test]
+    fn check_one_refuses_a_target_that_is_an_alias_inside_the_zone() {
+        let dir = tempfile::tempdir().unwrap();
+        let directory = dir.path().join(DIR).join("home");
+        std::fs::create_dir_all(&directory).unwrap();
+        std::fs::write(directory.join(META), META_TEXT).unwrap();
+        std::fs::write(
+            directory.join(RECORDS),
+            format!("{RECORDS_TEXT}files IN CNAME nas\n@ IN MX 10 files\n"),
+        )
+        .unwrap();
+        let refused = check_one(&directory).expect_err("an MX target that is an alias");
+        assert!(refused.to_string().contains("is an alias"), "{refused}");
+        std::fs::write(
+            directory.join(RECORDS),
+            format!("{RECORDS_TEXT}@ IN MX 10 nas\n"),
+        )
+        .unwrap();
+        check_one(&directory).expect("an MX target that is a host");
     }
 
     #[test]

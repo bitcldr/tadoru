@@ -306,6 +306,46 @@ pub enum ZoneError {
     )]
     NoGlue { id: ZoneId, cut: Name<'static> },
 
+    /// An NS, MX, SRV or PTR record whose target is an alias in a zone of the set: a CNAME owner,
+    /// or a name that a wildcard CNAME covers. RFC 2181 sections 10.2 and 10.3 forbid it: the
+    /// record has to name the host itself.
+    #[error(
+        "zone {id} holds a {rtype} record at {name} whose target {target} is an alias. Name the \
+         host that the alias points to"
+    )]
+    TargetIsAlias {
+        id: ZoneId,
+        name: Name<'static>,
+        rtype: RecordType,
+        target: Name<'static>,
+    },
+
+    /// An NS, MX, SRV or PTR record whose target is below a DNAME owner in a zone of the set. The
+    /// DNAME makes the target an alias (RFC 6672 section 5.1), and no record exists there.
+    #[error(
+        "zone {id} holds a {rtype} record at {name} whose target {target} is below the DNAME at \
+         {dname}"
+    )]
+    TargetBelowDname {
+        id: ZoneId,
+        name: Name<'static>,
+        rtype: RecordType,
+        target: Name<'static>,
+        dname: Name<'static>,
+    },
+
+    /// An SVCB or HTTPS set that holds a record in AliasMode beside another record. A client
+    /// follows the alias and ignores the rest (RFC 9460 section 2.4.2), as it does beside a CNAME.
+    #[error(
+        "zone {id} holds a {rtype} record in AliasMode at {name} beside another {rtype} record. \
+         A client follows the alias and ignores the rest"
+    )]
+    AliasModeBeside {
+        id: ZoneId,
+        name: Name<'static>,
+        rtype: RecordType,
+    },
+
     /// A record below a DNAME owner, or a zone of the set whose apex is below one. A DNAME maps
     /// every name below its owner (RFC 6672 section 2.4), so no data exists there.
     #[error("zone {id} holds a DNAME at {dname}, and {name} is below it")]
@@ -849,6 +889,75 @@ impl Held {
     }
 }
 
+/// Refuse a target of `zone` that is an alias in the zone that `holding` finds for it: an NS, MX,
+/// SRV or PTR target that owns a CNAME or that a wildcard CNAME covers (RFC 2181 sections 10.2 and
+/// 10.3), and one below a DNAME owner (RFC 6672 section 5.1). A target that `holding` finds no zone
+/// for is not checked, because the server cannot know it while it reads, and neither is a target
+/// below a cut, which holds no data of the zone. The names go in the order of their keys, so a file
+/// names the same refusal every time.
+///
+/// [`Zones::new`] runs it with the set, and [`Zone::check_targets`] with the zone alone.
+fn check_alias_targets<'a>(
+    zone: &'a Zone,
+    holding: impl Fn(&Name<'_>) -> Option<&'a Zone>,
+) -> Result<(), ZoneError> {
+    let mut owners: Vec<(&Vec<u8>, &Held)> = zone.names.iter().collect();
+    owners.sort_by(|left, right| left.0.cmp(right.0));
+    let mut cuts: Vec<(&Vec<u8>, &Cut)> = zone.cuts.iter().collect();
+    cuts.sort_by(|left, right| left.0.cmp(right.0));
+    let records = owners
+        .into_iter()
+        .flat_map(|(_, held)| held.records.iter())
+        .chain(cuts.into_iter().flat_map(|(_, cut)| cut.ns.iter()));
+    for record in records {
+        // A deeper zone that answers for the owner answers for this record too, so this zone never
+        // serves it.
+        // The apex names a zone of the set, which `Zones::new` holds unique.
+        if holding(&record.name).is_some_and(|answering| answering.apex != zone.apex) {
+            continue;
+        }
+        let target = match &record.rdata {
+            RData::Ns(target) | RData::Ptr(target) | RData::Srv { target, .. } => target,
+            RData::Mx { exchange, .. } => exchange,
+            _ => continue,
+        };
+        // A null MX and an SRV target of `.` name no host.
+        if target.is_root() {
+            continue;
+        }
+        let Some(holder) = holding(target) else {
+            continue;
+        };
+        if holder.cut_at_or_above(target).is_some() {
+            continue;
+        }
+        // An alias the zone holds at the target, or one that a wildcard makes for it.
+        let key = key_of(target);
+        if holder.chain_alias(target).is_some() {
+            return Err(ZoneError::TargetIsAlias {
+                id: zone.id.clone(),
+                name: record.name.clone(),
+                rtype: record.record_type(),
+                target: target.clone(),
+            });
+        }
+        // The owner of a DNAME is no alias itself, only the names below it.
+        let dname = holder
+            .dname_at_or_above(target)
+            .filter(|dname| key_of(&dname.name) != key);
+        if let Some(dname) = dname {
+            return Err(ZoneError::TargetBelowDname {
+                id: zone.id.clone(),
+                name: record.name.clone(),
+                rtype: record.record_type(),
+                target: target.clone(),
+                dname: dname.name.clone(),
+            });
+        }
+    }
+    Ok(())
+}
+
 /// One delegation of this zone: the NS set at the cut, the DS set beside it, and the glue below it.
 ///
 /// The glue is the address records of the servers that the NS set names, where those servers sit
@@ -1185,6 +1294,23 @@ impl Zone {
                     name: held.name.clone(),
                     rtype: other.record_type(),
                 });
+            }
+            // A record in AliasMode is the one record of its SVCB or HTTPS set, as a CNAME is the
+            // one record of its name: a client follows it and ignores the rest (RFC 9460 section
+            // 2.4.2).
+            for rtype in [RecordType::SVCB, RecordType::HTTPS] {
+                let set = held.of(rtype);
+                let alias = set.iter().any(|record| {
+                    matches!(&record.rdata, RData::Svcb(binding) | RData::Https(binding)
+                        if binding.priority() == 0)
+                });
+                if alias && set.len() > 1 {
+                    return Err(ZoneError::AliasModeBeside {
+                        id,
+                        name: held.name.clone(),
+                        rtype,
+                    });
+                }
             }
             // One answer carries one lifetime (RFC 2181 section 5.2), and the records of one
             // type at one name are one answer. Two lifetimes in it make an answer a resolver
@@ -1590,6 +1716,18 @@ impl Zone {
             }),
             None => Ok(()),
         }
+    }
+
+    /// Refuse a target of this zone that is an alias in this zone alone. See
+    /// [`check_alias_targets`].
+    ///
+    /// A zone that a set holds is checked with the set, in [`Zones::new`], where a deeper zone of
+    /// the set holds the names below its apex. This one is for a zone read alone, as `tadoru config
+    /// validate` reads one, so a mistake inside the zone shows before the set reads it.
+    pub fn check_targets(&self) -> Result<(), ZoneError> {
+        check_alias_targets(self, |target| {
+            target.is_subdomain_of(&self.apex).then_some(self)
+        })
     }
 
     /// The DNAME of this zone at `name` or above it, up to the apex. A name below a cut is not
@@ -2141,6 +2279,15 @@ impl Zones {
         zones.check_below_dnames()?;
         zones.check_dname_loops()?;
         zones.check_chains()?;
+        // The zones of an operator alone. A built-in zone is this build's own, and one that an
+        // operator's zone above it shadows serves none of its names.
+        let written = zones
+            .zones
+            .iter()
+            .filter(|zone| zone.origin == Origin::Operator);
+        for zone in written {
+            check_alias_targets(zone, |target| zones.covering(target))?;
+        }
         Ok(zones)
     }
 
@@ -3383,6 +3530,208 @@ ns.iot     IN A  192.168.6.2
         }
         let other = record("lab.home.arpa", RecordType::DS, "1 8 200 0A0B");
         assert!(compiled(CUTS, vec![other]).is_ok());
+    }
+
+    /// The zone alone, as `tadoru config validate` reads one, and the set of that one zone refuse
+    /// the same target with the same refusal.
+    fn refused_alone_and_in_the_set(lines: &str, extra: Vec<Record<'static>>) -> ZoneError {
+        let zone = compiled(lines, extra).expect("a zone that compiles");
+        let alone = zone.check_targets().expect_err(lines);
+        let set = Zones::new(vec![zone], Served::Upstream).expect_err(lines);
+        assert_eq!(alone, set, "{lines}");
+        alone
+    }
+
+    /// An NS, MX, SRV or PTR target that is an alias is refused (RFC 2181 sections 10.2 and 10.3),
+    /// whether a CNAME owns it or a wildcard CNAME covers it, in the zone of the record and in
+    /// another zone of the set. A target outside the set is not checked.
+    #[test]
+    fn a_target_that_is_an_alias_is_refused() {
+        for (lines, owner, rtype, target) in [
+            (
+                "@ IN MX 10 files\n",
+                "home.arpa",
+                RecordType::MX,
+                "files.home.arpa",
+            ),
+            (
+                "_sip._udp IN SRV 0 5 5060 files\n",
+                "_sip._udp.home.arpa",
+                RecordType::SRV,
+                "files.home.arpa",
+            ),
+            (
+                "sub IN NS files\n",
+                "sub.home.arpa",
+                RecordType::NS,
+                "files.home.arpa",
+            ),
+            (
+                "p IN PTR files\n",
+                "p.home.arpa",
+                RecordType::PTR,
+                "files.home.arpa",
+            ),
+            (
+                "*.w IN CNAME nas\n@ IN MX 10 mail.w\n",
+                "home.arpa",
+                RecordType::MX,
+                "mail.w.home.arpa",
+            ),
+        ] {
+            assert_eq!(
+                refused_alone_and_in_the_set(lines, Vec::new()),
+                ZoneError::TargetIsAlias {
+                    id: id("home-arpa"),
+                    name: name(owner),
+                    rtype,
+                    target: name(target),
+                },
+                "{lines}"
+            );
+        }
+        for lines in [
+            "@ IN MX 10 nas\n",
+            "@ IN MX 10 mx.example.org.\n",
+            "@ IN MX 0 .\n",
+            // A real name beats the wildcard above it.
+            "*.w IN CNAME nas\nmail.w IN A 192.168.1.9\n@ IN MX 10 mail.w\n",
+        ] {
+            let zone = compiled(lines, Vec::new()).expect(lines);
+            assert!(zone.check_targets().is_ok(), "{lines}");
+            assert!(Zones::new(vec![zone], Served::Upstream).is_ok(), "{lines}");
+        }
+
+        // The alias in another zone of the set.
+        let home = compiled("@ IN MX 10 mail.example.test.\n", Vec::new()).expect("home");
+        assert!(
+            home.check_targets().is_ok(),
+            "a target outside the zone alone"
+        );
+        let other = Zone::read(
+            id("example-test"),
+            name("example.test"),
+            "$TTL 300\n@ IN SOA ns admin ( 1 3600 600 604800 300 )\n@ IN NS ns.example.org.\n\
+             mail IN CNAME mx.example.org.\n",
+        )
+        .expect("a zone with an alias");
+        let refused = Zones::new(vec![home, other], Served::Upstream).expect_err("an alias");
+        assert!(
+            matches!(&refused, ZoneError::TargetIsAlias { target, .. } if *target == name("mail.example.test")),
+            "{refused}"
+        );
+
+        // A deeper zone of the set holds the target, so the set reads, and the zone alone does
+        // not.
+        let home = compiled(
+            "@ IN MX 10 host.iot.home.arpa.\nhost.iot IN CNAME nas\n",
+            Vec::new(),
+        )
+        .expect("home");
+        assert!(home.check_targets().is_err());
+        let iot = Zone::read(
+            id("iot"),
+            name("iot.home.arpa"),
+            "$TTL 300\n@ IN SOA ns admin ( 1 3600 600 604800 300 )\n@ IN NS ns.example.org.\n\
+             host IN A 192.168.1.20\n",
+        )
+        .expect("a deeper zone");
+        assert!(Zones::new(vec![home, iot], Served::Upstream).is_ok());
+
+        // A record whose owner a deeper zone of the set answers for is never served, so its target
+        // is not checked.
+        let home = compiled("x.iot IN MX 10 files\n", Vec::new()).expect("home");
+        assert!(home.check_targets().is_err());
+        let iot = Zone::read(
+            id("iot"),
+            name("iot.home.arpa"),
+            "$TTL 300\n@ IN SOA ns admin ( 1 3600 600 604800 300 )\n@ IN NS ns.example.org.\n\
+             x IN MX 10 mx.example.org.\n",
+        )
+        .expect("a deeper zone");
+        assert!(Zones::new(vec![home, iot], Served::Upstream).is_ok());
+
+        // A built-in zone that an operator's zone above it shadows is not checked: its own NS
+        // target would read the operator's alias.
+        let reverse = Zone::read(
+            id("in-addr"),
+            name("in-addr.arpa"),
+            "$TTL 300\n@ IN SOA ns.home.arpa. admin.home.arpa. ( 1 3600 600 604800 300 )\n\
+             @ IN NS ns.home.arpa.\n10 IN CNAME ns.home.arpa.\n",
+        )
+        .expect("an operator's zone above a built-in one");
+        assert!(Zones::new(vec![reverse], Served::Locally).is_ok());
+    }
+
+    /// An NS, MX, SRV or PTR target below a DNAME owner is refused (RFC 6672 section 5.1). The
+    /// owner itself is no alias, so a target at the owner reads.
+    #[test]
+    fn a_target_below_a_dname_owner_is_refused() {
+        let dname = || record("old.home.arpa", RecordType::DNAME, "home.example.");
+        for (lines, rtype) in [
+            ("@ IN MX 10 mail.old\n", RecordType::MX),
+            ("_sip._udp IN SRV 0 5 5060 sip.old\n", RecordType::SRV),
+            ("sub IN NS ns.old\n", RecordType::NS),
+            ("p IN PTR host.old\n", RecordType::PTR),
+        ] {
+            let refused = refused_alone_and_in_the_set(lines, vec![dname()]);
+            assert!(
+                matches!(&refused, ZoneError::TargetBelowDname { rtype: found, dname, .. }
+                    if *found == rtype && *dname == name("old.home.arpa")),
+                "{lines}: {refused}"
+            );
+        }
+        let zone = compiled("@ IN MX 10 old\n", vec![dname()]).expect("a target at the owner");
+        assert!(zone.check_targets().is_ok());
+        assert!(Zones::new(vec![zone], Served::Upstream).is_ok());
+
+        // Below a DNAME of another zone of the set.
+        let home = compiled("@ IN MX 10 mail.old.example.test.\n", Vec::new()).expect("home");
+        let other = Zone::read(
+            id("example-test"),
+            name("example.test"),
+            "$TTL 300\n@ IN SOA ns admin ( 1 3600 600 604800 300 )\n@ IN NS ns.example.org.\n\
+             old IN DNAME example.org.\n",
+        )
+        .expect("a zone with a DNAME");
+        assert!(matches!(
+            Zones::new(vec![home, other], Served::Upstream),
+            Err(ZoneError::TargetBelowDname { .. })
+        ));
+    }
+
+    /// A record in AliasMode is the one record of its SVCB or HTTPS set, and a CNAME is the one
+    /// record of its name, so neither stands beside another (RFC 9460 section 2.4.2).
+    #[test]
+    fn a_record_in_alias_mode_stands_alone_in_its_set() {
+        for lines in [
+            "www IN HTTPS 0 cdn.example.net.\nwww IN HTTPS 1 . alpn=h2\n",
+            "www IN HTTPS 0 cdn.example.net.\nwww IN HTTPS 0 cdn.example.org.\n",
+            "_x IN SVCB 0 a.example.net.\n_x IN SVCB 1 b.example.net.\n",
+        ] {
+            assert!(
+                matches!(
+                    compiled(lines, Vec::new()),
+                    Err(ZoneError::AliasModeBeside { .. })
+                ),
+                "{lines}"
+            );
+        }
+        assert!(matches!(
+            compiled(
+                "www IN CNAME nas\nwww IN HTTPS 0 cdn.example.net.\n",
+                Vec::new()
+            ),
+            Err(ZoneError::DataAtAlias { .. })
+        ));
+        // AliasMode beside other types, and ServiceMode records together, are fine.
+        assert!(
+            compiled(
+                "@ IN HTTPS 0 cdn.example.net.\nsvc IN HTTPS 1 . alpn=h2\nsvc IN HTTPS 2 . alpn=h3\n",
+                Vec::new()
+            )
+            .is_ok()
+        );
     }
 
     /// One zone cannot see that another has a DNAME above its apex, so the set checks it.
