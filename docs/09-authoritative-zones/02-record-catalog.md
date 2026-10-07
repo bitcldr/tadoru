@@ -424,8 +424,13 @@ ServiceMode leads to the addresses of its target, or of its owner for a target o
       `x509-parser`, and hashes with ring. The line is the `Display` of the TLSA record. A fixed
       certificate in `tadoru/tests/fixtures/tlsa/` gives the hash that the `openssl` pipeline
       gives, for SHA-256 of the key and of the certificate, and for SHA-512 of the key.
-- [ ] The fuzz target `rdata_parse` reads every new type, and a new target `rdata_text` holds
-      `from_text` to a round trip through the wire form.
+- [x] The fuzz target `rdata_parse` reads every new type, and a new target `rdata_text` holds
+      `from_text` to a round trip through the wire form. `SAMPLES` in the tests of `text.rs` holds
+      one record of each type a zone holds, and `TADORU_WRITE_FUZZ_SEEDS=1 cargo test -p dns-proto
+      seeds` writes the seeds of both targets from it. `rdata_text` cuts the input into words as the
+      tokenizer of `zone` does, paired words included, and passes over text that the tokenizer
+      refuses. It holds what reads to the wire round trip and to the text round trip, by bytes,
+      where the type has a text form. Both targets run in CI and in the nightly fuzz.
 - [ ] `manual/zones.md`: the types and the generic form, held by its test to the two lists.
 - [ ] `docs/00-project/03-rfc-index.md`:
       RFC 9460.
