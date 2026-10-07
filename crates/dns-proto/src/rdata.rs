@@ -18,7 +18,7 @@ use core::ops::Range;
 use std::borrow::Cow;
 use std::net::{Ipv4Addr, Ipv6Addr};
 
-use crate::catalog::{Apl, AplItem, Caa, Dhcid, Hinfo, Naptr, Rp, Tlsa};
+use crate::catalog::{Apl, AplItem, Caa, Dhcid, Hinfo, Naptr, Rp, Sshfp, Tlsa};
 use crate::compress::NameOffsets;
 use crate::dnssec::{Algorithm, DigestType, Dnskey, DnskeyFlags, Ds, Rrsig};
 use crate::name::label_kind;
@@ -100,6 +100,8 @@ pub enum RData<'a> {
     Caa(Caa<'a>),
     /// The certificate or the key of a TLS server, for DANE (RFC 6698).
     Tlsa(Tlsa<'a>),
+    /// The fingerprint of the host key of an SSH server (RFC 4255).
+    Sshfp(Sshfp<'a>),
     /// Any type we do not parse. OPT is *not* among them. It is refused at every
     /// construction point, because it is message metadata and not record data.
     /// `Message` routes it to `Edns` instead.
@@ -270,6 +272,7 @@ pub(crate) const fn is_typed(rtype: RecordType) -> bool {
             | RecordType::APL
             | RecordType::CAA
             | RecordType::TLSA
+            | RecordType::SSHFP
     ) || is_mail_name(rtype)
 }
 
@@ -451,6 +454,7 @@ impl fmt::Display for RData<'_> {
             Self::Caa(caa) if !caa.has_text_form() => write_generic(f, self),
             Self::Caa(caa) => write!(f, "{caa}"),
             Self::Tlsa(tlsa) => write!(f, "{tlsa}"),
+            Self::Sshfp(sshfp) => write!(f, "{sshfp}"),
             Self::Unknown(unknown) => write_hex_generic(f, unknown.data()),
         }
     }
@@ -705,6 +709,12 @@ impl<'a> RData<'a> {
                 let [usage, selector, matching] = reader.array::<3>()?;
                 Self::Tlsa(Tlsa::new(usage, selector, matching, reader.rest()))
             }
+            // Two numbers and the fingerprint, which fills the rest (RFC 4255 section 3.1). Any
+            // numbers read, and the length that a fingerprint type makes is the zone's to hold.
+            RecordType::SSHFP => {
+                let [algorithm, fingerprint_type] = reader.array::<2>()?;
+                Self::Sshfp(Sshfp::new(algorithm, fingerprint_type, reader.rest()))
+            }
             // The flags, a tag after its length byte, and the value, which fills the rest (RFC
             // 8659 section 4.1). The rules on the tag and the value are the zone's to hold.
             RecordType::CAA => {
@@ -814,6 +824,7 @@ impl<'a> RData<'a> {
             Self::Apl(apl) => apl.len(),
             Self::Caa(caa) => caa.tag().len() + caa.value().len(),
             Self::Tlsa(tlsa) => tlsa.data().len(),
+            Self::Sshfp(sshfp) => sshfp.fingerprint().len(),
             Self::Naptr(naptr) => {
                 naptr.flags().len()
                     + naptr.services().len()
@@ -874,6 +885,7 @@ impl<'a> RData<'a> {
             Self::Apl(apl) => RData::Apl(apl),
             Self::Caa(caa) => RData::Caa(caa.into_owned()),
             Self::Tlsa(tlsa) => RData::Tlsa(tlsa.into_owned()),
+            Self::Sshfp(sshfp) => RData::Sshfp(sshfp.into_owned()),
             Self::Unknown(unknown) => RData::Unknown(unknown.into_owned()),
         }
     }
@@ -906,6 +918,7 @@ impl<'a> RData<'a> {
             Self::Apl(_) => RecordType::APL,
             Self::Caa(_) => RecordType::CAA,
             Self::Tlsa(_) => RecordType::TLSA,
+            Self::Sshfp(_) => RecordType::SSHFP,
             Self::Unknown(unknown) => unknown.record_type(),
         }
     }
@@ -997,6 +1010,7 @@ impl<'a> RData<'a> {
             Self::Apl(apl) => apl.write(out),
             Self::Caa(caa) => caa.write(out),
             Self::Tlsa(tlsa) => tlsa.write(out),
+            Self::Sshfp(sshfp) => sshfp.write(out),
             Self::Unknown(unknown) => out.extend_from_slice(unknown.data()),
         }
     }
@@ -2240,12 +2254,13 @@ mod tests {
             RData::Apl(_) => 22,
             RData::Caa(_) => 23,
             RData::Tlsa(_) => 24,
-            RData::Unknown(_) => 25,
+            RData::Sshfp(_) => 25,
+            RData::Unknown(_) => 26,
         }
     }
 
     /// How many variants `variant` names.
-    const VARIANTS: usize = 26;
+    const VARIANTS: usize = 27;
 
     /// Each typed payload writes its master file form, and a type this crate does not parse
     /// writes the generic form of RFC 3597 section 5. Every variant of `RData` has a case, which
@@ -2365,6 +2380,10 @@ mod tests {
             (
                 RData::Tlsa(Tlsa::new(3, 1, 1, vec![0xAB; 32])),
                 "3 1 1 ABABABABABABABABABABABABABABABABABABABABABABABABABABABABABABABAB",
+            ),
+            (
+                RData::Sshfp(Sshfp::new(4, 2, vec![0x0F; 32])),
+                "4 2 0F0F0F0F0F0F0F0F0F0F0F0F0F0F0F0F0F0F0F0F0F0F0F0F0F0F0F0F0F0F0F0F",
             ),
             // A tag that the text form cannot hold, so the generic form.
             (

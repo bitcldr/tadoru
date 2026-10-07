@@ -93,8 +93,10 @@ the two new numbers and marks the old ones as replaced.
   matching type of 1 needs 32 octets of data, 2 needs 64, and 0 needs at least one. A matching type
   of 255, or one with no assignment, takes data of any length.
 - **SSHFP.** An algorithm (1 RSA, 2 DSA, 3 ECDSA, 4 Ed25519, 6 Ed448), a fingerprint type (1 SHA-1,
-  2 SHA-256) and the fingerprint in hex. The length must match the type: 20 octets for SHA-1 and 32 for
-  SHA-256.
+  2 SHA-256) and the fingerprint in hex. Each number reads with any value, for the reason that TLSA
+  gives: a client passes over a record for a key or a hash that it does not hold (RFC 4255 section
+  2.1). The length must match the type: 20 octets for SHA-1 and 32 for SHA-256. Another fingerprint
+  type takes a fingerprint of any length.
 - **SVCB and HTTPS.** The rules of RFC 9460 sections 2.2 and 8: the keys in strictly rising order on
   the wire, no key twice, every key that `mandatory` names present, and `mandatory` never naming
   itself. `no-default-alpn` needs `alpn`. A record with priority 0 is in AliasMode. Section 2.4.2
@@ -296,7 +298,14 @@ dropped the same way.
       reads. The shared check refuses a full certificate or key with no data, and a SHA-256 or
       SHA-512 hash of another length. RFC 7218 reads `done`. RFC 6698 reads `partial`: this server
       holds and serves TLSA records, and the client side of DANE is not its job.
-- [ ] SSHFP, with the length of each fingerprint type.
+- [x] SSHFP, with the length of each fingerprint type. `Sshfp` in `catalog.rs`. The reader takes
+      two numbers and the fingerprint in any number of words, and the writer writes the fingerprint
+      in upper-case hex. Any value of the two numbers reads. The shared check refuses a SHA-1
+      fingerprint that is not 20 octets and a SHA-256 fingerprint that is not 32. RFC 7479 reads
+      `done`. RFC 4255 reads `partial`: this server holds and serves SSHFP records, and the check
+      of a host key is the job of the SSH client. RFC 6594 reads `partial` for the same reason:
+      section 4.1 tells the client to prefer SHA-256. RFC 8709 reads `partial`: an SSHFP record of
+      an Ed448 key, algorithm 6, reads, and the key formats of SSH are not the job of a DNS server.
 - [ ] The wire readers check the wire alone, and a record from upstream that does not read as its
       type stays opaque. A test sends an upstream reply with a malformed HTTPS record and gets the
       rest of the answer.
@@ -317,7 +326,7 @@ dropped the same way.
       `from_text` to a round trip through the wire form.
 - [ ] `manual/zones.md`: the types and the generic form, held by its test to the two lists.
 - [ ] `docs/00-project/03-rfc-index.md`:
-      RFC 4255, RFC 6594, RFC 7479, RFC 7553, RFC 8709 and RFC 9460.
+      RFC 7553 and RFC 9460.
       `manual/rfcs.md` gets the same change for the operator.
 
 ## Testing

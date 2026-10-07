@@ -123,6 +123,10 @@ Names that need special handling, and zones that the server holds.
 | [RFC 8659](https://datatracker.ietf.org/doc/html/rfc8659) | Defines the CAA record, the certificate authorities that may issue for a name. | Done    |
 | [RFC 6698](https://datatracker.ietf.org/doc/html/rfc6698) | Defines the TLSA record, the certificate or key of a TLS server. The server holds and serves it, and does not check it. | Partial |
 | [RFC 7218](https://datatracker.ietf.org/doc/html/rfc7218) | Gives names to the numbers of a TLSA record, such as `DANE-EE`.          | Done    |
+| [RFC 4255](https://datatracker.ietf.org/doc/html/rfc4255) | Defines the SSHFP record, the fingerprint of the key of an SSH server. The server holds and serves it, and does not check it. | Partial |
+| [RFC 6594](https://datatracker.ietf.org/doc/html/rfc6594) | Adds the SHA-256 fingerprint and the ECDSA key to SSHFP. The server holds both, and the choice of a fingerprint is the job of the SSH client. | Partial |
+| [RFC 7479](https://datatracker.ietf.org/doc/html/rfc7479) | Adds the Ed25519 key to SSHFP.                                           | Done    |
+| [RFC 8709](https://datatracker.ietf.org/doc/html/rfc8709) | Defines the Ed25519 and Ed448 keys of SSH. The server holds an SSHFP record of either key, and the key formats are the job of SSH. | Partial |
 | [RFC 4701](https://datatracker.ietf.org/doc/html/rfc4701) | Defines the DHCID record, which a DHCP server keeps beside a name it set. | Partial |
 | [RFC 7505](https://datatracker.ietf.org/doc/html/rfc7505) | Defines the null MX, which says that a name takes no mail.               | Done    |
 | [RFC 6303](https://datatracker.ietf.org/doc/html/rfc6303) | Lists the zones that a server answers itself for private address ranges. | Partial |
