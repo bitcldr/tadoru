@@ -17,11 +17,12 @@ use std::collections::hash_map::Entry;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use tokio::task::{AbortHandle, Id, JoinSet};
+use tokio::task::{AbortHandle, Id, JoinError, JoinSet};
 
-use dns_proto::{RData, Rcode, Record, RecordType, Ttl};
-use pipeline::flattened::{FlatSet, OwnerKey, chain, lifetime_of, on_chain};
-use pipeline::{DnsService, Lookup};
+use dns_proto::{Name, RData, Rcode, Record, RecordType, Ttl};
+use metrics::{counter, gauge};
+use pipeline::flattened::{FlatSet, OwnerKey, State, chain, lifetime_of, on_chain};
+use pipeline::{DnsService, Lookup, telemetry};
 use zone::AnameOwner;
 
 /// The shortest wait after a lookup that read a set, as after a set of lifetime zero.
@@ -43,6 +44,10 @@ const FIRST_SKIP_WAIT: Duration = Duration::from_secs(1);
 /// The longest wait after a skipped lookup.
 const LONGEST_SKIP_WAIT: Duration = Duration::from_secs(30);
 
+/// How often the task samples the state of the sets into `dns_aname_sets`, as the binary samples
+/// the size of the cache.
+const REPORT_EVERY: Duration = Duration::from_secs(10);
+
 /// How many lookups the task keeps in flight at once, each for one owner. A lookup that asks
 /// outside also takes a place of the background budget, so this bounds the tasks, not the load.
 const IN_FLIGHT: usize = 16;
@@ -53,6 +58,7 @@ pub(crate) fn watch(service: DnsService, live: Arc<config::Live>) {
     let mut revisions = live.changed();
     tokio::spawn(async move {
         let mut task = Task::default();
+        let mut report = tokio::time::interval(REPORT_EVERY);
         loop {
             task.follow(&service, Instant::now());
             task.start_due(&service, Instant::now());
@@ -68,22 +74,13 @@ pub(crate) fn watch(service: DnsService, live: Arc<config::Live>) {
             tokio::select! {
                 () = slept => {}
                 Some(joined) = task.running.join_next_with_id(), if !task.running.is_empty() => {
-                    let (id, outcome) = match joined {
-                        Ok(ended) => ended,
-                        // A lookup that a revision ended, and that `follow` forgot already.
-                        Err(error) if error.is_cancelled() => continue,
-                        // A lookup that panicked is a bug. Its owner counts it as a failed lookup,
-                        // so it keeps its set as stale and tries again after its wait.
-                        Err(error) => {
-                            tracing::error!(%error, "a lookup of the flattening task failed");
-                            (error.id(), Outcome::Failed)
-                        }
-                    };
-                    // A revision that came while the lookup ran ends it here, before it writes.
+                    task.joined(&service, joined);
+                }
+                // The owners of the revision in force, also where the tick wins over the signal of
+                // a new revision.
+                _ = report.tick() => {
                     task.follow(&service, Instant::now());
-                    if let Some((started, _)) = task.lookups.remove(&id) {
-                        task.finish(&service, &started, outcome, Instant::now());
-                    }
+                    task.report(&service, Instant::now());
                 }
                 changed = revisions.changed() => {
                     if changed.is_err() {
@@ -103,8 +100,9 @@ struct Task {
     revision: Option<u64>,
     owners: HashMap<OwnerKey, Owner>,
     running: JoinSet<Outcome>,
-    /// The owner of each running lookup, the revision it started from, and the handle that ends it.
-    /// A lookup that a revision ended is no longer here.
+    /// The owner of each lookup, the revision it started from, and the handle that ends it, until
+    /// the lookup is joined. A lookup that a revision ended stays here until then, so a panic still
+    /// names its owner, and it no longer counts as running.
     lookups: HashMap<Id, (Started, AbortHandle)>,
 }
 
@@ -131,13 +129,9 @@ impl Task {
         }
         let (revision, current) = service.aname_owners();
         self.revision = Some(revision);
-        for (started, handle) in self.lookups.values() {
+        for (_, handle) in self.lookups.values() {
             handle.abort();
-            if let Some(owner) = self.owners.get_mut(&started.key) {
-                owner.due = now;
-            }
         }
-        self.lookups.clear();
         let flattened = service.flattened();
         let current: HashMap<OwnerKey, AnameOwner> = current
             .into_iter()
@@ -164,11 +158,23 @@ impl Task {
         }
     }
 
-    /// Whether a lookup of `key` runs now.
-    fn runs(&self, key: &OwnerKey) -> bool {
+    /// The lookups that started from the owners of the revision that the task follows. A lookup
+    /// of an older revision was ended, and only waits to be joined.
+    fn running(&self) -> impl Iterator<Item = &Started> {
         self.lookups
             .values()
-            .any(|(started, _)| started.key == *key)
+            .map(|(started, _)| started)
+            .filter(|started| Some(started.revision) == self.revision)
+    }
+
+    /// Whether a lookup of `key` runs now.
+    fn runs(&self, key: &OwnerKey) -> bool {
+        self.running().any(|started| started.key == *key)
+    }
+
+    /// How many lookups run now.
+    fn in_flight(&self) -> usize {
+        self.running().count()
     }
 
     /// Start the lookup of each owner that is due and does not run, the earliest first, while fewer
@@ -185,7 +191,7 @@ impl Task {
             .collect();
         due.sort_by_key(|(due, _)| *due);
         for (_, key) in due {
-            if self.lookups.len() >= IN_FLIGHT {
+            if self.in_flight() >= IN_FLIGHT {
                 return;
             }
             let Some(owner) = self.owners.get(&key) else {
@@ -205,7 +211,7 @@ impl Task {
     /// [`IN_FLIGHT`] lookups in flight, never: a due owner then waits for a lookup to end rather
     /// than for its time, which has passed, or the loop would turn without rest.
     fn next_wake(&self) -> Option<Instant> {
-        if self.lookups.len() >= IN_FLIGHT {
+        if self.in_flight() >= IN_FLIGHT {
             return None;
         }
         self.owners
@@ -215,9 +221,65 @@ impl Task {
             .min()
     }
 
+    /// Set `dns_aname_sets`: the owners of the revision that the task follows, by the state of
+    /// their set at `now`. A set past its stale limit answers nothing, so it counts as missing.
+    fn report(&self, service: &DnsService, now: Instant) {
+        let (mut fresh, mut stale, mut missing) = (0_u32, 0_u32, 0_u32);
+        for key in self.owners.keys() {
+            match service
+                .flattened()
+                .get(key)
+                .and_then(|set| set.state_at(now))
+            {
+                Some(State::Fresh) => fresh += 1,
+                Some(State::Stale) => stale += 1,
+                None => missing += 1,
+            }
+        }
+        for (state, count) in [
+            (Some(State::Fresh), fresh),
+            (Some(State::Stale), stale),
+            (None, missing),
+        ] {
+            let state = State::label(state);
+            gauge!(telemetry::ANAME_SETS, "state" => state).set(f64::from(count));
+        }
+    }
+
+    /// Take a lookup that the set of running lookups gave back: settle it, and forget it in any
+    /// case. A lookup that a revision ended leaves nothing to settle.
+    ///
+    /// A lookup that panicked is a bug, so each one logs an error with its owner, also one that a
+    /// revision ended. Its owner counts it as a failed lookup, so it keeps its set as stale and
+    /// tries again after its wait. A revision that came while the lookup ran ends it here, before
+    /// it writes.
+    fn joined(&mut self, service: &DnsService, joined: Result<(Id, Outcome), JoinError>) {
+        let (id, outcome) = match joined {
+            Ok(ended) => ended,
+            Err(error) if error.is_cancelled() => {
+                self.lookups.remove(&error.id());
+                return;
+            }
+            Err(error) => {
+                let owner = self
+                    .lookups
+                    .get(&error.id())
+                    .map(|(started, _)| started.key.to_string())
+                    .unwrap_or_default();
+                tracing::error!(%error, %owner, "a lookup of the flattening task panicked");
+                (error.id(), Outcome::Failed(Failure::Panicked))
+            }
+        };
+        self.follow(service, Instant::now());
+        if let Some((started, _)) = self.lookups.remove(&id) {
+            self.finish(service, &started, outcome, Instant::now());
+        }
+    }
+
     /// Settle a lookup that ended with `outcome`. A lookup that started from the owners of an
-    /// older revision writes nothing. `follow` ends each such lookup and forgets it, so this check
-    /// holds the rule where a caller settles a lookup that `follow` did not see.
+    /// older revision writes nothing. `follow` ends each such lookup, and it stays in the map of
+    /// lookups until it is joined, so this check holds the rule for one that ended before the
+    /// abort reached it.
     fn finish(&mut self, service: &DnsService, started: &Started, outcome: Outcome, now: Instant) {
         if self.revision != Some(started.revision) {
             return;
@@ -238,6 +300,9 @@ struct Owner {
     due: Instant,
     /// How many lookups in a row failed.
     failures: u32,
+    /// Whether the failures in a row logged their warning. A panic logs an error of its own, so
+    /// the first failure of a target after it still warns.
+    warned: bool,
     /// How many lookups in a row were skipped.
     skips: u32,
 }
@@ -249,12 +314,21 @@ impl Owner {
             aname,
             due: now,
             failures: 0,
+            warned: false,
             skips: 0,
         }
     }
 
-    /// Write what one lookup of `revision` found, and set the time of the next one. `Flattened`
-    /// refuses the write where a reload handed over another revision since.
+    /// Write what one lookup of `revision` found, count it, and set the time of the next one.
+    ///
+    /// A lookup of a revision other than the one that the last reload handed over counts nothing
+    /// and writes nothing, as a lookup that a revision ended. `Flattened` would refuse its set, and
+    /// its lifetime or its failure says nothing of the new revision, so the next lookup is due at
+    /// once. The task follows the new revision first.
+    ///
+    /// The first failed lookup of a streak logs a warning, and the first lookup that reads a set
+    /// after one logs that the owner recovered. A revision looks every owner up again at once, so a
+    /// line per failed lookup would log every broken owner at each edit.
     fn settle(
         &mut self,
         service: &DnsService,
@@ -266,34 +340,50 @@ impl Owner {
         let flattened = service.flattened();
         match outcome {
             Outcome::Read { set, read_at } => {
-                self.failures = 0;
-                self.skips = 0;
                 // From the read, as the lifetime of the set counts. A lookup that ends later than
                 // that starts the next one at once.
                 let left = set.expires().saturating_duration_since(read_at);
                 let due = (read_at + wait_after_read(left)).max(now);
-                // The owner left the map, or a reload handed over another revision, while the
-                // lookup ran: the set stays out. Its lifetime then says nothing of the set in the
-                // map, so the next lookup is due at once. The task follows the new revision first.
-                self.due = if flattened.insert(key, revision, set) {
-                    due
-                } else {
-                    now
-                };
+                // The owner left the map, or a reload handed over another revision: the set stays
+                // out and counts nothing.
+                if !flattened.insert(key, revision, set) {
+                    self.due = now;
+                    return;
+                }
+                counter!(telemetry::ANAME_REFRESHES, "result" => "ok").increment(1);
+                if self.failures > 0 {
+                    tracing::info!(
+                        owner = %self.aname.name(),
+                        failed = self.failures,
+                        "the lookups of an ANAME owner read its targets again"
+                    );
+                }
+                self.failures = 0;
+                self.warned = false;
+                self.skips = 0;
+                self.due = due;
             }
-            Outcome::Failed => {
+            Outcome::Failed(failure) => {
+                // The map marks the set failed, or refuses the failure as it refuses a set.
+                if !flattened.fail(key, revision, now) {
+                    self.due = now;
+                    return;
+                }
+                counter!(telemetry::ANAME_REFRESHES, "result" => "failed").increment(1);
+                if !self.warned {
+                    self.warned = failure.warn(self.aname.name());
+                }
                 self.failures = self.failures.saturating_add(1);
                 self.skips = 0;
                 self.due = now + wait_after_failure(self.failures);
-                // The set in the map. A set past its stale limit answers nothing, failed or not.
-                if let Some(set) = flattened.get(key)
-                    && !set.failed()
-                    && now < set.stale_until()
-                {
-                    flattened.insert(key, revision, FlatSet::clone(&set).with_failed(true));
-                }
             }
             Outcome::Skipped => {
+                // Nothing to write, so the check of the revision stands alone.
+                if flattened.revision() != revision {
+                    self.due = now;
+                    return;
+                }
+                counter!(telemetry::ANAME_REFRESHES, "result" => "skipped").increment(1);
                 self.skips = self.skips.saturating_add(1);
                 self.due = now + wait_after_skip(self.skips);
             }
@@ -309,9 +399,48 @@ enum Outcome {
     Read { set: FlatSet, read_at: Instant },
     /// A target failed. A partial set would hide the failure of the rest, so the whole lookup
     /// fails.
-    Failed,
-    /// The server had no place for background work, so the lookup asked nothing.
+    Failed(Failure),
+    /// One of the questions found no place for background work or a full table of questions in
+    /// flight, so the lookup stopped there and read no set.
     Skipped,
+}
+
+/// Why a lookup failed, for the warning that the first failure of a streak logs.
+#[derive(Debug)]
+enum Failure {
+    /// A target answered with a code other than NOERROR: one that does not exist, or one that
+    /// failed to resolve.
+    Answered {
+        target: Name<'static>,
+        qtype: RecordType,
+        rcode: Rcode,
+    },
+    /// The lookup panicked, which is a bug. The task logs each panic as an error with its owner
+    /// when the lookup ends, so the warning of a streak adds nothing.
+    Panicked,
+}
+
+impl Failure {
+    /// Log that the lookups of `owner` started to fail, and why, and say whether it logged.
+    fn warn(&self, owner: &Name<'static>) -> bool {
+        match self {
+            Self::Answered {
+                target,
+                qtype,
+                rcode,
+            } => {
+                tracing::warn!(
+                    %owner,
+                    %target,
+                    %qtype,
+                    reason = %rcode,
+                    "the lookup of an ANAME target failed"
+                );
+                true
+            }
+            Self::Panicked => false,
+        }
+    }
 }
 
 /// Look up A and AAAA of every target of `aname`, one after another, and join the answers into one
@@ -337,14 +466,11 @@ async fn flatten(service: &DnsService, aname: &AnameOwner) -> Outcome {
             let (answers, authorities) = match service.flatten_lookup(target, qtype).await {
                 Lookup::Skipped => return Outcome::Skipped,
                 Lookup::Answered { rcode, .. } if rcode != Rcode::NOERROR => {
-                    tracing::debug!(
-                        owner = %aname.name(),
-                        %target,
-                        %qtype,
-                        %rcode,
-                        "the lookup of an ANAME target failed"
-                    );
-                    return Outcome::Failed;
+                    return Outcome::Failed(Failure::Answered {
+                        target: target.clone(),
+                        qtype,
+                        rcode,
+                    });
                 }
                 Lookup::Answered {
                     answers,
@@ -415,7 +541,7 @@ fn wait_after_skip(skips: u32) -> Duration {
 mod tests {
     use std::net::{Ipv4Addr, Ipv6Addr, SocketAddr};
 
-    use dns_proto::{Class, Message, Name, Opcode, Question};
+    use dns_proto::{Class, Message, Opcode, Question};
     use pipeline::{QueryContext, Relays, Response, Settings, Transport};
 
     use super::*;
@@ -492,6 +618,55 @@ mod tests {
     fn counts_down(ttl: u32, seconds: u32, before: Instant) -> bool {
         let passed = u32::try_from(before.elapsed().as_secs()).unwrap_or(u32::MAX);
         ttl <= seconds && ttl.saturating_add(passed).saturating_add(1) >= seconds
+    }
+
+    /// Somewhere to keep what was logged, so the test can read it.
+    #[derive(Clone, Default)]
+    struct Kept(Arc<std::sync::Mutex<Vec<u8>>>);
+
+    impl std::io::Write for Kept {
+        fn write(&mut self, buffer: &[u8]) -> std::io::Result<usize> {
+            self.0
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .extend_from_slice(buffer);
+            Ok(buffer.len())
+        }
+
+        fn flush(&mut self) -> std::io::Result<()> {
+            Ok(())
+        }
+    }
+
+    impl<'a> tracing_subscriber::fmt::MakeWriter<'a> for Kept {
+        type Writer = Self;
+
+        fn make_writer(&'a self) -> Self::Writer {
+            self.clone()
+        }
+    }
+
+    impl Kept {
+        /// What was logged so far.
+        fn text(&self) -> String {
+            String::from_utf8_lossy(
+                &self
+                    .0
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner)
+                    .clone(),
+            )
+            .into_owned()
+        }
+
+        /// A subscriber that writes here, from `level` up, with no colors.
+        fn subscriber(&self, level: tracing::Level) -> impl tracing::Subscriber + use<> {
+            tracing_subscriber::fmt()
+                .with_writer(self.clone())
+                .with_ansi(false)
+                .with_max_level(level)
+                .finish()
+        }
     }
 
     fn key(owner: &str) -> OwnerKey {
@@ -638,7 +813,7 @@ mod tests {
             &service,
             &key,
             service.revision(),
-            Outcome::Failed,
+            Outcome::Failed(Failure::Panicked),
             failed_at,
         );
         assert_eq!(owner.failures, 1);
@@ -662,7 +837,7 @@ mod tests {
             &service,
             &key,
             service.revision(),
-            Outcome::Failed,
+            Outcome::Failed(Failure::Panicked),
             old.stale_until(),
         );
         assert_eq!(service.flattened().get(&key).as_deref(), Some(&old));
@@ -674,7 +849,7 @@ mod tests {
             &service,
             &key,
             service.revision(),
-            Outcome::Failed,
+            Outcome::Failed(Failure::Panicked),
             Instant::now(),
         );
         assert_eq!(service.flattened().get(&key), None);
@@ -742,11 +917,19 @@ mod tests {
         revise(&service, first + 1, lines, 30);
         let now = Instant::now();
         task.follow(&service, now);
-        assert!(task.lookups.is_empty());
+        assert_eq!(task.in_flight(), 0);
+        assert!(!task.runs(&key("example.test")));
+        // An ended lookup keeps its owner until it is joined, so a panic can still name it, and
+        // the join of the loop forgets it.
+        assert_eq!(task.lookups.len(), 2);
         for _ in 0..2 {
-            let ended = task.running.join_next().await.unwrap().unwrap_err();
+            let joined = task.running.join_next_with_id().await.unwrap();
+            let ended = joined.as_ref().unwrap_err();
             assert!(ended.is_cancelled());
+            assert!(task.lookups.contains_key(&ended.id()));
+            task.joined(&service, joined);
         }
+        assert!(task.lookups.is_empty());
         assert_eq!(task.owners[&key("example.test")].due, now);
         assert_eq!(task.owners[&key("www.example.test")].due, now);
 
@@ -983,6 +1166,202 @@ other IN A 192.0.2.20
             Ipv4Addr::new(192, 0, 2, 20),
         )
         .await;
+    }
+
+    /// Each lookup counts once in `dns_aname_refreshes_total`, by its result.
+    ///
+    /// A plain test rather than `#[tokio::test]`, because the recorder is installed for this
+    /// thread.
+    #[test]
+    fn each_lookup_counts_by_its_result() {
+        let recorder = metrics_exporter_prometheus::PrometheusBuilder::new().build_recorder();
+        let handle = recorder.handle();
+        let service = serving("@ IN ANAME host.example.test.\nhost IN A 192.0.2.10\n", 30);
+        let key = key("example.test");
+        service.flattened().add(key.clone());
+        let now = Instant::now();
+        let mut owner = Owner::new(service.aname_owners().1[0].1.clone(), now);
+        let read = || Outcome::Read {
+            set: FlatSet::read(Vec::new(), Vec::new(), now, Ttl::new(30).unwrap()),
+            read_at: now,
+        };
+        metrics::with_local_recorder(&recorder, || {
+            let revision = service.revision();
+            owner.settle(&service, &key, revision, read(), now);
+            owner.settle(&service, &key, revision, read(), now);
+            owner.settle(
+                &service,
+                &key,
+                revision,
+                Outcome::Failed(Failure::Panicked),
+                now,
+            );
+            owner.settle(&service, &key, revision, Outcome::Skipped, now);
+        });
+        let text = handle.render();
+        for line in [
+            r#"dns_aname_refreshes_total{result="ok"} 2"#,
+            r#"dns_aname_refreshes_total{result="failed"} 1"#,
+            r#"dns_aname_refreshes_total{result="skipped"} 1"#,
+        ] {
+            assert!(text.contains(line), "{line} in {text}");
+        }
+    }
+
+    /// The first failed lookup of a streak logs one warning, with the owner, the target and the
+    /// reason, and the next failures log nothing. The first lookup that reads a set again logs one
+    /// line that the owner recovered.
+    #[test]
+    fn a_streak_of_failed_lookups_logs_once_and_its_end_once() {
+        let service = serving("@ IN ANAME none.example.test.\n", 30);
+        let key = key("example.test");
+        service.flattened().add(key.clone());
+        let aname = service.aname_owners().1[0].1.clone();
+        let mut owner = Owner::new(aname.clone(), Instant::now());
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .expect("a runtime");
+        let kept = Kept::default();
+        let logged = || kept.text();
+        let subscriber = kept.subscriber(tracing::Level::INFO);
+        let revision = service.revision();
+        tracing::subscriber::with_default(subscriber, || {
+            for _ in 0..3 {
+                let outcome = runtime.block_on(flatten(&service, &aname));
+                assert!(matches!(outcome, Outcome::Failed(_)));
+                owner.settle(&service, &key, revision, outcome, Instant::now());
+            }
+            let text = logged();
+            assert_eq!(text.lines().count(), 1, "{text}");
+            for word in ["WARN", "example.test.", "none.example.test.", "NXDOMAIN"] {
+                assert!(text.contains(word), "{word} in {text}");
+            }
+            let read = Outcome::Read {
+                set: FlatSet::read(
+                    Vec::new(),
+                    Vec::new(),
+                    Instant::now(),
+                    Ttl::new(30).unwrap(),
+                ),
+                read_at: Instant::now(),
+            };
+            owner.settle(&service, &key, revision, read, Instant::now());
+        });
+        let text = logged();
+        assert_eq!(text.lines().count(), 2, "{text}");
+        let last = text.lines().last().unwrap_or_default();
+        assert!(last.contains("INFO") && last.contains("failed=3"), "{last}");
+    }
+
+    /// A panic logs an error of its own, so it does not stand for the warning of the streak: the
+    /// first failure of a target after it still warns.
+    #[test]
+    fn a_panic_leaves_the_warning_to_the_failure_of_a_target() {
+        let service = serving("@ IN ANAME host.example.test.\nhost IN A 192.0.2.10\n", 30);
+        let key = key("example.test");
+        service.flattened().add(key.clone());
+        let now = Instant::now();
+        let mut owner = Owner::new(service.aname_owners().1[0].1.clone(), now);
+        let revision = service.revision();
+        let kept = Kept::default();
+        tracing::subscriber::with_default(kept.subscriber(tracing::Level::WARN), || {
+            let panicked = Outcome::Failed(Failure::Panicked);
+            owner.settle(&service, &key, revision, panicked, now);
+            assert_eq!(
+                kept.text(),
+                "",
+                "a panic logs its error where it ends, not here"
+            );
+            let answered = Failure::Answered {
+                target: Name::from_text("host.example.test").unwrap(),
+                qtype: RecordType::A,
+                rcode: Rcode::SERVFAIL,
+            };
+            owner.settle(&service, &key, revision, Outcome::Failed(answered), now);
+        });
+        let text = kept.text();
+        assert_eq!(text.lines().count(), 1, "{text}");
+        for word in ["WARN", "host.example.test.", "SERVFAIL"] {
+            assert!(text.contains(word), "{word} in {text}");
+        }
+        assert_eq!(owner.failures, 2);
+    }
+
+    /// A lookup of a revision that the last reload did not hand over counts nothing, writes
+    /// nothing, and makes the next lookup due at once.
+    #[test]
+    fn a_lookup_of_another_revision_counts_nothing() {
+        let recorder = metrics_exporter_prometheus::PrometheusBuilder::new().build_recorder();
+        let handle = recorder.handle();
+        let service = serving("@ IN ANAME host.example.test.\nhost IN A 192.0.2.10\n", 30);
+        let key = key("example.test");
+        service.flattened().add(key.clone());
+        let now = Instant::now();
+        let mut owner = Owner::new(service.aname_owners().1[0].1.clone(), now);
+        owner.due = now + Duration::from_secs(60);
+        let other = service.revision() + 1;
+        metrics::with_local_recorder(&recorder, || {
+            owner.settle(
+                &service,
+                &key,
+                other,
+                Outcome::Failed(Failure::Panicked),
+                now,
+            );
+        });
+        assert_eq!(owner.due, now);
+        assert_eq!(owner.failures, 0);
+        assert!(!handle.render().contains("dns_aname_refreshes_total"));
+    }
+
+    /// `dns_aname_sets` counts the owners of the revision by the state of their set. A set past its
+    /// lifetime is fresh while its next lookup has time, and stale after a failed lookup. An owner
+    /// with no set, or with a set past its stale limit, is missing.
+    #[test]
+    fn the_sets_count_by_their_state() {
+        let recorder = metrics_exporter_prometheus::PrometheusBuilder::new().build_recorder();
+        let handle = recorder.handle();
+        let service = serving(
+            "@ IN ANAME host.example.test.\na IN ANAME host.example.test.\n\
+             b IN ANAME host.example.test.\nc IN ANAME host.example.test.\n\
+             host IN A 192.0.2.10\n",
+            30,
+        );
+        let now = Instant::now();
+        let mut task = Task::default();
+        task.follow(&service, now);
+        let revision = service.revision();
+        let set = FlatSet::read(Vec::new(), Vec::new(), now, Ttl::new(60).unwrap());
+        let flattened = service.flattened();
+        assert!(flattened.insert(&key("example.test"), revision, set.clone()));
+        assert!(flattened.insert(
+            &key("a.example.test"),
+            revision,
+            set.clone().with_failed(true)
+        ));
+        let dropped = FlatSet::new(Vec::new(), Vec::new(), now, now);
+        assert!(flattened.insert(&key("b.example.test"), revision, dropped));
+        metrics::with_local_recorder(&recorder, || {
+            task.report(&service, now + Duration::from_secs(61));
+        });
+        let text = handle.render();
+        for line in [
+            r#"dns_aname_sets{state="fresh"} 1"#,
+            r#"dns_aname_sets{state="stale"} 1"#,
+            r#"dns_aname_sets{state="missing"} 2"#,
+        ] {
+            assert!(text.contains(line), "{line} in {text}");
+        }
+        metrics::with_local_recorder(&recorder, || task.report(&service, now));
+        let text = handle.render();
+        for line in [
+            r#"dns_aname_sets{state="fresh"} 2"#,
+            r#"dns_aname_sets{state="stale"} 0"#,
+            r#"dns_aname_sets{state="missing"} 2"#,
+        ] {
+            assert!(text.contains(line), "{line} in {text}");
+        }
     }
 
     /// A set of 5 seconds is looked up again after 4.5 seconds, one of an hour or more after an
