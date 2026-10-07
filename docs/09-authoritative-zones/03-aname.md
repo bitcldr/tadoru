@@ -88,15 +88,19 @@ lifetime of that negative answer (RFC 2308 section 5). So an AAAA record added a
 within the negative lifetime, not at the next lookup of the A records. One set has one lifetime, whatever the
 number of targets (RFC 2181 section 5.2).
 
-The set is fresh until its lifetime ends. The lifetime of an answer is the time left until then, so
-no client holds the set past the lifetime of its sources. The task looks up again at nine tenths of
-the lifetime (below). A lookup that succeeds before the end replaces the set while it is still fresh,
-however long the lookup takes. So a set goes stale only where a lookup failed.
+The lifetime of an answer is the time left until the lifetime of the set ends, so no client holds
+the set past the lifetime of its sources. The task looks up again at nine tenths of
+the lifetime (below). A lookup that succeeds before the end replaces the set while it is still fresh.
+A set past its lifetime whose next lookup has not failed stays fresh for 30 more seconds, the time
+that lookup has to replace it, and answers with a lifetime of zero then. A set whose lookup failed is
+stale from the end of its lifetime. The clock alone decides, whether the lookup runs or
+not. A set that no new set replaced by then is stale, whatever its lookup does later. So a set goes stale where a lookup failed, or where no lookup succeeded within 30 seconds of
+the end of the lifetime.
 
-A set past its own lifetime and inside the stale limit answers with a lifetime of 30 seconds. That
-is the figure of [RFC 8767](https://datatracker.ietf.org/doc/html/rfc8767) section 4 for a stale
-answer. The lifetime never reaches past the stale limit: a query a few seconds before the limit gets
-those few seconds.
+A stale set answers with a lifetime of 30 seconds, inside the stale limit. The 30 seconds are the
+figure of [RFC 8767](https://datatracker.ietf.org/doc/html/rfc8767) section 4 for a stale answer.
+The lifetime never reaches past the stale limit: a query a few seconds before the limit gets those
+few seconds.
 
 ## Design
 
@@ -134,10 +138,14 @@ pub struct Flattened(ArcSwap<HashMap<OwnerKey, Arc<ArcSwapOption<FlatSet>>>>);
 pub struct FlatSet {
     a: Vec<Ipv4Addr>,
     aaaa: Vec<Ipv6Addr>,
-    /// When the set stops being fresh.
-    fresh_until: Instant,
+    /// When the lifetime of the set ends. An answer counts down to it, and a set past it that has
+    /// not failed answers with zero for 30 seconds.
+    expires: Instant,
     /// When the set is dropped.
     stale_until: Instant,
+    /// Whether a lookup after the one that made the set failed. A failed set is stale past its
+    /// lifetime, and so is one that no new set replaced within 30 seconds of it.
+    failed: bool,
 }
 ```
 
@@ -155,8 +163,23 @@ the map holds swaps that slot alone. The map is copied only where an owner comes
 the slot. A write never makes a slot. A lookup can end after its owner is gone, and its set then
 finds no slot, or a slot that nothing reads, so it cannot bring the owner back.
 
-A question with no fresh set answers SERVFAIL with Extended DNS Error 14. NODATA there would stay in
-the cache of a resolver after the set arrives.
+A question with no set within its stale limit answers SERVFAIL with Extended DNS Error 14. NODATA
+there would stay in the cache of a resolver after the set arrives.
+
+`lifetime_of` gives the lifetime of one answer of a lookup: its shortest record, aliases included,
+and the lifetime of its denial where it holds no record of the type asked for. The task takes the
+smallest of these over every answer, and the lifetime of the ANAME records. `FlatSet::read` makes
+the set of one lookup from the time of the read and that lifetime, and `FlatSet::with_failed` marks
+it after a lookup that failed.
+
+`FlatSet::ttl_at` holds the lifetime rule. A fresh set answers with the time left, never past its
+stale limit. Past its lifetime, a set whose next lookup has not failed answers with zero for
+`LOOKUP_WAIT`, 30 seconds, the time that lookup has to replace it. A failed set, and one that no
+new set replaced within the wait, is stale, and answers with 30 seconds, never past its stale
+limit. A lifetime under two seconds
+answers with zero from the read on. The wait is in the query path, so a task that stopped, or a
+timer that never fired, cannot keep a set fresh until its stale limit. The first plan named the end
+of the lifetime `fresh_until`, and `expires` replaced it, because a set past it can still be fresh.
 
 The rebinding check follows an alias from outside into the zones of this server
 (`04-blocking-and-first-deploy/11-first-deploy-safety.md`). An ANAME owner leads where its targets
@@ -223,9 +246,12 @@ The binary runs one task, in `tadoru/src/aname.rs`. It holds a timer per owner:
 5. The task joins the addresses of all targets, removes duplicates, and sorts them, so the same
    addresses make the same set.
 6. The next lookup is at nine tenths of the lifetime of the set after the read, at most one hour
-   after it. A lifetime of less than two seconds, zero included, gets the next lookup one second
-   after the read. Such a set stays fresh until that lookup ends, and it answers with a lifetime of
-   zero, so no client caches it. A set goes stale only where a lookup failed. The background budget
+   after it. A lifetime of less than two seconds, zero included, counts as zero, and gets the next
+   lookup one second after the read. So its 30 seconds below start at the read. Unless that lookup
+   fails, such a set stays fresh for 30 seconds past its lifetime,
+   the time that lookup has to replace it, and it answers with a lifetime of zero, so no client
+   caches it. A set goes stale where a lookup failed,
+   or where no lookup replaced it within 30 seconds of the end of the lifetime. The background budget
    bounds what a target with a short lifetime costs. A failed lookup tries again after 30 seconds,
    then after a time that doubles up to five minutes.
 7. The stale limit is one day after the last success. A set past it is dropped.
@@ -287,9 +313,11 @@ its refusal with a design of its own. `10-zone-replication/00-phase.md` and
       Extended DNS Error 14.
 - [x] `LeadsTo::of` reads `Found::Flattened` through the addresses of `pipeline::Flattened`, so the
       rebinding check sees where an ANAME owner leads.
-- [ ] The lifetime rule, and the 30 seconds of a stale set.
+- [x] The lifetime rule, and the 30 seconds of a stale set.
 - [ ] The flattening task in `tadoru/src/aname.rs`: the timers, the join of the targets, the rebinding
-      check, the stale limit and the background budget.
+      check, the stale limit and the background budget. It builds each set through `lifetime_of` and
+      `FlatSet::read`, and marks it with `FlatSet::with_failed` after a failed lookup. A test holds
+      the lifetime that a client gets from the ANAME TTL, an alias and a denial, end to end.
 - [ ] The task follows a new revision: it keeps, starts and drops sets.
 - [ ] The two metrics and the warning.
 - [ ] The notes in `10-zone-replication/00-phase.md` and `11-dnssec-signing/00-phase.md`.
@@ -308,8 +336,8 @@ its refusal with a design of its own. `10-zone-replication/00-phase.md` and
 - **A short-lived alias decides the lifetime.** A target whose CNAME has a lifetime of 5 seconds over
   an A record of one hour gives a set of 5 seconds.
 - **A target of lifetime zero answers with zero**, right after the lookup and a second later, and
-  never with the 30 seconds of a stale set while lookups succeed.
-- **A target of lifetime one** answers with zero until the next lookup ends.
+  never with the 30 seconds of a stale set while lookups succeed within 30 seconds.
+- **A target of lifetime one** answers with zero until the next lookup ends, for 30 seconds at most.
 - **A new AAAA record appears within the negative lifetime.** A target with A records of one hour and
   AAAA NODATA of 30 seconds is looked up again within 30 seconds.
 - **A target in a narrower zone is refused**, also where a public alias leads into that zone. A
@@ -341,11 +369,12 @@ its refusal with a design of its own. `10-zone-replication/00-phase.md` and
 - **A wildcard ANAME** answers a name under it with the addresses owned by that name.
 - **No lookup yet answers SERVFAIL** with Extended DNS Error 14.
 - **A target with a lifetime of 5 seconds** is looked up again after 4.5 seconds, and its set never
-  answers as stale while the lookups succeed.
+  answers as stale while the lookups succeed within 30 seconds of the end of the lifetime.
 - **The lifetime of an answer counts down to the end of the set.** With a set of lifetime 100, an
   answer at the read carries 100, and an answer 60 seconds later carries 40.
 - **A slow lookup that succeeds** leaves no stale answer: the old set answers fresh until the new one
-  replaces it.
+  replaces it, when the lookup ends within 30 seconds of the end of the lifetime. Past those 30
+  seconds the set is stale, whether or not the lookup fails, until a new set replaces it.
 - **A stale answer stops at the limit.** A query 10 seconds before the stale limit carries a lifetime
   of 10.
 - **A failed refresh keeps the set** with a lifetime of 30 seconds, and a day later the owner answers
