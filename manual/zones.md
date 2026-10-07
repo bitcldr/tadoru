@@ -156,6 +156,13 @@ rules is a refused revision, in either form.
 A record with priority 0 is in AliasMode, and a client ignores its keys. The server serves such a
 record with its keys, and it logs a warning that names the zone and the owner.
 
+An answer with an SVCB or HTTPS record carries, in its additional section, what the same zone
+holds for the target: its A and AAAA records and its records of the same type. A target that is an
+alias adds its CNAME and what the end of the chain holds. A target of `.` means the owner itself in
+ServiceMode, so the answer carries the owner's addresses. In AliasMode it tells a client that the
+service is not available, so the answer carries nothing. A client takes that as advice and can
+still try to connect.
+
 The target of a URI record stands in quotes, as RFC 7553 writes it, and a bare target reads too.
 It has no limit of 255 bytes. It is a URI: it starts with a scheme such as `https:`, and it holds
 the characters of a URI alone, with `%` and two hex digits for any other byte, such as `%20` for a
