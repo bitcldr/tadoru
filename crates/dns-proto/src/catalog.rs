@@ -646,3 +646,106 @@ impl fmt::Display for Caa<'_> {
         crate::rdata::write_quoted(f, &self.value)
     }
 }
+
+/// The data of a TLSA record ([RFC 6698](https://datatracker.ietf.org/doc/html/rfc6698) section
+/// 2.1): the certificate or the key that a TLS server presents, for DANE.
+///
+/// Any numbers read, in both forms, because the registry of IANA grows and a client treats a value
+/// it does not know as unusable (RFC 6698 section 4.1). The rules on the length that a matching
+/// type makes are the zone's to hold, through [`Tlsa::rule_broken`].
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub struct Tlsa<'a> {
+    usage: u8,
+    selector: u8,
+    matching: u8,
+    data: Cow<'a, [u8]>,
+}
+
+/// The names of the three numbers of TLSA, each with its value: the names of RFC 7218, and C509,
+/// which the registry of IANA added in 2026. Case does not matter in them (RFC 7218 section 2).
+pub(crate) const TLSA_USAGES: [(&str, u8); 5] = [
+    ("PKIX-TA", 0),
+    ("PKIX-EE", 1),
+    ("DANE-TA", 2),
+    ("DANE-EE", 3),
+    ("PrivCert", 255),
+];
+pub(crate) const TLSA_SELECTORS: [(&str, u8); 4] =
+    [("Cert", 0), ("SPKI", 1), ("C509", 2), ("PrivSel", 255)];
+pub(crate) const TLSA_MATCHING: [(&str, u8); 4] = [
+    ("Full", 0),
+    ("SHA2-256", 1),
+    ("SHA2-512", 2),
+    ("PrivMatch", 255),
+];
+
+impl<'a> Tlsa<'a> {
+    pub fn new(usage: u8, selector: u8, matching: u8, data: impl Into<Cow<'a, [u8]>>) -> Self {
+        Self {
+            usage,
+            selector,
+            matching,
+            data: data.into(),
+        }
+    }
+
+    /// How a client uses the record: 3, DANE-EE, matches the server's own certificate.
+    pub fn usage(&self) -> u8 {
+        self.usage
+    }
+
+    /// What the data stands for: 0 the whole certificate, 1 its SubjectPublicKeyInfo.
+    pub fn selector(&self) -> u8 {
+        self.selector
+    }
+
+    /// How the data is made: 0 as it is, 1 SHA-256, 2 SHA-512.
+    pub fn matching(&self) -> u8 {
+        self.matching
+    }
+
+    pub fn data(&self) -> &[u8] {
+        &self.data
+    }
+
+    /// Which rule of RFC 6698 section 2.1 the record breaks, or `None`.
+    ///
+    /// SHA-256 makes 32 octets and SHA-512 makes 64, and the full form of a certificate or a key
+    /// holds some. Another matching type, 255 for private use among them, holds what it holds.
+    pub fn rule_broken(&self) -> Option<&'static str> {
+        match (self.matching, self.data.len()) {
+            (0, 0) => Some("a certificate or a key in full holds some data"),
+            (1, len) if len != 32 => Some("a SHA-256 hash holds 32 octets"),
+            (2, len) if len != 64 => Some("a SHA-512 hash holds 64 octets"),
+            _ => None,
+        }
+    }
+
+    /// Take ownership, so the data can outlive the packet it was read from.
+    pub fn into_owned(self) -> Tlsa<'static> {
+        Tlsa {
+            data: Cow::Owned(self.data.into_owned()),
+            ..self
+        }
+    }
+
+    pub(crate) fn write(&self, out: &mut Vec<u8>) {
+        out.extend_from_slice(&[self.usage, self.selector, self.matching]);
+        out.extend_from_slice(&self.data);
+    }
+}
+
+/// The master file form of RFC 6698 section 2.2: the three numbers, then the data in hex. The
+/// writer writes numbers, and the reader takes the names of RFC 7218 as well.
+impl fmt::Display for Tlsa<'_> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "{} {} {}", self.usage, self.selector, self.matching)?;
+        if !self.data.is_empty() {
+            f.write_str(" ")?;
+        }
+        for byte in self.data.iter() {
+            write!(f, "{byte:02X}")?;
+        }
+        Ok(())
+    }
+}
