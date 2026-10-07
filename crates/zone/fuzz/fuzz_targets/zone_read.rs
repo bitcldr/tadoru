@@ -375,11 +375,27 @@ fuzz_target!(|data: &[u8]| {
 
     // One zone is a set of one, and it covers the name it is authoritative for.
     let mine = zone.id().clone();
+    // The set also checks each NS, MX, SRV and PTR target for an alias, which `Zone::read` leaves
+    // to `Zone::check_targets`. In a set of one, the zone itself holds every target that the check
+    // reads, so the zone alone and the set agree on the targets.
+    let alone = zone.check_targets();
     // The set walks the chains that a DNAME starts at a name no file holds, which one zone alone
-    // does not. So a chain too long, or a loop, is the one refusal a set of one can give.
+    // does not. So a chain too long, or a loop, is a refusal a set of one can give. It comes before
+    // the check of the targets, so nothing says what the targets alone give then.
     let zones = match Zones::new(vec![zone.clone()], Served::Upstream) {
-        Ok(zones) => zones,
+        Ok(zones) => {
+            assert_eq!(alone, Ok(()), "the zone alone refused a target that the set took");
+            zones
+        }
         Err(ZoneError::ChainTooLong { .. } | ZoneError::ChainLoops { .. }) => return,
+        Err(refused @ (ZoneError::TargetIsAlias { .. } | ZoneError::TargetBelowDname { .. })) => {
+            assert_eq!(
+                alone,
+                Err(refused),
+                "the set of one and the zone alone refused different targets"
+            );
+            return;
+        }
         Err(refused) => panic!("a set of one zone refused it: {refused}"),
     };
     assert!(

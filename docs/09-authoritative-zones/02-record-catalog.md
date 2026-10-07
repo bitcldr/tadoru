@@ -130,15 +130,20 @@ the two new numbers and marks the old ones as replaced.
 
 ### Rules across records (RFC 2181 section 10.3)
 
-An NS, MX or SRV target must not be an alias. A name below a DNAME owner is an alias too, reached
-through the mapping. [RFC 6672](https://datatracker.ietf.org/doc/html/rfc6672) section 5.1 adds PTR
-targets to the list for that case. The server checks each target that a zone of this server
-holds. It refuses a zone whose target is a CNAME owner, or a name below a DNAME owner, in the set of
-zones. A target
-elsewhere is not checked, because the server cannot know it while it reads.
+An NS, MX or SRV target must not be an alias, and neither must a PTR target (RFC 2181 section
+10.2). A name below a DNAME owner is an alias too, reached through the mapping
+([RFC 6672](https://datatracker.ietf.org/doc/html/rfc6672) section 5.1), and so is a name that a
+wildcard CNAME covers. The server checks each target that a zone of this server holds. It refuses
+a zone whose target is a CNAME owner, a name a wildcard CNAME covers, or a name below a DNAME
+owner, in the set of zones. A target elsewhere is not checked, because the server cannot know it
+while it reads.
 
 SVCB and HTTPS records in AliasMode follow the rules of a CNAME owner where they can. A name with an
 HTTPS record in AliasMode and a CNAME is refused, because the CNAME already excludes every other type.
+A CNAME stands alone at its name, and a record in AliasMode stands alone in its set: a client
+follows it and ignores ServiceMode records beside it (RFC 9460 section 2.4.2), and RFC 9460 asks
+for one record in AliasMode at most. Records of other types stand beside it, because an apex holds
+its SOA and NS records beside an HTTPS record in AliasMode.
 
 ### The additional section
 
@@ -260,7 +265,10 @@ generic form.
 ### The cross-record checks
 
 `Zones::new` already checks chains across the zones of a set. It gains the alias check of RFC 2181
-section 10.3, for NS, MX and SRV targets inside the set, and the AliasMode rule.
+section 10.3, for NS, MX, SRV and PTR targets inside the set. `Zone::check_targets` runs the same
+check with the zone alone, because `tadoru config validate` reads one zone and never builds the
+set. `Zone::compile` does not run it, because a deeper zone of the set can hold a target below the
+apex of the zone. The AliasMode rule is a rule of one set of records, so `Zone::compile` holds it.
 
 ### The TLSA command
 
@@ -371,7 +379,16 @@ dropped the same way.
       type that a later build can hold. `SIGNED` beside `HELD` names the five, and `RecordType`
       names TKEY, MAILA and MAILB. The entry reader takes one class at most, so `IN ANY` names
       the type. `manual/troubleshooting.md` gives both messages.
-- [ ] The alias check of RFC 2181 section 10.3 across the zones of a set, and the AliasMode rule.
+- [x] The alias check of RFC 2181 section 10.3 across the zones of a set, and the AliasMode rule.
+      `check_alias_targets` refuses an NS, MX, SRV or PTR target that owns a CNAME, that a
+      wildcard CNAME covers, or that stands below a DNAME owner. `Zones::new` runs it with the
+      set, where a deeper zone can hold the target. `Zone::check_targets` runs it with the zone
+      alone, and `tadoru config validate` on one zone calls it. It reads the NS records of each
+      cut too. A target at a DNAME owner reads, because the owner is no alias. The AliasMode rule
+      is the CNAME rule for one SVCB or HTTPS set: a record in AliasMode stands alone in its set,
+      which `Zone::compile` checks as
+      `ZoneError::AliasModeBeside`. A CNAME beside an HTTPS record in AliasMode is refused as data
+      beside an alias, as before.
 - [ ] The additional section for SVCB and HTTPS targets: their addresses, their records of the same
       type, and the meaning of `.` in each mode.
 - [ ] The rebinding check reads `ipv4hint` and `ipv6hint`, which closes the open task of
