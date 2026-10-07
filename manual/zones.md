@@ -10,7 +10,8 @@ that empty answer for the names you write.
 
 A zone is a directory under `zones/` holding two files. `zone.toml` says what the zone is
 called. `records.zone` holds the records, as a master file of the kind BIND reads. Give the
-directory mode 750 and each file mode 640, which is what the other configuration files have.
+directory mode 750 and each file mode 640, which is what the other configuration files have. A large
+zone can put its records in more files, as [A zone of several files](#a-zone-of-several-files) says.
 
 ```
 zones/
@@ -71,12 +72,60 @@ server keeps the seconds, so `1h30m` reads as 5400. The four timers of the SOA r
 as in `( 2024010101 1d 2h 4w 1h )`.
 
 `$ORIGIN iot` changes what a relative name below it means, to `iot.home.arpa` here. Write the
-name relative to the new origin after it. `$TTL` and `$ORIGIN` are the two directives this
-build reads, and each takes one value.
+name relative to the new origin after it. `$TTL`, `$ORIGIN` and `$INCLUDE` are the three directives
+this build reads. `$TTL` and `$ORIGIN` take one value each, and
+[A zone of several files](#a-zone-of-several-files) has `$INCLUDE`.
 
 A `;` starts a comment, to the end of the line. Inside a quoted string a `;` is part of the
 string. Parentheses join a record across lines, which is what the SOA above uses. The class is
 `IN`, or `CLASS1` which means the same, or nothing at all.
+
+## A zone of several files
+
+`$INCLUDE` reads another master file of the zone's directory at the place of its line. Use it to
+split a large zone, for example one file for each subdomain.
+
+```
+zones/
+  home-arpa/
+    zone.toml
+    records.zone
+    iot.zone
+```
+
+```
+; ./data/config/zones/home-arpa/records.zone
+$TTL 300
+@       IN SOA  ns.home.arpa. admin.home.arpa. ( 1 3600 600 604800 300 )
+@       IN NS   ns.home.arpa.
+ns      IN A    192.168.1.1
+$INCLUDE iot.zone iot
+nas     IN A    192.168.1.10
+```
+
+```
+; ./data/config/zones/home-arpa/iot.zone
+plug    IN A    192.168.2.1
+lamp    IN A    192.168.2.2
+```
+
+The first value is the name of the file, in the same directory. The name ends in `.zone`, does not
+start with a dot, and holds letters, digits, `-`, `_` and `.` alone. The second value is optional,
+and it is the origin of the included file. So `plug` above is `plug.iot.home.arpa`. Without a second
+value, the included file reads against the origin in force at the `$INCLUDE` line.
+
+The origin and the owner come back after the included file. A `$ORIGIN` line inside it changes the
+origin of that file alone. An indented first line of the included file takes the owner from above
+the `$INCLUDE` line, and so does an indented line after the `$INCLUDE` line. A `$TTL` line inside
+the included file holds for the lines below the `$INCLUDE` line too, as BIND reads it.
+
+Includes nest 4 deep: `records.zone` can include a file, that file can include another, and so on
+for four levels. One zone reads 64 files and 32 MiB of text, `records.zone` and each include
+counted. An `$INCLUDE` of a file that is already open above it is refused, because it would read
+forever. One file can be included twice side by side, for example one template at two origins.
+
+The server logs a warning for a `*.zone` file of the directory that no `$INCLUDE` line reads. That
+file is not served.
 
 ## The types you can write
 
@@ -531,8 +580,9 @@ is allowed. With zones for `home.arpa` and `iot.home.arpa`, the longer apex answ
 below it.
 
 The limits: 200 zones, 100,000 records in one zone, 300,000 names in one zone, 1,000,000 records in
-all zones together, 3,000,000 names in all zones together, and a chain of 8 aliases. A
-`records.zone` file holds 16 MiB at most, and one record's data holds 65,535 bytes. All the files
+all zones together, 3,000,000 names in all zones together, and a chain of 8 aliases. A master
+file, such as `records.zone`, holds 16 MiB at most, and one record's data holds 65,535 bytes. One
+zone reads 64 files and 32 MiB of text, each include counted, and includes nest 4 deep. All the files
 of the configuration together hold 64 MiB, so four master files at their bound fill it.
 The name limit is the one to know about, because a zone names more than it lists. A record for
 `a.b.c.home.arpa` names `b.c.home.arpa` and `c.home.arpa` as well.
