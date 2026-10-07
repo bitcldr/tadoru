@@ -24,7 +24,7 @@ use dns_proto::{Class, Name, RData, Record, RecordType, Ttl};
 /// another type is refused rather than read as opaque data, so nobody discovers the gap from a
 /// missing answer (`04-blocking-and-first-deploy/10-local-zone-lite.md`). TXT is in the list rather
 /// than beside it, so the reader and `manual/zones.md` read one list.
-const HELD: [RecordType; 21] = [
+const HELD: [RecordType; 22] = [
     RecordType::SOA,
     RecordType::NS,
     RecordType::DS,
@@ -45,6 +45,7 @@ const HELD: [RecordType; 21] = [
     RecordType::SSHFP,
     RecordType::SVCB,
     RecordType::HTTPS,
+    RecordType::URI,
     RecordType::DHCID,
 ];
 
@@ -1678,6 +1679,11 @@ mod tests {
             RData::Caa(dns_proto::Caa::new(128, b"tbs".to_vec(), second.to_vec()).unwrap()),
             RData::Tlsa(dns_proto::Tlsa::new(3, 1, 1, vec![0xAB; 32])),
             RData::Sshfp(dns_proto::Sshfp::new(4, 2, vec![0x0F; 32])),
+            RData::Uri(dns_proto::Uri::new(
+                10,
+                1,
+                b"https://www.example.com/".to_vec(),
+            )),
             RData::Svcb(
                 dns_proto::ServiceBinding::new(
                     16,

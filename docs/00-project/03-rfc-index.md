@@ -67,7 +67,7 @@ Status values: `planned`, `in-progress`, `done`, `partial`.
 | [7479](https://datatracker.ietf.org/doc/html/rfc7479)                                              | Ed25519 in SSHFP                                       | 09         | done    |
 | [7505](https://datatracker.ietf.org/doc/html/rfc7505)                                              | A "Null MX" No Service Resource Record                 | 09         | done    |
 | [8659](https://datatracker.ietf.org/doc/html/rfc8659)                                              | DNS Certification Authority Authorization (CAA)        | 09         | done    |
-| [7553](https://datatracker.ietf.org/doc/html/rfc7553)                                              | URI record                                             | 09         | planned |
+| [7553](https://datatracker.ietf.org/doc/html/rfc7553)                                              | URI record                                             | 09         | done    |
 | [7583](https://datatracker.ietf.org/doc/html/rfc7583)                                              | DNSSEC Key Rollover Timing                             | 11         | planned |
 | [7646](https://datatracker.ietf.org/doc/html/rfc7646)                                              | Definition and Use of DNSSEC Negative Trust Anchors    | 07         | partial |
 | [7671](https://datatracker.ietf.org/doc/html/rfc7671)                                              | DANE Updates and Operational Guidance                  | 09         | planned |
