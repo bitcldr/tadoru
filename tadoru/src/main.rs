@@ -15,6 +15,7 @@ mod negative;
 mod renewal;
 mod snapshots;
 mod socket;
+mod tlsa;
 mod trust_store;
 
 use std::collections::HashSet;
@@ -170,6 +171,15 @@ enum Command {
         /// Test the pattern the way an inverted rule reads it, which is every name it misses.
         #[arg(long, conflicts_with = "running")]
         invert: bool,
+    },
+    /// Write the records of a zone that a tool computes, rather than you by hand.
+    ///
+    /// It reads no root and needs no server, so it works anywhere the file is.
+    // The design is `09-authoritative-zones/02-record-catalog.md`. It is not in the doc comment
+    // above, because that comment is what `--help` prints.
+    Zone {
+        #[command(subcommand)]
+        what: cli::ZoneCommand,
     },
     /// Write one archive holding what a rebuilt server needs.
     Backup {
@@ -334,6 +344,11 @@ fn main() -> std::process::ExitCode {
         return cli::acme(what, &roots);
     }
 
+    // A record that a tool computes from a file. It reads no root and takes no lock.
+    if let Some(Command::Zone { what }) = args.command.clone() {
+        return cli::zone(what);
+    }
+
     // What a pattern matches. The first form reads no root at all, and the second reads
     // the active generation the way `config show` does, so neither takes the lock
     // (`07-regex-rules.md`).
@@ -427,6 +442,7 @@ fn archive_command(command: Command) -> Option<cli::ArchiveCommand> {
         | Command::Cache { .. }
         | Command::Acme { .. }
         | Command::RegexTest { .. }
+        | Command::Zone { .. }
         | Command::Health { .. } => None,
         Command::Backup {
             output,

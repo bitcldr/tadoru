@@ -11,7 +11,7 @@ the files the server is reading, and `blocklist import`, because nothing serves
 
 ```
 tadoru [--data-dir DIR] [--config-dir DIR] [--state-dir DIR] [--runtime-dir DIR]
-        [config|accounts|blocklist|blocking|cache|regex-test|health|backup|restore] ...
+        [config|accounts|blocklist|blocking|cache|regex-test|zone|health|backup|restore] ...
 ```
 
 ## The flags every command takes
@@ -46,6 +46,7 @@ one command's own.
 | `blocklist refresh` | Works. The server makes the pass                                |
 | `blocklist accept`  | Works. The same way                                             |
 | `regex-test`        | Works. Both forms read only, and neither takes a lock           |
+| `zone tlsa`         | Works. It reads one certificate and no root                     |
 | `cache show`        | Needs it. The cache is in the server's memory                   |
 | `cache flush`       | Needs it, except `--all`, which then deletes the snapshot       |
 | `acme rotate-account-key` | Refused. The server writes the ACME account itself       |
@@ -346,6 +347,44 @@ the number form, such as `TYPE18`. An unknown word is refused and the message na
 
 [Blocking](blocking.md) says where a pattern sits in the order, and why an inverted rule is
 the one to look at first.
+
+## `tadoru zone`
+
+Print a record that a tool computes, for a zone file, rather than you by hand.
+
+`zone tlsa` prints the TLSA record that matches a certificate. A DANE client compares the
+certificate that a TLS server shows with this record, and a wrong hash makes it refuse the
+server, so the command takes the hash from the certificate itself.
+
+```bash
+tadoru zone tlsa /etc/tadoru/certificate.pem --name dns.home.arpa
+# _443._tcp.dns.home.arpa. IN TLSA 3 1 1 DD6D23ED338B24A325764C9639D762089DC276A9E83FEF2D74E9042BCADA9A77
+tadoru zone tlsa certificate.pem --port 853
+# _853._tcp IN TLSA 3 1 1 DD6D23ED...
+```
+
+| Command     | Argument               | Options                                                                  |
+| ----------- | ---------------------- | ------------------------------------------------------------------------ |
+| `zone tlsa` | A PEM certificate file | `--usage`, `--selector`, `--matching`, `--port`, `--protocol`, `--name` |
+
+| Option       | Default    | Values                                                     |
+| ------------ | ---------- | ---------------------------------------------------------- |
+| `--usage`    | `dane-ee`  | `pkix-ta`, `pkix-ee`, `dane-ta`, `dane-ee`                 |
+| `--selector` | `spki`     | `cert`, the whole certificate, or `spki`, its public key   |
+| `--matching` | `sha2-256` | `full`, `sha2-256`, `sha2-512`                             |
+| `--port`     | `443`      | The port of the service                                    |
+| `--protocol` | `tcp`      | `tcp`, `udp`, `sctp`                                       |
+| `--name`     | none       | The host name. Without it the line starts with `_443._tcp` |
+
+The command reads the first certificate of the file and prints one line. Paste it into the
+`records.zone` of the zone that holds the name. Without `--name`, the owner is the two labels of
+the port, which the zone file completes with its own name. The defaults, `3 1 1`, name the public
+key of the server's own certificate. A certificate that renews with the same key keeps the record
+valid. One that renews with a new key needs a new record beside the old one, and the new
+certificate serves only after a client's cached TLSA set has expired: wait the lifetime of the set
+before you switch, then delete the old record (RFC 7671 section 8.1). The command hashes the first
+certificate of the file. For `dane-ta` or `pkix-ta`, give the file of the issuing certificate. The
+command takes no lock and reads no root, so it works with or without a server.
 
 ## `tadoru blocking`
 
