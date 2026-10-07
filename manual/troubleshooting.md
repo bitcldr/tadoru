@@ -203,8 +203,9 @@ has the `local_zones` setting that sends the reverse names upstream instead, and
 
 ## A record type that a zone file refuses
 
-A zone file holds the types that [Local Zones](zones.md) lists. A line of another type is a
-refused revision, and the message names the file, the line and the reason:
+A zone file holds the types that [Local Zones](zones.md) lists in their text form, and other types in
+the generic form alone. Some types it never holds, and a line of one of them is a refused revision.
+The message names the file, the line and the reason:
 
 ```
 tadoru config: ./data/config/zones/home/records.zone, line 5: RRSIG records come from signing a zone, and a zone file does not hold them
@@ -221,9 +222,9 @@ message instead:
 tadoru config: ./data/config/zones/home/records.zone, line 5: OPT is reserved, a question type or the metadata of a message, not the data of a record
 ```
 
-No record holds these as data. Delete the line. Any other type that the build does not hold gets
-`is a type this build does not hold in a zone`. Write the record as a type of the list, or leave
-it out.
+No record holds these as data. Delete the line. Any other type with no text form in this build gets
+`has no text form in this build`. Write its data in the generic form, `\#` with the length of the data
+and its bytes in hex, as `dig` prints a type it does not know.
 
 ## A target that is an alias
 
