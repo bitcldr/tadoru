@@ -169,6 +169,10 @@ It has no limit of 255 bytes. It is a URI: it starts with a scheme such as `http
 the characters of a URI alone, with `%` and two hex digits for any other byte, such as `%20` for a
 space. An empty target, or one that is no URI, is a refused revision, in either form.
 
+A zone can also hold ANAME records, which are not a type that travels between servers.
+[A name with the addresses of another name](#a-name-with-the-addresses-of-another-name) says what
+they do.
+
 A type this build does not hold, such as AFSDB, is a refused revision in either form. The message
 names the type and the line, so no record sits in a zone that nothing answers.
 
@@ -305,6 +309,100 @@ A query for `nas.old.home.arpa` answers the DNAME, an alias from `nas.old.home.a
 name below the owner can hold no record of its own, because the mapping answers for all of them.
 A mapping that makes a name longer than 255 bytes answers YXDOMAIN, which says that the name
 cannot exist. Each DNAME counts as one link of the chain of 8 aliases.
+
+## A name with the addresses of another name
+
+An ANAME record gives a name the A and AAAA records of another name. Use it to point the apex of a
+zone at a host name that a provider gives you. A CNAME cannot stand there, because the apex holds
+the SOA and the NS records, and a CNAME owner holds nothing else.
+
+```
+@       IN ANAME lb.provider.net.
+www     IN CNAME lb.provider.net.
+```
+
+This server looks up the A and AAAA records of `lb.provider.net` itself. The apex answers with those
+addresses, owned by the apex, with the AA bit set. A query never waits for a lookup: it reads the
+last addresses.
+
+After a lookup that succeeds, the server schedules the next one at nine tenths of the lifetime. The
+wait is one second at least and one hour at most. After a lookup that fails, it schedules a retry 30
+seconds later, and the wait doubles after each failure up to five minutes. Sixteen lookups run at a
+time, so a lookup can start later than scheduled.
+
+One name can hold up to eight ANAME records. The addresses of all their targets make one answer. One
+failed target fails the whole lookup, because a part of the addresses would hide the failure. The
+name then keeps its last addresses, as below, or answers Not Ready where it has none.
+
+An ANAME is a record of this server alone. No standard defines it, and it has no type number. A
+client cannot ask for it, and no answer carries it. A zone file that holds one is for this server
+alone.
+
+The server looks up a target as itself, not as a client. No blocklist, no client group and no
+recursion list applies to that lookup. So the name gives its addresses to every client that can read
+the zone, also where those clients cannot ask for the target themselves.
+
+| Question at the name | Answer                                                                       |
+| -------------------- | ---------------------------------------------------------------------------- |
+| A or AAAA            | The addresses of that family. No records and the SOA where no target has one |
+| ANY                  | The records of the name and the addresses of both families                  |
+| Any other type       | The records of the name, as for any other name                              |
+
+While the name has no set of addresses, A, AAAA and ANY answer SERVFAIL with Extended DNS Error 14,
+Not Ready. That is so in four cases:
+
+- Before the first lookup succeeds.
+- After a change of the ANAME records of the name, until a lookup succeeds.
+- After a change of the rebinding settings while the check is on, until a lookup succeeds.
+- One day after the last lookup that succeeded.
+
+A lookup that succeeds with no address of a family gives a set too. That family answers with no
+records and the SOA. [When something is refused](troubleshooting.md) says why a name stays Not
+Ready, and which metrics and log lines show the lookups.
+
+The lifetime of an answer is the smallest lifetime of its sources. The sources are the ANAME
+records, each alias on the way to a target, and the addresses. The answer that says a target has no
+address of a family is a source too. While the addresses are fresh, that lifetime counts down. So a
+client keeps them no longer than their source allows. Past it, the addresses answer with a lifetime
+of zero for up to 30 seconds, while the next lookup has time to end.
+
+The addresses become stale in two cases. A lookup failed, and their lifetime ended. Or their
+lifetime ended, and no lookup replaced them within those 30 seconds. A lookup that the server
+skipped for want of a place leaves them stale too, with no failure in the log. Stale addresses
+answer with a lifetime of 30 seconds. The name keeps them until one day after the last lookup that
+succeeded.
+
+A target can be in your zones or outside them. A target outside them needs a route: a `[[forward]]`
+that covers it, `forwarders`, or `resolution = "recurse"`. A target at or below a delegation of your
+zones needs one too, unless a deeper zone of this server answers it. So does a target that a CNAME
+or a DNAME of your zones leads out of them. Then the name where the chain leaves your zones needs
+the route.
+
+A lookup that has to ask outside needs a free place in half of `max_concurrent_resolutions`. Where
+none is free, the lookup stops and tries again a second later, then later each time. With that
+setting at 1, no place is left. An answer from your zones or from the cache needs no place.
+
+An answer from outside goes through the rebinding check, as the answer to a client does. With
+`rebind_protection` on, a target whose outside answer points into your network fails its lookup.
+`rebind_allow` excuses a target that it names. A `[[forward]]` with `rebind_protection = false`
+excuses the answers it gives.
+
+A wildcard ANAME, such as `*.cdn IN ANAME lb.provider.net.`, gives every name it covers the same
+addresses. The owner of each answer is the name that was asked for.
+
+Each of these is a refused revision:
+
+- An A, AAAA or CNAME record at a name that holds an ANAME. The ANAME is the source of both
+  address types.
+- An ANAME at a delegation, below one, or below the owner of a DNAME.
+- More than eight ANAME records at one name, or more than 1,000 names with an ANAME in all your
+  zones.
+- A target that leads to a name with an ANAME: such a name itself, or a name that a wildcard
+  ANAME covers. A CNAME or a DNAME of your zones that leads to one counts as well.
+- A target, or the name where its chain leaves your zones, on a server with no route for it.
+- An ANAME in the generic form, `\#` and the data in hex, because the type has no number.
+
+[When something is refused](troubleshooting.md) has each refusal, and what to do.
 
 ## `home.arpa` is the name to use
 
