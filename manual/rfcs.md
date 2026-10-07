@@ -128,7 +128,7 @@ Names that need special handling, and zones that the server holds.
 | [RFC 7479](https://datatracker.ietf.org/doc/html/rfc7479) | Adds the Ed25519 key to SSHFP.                                           | Done    |
 | [RFC 8709](https://datatracker.ietf.org/doc/html/rfc8709) | Defines the Ed25519 and Ed448 keys of SSH. The server holds an SSHFP record of either key, and the key formats are the job of SSH. | Partial |
 | [RFC 7553](https://datatracker.ietf.org/doc/html/rfc7553) | Defines the URI record, a URI where a service runs.                      | Done    |
-| [RFC 9460](https://datatracker.ietf.org/doc/html/rfc9460) | Defines the SVCB and HTTPS records, where and how to reach a service. The server holds and serves them with the records of their targets in your zones, and the resolver does not add the records of a target to an answer it resolves. | Partial |
+| [RFC 9460](https://datatracker.ietf.org/doc/html/rfc9460) | Defines the SVCB and HTTPS records, where and how to reach a service. The server holds and serves them, with the records of a target that the same zone holds where the answer has room for them. The resolver does not add the records of a target to an answer it resolves, and no zone is signed yet, so an answer carries no signatures for those records. | Partial |
 | [RFC 4701](https://datatracker.ietf.org/doc/html/rfc4701) | Defines the DHCID record, which a DHCP server keeps beside a name it set. | Partial |
 | [RFC 7505](https://datatracker.ietf.org/doc/html/rfc7505) | Defines the null MX, which says that a name takes no mail.               | Done    |
 | [RFC 6303](https://datatracker.ietf.org/doc/html/rfc6303) | Lists the zones that a server answers itself for private address ranges. | Partial |
