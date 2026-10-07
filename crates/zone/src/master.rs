@@ -1610,6 +1610,52 @@ mod tests {
         );
     }
 
+    /// The types section names the two refusals by their reason, and the paragraph of the signer
+    /// names every type of `SIGNED`, so a type added there is a type the page tells an operator
+    /// not to write. It names the generic form, which every held type reads from as well.
+    #[test]
+    fn the_manual_names_every_signed_type_and_the_generic_form() {
+        let page = crate::manual::section(TYPES);
+        let paragraphs: Vec<&str> = page.split("\n\n").collect();
+        let generic = paragraphs
+            .iter()
+            .find(|paragraph| paragraph.contains("generic form of RFC 3597"))
+            .expect("the types section says that a held type reads from the generic form");
+        assert!(generic.contains(r"`\#`"), "{generic}");
+
+        let refused = paragraphs
+            .iter()
+            .find(|paragraph| paragraph.contains("come from signing a zone"))
+            .expect("the types section says which types a signer makes");
+        // The sentence of the signer, whose names before `records` are exactly `SIGNED`.
+        let flat = refused.replace('\n', " ");
+        let sentence = flat
+            .split(". ")
+            .find(|sentence| sentence.contains("come from signing a zone"))
+            .expect("a sentence");
+        assert!(
+            sentence.contains("a zone file does not hold them"),
+            "{sentence}"
+        );
+        let (names, _) = sentence
+            .split_once(" records come from")
+            .expect("the names, then what makes them");
+        let mut named: Vec<String> = names
+            .split(',')
+            .flat_map(|part| part.split(" and "))
+            .map(|name| name.trim().to_owned())
+            .collect();
+        named.sort();
+        let mut want: Vec<String> = SIGNED.iter().map(RecordType::to_string).collect();
+        want.sort();
+        assert_eq!(named, want, "the signer sentence of manual/zones.md");
+
+        // The types that are no record data, each named with its range.
+        for said in ["OPT", "128 to 255", "TYPE0", "TYPE65535", "reserved"] {
+            assert!(flat.contains(said), "the paragraph names {said}");
+        }
+    }
+
     /// The manual page names both directives, and nothing this reader refuses.
     ///
     /// Read from the code spans of the prose, because an example carries a directive as well.
