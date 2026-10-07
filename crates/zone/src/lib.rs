@@ -103,6 +103,47 @@ pub const MAX_NAMES: usize = 300_000;
 /// out.
 const KEY: usize = 254;
 
+/// How many ANAME records one name holds (`03-aname.md`).
+pub const MAX_ANAMES: usize = 8;
+
+/// How many names hold an ANAME, in all the zones of a set together. Each one costs the
+/// flattening task a lookup on a timer of its own.
+pub const MAX_ANAME_OWNERS: usize = 1_000;
+
+/// One ANAME record of a master file: the owner, its lifetime, and the target whose addresses the
+/// owner answers with (ADR-068). It has no type number, so it is no [`Record`], and no answer
+/// carries it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Aname {
+    pub owner: Name<'static>,
+    pub ttl: Ttl,
+    pub target: Name<'static>,
+}
+
+/// The ANAME records of one name, as one set: the owner, the smallest lifetime of them, and the
+/// targets in the order of the file, each once.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AnameOwner {
+    name: Name<'static>,
+    ttl: Ttl,
+    targets: Vec<Name<'static>>,
+}
+
+impl AnameOwner {
+    pub fn name(&self) -> &Name<'static> {
+        &self.name
+    }
+
+    /// The smallest lifetime of the records, which bounds the lifetime of the set.
+    pub fn ttl(&self) -> Ttl {
+        self.ttl
+    }
+
+    pub fn targets(&self) -> &[Name<'static>] {
+        &self.targets
+    }
+}
+
 /// What the zones of an operator spend of [`MAX_SET_RECORDS`] and [`MAX_SET_NAMES`] together.
 ///
 /// A caller that compiles zones one at a time adds each one as it goes. A set past the budget then
@@ -115,9 +156,11 @@ pub struct Budget {
 }
 
 impl Budget {
-    /// Spend what `zone` holds, or refuse the set where that passes the budget.
+    /// Spend what `zone` holds, or refuse the set where that passes the budget. Each target of an
+    /// ANAME counts as a record, as each ANAME line counts toward [`MAX_RECORDS`] in the reader.
     pub fn add(&mut self, zone: &Zone) -> Result<(), ZoneError> {
-        self.spend(zone.records(), zone.names())
+        let targets: usize = zone.anames.values().map(|owner| owner.targets.len()).sum();
+        self.spend(zone.records() + targets, zone.names())
     }
 
     /// The counts alone, so a test holds the boundary without reading a million records.
@@ -345,6 +388,32 @@ pub enum ZoneError {
         name: Name<'static>,
         rtype: RecordType,
     },
+
+    /// An ANAME record where the zone cannot hold one: beside an address or an alias, at or below
+    /// a cut, below a DNAME owner, or past [`MAX_ANAMES`] at one name (`03-aname.md`).
+    #[error("zone {id} holds an ANAME at {name}, and {rule}")]
+    AnamePlace {
+        id: ZoneId,
+        name: Name<'static>,
+        rule: &'static str,
+    },
+
+    /// An ANAME whose target leads to an ANAME owner of a zone of the set: the owner itself, one
+    /// that a wildcard ANAME covers, or one that a local CNAME or DNAME reaches. Two owners that
+    /// point at each other would feed each other the last good set forever.
+    #[error(
+        "zone {id} holds an ANAME at {name} whose target {target} leads to an ANAME, and the target \
+         of an ANAME never does"
+    )]
+    AnameToAname {
+        id: ZoneId,
+        name: Name<'static>,
+        target: Name<'static>,
+    },
+
+    /// More names with an ANAME, in all the zones of a set, than [`MAX_ANAME_OWNERS`].
+    #[error("the zones hold {owners} names with an ANAME, and this build holds at most {limit}")]
+    TooManyAnameOwners { owners: usize, limit: usize },
 
     /// A record below a DNAME owner, or a zone of the set whose apex is below one. A DNAME maps
     /// every name below its owner (RFC 6672 section 2.4), so no data exists there.
@@ -889,6 +958,73 @@ impl Held {
     }
 }
 
+/// Refuse an ANAME of `zone` whose target leads to an ANAME owner in the zones that `holding`
+/// finds: at the target itself, under a wildcard owner, or at the end of a chain of local CNAME and
+/// DNAME records (`03-aname.md`). Two owners that point at each other would feed each other the
+/// last good set, and the old addresses would never leave. The owners go in the order of their
+/// keys, so a file names the same refusal every time.
+///
+/// [`Zones::new`] runs it with the set, and [`Zone::check_targets`] with the zone alone.
+fn check_aname_targets<'a>(
+    zone: &'a Zone,
+    holding: impl Fn(&Name<'_>) -> Option<&'a Zone>,
+) -> Result<(), ZoneError> {
+    for owner in zone.anames() {
+        // A deeper zone that answers for the owner answers for its address questions too, so this
+        // zone never serves the ANAME. The apex names a zone of the set, which `Zones::new` holds
+        // unique.
+        if holding(&owner.name).is_some_and(|answering| answering.apex != zone.apex) {
+            continue;
+        }
+        for target in &owner.targets {
+            if follow(target, &holding) == Followed::Aname {
+                return Err(ZoneError::AnameToAname {
+                    id: zone.id.clone(),
+                    name: owner.name.clone(),
+                    target: target.clone(),
+                });
+            }
+        }
+    }
+    Ok(())
+}
+
+/// Where the chain from a name goes in the zones that `holding` finds.
+#[derive(Debug, PartialEq, Eq)]
+enum Followed {
+    /// The data of a zone ends the chain: an answer, NODATA or NXDOMAIN.
+    Ends,
+    /// The chain meets a name that holds an ANAME, or that a wildcard ANAME owner covers.
+    Aname,
+    /// The chain leaves the data of the zones at this name: none holds it, or it is at or below a
+    /// cut.
+    Leaves(Name<'static>),
+}
+
+/// Follow the chain from `name` one CNAME or DNAME step at a time, in the zone that `holding` finds
+/// for each name on it.
+fn follow<'a>(name: &Name<'_>, holding: impl Fn(&Name<'_>) -> Option<&'a Zone>) -> Followed {
+    let mut at = name.clone().into_owned();
+    // One step past the bound of a chain. A longer chain fails at the bound when the task looks it
+    // up, so it needs no route and meets no ANAME that the task reads.
+    for _ in 0..=MAX_CHAIN {
+        let Some(holder) = holding(&at) else {
+            return Followed::Leaves(at);
+        };
+        if holder.cut_at_or_above(&at).is_some() {
+            return Followed::Leaves(at);
+        }
+        if holder.holds_aname(&at) {
+            return Followed::Aname;
+        }
+        match holder.chain_step(&at) {
+            Some(next) => at = next,
+            None => return Followed::Ends,
+        }
+    }
+    Followed::Ends
+}
+
 /// Refuse a target of `zone` that is an alias in the zone that `holding` finds for it: an NS, MX,
 /// SRV or PTR target that owns a CNAME or that a wildcard CNAME covers (RFC 2181 sections 10.2 and
 /// 10.3), and one below a DNAME owner (RFC 6672 section 5.1). A target that `holding` finds no zone
@@ -1047,11 +1183,12 @@ pub struct Zone {
     soa_ttl: Ttl,
     /// Every name that holds records, with its records, by [`key_of`].
     names: HashMap<Vec<u8>, Held>,
-    /// Every name that exists because something below it does, by [`key_of`].
+    /// Every name that exists and holds no record, by [`key_of`]: a name that exists because
+    /// something below it does, and a name that holds an ANAME alone.
     ///
-    /// An empty non-terminal answers NODATA rather than NXDOMAIN, and a map of names with
-    /// records cannot tell the two apart. Built once, from the names above every record's
-    /// owner.
+    /// Such a name answers NODATA rather than NXDOMAIN, and a map of names with records cannot
+    /// tell the two apart. Built once, from the names above every record's owner and the owners
+    /// of ANAME records.
     empty: HashSet<Vec<u8>>,
     /// Every cut of the zone, by [`key_of`] its owner. The records at a cut and the glue below it
     /// are not in `names`, because a name at or below a cut is not data of this zone.
@@ -1070,6 +1207,9 @@ pub struct Zone {
     /// Who put this zone in the set. [`Origin::Operator`] for anything read from a file, and
     /// [`served`] sets the other one.
     origin: Origin,
+    /// The ANAME records, one set per owner, by [`key_of`] the owner. Apart from `names`, so a
+    /// lookup never answers one (ADR-068).
+    anames: HashMap<Vec<u8>, AnameOwner>,
 }
 
 impl Zone {
@@ -1078,12 +1218,12 @@ impl Zone {
     /// The apex is the `name` field of `zone.toml`, and it is the origin every relative name
     /// in the file is read against.
     pub fn read(id: ZoneId, apex: Name<'static>, text: &str) -> Result<Self, ZoneError> {
-        let records = master::read(text, &apex).map_err(|refused| ZoneError::Line {
+        let file = master::read(text, &apex).map_err(|refused| ZoneError::Line {
             id: id.clone(),
             line: refused.line,
             problem: refused.problem,
         })?;
-        Self::compile(id, apex, records)
+        Self::compile(id, apex, file.records, file.anames)
     }
 
     /// Build the zone from records that already parsed. An NS set below the apex makes a [`Cut`].
@@ -1091,11 +1231,13 @@ impl Zone {
         id: ZoneId,
         apex: Name<'static>,
         records: Vec<Record<'static>>,
+        anames: Vec<Aname>,
     ) -> Result<Self, ZoneError> {
-        if records.len() > MAX_RECORDS {
+        // An ANAME line counts as a record, as it does in the reader.
+        if records.len() + anames.len() > MAX_RECORDS {
             return Err(ZoneError::TooManyRecords {
                 id,
-                records: records.len(),
+                records: records.len() + anames.len(),
                 limit: MAX_RECORDS,
             });
         }
@@ -1357,7 +1499,8 @@ impl Zone {
             .collect();
         let mut warnings = warnings;
         warnings.extend(Self::alias_keys(&id, &names));
-        let empty = Self::empty_names(&id, &names, &cuts, &apex)?;
+        let anames = Self::aname_owners(&id, &apex, anames)?;
+        let empty = Self::empty_names(&id, &names, &cuts, &anames, &apex)?;
         let zone = Self {
             id,
             apex,
@@ -1371,9 +1514,144 @@ impl Zone {
             warnings,
             shape: Shape::Written,
             origin: Origin::Operator,
+            anames,
         };
         zone.check_chains()?;
+        zone.check_aname_places()?;
         Ok(zone)
+    }
+
+    /// The ANAME records of a file, one set per owner, by [`key_of`] the owner. An owner outside the
+    /// apex is refused, and so is a ninth ANAME record at one name (`03-aname.md`). The limit counts
+    /// records, so a target written twice counts twice, and the set holds it once.
+    fn aname_owners(
+        id: &ZoneId,
+        apex: &Name<'static>,
+        anames: Vec<Aname>,
+    ) -> Result<HashMap<Vec<u8>, AnameOwner>, ZoneError> {
+        let mut owners: HashMap<Vec<u8>, AnameOwner> = HashMap::new();
+        let mut written: HashMap<Vec<u8>, usize> = HashMap::new();
+        for aname in anames {
+            if !aname.owner.is_subdomain_of(apex) {
+                return Err(ZoneError::Outside {
+                    id: id.clone(),
+                    apex: apex.clone(),
+                    name: aname.owner,
+                });
+            }
+            let key = key_of(&aname.owner);
+            let count = written.entry(key.clone()).or_default();
+            *count += 1;
+            let count = *count;
+            let owner = owners.entry(key).or_insert_with(|| AnameOwner {
+                name: aname.owner.clone(),
+                ttl: aname.ttl,
+                targets: Vec::new(),
+            });
+            owner.ttl = owner.ttl.min(aname.ttl);
+            if !owner.targets.contains(&aname.target) {
+                owner.targets.push(aname.target);
+            }
+            if count > MAX_ANAMES {
+                return Err(ZoneError::AnamePlace {
+                    id: id.clone(),
+                    name: owner.name.clone(),
+                    rule: "one name holds at most 8 ANAME records",
+                });
+            }
+        }
+        Ok(owners)
+    }
+
+    /// Refuse an ANAME where the zone cannot hold one: beside an address or an alias, at or below a
+    /// cut, or below a DNAME owner (`03-aname.md`). The owners go in the order of their keys, so a
+    /// file names the same refusal every time.
+    fn check_aname_places(&self) -> Result<(), ZoneError> {
+        let refuse = |name: &Name<'static>, rule| ZoneError::AnamePlace {
+            id: self.id.clone(),
+            name: name.clone(),
+            rule,
+        };
+        for owner in self.anames() {
+            let key = key_of(&owner.name);
+            if let Some(held) = self.names.get(&key) {
+                if !held.of(RecordType::A).is_empty() || !held.of(RecordType::AAAA).is_empty() {
+                    return Err(refuse(
+                        &owner.name,
+                        "an ANAME owner holds no A or AAAA record, because the ANAME is the source \
+                         of both",
+                    ));
+                }
+                if held.alias().is_some() {
+                    return Err(refuse(
+                        &owner.name,
+                        "a CNAME owner holds nothing else (RFC 1034 section 3.6.2)",
+                    ));
+                }
+            }
+            match self.cut_at_or_above(&owner.name) {
+                Some(cut) if key_of(cut.name()) == key => {
+                    return Err(refuse(&owner.name, "a cut holds NS, DS and glue only"));
+                }
+                Some(_) => {
+                    return Err(refuse(
+                        &owner.name,
+                        "the names below a cut belong to the zone below it",
+                    ));
+                }
+                None => {}
+            }
+            let above = self
+                .dname_at_or_above(&owner.name)
+                .filter(|dname| key_of(&dname.name) != key);
+            if above.is_some() {
+                return Err(refuse(
+                    &owner.name,
+                    "a DNAME maps every name below its owner (RFC 6672 section 2.4)",
+                ));
+            }
+        }
+        Ok(())
+    }
+
+    /// The names with an ANAME, each with its targets, in the order of their keys. The same order
+    /// every time, so a check names the same owner first.
+    pub fn anames(&self) -> Vec<&AnameOwner> {
+        let mut sorted: Vec<(&Vec<u8>, &AnameOwner)> = self.anames.iter().collect();
+        sorted.sort_by(|left, right| left.0.cmp(right.0));
+        sorted.into_iter().map(|(_, owner)| owner).collect()
+    }
+
+    /// Whether a name of this zone holds an ANAME, or is covered by a wildcard owner of one.
+    ///
+    /// A name covered by a wildcard is a name that does not exist, under a closest encloser whose
+    /// `*` child holds an ANAME (RFC 4592 section 3.3.1). A name below a cut is not data of this
+    /// zone.
+    fn holds_aname(&self, name: &Name<'_>) -> bool {
+        if self.anames.is_empty() || self.cut_at_or_above(name).is_some() {
+            return false;
+        }
+        let mut buffer = [0u8; KEY];
+        let full = key_in(name, &mut buffer);
+        if self.anames.contains_key(full) {
+            return true;
+        }
+        // An owner of an ANAME is in `names` or in `empty`, so the two hold every name.
+        let exists = |key: &[u8]| self.names.contains_key(key) || self.empty.contains(key);
+        if exists(full) {
+            return false;
+        }
+        let mut ancestor = strip_label(full);
+        while let Some(candidate) = ancestor {
+            if exists(candidate) {
+                let mut wildcard = Vec::with_capacity(2 + candidate.len());
+                wildcard.extend_from_slice(&[1, b'*']);
+                wildcard.extend_from_slice(candidate);
+                return self.anames.contains_key(wildcard.as_slice());
+            }
+            ancestor = strip_label(candidate);
+        }
+        false
     }
 
     /// A warning for each SVCB or HTTPS record in AliasMode that holds keys, in the order of the
@@ -1605,7 +1883,8 @@ impl Zone {
         }
     }
 
-    /// The names that exist only because something below them does.
+    /// The names that exist and hold no record: those that exist only because something below
+    /// them does, and those that hold an ANAME alone.
     ///
     /// Refuses a zone that names more than [`MAX_NAMES`] of them. A legal file of a hundred
     /// thousand deep records names twelve million names above them, and every one of them is a copy of a name
@@ -1618,17 +1897,20 @@ impl Zone {
         id: &ZoneId,
         names: &HashMap<Vec<u8>, Held>,
         cuts: &HashMap<Vec<u8>, Cut>,
+        anames: &HashMap<Vec<u8>, AnameOwner>,
         apex: &Name<'static>,
     ) -> Result<HashSet<Vec<u8>>, ZoneError> {
         let mut empty = HashSet::new();
         let owners = names
             .values()
             .map(|held| &held.name)
-            .chain(cuts.values().map(|cut| &cut.name));
-        if names.len() + cuts.len() > MAX_NAMES {
+            .chain(cuts.values().map(|cut| &cut.name))
+            .chain(anames.values().map(|owner| &owner.name));
+        let written = names.len() + cuts.len();
+        if written > MAX_NAMES {
             return Err(ZoneError::TooManyNames {
                 id: id.clone(),
-                names: names.len() + cuts.len(),
+                names: written,
                 limit: MAX_NAMES,
             });
         }
@@ -1655,14 +1937,28 @@ impl Zone {
                     // already in the set.
                     break;
                 }
-                if names.len() + cuts.len() + empty.len() > MAX_NAMES {
+                if written + empty.len() > MAX_NAMES {
                     return Err(ZoneError::TooManyNames {
                         id: id.clone(),
-                        names: names.len() + cuts.len() + empty.len(),
+                        names: written + empty.len(),
                         limit: MAX_NAMES,
                     });
                 }
                 at = above;
+            }
+        }
+        // A name that holds an ANAME alone holds no record either. An ANAME at a cut is refused
+        // later, so a cut never counts twice.
+        for key in anames.keys() {
+            if names.contains_key(key) || cuts.contains_key(key) || !empty.insert(key.clone()) {
+                continue;
+            }
+            if written + empty.len() > MAX_NAMES {
+                return Err(ZoneError::TooManyNames {
+                    id: id.clone(),
+                    names: written + empty.len(),
+                    limit: MAX_NAMES,
+                });
             }
         }
         Ok(empty)
@@ -1718,16 +2014,16 @@ impl Zone {
         }
     }
 
-    /// Refuse a target of this zone that is an alias in this zone alone. See
-    /// [`check_alias_targets`].
+    /// Refuse a target of this zone that is an alias in this zone alone, and an ANAME target that
+    /// leads to an ANAME owner of it. See [`check_alias_targets`] and [`check_aname_targets`].
     ///
     /// A zone that a set holds is checked with the set, in [`Zones::new`], where a deeper zone of
     /// the set holds the names below its apex. This one is for a zone read alone, as `tadoru config
     /// validate` reads one, so a mistake inside the zone shows before the set reads it.
     pub fn check_targets(&self) -> Result<(), ZoneError> {
-        check_alias_targets(self, |target| {
-            target.is_subdomain_of(&self.apex).then_some(self)
-        })
+        let holding = |target: &Name<'_>| target.is_subdomain_of(&self.apex).then_some(self);
+        check_alias_targets(self, holding)?;
+        check_aname_targets(self, holding)
     }
 
     /// The DNAME of this zone at `name` or above it, up to the apex. A name below a cut is not
@@ -1859,8 +2155,9 @@ impl Zone {
         self.origin
     }
 
-    /// How many names the zone holds: every owner, the owner of every cut, and every name that
-    /// exists because something below it does. [`MAX_NAMES`] bounds this count.
+    /// How many names the zone holds: every owner, the owner of every cut, every name that holds
+    /// an ANAME alone, and every name that exists because something below it does. [`MAX_NAMES`]
+    /// bounds this count.
     pub fn names(&self) -> usize {
         self.names.len() + self.cuts.len() + self.empty.len()
     }
@@ -2288,7 +2585,38 @@ impl Zones {
         for zone in written {
             check_alias_targets(zone, |target| zones.covering(target))?;
         }
+        zones.check_anames()?;
         Ok(zones)
+    }
+
+    /// Refuse more names with an ANAME than [`MAX_ANAME_OWNERS`], and an ANAME whose target leads
+    /// to an ANAME owner of a zone of the set ([`check_aname_targets`]).
+    fn check_anames(&self) -> Result<(), ZoneError> {
+        let owners: usize = self.zones.iter().map(|zone| zone.anames.len()).sum();
+        if owners > MAX_ANAME_OWNERS {
+            return Err(ZoneError::TooManyAnameOwners {
+                owners,
+                limit: MAX_ANAME_OWNERS,
+            });
+        }
+        for zone in &self.zones {
+            check_aname_targets(zone, |target| self.covering(target))?;
+        }
+        Ok(())
+    }
+
+    /// The name where the chain from `name` leaves the data of this set: a name that no zone holds,
+    /// or one at or below a cut. The flattening task asks for that name through the route of a name
+    /// of no zone, so a server with no such route cannot flatten a target that leaves
+    /// (`03-aname.md`).
+    ///
+    /// `None` where the data of a zone ends the chain, with an answer, NODATA or NXDOMAIN, and where
+    /// the chain meets an ANAME owner, which `Zones::new` refuses for a target.
+    pub fn exit(&self, name: &Name<'_>) -> Option<Name<'static>> {
+        match follow(name, |at| self.covering(at)) {
+            Followed::Leaves(at) => Some(at),
+            Followed::Ends | Followed::Aname => None,
+        }
     }
 
     /// Refuse a loop of DNAME mappings that crosses zones. Each zone checked its own loops, and
@@ -3058,9 +3386,10 @@ files   IN CNAME nas
     /// records that a test builds in code rather than writes as a line.
     fn compiled(lines: &str, extra: Vec<Record<'static>>) -> Result<Zone, ZoneError> {
         let apex = name("home.arpa");
-        let mut records = master::read(&format!("{HOME}{lines}"), &apex).expect("lines that read");
+        let file = master::read(&format!("{HOME}{lines}"), &apex).expect("lines that read");
+        let mut records = file.records;
         records.extend(extra);
-        Zone::compile(id("home-arpa"), apex, records)
+        Zone::compile(id("home-arpa"), apex, records, file.anames)
     }
 
     /// One record from the text of its data, built in code beside the master file.
@@ -3154,7 +3483,9 @@ ns.iot     IN A  192.168.6.2
                 "{owner} is no empty non-terminal"
             );
         }
-        let lines = master::read(&format!("{HOME}{CUTS}"), &name("home.arpa")).unwrap();
+        let lines = master::read(&format!("{HOME}{CUTS}"), &name("home.arpa"))
+            .unwrap()
+            .records;
         assert_eq!(zone.records(), lines.len());
         let mut held: Vec<String> = zone.holds().map(ToString::to_string).collect();
         let mut written: Vec<String> = lines.iter().map(ToString::to_string).collect();
@@ -3663,6 +3994,313 @@ ns.iot     IN A  192.168.6.2
         assert!(Zones::new(vec![reverse], Served::Locally).is_ok());
     }
 
+    /// The owners of a zone with ANAME records, each as its name, its lifetime and its targets.
+    fn aname_owners(zone: &Zone) -> Vec<(String, u32, Vec<String>)> {
+        zone.anames()
+            .into_iter()
+            .map(|owner| {
+                (
+                    owner.name().to_string(),
+                    owner.ttl().seconds(),
+                    owner.targets().iter().map(ToString::to_string).collect(),
+                )
+            })
+            .collect()
+    }
+
+    /// The ANAME records of one name read as one set, apart from the records: the smallest lifetime,
+    /// and each target once in the order of the file. A name that holds an ANAME alone is a name of
+    /// the zone, and so is each empty name above it.
+    #[test]
+    fn an_aname_reads_apart_from_the_records() {
+        let zone = compiled(
+            "@ IN ANAME lb.example.net.\n@ 60 IN ANAME lb2.example.net.\n\
+             @ IN ANAME LB.example.net.\n*.w IN ANAME lb.example.net.\n",
+            Vec::new(),
+        )
+        .expect("a zone with ANAME records");
+        assert_eq!(zone.records(), home().records());
+        assert_eq!(
+            aname_owners(&zone),
+            vec![
+                (
+                    String::from("*.w.home.arpa."),
+                    300,
+                    vec![String::from("lb.example.net.")]
+                ),
+                (
+                    String::from("home.arpa."),
+                    60,
+                    vec![
+                        String::from("lb.example.net."),
+                        String::from("lb2.example.net.")
+                    ]
+                ),
+            ]
+        );
+        // `*.w` and the empty name `w` above it.
+        assert_eq!(zone.names(), home().names() + 2);
+        assert_eq!(
+            zone.look_up(&name("w.home.arpa"), RecordType::A),
+            Found::NoData
+        );
+        assert_eq!(
+            zone.look_up(&name("*.w.home.arpa"), RecordType::MX),
+            Found::NoData
+        );
+        assert!(zone.check_targets().is_ok());
+        assert!(Zones::new(vec![zone], Served::Upstream).is_ok());
+    }
+
+    /// An ANAME where the zone cannot hold one is refused: beside an address or an alias, at or
+    /// below a cut, below a DNAME owner, and past eight records at one name. An ANAME at a DNAME
+    /// owner and one beside other data reads.
+    #[test]
+    fn an_aname_where_the_zone_cannot_hold_one_is_refused() {
+        let dname = || record("old.home.arpa", RecordType::DNAME, "home.example.");
+        let nine: String = (1..=9)
+            .map(|at| format!("many IN ANAME lb{at}.example.net.\n"))
+            .collect();
+        let doubled: String = (1..=8)
+            .map(|at| format!("many IN ANAME lb{at}.example.net.\n"))
+            .chain([String::from("many IN ANAME lb1.example.net.\n")])
+            .collect();
+        for (lines, extra, owner) in [
+            ("nas IN ANAME lb.example.net.\n", Vec::new(), "nas"),
+            (
+                "v6 IN AAAA 2001:db8::1\nv6 IN ANAME lb.example.net.\n",
+                Vec::new(),
+                "v6",
+            ),
+            ("files IN ANAME lb.example.net.\n", Vec::new(), "files"),
+            (
+                "*.w IN A 192.168.1.9\n*.w IN ANAME lb.example.net.\n",
+                Vec::new(),
+                "*.w",
+            ),
+            (
+                &format!("{CUTS}lab IN ANAME lb.example.net.\n"),
+                Vec::new(),
+                "lab",
+            ),
+            (
+                &format!("{CUTS}www.lab IN ANAME lb.example.net.\n"),
+                Vec::new(),
+                "www.lab",
+            ),
+            ("x.old IN ANAME lb.example.net.\n", vec![dname()], "x.old"),
+            (&nine, Vec::new(), "many"),
+            (&doubled, Vec::new(), "many"),
+        ] {
+            let refused = refusal(lines, extra);
+            assert!(
+                matches!(&refused, ZoneError::AnamePlace { name: found, .. }
+                    if *found == name(&format!("{owner}.home.arpa"))),
+                "{lines}: {refused}"
+            );
+        }
+        let eight: String = (1..=8)
+            .map(|at| format!("many IN ANAME lb{at}.example.net.\n"))
+            .collect();
+        for (lines, extra) in [
+            ("old IN ANAME lb.example.net.\n", vec![dname()]),
+            ("@ IN ANAME lb.example.net.\n@ IN MX 10 nas\n", Vec::new()),
+            (eight.as_str(), Vec::new()),
+        ] {
+            assert!(compiled(lines, extra).is_ok(), "{lines}");
+        }
+        // Eight records with one target twice: the limit counts the records, and the set holds
+        // the target once.
+        let twice: String = (1..=7)
+            .map(|at| format!("many IN ANAME lb{at}.example.net.\n"))
+            .chain([String::from("many IN ANAME lb1.example.net.\n")])
+            .collect();
+        let zone = compiled(&twice, Vec::new()).expect("eight records");
+        assert_eq!(zone.anames()[0].targets().len(), 7);
+        assert!(matches!(
+            refusal("lb.example.net. IN ANAME lb2.example.net.\n", Vec::new()),
+            ZoneError::Outside { .. }
+        ));
+    }
+
+    /// A target that leads to an ANAME owner is refused: another owner, a name that a wildcard
+    /// owner covers, and an owner at the end of a CNAME or a DNAME. The zone alone and the set refuse
+    /// it the same way.
+    #[test]
+    fn a_target_that_leads_to_an_aname_is_refused() {
+        let dname = || record("old.home.arpa", RecordType::DNAME, "home.arpa.");
+        for (lines, extra, owner, target) in [
+            (
+                "@ IN ANAME www\nwww IN ANAME lb.example.net.\n",
+                Vec::new(),
+                "home.arpa",
+                "www.home.arpa",
+            ),
+            (
+                "*.w IN ANAME foo.w\n",
+                Vec::new(),
+                "*.w.home.arpa",
+                "foo.w.home.arpa",
+            ),
+            (
+                "*.home.arpa. IN ANAME foo\n",
+                Vec::new(),
+                "*.home.arpa",
+                "foo.home.arpa",
+            ),
+            (
+                "@ IN ANAME web\nweb IN CNAME www\nwww IN ANAME lb.example.net.\n",
+                Vec::new(),
+                "home.arpa",
+                "web.home.arpa",
+            ),
+            (
+                "@ IN ANAME www.old\nwww IN ANAME lb.example.net.\n",
+                vec![dname()],
+                "home.arpa",
+                "www.old.home.arpa",
+            ),
+        ] {
+            assert_eq!(
+                refused_alone_and_in_the_set(lines, extra),
+                ZoneError::AnameToAname {
+                    id: id("home-arpa"),
+                    name: name(owner),
+                    target: name(target),
+                },
+                "{lines}"
+            );
+        }
+        for lines in [
+            "@ IN ANAME nas\n",
+            "@ IN ANAME files\n",
+            "@ IN ANAME lb.example.net.\n",
+            // A real name beats the wildcard above it, and so does an empty one.
+            "*.w IN ANAME lb.example.net.\nfoo.w IN A 192.168.1.9\n@ IN ANAME foo.w\n",
+            "*.w IN ANAME lb.example.net.\nx.foo.w IN A 192.168.1.9\n@ IN ANAME foo.w\n",
+            // An empty name above an owner of an ANAME alone, under a wildcard owner.
+            "*.home.arpa. IN ANAME lb.example.net.\nx.foo IN ANAME lb.example.net.\n@ IN ANAME foo\n",
+        ] {
+            let zone = compiled(lines, Vec::new()).expect(lines);
+            assert!(zone.check_targets().is_ok(), "{lines}");
+            assert!(Zones::new(vec![zone], Served::Upstream).is_ok(), "{lines}");
+        }
+
+        // An owner reached through a CNAME in another zone of the set.
+        let home = compiled("@ IN ANAME web.example.test.\n", Vec::new()).expect("home");
+        assert!(
+            home.check_targets().is_ok(),
+            "a target outside the zone alone"
+        );
+        let other = Zone::read(
+            id("example-test"),
+            name("example.test"),
+            "$TTL 300\n@ IN SOA ns admin ( 1 3600 600 604800 300 )\n@ IN NS ns.example.org.\n\
+             web IN CNAME www.home.arpa.\n",
+        )
+        .expect("a zone with an alias");
+        let www = compiled(
+            "@ IN ANAME web.example.test.\nwww IN ANAME lb.example.net.\n",
+            Vec::new(),
+        )
+        .expect("home with a second owner");
+        assert_eq!(
+            Zones::new(vec![www, other.clone()], Served::Upstream),
+            Err(ZoneError::AnameToAname {
+                id: id("home-arpa"),
+                name: name("home.arpa"),
+                target: name("web.example.test"),
+            })
+        );
+        assert!(Zones::new(vec![home, other], Served::Upstream).is_ok());
+
+        // An owner that a deeper zone of the set answers for is never flattened, so its target is
+        // not checked.
+        let home = compiled(
+            "x.iot IN ANAME www\nwww IN ANAME lb.example.net.\n",
+            Vec::new(),
+        )
+        .expect("home");
+        assert!(home.check_targets().is_err());
+        let iot = Zone::read(
+            id("iot"),
+            name("iot.home.arpa"),
+            "$TTL 300\n@ IN SOA ns admin ( 1 3600 600 604800 300 )\n@ IN NS ns.example.org.\n\
+             x IN A 192.168.1.20\n",
+        )
+        .expect("a deeper zone");
+        assert!(Zones::new(vec![home, iot], Served::Upstream).is_ok());
+    }
+
+    /// The zones of a set hold at most [`MAX_ANAME_OWNERS`] names with an ANAME together.
+    #[test]
+    fn the_names_with_an_aname_are_bounded_across_the_set() {
+        let lines = |from: usize, to: usize| -> String {
+            (from..to)
+                .map(|at| format!("host{at} IN ANAME lb.example.net.\n"))
+                .collect()
+        };
+        let half = MAX_ANAME_OWNERS / 2;
+        let first = compiled(&lines(0, half), Vec::new()).expect("half the owners");
+        let second = Zone::read(
+            id("example-test"),
+            name("example.test"),
+            &format!(
+                "$TTL 300\n@ IN SOA ns admin ( 1 3600 600 604800 300 )\n@ IN NS ns.example.org.\n{}",
+                lines(half, MAX_ANAME_OWNERS + 1)
+            ),
+        )
+        .expect("the other half and one more");
+        assert_eq!(
+            Zones::new(vec![first.clone(), second], Served::Upstream),
+            Err(ZoneError::TooManyAnameOwners {
+                owners: MAX_ANAME_OWNERS + 1,
+                limit: MAX_ANAME_OWNERS,
+            })
+        );
+        let fits = Zone::read(
+            id("example-test"),
+            name("example.test"),
+            &format!(
+                "$TTL 300\n@ IN SOA ns admin ( 1 3600 600 604800 300 )\n@ IN NS ns.example.org.\n{}",
+                lines(half, MAX_ANAME_OWNERS)
+            ),
+        )
+        .expect("the other half");
+        assert!(Zones::new(vec![first, fits], Served::Upstream).is_ok());
+    }
+
+    /// Where the chain from an ANAME target leaves the zones of a set: at a name of no zone, at or
+    /// below a cut, and nowhere where a zone ends it.
+    #[test]
+    fn the_exit_of_a_chain_is_where_it_leaves_the_zones() {
+        let zones = Zones::new(
+            vec![
+                compiled(
+                    &format!(
+                        "{CUTS}out IN CNAME lb.example.net.\ndown IN CNAME www.lab\n\
+                         gone IN CNAME none\n"
+                    ),
+                    Vec::new(),
+                )
+                .expect("home"),
+            ],
+            Served::Upstream,
+        )
+        .expect("a set");
+        for (asked, exit) in [
+            ("lb.example.net", Some("lb.example.net")),
+            ("out.home.arpa", Some("lb.example.net")),
+            ("lab.home.arpa", Some("lab.home.arpa")),
+            ("down.home.arpa", Some("www.lab.home.arpa")),
+            ("nas.home.arpa", None),
+            ("gone.home.arpa", None),
+            ("none.home.arpa", None),
+        ] {
+            assert_eq!(zones.exit(&name(asked)), exit.map(name), "{asked}");
+        }
+    }
+
     /// An NS, MX, SRV or PTR target below a DNAME owner is refused (RFC 6672 section 5.1). The
     /// owner itself is no alias, so a target at the owner reads.
     #[test]
@@ -3765,10 +4403,11 @@ ns.iot     IN A  192.168.6.2
         let apex = name(apex);
         let text = "$TTL 300\n@ IN SOA ns.example.org. admin.example.org. ( 1 3600 600 604800 300 )\n\
                     @ IN NS ns.example.org.\n";
-        let mut records = master::read(text, &apex).expect("lines that read");
+        let file = master::read(text, &apex).expect("lines that read");
+        let mut records = file.records;
         records.extend(extra);
         let id = id(&apex.to_string().trim_end_matches('.').replace('.', "-"));
-        Zone::compile(id, apex, records).expect("a zone that compiles")
+        Zone::compile(id, apex, records, file.anames).expect("a zone that compiles")
     }
 
     /// Two owners that map into each other, and one that maps into its own subtree. Each rewrite
@@ -4007,7 +4646,7 @@ ns.iot     IN A  192.168.6.2
     fn the_owners_of_cuts_count_against_the_names_of_a_zone() {
         let zone = compiled(CUTS, Vec::new()).expect("a zone with two cuts");
         let mut names = zone.names.clone();
-        let refused = Zone::empty_names(&zone.id, &names, &zone.cuts, &zone.apex);
+        let refused = Zone::empty_names(&zone.id, &names, &zone.cuts, &zone.anames, &zone.apex);
         assert!(refused.is_ok());
         // Fill `names` to the limit less the two cuts, which then pass it.
         let base = names.len();
@@ -4021,7 +4660,7 @@ ns.iot     IN A  192.168.6.2
                 },
             );
         }
-        let refused = Zone::empty_names(&zone.id, &names, &zone.cuts, &zone.apex)
+        let refused = Zone::empty_names(&zone.id, &names, &zone.cuts, &zone.anames, &zone.apex)
             .expect_err("two cuts past the limit");
         assert!(
             matches!(refused, ZoneError::TooManyNames { .. }),
@@ -4448,6 +5087,29 @@ ns.iot     IN A  192.168.6.2
         assert_eq!(zone.names(), 8);
         let mut budget = Budget::default();
         budget.add(&zone).expect("one zone inside the budget");
+    }
+
+    /// The budget of a set counts each target of an ANAME as a record.
+    #[test]
+    fn the_budget_counts_the_targets_of_an_aname() {
+        let zone = compiled(
+            "@ IN ANAME lb1.example.net.\n@ IN ANAME lb2.example.net.\n",
+            Vec::new(),
+        )
+        .expect("a zone with two ANAME records");
+        let mut budget = Budget::default();
+        budget
+            .spend(MAX_SET_RECORDS - zone.records() - 2, 0)
+            .expect("inside the budget");
+        budget.add(&zone).expect("the budget itself");
+        let mut budget = Budget::default();
+        budget
+            .spend(MAX_SET_RECORDS - zone.records() - 1, 0)
+            .expect("inside the budget");
+        assert!(matches!(
+            budget.add(&zone),
+            Err(ZoneError::TooManySetRecords { .. })
+        ));
     }
 
     #[test]

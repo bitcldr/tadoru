@@ -107,6 +107,24 @@ fn a_target_below_a_dname_reads_alone_and_is_refused_in_a_set() {
     assert_eq!(alone, set);
 }
 
+/// A wildcard name that holds an ANAME alone, with a cut below it. The owner and the name between it
+/// and the cut exist, so each answers NODATA. The zone left an owner of an ANAME alone out of its
+/// names, and the fuzz target found the owner answering NXDOMAIN.
+#[test]
+fn an_owner_of_an_aname_alone_is_a_name() {
+    let (apex, read) = as_the_target_reads(&fixture("aname-owner-above-a-cut"));
+    let zone = read.expect("the file reads");
+    assert_eq!(apex.to_string(), "iot.home.arpa.");
+    for owner in ["*.iot.home.arpa", "b.*.iot.home.arpa"] {
+        let owner = Name::from_text(owner).expect("a name");
+        assert_eq!(
+            zone.look_up(&owner, RecordType::MX),
+            Found::NoData,
+            "{owner}"
+        );
+    }
+}
+
 /// Every input reads to a zone or a refusal without a panic, and a zone holds a SOA at its apex.
 #[test]
 fn every_input_reads_without_a_panic() {

@@ -64,7 +64,8 @@ pub fn check(
     every_source_a_group_names_exists(root, blocking, clients)?;
     every_group_a_pattern_names_exists(root, blocking, clients)?;
     no_forward_lands_in_a_zone(root, server, zones)?;
-    no_negative_anchor_lands_where_nothing_validates(root, server, zones)
+    no_negative_anchor_lands_where_nothing_validates(root, server, zones)?;
+    every_aname_target_has_a_route(root, server, zones)
 }
 
 /// A `[[forward]]` that points at one of this node's own listeners is refused.
@@ -306,6 +307,70 @@ fn no_negative_anchor_lands_where_nothing_validates(
                 "{place}, and this server validates none of those answers. So the entry never acts"
             ),
         ));
+    }
+    Ok(())
+}
+
+/// An ANAME whose target has no route is a refused revision.
+///
+/// The flattening task asks for a target the way a client with recursion asks. A target that the
+/// zones of this server answer needs nothing more. A target whose chain leaves them, at a name of no
+/// zone or at or below a cut, needs a route: a `[[forward]]` that covers that name, the forwarders,
+/// or recursion. With none of them, the owner answers SERVFAIL forever
+/// (`09-authoritative-zones/03-aname.md`).
+///
+/// The refusal names the master file of the owner, because the ANAME is the line that asks for a
+/// route. The text names what gives one, so both sides are in the message.
+fn every_aname_target_has_a_route(
+    root: &Path,
+    server: &Server,
+    zones: &Zones,
+) -> Result<(), ConfigError> {
+    if !server.forwarders().is_empty() || *server.resolving() == crate::server::Resolving::Recurse {
+        return Ok(());
+    }
+    for zone in zones.iter() {
+        for owner in zone.anames() {
+            // A deeper zone that answers for the owner answers its address questions too, so this
+            // zone never flattens it.
+            if zones
+                .covering(owner.name())
+                .is_some_and(|answering| answering.apex() != zone.apex())
+            {
+                continue;
+            }
+            for target in owner.targets() {
+                let Some(exit) = zones.exit(target) else {
+                    continue;
+                };
+                if server.forwards().for_name(&exit).is_some() {
+                    continue;
+                }
+                // The name the route must reach, and where it lies.
+                let reached = match exit == *target {
+                    true => format!("whose target {target}"),
+                    false => format!("whose target {target} leads to {exit}, which"),
+                };
+                let place = match zones.covering(&exit) {
+                    Some(holder) => format!("is at or below a cut of the zone {}", holder.id()),
+                    None => String::from("is in no zone of this server"),
+                };
+                return Err(ConfigError::invalid(
+                    &root
+                        .join(crate::zones::DIR)
+                        .join(zone.id().as_str())
+                        .join(crate::zones::RECORDS),
+                    "zones",
+                    format!(
+                        "zone {} holds an ANAME at {} {reached} {place}. No route reaches {exit}: \
+                         no [[forward]] covers it, there are no forwarders, and resolution is not \
+                         recurse",
+                        zone.id(),
+                        owner.name()
+                    ),
+                ));
+            }
+        }
     }
     Ok(())
 }
@@ -1059,6 +1124,115 @@ mod tests {
         let said = error.to_string();
         assert!(said.contains("inner"), "{said}");
         assert!(!said.contains("outer"), "{said}");
+    }
+
+    /// A zone set with one zone of an operator's own at `home.arpa` that holds `lines`, and the
+    /// built-in zones beside it.
+    fn home_with(lines: &str) -> Zones {
+        let text = format!(
+            "$TTL 300\n@ IN SOA ns admin ( 1 3600 600 604800 300 )\n@ IN NS ns\nns IN A 192.168.1.2\n\
+             lab IN NS ns.example.org.\n{lines}"
+        );
+        let one = zone::Zone::read(
+            zone::ZoneId::new("home-arpa").expect("an id"),
+            dns_proto::Name::from_text("home.arpa").expect("a name"),
+            &text,
+        )
+        .expect("the zone this test wrote");
+        Zones::new(vec![one], zone::Served::Locally).expect("one zone and the built-in ones")
+    }
+
+    /// An ANAME target with no route is refused: one outside every zone, one at or below a cut, and
+    /// one whose local chain leaves the zones. A forward that covers the name where the chain
+    /// leaves, the forwarders, or recursion is a route. A target that a zone answers needs none.
+    #[test]
+    fn an_aname_target_with_no_route_is_refused() {
+        let none = server("");
+        for (lines, said) in [
+            (
+                "@ IN ANAME lb.example.net.\n",
+                "whose target lb.example.net. is in no zone of this server. No route reaches \
+                 lb.example.net.:",
+            ),
+            (
+                "@ IN ANAME www.lab\n",
+                "whose target www.lab.home.arpa. is at or below a cut of the zone home-arpa. No \
+                 route reaches www.lab.home.arpa.:",
+            ),
+            (
+                "@ IN ANAME lab\n",
+                "whose target lab.home.arpa. is at or below a cut of the zone home-arpa.",
+            ),
+            (
+                "@ IN ANAME web\nweb IN CNAME lb.example.net.\n",
+                "whose target web.home.arpa. leads to lb.example.net., which is in no zone of this \
+                 server. No route reaches lb.example.net.:",
+            ),
+        ] {
+            let error = check(
+                root(),
+                &blocking(""),
+                &Checked::default(),
+                &none,
+                &home_with(lines),
+            )
+            .expect_err(lines);
+            assert_eq!(
+                error.file,
+                root().join("zones").join("home-arpa").join("records.zone"),
+                "{lines}"
+            );
+            assert!(
+                error
+                    .problem
+                    .starts_with("zone home-arpa holds an ANAME at home.arpa. "),
+                "{lines}: {error}"
+            );
+            assert!(error.problem.contains(said), "{lines}: {error}");
+        }
+
+        let routes = [
+            server("forwarders = [\"192.168.1.1\"]\n"),
+            server("resolution = \"recurse\"\n"),
+            server("[[forward]]\nsuffix = \"example.net\"\nto = [\"192.168.1.1\"]\n"),
+            server("[[forward]]\nsuffix = \"lab.home.arpa\"\nto = [\"192.168.1.1\"]\n"),
+        ];
+        for (lines, route) in [
+            ("@ IN ANAME lb.example.net.\n", &routes[0]),
+            ("@ IN ANAME lb.example.net.\n", &routes[1]),
+            ("@ IN ANAME lb.example.net.\n", &routes[2]),
+            ("@ IN ANAME web\nweb IN CNAME lb.example.net.\n", &routes[2]),
+            ("@ IN ANAME www.lab\n", &routes[3]),
+        ] {
+            assert!(
+                check(
+                    root(),
+                    &blocking(""),
+                    &Checked::default(),
+                    route,
+                    &home_with(lines)
+                )
+                .is_ok(),
+                "{lines}"
+            );
+        }
+        for lines in [
+            "@ IN ANAME ns\n",
+            "@ IN ANAME missing\n",
+            "@ IN ANAME localhost.\n",
+        ] {
+            assert!(
+                check(
+                    root(),
+                    &blocking(""),
+                    &Checked::default(),
+                    &none,
+                    &home_with(lines)
+                )
+                .is_ok(),
+                "{lines}"
+            );
+        }
     }
 
     #[test]
