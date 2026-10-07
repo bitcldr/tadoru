@@ -164,6 +164,12 @@ space. An empty target, or one that is no URI, is a refused revision, in either 
 A type this build does not hold, such as AFSDB, is a refused revision in either form. The message
 names the type and the line, so no record sits in a zone that nothing answers.
 
+Two kinds of type are refused for their own reason, by their name and in the generic form, such as
+`TYPE46 \# ...`. RRSIG, NSEC, NSEC3, NSEC3PARAM and DNSKEY records come from signing a zone, and a
+zone file does not hold them. OPT and the types from 128 to 255, such as AXFR and ANY, are a
+question type or the metadata of a message, and TYPE0 and TYPE65535 are reserved. No record holds
+any of them as data.
+
 ## What an answer looks like
 
 An answer from a zone sets the AA bit. That bit tells the client this server holds the name
