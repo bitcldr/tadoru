@@ -248,8 +248,8 @@ a generation is never written after it is staged, so a link shares nothing that 
       `07-zone-types.md`).
 - [ ] Lifetimes with units, read in any case and written as seconds, in the lifetime column and in the
       four timer fields of the SOA, through one reader in `dns_proto::text`.
-- [ ] The tokenizer reads `key="value"` as one word, and `Word` keeps the quoted part.
-- [ ] The lifetime and the class in either order.
+- [x] The tokenizer reads `key="value"` as one word, and `Word` keeps the quoted part.
+- [x] The lifetime and the class in either order.
 - [ ] `\DDD` and `\X` in every word, the owner included, through `Name::from_text` and
       `RData::from_text`.
 - [ ] The generic form in the reader (with `02-record-catalog.md`).
