@@ -14,6 +14,7 @@
 //! See `docs/01-wire-format-and-transports/07-request-pipeline.md`.
 
 pub mod designation;
+pub mod flattened;
 mod gate;
 mod identity;
 pub mod rate;
@@ -299,6 +300,10 @@ pub struct DnsService {
     /// its start, and the walk of the recursive mode reads the same one
     /// (`06-advanced-cache/04-cache-api.md`).
     flushes: Arc<tadoru_core::Flushes>,
+    /// The address set of each ANAME owner, which the flattening task of the binary writes and a
+    /// query at an owner reads (`09-authoritative-zones/03-aname.md`). Shared by every clone and
+    /// kept across a reload.
+    flattened: Arc<flattened::Flattened>,
 }
 
 /// Which answers a cache snapshot may hold, as `store_names` goes off and on.
@@ -1494,6 +1499,7 @@ impl DnsService {
             capacity: Arc::default(),
             names: Arc::default(),
             flushes: Arc::default(),
+            flattened: Arc::default(),
         }
     }
 
@@ -1639,6 +1645,11 @@ impl DnsService {
     /// The cache this service answers from, for whoever reports its numbers.
     pub fn cache(&self) -> &Arc<Cache> {
         &self.cache
+    }
+
+    /// The address sets of the ANAME owners, which the flattening task writes.
+    pub fn flattened(&self) -> &Arc<flattened::Flattened> {
+        &self.flattened
     }
 
     /// How many flushes ran. The snapshot task reads it before its load, so a flush while the load
@@ -3022,12 +3033,61 @@ impl DnsService {
                 zone::Found::Missing => {
                     return Answer::denied_locally(Rcode::NXDOMAIN, holder, answer);
                 }
-                // An address question at an ANAME owner. No flattened set exists before the task
-                // that keeps one, and an owner with no set yet answers SERVFAIL with Extended DNS
-                // Error 14, Not Ready (`09-authoritative-zones/03-aname.md`). NODATA would stay in
-                // the cache of a resolver after the first set arrives.
-                zone::Found::Flattened { .. } => {
-                    return Answer::code(Rcode::SERVFAIL).with_extended(InfoCode::NOT_READY);
+                // An A, AAAA or ANY question at an ANAME owner, answered from the fresh set of the
+                // owner: its addresses, owned by the name that was looked up, with the other
+                // records of the name for ANY (`09-authoritative-zones/03-aname.md`). A family with
+                // no address is NODATA with the SOA. An owner with no fresh set answers SERVFAIL
+                // with Extended DNS Error 14, Not Ready. NODATA there would stay in the cache of a
+                // resolver after the set arrives.
+                zone::Found::Flattened { owner, data } => {
+                    let key = flattened::OwnerKey::new(holder.id().clone(), owner.clone());
+                    let Some((set, ttl)) = self
+                        .flattened
+                        .get(&key)
+                        .and_then(|set| set.ttl_at(Instant::now()).map(|ttl| (set, ttl)))
+                    else {
+                        // The aliases that led here are true, as a chase outside that fails keeps
+                        // its aliases too.
+                        let failed = match answer.is_empty() {
+                            true => Answer::code(Rcode::SERVFAIL),
+                            false => Answer {
+                                rcode: Rcode::SERVFAIL,
+                                ..Answer::authoritative(answer)
+                            },
+                        };
+                        return failed.with_extended(InfoCode::NOT_READY);
+                    };
+                    let qtype = question.qtype;
+                    let four = matches!(qtype, RecordType::A | RecordType::ANY);
+                    let six = matches!(qtype, RecordType::AAAA | RecordType::ANY);
+                    let addresses = set
+                        .a()
+                        .iter()
+                        .filter(|_| four)
+                        .map(|four| RData::A(*four))
+                        .chain(
+                            set.aaaa()
+                                .iter()
+                                .filter(|_| six)
+                                .map(|six| RData::Aaaa(*six)),
+                        )
+                        .map(|rdata| Record::new(name.clone(), Class::IN, ttl, rdata));
+                    // The aliases of a chain that led here are in the answer already, so the count
+                    // before says whether this name added anything.
+                    let before = answer.len();
+                    answer.extend(data.into_owned());
+                    answer.extend(addresses);
+                    if answer.len() == before {
+                        // A resolver keeps NODATA for the lifetime of the SOA (RFC 2308 section 5),
+                        // and the set can end sooner. A family that appears at the next lookup then
+                        // reaches the client when the set does.
+                        let mut denied = Answer::denied_locally(Rcode::NOERROR, holder, answer);
+                        for soa in &mut denied.authorities {
+                            soa.ttl = soa.ttl.min(ttl);
+                        }
+                        return denied;
+                    }
+                    return Answer::authoritative(answer).with_addresses_in(holder);
                 }
                 zone::Found::Alias(alias) => {
                     let RData::Cname(target) = &alias.rdata else {
@@ -8711,12 +8771,10 @@ mod tests {
         assert!(matches!(message.authorities[0].rdata, RData::Soa(_)));
     }
 
-    /// An ANAME owner with no set yet answers an A, AAAA or ANY question with SERVFAIL and Extended
-    /// DNS Error 14, Not Ready, and so does a name under a wildcard owner. Every other type answers
-    /// from the records of the owner, with the AA bit.
-    #[tokio::test]
-    async fn an_aname_owner_with_no_set_answers_not_ready() {
-        let zones = zones_from(&[(
+    /// The zone of the ANAME tests: an owner at the apex beside the SOA, the NS set and an MX, a
+    /// wildcard owner beside a TXT record, and an alias that leads to the apex.
+    fn aname_zone() -> Arc<zone::Zones> {
+        zones_from(&[(
             "example-test",
             "example.test.",
             "$TTL 300\n\
@@ -8725,9 +8783,220 @@ mod tests {
              @   IN ANAME lb.example.net.\n\
              @   IN MX  10 mail.example.net.\n\
              *.w IN ANAME lb.example.net.\n\
-             *.w IN TXT \"any\"\n",
-        )]);
-        let service = serving(zones, Vec::new());
+             *.w IN TXT \"any\"\n\
+             www IN CNAME @\n",
+        )])
+    }
+
+    /// The set of `owner` in the zone of the ANAME tests, fresh for `fresh` and kept a day.
+    fn flatten(service: &DnsService, owner: &str, a: &[&str], aaaa: &[&str], fresh: Duration) {
+        let now = Instant::now();
+        let key = flattened::OwnerKey::new(
+            zone::ZoneId::new("example-test").expect("an id"),
+            Name::from_text(owner).expect("a name"),
+        );
+        service.flattened().add(key.clone());
+        let written = service.flattened().insert(
+            &key,
+            flattened::FlatSet::new(
+                a.iter()
+                    .map(|text| text.parse().expect("an address"))
+                    .collect(),
+                aaaa.iter()
+                    .map(|text| text.parse().expect("an address"))
+                    .collect(),
+                now + fresh,
+                now + Duration::from_secs(86_400),
+            ),
+        );
+        assert!(written, "the slot of {owner}");
+    }
+
+    /// The text of each answer record, as owner, lifetime, type and data, in the order sent.
+    fn lines(message: &Message<'_>) -> Vec<String> {
+        message
+            .answers
+            .iter()
+            .map(|record| {
+                format!(
+                    "{} {} {} {}",
+                    record.name,
+                    record.ttl.seconds(),
+                    record.record_type(),
+                    record.rdata
+                )
+            })
+            .collect()
+    }
+
+    /// An A or AAAA question at an owner answers the addresses of that family from the set, owned
+    /// by the owner, with the AA bit and the time left on the set as the lifetime. ANY carries the
+    /// records of the name and both families, and never an ANAME. An alias to the owner leads to
+    /// the same addresses.
+    #[tokio::test]
+    async fn an_aname_owner_answers_the_addresses_of_its_set() {
+        let service = serving(aname_zone(), Vec::new());
+        flatten(
+            &service,
+            "example.test",
+            &["192.0.2.2", "192.0.2.1"],
+            &["2001:db8::1"],
+            Duration::from_secs(120),
+        );
+        let apex = b"\x07example\x04test\x00".as_slice();
+
+        let message = answer_from(&service, &query_for(apex, RecordType::A)).await;
+        assert_eq!(message.rcode(), Rcode::NOERROR);
+        assert!(message.flags.authoritative());
+        let answered = lines(&message);
+        assert!(
+            answered
+                == [
+                    "example.test. 119 A 192.0.2.1",
+                    "example.test. 119 A 192.0.2.2"
+                ]
+                || answered
+                    == [
+                        "example.test. 120 A 192.0.2.1",
+                        "example.test. 120 A 192.0.2.2"
+                    ],
+            "{answered:?}"
+        );
+
+        let message = answer_from(&service, &query_for(apex, RecordType::AAAA)).await;
+        assert_eq!(message.answers.len(), 1);
+        assert!(matches!(message.answers[0].rdata, RData::Aaaa(_)));
+
+        let message = answer_from(&service, &query_for(apex, RecordType::ANY)).await;
+        let mut types: Vec<RecordType> = message
+            .answers
+            .iter()
+            .map(|record| record.record_type())
+            .collect();
+        types.sort_by_key(|rtype| rtype.value());
+        assert_eq!(
+            types,
+            [
+                RecordType::A,
+                RecordType::A,
+                RecordType::NS,
+                RecordType::SOA,
+                RecordType::MX,
+                RecordType::AAAA
+            ]
+        );
+
+        let www = b"\x03www\x07example\x04test\x00".as_slice();
+        let message = answer_from(&service, &query_for(www, RecordType::A)).await;
+        assert!(matches!(message.answers[0].rdata, RData::Cname(_)));
+        assert_eq!(message.answers.len(), 3);
+        assert_eq!(message.answers[1].name.to_string(), "example.test.");
+    }
+
+    /// A family that the set does not hold answers NODATA with the SOA, as a name with no record
+    /// of that type does, after any alias that led there. The SOA holds no longer than the set.
+    #[tokio::test]
+    async fn a_family_with_no_address_answers_nodata() {
+        let service = serving(aname_zone(), Vec::new());
+        flatten(
+            &service,
+            "example.test",
+            &["192.0.2.1"],
+            &[],
+            Duration::from_secs(120),
+        );
+        let apex = b"\x07example\x04test\x00".as_slice();
+        let message = answer_from(&service, &query_for(apex, RecordType::AAAA)).await;
+        assert_eq!(message.rcode(), Rcode::NOERROR);
+        assert!(message.answers.is_empty());
+        assert!(message.flags.authoritative());
+        assert!(matches!(message.authorities[0].rdata, RData::Soa(_)));
+        // The zone denies for 60 seconds, and the set holds for 120.
+        assert_eq!(message.authorities[0].ttl.seconds(), 60);
+
+        // An alias that leads to the owner keeps itself in the answer, beside the SOA.
+        let www = b"\x03www\x07example\x04test\x00".as_slice();
+        let message = answer_from(&service, &query_for(www, RecordType::AAAA)).await;
+        assert_eq!(message.rcode(), Rcode::NOERROR);
+        assert_eq!(message.answers.len(), 1);
+        assert!(matches!(message.answers[0].rdata, RData::Cname(_)));
+        assert!(matches!(message.authorities[0].rdata, RData::Soa(_)));
+
+        // A set with less time left than the denial of the zone shortens the denial.
+        flatten(
+            &service,
+            "example.test",
+            &["192.0.2.1"],
+            &[],
+            Duration::from_millis(20_500),
+        );
+        let message = answer_from(&service, &query_for(apex, RecordType::AAAA)).await;
+        let left = message.authorities[0].ttl.seconds();
+        assert!((19..=20).contains(&left), "{left}");
+    }
+
+    /// A name under a wildcard owner answers the set of the wildcard owner, owned by the name that
+    /// was asked for.
+    #[tokio::test]
+    async fn a_wildcard_aname_answers_a_name_under_it() {
+        let service = serving(aname_zone(), Vec::new());
+        flatten(
+            &service,
+            "*.w.example.test",
+            &["192.0.2.7"],
+            &[],
+            Duration::from_secs(120),
+        );
+        let under = b"\x01a\x01w\x07example\x04test\x00".as_slice();
+        let message = answer_from(&service, &query_for(under, RecordType::A)).await;
+        assert_eq!(message.answers.len(), 1);
+        assert_eq!(message.answers[0].name.to_string(), "a.w.example.test.");
+        assert!(matches!(message.answers[0].rdata, RData::A(_)));
+        let message = answer_from(&service, &query_for(under, RecordType::ANY)).await;
+        let mut types: Vec<RecordType> = message
+            .answers
+            .iter()
+            .map(|record| record.record_type())
+            .collect();
+        types.sort_by_key(|rtype| rtype.value());
+        assert_eq!(types, [RecordType::A, RecordType::TXT]);
+        assert!(
+            message
+                .answers
+                .iter()
+                .all(|record| record.name.to_string() == "a.w.example.test.")
+        );
+    }
+
+    /// An owner with no set, with a set that is no longer fresh, or with the set of another zone
+    /// answers SERVFAIL with Extended DNS Error 14, Not Ready, and so does a name under a wildcard
+    /// owner. An alias that led there stays in the answer. Every other type answers from the
+    /// records of the owner, with the AA bit.
+    #[tokio::test]
+    async fn an_aname_owner_with_no_fresh_set_answers_not_ready() {
+        let service = serving(aname_zone(), Vec::new());
+        flatten(
+            &service,
+            "example.test",
+            &["192.0.2.1"],
+            &[],
+            Duration::ZERO,
+        );
+        let other = flattened::OwnerKey::new(
+            zone::ZoneId::new("other").expect("an id"),
+            Name::from_text("*.w.example.test").expect("a name"),
+        );
+        service.flattened().add(other.clone());
+        let written = service.flattened().insert(
+            &other,
+            flattened::FlatSet::new(
+                vec![std::net::Ipv4Addr::new(192, 0, 2, 9)],
+                Vec::new(),
+                Instant::now() + Duration::from_secs(120),
+                Instant::now() + Duration::from_secs(86_400),
+            ),
+        );
+        assert!(written);
         let apex = b"\x07example\x04test\x00".as_slice();
         let under = b"\x01a\x01w\x07example\x04test\x00".as_slice();
         for (name, qtype) in [
@@ -8754,6 +9023,13 @@ mod tests {
         assert!(matches!(message.answers[0].rdata, RData::Mx { .. }));
         let message = answer_from(&service, &query_for(under, RecordType::TXT)).await;
         assert_eq!(message.answers[0].name.to_string(), "a.w.example.test.");
+
+        // An alias that led to the owner stays in the answer.
+        let www = b"\x03www\x07example\x04test\x00".as_slice();
+        let message = answer_from(&service, &query_with_edns(www, RecordType::A, 1232)).await;
+        assert_eq!(message.rcode(), Rcode::SERVFAIL);
+        assert_eq!(message.answers.len(), 1);
+        assert!(matches!(message.answers[0].rdata, RData::Cname(_)));
     }
 
     /// One zone at `example.test` with a cut at `lab`. `extra` adds lines.
