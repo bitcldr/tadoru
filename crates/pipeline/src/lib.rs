@@ -10556,7 +10556,8 @@ mod tests {
     /// so with TC rather than leave it out (RFC 9471).
     #[tokio::test]
     async fn a_referral_whose_glue_does_not_fit_is_truncated() {
-        let glue: String = (1..=40)
+        // From .3, because the zone holds .2 already and a set holds each record once.
+        let glue: String = (3..=42)
             .map(|last| format!("ns.lab IN A 192.168.5.{last}\n"))
             .collect();
         let service = serving(cut_zone(&glue), Vec::new());

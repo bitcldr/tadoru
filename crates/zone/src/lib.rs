@@ -306,6 +306,18 @@ pub enum ZoneError {
         rtype: RecordType,
     },
 
+    /// One record twice in one set. A set holds each record once (RFC 2181 section 5), and a
+    /// second copy in a file makes the line of the record ambiguous for a rewrite of the file.
+    #[error(
+        "zone {id} holds the {rtype} record {data} at {name} twice, and a set holds each record once"
+    )]
+    Duplicate {
+        id: ZoneId,
+        name: Name<'static>,
+        rtype: RecordType,
+        data: String,
+    },
+
     /// A record for a name the zone is not authoritative for.
     #[error("zone {id} holds {name}, which is not at or under {apex}")]
     Outside {
@@ -1484,6 +1496,26 @@ impl Zone {
                     name: held.name.clone(),
                     rtype: mixed.0.record_type(),
                 });
+            }
+            // A set holds each record once (RFC 2181 section 5). Two copies in a file are a
+            // mistake, and they make the line of a record ambiguous for the checkpoint that
+            // rewrites the file (`09-authoritative-zones/04-zone-files.md`). The canonical form of
+            // RFC 4034 section 6.2 decides, so a name in the data that differs in case alone is the
+            // same record. A payload that does not read by its layout compares by its bytes.
+            let mut seen = HashSet::new();
+            for record in &held.records {
+                let mut bytes = Vec::new();
+                if record.rdata.write_canonical(&mut bytes).is_err() {
+                    record.rdata.write(&mut bytes);
+                }
+                if !seen.insert((record.record_type(), bytes)) {
+                    return Err(ZoneError::Duplicate {
+                        id,
+                        name: held.name.clone(),
+                        rtype: record.record_type(),
+                        data: record.rdata.to_string(),
+                    });
+                }
             }
         }
 
@@ -4912,6 +4944,30 @@ ns.iot     IN A  192.168.6.2
             "{HOME}host 60 IN A 192.168.1.90\nhost 300 IN AAAA 2001:db8::90\n"
         ))
         .expect("two types, two lifetimes");
+    }
+
+    /// A record written twice at one name is refused, also where a name in its data differs in
+    /// case alone. The same data in two types, or at two names, is two records.
+    #[test]
+    fn a_record_twice_in_one_set_is_refused() {
+        for twice in [
+            "host IN A 192.168.1.90\nhost IN A 192.168.1.90\n",
+            "host IN A 192.168.1.90\nhost IN A 192.168.1.91\nhost IN A 192.168.1.90\n",
+            "@ IN MX 10 mail.home.arpa.\n@ IN MX 10 MAIL.home.arpa.\nmail IN A 192.168.1.2\n",
+            "note IN TXT \"a\" \"b\"\nnote IN TXT \"a\" \"b\"\n",
+        ] {
+            let refused = read(&format!("{HOME}{twice}")).expect_err(twice);
+            assert!(
+                matches!(refused, ZoneError::Duplicate { .. }),
+                "{twice}: {refused}"
+            );
+            assert!(refused.to_string().contains("twice"), "{refused}");
+        }
+        read(&format!(
+            "{HOME}host IN A 192.168.1.90\nother IN A 192.168.1.90\n\
+             note IN TXT \"a\"\nnote IN TXT \"A\"\n"
+        ))
+        .expect("one address at two names, and two strings that differ in case");
     }
 
     #[test]
