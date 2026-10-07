@@ -1153,6 +1153,28 @@ mod tests {
         assert_eq!(txt.strings().collect::<Vec<_>>(), vec![b"bare"]);
     }
 
+    /// `\DDD` and `\X` read in every word of a line, the owner included (RFC 1035 section 5.1): a
+    /// dot inside a label of the owner, a letter as three digits in the owner and in a name of the
+    /// data, and both in an unquoted string.
+    #[test]
+    fn escapes_read_in_every_word_the_owner_included() {
+        let dotted = one(r"a\.b IN A 192.0.2.1");
+        assert_eq!(
+            dotted.name.label_count(),
+            name("home.arpa").label_count() + 1
+        );
+        assert_eq!(dotted.name.to_string(), r"a\.b.home.arpa.");
+        assert_eq!(one(r"\097x IN A 192.0.2.1").name, name("ax.home.arpa"));
+        assert_eq!(
+            one(r"x IN CNAME t\097rget").rdata,
+            RData::Cname(name("target.home.arpa"))
+        );
+        let RData::Txt(txt) = one(r"note IN TXT \065b\c").rdata else {
+            panic!("a TXT record");
+        };
+        assert_eq!(txt.strings().collect::<Vec<_>>(), vec![b"Abc"]);
+    }
+
     #[test]
     fn a_quoted_string_holds_what_would_otherwise_end_it() {
         let RData::Txt(txt) = one("note IN TXT \"a ; b ( c \\\" d\"").rdata else {
@@ -1279,6 +1301,8 @@ mod tests {
         ));
     }
 
+    /// A directive this build does not read is refused by its name, `$GENERATE` included: a file
+    /// that uses it is expanded first, by the server that wrote it.
     #[test]
     fn a_directive_this_build_does_not_read_is_refused() {
         assert!(matches!(
@@ -1287,6 +1311,9 @@ mod tests {
                 .problem,
             Problem::UnknownDirective { .. }
         ));
+        let refused = records("$GENERATE 1-10 host$ A 192.0.2.$\n").expect_err("no generate here");
+        assert!(matches!(refused.problem, Problem::UnknownDirective { .. }));
+        assert!(refused.to_string().contains("$GENERATE"), "{refused}");
         assert!(matches!(
             records("$TTL\n").expect_err("nothing after it").problem,
             Problem::EmptyDirective { .. }
