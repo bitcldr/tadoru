@@ -350,7 +350,7 @@ a generation is never written after it is staged, so a link shares nothing that 
       (needs `POST /api/zones` and the export route).
 - [ ] `tadoru zone export` writes the zone at its head, with the journal applied (needs the journal
       of `05-dynamic-updates.md`).
-- [ ] The differential test serves BIND the export of each zone, so `named` reads the export and
+- [x] The differential test serves BIND the export of each zone, so `named` reads the export and
       answers each question the same way (needs `tadoru zone export`).
 - [ ] The stage step of `03-config-store-and-api/03-generations.md` links an unchanged file.
 - [ ] The fuzz target `zone_read` takes several files and `$INCLUDE`, and a new target
@@ -369,7 +369,10 @@ a generation is never written after it is staged, so a link shares nothing that 
 - **An include loop is refused**, and so are a fifth level, a path with a `/`, and a name that starts
   with a dot.
 - **The export reads in BIND.** `named-checkzone` accepts the export of every zone in the test set,
-  and `named` answers each question of the differential test the same way.
+  and `named` answers each question of the differential test the same way. `differential/run.sh
+  --exports` serves BIND the exports. The fixture has delegations with no glue on purpose, and
+  `named-checkzone` warns about those in the file itself, so the run refuses a warning about the
+  export that the file does not have.
 - **The export of a zone with an ANAME warns**, and this server imports it back.
 - **A round trip is stable.** Export, import and export again give the same text, an unknown type
   and a decoded type outside the text list, such as MB, included.

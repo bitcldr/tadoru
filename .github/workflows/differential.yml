@@ -30,3 +30,6 @@ jobs:
 
       - name: Ask both servers
         run: ./differential/run.sh
+
+      - name: Ask both servers, with BIND on the exports of this server
+        run: ./differential/run.sh --exports
