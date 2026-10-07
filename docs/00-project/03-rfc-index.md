@@ -53,7 +53,7 @@ Status values: `planned`, `in-progress`, `done`, `partial`.
 | [6594](https://datatracker.ietf.org/doc/html/rfc6594)                                              | SHA-256/ECDSA in SSHFP                                 | 09         | planned |
 | [6605](https://datatracker.ietf.org/doc/html/rfc6605)                                              | ECDSA for DNSSEC                                       | 07, 11     | partial |
 | [6672](https://datatracker.ietf.org/doc/html/rfc6672)                                              | DNAME Redirection                                      | 04, 05, 09 | partial |
-| [6698](https://datatracker.ietf.org/doc/html/rfc6698)                                              | DANE TLSA                                              | 09         | planned |
+| [6698](https://datatracker.ietf.org/doc/html/rfc6698)                                              | DANE TLSA                                              | 09         | partial |
 | [6761](https://datatracker.ietf.org/doc/html/rfc6761)                                              | Special-Use Domain Names                               | 04         | partial |
 | [6762](https://datatracker.ietf.org/doc/html/rfc6762)                                              | Multicast DNS, which owns `local`                      | 04         | partial |
 | [6781](https://datatracker.ietf.org/doc/html/rfc6781)                                              | DNSSEC Operational Practices                           | 11         | planned |
@@ -62,7 +62,7 @@ Status values: `planned`, `in-progress`, `done`, `partial`.
 | [6891](https://datatracker.ietf.org/doc/html/rfc6891)                                              | EDNS(0)                                                | 01         | done    |
 | [6895](https://datatracker.ietf.org/doc/html/rfc6895)                                              | DNS IANA Considerations (the type list 9156 picks from) | 05         | planned |
 | [7129](https://datatracker.ietf.org/doc/html/rfc7129)                                              | Authenticated Denial of Existence                      | 07         | done    |
-| [7218](https://datatracker.ietf.org/doc/html/rfc7218)                                              | DANE Acronyms                                          | 09         | planned |
+| [7218](https://datatracker.ietf.org/doc/html/rfc7218)                                              | DANE Acronyms                                          | 09         | done    |
 | [7314](https://datatracker.ietf.org/doc/html/rfc7314)                                              | EDNS EXPIRE Option                                     | 10         | planned |
 | [7479](https://datatracker.ietf.org/doc/html/rfc7479)                                              | Ed25519 in SSHFP                                       | 09         | planned |
 | [7505](https://datatracker.ietf.org/doc/html/rfc7505)                                              | A "Null MX" No Service Resource Record                 | 09         | done    |
