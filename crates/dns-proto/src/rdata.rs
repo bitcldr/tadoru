@@ -102,13 +102,15 @@ pub enum RData<'a> {
     Tlsa(Tlsa<'a>),
     /// The fingerprint of the host key of an SSH server (RFC 4255).
     Sshfp(Sshfp<'a>),
-    /// Any type we do not parse. OPT is *not* among them. It is refused at every
-    /// construction point, because it is message metadata and not record data.
-    /// `Message` routes it to `Edns` instead.
+    /// Any type we do not parse, and a payload from the wire that does not read as
+    /// its type where [`UnknownRdata`] says so. OPT is *not* among them. It is
+    /// refused at every construction point, because it is message metadata and
+    /// not record data. `Message` routes it to `Edns` instead.
     Unknown(UnknownRdata<'a>),
 }
 
-/// An opaque payload for a type this crate does not interpret.
+/// An opaque payload: of a type this crate does not interpret, or of a type it does, where the
+/// parser read a payload that does not read as that type.
 ///
 /// The bytes are kept as received, with one exception. RFC 3597 section 4 lists
 /// legacy types whose payload holds a domain name, and a receiver has to
@@ -120,10 +122,11 @@ pub enum RData<'a> {
 ///
 /// The fields are private, and [`UnknownRdata::new`] refuses a type that has a
 /// typed variant. `Unknown` cannot carry a malformed A record past the
-/// parser and out through [`RData::write`]. DNAME is the one type with a variant
-/// that the parser also keeps opaque: a payload that is not one name, with no
-/// compression pointer in it, stays as it arrived, and the query path gives it
-/// no target.
+/// parser and out through [`RData::write`]. The parser alone keeps a type with a
+/// variant opaque. A DNAME payload that is not one name, with no compression
+/// pointer in it, stays as it arrived, and the query path gives it no target. A
+/// payload of HINFO, APL, CAA, TLSA or SSHFP that does not read as its type stays
+/// as it arrived too, as it did before the type had a variant.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct UnknownRdata<'a> {
     rtype: RecordType,
@@ -134,8 +137,10 @@ impl<'a> UnknownRdata<'a> {
     /// Wrap an opaque payload.
     ///
     /// Returns `None` when `rtype` is one this crate parses into a typed variant,
-    /// a question-only type, or the OPT pseudo-record. None of those can appear
-    /// as an opaque resource record payload.
+    /// a question-only type, or the OPT pseudo-record. A question-only type and
+    /// OPT are never opaque record data. A typed type is opaque only where the
+    /// parser read a payload that does not read as it, and code outside this
+    /// crate builds the variant instead.
     ///
     /// A type [`legacy_layout`] knows must also match its layout and carry its
     /// names in full. A payload built here has no message around it, so a
@@ -242,9 +247,25 @@ fn holds_pointer(payload: &[u8]) -> bool {
     false
 }
 
+/// The types that every build before phase 09 kept opaque, and that [`RData::parse`] keeps opaque
+/// where the payload does not read as the type. None of them holds a name. RP and NAPTR are not
+/// here: a build before kept them in the layouts of [`legacy_layout`], which refuse a payload out
+/// of shape, because a name in it can hold a pointer.
+const fn opaque_when_unread(rtype: RecordType) -> bool {
+    matches!(
+        rtype,
+        RecordType::HINFO
+            | RecordType::APL
+            | RecordType::CAA
+            | RecordType::TLSA
+            | RecordType::SSHFP
+    )
+}
+
 /// True for the types that have a typed variant, which [`RData::parse`] turns
-/// into that variant. A DNAME that is not one name is the exception, and stays
-/// opaque. Kept next to that match so the two cannot drift apart.
+/// into that variant. A DNAME that is not one name is an exception, and stays
+/// opaque, as does a payload of a type that [`opaque_when_unread`] names. Kept
+/// next to that match so the two cannot drift apart.
 pub(crate) const fn is_typed(rtype: RecordType) -> bool {
     matches!(
         rtype,
@@ -514,7 +535,33 @@ impl<'a> RData<'a> {
     /// The fields must fill that range exactly. Leftover bytes are rejected
     /// rather than ignored: they mean the sender's idea of the record's shape
     /// differs from ours.
+    ///
+    /// A type that every build before phase 09 kept opaque, such as TLSA, stays opaque where its
+    /// payload does not read as the type. So one record that an upstream server wrote wrong never
+    /// makes the whole reply unreadable, as it never did before the type had a variant. None of
+    /// those types holds a name, so the bytes mean the same in every message.
     pub fn parse(
+        message: &'a [u8],
+        rtype: RecordType,
+        rdata: Range<usize>,
+    ) -> Result<Self, ProtoError> {
+        match Self::parse_as_type(message, rtype, rdata.clone()) {
+            Err(error) if opaque_when_unread(rtype) => match message.get(rdata) {
+                Some(payload) => Ok(Self::Unknown(UnknownRdata {
+                    rtype,
+                    data: Cow::Borrowed(payload),
+                })),
+                // A range outside the message is no payload at all.
+                None => Err(error),
+            },
+            parsed => parsed,
+        }
+    }
+
+    /// [`RData::parse`] with no way back to opaque data: a payload that does not read as its type
+    /// is the error that says why. The generic form of a zone file reads through here, so the
+    /// operator learns which field is wrong.
+    pub(crate) fn parse_as_type(
         message: &'a [u8],
         rtype: RecordType,
         rdata: Range<usize>,
@@ -1291,7 +1338,22 @@ mod tests {
         (bytes, start..end)
     }
 
-    /// A HINFO is two character strings that fill the payload, and a byte past them is refused.
+    /// A payload that does not read as its type stays opaque data of that type, byte for byte, and
+    /// the strict reader of the generic form refuses it.
+    fn assert_opaque(rtype: RecordType, payload: &[u8]) {
+        let parsed = RData::parse(payload, rtype, 0..payload.len()).unwrap();
+        let RData::Unknown(unknown) = &parsed else {
+            panic!("{rtype} {payload:?} read as {parsed:?}");
+        };
+        assert_eq!((unknown.record_type(), unknown.data()), (rtype, payload));
+        assert!(RData::parse_as_type(payload, rtype, 0..payload.len()).is_err());
+        let mut out = Vec::new();
+        parsed.write(&mut out);
+        assert_eq!(out, payload, "{rtype} goes back out as it came");
+    }
+
+    /// A HINFO is two character strings that fill the payload. A byte past them, or a string cut
+    /// short, stays opaque.
     #[test]
     fn a_hinfo_is_two_strings_that_fill_the_payload() {
         let payload = b"\x03ARM\x05Linux";
@@ -1304,10 +1366,8 @@ mod tests {
         parsed.write(&mut out);
         assert_eq!(out, payload);
 
-        let long = b"\x03ARM\x05Linux\x00";
-        assert!(RData::parse(long, RecordType::HINFO, 0..long.len()).is_err());
-        let short = b"\x03ARM";
-        assert!(RData::parse(short, RecordType::HINFO, 0..short.len()).is_err());
+        assert_opaque(RecordType::HINFO, b"\x03ARM\x05Linux\x00");
+        assert_opaque(RecordType::HINFO, b"\x03ARM");
     }
 
     /// An RP whose second name is a pointer to the first reads, and goes out with both names in
@@ -1333,7 +1393,7 @@ mod tests {
     }
 
     /// An APL reads item by item, and an item from upstream that breaks a rule of its type still
-    /// reads and goes back out as it came. A length past the payload is refused.
+    /// reads and goes back out as it came. A length past the payload stays opaque.
     #[test]
     fn an_apl_reads_item_by_item() {
         let payload = [
@@ -1350,12 +1410,45 @@ mod tests {
         parsed.write(&mut out);
         assert_eq!(out, payload);
 
-        let short = [0, 1, 21, 3, 192, 168];
-        assert!(RData::parse(&short, RecordType::APL, 0..short.len()).is_err());
+        assert_opaque(RecordType::APL, &[0, 1, 21, 3, 192, 168]);
         assert_eq!(
             RData::parse(&[], RecordType::APL, 0..0).unwrap(),
             RData::Apl(Apl::default())
         );
+    }
+
+    /// A CAA, a TLSA and an SSHFP cut short stay opaque, and so does a CAA whose tag runs past the
+    /// payload.
+    #[test]
+    fn a_catalog_payload_out_of_shape_stays_opaque() {
+        assert_opaque(RecordType::CAA, b"\x00");
+        assert_opaque(RecordType::CAA, b"\x00\x09issue");
+        assert_opaque(RecordType::TLSA, b"\x03\x01");
+        assert_opaque(RecordType::SSHFP, b"\x04");
+        assert_opaque(RecordType::HINFO, b"");
+    }
+
+    /// A range outside the message is no payload, so it is an error for a type that falls back to
+    /// opaque data as for any other.
+    #[test]
+    fn a_range_outside_the_message_is_refused_for_every_type() {
+        let message = b"\x03\x01\x01";
+        for rtype in [RecordType::TLSA, RecordType::A, RecordType::DNAME] {
+            assert!(
+                RData::parse(message, rtype, 1..9).is_err(),
+                "{rtype} past the end"
+            );
+        }
+    }
+
+    /// The types that kept a layout before they had a variant are refused when out of shape, as
+    /// they were then, because a name in them can hold a pointer.
+    #[test]
+    fn an_rp_or_a_naptr_out_of_shape_is_refused() {
+        let rp = b"\x01x\x00\x01";
+        assert!(RData::parse(rp, RecordType::RP, 0..rp.len()).is_err());
+        let naptr = b"\x00\x0a\x00\x0a\x01S";
+        assert!(RData::parse(naptr, RecordType::NAPTR, 0..naptr.len()).is_err());
     }
 
     /// A DHCID of any length is a DHCID, the empty one included, because a DNS server treats the

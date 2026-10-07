@@ -457,8 +457,8 @@ fn rules_broken(rdata: &RData<'_>) -> Option<&'static str> {
 /// The data of a record in the generic form of RFC 3597 section 5: the length in decimal, then the
 /// bytes in hex across any number of words. `\# 0` is empty data.
 ///
-/// The bytes are the wire form of the record, so they go through [`RData::parse`] with nothing
-/// before them. Three things refuse them:
+/// The bytes are the wire form of the record, so they go through the wire reader with nothing
+/// before them, and with no way back to opaque data. Three things refuse them:
 ///
 /// - A field out of the shape of the type, which the wire codec refuses.
 /// - A compressed name. RFC 3597 section 5 holds the data in its uncompressed form, and a pointer
@@ -492,7 +492,7 @@ fn generic(rtype: RecordType, words: &[Word]) -> Result<RData<'static>, TextErro
             "the type is a question or the metadata of a message, not the data of a record",
         )));
     }
-    let rdata = RData::parse(&bytes, rtype, 0..bytes.len())
+    let rdata = RData::parse_as_type(&bytes, rtype, 0..bytes.len())
         .map_err(|error| not_its_type(error.to_string()))?;
     if let RData::Unknown(_) = rdata
         && crate::rdata::is_typed(rtype)
