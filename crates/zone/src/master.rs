@@ -49,6 +49,17 @@ const HELD: [RecordType; 22] = [
     RecordType::DHCID,
 ];
 
+/// The DNSSEC types that a signer makes from the records of a zone (RFC 4035 section 2). A zone
+/// file never holds them: a signed zone keeps them in a file it generates beside the source
+/// (ADR-066). DS stays in `HELD`, because it is the data of the parent at a cut.
+const SIGNED: [RecordType; 5] = [
+    RecordType::RRSIG,
+    RecordType::NSEC,
+    RecordType::DNSKEY,
+    RecordType::NSEC3,
+    RecordType::NSEC3PARAM,
+];
+
 /// The directives a master file of this build carries, each taking one value.
 ///
 /// One list, because the reader and the manual page have to agree about it.
@@ -105,6 +116,11 @@ pub enum Problem {
     UnknownType { word: String },
     /// A type this build does not hold in a zone.
     TypeNotHeld { rtype: RecordType },
+    /// A DNSSEC type that a signer makes, which a zone file never holds (ADR-066).
+    SignedType { rtype: RecordType },
+    /// OPT, a type from 128 to 255, or the reserved 0 and 65535: a question type, the metadata of
+    /// a message, or no type at all, which is no data of a record (RFC 6895 section 3.1).
+    NotRecordData { rtype: RecordType },
     /// A quoted word where a name, a number or an address belongs. Quoting is for the strings
     /// of a TXT record, and a quoted name hides whether its dots separate labels.
     QuotedWord,
@@ -193,6 +209,15 @@ impl core::fmt::Display for Problem {
             Self::TypeNotHeld { rtype } => {
                 write!(out, "{rtype} is a type this build does not hold in a zone")
             }
+            Self::SignedType { rtype } => write!(
+                out,
+                "{rtype} records come from signing a zone, and a zone file does not hold them"
+            ),
+            Self::NotRecordData { rtype } => write!(
+                out,
+                "{rtype} is reserved, a question type or the metadata of a message, not the data \
+                 of a record"
+            ),
             Self::QuotedWord => write!(
                 out,
                 "a quoted word belongs to a TXT record, not to a name or a number"
@@ -362,7 +387,10 @@ pub fn read(text: &str, apex: &Name<'_>) -> Result<Vec<Record<'static>>, Refused
         };
         owner = Some(at.clone());
 
+        // One lifetime and one class at most, in either order (RFC 1035 section 5.1). A second
+        // class word is the type, so `IN ANY` names the type ANY.
         let mut ttl = None;
+        let mut class = false;
         loop {
             let Some(word) = rest.first() else {
                 return Err(refuse(Problem::NothingAfterTheOwner));
@@ -375,7 +403,8 @@ pub fn read(text: &str, apex: &Name<'_>) -> Result<Vec<Record<'static>>, Refused
                 rest = rest.get(1..).unwrap_or_default();
                 continue;
             }
-            if is_class(word.text()) {
+            if !class && is_class(word.text()) {
+                class = true;
                 if !ACCEPTED_CLASSES
                     .iter()
                     .any(|name| word.text().eq_ignore_ascii_case(name))
@@ -410,6 +439,16 @@ pub fn read(text: &str, apex: &Name<'_>) -> Result<Vec<Record<'static>>, Refused
                 word: word.text().to_owned(),
             })
         })?;
+        // OPT and the types 128 to 255 are no data of a record, and a signer makes the DNSSEC types
+        // of `SIGNED` (ADR-066). Neither is a type that this build lacks, so each refusal names its
+        // own reason. The type word decides, so `TYPE46 \# ...` is refused as RRSIG is.
+        let reserved = matches!(rtype.value(), 0 | u16::MAX);
+        if reserved || rtype.is_pseudo() || (128..=255).contains(&rtype.value()) {
+            return Err(refuse(Problem::NotRecordData { rtype }));
+        }
+        if SIGNED.contains(&rtype) {
+            return Err(refuse(Problem::SignedType { rtype }));
+        }
         if !HELD.contains(&rtype) {
             return Err(refuse(Problem::TypeNotHeld { rtype }));
         }
@@ -446,8 +485,8 @@ fn takes_paired(entry: Option<&Entry>) -> bool {
     }
     let owner = usize::from(!entry.indented);
     let before = entry.words.get(owner..).unwrap_or_default();
-    // One lifetime at most, then any class words, as the loop of the entry reads them.
-    let mut lifetime = false;
+    // One lifetime and one class at most, as the loop of the entry reads them.
+    let (mut lifetime, mut class) = (false, false);
     let rtype = before.iter().find(|word| {
         if word.quoted() {
             return true;
@@ -456,7 +495,11 @@ fn takes_paired(entry: Option<&Entry>) -> bool {
             lifetime = true;
             return false;
         }
-        !is_class(word.text())
+        if !class && is_class(word.text()) {
+            class = true;
+            return false;
+        }
+        true
     });
     rtype.is_some_and(|word| {
         !word.quoted()
@@ -806,7 +849,7 @@ mod tests {
         );
         assert_eq!(
             refusal(r"nas IN NSEC \# 1 00").problem,
-            Problem::TypeNotHeld {
+            Problem::SignedType {
                 rtype: RecordType::NSEC
             }
         );
@@ -1083,8 +1126,7 @@ mod tests {
     #[test]
     fn a_type_this_build_does_not_hold_is_refused_by_name() {
         for (text, rtype) in [
-            ("nas IN NSEC host A", RecordType::NSEC),
-            ("nas IN DNSKEY 257 3 13 AQID", RecordType::DNSKEY),
+            ("nas IN TYPE18 1 host", RecordType::new(18)),
             ("nas IN TYPE9999 1", RecordType::new(9999)),
         ] {
             assert_eq!(
@@ -1237,6 +1279,53 @@ mod tests {
                 .expect("a soa with no space inside its parentheses")
                 .len(),
             1
+        );
+    }
+
+    /// OPT and the types 128 to 255 are no data of a record, and a signer makes the five DNSSEC
+    /// types (ADR-066). Each refusal names its reason, by the name of the type and in the generic
+    /// form. A type that a build can hold one day keeps its own message.
+    #[test]
+    fn a_signer_type_and_a_meta_type_are_refused_for_their_reason() {
+        let signed = |rtype| Problem::SignedType { rtype };
+        let meta = |rtype| Problem::NotRecordData { rtype };
+        for (line, problem) in [
+            ("@ IN RRSIG x", signed(RecordType::RRSIG)),
+            ("@ IN NSEC x", signed(RecordType::NSEC)),
+            ("@ IN DNSKEY x", signed(RecordType::DNSKEY)),
+            ("@ IN NSEC3 x", signed(RecordType::NSEC3)),
+            ("@ IN NSEC3PARAM x", signed(RecordType::NSEC3PARAM)),
+            ("@ IN TYPE46 \\# 0", signed(RecordType::RRSIG)),
+            ("@ IN TYPE48 \\# 0", signed(RecordType::DNSKEY)),
+            ("@ IN OPT x", meta(RecordType::OPT)),
+            ("@ IN TYPE41 \\# 0", meta(RecordType::OPT)),
+            ("@ IN TYPE255 \\# 0", meta(RecordType::ANY)),
+            ("@ IN AXFR x", meta(RecordType::AXFR)),
+            ("@ IN TSIG x", meta(RecordType::new(250))),
+            ("@ IN TYPE128 \\# 0", meta(RecordType::new(128))),
+            ("@ IN ANY x", meta(RecordType::ANY)),
+            ("@ 300 IN ANY x", meta(RecordType::ANY)),
+            ("@ IN TKEY x", meta(RecordType::TKEY)),
+            ("@ IN MAILA x", meta(RecordType::MAILA)),
+            ("@ IN MAILB x", meta(RecordType::MAILB)),
+            ("@ IN TYPE0 \\# 0", meta(RecordType::new(0))),
+            ("@ IN TYPE65535 \\# 0", meta(RecordType::new(65535))),
+        ] {
+            assert_eq!(refusal(line).problem, problem, "{line}");
+        }
+        assert_eq!(
+            refusal("@ IN TYPE18 \\# 0").problem,
+            Problem::TypeNotHeld {
+                rtype: RecordType::new(18)
+            }
+        );
+        assert!(HELD.iter().all(|rtype| !SIGNED.contains(rtype)));
+        // ANY first is the class, which the reader refuses as a class.
+        assert_eq!(
+            refusal("@ ANY A 192.168.1.10").problem,
+            Problem::Class {
+                word: String::from("ANY")
+            }
         );
     }
 
