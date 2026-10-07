@@ -261,7 +261,10 @@ a generation is never written after it is staged, so a link shares nothing that 
 - [x] The generic form in the reader (with `02-record-catalog.md`). A type with no text form here
       reads from the generic form alone, as its bytes or as the variant that `dns-proto` decodes,
       and its text form is refused with a message that names the generic form (ADR-066).
-- [ ] Two identical records in one set refused.
+- [x] Two identical records in one set refused. `ZoneError::Duplicate` compares the canonical form
+      of RFC 4034 section 6.2, so a name that the canonical form folds, as in MX, NS, CNAME, PTR or
+      SRV, is the same record in another case. ANAME is no record set: a target written twice at
+      one owner is folded into one, as `03-aname.md` reads it.
 - [x] `$GENERATE` and every unknown directive refused by name.
 - [ ] `Files`, and `$INCLUDE` with its origin, its depth, its count, its loop check and the limit of
       all files together.
