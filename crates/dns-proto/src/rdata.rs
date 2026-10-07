@@ -18,7 +18,7 @@ use core::ops::Range;
 use std::borrow::Cow;
 use std::net::{Ipv4Addr, Ipv6Addr};
 
-use crate::catalog::{Apl, AplItem, Caa, Dhcid, Hinfo, Naptr, Rp, Sshfp, Tlsa};
+use crate::catalog::{Apl, AplItem, Caa, Dhcid, Hinfo, Naptr, Rp, Sshfp, Tlsa, Uri};
 use crate::compress::NameOffsets;
 use crate::dnssec::{Algorithm, DigestType, Dnskey, DnskeyFlags, Ds, Rrsig};
 use crate::name::label_kind;
@@ -106,6 +106,8 @@ pub enum RData<'a> {
     Svcb(ServiceBinding<'a>),
     /// A service binding for HTTPS (RFC 9460 section 9).
     Https(ServiceBinding<'a>),
+    /// A URI where a service runs (RFC 7553).
+    Uri(Uri<'a>),
     /// Any type we do not parse, and a payload from the wire that does not read as
     /// its type where [`UnknownRdata`] says so. OPT is *not* among them. It is
     /// refused at every construction point, because it is message metadata and
@@ -269,6 +271,7 @@ const fn opaque_when_unread(rtype: RecordType) -> bool {
             | RecordType::SSHFP
             | RecordType::SVCB
             | RecordType::HTTPS
+            | RecordType::URI
     )
 }
 
@@ -306,6 +309,7 @@ pub(crate) const fn is_typed(rtype: RecordType) -> bool {
             | RecordType::SSHFP
             | RecordType::SVCB
             | RecordType::HTTPS
+            | RecordType::URI
     ) || is_mail_name(rtype)
 }
 
@@ -489,6 +493,7 @@ impl fmt::Display for RData<'_> {
             Self::Tlsa(tlsa) => write!(f, "{tlsa}"),
             Self::Sshfp(sshfp) => write!(f, "{sshfp}"),
             Self::Svcb(binding) | Self::Https(binding) => write!(f, "{binding}"),
+            Self::Uri(uri) => write!(f, "{uri}"),
             Self::Unknown(unknown) => write_hex_generic(f, unknown.data()),
         }
     }
@@ -786,6 +791,13 @@ impl<'a> RData<'a> {
                     _ => Self::Https(binding),
                 }
             }
+            // Two numbers and the target, which fills the rest with no length byte (RFC 7553
+            // section 4.5). An empty target is the zone's to refuse.
+            RecordType::URI => {
+                let priority = reader.u16()?;
+                let weight = reader.u16()?;
+                Self::Uri(Uri::new(priority, weight, reader.rest()))
+            }
             // The flags, a tag after its length byte, and the value, which fills the rest (RFC
             // 8659 section 4.1). The rules on the tag and the value are the zone's to hold.
             RecordType::CAA => {
@@ -897,6 +909,7 @@ impl<'a> RData<'a> {
             Self::Tlsa(tlsa) => tlsa.data().len(),
             Self::Sshfp(sshfp) => sshfp.fingerprint().len(),
             Self::Svcb(binding) | Self::Https(binding) => binding.heap_size(),
+            Self::Uri(uri) => uri.target().len(),
             Self::Naptr(naptr) => {
                 naptr.flags().len()
                     + naptr.services().len()
@@ -960,6 +973,7 @@ impl<'a> RData<'a> {
             Self::Sshfp(sshfp) => RData::Sshfp(sshfp.into_owned()),
             Self::Svcb(binding) => RData::Svcb(binding.into_owned()),
             Self::Https(binding) => RData::Https(binding.into_owned()),
+            Self::Uri(uri) => RData::Uri(uri.into_owned()),
             Self::Unknown(unknown) => RData::Unknown(unknown.into_owned()),
         }
     }
@@ -995,6 +1009,7 @@ impl<'a> RData<'a> {
             Self::Sshfp(_) => RecordType::SSHFP,
             Self::Svcb(_) => RecordType::SVCB,
             Self::Https(_) => RecordType::HTTPS,
+            Self::Uri(_) => RecordType::URI,
             Self::Unknown(unknown) => unknown.record_type(),
         }
     }
@@ -1088,6 +1103,7 @@ impl<'a> RData<'a> {
             Self::Tlsa(tlsa) => tlsa.write(out),
             Self::Sshfp(sshfp) => sshfp.write(out),
             Self::Svcb(binding) | Self::Https(binding) => binding.write(out),
+            Self::Uri(uri) => uri.write(out),
             Self::Unknown(unknown) => out.extend_from_slice(unknown.data()),
         }
     }
@@ -1447,14 +1463,15 @@ mod tests {
         );
     }
 
-    /// A CAA, a TLSA and an SSHFP cut short stay opaque, and so does a CAA whose tag runs past the
-    /// payload.
+    /// A CAA, a TLSA, an SSHFP and a URI cut short stay opaque, and so does a CAA whose tag runs
+    /// past the payload.
     #[test]
     fn a_catalog_payload_out_of_shape_stays_opaque() {
         assert_opaque(RecordType::CAA, b"\x00");
         assert_opaque(RecordType::CAA, b"\x00\x09issue");
         assert_opaque(RecordType::TLSA, b"\x03\x01");
         assert_opaque(RecordType::SSHFP, b"\x04");
+        assert_opaque(RecordType::URI, b"\x00\x0a\x00");
         assert_opaque(RecordType::HINFO, b"");
     }
 
@@ -2380,12 +2397,13 @@ mod tests {
             RData::Sshfp(_) => 25,
             RData::Svcb(_) => 26,
             RData::Https(_) => 27,
-            RData::Unknown(_) => 28,
+            RData::Uri(_) => 28,
+            RData::Unknown(_) => 29,
         }
     }
 
     /// How many variants `variant` names.
-    const VARIANTS: usize = 29;
+    const VARIANTS: usize = 30;
 
     /// Each typed payload writes its master file form, and a type this crate does not parse
     /// writes the generic form of RFC 3597 section 5. Every variant of `RData` has a case, which
@@ -2523,6 +2541,10 @@ mod tests {
                         .unwrap(),
                 ),
                 "0 www.example.net.",
+            ),
+            (
+                RData::Uri(Uri::new(10, 1, b"ftp://ftp1.example.com/public".to_vec())),
+                r#"10 1 "ftp://ftp1.example.com/public""#,
             ),
             (
                 RData::Sshfp(Sshfp::new(4, 2, vec![0x0F; 32])),

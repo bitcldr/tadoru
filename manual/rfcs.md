@@ -127,6 +127,7 @@ Names that need special handling, and zones that the server holds.
 | [RFC 6594](https://datatracker.ietf.org/doc/html/rfc6594) | Adds the SHA-256 fingerprint and the ECDSA key to SSHFP. The server holds both, and the choice of a fingerprint is the job of the SSH client. | Partial |
 | [RFC 7479](https://datatracker.ietf.org/doc/html/rfc7479) | Adds the Ed25519 key to SSHFP.                                           | Done    |
 | [RFC 8709](https://datatracker.ietf.org/doc/html/rfc8709) | Defines the Ed25519 and Ed448 keys of SSH. The server holds an SSHFP record of either key, and the key formats are the job of SSH. | Partial |
+| [RFC 7553](https://datatracker.ietf.org/doc/html/rfc7553) | Defines the URI record, a URI where a service runs.                      | Done    |
 | [RFC 9460](https://datatracker.ietf.org/doc/html/rfc9460) | Defines the SVCB and HTTPS records, where and how to reach a service. The server holds and serves them, and does not add the addresses of their targets to an answer yet. | Partial |
 | [RFC 4701](https://datatracker.ietf.org/doc/html/rfc4701) | Defines the DHCID record, which a DHCP server keeps beside a name it set. | Partial |
 | [RFC 7505](https://datatracker.ietf.org/doc/html/rfc7505) | Defines the null MX, which says that a name takes no mail.               | Done    |

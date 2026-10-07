@@ -117,7 +117,8 @@ impl RData<'_> {
             | Self::Tlsa(_)
             | Self::Sshfp(_)
             | Self::Svcb(_)
-            | Self::Https(_) => self.write(out),
+            | Self::Https(_)
+            | Self::Uri(_) => self.write(out),
             // RP folds both names: it is on the list of RFC 4034 section 6.2, which RFC 6840
             // section 5.1 keeps.
             Self::Rp(rp) => {

@@ -76,7 +76,7 @@ string. Parentheses join a record across lines, which is what the SOA above uses
 
 ## The types you can write
 
-Twenty-one: SOA, NS, DS, A, AAAA, CNAME, DNAME, PTR, TXT, MX, SRV, HINFO, RP, NAPTR, APL, CAA, TLSA, SSHFP, SVCB, HTTPS and DHCID.
+Twenty-two: SOA, NS, DS, A, AAAA, CNAME, DNAME, PTR, TXT, MX, SRV, HINFO, RP, NAPTR, APL, CAA, TLSA, SSHFP, SVCB, HTTPS, URI and DHCID.
 
 | Type  | Holds                                         | Example data                                               |
 | ----- | --------------------------------------------- | ---------------------------------------------------------- |
@@ -100,6 +100,7 @@ Twenty-one: SOA, NS, DS, A, AAAA, CNAME, DNAME, PTR, TXT, MX, SRV, HINFO, RP, NA
 | SSHFP | The fingerprint of the key of an SSH server              | `4 2 9D3E11F6...B2E1`, with the whole fingerprint |
 | SVCB  | Where and how to reach a service                         | `1 svc.example.com. alpn=h2 port=8443`         |
 | HTTPS | Where and how a browser reaches a web site               | `1 . alpn=h3,h2 ipv4hint=192.0.2.1`            |
+| URI   | A URI where a service runs, with a priority and a weight | `10 1 "ftp://ftp1.example.com/public"`         |
 | DHCID | What a DHCP server keeps beside a name it set, in base64 | `AAIBY2/AuCccgoJbsaxcQc9TUapptP69lOjxfNuVAA2kjEA=` |
 
 The SOA numbers are the serial, the refresh, the retry, the expiry, and the minimum, in that
@@ -154,6 +155,11 @@ rules is a refused revision, in either form.
 
 A record with priority 0 is in AliasMode, and a client ignores its keys. The server serves such a
 record with its keys, and it logs a warning that names the zone and the owner.
+
+The target of a URI record stands in quotes, as RFC 7553 writes it, and a bare target reads too.
+It has no limit of 255 bytes. It is a URI: it starts with a scheme such as `https:`, and it holds
+the characters of a URI alone, with `%` and two hex digits for any other byte, such as `%20` for a
+space. An empty target, or one that is no URI, is a refused revision, in either form.
 
 A type this build does not hold, such as AFSDB, is a refused revision in either form. The message
 names the type and the line, so no record sits in a zone that nothing answers.
