@@ -24,6 +24,13 @@ something already answers on either port, so it never compares one server with i
 agrees. `--ours` and `--theirs` move the ports, `--binary` names another build, and `--base`
 names another image to install BIND on.
 
+`--exports` serves BIND what `tadoru zone export` prints for each zone, rather than the files. Once
+BIND answers, and before the questions, `named-checkzone` reads each export and the file it came
+from. A line about the export that the file does not get stops the run. The fixture has
+delegations with no glue on purpose, and `named-checkzone` warns about those in both. So the run
+holds the export writer to two things: BIND reads its text, and the zone that BIND serves from it
+answers each question as this server does. The workflow runs both forms.
+
 ## The files
 
 | File            | Holds                                                                     |
