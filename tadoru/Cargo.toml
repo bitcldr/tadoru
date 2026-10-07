@@ -68,6 +68,9 @@ rustix.workspace = true
 thiserror.workspace = true
 # The expiry date of the leaf, for the health report and the expiry gauge (ADR-061).
 x509-parser.workspace = true
+# The ANAME records of each owner, which the flattening task looks up, and the local zones of the
+# tests of the designation (`09-authoritative-zones/03-aname.md`).
+zone.workspace = true
 # Whether the leaf holds the host name and the addresses that discovery names
 # (`08-encrypted-transports/08-discovery-of-designated-resolvers.md`).
 webpki.workspace = true
@@ -84,7 +87,5 @@ rcgen.workspace = true
 # A DNS over HTTPS request, for the test that the HTTP listeners of the set answer.
 http.workspace = true
 bytes.workspace = true
-# A local zone that answers `tls_server_name`, for the tests of the designation.
-zone.workspace = true
 # The signed root of `resolver::testing`, for the tests of the anchor task.
 resolver = { workspace = true, features = ["test-signing"] }

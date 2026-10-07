@@ -370,6 +370,14 @@ impl Permit {
     pub fn uncounted_connection() -> Self {
         Self::free(Cost::Connection)
     }
+
+    /// A resolution permit no limit counts, for a resolution that no client asked for: the
+    /// lookups of the flattening task (`09-authoritative-zones/03-aname.md`). The cap on
+    /// resolutions still holds it.
+    #[must_use]
+    pub fn uncounted_resolution() -> Self {
+        Self::free(Cost::Resolution)
+    }
 }
 
 impl Drop for Permit {
