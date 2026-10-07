@@ -10,9 +10,7 @@
 use std::borrow::Cow;
 use std::net::IpAddr;
 
-use dns_proto::{
-    Class, Name, RData, Record, RecordType, ServiceBinding, SvcParam, Ttl, UnknownRdata,
-};
+use dns_proto::{Class, Name, RData, Record, RecordType, ServiceBinding, SvcParam, Ttl};
 
 /// The lifetime of every record of a set. A client keeps the set this long, so a revision that
 /// removes a listener reaches every client within five minutes, for one query per client in that
@@ -303,14 +301,11 @@ fn record(
         params.push(SvcParam::DohPath(Cow::Owned(template?.to_owned())));
     }
     let binding = ServiceBinding::new(endpoint.priority(), target.clone(), params).ok()?;
-    let mut data = Vec::new();
-    binding.write(&mut data);
-    let rdata = UnknownRdata::new(RecordType::SVCB, &data)?.into_owned();
     Some(Record {
         name: Name::from_text(OWNER)?,
         class: Class::IN,
         ttl: Ttl::new(TTL)?,
-        rdata: RData::Unknown(rdata),
+        rdata: RData::Svcb(binding.into_owned()),
     })
 }
 
@@ -337,13 +332,12 @@ mod tests {
         Name::from_text("dns.example.net").unwrap()
     }
 
-    /// The SVCB data of a record, read back.
+    /// The SVCB data of a record.
     fn binding(record: &Record<'static>) -> ServiceBinding<'static> {
-        let RData::Unknown(data) = &record.rdata else {
-            panic!("an SVCB record rides as unknown data");
+        let RData::Svcb(binding) = &record.rdata else {
+            panic!("an SVCB record");
         };
-        assert_eq!(data.record_type(), RecordType::SVCB);
-        ServiceBinding::parse(data.data()).unwrap().into_owned()
+        binding.clone()
     }
 
     fn listening(address: IpAddr, dot: &[u16]) -> Listening {

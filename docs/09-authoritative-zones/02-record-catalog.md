@@ -98,12 +98,19 @@ the two new numbers and marks the old ones as replaced.
   2.1). The length must match the type: 20 octets for SHA-1 and 32 for SHA-256. Another fingerprint
   type takes a fingerprint of any length.
 - **SVCB and HTTPS.** The rules of RFC 9460 sections 2.2 and 8: the keys in strictly rising order on
-  the wire, no key twice, every key that `mandatory` names present, and `mandatory` never naming
-  itself. `no-default-alpn` needs `alpn`. A record with priority 0 is in AliasMode. Section 2.4.2
-  tells a client to ignore its keys and lets a reader of a zone file warn about them. So the reader
-  accepts the record, keeps the keys, and logs a warning. `dohpath` reads as RFC 9461 defines it. A
-  key that this build does not know reads as `keyNNNNN` with its value. A value can be quoted or
-  bare, with the escapes of RFC 9460 Appendix A, so `alpn="h3,h2"` and `alpn=h3,h2` are one record.
+  the wire, no key twice, and `mandatory` never naming itself. A record in ServiceMode is
+  self-consistent (section 2.4.3): every key that `mandatory` names is present, and
+  `no-default-alpn` needs `alpn`. The text form takes the keys in any order and the writer puts
+  them in order. The values of `port`, the hints and `mandatory` take no escape (sections 7.2, 7.3
+  and 8), and a list escapes a comma and a backslash alone (Appendix A.1). key65535 is reserved as
+  no key (section 14.3.2), and a `dohpath` is a relative template that starts with `/`, closes each
+  expression, and holds the variable `dns` (RFC 9461 section 5). A record with priority 0 is in
+  AliasMode. Section 2.4.2 tells a client to ignore its keys and lets a reader of a zone file warn
+  about them. So the reader accepts the record, keeps the keys, self-consistent or not, and the
+  zone warns, as `ZoneWarning::AliasKeys`. A key reads
+  by the name that RFC 9460 or RFC 9461 gives it, `ech` among them, or as `keyNNNNN` with the wire
+  form of its value. A value can be quoted or bare, with the escapes of RFC 9460 Appendix A, so
+  `alpn="h3,h2"` and `alpn=h3,h2` are one record.
 - **Hex and base64 in several words.** The hex of TLSA, SSHFP and the generic form, and the base64 of
   DHCID, can stand in any number of words. RFC 6698 section 2.2 and RFC 3597 section 5 allow it, and
   BIND writes a SHA-256 hash of a TLSA record as two words. The reader joins the words before it
@@ -174,8 +181,13 @@ payload out of shape, because a pointer in one of their names aims at another na
 message. The generic form of a zone file reads through `RData::parse_as_type`, which has no way
 back to opaque data, so the operator learns which field is wrong.
 
-`ServiceBinding::parse` refuses keys out of order today, and it moves its checks out of the wire
-reader into the zone checks.
+The plan moved the checks of `ServiceBinding::parse` out of the wire reader into the zone checks.
+Built, they stay in it. Keys in rising order, each once, with a `mandatory` and a
+`no-default-alpn` that fit, are what a `ServiceBinding` holds, and the writer, `designation.rs`
+and the rebinding check rely on it. A value that broke them would be a state that the type
+promises not to hold. A record from upstream that breaks one of them stays opaque under
+`opaque_when_unread`, and a client rejects such a record anyway (RFC 9460 section 2.2). The zone
+checks hold the rules that a value can hold: key65535 and the form of a `dohpath`.
 
 The rebinding check reads the hints of an SVCB or HTTPS record that reads as its type. An SVCB or
 HTTPS record from upstream that stays opaque is dropped from the answer, because the check cannot
@@ -227,8 +239,9 @@ is wrong without a line number, and `zone` adds the line, as it does for `Name::
 `from_text` reads the generic form first: a first word `\#` sends the rest to the wire reader of the
 type. So a known type in the generic form is the same record as the text form.
 
-`ServiceBinding` in `svcb.rs` exists since phase 08. It gains the text pair and the checks of RFC 9460
-sections 2.2 and 8 that it does not make yet. SVCB and HTTPS become variants rather than unknown data.
+`ServiceBinding` in `svcb.rs` exists since phase 08. It gains the text pair,
+`ServiceBinding::from_words` and its `Display`, and `ServiceBinding::rule_broken`. SVCB and HTTPS
+are variants, `RData::Svcb` and `RData::Https`, rather than unknown data.
 
 ### `zone` hands over the words
 
@@ -331,11 +344,15 @@ dropped the same way.
       Anywhere else the quote is refused where and as it was before, as two words with no space
       between them. `RData::from_text` refuses a paired word for every type until SVCB and HTTPS
       take it.
-- [ ] SVCB and HTTPS as variants of `RData`, with the text pair and the checks of RFC 9460 sections
+- [x] SVCB and HTTPS as variants of `RData`, with the text pair and the checks of RFC 9460 sections
       2.2 and 8. `crates/pipeline/src/designation.rs` builds `RData::Svcb` in place of
       `UnknownRdata::new(RecordType::SVCB, ..)`, which returns `None` for a typed type. SVCB and
       HTTPS join `opaque_when_unread`, so a record from upstream that does not read stays opaque,
-      and HTTPS joins `TYPED` in the pipeline test of the wire task.
+      and HTTPS joins `TYPED` in the pipeline test of the wire task. The wire reader keeps its
+      checks, as "`dns-proto` holds the text" says. `SvcbError` gains `NoAlpn` and `Unlisted`, so
+      a refusal names the rule. The vectors of RFC 9460 Appendix D read from their text into their
+      bytes, and the failures of Appendix D.3 are refused. RFC 9460 stays `partial`: the additional
+      section and the AliasMode rule are tasks below.
 - [ ] URI, which joins `opaque_when_unread`.
 - [ ] The refusals of ADR-066: the meta types, OPT and the five signer types, in both forms.
 - [ ] The alias check of RFC 2181 section 10.3 across the zones of a set, and the AliasMode rule.

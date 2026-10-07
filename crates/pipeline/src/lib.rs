@@ -10875,10 +10875,9 @@ mod tests {
             RecordType::SVCB,
         )
         .await;
-        let RData::Unknown(data) = &records.answers[0].rdata else {
+        let RData::Svcb(read) = &records.answers[0].rdata else {
             panic!("an SVCB record");
         };
-        let read = dns_proto::ServiceBinding::parse(data.data()).unwrap();
         assert_eq!(read.target(), &target);
         assert!(read.params().contains(&dns_proto::SvcParam::Ipv4Hint(vec![
             "192.0.2.53".parse().unwrap()
@@ -10952,10 +10951,9 @@ mod tests {
             .answers
             .iter()
             .map(|record| {
-                let RData::Unknown(data) = &record.rdata else {
+                let RData::Svcb(read) = &record.rdata else {
                     panic!("an SVCB record");
                 };
-                let read = dns_proto::ServiceBinding::parse(data.data()).unwrap();
                 match &read.params()[0] {
                     dns_proto::SvcParam::Alpn(ids) => ids[0].to_vec(),
                     other => panic!("alpn first: {other:?}"),
@@ -13988,12 +13986,13 @@ mod tests {
     /// and does not fall back, and its variant task makes `TYPED` hold it.
     #[tokio::test]
     async fn a_record_out_of_shape_from_upstream_leaves_the_rest_of_the_answer() {
-        const TYPED: [RecordType; 5] = [
+        const TYPED: [RecordType; 6] = [
             RecordType::HINFO,
             RecordType::APL,
             RecordType::CAA,
             RecordType::TLSA,
             RecordType::SSHFP,
+            RecordType::HTTPS,
         ];
         let hash = [0xAB; 32];
         let cases: [(RecordType, Vec<u8>, Vec<u8>); 6] = [

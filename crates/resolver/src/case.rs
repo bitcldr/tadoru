@@ -185,6 +185,8 @@ fn restore_record(record: &mut Record<'static>, asked: &Name<'_>) {
         | RData::Caa(_)
         | RData::Tlsa(_)
         | RData::Sshfp(_)
+        | RData::Svcb(_)
+        | RData::Https(_)
         | RData::Unknown(_) => {}
     }
 }

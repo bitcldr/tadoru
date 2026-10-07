@@ -23,7 +23,7 @@ use crate::compress::NameOffsets;
 use crate::dnssec::{Algorithm, DigestType, Dnskey, DnskeyFlags, Ds, Rrsig};
 use crate::name::label_kind;
 use crate::nsec::{Nsec, Nsec3, Nsec3Hash, Nsec3Param, TypeBitmap};
-use crate::{Name, ProtoError, RecordType};
+use crate::{Name, ProtoError, RecordType, ServiceBinding};
 
 /// A resource record's payload, parsed for the types we know and preserved
 /// verbatim for the types we do not.
@@ -102,6 +102,10 @@ pub enum RData<'a> {
     Tlsa(Tlsa<'a>),
     /// The fingerprint of the host key of an SSH server (RFC 4255).
     Sshfp(Sshfp<'a>),
+    /// A service binding: where and how to reach a service (RFC 9460).
+    Svcb(ServiceBinding<'a>),
+    /// A service binding for HTTPS (RFC 9460 section 9).
+    Https(ServiceBinding<'a>),
     /// Any type we do not parse, and a payload from the wire that does not read as
     /// its type where [`UnknownRdata`] says so. OPT is *not* among them. It is
     /// refused at every construction point, because it is message metadata and
@@ -248,9 +252,13 @@ fn holds_pointer(payload: &[u8]) -> bool {
 }
 
 /// The types that every build before phase 09 kept opaque, and that [`RData::parse`] keeps opaque
-/// where the payload does not read as the type. None of them holds a name. RP and NAPTR are not
-/// here: a build before kept them in the layouts of [`legacy_layout`], which refuse a payload out
-/// of shape, because a name in it can hold a pointer.
+/// where the payload does not read as the type. RP and NAPTR are not here: a build before kept
+/// them in the layouts of [`legacy_layout`], which refuse a payload out of shape, because a name in
+/// it can hold a pointer.
+///
+/// Only SVCB and HTTPS among these hold a name, and RFC 9460 section 2.2 forbids a pointer in it,
+/// so no reader follows one. A payload with one is malformed wherever it goes, as it was when the
+/// types had no variant.
 const fn opaque_when_unread(rtype: RecordType) -> bool {
     matches!(
         rtype,
@@ -259,6 +267,8 @@ const fn opaque_when_unread(rtype: RecordType) -> bool {
             | RecordType::CAA
             | RecordType::TLSA
             | RecordType::SSHFP
+            | RecordType::SVCB
+            | RecordType::HTTPS
     )
 }
 
@@ -294,6 +304,8 @@ pub(crate) const fn is_typed(rtype: RecordType) -> bool {
             | RecordType::CAA
             | RecordType::TLSA
             | RecordType::SSHFP
+            | RecordType::SVCB
+            | RecordType::HTTPS
     ) || is_mail_name(rtype)
 }
 
@@ -476,6 +488,7 @@ impl fmt::Display for RData<'_> {
             Self::Caa(caa) => write!(f, "{caa}"),
             Self::Tlsa(tlsa) => write!(f, "{tlsa}"),
             Self::Sshfp(sshfp) => write!(f, "{sshfp}"),
+            Self::Svcb(binding) | Self::Https(binding) => write!(f, "{binding}"),
             Self::Unknown(unknown) => write_hex_generic(f, unknown.data()),
         }
     }
@@ -762,6 +775,17 @@ impl<'a> RData<'a> {
                 let [algorithm, fingerprint_type] = reader.array::<2>()?;
                 Self::Sshfp(Sshfp::new(algorithm, fingerprint_type, reader.rest()))
             }
+            // A priority, a target in full, and the parameters in rising key order, which fill the
+            // rest (RFC 9460 section 2.2).
+            RecordType::SVCB | RecordType::HTTPS => {
+                let offset = reader.pos;
+                let binding = ServiceBinding::parse(reader.rest())
+                    .map_err(|error| ProtoError::MalformedServiceBinding { offset, error })?;
+                match rtype {
+                    RecordType::SVCB => Self::Svcb(binding),
+                    _ => Self::Https(binding),
+                }
+            }
             // The flags, a tag after its length byte, and the value, which fills the rest (RFC
             // 8659 section 4.1). The rules on the tag and the value are the zone's to hold.
             RecordType::CAA => {
@@ -872,6 +896,7 @@ impl<'a> RData<'a> {
             Self::Caa(caa) => caa.tag().len() + caa.value().len(),
             Self::Tlsa(tlsa) => tlsa.data().len(),
             Self::Sshfp(sshfp) => sshfp.fingerprint().len(),
+            Self::Svcb(binding) | Self::Https(binding) => binding.heap_size(),
             Self::Naptr(naptr) => {
                 naptr.flags().len()
                     + naptr.services().len()
@@ -933,6 +958,8 @@ impl<'a> RData<'a> {
             Self::Caa(caa) => RData::Caa(caa.into_owned()),
             Self::Tlsa(tlsa) => RData::Tlsa(tlsa.into_owned()),
             Self::Sshfp(sshfp) => RData::Sshfp(sshfp.into_owned()),
+            Self::Svcb(binding) => RData::Svcb(binding.into_owned()),
+            Self::Https(binding) => RData::Https(binding.into_owned()),
             Self::Unknown(unknown) => RData::Unknown(unknown.into_owned()),
         }
     }
@@ -966,6 +993,8 @@ impl<'a> RData<'a> {
             Self::Caa(_) => RecordType::CAA,
             Self::Tlsa(_) => RecordType::TLSA,
             Self::Sshfp(_) => RecordType::SSHFP,
+            Self::Svcb(_) => RecordType::SVCB,
+            Self::Https(_) => RecordType::HTTPS,
             Self::Unknown(unknown) => unknown.record_type(),
         }
     }
@@ -1058,6 +1087,7 @@ impl<'a> RData<'a> {
             Self::Caa(caa) => caa.write(out),
             Self::Tlsa(tlsa) => tlsa.write(out),
             Self::Sshfp(sshfp) => sshfp.write(out),
+            Self::Svcb(binding) | Self::Https(binding) => binding.write(out),
             Self::Unknown(unknown) => out.extend_from_slice(unknown.data()),
         }
     }
@@ -2348,12 +2378,14 @@ mod tests {
             RData::Caa(_) => 23,
             RData::Tlsa(_) => 24,
             RData::Sshfp(_) => 25,
-            RData::Unknown(_) => 26,
+            RData::Svcb(_) => 26,
+            RData::Https(_) => 27,
+            RData::Unknown(_) => 28,
         }
     }
 
     /// How many variants `variant` names.
-    const VARIANTS: usize = 27;
+    const VARIANTS: usize = 29;
 
     /// Each typed payload writes its master file form, and a type this crate does not parse
     /// writes the generic form of RFC 3597 section 5. Every variant of `RData` has a case, which
@@ -2473,6 +2505,24 @@ mod tests {
             (
                 RData::Tlsa(Tlsa::new(3, 1, 1, vec![0xAB; 32])),
                 "3 1 1 ABABABABABABABABABABABABABABABABABABABABABABABABABABABABABABABAB",
+            ),
+            (
+                RData::Svcb(
+                    ServiceBinding::new(
+                        1,
+                        Name::from_text("svc.example.com").unwrap(),
+                        vec![crate::SvcParam::Port(8443)],
+                    )
+                    .unwrap(),
+                ),
+                "1 svc.example.com. port=8443",
+            ),
+            (
+                RData::Https(
+                    ServiceBinding::new(0, Name::from_text("www.example.net").unwrap(), Vec::new())
+                        .unwrap(),
+                ),
+                "0 www.example.net.",
             ),
             (
                 RData::Sshfp(Sshfp::new(4, 2, vec![0x0F; 32])),
