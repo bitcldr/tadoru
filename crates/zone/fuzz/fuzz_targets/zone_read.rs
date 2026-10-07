@@ -13,7 +13,8 @@
 //!   second lookup. Review found the earlier oracle read out of `look_up`: a reader that answered
 //!   `Missing` for every name agreed with it. Review then found the oracle comparing the type and
 //!   the count alone, which a lookup that answered one name's records for another passed.
-//! - Every name between an owner and the apex is a name, empty or not.
+//! - Every name between an owner and the apex is a name, empty or not. An ANAME owner counts as an
+//!   owner here, because the names above it exist too.
 //! - A name no line wrote is `Missing` rather than `NoData`, and so is a name from another zone.
 //! - The zone covers its own apex, which is what makes `Zones::covering` able to find it.
 //! - A name at or below a cut answers the referral, for every type it is asked for here. The
@@ -319,6 +320,34 @@ fuzz_target!(|data: &[u8]| {
         }
     }
 
+    // The owners of ANAME records are names of the zone as well, so they and the names above them
+    // exist. An ANAME at or below a cut, beside a CNAME or below a DNAME is refused, so an owner
+    // answers MX from its own records. MX is a type that an ANAME leaves to the zone.
+    let anames: Vec<&Name<'static>> =
+        zone.anames().into_iter().map(|owner| owner.name()).collect();
+    for owner in &anames {
+        assert!(
+            matches!(
+                zone.look_up(owner, RecordType::MX),
+                Found::Data(_) | Found::NoData
+            ),
+            "the ANAME owner {owner} is no name of the zone"
+        );
+        let mut above = owner.parent().map(Name::into_owned);
+        while let Some(name) = above {
+            if !name.is_subdomain_of(&apex) || climbs >= CLIMBS {
+                break;
+            }
+            climbs += 1;
+            assert_ne!(
+                zone.look_up(&name, RecordType::A),
+                Found::Missing,
+                "{name} is above the ANAME owner {owner} and went missing"
+            );
+            above = name.parent().map(Name::into_owned);
+        }
+    }
+
     // A name no line wrote is not in the zone, and `Missing` says so. A reader that answers
     // NODATA everywhere fails here.
     let absent = match apex.is_root() {
@@ -335,6 +364,7 @@ fuzz_target!(|data: &[u8]| {
     // (`regressions/zone_read/wildcard-in-the-middle`).
     let has_wildcard = owners
         .keys()
+        .chain(anames.iter().copied())
         .any(|owner| owner.labels().any(|label| label == b"*".as_slice()));
     // A DNAME at the apex maps every name below it, so a name no line wrote is rewritten.
     let apex_maps = owners.get(&apex).is_some_and(|held| {
@@ -342,7 +372,12 @@ fuzz_target!(|data: &[u8]| {
             .any(|record| record.record_type() == RecordType::DNAME)
     });
     if let Some(absent) = Name::from_text(&absent) {
-        if !has_wildcard && !apex_maps && !owners.keys().any(|owner| owner.is_subdomain_of(&absent))
+        if !has_wildcard
+            && !apex_maps
+            && !owners
+                .keys()
+                .chain(anames.iter().copied())
+                .any(|owner| owner.is_subdomain_of(&absent))
         {
             assert_eq!(
                 zone.look_up(&absent, RecordType::A),
@@ -375,20 +410,29 @@ fuzz_target!(|data: &[u8]| {
 
     // One zone is a set of one, and it covers the name it is authoritative for.
     let mine = zone.id().clone();
-    // The set also checks each NS, MX, SRV and PTR target for an alias, which `Zone::read` leaves
-    // to `Zone::check_targets`. In a set of one, the zone itself holds every target that the check
-    // reads, so the zone alone and the set agree on the targets.
+    // The set also checks each NS, MX, SRV and PTR target for an alias, and follows the target of
+    // each ANAME, which `Zone::read` leaves to `Zone::check_targets`. In a set of one, the zone
+    // itself holds every target that the checks read, so the zone alone and the set agree on them.
     let alone = zone.check_targets();
     // The set walks the chains that a DNAME starts at a name no file holds, which one zone alone
     // does not. So a chain too long, or a loop, is a refusal a set of one can give. It comes before
-    // the check of the targets, so nothing says what the targets alone give then.
+    // the check of the targets, so nothing says what the targets alone give then. The same holds
+    // for the count of the ANAME owners, which comes before the check of their targets.
     let zones = match Zones::new(vec![zone.clone()], Served::Upstream) {
         Ok(zones) => {
             assert_eq!(alone, Ok(()), "the zone alone refused a target that the set took");
             zones
         }
-        Err(ZoneError::ChainTooLong { .. } | ZoneError::ChainLoops { .. }) => return,
-        Err(refused @ (ZoneError::TargetIsAlias { .. } | ZoneError::TargetBelowDname { .. })) => {
+        Err(
+            ZoneError::ChainTooLong { .. }
+            | ZoneError::ChainLoops { .. }
+            | ZoneError::TooManyAnameOwners { .. },
+        ) => return,
+        Err(
+            refused @ (ZoneError::TargetIsAlias { .. }
+            | ZoneError::TargetBelowDname { .. }
+            | ZoneError::AnameToAname { .. }),
+        ) => {
             assert_eq!(
                 alone,
                 Err(refused),

@@ -233,6 +233,53 @@ tadoru config: ./data/config/zones/home/records.zone, setting zones: zone home h
 
 Keep the record in AliasMode and delete the others of that type, or give it a priority above 0.
 
+## An ANAME that a zone refuses
+
+An ANAME record gives a name the addresses of another name, and it is a record of this server alone.
+A zone file writes it as `@ IN ANAME lb.provider.net.`. An ANAME where the zone cannot hold one is
+refused:
+
+```
+tadoru config: ./data/config/zones/home/records.zone, setting zones: zone home holds an ANAME at home.arpa., and an ANAME owner holds no A or AAAA record, because the ANAME is the source of both
+```
+
+The message names the rule. Find the words of the left column in it:
+
+| The refusal says                                      | What to change                                              |
+| ----------------------------------------------------- | ----------------------------------------------------------- |
+| `holds no A or AAAA record`                           | Delete the A and AAAA records of the name. The ANAME gives both |
+| `a CNAME owner holds nothing else`                    | Keep the CNAME or the ANAME at the name, not both           |
+| `a cut holds NS, DS and glue only`                    | Move the ANAME off the delegation                           |
+| `the names below a cut belong to the zone below it`   | Write the ANAME in the zone that the delegation leads to    |
+| `a DNAME maps every name below its owner`             | Move the ANAME out from under the DNAME                     |
+| `one name holds at most 8 ANAME records`              | Delete records until eight are left                         |
+
+A target that leads to an ANAME is refused as well. It can be a name with an ANAME, or a name that a
+wildcard ANAME covers. It can also be a name that a CNAME or a DNAME of your zones leads to:
+
+```
+tadoru config: ./data/config/zones/home/records.zone, setting zones: zone home holds an ANAME at home.arpa. whose target www.home.arpa. leads to an ANAME, and the target of an ANAME never does
+```
+
+Write the target of the other ANAME as the target instead. Two names whose ANAME records point at
+each other would keep each other's old addresses for good.
+
+The generic form, `\#` and the data in hex, cannot hold an ANAME, because the type has no number.
+Write the target as a name.
+
+A target outside your zones needs a route out of this server: the forwarders, recursion, or a
+`[[forward]]` that covers the name. So does a target at or below a delegation. A server with none
+of these refuses the zone, because the name would answer SERVFAIL for good. The refusal comes
+from any change you apply, because it needs `server.toml` beside the zone:
+
+```
+tadoru: ./data/config/zones/home/records.zone, setting zones: zone home holds an ANAME at home.arpa. whose target lb.example.net. is in no zone of this server. No route reaches lb.example.net.: no [[forward]] covers it, there are no forwarders, and resolution is not recurse
+```
+
+Set `forwarders`, set `resolution = "recurse"`, or add a `[[forward]]` for the name after
+`No route reaches`. Where a CNAME of your zones leads out of them, the message names that name, and
+the forward must cover it. All your zones together hold at most 1,000 names with an ANAME.
+
 ## A `[[forward]]` the server will not take
 
 Each refusal names the entry by its place in the file, counting from zero, and the key inside it.
