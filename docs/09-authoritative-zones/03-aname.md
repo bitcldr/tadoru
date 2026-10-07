@@ -355,9 +355,22 @@ many ANAME owners cannot starve the clients.
 
 ### What the operator sees
 
-- `dns_aname_refreshes_total`, a counter with a `result` label: `ok` and `failed`.
+- `dns_aname_refreshes_total`, a counter with a `result` label: `ok`, `failed` for a target that
+  failed or a lookup that panicked, and `skipped` for a lookup that found no place for background
+  work or a full table of questions in flight. The spec had the first two. A skipped lookup is no
+  failure, and without the third label a server whose cap leaves no place shows nothing.
 - `dns_aname_sets`, a gauge with a `state` label: `fresh`, `stale` and `missing`.
-- A warning in the log for each failed lookup, with the owner, the target and the reason.
+  `FlatSet::state_at` reads the clock as `FlatSet::ttl_at` does: a set that answers with zero while
+  its next lookup has time is fresh, and a set past its stale limit is missing. The task samples the
+  sets every ten seconds, as the binary samples the size of the cache.
+- A warning in the log for the first failed lookup of a streak, with the owner, the target, the type
+  and the reason, which is the response code of the answer, and a line when a lookup reads the
+  targets again. The spec had a warning for each failed lookup. A revision looks every owner up
+  again at once, so that logged every broken owner at each edit, and the counter counts each failure
+  anyway. The task logs and counts a lookup only where its result is settled: a lookup of a revision
+  that the last reload did not hand over counts nothing and logs nothing. A panic is the exception:
+  it is a bug, so each panic logs an error with its owner, also for a lookup that a revision ended,
+  and it does not stand for the warning of the streak.
 - `GET /api/zones/{id}` lists each ANAME owner with its state and the time of the last success
   (`07-zone-types.md` owns the route).
 
@@ -393,7 +406,7 @@ its refusal with a design of its own. `10-zone-replication/00-phase.md` and
       records changed. The task keeps an unchanged owner, starts a new one, drops a changed
       or a gone one at its next turn, stores nothing from a lookup that started under an older
       revision, and looks every owner up again at once.
-- [ ] The two metrics and the warning.
+- [x] The two metrics and the warning.
 - [ ] The notes in `10-zone-replication/00-phase.md` and `11-dnssec-signing/00-phase.md`.
 - [ ] `manual/zones.md`: ANAME, what it answers, what is refused, and that only this server reads
       it.
