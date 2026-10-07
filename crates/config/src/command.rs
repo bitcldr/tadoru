@@ -1393,16 +1393,31 @@ fn open_without_following(path: &std::path::Path) -> Result<std::fs::File, Confi
     std::fs::File::open(path).map_err(|error| ConfigError::unreadable(path, &error))
 }
 
-/// One file, refused past `limit` rather than read past it.
+/// One regular file, opened without following a link and refused past `limit`.
+///
+/// For a reader that looked at the path first, for a clear message about a link. The look and the
+/// open are two looks at a name that can change between them, so the kind is read again from the
+/// descriptor. Review found the reader of a zone directory opening by path after its look.
+pub(crate) fn read_regular(path: &std::path::Path, limit: u64) -> Result<Vec<u8>, ConfigError> {
+    let opened = open_without_following(path)?;
+    let held = opened
+        .metadata()
+        .map_err(|error| ConfigError::unreadable(path, &error))?;
+    if !held.is_file() {
+        return Err(ConfigError::invalid(
+            path,
+            "configuration",
+            "is not a regular file",
+        ));
+    }
+    read_open(opened, path, limit)
+}
+
+/// One file, from a descriptor somebody already opened, refused past `limit` rather than read past
+/// it.
 ///
 /// One byte more than the limit is read, so a file exactly at the limit is accepted and one
 /// over it is refused with the difference known.
-pub(crate) fn read_bounded(path: &std::path::Path, limit: u64) -> Result<Vec<u8>, ConfigError> {
-    let file = std::fs::File::open(path).map_err(|error| ConfigError::unreadable(path, &error))?;
-    read_open(file, path, limit)
-}
-
-/// The same, from a descriptor somebody already opened.
 fn read_open(
     file: std::fs::File,
     path: &std::path::Path,
@@ -1494,14 +1509,14 @@ fn validate(files: &FileSet, roots: &Roots) -> Result<crate::Config, CommandErro
     // client means every query is the default client
     // (`04-blocking-and-first-deploy/05-client-identity.md`).
     let mut clients = crate::clients::Checked::default();
-    // The two files of each zone, gathered as the loop meets them and built after it. A zone is
+    // The files of each zone, gathered as the loop meets them and built after it. A zone is
     // the pair, so neither half can be checked where it is found
     // (`04-blocking-and-first-deploy/10-local-zone-lite.md`).
     let mut zone_parts = std::collections::BTreeMap::new();
 
     for (path, (contents, _)) in files {
         // Where this path sits, before the bytes are looked at and before the path is read as
-        // text. A path under `zones/` that is not one of a zone's two files is refused whatever
+        // text. A path under `zones/` that is not a file of a zone is refused whatever
         // is in it, and a zone file that is not text is refused below with the files that must
         // parse. This came before the line under it because a path that is not text used to skip
         // the whole rule, which review found.
@@ -3806,7 +3821,7 @@ mod tests {
         assert_eq!(manager.generations.current().unwrap(), None);
     }
 
-    /// A file under `zones/` that is neither of a zone's two files is refused.
+    /// A file under `zones/` that is not a file of a zone is refused.
     ///
     /// Stricter than the top level of the config root, where a note beside `server.toml`
     /// costs nobody an answer. A file under `zones/` looks like a zone this server answers
