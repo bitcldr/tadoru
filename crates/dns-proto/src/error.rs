@@ -141,6 +141,13 @@ pub enum ProtoError {
     /// An A6 record claimed a prefix longer than the 128 bits of an address (RFC 2874 section 3.1).
     #[error("an A6 record claims a prefix of {prefix} bits, and an address holds 128")]
     A6PrefixTooLong { prefix: u8 },
+
+    /// The data of an SVCB or HTTPS record that does not read (RFC 9460 section 2.2).
+    #[error("the service binding at offset {offset} does not read: {error}")]
+    MalformedServiceBinding {
+        offset: usize,
+        error: crate::SvcbError,
+    },
 }
 
 /// Which of a message's four sections an error refers to.

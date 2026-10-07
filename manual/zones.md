@@ -76,7 +76,7 @@ string. Parentheses join a record across lines, which is what the SOA above uses
 
 ## The types you can write
 
-Nineteen: SOA, NS, DS, A, AAAA, CNAME, DNAME, PTR, TXT, MX, SRV, HINFO, RP, NAPTR, APL, CAA, TLSA, SSHFP and DHCID.
+Twenty-one: SOA, NS, DS, A, AAAA, CNAME, DNAME, PTR, TXT, MX, SRV, HINFO, RP, NAPTR, APL, CAA, TLSA, SSHFP, SVCB, HTTPS and DHCID.
 
 | Type  | Holds                                         | Example data                                               |
 | ----- | --------------------------------------------- | ---------------------------------------------------------- |
@@ -98,6 +98,8 @@ Nineteen: SOA, NS, DS, A, AAAA, CNAME, DNAME, PTR, TXT, MX, SRV, HINFO, RP, NAPT
 | CAA   | A certificate authority that may issue for this name    | `0 issue "letsencrypt.org"`                    |
 | TLSA  | The certificate or key of a TLS server, for DANE         | `3 1 1 2BB183AF...4A3C`, with the whole hash   |
 | SSHFP | The fingerprint of the key of an SSH server              | `4 2 9D3E11F6...B2E1`, with the whole fingerprint |
+| SVCB  | Where and how to reach a service                         | `1 svc.example.com. alpn=h2 port=8443`         |
+| HTTPS | Where and how a browser reaches a web site               | `1 . alpn=h3,h2 ipv4hint=192.0.2.1`            |
 | DHCID | What a DHCP server keeps beside a name it set, in base64 | `AAIBY2/AuCccgoJbsaxcQc9TUapptP69lOjxfNuVAA2kjEA=` |
 
 The SOA numbers are the serial, the refresh, the retry, the expiry, and the minimum, in that
@@ -140,6 +142,18 @@ hold. A SHA-1 fingerprint, type 1, holds 20 bytes, and a SHA-256 fingerprint, ty
 keys in `/etc/ssh`, and `ssh-keygen -r <name> -f <key file>` prints the records of one key, one
 for each fingerprint type. A record that breaks one of these rules is a refused revision, in either
 form.
+
+An SVCB or HTTPS record holds a priority, a target, and its keys in any order: `key`, `key=value`
+or `key="value"`. The server writes the keys back in the order of their numbers. A key reads by
+its name, such as `alpn`, `port`, `ipv4hint`, `ipv6hint`, `ech` or `dohpath`, or as `key` and its
+number, such as `key65000`. The value of `port`, `ipv4hint`, `ipv6hint` and `mandatory` takes no
+backslash escape. Each key stands once. Outside AliasMode, every key that `mandatory` names stands
+in the record, and `no-default-alpn` needs `alpn`. A `dohpath` starts with `/` and holds the
+variable `dns`, as `/dns-query{?dns}` does (RFC 9460, RFC 9461). A record that breaks one of these
+rules is a refused revision, in either form.
+
+A record with priority 0 is in AliasMode, and a client ignores its keys. The server serves such a
+record with its keys, and it logs a warning that names the zone and the owner.
 
 A type this build does not hold, such as AFSDB, is a refused revision in either form. The message
 names the type and the line, so no record sits in a zone that nothing answers.

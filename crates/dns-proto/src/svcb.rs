@@ -1,16 +1,20 @@
 //! The data of an SVCB or HTTPS record ([RFC 9460](https://datatracker.ietf.org/doc/html/rfc9460)
 //! section 2.2).
 //!
-//! A priority, a target name, and a list of parameters in key order. The record still rides as
-//! [`RData::Unknown`](crate::RData::Unknown) with its type, and this module reads and writes the
-//! bytes inside it. See `docs/08-encrypted-transports/08-discovery-of-designated-resolvers.md`.
+//! A priority, a target name, and a list of parameters in key order. [`RData::Svcb`] and
+//! [`RData::Https`] hold it, and this module reads and writes it, in the wire form and in the
+//! presentation form of section 2.1. See
+//! `docs/08-encrypted-transports/08-discovery-of-designated-resolvers.md` and
+//! `docs/09-authoritative-zones/02-record-catalog.md`.
 
+use core::fmt;
 use std::borrow::Cow;
 use std::net::{Ipv4Addr, Ipv6Addr};
 
 use thiserror::Error;
 
-use crate::Name;
+use crate::text::{self, TextError, Word};
+use crate::{Name, RData, RecordType, base64};
 
 /// The key of `mandatory`, the keys a client must understand to use the record (RFC 9460
 /// section 8).
@@ -59,6 +63,12 @@ pub enum SvcbError {
     /// read back as another value.
     #[error("key {key} has a typed variant")]
     Typed { key: u16 },
+    /// A `no-default-alpn` with no `alpn` beside it (RFC 9460 section 7.1.1).
+    #[error("no-default-alpn needs alpn")]
+    NoAlpn,
+    /// A key that `mandatory` names and the record does not hold (RFC 9460 section 8).
+    #[error("key {key} is mandatory, and the record does not hold it")]
+    Unlisted { key: u16 },
 }
 
 /// One parameter, typed where this crate knows the key (RFC 9460 section 7, RFC 9461 section 5).
@@ -96,7 +106,7 @@ impl<'a> SvcParam<'a> {
 
     /// Read the value of `key`. Each typed key has one format, and a value that does not fit it
     /// is refused rather than kept as unknown.
-    fn parse(key: u16, value: &'a [u8]) -> Result<Self, SvcbError> {
+    pub(crate) fn parse(key: u16, value: &'a [u8]) -> Result<Self, SvcbError> {
         let refused = SvcbError::Value { key };
         match key {
             ALPN => {
@@ -254,12 +264,16 @@ fn untyped_fits(key: u16, value: &[u8]) -> bool {
 
 /// Refuse a record that is not self-consistent: a `mandatory` that names a key the record does not
 /// hold, and a `no-default-alpn` with no `alpn` (RFC 9460 sections 7.1.1 and 8).
-fn consistent(params: &[SvcParam<'_>]) -> Result<(), SvcbError> {
+///
+/// Self-consistency is a rule of ServiceMode (section 2.4.3). A record in AliasMode, priority 0,
+/// is exempt, because a client ignores its keys (section 2.4.2).
+fn consistent(priority: u16, params: &[SvcParam<'_>]) -> Result<(), SvcbError> {
+    if priority == 0 {
+        return Ok(());
+    }
     let holds = |key: u16| params.iter().any(|param| param.key() == key);
     if holds(NO_DEFAULT_ALPN) && !holds(ALPN) {
-        return Err(SvcbError::Value {
-            key: NO_DEFAULT_ALPN,
-        });
+        return Err(SvcbError::NoAlpn);
     }
     let Some(SvcParam::Unknown { value, .. }) = params.first().filter(|p| p.key() == MANDATORY)
     else {
@@ -269,7 +283,7 @@ fn consistent(params: &[SvcParam<'_>]) -> Result<(), SvcbError> {
     for pair in pairs {
         let listed = u16::from_be_bytes(*pair);
         if !holds(listed) {
-            return Err(SvcbError::Value { key: MANDATORY });
+            return Err(SvcbError::Unlisted { key: listed });
         }
     }
     Ok(())
@@ -307,7 +321,7 @@ impl<'a> ServiceBinding<'a> {
         for param in &params {
             param.check()?;
         }
-        consistent(&params)?;
+        consistent(priority, &params)?;
         let built = Self {
             priority,
             target,
@@ -367,7 +381,7 @@ impl<'a> ServiceBinding<'a> {
             params.push(SvcParam::parse(key, value)?);
             rest = tail;
         }
-        consistent(&params)?;
+        consistent(priority, &params)?;
         Ok(Self {
             priority,
             target,
@@ -403,12 +417,364 @@ impl<'a> ServiceBinding<'a> {
         &self.params
     }
 
+    /// Which rule of RFC 9460 or RFC 9461 the data breaks, of those that a value can hold, or
+    /// `None`.
+    ///
+    /// The wire reader and [`ServiceBinding::new`] refuse keys out of order, a key twice, and a
+    /// `mandatory` or a `no-default-alpn` that does not fit, so no value holds those. key65535 is
+    /// reserved as no key (RFC 9460 section 14.3.2), and a `dohpath` is a relative template that
+    /// holds the variable `dns` (RFC 9461 section 5).
+    pub fn rule_broken(&self) -> Option<&'static str> {
+        if self.params.iter().any(|param| param.key() == INVALID_KEY) {
+            return Some("key65535 is reserved, and names no key");
+        }
+        self.params.iter().find_map(|param| match param {
+            SvcParam::DohPath(path) => dohpath_fault(path),
+            _ => None,
+        })
+    }
+
+    /// The bytes on the heap that the data points at, for the cache's memory bound.
+    pub(crate) fn heap_size(&self) -> usize {
+        let param = |param: &SvcParam<'_>| match param {
+            SvcParam::Alpn(ids) => {
+                ids.len() * size_of::<Cow<'_, [u8]>>()
+                    + ids.iter().map(|id| id.len()).sum::<usize>()
+            }
+            SvcParam::Port(_) => 0,
+            SvcParam::Ipv4Hint(addresses) => addresses.len() * size_of::<Ipv4Addr>(),
+            SvcParam::Ipv6Hint(addresses) => addresses.len() * size_of::<Ipv6Addr>(),
+            SvcParam::DohPath(path) => path.len(),
+            SvcParam::Unknown { value, .. } => value.len(),
+        };
+        self.target.wire_len()
+            + self.params.len() * size_of::<SvcParam<'_>>()
+            + self.params.iter().map(param).sum::<usize>()
+    }
+
     /// Take ownership, so the data can outlive the packet it was read from.
     pub fn into_owned(self) -> ServiceBinding<'static> {
         ServiceBinding {
             priority: self.priority,
             target: self.target.into_owned(),
             params: self.params.into_iter().map(SvcParam::into_owned).collect(),
+        }
+    }
+}
+
+/// The key of `ech`, the configuration of Encrypted Client Hello, which RFC 9460 section 14.3.2
+/// registers. Its value has no typed variant, and the presentation form writes it in base64.
+const ECH: u16 = 5;
+/// The key that RFC 9460 section 14.3.2 reserves as no key at all.
+const INVALID_KEY: u16 = 65535;
+
+/// The name of each key that has one in the presentation form (RFC 9460 section 14.3.2, RFC 9461
+/// section 5). Every other key is `keyNNNNN`.
+const KEY_NAMES: [(&str, u16); 8] = [
+    ("mandatory", MANDATORY),
+    ("alpn", ALPN),
+    ("no-default-alpn", NO_DEFAULT_ALPN),
+    ("port", PORT),
+    ("ipv4hint", IPV4_HINT),
+    ("ech", ECH),
+    ("ipv6hint", IPV6_HINT),
+    ("dohpath", DOH_PATH),
+];
+
+/// The name of a key in the presentation form.
+fn key_name(key: u16) -> Cow<'static, str> {
+    match KEY_NAMES.iter().find(|(_, known)| *known == key) {
+        Some((name, _)) => Cow::Borrowed(name),
+        None => Cow::Owned(format!("key{key}")),
+    }
+}
+
+/// A key from its name in the presentation form, and whether the name was `keyNNNNN`. The value
+/// of such a key is the wire form of the value, whatever the key (RFC 9460 section 2.1), and its
+/// digits carry no leading zero.
+fn key_of(name: &str) -> Option<(u16, bool)> {
+    if let Some((_, key)) = KEY_NAMES.iter().find(|(known, _)| *known == name) {
+        return Some((*key, false));
+    }
+    let digits = name.strip_prefix("key")?;
+    let plain = !digits.is_empty()
+        && digits.bytes().all(|byte| byte.is_ascii_digit())
+        && (digits == "0" || !digits.starts_with('0'));
+    match plain {
+        true => digits.parse::<u16>().ok().map(|key| (key, true)),
+        false => None,
+    }
+}
+
+/// The items of a list value, split at each comma that no backslash escapes, with each escape of
+/// the list read (RFC 9460 Appendix A.1). `bytes` is the value with the escapes of its character
+/// string already read. `None` where a backslash ends the value or escapes another byte.
+fn value_list(bytes: &[u8]) -> Option<Vec<Vec<u8>>> {
+    let mut items = vec![Vec::new()];
+    let mut rest = bytes.iter();
+    while let Some(&byte) = rest.next() {
+        match byte {
+            // A list escapes a comma and a backslash, and nothing else.
+            b'\\' => match rest.next()? {
+                &escaped @ (b',' | b'\\') => items.last_mut()?.push(escaped),
+                _ => return None,
+            },
+            b',' => items.push(Vec::new()),
+            other => items.last_mut()?.push(other),
+        }
+    }
+    Some(items)
+}
+
+/// Whether a value reads back written bare: printable, and with nothing that ends a word, starts
+/// a quote or an escape, or splits a list.
+fn reads_bare(bytes: &[u8]) -> bool {
+    !bytes.is_empty()
+        && bytes
+            .iter()
+            .all(|byte| byte.is_ascii_graphic() && !b"\"\\,;()".contains(byte))
+}
+
+/// Which rule of RFC 9461 section 5 a `dohpath` breaks, or `None`. The template is relative and
+/// expands into the path of a request, so it starts with `/`. Each expression closes, and one of
+/// them holds the variable `dns`.
+fn dohpath_fault(template: &str) -> Option<&'static str> {
+    if !template.starts_with('/') {
+        return Some("a dohpath starts with /, as the path of a request does");
+    }
+    let mut open = false;
+    for byte in template.bytes() {
+        match (byte, open) {
+            (b'{', false) => open = true,
+            (b'}', true) => open = false,
+            (b'{' | b'}', _) => return Some("a dohpath closes each { with a }"),
+            _ => {}
+        }
+    }
+    if open {
+        return Some("a dohpath closes each { with a }");
+    }
+    match names_dns(template) {
+        true => None,
+        false => Some("a dohpath holds the variable dns"),
+    }
+}
+
+/// Whether a URI template holds the variable `dns` in one of its expressions (RFC 6570 section
+/// 2.2): an operator, then names, each with a modifier after it.
+fn names_dns(template: &str) -> bool {
+    template
+        .split('{')
+        .skip(1)
+        .filter_map(|rest| rest.split_once('}').map(|(expression, _)| expression))
+        .any(|expression| {
+            let names = expression
+                .strip_prefix(['+', '#', '.', '/', ';', '?', '&'])
+                .unwrap_or(expression);
+            names
+                .split(',')
+                .any(|spec| spec.split([':', '*']).next() == Some("dns"))
+        })
+}
+
+/// One parameter from its word: `key`, `key=value`, or `key="value"` as one paired word.
+fn param_of(word: &Word) -> Result<SvcParam<'static>, TextError> {
+    if word.quoted() {
+        return Err(TextError::QuotedWord);
+    }
+    let text = word.text();
+    let bad = |problem: &'static str| TextError::BadParam {
+        word: text::preview(text),
+        problem,
+    };
+    let (name, value) = match text.split_once('=') {
+        Some((name, value)) => (name, Some(value)),
+        None => (text, None),
+    };
+    let (key, generic) =
+        key_of(name).ok_or_else(|| bad("the key is none that RFC 9460 names, nor keyNNNNN"))?;
+    // RFC 9460 sections 7.2, 7.3 and 8 keep escapes out of these values, so a reader stays simple.
+    let plain = matches!(key, MANDATORY | PORT | IPV4_HINT | IPV6_HINT);
+    if plain && !generic && value.is_some_and(|value| value.contains('\\')) {
+        return Err(bad("the value of this key takes no escape"));
+    }
+    let raw = match value {
+        Some(value) => text::bytes_of(&Word::new(value, false), RData::MAX_LEN).map_err(
+            |error| match error {
+                TextError::BadName { .. } => bad("an escape in the value does not read"),
+                other => other,
+            },
+        )?,
+        None => Vec::new(),
+    };
+    let wire = |raw: &[u8]| {
+        SvcParam::parse(key, raw)
+            .map(SvcParam::into_owned)
+            .map_err(|_| bad("the value does not have the format of its key"))
+    };
+    if generic {
+        return wire(&raw);
+    }
+    let list = || value_list(&raw).ok_or_else(|| bad("a backslash ends the value"));
+    let utf8 = |bytes: Vec<u8>| String::from_utf8(bytes).map_err(|_| bad("the value is not UTF-8"));
+    match key {
+        MANDATORY => {
+            let mut keys = list()?
+                .into_iter()
+                .map(|item| {
+                    let name = utf8(item)?;
+                    key_of(&name)
+                        .map(|(key, _)| key)
+                        .ok_or_else(|| bad("mandatory names a key that is none"))
+                })
+                .collect::<Result<Vec<u16>, TextError>>()?;
+            keys.sort_unstable();
+            if keys.windows(2).any(|pair| pair[0] == pair[1]) {
+                return Err(bad("mandatory names a key twice"));
+            }
+            let value: Vec<u8> = keys.iter().flat_map(|key| key.to_be_bytes()).collect();
+            wire(&value)
+        }
+        ALPN => Ok(SvcParam::Alpn(
+            list()?.into_iter().map(Cow::Owned).collect(),
+        )),
+        PORT => {
+            let digits = utf8(raw)?;
+            match digits.bytes().all(|byte| byte.is_ascii_digit()) {
+                true => digits
+                    .parse()
+                    .map(SvcParam::Port)
+                    .map_err(|_| bad("a port is 0 to 65535")),
+                false => Err(bad("a port is 0 to 65535")),
+            }
+        }
+        IPV4_HINT => list()?
+            .into_iter()
+            .map(|item| {
+                utf8(item)?
+                    .parse()
+                    .map_err(|_| bad("an address does not read"))
+            })
+            .collect::<Result<Vec<Ipv4Addr>, TextError>>()
+            .map(SvcParam::Ipv4Hint),
+        IPV6_HINT => list()?
+            .into_iter()
+            .map(|item| {
+                utf8(item)?
+                    .parse()
+                    .map_err(|_| bad("an address does not read"))
+            })
+            .collect::<Result<Vec<Ipv6Addr>, TextError>>()
+            .map(SvcParam::Ipv6Hint),
+        ECH => {
+            let bytes = base64::read(&utf8(raw)?).ok_or_else(|| bad("the value is not base64"))?;
+            wire(&bytes)
+        }
+        DOH_PATH => Ok(SvcParam::DohPath(Cow::Owned(utf8(raw)?))),
+        // `no-default-alpn`, which takes no value, as the wire reader of its key holds.
+        _ => wire(&raw),
+    }
+}
+
+impl ServiceBinding<'static> {
+    /// Read the presentation form of RFC 9460 section 2.1: the priority, the target, and the
+    /// parameters in any order, each `key`, `key=value` or `key="value"`. [`ServiceBinding::new`]
+    /// puts the keys in order and refuses what the wire reader refuses.
+    pub(crate) fn from_words(
+        rtype: RecordType,
+        words: &[Word],
+        origin: &Name<'_>,
+    ) -> Result<Self, TextError> {
+        let [priority, target, params @ ..] = words else {
+            return Err(TextError::MissingWords { rtype });
+        };
+        let priority = text::small_number_of::<u16>(priority)?;
+        let target = text::name_of(target, origin)?;
+        let params = params
+            .iter()
+            .map(param_of)
+            .collect::<Result<Vec<_>, TextError>>()?;
+        ServiceBinding::new(priority, target, params)
+            .map_err(|error| TextError::Binding { rtype, error })
+    }
+}
+
+/// The presentation form of RFC 9460 section 2.1: the priority, the target, then each parameter in
+/// key order.
+impl fmt::Display for ServiceBinding<'_> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "{} {}", self.priority, self.target)?;
+        for param in &self.params {
+            write!(f, " {param}")?;
+        }
+        Ok(())
+    }
+}
+
+/// One parameter in the presentation form: its key, then `=` and its value where it has one. A
+/// value is bare where every byte of it reads bare, and quoted with escapes otherwise.
+impl fmt::Display for SvcParam<'_> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(&key_name(self.key()))?;
+        match self {
+            Self::Alpn(ids) if ids.iter().all(|id| reads_bare(id)) => {
+                let ids: Vec<String> = ids
+                    .iter()
+                    .map(|id| String::from_utf8_lossy(id).into_owned())
+                    .collect();
+                write!(f, "={}", ids.join(","))
+            }
+            Self::Alpn(ids) => {
+                // A comma or a backslash of an identifier is escaped once for the list (Appendix
+                // A.1), and the quoting escapes each backslash once more.
+                let mut list = Vec::new();
+                for (at, id) in ids.iter().enumerate() {
+                    if at > 0 {
+                        list.push(b',');
+                    }
+                    for &byte in id.iter() {
+                        if matches!(byte, b',' | b'\\') {
+                            list.push(b'\\');
+                        }
+                        list.push(byte);
+                    }
+                }
+                f.write_str("=")?;
+                crate::rdata::write_quoted(f, &list)
+            }
+            Self::Port(port) => write!(f, "={port}"),
+            Self::Ipv4Hint(addresses) => {
+                let addresses: Vec<String> = addresses.iter().map(ToString::to_string).collect();
+                write!(f, "={}", addresses.join(","))
+            }
+            Self::Ipv6Hint(addresses) => {
+                let addresses: Vec<String> = addresses.iter().map(ToString::to_string).collect();
+                write!(f, "={}", addresses.join(","))
+            }
+            Self::DohPath(path) => {
+                f.write_str("=")?;
+                crate::rdata::write_quoted(f, path.as_bytes())
+            }
+            Self::Unknown {
+                key: MANDATORY,
+                value,
+            } => {
+                let (pairs, _) = value.as_chunks::<2>();
+                let names: Vec<Cow<'static, str>> = pairs
+                    .iter()
+                    .map(|pair| key_name(u16::from_be_bytes(*pair)))
+                    .collect();
+                write!(f, "={}", names.join(","))
+            }
+            Self::Unknown { key: ECH, value } => {
+                f.write_str("=")?;
+                base64::write(f, value)
+            }
+            Self::Unknown { value, .. } if value.is_empty() => Ok(()),
+            Self::Unknown { value, .. } => {
+                f.write_str("=")?;
+                crate::rdata::write_quoted(f, value)
+            }
         }
     }
 }
@@ -685,12 +1051,7 @@ mod tests {
     #[test]
     fn no_default_alpn_needs_an_alpn() {
         let alone = joined(&[b"\x00\x01", FOO_EXAMPLE_COM, b"\x00\x02\x00\x00"]);
-        assert_eq!(
-            ServiceBinding::parse(&alone),
-            Err(SvcbError::Value {
-                key: NO_DEFAULT_ALPN
-            })
-        );
+        assert_eq!(ServiceBinding::parse(&alone), Err(SvcbError::NoAlpn));
         let beside = joined(&[
             b"\x00\x01",
             FOO_EXAMPLE_COM,
@@ -702,6 +1063,27 @@ mod tests {
         assert_eq!(written, beside);
     }
 
+    /// A record in AliasMode is no ServiceMode record, so it need not be self-consistent (RFC 9460
+    /// sections 2.4.2 and 2.4.3): a client ignores its keys.
+    #[test]
+    fn a_record_in_alias_mode_need_not_be_self_consistent() {
+        let unlisted = joined(&[b"\x00\x00", FOO_EXAMPLE_COM, b"\x00\x00\x00\x02\x00\x03"]);
+        let alone = joined(&[b"\x00\x00", FOO_EXAMPLE_COM, b"\x00\x02\x00\x00"]);
+        for bytes in [unlisted, alone] {
+            let binding = ServiceBinding::parse(&bytes).unwrap();
+            assert_eq!(rewritten(&binding), bytes);
+        }
+        let mandatory = SvcParam::Unknown {
+            key: MANDATORY,
+            value: Cow::Borrowed(b"\x00\x03".as_slice()),
+        };
+        assert!(ServiceBinding::new(0, Name::root(), vec![mandatory.clone()]).is_ok());
+        assert_eq!(
+            ServiceBinding::new(1, Name::root(), vec![mandatory]),
+            Err(SvcbError::Unlisted { key: PORT })
+        );
+    }
+
     /// A `mandatory` that names a key the record does not hold is refused on the wire and in the
     /// constructor. One that names keys the record holds reads.
     #[test]
@@ -709,7 +1091,7 @@ mod tests {
         let bytes = joined(&[b"\x00\x01", FOO_EXAMPLE_COM, b"\x00\x00\x00\x02\x00\x03"]);
         assert_eq!(
             ServiceBinding::parse(&bytes),
-            Err(SvcbError::Value { key: MANDATORY })
+            Err(SvcbError::Unlisted { key: PORT })
         );
         let mandatory = |keys: &'static [u8]| SvcParam::Unknown {
             key: MANDATORY,
@@ -717,7 +1099,7 @@ mod tests {
         };
         assert_eq!(
             ServiceBinding::new(1, Name::root(), vec![mandatory(b"\x00\x03")]),
-            Err(SvcbError::Value { key: MANDATORY })
+            Err(SvcbError::Unlisted { key: PORT })
         );
         let held = ServiceBinding::new(
             1,

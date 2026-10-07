@@ -24,7 +24,7 @@ use dns_proto::{Class, Name, RData, Record, RecordType, Ttl};
 /// another type is refused rather than read as opaque data, so nobody discovers the gap from a
 /// missing answer (`04-blocking-and-first-deploy/10-local-zone-lite.md`). TXT is in the list rather
 /// than beside it, so the reader and `manual/zones.md` read one list.
-const HELD: [RecordType; 19] = [
+const HELD: [RecordType; 21] = [
     RecordType::SOA,
     RecordType::NS,
     RecordType::DS,
@@ -43,6 +43,8 @@ const HELD: [RecordType; 19] = [
     RecordType::CAA,
     RecordType::TLSA,
     RecordType::SSHFP,
+    RecordType::SVCB,
+    RecordType::HTTPS,
     RecordType::DHCID,
 ];
 
@@ -134,6 +136,13 @@ pub enum Problem {
         rtype: RecordType,
         rule: &'static str,
     },
+    /// A word of an SVCB or HTTPS record that is not a parameter of RFC 9460 section 2.1.
+    BadParam { word: String, problem: &'static str },
+    /// Parameters of an SVCB or HTTPS record that break a rule of RFC 9460 together.
+    Binding {
+        rtype: RecordType,
+        error: dns_proto::SvcbError,
+    },
     /// The generic form of RFC 3597 with a length that is not the count of its bytes.
     GenericLength { declared: usize, found: usize },
     /// The generic form of a type, holding bytes that are not a record of that type.
@@ -215,6 +224,12 @@ impl core::fmt::Display for Problem {
             Self::BreaksRule { rtype, rule } => {
                 write!(out, "a {rtype} record breaks a rule of its type: {rule}")
             }
+            Self::BadParam { word, problem } => {
+                write!(out, "{word} is not a parameter of SVCB or HTTPS: {problem}")
+            }
+            Self::Binding { rtype, error } => {
+                write!(out, "a {rtype} record breaks RFC 9460: {error}")
+            }
             Self::GenericLength { declared, found } => {
                 write!(
                     out,
@@ -259,6 +274,8 @@ impl From<TextError> for Problem {
             TextError::BreaksRule { rtype, rule } => Self::BreaksRule { rtype, rule },
             TextError::BadAplItem { word } => Self::BadAplItem { word },
             TextError::PairedWord => Self::JoinedWords,
+            TextError::BadParam { word, problem } => Self::BadParam { word, problem },
+            TextError::Binding { rtype, error } => Self::Binding { rtype, error },
         }
     }
 }
@@ -1419,7 +1436,7 @@ mod tests {
     const TYPES: &str = "## The types you can write";
 
     /// The count words, by how many. The page opens its types section with one of them.
-    const COUNTS: [&str; 21] = [
+    const COUNTS: [&str; 23] = [
         "None",
         "One",
         "Two",
@@ -1441,6 +1458,8 @@ mod tests {
         "Eighteen",
         "Nineteen",
         "Twenty",
+        "Twenty-one",
+        "Twenty-two",
     ];
 
     /// The manual page names every type this reader holds, in its table and in its sentence.
@@ -1659,6 +1678,33 @@ mod tests {
             RData::Caa(dns_proto::Caa::new(128, b"tbs".to_vec(), second.to_vec()).unwrap()),
             RData::Tlsa(dns_proto::Tlsa::new(3, 1, 1, vec![0xAB; 32])),
             RData::Sshfp(dns_proto::Sshfp::new(4, 2, vec![0x0F; 32])),
+            RData::Svcb(
+                dns_proto::ServiceBinding::new(
+                    16,
+                    Name::from_text("foo.example.org").unwrap(),
+                    vec![
+                        dns_proto::SvcParam::Unknown {
+                            key: 0,
+                            value: vec![0, 1, 0, 4].into(),
+                        },
+                        dns_proto::SvcParam::Alpn(vec![b"h2".as_slice().into()]),
+                        dns_proto::SvcParam::Ipv4Hint(vec!["192.0.2.1".parse().unwrap()]),
+                        dns_proto::SvcParam::DohPath("/dns-query{?dns}".into()),
+                    ],
+                )
+                .unwrap(),
+            ),
+            RData::Https(
+                dns_proto::ServiceBinding::new(
+                    1,
+                    Name::root(),
+                    vec![dns_proto::SvcParam::Alpn(vec![
+                        b"h3".as_slice().into(),
+                        b"h2".as_slice().into(),
+                    ])],
+                )
+                .unwrap(),
+            ),
             RData::Naptr(
                 dns_proto::Naptr::new(
                     100,
