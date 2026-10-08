@@ -564,6 +564,12 @@ pub enum ZoneError {
         name: Name<'static>,
     },
 
+    /// A zone given to [`Zones::with_zone`] that the set does not hold as an operator's zone: a
+    /// zone this build serves itself, or an id of no zone of the set. An update changes a zone that
+    /// a generation made, and a zone comes or goes with a generation alone, in its order.
+    #[error("zone {id} is not a zone of an operator that the set holds, and an update changes one")]
+    NotHeld { id: ZoneId },
+
     /// More zones than this build holds.
     #[error("{zones} zones, and this build holds {limit}")]
     TooManyZones { zones: usize, limit: usize },
@@ -1016,7 +1022,8 @@ impl Held {
 /// last good set, and the old addresses would never leave. The owners go in the order of their
 /// keys, so a file names the same refusal every time.
 ///
-/// [`Zones::new`] runs it with the set, and [`Zone::check_targets`] with the zone alone.
+/// Every set runs it ([`Zones::new`], [`Zones::with_zone`]), and [`Zone::check_targets`] runs it
+/// with the zone alone.
 fn check_aname_targets<'a>(
     zone: &'a Zone,
     holding: impl Fn(&Name<'_>) -> Option<&'a Zone>,
@@ -1084,7 +1091,8 @@ fn follow<'a>(name: &Name<'_>, holding: impl Fn(&Name<'_>) -> Option<&'a Zone>) 
 /// below a cut, which holds no data of the zone. The names go in the order of their keys, so a file
 /// names the same refusal every time.
 ///
-/// [`Zones::new`] runs it with the set, and [`Zone::check_targets`] with the zone alone.
+/// Every set runs it ([`Zones::new`], [`Zones::with_zone`]), and [`Zone::check_targets`] runs it
+/// with the zone alone.
 fn check_alias_targets<'a>(
     zone: &'a Zone,
     holding: impl Fn(&Name<'_>) -> Option<&'a Zone>,
@@ -2674,7 +2682,13 @@ pub enum Served {
 /// The zones of one revision, matched longest suffix first.
 #[derive(Debug, Default, Clone, PartialEq, Eq)]
 pub struct Zones {
-    zones: Vec<Zone>,
+    /// Each zone behind an `Arc`, so a set built for one changed zone shares every unchanged zone of
+    /// an operator with the set it came from rather than copying it. The zones this build serves
+    /// itself are made again for each set (`09-authoritative-zones/05-dynamic-updates.md`).
+    zones: Vec<Arc<Zone>>,
+    /// What the set serves itself, which [`Zones::with_zone`] builds the next set with. An empty
+    /// set (`Zones::default`) serves nothing whatever this says, because no build made it.
+    served: Served,
     /// Every apex, as lowercased wire bytes, to its place in `zones`.
     ///
     /// The lookup walks the suffixes of the query name and probes this, rather than filtering the
@@ -2685,7 +2699,7 @@ pub struct Zones {
     /// Lowercased at build time, because two names that differ only in case are the same name (RFC
     /// 1035 section 2.3.3) and the walk it replaces compared that way.
     ///
-    /// One zone per apex, which [`Zones::new`] has already refused two of by the time this is built.
+    /// One zone per apex, which every set has refused two of by the time this is built.
     by_apex: HashMap<Vec<u8>, usize>,
 }
 
@@ -2707,6 +2721,34 @@ impl Zones {
     /// with a single name in it, passed and then answered NODATA for `db.localhost`. Refusing the
     /// apex is the rule that cannot be half kept.
     pub fn new(zones: Vec<Zone>, served: Served) -> Result<Self, ZoneError> {
+        Self::from_shared(zones.into_iter().map(Arc::new).collect(), served)
+    }
+
+    /// This set with `zone` in place of the operator's zone of the same id. The other zones of an
+    /// operator are shared rather than copied, in their order, and the set serves what this one
+    /// serves. A zone this build serves itself, or one whose id the set does not hold, is refused
+    /// (`ZoneError::NotHeld`): a zone comes or goes with a generation, in the order of its files. Every refusal of a set runs on the
+    /// new one, so a zone that did not change is refused where the new zone breaks it, such as an
+    /// MX target that became an alias. An update builds its set this way
+    /// (`09-authoritative-zones/05-dynamic-updates.md`).
+    pub fn with_zone(&self, zone: Zone) -> Result<Self, ZoneError> {
+        let mut zones: Vec<Arc<Zone>> = self
+            .zones
+            .iter()
+            .filter(|held| held.origin == Origin::Operator)
+            .cloned()
+            .collect();
+        let held = zones.iter_mut().find(|held| held.id == zone.id);
+        match (zone.origin, held) {
+            (Origin::Operator, Some(held)) => *held = Arc::new(zone),
+            _ => return Err(ZoneError::NotHeld { id: zone.id }),
+        }
+        Self::from_shared(zones, self.served)
+    }
+
+    /// The set of these zones of an operator, each perhaps shared with another set, with the zones
+    /// this build serves itself. Every refusal of a set is here.
+    fn from_shared(zones: Vec<Arc<Zone>>, served: Served) -> Result<Self, ZoneError> {
         if zones.len() > MAX_ZONES {
             return Err(ZoneError::TooManyZones {
                 zones: zones.len(),
@@ -2757,8 +2799,13 @@ impl Zones {
         if served == Served::Locally {
             adding.extend(served::reverse_zones()?);
         }
-        zones.extend(adding.into_iter().filter(|zone| !held.contains(&zone.apex)));
-        let zones = Self::indexed(zones);
+        zones.extend(
+            adding
+                .into_iter()
+                .filter(|zone| !held.contains(&zone.apex))
+                .map(Arc::new),
+        );
+        let zones = Self::indexed(zones, served);
         zones.check_below_dnames()?;
         zones.check_dname_loops()?;
         zones.check_chains()?;
@@ -2797,7 +2844,7 @@ impl Zones {
     /// (`03-aname.md`).
     ///
     /// `None` where the data of a zone ends the chain, with an answer, NODATA or NXDOMAIN, and where
-    /// the chain meets an ANAME owner, which `Zones::new` refuses for a target.
+    /// the chain meets an ANAME owner, which every set refuses for a target.
     pub fn exit(&self, name: &Name<'_>) -> Option<Name<'static>> {
         match follow(name, |at| self.covering(at)) {
             Followed::Leaves(at) => Some(at),
@@ -3132,7 +3179,7 @@ impl Zones {
     }
 
     /// The set, with its index built from it.
-    fn indexed(zones: Vec<Zone>) -> Self {
+    fn indexed(zones: Vec<Arc<Zone>>, served: Served) -> Self {
         let mut by_apex = HashMap::with_capacity(zones.len());
         for (at, zone) in zones.iter().enumerate() {
             let mut key = Vec::with_capacity(zone.apex.wire_len());
@@ -3144,7 +3191,7 @@ impl Zones {
             // `None`. Every test passed, because a test build does evaluate it. The benchmark's
             // equivalence assertion is what caught it, on the first release run.
             let taken = by_apex.insert(key, at);
-            // One zone per apex, which `new` refuses two of before this runs. A duplicate here would
+            // One zone per apex, which `from_shared` refuses two of before this runs. A duplicate here would
             // hide the second zone rather than answer with it.
             debug_assert!(
                 taken.is_none(),
@@ -3152,7 +3199,11 @@ impl Zones {
                 zone.apex
             );
         }
-        Self { zones, by_apex }
+        Self {
+            zones,
+            served,
+            by_apex,
+        }
     }
 
     pub fn len(&self) -> usize {
@@ -3163,8 +3214,8 @@ impl Zones {
         self.zones.is_empty()
     }
 
-    pub fn iter(&self) -> core::slice::Iter<'_, Zone> {
-        self.zones.iter()
+    pub fn iter(&self) -> impl DoubleEndedIterator<Item = &Zone> + ExactSizeIterator {
+        self.zones.iter().map(|zone| zone.as_ref())
     }
 }
 
@@ -5796,6 +5847,81 @@ ns.iot     IN A  192.168.6.2
                 assert_eq!(at, &name(apex));
                 assert_eq!(*reserved, "localhost");
             }
+        }
+    }
+
+    /// A set with one zone changed shares each other zone of an operator, keeps their order and
+    /// the zones this build serves, and runs every refusal of a set again: an unchanged zone whose
+    /// MX target the new zone makes an alias is refused. A zone the set lacks, and a zone this build
+    /// serves, are refused.
+    #[test]
+    fn a_new_set_shares_the_zones_that_did_not_change() {
+        let zone = |id_text: &str, apex: &str, extra: &str| {
+            let text = format!(
+                "$TTL 300\n@ IN SOA ns admin ( 1 3600 600 604800 300 )\n@ IN NS ns\n\
+                 ns IN A 192.0.2.1\n{extra}"
+            );
+            Zone::read(id(id_text), name(apex), &text).expect("a zone this test wrote")
+        };
+        let home = || zone("home", "home.arpa", "mail IN A 192.0.2.25\n");
+        let lab = || zone("lab", "lab.test", "@ IN MX 10 mail.home.arpa.\n");
+        for served in [Served::Locally, Served::Upstream] {
+            let live = Zones::new(vec![home(), lab()], served).unwrap();
+            assert_eq!(
+                live.with_zone(home()).unwrap(),
+                live,
+                "the same zone, the same set"
+            );
+
+            let next = live
+                .with_zone(zone("home", "home.arpa", "mail IN A 192.0.2.26\n"))
+                .unwrap();
+            assert_eq!(next.len(), live.len(), "the served zones come back");
+            let held = |set: &Zones, which: &str| {
+                set.zones
+                    .iter()
+                    .position(|zone| zone.id().as_str() == which)
+                    .map(|at| Arc::clone(&set.zones[at]))
+                    .unwrap()
+            };
+            assert!(
+                Arc::ptr_eq(&held(&live, "lab"), &held(&next, "lab")),
+                "shared"
+            );
+            let order = |set: &Zones| set.iter().map(|zone| zone.id().clone()).collect::<Vec<_>>();
+            assert_eq!(order(&live), order(&next), "in their order");
+            let mail = next.covering(&name("mail.home.arpa")).unwrap();
+            assert!(
+                mail.holds()
+                    .any(|record| record.rdata.to_string() == "192.0.2.26")
+            );
+
+            let alias = zone("home", "home.arpa", "mail IN CNAME ns\n");
+            let refused = live.with_zone(alias).unwrap_err();
+            let ZoneError::TargetIsAlias { id: blamed, .. } = &refused else {
+                panic!("{refused}");
+            };
+            assert_eq!(
+                blamed.as_str(),
+                "lab",
+                "the zone that did not change is refused"
+            );
+
+            let refused = live.with_zone(zone("other", "other.test", "")).unwrap_err();
+            assert!(
+                matches!(refused, ZoneError::NotHeld { .. }),
+                "a zone the set lacks"
+            );
+            let built_in = live
+                .iter()
+                .find(|zone| zone.origin() == Origin::BuiltIn)
+                .cloned()
+                .unwrap();
+            let refused = live.with_zone(built_in).unwrap_err();
+            assert!(
+                matches!(refused, ZoneError::NotHeld { .. }),
+                "a zone this build serves"
+            );
         }
     }
 
