@@ -3,13 +3,16 @@ name = "zone"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
-description = "Compiles an RFC 1035 master file into the zone a query is answered from, gives the lookup its four answers, and applies an RFC 2136 update to a zone. Pure: no filesystem, no async, and no cache."
+description = "Compiles an RFC 1035 master file into the zone a query is answered from, gives the lookup its four answers, applies an RFC 2136 update to a zone, and writes and reads the bytes of the journal of a zone. Pure: no filesystem, no async, and no cache."
 
 [dependencies]
 thiserror.workspace = true
 # A zone holds records, and a record is this crate's type. Reading a name written as text is
 # this crate's job too (`docs/04-blocking-and-first-deploy/10-local-zone-lite.md`).
 dns-proto.workspace = true
+# The checksum of each transaction of the journal of a zone, and of its header, which catches a
+# torn or flipped octet rather than a forger (ADR-037, `docs/09-authoritative-zones/05-dynamic-updates.md`).
+blake3.workspace = true
 
 [dev-dependencies]
 # The zone lookup against a map from an apex to its zone, which

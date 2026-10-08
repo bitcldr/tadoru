@@ -13,6 +13,8 @@ cargo-fuzz = true
 
 [dependencies]
 libfuzzer-sys = "0.4"
+# The seal of half the inputs of `journal_read`, which random octets never pass.
+blake3 = "1"
 
 [dependencies.dns-proto]
 path = "../../dns-proto"
@@ -30,6 +32,13 @@ bench = false
 [[bin]]
 name = "zone_update"
 path = "fuzz_targets/zone_update.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "journal_read"
+path = "fuzz_targets/journal_read.rs"
 test = false
 doc = false
 bench = false
