@@ -323,9 +323,13 @@ comment `;refreshed=<time>` after the record (ADR-069).
    queue. The check of step 1 only saves the queue from updates that cannot pass. Then it checks
    the prerequisites against the zone at its head, applies
    the update, and compiles the result. It then builds the whole set of zones with the new zone in it. `Zones` holds each zone as an
-   `Arc<Zone>`, so the new set shares every other zone with the live one. A copy of every zone per
-   update costs 150 MB at the budget of one million records.
-   It runs the checks across zones of `Zones::new` on that set, such as an MX target in another zone
+   `Arc<Zone>`, so the new set shares every unchanged zone of an operator with the live one. A
+   copy of every zone per update costs 150 MB at the budget of one million records. The zones this
+   build serves itself are made again. `Zones::with_zone` builds that set: it puts the new zone in
+   place of the old, keeps the order and what the set serves, and runs every refusal of a set. It
+   refuses a zone this build serves and an id the set does not hold, because a zone comes or goes
+   with a generation.
+   It runs the checks across the zones of a set on that set, such as an MX target in another zone
    that became an alias. It also runs the checks across files that a generation runs, because an
    update changes no file and makes no generation: a `[[forward]]` must still sit at or below a cut
    (ADR-067). A stub inside a primary zone must still sit at or below a cut (`07-zone-types.md`). Each ACME challenge owner must
@@ -854,7 +858,7 @@ ADR-070, and each file gets a note that names the ADR, in the same commit as thi
 - [ ] Each command that the binary makes for an update, a sweep and an ACME record gets an id with a
       random 128-bit part, so two of them never share the digest in the journal.
 - [ ] NOTAUTH and code 18 only for a sender that the zone answers.
-- [ ] `Zones` holds `Arc<Zone>`, so a new set shares the zones that did not change.
+- [x] `Zones` holds `Arc<Zone>`, so a new set shares the zones that did not change.
 - [x] `DnsService::handle` reads the opcode before `Message::parse`, and sends opcode 5 to
       `Update::parse`. Done with the pipeline branch, which needs it.
 - [ ] Notes in `03-config-store-and-api/03-generations.md` and `04-command-write-path.md`, and the
