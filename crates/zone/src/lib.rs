@@ -38,9 +38,11 @@
 
 mod export;
 mod master;
+mod serial;
 mod served;
 
 pub use master::{Files, Problem};
+pub use serial::SerialScheme;
 
 use std::borrow::Cow;
 use std::collections::{HashMap, HashSet};
