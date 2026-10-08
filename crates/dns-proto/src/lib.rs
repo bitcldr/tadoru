@@ -34,6 +34,7 @@ mod record_type;
 mod svcb;
 pub mod text;
 mod ttl;
+mod update;
 
 pub use catalog::{Apl, AplItem, Caa, Dhcid, Hinfo, Naptr, Rp, Sshfp, Tlsa, Uri};
 pub use class::Class;
@@ -57,3 +58,4 @@ pub use record::Record;
 pub use record_type::RecordType;
 pub use svcb::{ServiceBinding, SvcParam, SvcbError};
 pub use ttl::Ttl;
+pub use update::{Prerequisite, Update, UpdateRecord};
