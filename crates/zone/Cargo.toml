@@ -3,7 +3,7 @@ name = "zone"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
-description = "Compiles an RFC 1035 master file into the zone a query is answered from, and gives the lookup its four answers. Pure: no filesystem, no async, and no cache."
+description = "Compiles an RFC 1035 master file into the zone a query is answered from, gives the lookup its four answers, and applies an RFC 2136 update to a zone. Pure: no filesystem, no async, and no cache."
 
 [dependencies]
 thiserror.workspace = true
