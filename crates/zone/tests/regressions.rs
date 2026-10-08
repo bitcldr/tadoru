@@ -11,7 +11,7 @@
 use std::path::{Path, PathBuf};
 
 use dns_proto::{Name, RecordType};
-use zone::{Found, Served, Zone, ZoneError, ZoneId, Zones};
+use zone::{Files, Found, Served, Zone, ZoneError, ZoneId, Zones};
 
 fn regressions_dir() -> PathBuf {
     PathBuf::from(env!("CARGO_MANIFEST_DIR"))
@@ -53,8 +53,12 @@ fn file_name(path: &Path) -> String {
         .into_owned()
 }
 
+/// The names of the files after the first, as the fuzz target names them.
+const INCLUDED: [&str; 3] = ["a.zone", "b.zone", "c.zone"];
+
 /// The zone the fuzz target reads from one input: the first byte chooses the apex, and the rest
-/// is the file.
+/// is the text of up to four files, split at the first three NUL bytes, as `files_of` of the target
+/// splits it.
 fn as_the_target_reads(input: &[u8]) -> (Name<'static>, Result<Zone, ZoneError>) {
     let (choice, text) = input.split_first().unwrap_or((&0, &[]));
     let apex = match choice % 3 {
@@ -65,7 +69,12 @@ fn as_the_target_reads(input: &[u8]) -> (Name<'static>, Result<Zone, ZoneError>)
     .expect("an apex this test writes");
     let text = String::from_utf8_lossy(text);
     let id = ZoneId::new("fuzzed").expect("an id this test writes");
-    let read = Zone::read(id, apex.clone(), &text);
+    let mut parts = text.splitn(1 + INCLUDED.len(), '\0');
+    let mut files = Files::one(parts.next().unwrap_or_default());
+    for (name, part) in INCLUDED.iter().zip(parts) {
+        files.insert(name, part);
+    }
+    let read = Zone::read_files(id, apex.clone(), &files);
     (apex, read)
 }
 

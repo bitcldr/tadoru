@@ -378,8 +378,12 @@ that changes. A link also costs no `fsync` of its own, where a copy costs one pe
 - [x] The differential test serves BIND the export of each zone, so `named` reads the export and
       answers each question the same way (needs `tadoru zone export`).
 - [x] The stage step of `03-config-store-and-api/03-generations.md` links an unchanged file.
-- [ ] The fuzz target `zone_read` takes several files and `$INCLUDE`, and a new target
-      `zone_rewrite` holds `apply` to the rule that the result reads as the changed zone.
+- [x] The fuzz target `zone_read` takes several files and `$INCLUDE`. Each of the first three NUL
+      bytes ends a file: the first is `records.zone`, and the rest are `a.zone`, `b.zone` and
+      `c.zone`, which a line can include. A refusal names a file that the input gave, and so does a
+      warning about a file that no include reads.
+- [ ] A new fuzz target `zone_rewrite` holds `apply` to the rule that the result reads as the
+      changed zone (needs `Document` and `apply`).
 - [x] `manual/zones.md`: the directives, the units, the includes, the limits and the commands. Its
       tests hold it to the lists of the reader.
 
