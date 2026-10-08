@@ -112,12 +112,13 @@ The limits of records and names are in `01-zone-lookup.md`.
 `MAX_FILE_BYTES` in `crates/config/src/lib.rs` bounds every configuration file at 4 MiB, and
 `MAX_ZONE_FILE_BYTES` bounds the master file of a zone at 16 MiB. `max_bytes_of` gives the bound of
 a file by its path, so the walk of a config root, the check of a command and the reader of a zone
-use one rule. The command path bounds a whole generation at 64 MiB. It rises to 256 MiB once the
-stage step links an unchanged file, and once a pass of the watcher no longer holds the running set
-and the set on disk whole. Until then each revision stages every file, and ten kept generations at
-256 MiB would be 2.5 GiB of disk. One million records of about 50 octets each fit in 256 MiB, with
-room for the rest of the configuration. The API bounds a request body at 8 MiB. The routes that
-carry a zone will take a body of 32 MiB, and they come with `07-zone-types.md`.
+use one rule. The command path bounds a whole generation at 64 MiB. It rises to 256 MiB once a pass
+of the watcher no longer holds the running set and the set on disk whole. The stage step links an
+unchanged master file of a zone, so the kept generations share a zone that did not change. A zone
+that changes in each revision is still one copy per revision, and the configuration files, 4 MiB
+each at most, are copied. One million records of about 50 octets each fit in 256 MiB, with room for
+the rest of the configuration. The API bounds a request body at 8 MiB. The routes that carry a zone
+will take a body of 32 MiB, and they come with `07-zone-types.md`.
 
 ## Design
 
@@ -311,16 +312,40 @@ What is built until the zone routes of `07-zone-types.md` exist:
 ### Large files and generations
 
 A generation stages the whole configuration (ADR-013), and phase 04 zones were small. A zone of
-16 MiB staged for each change of `server.toml` costs a copy of 16 MiB. The stage step learns to make
-a hard link to the file of the parent generation where the hash of the file is unchanged. A file of
-a generation is never written after it is staged, so a link shares nothing that changes.
+16 MiB staged for each change of `server.toml` costs a copy of 16 MiB. The stage step makes a hard
+link to the file of the parent generation where the file is a master file of a zone and its bytes
+are unchanged. A file of a generation is never written after it is staged, so a link shares nothing
+that changes. A link also costs no `fsync` of its own, where a copy costs one per file.
+
+- The stage compares the bytes of the parent file, not the hash in the record of the parent. So a
+  parent file damaged on the disk is written fresh rather than linked, and the read-back of the
+  stage checks every file either way.
+- A link makes one file of two generations. A file damaged on the disk after both were staged is
+  damaged in each, and a rollback to either of them is refused, because neither verifies. So the
+  rule is by kind (`links_between_generations` in `crates/config/src/generation.rs`). The master
+  files of zones are what made a stage costly, 200 zones of 16 MiB each, and they share. Each
+  configuration file stays a copy of its own, a few of 4 MiB at most, which a rollback can reach
+  where one is damaged. The plan was to link every unchanged file. A first version linked a file of
+  1 MiB or more, and review found that nothing changes at any one size.
+- A link that cannot be made, such as on another filesystem, is a copy, and the log says why at the
+  level `debug`. The directory of the parent and every level of the path of its file must be a plain
+  directory, or the link would reach a file outside the store. The stage holds the lock of the state
+  root, in directories this server made, so a swap between that look and the link needs the server's
+  own user, as the walk of a config root takes it.
+- A link shares the inode, so a parent file whose mode or owner differs from what a copy gets is
+  copied. A mode widened after the stage would otherwise reach the next generation. On Linux, a
+  parent file with an access ACL is copied too, because the mode bits do not show its named
+  entries. So is a file whose new directory has a default ACL, which a copy takes and a link does
+  not. Elsewhere the store reads the mode alone.
+- Pruning the parent removes one name of the file. The child keeps the other, and its file.
+- A backup and a restore carry each generation's files as copies. The sharing comes back with the
+  next stage.
 
 ## Tasks
 
 - [x] The cap of a `*.zone` file at 16 MiB, with a test at its edge.
-- [ ] The cap of a generation at 256 MiB, with a test at its edge. It waits for the stage step to
-      link an unchanged file (below), and for a pass of the watcher that does not hold the running
-      set and the set on disk whole.
+- [ ] The cap of a generation at 256 MiB, with a test at its edge. It waits for a pass of the
+      watcher that does not hold the running set and the set on disk whole.
 - [ ] A body of 32 MiB on the zone routes, with a test at its edge (needs the zone routes of
       `07-zone-types.md`).
 - [x] Lifetimes with units, read in any case and written as seconds, in the lifetime column and in the
@@ -352,7 +377,7 @@ a generation is never written after it is staged, so a link shares nothing that 
       of `05-dynamic-updates.md`).
 - [x] The differential test serves BIND the export of each zone, so `named` reads the export and
       answers each question the same way (needs `tadoru zone export`).
-- [ ] The stage step of `03-config-store-and-api/03-generations.md` links an unchanged file.
+- [x] The stage step of `03-config-store-and-api/03-generations.md` links an unchanged file.
 - [ ] The fuzz target `zone_read` takes several files and `$INCLUDE`, and a new target
       `zone_rewrite` holds `apply` to the rule that the result reads as the changed zone.
 - [ ] `manual/zones.md`: the directives, the units, the includes, the limits and the commands. Its
@@ -394,7 +419,7 @@ a generation is never written after it is staged, so a link shares nothing that 
 - **A zone with a journal and an `$INCLUDE` is refused.**
 - **An import with an `$INCLUDE` is refused**, and one without makes a zone in one revision.
 - **An unchanged zone file is linked.** Two generations that differ in `server.toml` share the inode
-  of `records.zone`.
+  of `records.zone`, and a configuration file is a copy in each, whatever its size.
 
 ## References
 

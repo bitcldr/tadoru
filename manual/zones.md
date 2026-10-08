@@ -587,5 +587,10 @@ of the configuration together hold 64 MiB, so four master files at their bound f
 The name limit is the one to know about, because a zone names more than it lists. A record for
 `a.b.c.home.arpa` names `b.c.home.arpa` and `c.home.arpa` as well.
 
+The server keeps earlier revisions of the configuration for a rollback. A master file that a
+revision did not change, `records.zone` or a file it includes, is normally one file on the disk with
+the revision before it. So a change to `server.toml` does not copy a large zone. A file that carries
+an access control list, or a directory of the store with a default one, is copied instead.
+
 [When something is refused](troubleshooting.md) has the refusals you meet most, with what to do about
 them.
