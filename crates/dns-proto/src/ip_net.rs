@@ -12,10 +12,10 @@ use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
 /// therefore always compare equal, which `05-client-identity.md` needs to refuse a revision
 /// that names one range twice.
 ///
-/// In `core` because both `config`, which checks a written one, and `pipeline`, which asks
-/// whether a client's address falls inside one, need the same shape, and neither may depend on
-/// the other (`04-blocking-and-first-deploy/04-blocking-responses.md`). `05-client-identity.md`
-/// already names this shape `IpNet`, so it carries that name here rather than a second one.
+/// In `dns-proto` because `config`, which checks a written one, `pipeline`, which asks whether a
+/// client's address falls inside one, and `zone`, whose update policy names them, need the same
+/// shape, and `zone` depends on `dns-proto` alone (ADR-073). `05-client-identity.md` names this
+/// shape `IpNet`, so it carries that name here rather than a second one.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct IpNet {
     address: IpAddr,
@@ -94,7 +94,6 @@ impl std::fmt::Display for IpNet {
     }
 }
 
-/// The width of the family `address` belongs to, in bits.
 /// Whether `address` is an IPv6 address that holds an IPv4 one: the mapped form,
 /// `::ffff:192.0.2.1`, or the deprecated compatible form, `::192.0.2.1`.
 ///
@@ -113,6 +112,7 @@ pub fn embeds_ipv4_address(address: IpAddr) -> bool {
         || (six.to_ipv4().is_some() && !six.is_unspecified() && !six.is_loopback())
 }
 
+/// The width of the family `address` belongs to, in bits.
 fn width_of(address: IpAddr) -> u8 {
     match address {
         IpAddr::V4(_) => 32,

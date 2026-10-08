@@ -2102,3 +2102,26 @@ Decided 2026-10-05, with the design of `09-authoritative-zones/07-zone-types.md`
 - **Consequences:**
   - One way to forward a suffix, as before.
   - A stub zone needs the walk, so a forward-mode server builds one for the stub zones alone.
+
+## ADR-073: `IpNet` lives in `dns-proto`, so the update policy of a zone can live in `zone`
+
+Decided 2026-10-08, for the update policy of `09-authoritative-zones/05-dynamic-updates.md`.
+
+- **Context:** The policy of a zone names networks, and two places check it: `pipeline` before an
+  update waits in the queue, and `config` under the lock of the zone. `pipeline` cannot depend on
+  `config`, so the policy type lives in a crate both reach, and that crate is `zone`. `zone` depends
+  on `dns-proto` alone, and the network type, `IpNet`, lived in `tadoru-core`.
+- **Decision:**
+  - The module `ip_net`, with `IpNet` and `embeds_ipv4_address`, moves from `tadoru-core` into
+    `dns-proto`. Every caller names `dns_proto::IpNet`, and `tadoru-core` keeps no second path to it.
+  - The update policy and its check live in `zone`.
+- **Consequences:**
+  - `dns-proto` holds one value that is not the wire format: an address or a canonical range of
+    them, std alone, with no IO. Its description says so. A crate of its own was considered, and it
+    would change the dependency rule of `zone` for one small module.
+  - `IpNet::parse` takes an IPv4 range written in IPv6 form. A reader of a policy refuses it, as
+    `config` refuses it in a client rule, because the type does not.
+  - Rejected: a second network type in `zone`, which copies `IpNet`; `zone` on `tadoru-core`, which
+    breaks the rule that the pure engine depends on `dns-proto` alone; and a policy in
+    `tadoru-core` checked by a function that takes the types a name holds, which splits the check
+    of one rule across two crates.

@@ -1017,7 +1017,7 @@ mod tests {
             pipeline::Settings {
                 recursion: tadoru_core::Recursion::of(Vec::new()),
                 encrypted_recursion: tadoru_core::Recursion::of(vec![
-                    tadoru_core::IpNet::parse("127.0.0.1/32").unwrap(),
+                    dns_proto::IpNet::parse("127.0.0.1/32").unwrap(),
                 ]),
                 forwarding: pipeline::Forwarding::to(vec![pipeline::Upstream::udp([upstream])]),
                 ..pipeline::Settings::default()

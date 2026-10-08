@@ -2,7 +2,7 @@
 
 use std::net::IpAddr;
 
-use crate::ip_net::IpNet;
+use dns_proto::IpNet;
 
 /// The limits one client is held to, and the clients no limit applies to.
 ///

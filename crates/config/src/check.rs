@@ -221,7 +221,7 @@ pub fn destination(
 ///
 /// `::ffff:192.168.1.0/120` is how IPv6 spells `192.168.1.0/24`. A client of that network arrives
 /// as an IPv4 address, and a rule of one family holds no address of the other
-/// (`tadoru_core::IpNet::contains`), so the entry reads like a rule and matches nothing at all. A
+/// (`dns_proto::IpNet::contains`), so the entry reads like a rule and matches nothing at all. A
 /// silent nothing in an access list or in `bypass` is worse than a refusal at the file.
 ///
 /// A listener refuses the same spelling for a related reason ([`not_mapped_ipv4`]), and
@@ -235,9 +235,9 @@ pub fn not_a_mapped_client(
 ) -> Result<(), ConfigError> {
     // Both spellings: `::ffff:192.168.1.10` is the mapped form, and `::192.168.1.10` the
     // deprecated compatible one. `::` and `::1` mean themselves, and `::1` is in the default
-    // `allow_recursion`. The rule is `core`'s, which the client address of a proxy reads too.
+    // `allow_recursion`. The rule is `dns-proto`'s, which the client address of a proxy reads too.
     // Review found the compatible form walking past the first version of this.
-    if !tadoru_core::ip_net::embeds_ipv4_address(address) {
+    if !dns_proto::ip_net::embeds_ipv4_address(address) {
         return Ok(());
     }
     Err(ConfigError::invalid(

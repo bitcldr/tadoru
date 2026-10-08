@@ -1050,7 +1050,7 @@ mod tests {
         service.reload(
             2,
             pipeline::Settings {
-                proxy_protocol_from: vec![tadoru_core::IpNet::parse("192.0.2.1").unwrap()],
+                proxy_protocol_from: vec![dns_proto::IpNet::parse("192.0.2.1").unwrap()],
                 ..running
             },
         );
@@ -1089,7 +1089,7 @@ mod tests {
     /// says, as one revision does.
     fn list_the_peer(service: &DnsService, change: impl FnOnce(&mut pipeline::Settings)) {
         let mut settings = service.settings();
-        settings.proxy_protocol_from = vec![tadoru_core::IpNet::parse("192.0.2.1").unwrap()];
+        settings.proxy_protocol_from = vec![dns_proto::IpNet::parse("192.0.2.1").unwrap()];
         change(&mut settings);
         service.reload(2, settings);
     }
@@ -1189,7 +1189,7 @@ mod tests {
                 zones: zones(),
                 rates: tadoru_core::RateLimits::new(1, Vec::new()),
                 recursion: tadoru_core::Recursion::of(vec![
-                    tadoru_core::IpNet::parse("0.0.0.0/0").unwrap(),
+                    dns_proto::IpNet::parse("0.0.0.0/0").unwrap(),
                 ]),
                 ..pipeline::Settings::default()
             },
@@ -1692,7 +1692,7 @@ mod tests {
             service.reload(
                 1,
                 pipeline::Settings {
-                    proxy_protocol_from: vec![tadoru_core::IpNet::parse("127.0.0.1").unwrap()],
+                    proxy_protocol_from: vec![dns_proto::IpNet::parse("127.0.0.1").unwrap()],
                     ..running
                 },
             );
@@ -1787,7 +1787,7 @@ mod tests {
                 )
                 .unwrap();
             clients
-                .claim_subnet(tadoru_core::IpNet::parse("203.0.113.0/24").unwrap(), branch)
+                .claim_subnet(dns_proto::IpNet::parse("203.0.113.0/24").unwrap(), branch)
                 .unwrap();
             let service = DnsService::new()
                 .with_zones(zones())
@@ -1800,7 +1800,7 @@ mod tests {
                     subnets: tadoru_core::SubnetPolicy::new(
                         None,
                         true,
-                        vec![tadoru_core::IpNet::parse("198.51.100.7").unwrap()],
+                        vec![dns_proto::IpNet::parse("198.51.100.7").unwrap()],
                     ),
                     ..running
                 },

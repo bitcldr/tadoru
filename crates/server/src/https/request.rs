@@ -144,8 +144,8 @@ fn named_client(headers: &HeaderMap, name: &HeaderName) -> Option<IpAddr> {
     let entry = field.to_str().ok()?.rsplit(',').next()?.trim();
     let address: IpAddr = entry.parse().ok()?;
     // The mapped form is the IPv4 address, so only the compatible form is left to refuse after
-    // it. The rule is `core`'s, which the PROXY reader reads too.
-    if tadoru_core::ip_net::embeds_ipv4_address(address.to_canonical()) {
+    // it. The rule is `dns-proto`'s, which the PROXY reader reads too.
+    if dns_proto::ip_net::embeds_ipv4_address(address.to_canonical()) {
         return None;
     }
     Some(address)

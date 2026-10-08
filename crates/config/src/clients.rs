@@ -32,8 +32,9 @@ use std::path::Path;
 use std::sync::Arc;
 
 use blocklist::{Compiler, Line, Reading, Rules, SourceId};
+use dns_proto::IpNet;
 use tadoru_core::{
-    Blocked, ClientId, ClientName, Clients, GroupId, GroupName, IpNet, NotAdded, WrittenTwice,
+    Blocked, ClientId, ClientName, Clients, GroupId, GroupName, NotAdded, WrittenTwice,
 };
 
 use crate::error::ConfigError;
