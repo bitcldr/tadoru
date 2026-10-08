@@ -32,7 +32,7 @@ pub use auth::{
     Token, TokenKind,
 };
 pub use control::{
-    ControlStore, MAX_AUDIT_ROWS, MAX_GENERATION_BYTES, MAX_TEXT, Outcome, Recorded,
+    ControlStore, JournalPlace, MAX_AUDIT_ROWS, MAX_GENERATION_BYTES, MAX_TEXT, Outcome, Recorded,
 };
 pub use error::StoreError;
 pub use open::DATABASE_MODE;
