@@ -269,7 +269,42 @@ an update past that gets SERVFAIL at once.
 ### The update in `dns-proto` and in `zone`
 
 `dns_proto::Update` holds the zone, the prerequisites and the update records, each with its class.
-The rules of the two tables live in `zone`, which is pure:
+The rules of the two tables live in `zone`, which is pure.
+
+`dns_proto::Update::parse` reads the message by the rule of each section and class
+(`crates/dns-proto/src/update.rs`). The class decides the kind, so a record of class ANY can never
+carry data:
+
+- `Prerequisite` is `InUse` (ANY, ANY), `Exists` (ANY, a type), `NotInUse` (NONE, ANY), `Absent`
+  (NONE, a type), or `Holds` (the class of the zone, a record).
+- `UpdateRecord` is `Add` (the class of the zone, a record), `DeleteName` (ANY, ANY), `DeleteSet`
+  (ANY, a type), or `DeleteRecord` (NONE, a record).
+- The reader refuses each rule of the format that the RFC answers with FORMERR, as a variant of
+  `ProtoError`: a zone section of other than one entry or of a type other than SOA; a record of
+  another class; data where the class carries none; a prerequisite or a deletion with a lifetime;
+  and a type that names no record where a record is added or deleted. Those types are the ones
+  from 128 to 255, such as TSIG, TKEY, AXFR and ANY, and the reserved 0 and 65535 (RFC 6895
+  section 3.1), the types a zone file refuses too.
+- The data of a record reads strictly, as the generic form of a zone file reads it. Data of a known
+  type that does not read as that type is a format error, where an answer from upstream keeps it as
+  opaque bytes. An update writes into a zone, and a zone holds no record that its reader refuses.
+- A zone section of class ANY or NONE names no zone, and its own variant, `UpdateZoneClass`, is
+  answered with the REFUSED of a zone this server does not hold, not FORMERR. The reader stops at
+  it, before a record can give FORMERR first.
+- A prerequisite of the zone class on a type that names no record, such as AXFR, has no data to
+  read. RFC 2136 section 3.2.3 compares its set, which never exists, and answers NXRRSET. So the
+  reader takes it as `Exists` of that type, which fails the same way, and leaves its bytes unread.
+- `Update` keeps its fields private, and `Update::parse` is the one way to make one. So every update
+  that `zone` gets holds these rules.
+- The lifetime is checked on the word of the wire. A word with its top bit set reads as a lifetime
+  of zero (RFC 2181 section 8), and a prerequisite that carries one still carries a lifetime.
+- The additional section and EDNS read as `Message` reads them, so the answer can echo EDNS and
+  carry Extended DNS Error 18.
+- A name outside the zone is NOTZONE, which needs the zone, so `zone` decides it. A message with a
+  format error and a name outside the zone is FORMERR here, where RFC 2136 checks the records in
+  order and can give NOTZONE first. Either code tells the sender that the update is wrong.
+
+The rules of the two tables, against a zone:
 
 ```rust
 impl Zone {
@@ -560,7 +595,7 @@ ADR-070, and each file gets a note that names the ADR, in the same commit as thi
 
 ## Tasks
 
-- [ ] `dns_proto::Update`: the zone, the prerequisites and the update records, with the empty data of
+- [x] `dns_proto::Update`: the zone, the prerequisites and the update records, with the empty data of
       class ANY and NONE, and a fuzz target `update_parse`.
 - [ ] `Zone::update` with the two tables, the rules of section 3.4.2, one lifetime per set, the zone
       rules and the bound of 1,000 records.
