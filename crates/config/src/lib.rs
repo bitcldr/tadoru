@@ -16,6 +16,7 @@ pub mod cross_file;
 pub mod defaults;
 pub mod error;
 pub mod generation;
+pub mod journal;
 pub mod live;
 pub mod moment;
 pub mod node;
