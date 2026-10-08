@@ -4,16 +4,161 @@
 //! `DnsService::handle` sends an update here before `Message::parse`, which refuses an A record
 //! with no data, the record that every deletion of class ANY carries. This module reads the update,
 //! finds the zone of its zone section, and checks the policy and the transport. The channel to the
-//! command applier is a later task, so an update that passes every check is answered NOTIMP.
+//! command applier takes an update that passes every check, over the channel that the binary sets
+//! with `DnsService::with_updates`. Without one, such an update is answered NOTIMP.
 
+use std::collections::HashMap;
 use std::net::IpAddr;
+use std::sync::{Arc, Mutex, PoisonError};
 
 use dns_proto::{
     Class, ExtendedError, Flags, Header, InfoCode, Message, MessageKind, Opcode, ProtoError,
     Question, Rcode, RecordType, Update,
 };
 use tadoru_core::Transport;
-use zone::{Origin, Zones};
+use tokio::sync::{mpsc, oneshot};
+use tokio::time::Instant;
+use zone::{Origin, ZoneId, Zones};
+
+/// How many updates of one zone wait at once, in the channel and in the command applier. An update
+/// past them gets SERVFAIL at once, so a sender that floods one zone holds no more of the queue
+/// than this. The command applier runs one command at a time for the whole server, so an update of
+/// another zone still waits behind the ones that came first.
+pub const UPDATES_PER_ZONE: usize = 64;
+
+/// One update that the policy let in, on its way to the command applier.
+///
+/// The query path waits for `reply` until `deadline`, and then answers SERVFAIL. So the applier
+/// drops a request whose deadline passed, or whose `reply` is closed because the query is gone:
+/// nobody reads its code, and the client can send the update again. The request holds its place in
+/// the queue of its zone until it is dropped, wherever that happens.
+#[derive(Debug)]
+pub struct UpdateRequest {
+    pub zone: ZoneId,
+    pub update: Update<'static>,
+    /// The client of the query, as the policy read it.
+    pub sender: IpAddr,
+    pub transport: Transport,
+    pub deadline: Instant,
+    /// Where the code of the answer goes.
+    pub reply: oneshot::Sender<Rcode>,
+    /// The place of this request in the queue of its zone, given back when the request is dropped.
+    /// `None` for a request made by [`UpdateRequest::new`], which no queue counts.
+    place: Option<Place>,
+}
+
+impl UpdateRequest {
+    /// A request outside any queue, with the receiver of its code: for a caller that is not the
+    /// query path, such as a test of the other end of the channel.
+    pub fn new(
+        zone: ZoneId,
+        update: Update<'static>,
+        sender: IpAddr,
+        transport: Transport,
+        deadline: Instant,
+    ) -> (Self, oneshot::Receiver<Rcode>) {
+        let (reply, answer) = oneshot::channel();
+        let request = Self {
+            zone,
+            update,
+            sender,
+            transport,
+            deadline,
+            reply,
+            place: None,
+        };
+        (request, answer)
+    }
+
+    /// Whether nobody waits for the code any more: the deadline passed, or the query is gone.
+    pub fn is_abandoned(&self) -> bool {
+        self.reply.is_closed() || self.deadline <= Instant::now()
+    }
+}
+
+/// The query path's end of the channel, with the count of the updates of each zone that wait.
+///
+/// The channel has no bound of its own, because the places bound it: one zone holds at most
+/// [`UPDATES_PER_ZONE`], and so a send never waits. A bound of the channel would let one zone fill
+/// it and make the update of another zone wait to be sent. Review found that.
+#[derive(Debug, Clone)]
+pub(crate) struct Updates {
+    channel: mpsc::UnboundedSender<UpdateRequest>,
+    waiting: Arc<Mutex<HashMap<ZoneId, usize>>>,
+}
+
+impl Updates {
+    pub(crate) fn new(channel: mpsc::UnboundedSender<UpdateRequest>) -> Self {
+        Self {
+            channel,
+            waiting: Arc::default(),
+        }
+    }
+
+    /// Send `update` to the command applier and wait for its code until `deadline`. SERVFAIL where
+    /// the queue of the zone is full, where nothing receives the channel, and where the deadline
+    /// passes first. A code that is there when this wakes is the answer, even where the deadline
+    /// passed meanwhile, because the change it reports happened.
+    pub(crate) async fn ask(
+        &self,
+        zone: ZoneId,
+        update: Update<'static>,
+        sender: IpAddr,
+        transport: Transport,
+        deadline: Instant,
+    ) -> Rcode {
+        if deadline <= Instant::now() {
+            return Rcode::SERVFAIL;
+        }
+        let Some(place) = Place::take(&self.waiting, &zone) else {
+            tracing::debug!(%zone, "an update found the queue of its zone full");
+            return Rcode::SERVFAIL;
+        };
+        let (mut request, answer) = UpdateRequest::new(zone, update, sender, transport, deadline);
+        request.place = Some(place);
+        if self.channel.send(request).is_err() {
+            return Rcode::SERVFAIL;
+        }
+        match tokio::time::timeout_at(deadline, answer).await {
+            Ok(Ok(rcode)) => rcode,
+            _ => Rcode::SERVFAIL,
+        }
+    }
+}
+
+/// One place in the queue of a zone, given back when the request that holds it is dropped.
+#[derive(Debug)]
+struct Place {
+    waiting: Arc<Mutex<HashMap<ZoneId, usize>>>,
+    zone: ZoneId,
+}
+
+impl Place {
+    fn take(waiting: &Arc<Mutex<HashMap<ZoneId, usize>>>, zone: &ZoneId) -> Option<Self> {
+        let mut counts = waiting.lock().unwrap_or_else(PoisonError::into_inner);
+        let count = counts.entry(zone.clone()).or_default();
+        if *count >= UPDATES_PER_ZONE {
+            return None;
+        }
+        *count += 1;
+        Some(Self {
+            waiting: Arc::clone(waiting),
+            zone: zone.clone(),
+        })
+    }
+}
+
+impl Drop for Place {
+    fn drop(&mut self) {
+        let mut counts = self.waiting.lock().unwrap_or_else(PoisonError::into_inner);
+        if let Some(count) = counts.get_mut(&self.zone) {
+            *count -= 1;
+            if *count == 0 {
+                counts.remove(&self.zone);
+            }
+        }
+    }
+}
 
 /// What the server does with an update, before the channel.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -28,8 +173,12 @@ pub(crate) enum Verdict {
     /// The zone is held and names the sender in a rule, and the policy or the transport refuses
     /// the update. Code 18 names the reason over a connection.
     Prohibited,
-    /// The policy lets the update in.
+    /// The policy lets the update in, and no channel takes it. With a channel, an update of an OPT
+    /// record of an unknown version stays here too, and its answer is BADVERS.
     Allowed,
+    /// The command applier answered the update with this code, or the queue of its zone, the
+    /// channel or the deadline did with SERVFAIL.
+    Applied(Rcode),
 }
 
 impl Verdict {
@@ -39,8 +188,9 @@ impl Verdict {
             Self::FormErr => Rcode::FORMERR,
             Self::Refused | Self::Prohibited => Rcode::REFUSED,
             Self::NotAuth => Rcode::NOTAUTH,
-            // The channel to the command applier is the next task of the feature.
+            // A server whose binary set no channel takes no update.
             Self::Allowed => Rcode::NOTIMP,
+            Self::Applied(rcode) => rcode,
         }
     }
 }
@@ -224,8 +374,8 @@ mod tests {
     use super::*;
     use crate::{DnsService, QueryContext, Relays, Response};
 
-    /// `example.test`, whose policy lets `192.0.2.1` change the A records below its apex over UDP,
-    /// and `quiet.test`, which has no policy.
+    /// `example.test` and `two.test`, whose policies let `192.0.2.1` change the A records below
+    /// their apex over UDP, and `quiet.test`, which has no policy.
     fn zones() -> Arc<Zones> {
         let zone = |apex: &str| {
             let text = format!(
@@ -242,8 +392,16 @@ mod tests {
             true,
         )
         .unwrap();
-        let held = zone("example.test").with_policy(UpdatePolicy::new(vec![rule]));
-        Arc::new(Zones::new(vec![held, zone("quiet.test")], zone::Served::Upstream).unwrap())
+        let policy = UpdatePolicy::new(vec![rule]);
+        let held = zone("example.test").with_policy(policy.clone());
+        let two = zone("two.test").with_policy(policy.and_then(|policy| {
+            let rule = policy.rules()[0].clone();
+            let names = vec![NamePattern::parse("*.two.test").unwrap()];
+            let rule = UpdateRule::new(rule.networks().to_vec(), names, rule.types().clone(), true);
+            UpdatePolicy::new(vec![rule.unwrap()])
+        }));
+        let zones = vec![held, two, zone("quiet.test")];
+        Arc::new(Zones::new(zones, zone::Served::Upstream).unwrap())
     }
 
     /// An update of `zone`, with the type of its zone section and these records in its update
@@ -551,5 +709,178 @@ mod tests {
         let mut out = Vec::new();
         let ctx = context("192.0.2.1", Transport::Udp);
         assert_eq!(service.handle(&query, ctx, &mut out).await, Response::Drop);
+    }
+
+    /// A service of [`zones`] whose updates go to the returned receiver.
+    fn served() -> (DnsService, mpsc::UnboundedReceiver<UpdateRequest>) {
+        let (channel, requests) = mpsc::unbounded_channel();
+        let service = DnsService::new().with_zones(zones()).with_updates(channel);
+        (service, requests)
+    }
+
+    /// An add of an address below the apex of `zone`, which the policy lets `192.0.2.1` make.
+    fn inside(zone: &str) -> Vec<u8> {
+        let owner = format!("laptop.{zone}");
+        update(zone, RecordType::SOA, &[add(&owner, address())], false)
+    }
+
+    /// The code of the answer to `query` from `192.0.2.1` over TCP, in a task of its own.
+    fn spawn(service: &DnsService, query: Vec<u8>) -> tokio::task::JoinHandle<Rcode> {
+        let service = service.clone();
+        tokio::spawn(async move {
+            let mut out = Vec::new();
+            let ctx = context("192.0.2.1", Transport::Tcp);
+            service.handle(&query, ctx, &mut out).await;
+            Message::parse(&out).unwrap().rcode()
+        })
+    }
+
+    /// An update that the policy lets in goes over the channel, and its answer carries the code
+    /// that comes back. The request names the zone, the sender and the transport, and owns the
+    /// update. A refusal and a BADVERS never reach the channel.
+    #[tokio::test]
+    async fn an_update_goes_over_the_channel_and_its_code_comes_back() {
+        let (service, mut requests) = served();
+        let task = spawn(&service, inside("example.test"));
+        let request = requests.recv().await.unwrap();
+        assert_eq!(request.zone, ZoneId::new("example-test").unwrap());
+        assert_eq!(request.sender, "192.0.2.1".parse::<IpAddr>().unwrap());
+        assert_eq!(request.transport, Transport::Tcp);
+        assert_eq!(request.update.updates().len(), 1);
+        assert!(!request.is_abandoned());
+        request.reply.send(Rcode::YXRRSET).unwrap();
+        assert_eq!(task.await.unwrap(), Rcode::YXRRSET);
+
+        let mut out = Vec::new();
+        let ctx = context("198.51.100.7", Transport::Tcp);
+        service.handle(&inside("example.test"), ctx, &mut out).await;
+        assert_eq!(Message::parse(&out).unwrap().rcode(), Rcode::REFUSED);
+        let mut badvers = update(
+            "example.test",
+            RecordType::SOA,
+            &[add("laptop.example.test", address())],
+            true,
+        );
+        let version = badvers.len() - 5;
+        badvers[version] = 1;
+        let mut out = Vec::new();
+        let ctx = context("192.0.2.1", Transport::Tcp);
+        service.handle(&badvers, ctx, &mut out).await;
+        assert_eq!(Message::parse(&out).unwrap().rcode(), Rcode::BADVERS);
+        assert!(requests.try_recv().is_err(), "nothing reached the channel");
+    }
+
+    /// An update that nobody answers before the deadline of the query gets SERVFAIL, and its
+    /// request then reads as abandoned. So does one whose channel has no receiver.
+    #[tokio::test(start_paused = true)]
+    async fn the_deadline_answers_servfail() {
+        let (service, mut requests) = served();
+        assert_eq!(
+            spawn(&service, inside("example.test")).await.unwrap(),
+            Rcode::SERVFAIL
+        );
+        let late = requests.recv().await.unwrap();
+        assert!(late.is_abandoned());
+        drop(requests);
+        let started = tokio::time::Instant::now();
+        assert_eq!(
+            spawn(&service, inside("example.test")).await.unwrap(),
+            Rcode::SERVFAIL
+        );
+        assert_eq!(
+            started.elapsed(),
+            std::time::Duration::ZERO,
+            "no receiver, at once"
+        );
+    }
+
+    /// The queue of a zone holds 64 updates, counted while their requests live: a query that is
+    /// cancelled leaves its request in the queue. The next update of that zone gets SERVFAIL at
+    /// once, an update of another zone still goes, and a place comes back when a request is
+    /// dropped.
+    #[tokio::test(start_paused = true)]
+    async fn the_queue_of_a_zone_holds_sixty_four() {
+        let (service, mut requests) = served();
+        let waiting: Vec<_> = (0..UPDATES_PER_ZONE)
+            .map(|_| spawn(&service, inside("example.test")))
+            .collect();
+        let mut held = Vec::new();
+        for _ in 0..UPDATES_PER_ZONE {
+            held.push(requests.recv().await.unwrap());
+        }
+        for task in &waiting {
+            task.abort();
+        }
+        for task in waiting {
+            let _ = task.await;
+        }
+
+        // The clock of tokio, which stands still here until every task waits.
+        let started = tokio::time::Instant::now();
+        let full = spawn(&service, inside("example.test")).await.unwrap();
+        assert_eq!(full, Rcode::SERVFAIL);
+        assert_eq!(started.elapsed(), std::time::Duration::ZERO, "at once");
+
+        let other = spawn(&service, inside("two.test"));
+        let request = requests.recv().await.unwrap();
+        assert_eq!(request.zone, ZoneId::new("two-test").unwrap());
+        request.reply.send(Rcode::NOERROR).unwrap();
+        assert_eq!(
+            other.await.unwrap(),
+            Rcode::NOERROR,
+            "another zone still goes"
+        );
+
+        drop(held.pop());
+        let next = spawn(&service, inside("example.test"));
+        let request = requests.recv().await.unwrap();
+        request.reply.send(Rcode::NOERROR).unwrap();
+        assert_eq!(next.await.unwrap(), Rcode::NOERROR, "the place came back");
+    }
+
+    /// A request whose query is gone reads as abandoned before its deadline, and one whose
+    /// deadline passed reads so while its query waits.
+    #[tokio::test(start_paused = true)]
+    async fn a_request_is_abandoned_by_its_query_or_its_deadline() {
+        let update = Update::parse(&inside("example.test")).unwrap().into_owned();
+        let zone = ZoneId::new("example-test").unwrap();
+        let sender: IpAddr = "192.0.2.1".parse().unwrap();
+        let later = tokio::time::Instant::now() + std::time::Duration::from_secs(5);
+        let (request, answer) =
+            UpdateRequest::new(zone.clone(), update.clone(), sender, Transport::Tcp, later);
+        assert!(!request.is_abandoned());
+        drop(answer);
+        assert!(request.is_abandoned(), "the query is gone");
+        let (request, _answer) = UpdateRequest::new(
+            zone,
+            update,
+            sender,
+            Transport::Tcp,
+            tokio::time::Instant::now(),
+        );
+        assert!(request.is_abandoned(), "the deadline passed");
+    }
+
+    /// An update whose deadline passed before it is sent gets SERVFAIL, takes no place, and never
+    /// reaches the channel.
+    #[tokio::test(start_paused = true)]
+    async fn an_expired_update_is_never_sent() {
+        let (channel, mut requests) = mpsc::unbounded_channel();
+        let updates = Updates::new(channel);
+        let update = Update::parse(&inside("example.test")).unwrap().into_owned();
+        let zone = ZoneId::new("example-test").unwrap();
+        let sender: IpAddr = "192.0.2.1".parse().unwrap();
+        let rcode = updates
+            .ask(
+                zone,
+                update,
+                sender,
+                Transport::Tcp,
+                tokio::time::Instant::now(),
+            )
+            .await;
+        assert_eq!(rcode, Rcode::SERVFAIL);
+        assert!(requests.try_recv().is_err());
+        assert!(updates.waiting.lock().unwrap().is_empty(), "no place taken");
     }
 }
