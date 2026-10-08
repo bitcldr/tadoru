@@ -226,7 +226,8 @@ pub fn destination(
 ///
 /// A listener refuses the same spelling for a related reason ([`not_mapped_ipv4`]), and
 /// `rebind_inside` refuses the whole space it reaches with a message of its own. Review found
-/// `bypass` taking it, and every list of client rules goes through this now.
+/// `bypass` taking it, and every list of client rules goes through this now, a range through
+/// [`not_a_mapped_range`].
 pub fn not_a_mapped_client(
     file: &Path,
     setting: &str,
@@ -256,7 +257,9 @@ pub fn not_a_mapped_client(
 /// `::/96` is the IPv4 space in the compatible form, and `::0.0.0.0/96` writes it. Its address is
 /// `::`, which [`not_a_mapped_client`] lets through, because `::` means itself. So `::/96` and
 /// each range inside it are refused whatever the address, unless the range holds nothing but `::`
-/// and `::1`: `::/127`, `::` and `::1`. Review found `::0.0.0.0/96` taken, and then `::/127` refused.
+/// and `::1`: `::/127`, `::` and `::1`. Review of the update policy found `::0.0.0.0/96` taken
+/// there and in every list of client rules, and then `::/127` refused. Every list of client rules
+/// that takes a range calls this, and a reader of one address calls [`not_a_mapped_client`].
 pub fn not_a_mapped_range(
     file: &Path,
     setting: &str,
@@ -271,8 +274,8 @@ pub fn not_a_mapped_range(
                 setting,
                 format!(
                     "{written} is ::/96 or a range inside it, which writes IPv4 addresses in IPv6 form. \
-                     A sender of one arrives as an IPv4 address, so the range matches none of \
-                     them. Write the range in the IPv4 form"
+                     A client of one arrives as an IPv4 address, so the range matches no IPv4 \
+                     client. Write each IPv4 range in the IPv4 form"
                 ),
             ))
         }

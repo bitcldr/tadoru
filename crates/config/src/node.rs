@@ -1412,7 +1412,7 @@ fn client_ranges(
                 format!("{entry} is not an address or a subnet"),
             )
         })?;
-        check::not_a_mapped_client(file, setting, entry, range.address())?;
+        check::not_a_mapped_range(file, setting, entry, range)?;
         // The same rule `listen` follows. A range named twice is read twice and means once, so
         // it is a typo in one of the two rather than a list an operator meant to write.
         if ranges.contains(&range) {

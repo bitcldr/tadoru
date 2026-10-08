@@ -130,6 +130,7 @@ The whole list:
 | `subnets = ["0.0.0.0/0"]`                               | `default` already means every query, and this hides every `arrived_on` entry |
 | A link-local IPv6 address, such as `fe80::1`            | It names a different machine on every link                                   |
 | A subnet holding all of `fe80::/10`, `fe00::/8`         | The same, spelled as a range rather than as one address                      |
+| `::ffff:192.168.1.10`, or `::/120` in `subnets`         | A client of it arrives as an IPv4 address, so it matches no IPv4 client      |
 | One client naming one selector twice                    | One entry is enough, and the message names that client once                  |
 | More than 256 clients, or 64 selectors on one           | The counts are bounded, and the message names both numbers                   |
 

@@ -629,7 +629,7 @@ impl Blocking {
                         format!("{text} is not an address or a subnet"),
                     )
                 })?;
-                crate::check::not_a_mapped_client(file, "bypass", text, net.address())?;
+                crate::check::not_a_mapped_range(file, "bypass", text, net)?;
                 // A prefix of zero is allowed here, and `clients.toml` refuses the same
                 // prefix. The difference is deliberate: ADR-032 reads `bypass = ["0.0.0.0/0",
                 // "::/0"]` as the durable way to stop blocking for everybody, and that is half
