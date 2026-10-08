@@ -16,7 +16,6 @@ pub mod discovery;
 pub mod forward;
 pub mod forwarder;
 pub mod identity;
-pub mod ip_net;
 pub mod key;
 pub mod negative;
 pub mod prefetch;
@@ -47,7 +46,6 @@ pub use forwarder::{
     EncryptedForwarder, Encryption, Forwarder, ForwarderError, HostName, PeerName, UrlPath,
 };
 pub use identity::{Delegated, Derived, Identity, Observed};
-pub use ip_net::IpNet;
 pub use key::{CacheKey, Generation};
 pub use negative::{NegativeAnchor, NegativeAnchorState, NegativeAnchors};
 pub use prefetch::Prefetch;

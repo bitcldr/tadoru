@@ -25,7 +25,9 @@
 use std::collections::HashMap;
 use std::net::IpAddr;
 
-use crate::{IpNet, Observed};
+use dns_proto::IpNet;
+
+use crate::Observed;
 
 /// Why some text is not a client name or a group name.
 ///

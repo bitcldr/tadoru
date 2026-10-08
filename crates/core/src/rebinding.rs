@@ -2,9 +2,7 @@
 
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
 
-use dns_proto::{Name, Question, RData, Record, RecordType, SvcParam};
-
-use crate::IpNet;
+use dns_proto::{IpNet, Name, Question, RData, Record, RecordType, SvcParam};
 
 /// Whether an answer from outside may point at a private address, and which names may.
 ///

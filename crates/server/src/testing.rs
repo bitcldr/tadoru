@@ -382,7 +382,7 @@ pub(crate) fn everybody() -> tadoru_core::Recursion {
     tadoru_core::Recursion::of(
         ["0.0.0.0/0", "::/0"]
             .iter()
-            .map(|text| tadoru_core::IpNet::parse(text).expect("a range"))
+            .map(|text| dns_proto::IpNet::parse(text).expect("a range"))
             .collect(),
     )
 }

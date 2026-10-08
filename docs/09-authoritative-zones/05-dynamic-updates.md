@@ -137,6 +137,9 @@ The response repeats the header and the zone section, with the code and nothing 
 
 ### The policy (ADR-071)
 
+The policy type and its check live in `zone`, because `pipeline` and `config` both check it and
+neither depends on the other. Its networks are `dns_proto::IpNet` (ADR-073).
+
 A zone takes no update until its `zone.toml` names a policy. Without one, an update is REFUSED. A
 sender inside `query_from` gets Extended DNS Error 18, "Prohibited". Every other sender gets the
 REFUSED of a zone that this server does not hold (above).
@@ -661,8 +664,9 @@ ADR-070, and each file gets a note that names the ADR, in the same commit as thi
       zone, and that an update that applies gives a zone that `Zone::read` reads back from its
       export.
 - [x] The serial moves on a change and stays on a change of nothing.
-- [ ] The policy in `zone.toml`, read and checked by `config`, with the cover rules, the apex rule and
-      `udp`.
+- [x] `IpNet` in `dns-proto`, so the policy can live in `zone` (ADR-073).
+- [ ] The policy in `zone.toml`, held in `zone`, read and checked by `config`, with the cover
+      rules, the apex rule and `udp`.
 - [ ] The pipeline branch for opcode 5, with NOTAUTH, REFUSED and Extended DNS Error 18 before the
       channel.
 - [ ] `UpdateRequest`, the channel, and the queue of 64 per zone with the deadline.

@@ -77,7 +77,7 @@ pub struct Observed {
 #[non_exhaustive]
 pub struct Delegated {
     /// The client subnet a trusted sender claimed in an EDNS Client Subnet option (RFC 7871).
-    client_subnet: Option<crate::IpNet>,
+    client_subnet: Option<dns_proto::IpNet>,
     /// The client address a trusted proxy claimed in an HTTP header, or a PROXY protocol header
     /// named (`08-encrypted-transports/02-doh.md`, `07-proxy-protocol.md`).
     client_address: Option<IpAddr>,
@@ -87,13 +87,13 @@ impl Delegated {
     /// The same, with a claim of `subnet` from a sender the operator trusts
     /// (`05-recursive-resolver/08-ecs.md`).
     #[must_use]
-    pub const fn with_client_subnet(mut self, subnet: crate::IpNet) -> Self {
+    pub const fn with_client_subnet(mut self, subnet: dns_proto::IpNet) -> Self {
         self.client_subnet = Some(subnet);
         self
     }
 
     /// The subnet a trusted sender claimed, where one did.
-    pub const fn client_subnet(&self) -> Option<crate::IpNet> {
+    pub const fn client_subnet(&self) -> Option<dns_proto::IpNet> {
         self.client_subnet
     }
 

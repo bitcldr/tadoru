@@ -439,7 +439,7 @@ it starts.
 ## Design
 
 Crate `core` for the two values, `config` for the settings that build them, and `pipeline` for the
-three tests. The values are in `core` for the reason `IpNet` is: `config` checks what an operator
+three tests. The values are in `core` because `config` checks what an operator
 wrote, `pipeline` asks the question once per query, and neither crate can depend on the other.
 
 ```rust

@@ -1088,7 +1088,7 @@ mod tests {
     fn a_bypassed_client_is_never_counted() {
         let table = RateTable::default();
         let now = Instant::now();
-        let exempt = RateLimits::new(10, vec![tadoru_core::IpNet::parse("192.0.2.0/24").unwrap()]);
+        let exempt = RateLimits::new(10, vec![dns_proto::IpNet::parse("192.0.2.0/24").unwrap()]);
         for _ in 0..100 {
             assert!(table.charge_query(ip("192.0.2.1"), &exempt, now).is_ok());
         }

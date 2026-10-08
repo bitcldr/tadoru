@@ -125,7 +125,7 @@ pub struct Node {
     http_listen: Vec<SocketAddr>,
     http_socket: bool,
     http_path: String,
-    http_trust: Vec<tadoru_core::IpNet>,
+    http_trust: Vec<dns_proto::IpNet>,
     http_client_header: String,
     quic_listen: Vec<SocketAddr>,
     http3_listen: Vec<SocketAddr>,
@@ -136,9 +136,9 @@ pub struct Node {
     advertise_encrypted: bool,
     recursion: tadoru_core::Recursion,
     encrypted_recursion: tadoru_core::Recursion,
-    rate_bypass: Vec<tadoru_core::IpNet>,
-    ecs_trust: Vec<tadoru_core::IpNet>,
-    proxy_protocol_from: Vec<tadoru_core::IpNet>,
+    rate_bypass: Vec<dns_proto::IpNet>,
+    ecs_trust: Vec<dns_proto::IpNet>,
+    proxy_protocol_from: Vec<dns_proto::IpNet>,
     metrics_listen: Option<SocketAddr>,
     api_listen: Option<SocketAddr>,
     udp_workers: Workers,
@@ -249,7 +249,7 @@ impl Node {
     }
 
     /// The proxies whose client header the server believes.
-    pub fn http_trust(&self) -> &[tadoru_core::IpNet] {
+    pub fn http_trust(&self) -> &[dns_proto::IpNet] {
         &self.http_trust
     }
 
@@ -321,14 +321,14 @@ impl Node {
     ///
     /// Node-local for the reason the recursion list is: it names machines on the networks this
     /// server is plugged into.
-    pub fn rate_bypass(&self) -> &[tadoru_core::IpNet] {
+    pub fn rate_bypass(&self) -> &[dns_proto::IpNet] {
         &self.rate_bypass
     }
 
     /// The senders whose EDNS Client Subnet option is honoured (`05-recursive-resolver/08-ecs.md`).
     ///
     /// Node-local for the reason the recursion list is: it names this machine's own neighbours.
-    pub fn ecs_trust(&self) -> &[tadoru_core::IpNet] {
+    pub fn ecs_trust(&self) -> &[dns_proto::IpNet] {
         &self.ecs_trust
     }
 
@@ -336,7 +336,7 @@ impl Node {
     /// (`08-encrypted-transports/07-proxy-protocol.md`).
     ///
     /// Node-local for the reason the recursion list is: it names this machine's own neighbours.
-    pub fn proxy_protocol_from(&self) -> &[tadoru_core::IpNet] {
+    pub fn proxy_protocol_from(&self) -> &[dns_proto::IpNet] {
         &self.proxy_protocol_from
     }
 
@@ -1336,7 +1336,7 @@ fn source_addresses(file: &Path, entries: &[String]) -> Result<Vec<IpAddr>, Conf
 /// client address, so such a list lets any machine on the internet choose its own
 /// (`08-encrypted-transports/07-proxy-protocol.md`). One `/0` entry is the plain case, and two `/1`
 /// entries are the same list written another way. Found by review.
-fn proxy_sources(file: &Path, entries: &[String]) -> Result<Vec<tadoru_core::IpNet>, ConfigError> {
+fn proxy_sources(file: &Path, entries: &[String]) -> Result<Vec<dns_proto::IpNet>, ConfigError> {
     let setting = "proxy_protocol_from";
     let ranges = client_ranges(file, setting, entries)?;
     for (family, v4) in [("IPv4", true), ("IPv6", false)] {
@@ -1358,7 +1358,7 @@ fn proxy_sources(file: &Path, entries: &[String]) -> Result<Vec<tadoru_core::IpN
 /// Whether the entries of `ranges` of one family, IPv4 where `v4` holds, together hold every
 /// address of it. Each entry is a span of numbers, and the sorted spans must leave no gap from the
 /// first address to the last.
-fn holds_every_address(ranges: &[tadoru_core::IpNet], v4: bool) -> bool {
+fn holds_every_address(ranges: &[dns_proto::IpNet], v4: bool) -> bool {
     let mut spans: Vec<(u128, u128)> = ranges
         .iter()
         .filter_map(|range| {
@@ -1392,7 +1392,7 @@ fn client_ranges(
     file: &Path,
     setting: &str,
     entries: &[String],
-) -> Result<Vec<tadoru_core::IpNet>, ConfigError> {
+) -> Result<Vec<dns_proto::IpNet>, ConfigError> {
     if entries.len() > MAX_ALLOW_RECURSION {
         return Err(ConfigError::invalid(
             file,
@@ -1403,9 +1403,9 @@ fn client_ranges(
             ),
         ));
     }
-    let mut ranges: Vec<tadoru_core::IpNet> = Vec::with_capacity(entries.len());
+    let mut ranges: Vec<dns_proto::IpNet> = Vec::with_capacity(entries.len());
     for entry in entries {
-        let range = tadoru_core::IpNet::parse(entry).ok_or_else(|| {
+        let range = dns_proto::IpNet::parse(entry).ok_or_else(|| {
             ConfigError::invalid(
                 file,
                 setting,
