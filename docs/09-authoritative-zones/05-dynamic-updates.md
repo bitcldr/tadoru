@@ -165,13 +165,36 @@ What is built (`crates/zone/src/policy.rs`, and `policy_of` in `crates/config/sr
   asking for one rule of every type. A sender in the IPv4-mapped form counts as its IPv4 address.
   The fuzz target `zone_update` holds `Zone::allows` to a second reading of two policies, and the
   change of every allowed update to the names and the types of its policy.
+- The branch of opcode 5 is `crates/pipeline/src/update.rs`. `DnsService::handle` sends a request
+  whose header carries opcode 5 there, after the rate limit and before `Message::parse`. The zone
+  section decides first. A zone section of the wrong count or type gets FORMERR, and one of class
+  ANY or NONE the REFUSED of a zone this server does not hold. A sender learns that a zone exists
+  only where a rule of the covering zone names it: NOTAUTH below a held apex, and at the apex
+  FORMERR for a record that does not read, or code 18 for a refusal. Every other sender gets the
+  REFUSED of a name outside every zone, for a held apex and a zone without a policy too. Review
+  found code 18 going to every sender at a held apex. From a sender that a rule names, an update
+  over DNS over HTTPS, or outside the policy, is REFUSED with code 18. Over UDP the code goes without it, as the refusal of
+  recursion does, because the source of a datagram can be forged.
+- The answer is the header and the zone section, with the code and an OPT record where the update
+  had one. RFC 2136 section 3.8 also lets a server copy every section back, which this server
+  never does. An update that does not read gets the header alone, twelve bytes. Over UDP an
+  answer is never longer than the update. A zone name that points into the header reads longer
+  than it was written, and then the answer goes without the zone section. It keeps its OPT record
+  where it has one, which carries the upper bits of a code such as BADVERS. The flags are QR and opcode 5, and the
+  Z field of the update goes back clear (RFC 2136 section 2.2). An update that passes every check
+  gets NOTIMP until the channel to the command applier lands.
+- Two parts wait: the `query_from` of a zone (`08-zone-defaults.md`), which every sender is inside
+  until it lands, and the row of the query log, which needs the column for the kind of a request.
+  The counters `dns_queries_total`, `dns_responses_total` and `dns_query_duration_seconds` count an
+  update, and an update that does not read counts in `dns_malformed_packets_total`.
 - RFC 6895 section 3.1 is `partial` in the RFC index from here: `Update::parse` and the policy
   refuse the types that name no record, a question type, OPT and the metadata types. The rest of
   the RFC is the registries of IANA, which this server has nothing to do with.
 
-A zone takes no update until its `zone.toml` names a policy. Without one, an update is REFUSED. A
-sender inside `query_from` gets Extended DNS Error 18, "Prohibited". Every other sender gets the
-REFUSED of a zone that this server does not hold (above).
+A zone takes no update until its `zone.toml` names a policy. Without one, an update gets the
+REFUSED of a zone that this server does not hold (above), because no rule names its sender. A
+sender that a rule names, inside `query_from`, gets Extended DNS Error 18, "Prohibited", for a
+refusal by the policy.
 
 ```toml
 # zones/home-arpa/zone.toml
@@ -271,7 +294,9 @@ comment `;refreshed=<time>` after the record (ADR-069).
    before `Message::parse`. `Message::parse` refuses an A record with no data, which every delete of
    class ANY carries. `handle` drops a packet that does not parse, without a reply. So opcode 5
    goes to `dns_proto::Update::parse` instead. `pipeline` then finds the zone of the zone section,
-   and checks the policy and the transport. A refusal goes back at once.
+   which decides before the format of a later record does. Where the update reads, `pipeline`
+   checks the policy and the transport. A refusal goes back at once. An update that does not read
+   gets the header alone, twelve bytes, which is no amplifier: the update held twelve at least.
 2. It sends an `UpdateRequest` over a channel to the binary: the zone id, the parsed update, the
    sender and the transport. `pipeline` cannot depend on `config`. The cache routes have the same shape,
    in the other direction (`06-advanced-cache/04-cache-api.md`).
@@ -700,7 +725,7 @@ ADR-070, and each file gets a note that names the ADR, in the same commit as thi
 - [x] The cover rules of the policy: every record of an update covered by a rule whose `from` holds
       the sender, the conditions held to `from` and `names`, a deletion of every set held to the
       types the name holds, the apex rule, and `udp`.
-- [ ] The pipeline branch for opcode 5, with NOTAUTH, REFUSED and Extended DNS Error 18 before the
+- [x] The pipeline branch for opcode 5, with NOTAUTH, REFUSED and Extended DNS Error 18 before the
       channel.
 - [ ] `UpdateRequest`, the channel, and the queue of 64 per zone with the deadline.
 - [ ] The random journal id in the header and in each outcome row of the ledger, and a lost journal
@@ -748,14 +773,15 @@ ADR-070, and each file gets a note that names the ADR, in the same commit as thi
       random 128-bit part, so two of them never share the digest in the journal.
 - [ ] NOTAUTH and code 18 only for a sender that the zone answers.
 - [ ] `Zones` holds `Arc<Zone>`, so a new set shares the zones that did not change.
-- [ ] `DnsService::handle` reads the opcode before `Message::parse`, and sends opcode 5 to
-      `Update::parse`.
+- [x] `DnsService::handle` reads the opcode before `Message::parse`, and sends opcode 5 to
+      `Update::parse`. Done with the pipeline branch, which needs it.
 - [ ] Notes in `03-config-store-and-api/03-generations.md` and `04-command-write-path.md`, and the
       owner of `updates.jnl` in `docs/00-project/05-storage-layout.md`.
 - [ ] `manual/zones.md` gains a section on updates: the policy, `udp`, aging, and what a policy by
       address does not prove. `manual/troubleshooting.md` gains the refusals.
-- [ ] `docs/00-project/03-rfc-index.md`: RFC 2136 to `partial` (no TSIG and no forwarding to a
-      primary, both phase 10), and rows for RFC 4701 and RFC 4703.
+- [ ] `docs/00-project/03-rfc-index.md`: RFC 2136 `partial` names no TSIG and no forwarding to a
+      primary, both phase 10, and rows for RFC 4701 and RFC 4703. RFC 2136 went to `partial` with
+      the pipeline branch, which answers sections 3.1 and 3.1.1.
       `manual/rfcs.md` gets the same change for the operator.
 
 ## Testing
