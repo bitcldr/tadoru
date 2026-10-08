@@ -486,7 +486,7 @@ After the header, the file holds transactions, each written whole:
 
 | Field           | Size     | Holds                                                     |
 | --------------- | -------- | --------------------------------------------------------- |
-| Length          | 4        | The octets of the rest of the transaction                 |
+| Length          | 4        | The octets after the length check, the checksum included  |
 | Length check    | 4        | The first four octets of the `blake3` digest of the length |
 | Kind            | 1        | Change, freeze, thaw or base                              |
 | Sequence        | 8        | One more than the transaction before                      |
@@ -501,11 +501,42 @@ After the header, the file holds transactions, each written whole:
 The format lives in `zone`, as a pure writer and reader of bytes. The file belongs to the command
 applier in `config`, which opens, appends and syncs it.
 
+What is built (`crates/zone/src/journal.rs`):
+
+- The header is the magic `TADORUJ1`, the zone id with its length and padded with zeros to 40
+  octets, the 16 octets of the journal id, the base sequence and its checksum, a flag and the cut,
+  zeros where there is none, and a `blake3` checksum of all of it. Every header has the same 162
+  octets, so no flipped octet can move where its checksum is read. The design names no checksum of
+  the header. Without one, a flipped octet of the base would move every sequence number after it.
+  Review found a flipped length of the zone id that made a whole header read as short.
+- A header that does not read is short where the file is shorter than a header. The command
+  applier decides from the ledger and the generations what that means, as for a short frame.
+  Another magic is another format. A header that fails its checksum, or whose fields are not ones
+  this module writes, is damage, and the zone answers SERVFAIL as for a damaged frame.
+- A record is written in wire form with every name in full and in its case. A refresh time of
+  zero means none, and the type of a refresh time cannot hold zero.
+- `journal::read` reads the header, then each frame, and stops at the first one that does not
+  read. It says where and why: `Whole`, `Short` at an offset, or `Damaged` at an offset with the
+  reason. A length that fails its check, a length that passes it and says a size no transaction
+  has, a checksum that fails, fields that do not read, and a sequence number that is not one more
+  than the one before are each damage. A frame is short only where its length and check are
+  incomplete, or where its length passes its check, says a possible size, and asks for more octets
+  than the file holds. A transaction reads only where writing it again gives the same octets, so a
+  name compressed into a record reads as damage. Whether a short frame is a torn append is the
+  command applier's to decide, from the ledger.
+- The random journal id is the caller's to make, because `zone` takes no randomness.
+- The fuzz target `journal_read` reads its input in one of four modes, which the first octet
+  chooses: as it is, sealed as one frame behind a valid header, as up to four valid transactions
+  built from the input, or sealed as the fields of a header. So the readers of the fields see more
+  than the seeds. It holds each stop to
+  a second reading of the layout, and the built transactions to a reading that gives them back
+  whole, octet for octet.
+
 A start reads the journal of each zone after the base of the current generation. The framing
 decides what a bad transaction is:
 
-- **A torn append.** The last frame is short: its header is incomplete, or its header passes its
-  length check and asks for more octets than the file holds. No outcome row of the ledger for this journal id
+- **A torn append.** The last frame is short: its length or its length check is incomplete, or
+  its length passes its check and asks for more octets than the file holds. No outcome row of the ledger for this journal id
   records a sequence number past the last whole frame. No generation names such a number either.
   Rows of an earlier journal of the zone do not count. A short header can lack the command id, so the start reads the sequence numbers of the
   ledger rather than the id. The append never finished, so the change was never synced or
@@ -748,8 +779,10 @@ ADR-070, and each file gets a note that names the ADR, in the same commit as thi
 - [ ] The random journal id in the header and in each outcome row of the ledger, and a lost journal
       made again above every known sequence number.
 - [ ] The quiet checkpoint of a zone without an update policy, scheduled again at the start.
-- [ ] The journal format in `zone`, and the file in the command applier, with `fsync` before the
-      answer.
+- [x] The journal format in `zone`: the header with the random journal id, and each transaction
+      with its length check and its checksum, written and read as bytes, with the fuzz target
+      `journal_read`.
+- [ ] The file of the journal in the command applier, with `fsync` before the answer.
 - [ ] The start reads the journal, cuts a torn tail, and stops one zone on damage in the middle.
 - [ ] `Payload::ZoneUpdate` and the recovery of a command by its id in the journal.
 - [ ] `JournalMark` base and head in the generation. This closes the two open tasks of

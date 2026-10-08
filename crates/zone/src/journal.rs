@@ -1,0 +1,976 @@
+//! The journal of a zone as bytes: the header and the transactions of `updates.jnl`
+//! (`docs/09-authoritative-zones/05-dynamic-updates.md`, ADR-070).
+//!
+//! This module writes and reads the bytes alone. The file belongs to the command applier in
+//! `config`, which opens, appends and syncs it, and which decides what a short last frame means
+//! by reading the ledger. The reader here only says where the whole frames end and why.
+
+use std::num::NonZeroU64;
+
+use dns_proto::Record;
+
+use crate::ZoneId;
+
+/// The layout of the bytes: the size of each part that has one.
+mod layout {
+    use crate::ZoneId;
+
+    /// The first octets of every journal. The digit is the version of the format.
+    pub(super) const MAGIC: [u8; 8] = *b"TADORUJ1";
+    /// The octets of a checksum, which `blake3` gives (ADR-037).
+    pub(super) const CHECKSUM: usize = 32;
+    /// The header: the magic, the length of the zone id and the id padded with zeros to the
+    /// longest id, the journal id, the base and its checksum, the flag of a cut, its sequence and
+    /// its journal, and the checksum. One size for every header, so no octet of it can change
+    /// where the checksum is read. Review found a flipped length that made a whole header short.
+    pub(super) const HEADER: usize =
+        MAGIC.len() + 1 + ZoneId::MAX + 16 + 8 + CHECKSUM + 1 + 8 + 16 + CHECKSUM;
+    /// The length of a frame and its check, before the transaction.
+    pub(super) const LENGTH: usize = 4 + 4;
+    /// The smallest transaction after the length and its check: the kind, the sequence, the two
+    /// serials, the time, the command, two counts of zero, and the checksum.
+    pub(super) const SMALLEST: usize = 1 + 8 + 4 + 4 + 8 + 16 + 4 + 4 + CHECKSUM;
+}
+
+/// The random id of one journal, which each outcome row of the ledger records beside the sequence
+/// number. A journal made again gets a new one, so a row of the old journal never reads as a row of
+/// the new. The caller makes it, because `zone` takes no randomness.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub struct JournalId([u8; 16]);
+
+impl JournalId {
+    pub fn new(octets: [u8; 16]) -> Self {
+        Self(octets)
+    }
+
+    pub fn octets(&self) -> [u8; 16] {
+        self.0
+    }
+}
+
+/// The header of a journal.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Header {
+    pub zone: ZoneId,
+    pub id: JournalId,
+    /// The sequence number of the transaction before the first frame. A journal made again starts
+    /// above every number that the ledger or a generation knows, so no number is used twice.
+    pub base: u64,
+    /// The checksum of the transaction before the first frame, or zeros where there was none.
+    pub base_checksum: [u8; 32],
+    /// Where the journal came from a cut: the sequence it was cut at and the journal it was cut
+    /// from (`tadoru zone journal cut`).
+    pub cut: Option<Cut>,
+}
+
+/// The cut a journal was made by.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Cut {
+    pub at: u64,
+    pub from: JournalId,
+}
+
+/// What a transaction does.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Kind {
+    Change,
+    Freeze,
+    Thaw,
+    Base,
+}
+
+/// How a record left the zone (`07-zone-types.md`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Removal {
+    Deleted,
+    TurnedOff,
+    DeletedWhileOff,
+}
+
+/// How a record came into the zone (`07-zone-types.md`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Addition {
+    New,
+    TurnedOn,
+    AddedOff,
+}
+
+/// A record that a transaction removed.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Removed {
+    pub record: Record<'static>,
+    pub how: Removal,
+}
+
+/// A record that a transaction added, with its refresh time in seconds since 1970, which aging
+/// reads. `None` for a record that never ages, such as one the API added. The wire writes `None`
+/// as zero, which no refresh time is.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Added {
+    pub record: Record<'static>,
+    pub refreshed: Option<NonZeroU64>,
+    pub how: Addition,
+}
+
+/// One transaction of the journal, written whole.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Transaction {
+    pub kind: Kind,
+    /// One more than the transaction before.
+    pub sequence: u64,
+    pub serial_before: u32,
+    pub serial_after: u32,
+    /// Seconds since 1970 in UTC.
+    pub time: u64,
+    /// The first 16 octets of the `blake3` digest of the command id, which the recovery of a
+    /// command reads.
+    pub command: [u8; 16],
+    pub removed: Vec<Removed>,
+    pub added: Vec<Added>,
+}
+
+/// Why a transaction could not be written.
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+pub enum JournalError {
+    #[error("the record {name} does not write: {reason}")]
+    Record { name: String, reason: String },
+    #[error("a transaction of {records} records holds more than a count can say")]
+    TooManyRecords { records: usize },
+    #[error("a transaction of {octets} octets is longer than a frame can say")]
+    TooLong { octets: usize },
+}
+
+/// Where the reading of a journal stopped.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum End {
+    /// Every octet belongs to a whole transaction.
+    Whole,
+    /// The last frame is short at `offset`: its length is incomplete, or it passes its check, says
+    /// a size that a transaction can have, and asks for more octets than the file holds. The
+    /// command applier decides from the ledger whether that is a torn append it cuts.
+    Short { offset: usize },
+    /// The frame at `offset` is damaged, and nothing at or after it is read.
+    Damaged { offset: usize, why: Damage },
+}
+
+/// What makes a frame damaged.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Damage {
+    /// The length fails its check.
+    Length,
+    /// The length passes its check and says a size that no transaction has.
+    Size,
+    /// The transaction fails its checksum.
+    Checksum,
+    /// The checksum holds and the fields do not read: a kind, a flag, a count or a record, or they
+    /// read and write again to other octets.
+    Fields,
+    /// The sequence number is not one more than the one before.
+    Sequence,
+}
+
+/// The journal as read: its header, the whole transactions with their checksums, and where the
+/// reading stopped.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Reading {
+    pub header: Header,
+    pub transactions: Vec<(Transaction, [u8; 32])>,
+    pub end: End,
+}
+
+/// Why a journal has no header to read.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
+pub enum HeaderError {
+    /// The file is shorter than a header. The command applier decides what that means from the
+    /// ledger and the generations, as it does for a short frame.
+    #[error("the journal is shorter than its header")]
+    Short,
+    #[error("the journal does not start with the magic of this format")]
+    Magic,
+    /// The header fails its checksum, or its fields do not read.
+    #[error("the header of the journal is damaged")]
+    Damaged,
+}
+
+impl Header {
+    /// Append the header, with its checksum: 162 octets, whatever it holds.
+    pub fn write(&self, out: &mut Vec<u8>) {
+        let start = out.len();
+        out.extend_from_slice(&layout::MAGIC);
+        let zone = self.zone.as_str().as_bytes();
+        // A zone id holds 40 octets at the most, so its length fits one.
+        out.push(u8::try_from(zone.len()).unwrap_or(u8::MAX));
+        out.extend_from_slice(zone);
+        out.resize(out.len() + ZoneId::MAX - zone.len(), 0);
+        out.extend_from_slice(&self.id.0);
+        out.extend_from_slice(&self.base.to_be_bytes());
+        out.extend_from_slice(&self.base_checksum);
+        let (flag, at, from) = match self.cut {
+            None => (0, 0, [0; 16]),
+            Some(cut) => (1, cut.at, cut.from.0),
+        };
+        out.push(flag);
+        out.extend_from_slice(&at.to_be_bytes());
+        out.extend_from_slice(&from);
+        let checksum = *blake3::hash(&out[start..]).as_bytes();
+        out.extend_from_slice(&checksum);
+    }
+
+    /// Read the header at the start of `bytes`, and the octets it takes.
+    pub fn read(bytes: &[u8]) -> Result<(Self, usize), HeaderError> {
+        if bytes
+            .get(..layout::MAGIC.len())
+            .is_some_and(|magic| magic != layout::MAGIC)
+        {
+            return Err(HeaderError::Magic);
+        }
+        let header = bytes.get(..layout::HEADER).ok_or(HeaderError::Short)?;
+        let (signed, checksum) = header.split_at(layout::HEADER - layout::CHECKSUM);
+        if checksum != blake3::hash(signed).as_bytes() {
+            return Err(HeaderError::Damaged);
+        }
+        Self::fields(signed)
+            .map(|header| (header, layout::HEADER))
+            .ok_or(HeaderError::Damaged)
+    }
+
+    /// The fields of a header whose checksum holds, where each is one this module writes.
+    fn fields(signed: &[u8]) -> Option<Self> {
+        let mut at = Cursor {
+            bytes: signed,
+            pos: layout::MAGIC.len(),
+        };
+        let length = usize::from(at.u8()?);
+        let padded = at.take(ZoneId::MAX)?;
+        let (zone, padding) = padded.split_at_checked(length)?;
+        if padding.iter().any(|octet| *octet != 0) {
+            return None;
+        }
+        let zone = ZoneId::new(core::str::from_utf8(zone).ok()?).ok()?;
+        let id = JournalId(at.array()?);
+        let base = at.u64()?;
+        let base_checksum = at.array()?;
+        let (flag, cut_at, from) = (at.u8()?, at.u64()?, at.array()?);
+        let cut = match flag {
+            0 if cut_at == 0 && from == [0; 16] => None,
+            1 => Some(Cut {
+                at: cut_at,
+                from: JournalId(from),
+            }),
+            _ => return None,
+        };
+        Some(Self {
+            zone,
+            id,
+            base,
+            base_checksum,
+            cut,
+        })
+    }
+}
+
+impl Transaction {
+    /// Append the transaction as one frame, and return its checksum. On an error nothing is
+    /// appended.
+    ///
+    /// The frame is the length of the transaction after the length and its check, the first
+    /// four octets of the `blake3` digest of the length, the fields, and the `blake3` checksum of
+    /// every octet before it, the length included.
+    pub fn write(&self, out: &mut Vec<u8>) -> Result<[u8; 32], JournalError> {
+        let mut body = Vec::new();
+        body.push(match self.kind {
+            Kind::Change => 0,
+            Kind::Freeze => 1,
+            Kind::Thaw => 2,
+            Kind::Base => 3,
+        });
+        body.extend_from_slice(&self.sequence.to_be_bytes());
+        body.extend_from_slice(&self.serial_before.to_be_bytes());
+        body.extend_from_slice(&self.serial_after.to_be_bytes());
+        body.extend_from_slice(&self.time.to_be_bytes());
+        body.extend_from_slice(&self.command);
+        body.extend_from_slice(&count(self.removed.len())?.to_be_bytes());
+        for removed in &self.removed {
+            write_record(&removed.record, &mut body)?;
+            body.push(match removed.how {
+                Removal::Deleted => 0,
+                Removal::TurnedOff => 1,
+                Removal::DeletedWhileOff => 2,
+            });
+        }
+        body.extend_from_slice(&count(self.added.len())?.to_be_bytes());
+        for added in &self.added {
+            write_record(&added.record, &mut body)?;
+            let refreshed = added.refreshed.map_or(0, NonZeroU64::get);
+            body.extend_from_slice(&refreshed.to_be_bytes());
+            body.push(match added.how {
+                Addition::New => 0,
+                Addition::TurnedOn => 1,
+                Addition::AddedOff => 2,
+            });
+        }
+        let octets = body.len() + layout::CHECKSUM;
+        let length = u32::try_from(octets).map_err(|_| JournalError::TooLong { octets })?;
+        let start = out.len();
+        out.extend_from_slice(&length.to_be_bytes());
+        out.extend_from_slice(&length_check(length));
+        out.extend_from_slice(&body);
+        let checksum = *blake3::hash(&out[start..]).as_bytes();
+        out.extend_from_slice(&checksum);
+        Ok(checksum)
+    }
+}
+
+/// Read a journal: the header, then each transaction until the bytes end or a frame does not
+/// read. A transaction reads only where writing it again gives the same octets, so a name
+/// compressed into a record reads as damage.
+pub fn read(bytes: &[u8]) -> Result<Reading, HeaderError> {
+    let (header, mut offset) = Header::read(bytes)?;
+    let mut transactions = Vec::new();
+    let mut sequence = header.base;
+    let end = loop {
+        let rest = &bytes[offset..];
+        if rest.is_empty() {
+            break End::Whole;
+        }
+        match frame(rest, sequence) {
+            Ok((transaction, checksum, length)) => {
+                sequence = transaction.sequence;
+                transactions.push((transaction, checksum));
+                offset += length;
+            }
+            Err(None) => break End::Short { offset },
+            Err(Some(why)) => break End::Damaged { offset, why },
+        }
+    };
+    Ok(Reading {
+        header,
+        transactions,
+        end,
+    })
+}
+
+/// The transaction that starts `rest`, its checksum and its octets, after the one of `sequence`.
+/// `Err(None)` for a short frame, and the damage otherwise.
+fn frame(rest: &[u8], sequence: u64) -> Result<(Transaction, [u8; 32], usize), Option<Damage>> {
+    let mut at = Cursor {
+        bytes: rest,
+        pos: 0,
+    };
+    let (length, check) = (at.u32().ok_or(None)?, at.array::<4>().ok_or(None)?);
+    if check != length_check(length) {
+        return Err(Some(Damage::Length));
+    }
+    // A size that no transaction has is damage, though the frame is short too: the length passed
+    // its check, so it is the length that was written. Review found it read as short.
+    let length = usize::try_from(length).map_err(|_| Some(Damage::Size))?;
+    if length < layout::SMALLEST {
+        return Err(Some(Damage::Size));
+    }
+    let total = layout::LENGTH
+        .checked_add(length)
+        .ok_or(Some(Damage::Size))?;
+    let frame = rest.get(..total).ok_or(None)?;
+    let (signed, checksum) = frame.split_at(total - layout::CHECKSUM);
+    let checksum: [u8; 32] = checksum.try_into().map_err(|_| Some(Damage::Checksum))?;
+    if checksum != *blake3::hash(signed).as_bytes() {
+        return Err(Some(Damage::Checksum));
+    }
+    let transaction = fields(&signed[layout::LENGTH..]).ok_or(Some(Damage::Fields))?;
+    if Some(transaction.sequence) != sequence.checked_add(1) {
+        return Err(Some(Damage::Sequence));
+    }
+    // Written again, the transaction must be the same octets, or two journals that read alike
+    // could differ on disk.
+    let mut again = Vec::new();
+    if transaction.write(&mut again).ok() != Some(checksum) || again != frame {
+        return Err(Some(Damage::Fields));
+    }
+    Ok((transaction, checksum, total))
+}
+
+/// The fields of a transaction after its length and its check, and before its checksum.
+fn fields(bytes: &[u8]) -> Option<Transaction> {
+    let mut at = Cursor { bytes, pos: 0 };
+    let kind = match at.u8()? {
+        0 => Kind::Change,
+        1 => Kind::Freeze,
+        2 => Kind::Thaw,
+        3 => Kind::Base,
+        _ => return None,
+    };
+    let sequence = at.u64()?;
+    let serial_before = at.u32()?;
+    let serial_after = at.u32()?;
+    let time = at.u64()?;
+    let command = at.array()?;
+    let mut removed = Vec::new();
+    for _ in 0..at.u32()? {
+        let record = at.record()?;
+        let how = match at.u8()? {
+            0 => Removal::Deleted,
+            1 => Removal::TurnedOff,
+            2 => Removal::DeletedWhileOff,
+            _ => return None,
+        };
+        removed.push(Removed { record, how });
+    }
+    let mut added = Vec::new();
+    for _ in 0..at.u32()? {
+        let record = at.record()?;
+        let refreshed = NonZeroU64::new(at.u64()?);
+        let how = match at.u8()? {
+            0 => Addition::New,
+            1 => Addition::TurnedOn,
+            2 => Addition::AddedOff,
+            _ => return None,
+        };
+        added.push(Added {
+            record,
+            refreshed,
+            how,
+        });
+    }
+    (at.pos == bytes.len()).then_some(Transaction {
+        kind,
+        sequence,
+        serial_before,
+        serial_after,
+        time,
+        command,
+        removed,
+        added,
+    })
+}
+
+/// The first four octets of the `blake3` digest of a length, which tells a torn length from a
+/// flipped one: a flipped length passes its check with a chance of one in four billion.
+fn length_check(length: u32) -> [u8; 4] {
+    let digest = blake3::hash(&length.to_be_bytes());
+    let mut check = [0; 4];
+    check.copy_from_slice(&digest.as_bytes()[..4]);
+    check
+}
+
+/// A count of records as four octets.
+fn count(records: usize) -> Result<u32, JournalError> {
+    u32::try_from(records).map_err(|_| JournalError::TooManyRecords { records })
+}
+
+/// Append one record in wire form, with every name written out.
+fn write_record(record: &Record<'_>, out: &mut Vec<u8>) -> Result<(), JournalError> {
+    record.write(out).map_err(|error| JournalError::Record {
+        name: record.name.to_string(),
+        reason: error.to_string(),
+    })
+}
+
+/// A reader of fields that never reads past its bytes.
+struct Cursor<'a> {
+    bytes: &'a [u8],
+    pos: usize,
+}
+
+impl<'a> Cursor<'a> {
+    fn take(&mut self, length: usize) -> Option<&'a [u8]> {
+        let taken = self.bytes.get(self.pos..self.pos.checked_add(length)?)?;
+        self.pos += length;
+        Some(taken)
+    }
+
+    fn array<const N: usize>(&mut self) -> Option<[u8; N]> {
+        self.take(N)?.try_into().ok()
+    }
+
+    fn u8(&mut self) -> Option<u8> {
+        Some(self.array::<1>()?[0])
+    }
+
+    fn u32(&mut self) -> Option<u32> {
+        Some(u32::from_be_bytes(self.array()?))
+    }
+
+    fn u64(&mut self) -> Option<u64> {
+        Some(u64::from_be_bytes(self.array()?))
+    }
+
+    /// One record, read from its own octets so a name can point at nothing outside it.
+    fn record(&mut self) -> Option<Record<'static>> {
+        let rest = self.bytes.get(self.pos..)?;
+        let (record, length) = Record::parse(rest, 0).ok()?;
+        self.pos += length;
+        Some(record.into_owned())
+    }
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used, clippy::expect_used)]
+mod tests {
+    use super::*;
+    use dns_proto::{Class, Name, RData, Ttl};
+
+    fn header(cut: bool) -> Header {
+        Header {
+            zone: ZoneId::new("home-arpa").unwrap(),
+            id: JournalId::new([7; 16]),
+            base: 41,
+            base_checksum: [9; 32],
+            cut: cut.then_some(Cut {
+                at: 40,
+                from: JournalId::new([3; 16]),
+            }),
+        }
+    }
+
+    fn record(owner: &str, last: u8) -> Record<'static> {
+        let name = Name::from_text(owner).unwrap();
+        let ttl = Ttl::new(300).unwrap();
+        Record::new(name, Class::IN, ttl, RData::A([192, 0, 2, last].into()))
+    }
+
+    fn transaction(sequence: u64) -> Transaction {
+        Transaction {
+            kind: Kind::Change,
+            sequence,
+            serial_before: 7,
+            serial_after: 8,
+            time: 1_791_374_400,
+            command: [5; 16],
+            removed: vec![Removed {
+                record: record("old.home.arpa", 1),
+                how: Removal::DeletedWhileOff,
+            }],
+            added: vec![
+                Added {
+                    record: record("laptop.home.arpa", 5),
+                    refreshed: NonZeroU64::new(1_791_374_400),
+                    how: Addition::New,
+                },
+                Added {
+                    record: record("printer.home.arpa", 6),
+                    refreshed: None,
+                    how: Addition::AddedOff,
+                },
+            ],
+        }
+    }
+
+    /// A header and two transactions, as bytes, with the offset where each frame starts and the
+    /// offset of the end.
+    fn journal() -> (Vec<u8>, Vec<usize>) {
+        let mut bytes = Vec::new();
+        header(true).write(&mut bytes);
+        let mut starts = vec![bytes.len()];
+        transaction(42).write(&mut bytes).unwrap();
+        starts.push(bytes.len());
+        transaction(43).write(&mut bytes).unwrap();
+        starts.push(bytes.len());
+        (bytes, starts)
+    }
+
+    /// `bytes` with the checksum of the frame at `start` made right again, and its length and
+    /// check where `length` is one, so a test can damage a field behind a checksum that holds.
+    fn seal(bytes: &mut [u8], start: usize, length: Option<u32>) {
+        if let Some(length) = length {
+            bytes[start..start + 4].copy_from_slice(&length.to_be_bytes());
+            bytes[start + 4..start + 8].copy_from_slice(&length_check(length));
+        }
+        let length = u32::from_be_bytes(bytes[start..start + 4].try_into().unwrap());
+        let end = start + layout::LENGTH + usize::try_from(length).unwrap();
+        let checksum = *blake3::hash(&bytes[start..end - layout::CHECKSUM]).as_bytes();
+        bytes[end - layout::CHECKSUM..end].copy_from_slice(&checksum);
+    }
+
+    /// What is written reads back the same, every kind, flag and refresh time with it, and the
+    /// checksum that `write` returned is the one that `read` gives.
+    #[test]
+    fn a_journal_reads_back_as_written() {
+        let mut bytes = Vec::new();
+        header(false).write(&mut bytes);
+        assert_eq!(bytes.len(), layout::HEADER);
+        let mut sums = Vec::new();
+        for (sequence, kind) in [(42, Kind::Change), (43, Kind::Freeze), (44, Kind::Thaw)] {
+            let mut written = transaction(sequence);
+            written.kind = kind;
+            sums.push(written.write(&mut bytes).unwrap());
+        }
+        let mut base = transaction(45);
+        base.kind = Kind::Base;
+        base.removed[0].how = Removal::TurnedOff;
+        base.added[0].how = Addition::TurnedOn;
+        base.removed.push(Removed {
+            record: record("gone.home.arpa", 2),
+            how: Removal::Deleted,
+        });
+        sums.push(base.write(&mut bytes).unwrap());
+        let mut empty = transaction(46);
+        (empty.removed, empty.added) = (Vec::new(), Vec::new());
+        sums.push(empty.write(&mut bytes).unwrap());
+
+        let read = read(&bytes).unwrap();
+        assert_eq!(read.header, header(false));
+        assert_eq!(read.end, End::Whole);
+        assert_eq!(read.transactions[3].0, base);
+        assert_eq!(read.transactions[4].0, empty);
+        let read_sums: Vec<_> = read.transactions.iter().map(|(_, sum)| *sum).collect();
+        assert_eq!(read_sums, sums);
+        assert_eq!(read.transactions[0].0.added[1].refreshed, None);
+    }
+
+    /// Names inside data, names in mixed case, a class other than IN and a type this build does
+    /// not know all read back octet for octet.
+    #[test]
+    fn every_record_reads_back_octet_for_octet() {
+        let ttl = Ttl::new(60).unwrap();
+        let owner = Name::from_text("MiXeD.Home.Arpa").unwrap();
+        let mut unknown = Vec::new();
+        owner.write(&mut unknown);
+        unknown.extend_from_slice(&[0xff, 0x00, 0x00, 0x03, 0, 0, 0, 60, 0, 3, 1, 2, 3]);
+        let unknown = Record::parse(&unknown, 0).unwrap().0.into_owned();
+        let records = [
+            Record::new(
+                owner.clone(),
+                Class::IN,
+                ttl,
+                RData::Cname(Name::from_text("NaS.home.arpa").unwrap()),
+            ),
+            Record::new(
+                owner.clone(),
+                Class::IN,
+                ttl,
+                RData::Mx {
+                    preference: 10,
+                    exchange: Name::from_text("Mail.home.arpa").unwrap(),
+                },
+            ),
+            Record::new(owner, Class::CH, ttl, RData::A([10, 0, 0, 1].into())),
+            unknown,
+        ];
+        let mut bytes = Vec::new();
+        header(false).write(&mut bytes);
+        let mut written = transaction(42);
+        written.removed = Vec::new();
+        written.added = records
+            .iter()
+            .map(|record| Added {
+                record: record.clone(),
+                refreshed: None,
+                how: Addition::New,
+            })
+            .collect();
+        written.write(&mut bytes).unwrap();
+        let read = read(&bytes).unwrap();
+        assert_eq!(read.end, End::Whole);
+        let mut again = Vec::new();
+        header(false).write(&mut again);
+        read.transactions[0].0.write(&mut again).unwrap();
+        assert_eq!(again, bytes, "the same octets, each name in its case");
+        assert_eq!(
+            read.transactions[0].0.added[0].record.name.to_string(),
+            "MiXeD.Home.Arpa."
+        );
+    }
+
+    /// The octets of a small journal, fixed here, so a change that moves the writer and the
+    /// reader the same way still fails. Made once by this writer.
+    #[test]
+    fn the_format_is_these_octets() {
+        let mut bytes = Vec::new();
+        header(false).write(&mut bytes);
+        let mut small = transaction(42);
+        small.removed = Vec::new();
+        small.added.truncate(1);
+        small.write(&mut bytes).unwrap();
+        let hex: String = bytes.iter().map(|octet| format!("{octet:02x}")).collect();
+        assert_eq!(hex, FIXTURE);
+    }
+
+    /// The header of `home-arpa` without a cut, then one change of sequence 42 that adds
+    /// `laptop.home.arpa A 192.0.2.5` with a refresh time: a frame of length 122.
+    const FIXTURE: &str = concat!(
+        "5441444f52554a3109686f6d652d6172706100000000000000000000000000000000000000000000",
+        "00000000000000000007070707070707070707070707070707000000000000002909090909090909",
+        "09090909090909090909090909090909090909090909090909000000000000000000000000000000",
+        "000000000000000000008fb5983fac564e08670a353650e77a93b8e225b6ddeefe27e7874db9d3af",
+        "67660000007a30f24f2900000000000000002a0000000700000008000000006ac634400505050505",
+        "05050505050505050505050000000000000001066c6170746f7004686f6d65046172706100000100",
+        "010000012c0004c0000205000000006ac63440006cb32c842ac4a7ec35553b35a842d89dd2b59bfd",
+        "31fbefe6e0b23eb09e35453e",
+    );
+
+    /// A journal cut at any octet after its header reads the whole frames before the cut and
+    /// stops short, or whole where the cut falls between frames. A cut inside the header is a
+    /// short header.
+    #[test]
+    fn a_cut_anywhere_is_short() {
+        let (bytes, starts) = journal();
+        for length in 0..bytes.len() {
+            let cut = &bytes[..length];
+            match read(cut) {
+                Err(error) => {
+                    assert!(length < starts[0], "{length}");
+                    assert_eq!(error, HeaderError::Short, "{length}");
+                }
+                Ok(read) => {
+                    let whole = starts.iter().filter(|start| **start <= length).count() - 1;
+                    assert_eq!(read.transactions.len(), whole, "{length}");
+                    let expected = match starts.contains(&length) {
+                        true => End::Whole,
+                        false => End::Short {
+                            offset: starts[whole],
+                        },
+                    };
+                    assert_eq!(read.end, expected, "{length}");
+                }
+            }
+        }
+    }
+
+    /// Any bit flipped in a length or its check fails the check, and one in the fields fails the
+    /// checksum. Either stops the reading at that frame, with the frames before it read.
+    #[test]
+    fn a_flipped_bit_is_damage() {
+        let (bytes, starts) = journal();
+        for at in starts[1]..starts[2] {
+            for bit in 0..8 {
+                let mut flipped = bytes.clone();
+                flipped[at] ^= 1 << bit;
+                let read = read(&flipped).unwrap();
+                assert_eq!(read.transactions.len(), 1, "{at}");
+                let why = match at - starts[1] < layout::LENGTH {
+                    true => Damage::Length,
+                    false => Damage::Checksum,
+                };
+                let expected = End::Damaged {
+                    offset: starts[1],
+                    why,
+                };
+                assert_eq!(read.end, expected, "{at} bit {bit}");
+            }
+        }
+    }
+
+    /// A length that passes its check and says a size no transaction has is damage, whether the
+    /// file holds that many octets or not.
+    #[test]
+    fn an_impossible_size_is_damage() {
+        let (bytes, starts) = journal();
+        // 81 octets is the smallest transaction: the kind, the sequence, the two serials, the
+        // time, the command, two counts of zero and the checksum. The largest length is a size
+        // that a frame can have where an octet count holds it, which is every target of 64 bits.
+        let largest = match usize::BITS >= 64 {
+            true => None,
+            false => Some(Damage::Size),
+        };
+        for (length, expected) in [
+            (0, Some(Damage::Size)),
+            (80, Some(Damage::Size)),
+            (81, None),
+            (u32::MAX, largest),
+        ] {
+            let mut sized = bytes[..starts[1]].to_vec();
+            sized.extend_from_slice(&length.to_be_bytes());
+            sized.extend_from_slice(&length_check(length));
+            let expected = match expected {
+                Some(why) => End::Damaged {
+                    offset: starts[1],
+                    why,
+                },
+                None => End::Short { offset: starts[1] },
+            };
+            assert_eq!(read(&sized).unwrap().end, expected, "{length}");
+        }
+        // A size no transaction has is damage where the file holds that many octets too.
+        let mut held = bytes[..starts[1]].to_vec();
+        held.extend_from_slice(&80u32.to_be_bytes());
+        held.extend_from_slice(&length_check(80));
+        held.extend_from_slice(&[0; 80]);
+        let expected = End::Damaged {
+            offset: starts[1],
+            why: Damage::Size,
+        };
+        assert_eq!(read(&held).unwrap().end, expected);
+    }
+
+    /// Behind a checksum that holds, a field that does not read is damage: a kind, a flag, and a
+    /// count that the frame does not hold.
+    #[test]
+    fn a_broken_field_behind_a_good_checksum_is_damage() {
+        let (bytes, starts) = journal();
+        let start = starts[1];
+        let kind = start + layout::LENGTH;
+        let flag = starts[2] - layout::CHECKSUM - 1;
+        let count = kind + 1 + 8 + 4 + 4 + 8 + 16;
+        for (at, value) in [(kind, 4), (flag, 3), (count + 3, 9)] {
+            let mut broken = bytes.clone();
+            broken[at] = value;
+            seal(&mut broken, start, None);
+            let read = read(&broken).unwrap();
+            let expected = End::Damaged {
+                offset: start,
+                why: Damage::Fields,
+            };
+            assert_eq!(read.end, expected, "{at}");
+        }
+    }
+
+    /// A name compressed into a record reads, and writes again to other octets, so the frame is
+    /// damage: the journal keeps every name in full.
+    #[test]
+    fn a_compressed_name_is_damage() {
+        let mut bytes = Vec::new();
+        header(false).write(&mut bytes);
+        let start = bytes.len();
+        let owner = Name::from_text("www.home.arpa").unwrap();
+        let ttl = Ttl::new(300).unwrap();
+        let mut alias = transaction(42);
+        alias.removed = Vec::new();
+        alias.added = vec![Added {
+            record: Record::new(owner.clone(), Class::IN, ttl, RData::Cname(owner)),
+            refreshed: None,
+            how: Addition::New,
+        }];
+        alias.write(&mut bytes).unwrap();
+        // The target of the alias, written in full after the owner, becomes a pointer to the
+        // owner at the start of the record.
+        let record = start + layout::LENGTH + 1 + 8 + 4 + 4 + 8 + 16 + 4 + 4;
+        let owner_length = 15;
+        let target = record + owner_length + 10;
+        let mut compressed = bytes[..target].to_vec();
+        compressed[target - 2..target].copy_from_slice(&2u16.to_be_bytes());
+        compressed.extend_from_slice(&[0xc0, 0x00]);
+        compressed.extend_from_slice(&bytes[target + owner_length..]);
+        let length = u32::try_from(compressed.len() - start - layout::LENGTH).unwrap();
+        seal(&mut compressed, start, Some(length));
+        let read = read(&compressed).unwrap();
+        let expected = End::Damaged {
+            offset: start,
+            why: Damage::Fields,
+        };
+        assert_eq!(read.end, expected);
+    }
+
+    /// Behind a checksum that holds, a header whose fields are not ones this module writes is
+    /// damage: a zone id of no octets or of 41, octets after the zone id, an id that is no zone
+    /// id, a cut flag of two, and a flag of zero with a cut after it.
+    #[test]
+    fn a_broken_header_behind_a_good_checksum_is_damage() {
+        let mut bytes = Vec::new();
+        header(false).write(&mut bytes);
+        // The magic, then the length of the zone id, the id, and after the journal id, the base
+        // and its checksum, the flag and the cut.
+        let (length, zone, flag) = (8, 9, 9 + 40 + 16 + 8 + 32);
+        let empty: Vec<(usize, u8)> = (0..40)
+            .map(|at| (zone + at, 0))
+            .chain([(length, 0)])
+            .collect();
+        let cases: [&[(usize, u8)]; 6] = [
+            &empty,
+            &[(length, 41)],
+            &[(zone + 20, 1)],
+            &[(zone, b'H')],
+            &[(flag, 2)],
+            &[(flag + 3, 1)],
+        ];
+        for case in cases {
+            let mut broken = bytes.clone();
+            for (at, value) in case {
+                broken[*at] = *value;
+            }
+            let end = layout::HEADER - layout::CHECKSUM;
+            let checksum = *blake3::hash(&broken[..end]).as_bytes();
+            broken[end..layout::HEADER].copy_from_slice(&checksum);
+            assert_eq!(
+                Header::read(&broken).unwrap_err(),
+                HeaderError::Damaged,
+                "{case:?}"
+            );
+        }
+    }
+
+    /// A transaction whose sequence is not one more than the one before is damage, and so is the
+    /// first one where it does not follow the base.
+    #[test]
+    fn a_gap_in_the_sequence_is_damage() {
+        let mut bytes = Vec::new();
+        header(false).write(&mut bytes);
+        let start = bytes.len();
+        transaction(43).write(&mut bytes).unwrap();
+        let read = read(&bytes).unwrap();
+        assert!(read.transactions.is_empty());
+        assert_eq!(
+            read.end,
+            End::Damaged {
+                offset: start,
+                why: Damage::Sequence
+            }
+        );
+    }
+
+    /// A header of another format is not read, and a flipped bit anywhere in a header, with or
+    /// without a cut, is damage and never a short header.
+    #[test]
+    fn a_header_reads_only_whole() {
+        for cut in [false, true] {
+            let mut bytes = Vec::new();
+            header(cut).write(&mut bytes);
+            assert_eq!(Header::read(&bytes).unwrap(), (header(cut), layout::HEADER));
+            for at in 0..bytes.len() {
+                for bit in 0..8 {
+                    let mut flipped = bytes.clone();
+                    flipped[at] ^= 1 << bit;
+                    let expected = match at < layout::MAGIC.len() {
+                        true => HeaderError::Magic,
+                        false => HeaderError::Damaged,
+                    };
+                    assert_eq!(Header::read(&flipped).unwrap_err(), expected, "{at} {bit}");
+                }
+            }
+        }
+    }
+
+    /// The seeds of the `journal_read` fuzz target: a whole journal, a torn one, a flipped length
+    /// and a flipped field, a journal of no transaction, the fields of a transaction to seal, the
+    /// octets of valid transactions to build, and the fields of a header to seal. Written with
+    /// `TADORU_WRITE_FUZZ_SEEDS=1 cargo test -p zone seeds`, and held to that writer here.
+    #[test]
+    fn seeds_for_the_journal_read_target() {
+        let (whole, starts) = journal();
+        let mut length = whole.clone();
+        length[starts[1] + 3] ^= 0x01;
+        let mut field = whole.clone();
+        field[starts[1] + 9] ^= 0x01;
+        let mut empty = Vec::new();
+        header(false).write(&mut empty);
+        // The first octet is the mode of the target: zero reads the rest as it is, one seals the
+        // rest as the fields of a frame, here the fields of the first transaction, two builds
+        // valid transactions from the rest, and three seals the rest as the fields of a header.
+        let raw = |bytes: &[u8]| [&[0], bytes].concat();
+        let fields = &whole[starts[0] + layout::LENGTH..starts[1] - layout::CHECKSUM];
+        let seeds = [
+            ("whole", raw(&whole)),
+            ("torn", raw(&whole[..starts[2] - 5])),
+            ("flipped-length", raw(&length)),
+            ("flipped-field", raw(&field)),
+            ("empty", raw(&empty)),
+            ("sealed", [&[1], fields].concat()),
+            (
+                "built",
+                vec![2, 0, 41, 7, 9, 2, 1, 1, 200, 2, 3, 2, 4, 5, 6, 1, 7, 8],
+            ),
+            ("header", [&[3], &empty[8..130]].concat()),
+        ];
+        let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("fuzz/seeds/journal_read");
+        for (label, bytes) in seeds {
+            if std::env::var_os("TADORU_WRITE_FUZZ_SEEDS").is_some() {
+                std::fs::create_dir_all(&dir).unwrap();
+                std::fs::write(dir.join(label), &bytes).unwrap();
+            }
+            assert_eq!(
+                std::fs::read(dir.join(label)).unwrap(),
+                bytes,
+                "{label} is stale: TADORU_WRITE_FUZZ_SEEDS=1 cargo test -p zone seeds"
+            );
+        }
+    }
+}
