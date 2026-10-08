@@ -49,6 +49,7 @@ jobs:
           - { crate: cache, target: snapshot_decode }
           - { crate: zone, target: zone_read }
           - { crate: zone, target: zone_update }
+          - { crate: zone, target: journal_read }
           - { crate: resolver, target: step_read }
           - { crate: resolver, target: signature_check }
           - { crate: resolver, target: plan_denial }

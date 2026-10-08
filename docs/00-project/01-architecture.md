@@ -46,9 +46,10 @@ Dependency rules that prevent cycles (from external review):
 - `zone` takes master file text and answers from what it compiled. It never opens a file
   or a database. `config` reads the two files of a zone and compiles them while it checks a
   generation. The query path then holds zones that already parsed
-  (`04-blocking-and-first-deploy/10-local-zone-lite.md`). It depends on `dns-proto` alone,
-  for the record types, for reading a name written as text, and for `IpNet`, which the update
-  policy of a zone names (ADR-073).
+  (`04-blocking-and-first-deploy/10-local-zone-lite.md`). It depends on `dns-proto` for the
+  record types, for reading a name written as text, and for `IpNet`, which the update policy of a
+  zone names (ADR-073). It depends on `blake3` for the checksums of the journal of a zone, whose
+  bytes it writes and reads while `config` owns the file (ADR-037, ADR-070).
 - `pipeline` depends on `zone`, which is the `blocklist` rule again: the pure engine is what the
   query path can name. The zones arrive compiled, so a lookup there is a map read. `zone` never
   depends on `pipeline`.
