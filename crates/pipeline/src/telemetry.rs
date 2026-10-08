@@ -25,7 +25,8 @@ pub const RESPONSES: &str = "dns_responses_total";
 /// serialized. Labelled by transport.
 pub const QUERY_DURATION: &str = "dns_query_duration_seconds";
 
-/// Packets we cannot read, which get no answer. Labelled by transport.
+/// Packets we cannot read, which get no answer, and updates that do not read, which get the
+/// header alone (`09-authoritative-zones/05-dynamic-updates.md`). Labelled by transport.
 pub const MALFORMED: &str = "dns_malformed_packets_total";
 
 /// Answers that did not fit the budget and carry the TC bit.

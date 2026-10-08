@@ -226,6 +226,23 @@ tadoru: ./data/config/zones/home/zone.toml, setting names: "laptop.example.net" 
 | `*` with another entry in `types`                         | `*` already covers every type                                |
 | A type that only a question, a message or a signer makes  | An update never writes such a record                         |
 
+## An update that is refused
+
+A client such as `nsupdate` or a DHCP server reads the answer code. This build changes no zone
+yet, so an update that the rules cover gets NOTIMP. The other answers:
+
+| Answer                | Why                                                                                   |
+| --------------------- | ------------------------------------------------------------------------------------- |
+| REFUSED, with code 18 | A rule names you, and the update needs a name, type or transport it lacks             |
+| REFUSED, with no code | No rule names you, or the zone section names no zone here, or the case above over UDP |
+| NOTAUTH               | A rule names you, and the zone section names a name below the apex                    |
+| FORMERR               | The zone section is not one SOA entry, or a rule names you and a record is broken     |
+
+Code 18, "Prohibited", comes over every connection, DNS over HTTPS included, where the refusal is
+the transport itself: a proxy can name the address of its sender. Over UDP the answer leaves the
+code out, because the source address of a datagram can be forged. An update with no OPT record
+gets no code either, because the code lives in that record.
+
 ## An `$INCLUDE` that is refused
 
 An `$INCLUDE` line names a file of the zone's directory. A refusal names the file and the line of

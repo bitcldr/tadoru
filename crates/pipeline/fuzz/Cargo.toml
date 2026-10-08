@@ -21,6 +21,9 @@ path = "../../dns-proto"
 [dependencies.pipeline]
 path = ".."
 
+[dependencies.zone]
+path = "../../zone"
+
 [[bin]]
 name = "pipeline"
 path = "fuzz_targets/pipeline.rs"

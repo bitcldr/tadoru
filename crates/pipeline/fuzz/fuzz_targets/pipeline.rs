@@ -19,6 +19,17 @@
 //!   padding: one option, last, and to a block of 468 or the ceiling. Where it
 //!   carries none, it had no room for the option, or it took an exit of step 5
 //!   of the padded writer (`08-encrypted-transports/05-padding.md`).
+//! - An update (opcode 5) is read by its own reader, because `Message::parse`
+//!   refuses the records of a deletion. A request whose header reads is
+//!   answered: the header and the zone section where the update reads, and the
+//!   header alone, FORMERR or REFUSED, where it does not. Over UDP the answer is
+//!   never longer than the update and carries no Extended DNS Error, so a forged
+//!   source gains nothing. Where the zone section would make it longer, as a name
+//!   that points into the header does, the answer goes without the section and
+//!   keeps its OPT record. The
+//!   service holds one zone, `home.arpa`, whose policy names the client, so
+//!   an update reaches every verdict of the branch
+//!   (`09-authoritative-zones/05-dynamic-updates.md`).
 
 #![no_main]
 
@@ -26,7 +37,12 @@ use std::net::SocketAddr;
 use std::sync::OnceLock;
 use std::time::Instant;
 
-use dns_proto::{MAX_MESSAGE_LEN, Message, MessageKind, PADDING, Padding};
+use std::sync::Arc;
+
+use dns_proto::{
+    Header, MAX_MESSAGE_LEN, Message, MessageKind, Name, Opcode, PADDING, Padding, Rcode,
+    RecordType, Update,
+};
 use libfuzzer_sys::fuzz_target;
 use pipeline::{DnsService, QueryContext, Response, Transport};
 use tokio::runtime::Runtime;
@@ -41,6 +57,43 @@ fn runtime() -> &'static Runtime {
             .build()
             .expect("a current-thread runtime")
     })
+}
+
+/// The client of an input: `192.168.0.1`, which the rule of [`zones`] names, or `198.51.100.7`.
+fn sender(named: bool) -> [u8; 4] {
+    match named {
+        true => [192, 168, 0, 1],
+        false => [198, 51, 100, 7],
+    }
+}
+
+/// `home.arpa`, whose policy lets the client of every input change the A records below its apex,
+/// over UDP too. Built once, because a zone per input would measure the reader.
+fn zones() -> Arc<zone::Zones> {
+    static ZONES: OnceLock<Arc<zone::Zones>> = OnceLock::new();
+    ZONES
+        .get_or_init(|| {
+            let text = "$TTL 300\n@ IN SOA ns admin 1 3600 600 604800 300\n@ IN NS ns\n\
+                        ns IN A 192.168.0.53\nnas IN A 192.168.0.10\n";
+            let apex = Name::from_text("home.arpa").expect("a name this target writes");
+            let id = zone::ZoneId::new("home-arpa").expect("an id this target writes");
+            let rule = zone::UpdateRule::new(
+                vec![dns_proto::IpNet::parse("192.168.0.1").expect("a range this target writes")],
+                vec![
+                    zone::NamePattern::parse("*.home.arpa").expect("a pattern this target writes"),
+                ],
+                zone::UpdateTypes::Only(vec![RecordType::A]),
+                true,
+            );
+            let held = zone::Zone::read(id, apex, text)
+                .expect("a zone this target writes")
+                .with_policy(rule.and_then(|rule| zone::UpdatePolicy::new(vec![rule])));
+            Arc::new(
+                zone::Zones::new(vec![held], zone::Served::Upstream)
+                    .expect("one zone this target writes"),
+            )
+        })
+        .clone()
 }
 
 fuzz_target!(|data: &[u8]| {
@@ -61,13 +114,22 @@ fuzz_target!(|data: &[u8]| {
     };
     let server_limit = u16::from_be_bytes([data[1], data[2]]);
     let query = &data[3..];
+    let update = Header::parse(query)
+        .ok()
+        .filter(|header| !header.is_response() && header.flags.opcode() == Opcode::UPDATE);
+    // A query keeps the client inside `allow_recursion`, below.
+    let named = update.is_none() || (data[0] / 5) % 2 == 0;
 
     let ctx = QueryContext {
         // A client the default `allow_recursion` holds. The documentation address `192.0.2.1` is
         // outside it, so every well-formed query stopped at the access list and the target fuzzed
         // the refusal rather than the pipeline. Found by review
         // (`04-blocking-and-first-deploy/11-first-deploy-safety.md`).
-        client: SocketAddr::from(([192, 168, 0, 1], 53535)),
+        //
+        // The quotient of the first byte picks the sender of an update: the client that the rule
+        // of `home.arpa` names, or one it does not. The seeds of 0 to 4 keep the first, and so
+        // does every query that is not an update.
+        client: SocketAddr::from((sender(named), 53535)),
         arrived_on: SocketAddr::from(([192, 0, 2, 53], 53)),
         transport,
         max_udp_payload: server_limit,
@@ -81,7 +143,13 @@ fuzz_target!(|data: &[u8]| {
     // and the SERVFAIL path clears what it is given, so anything already there
     // would be lost rather than kept.
     let mut out = Vec::new();
-    let outcome = runtime().block_on(async { DnsService::new().handle(query, ctx, &mut out).await });
+    let service = DnsService::new().with_zones(zones());
+    let outcome = runtime().block_on(async { service.handle(query, ctx, &mut out).await });
+
+    if let Some(header) = update {
+        check_update(query, header, &out, outcome, transport, server_limit, named);
+        return;
+    }
 
     let parsed = Message::parse(query);
 
@@ -104,7 +172,10 @@ fuzz_target!(|data: &[u8]| {
         MessageKind::Response,
         "an answer must carry the QR bit"
     );
-    assert_eq!(answer.id, request.id, "the client matches answers on the id");
+    assert_eq!(
+        answer.id, request.id,
+        "the client matches answers on the id"
+    );
     assert_eq!(
         answer.questions, request.questions,
         "the client matches answers on the question"
@@ -121,6 +192,184 @@ fuzz_target!(|data: &[u8]| {
 
     check_padding(&answer, &request, transport, out.len());
 });
+
+/// The rules of an update in the module documentation.
+fn check_update(
+    query: &[u8],
+    header: Header,
+    out: &[u8],
+    outcome: Response,
+    transport: Transport,
+    server_limit: u16,
+    named: bool,
+) {
+    assert_eq!(
+        outcome,
+        Response::Answered,
+        "an update whose header reads is answered"
+    );
+    let answer = Message::parse(out).expect("an answer we wrote must parse");
+    assert_eq!(
+        answer.flags.kind(),
+        MessageKind::Response,
+        "an answer must carry the QR bit"
+    );
+    assert_eq!(answer.id, header.id, "the client matches answers on the id");
+    let flags = answer.flags;
+    assert_eq!(
+        flags.opcode(),
+        Opcode::UPDATE,
+        "the answer keeps the opcode"
+    );
+    assert!(
+        !(flags.authoritative()
+            || flags.truncated()
+            || flags.recursion_desired()
+            || flags.recursion_available()
+            || flags.authentic_data()
+            || flags.checking_disabled()),
+        "the Z field of an update goes back clear"
+    );
+    assert!(answer.answers.is_empty() && answer.authorities.is_empty());
+    let codes: Vec<u16> = answer
+        .edns
+        .iter()
+        .flat_map(|edns| edns.extended_errors())
+        .map(|error| error.map_or(0, |error| error.code().value()))
+        .collect();
+    let (rcode, prohibited) = expected(query, transport, named);
+    assert_eq!(answer.rcode(), rcode, "the verdict on the update");
+    match Update::parse(query) {
+        Ok(update) => {
+            // The answer goes without the zone section over UDP where the section would outgrow
+            // the update.
+            let alone = transport.is_datagram() && answer.questions.is_empty();
+            if alone {
+                // Only where the whole answer did not fit: the header, the zone section and the
+                // OPT record of the response, against the budget and the length of the update.
+                let opt = if update.edns().is_some() { 11 } else { 0 };
+                let whole = Header::LEN + update.zone().wire_len() + opt;
+                let budget = usize::from(
+                    update
+                        .edns()
+                        .map_or(dns_proto::Edns::MIN_PAYLOAD_SIZE, |edns| {
+                            edns.effective_payload_size(server_limit)
+                        }),
+                );
+                assert!(
+                    whole > budget.min(query.len()),
+                    "the zone section went without need"
+                );
+            }
+            assert_eq!(
+                answer.edns.is_some(),
+                update.edns().is_some(),
+                "an OPT record for one, with the zone section or without it"
+            );
+            if !alone {
+                assert_eq!(
+                    answer.questions,
+                    [update.zone().clone()],
+                    "the zone section is echoed"
+                );
+                assert_eq!(codes, if prohibited { vec![18] } else { vec![] }, "code 18");
+            }
+            let mut asked = Message::query(update.id(), Opcode::UPDATE, update.zone().clone());
+            asked.edns = update.edns().cloned();
+            if transport.is_datagram() {
+                let budget = usize::from(asked.effective_payload_size(server_limit));
+                assert!(
+                    out.len() <= budget,
+                    "wrote {} bytes into a budget of {budget}",
+                    out.len()
+                );
+            }
+            check_padding(&answer, &asked, transport, out.len());
+        }
+        Err(_) => assert_eq!(
+            out.len(),
+            12,
+            "an update that did not read gets the header alone"
+        ),
+    }
+    if transport.is_datagram() {
+        assert!(
+            codes.is_empty(),
+            "an Extended DNS Error in an answer to an update over UDP"
+        );
+        assert!(
+            out.len() <= query.len(),
+            "an answer of {} bytes to an update of {} over UDP",
+            out.len(),
+            query.len()
+        );
+    }
+}
+
+/// The apex of the one zone of the service.
+fn apex() -> Name<'static> {
+    Name::from_text("home.arpa").expect("a name this target writes")
+}
+
+/// The zone section alone, by the rules of RFC 2136 section 3.1.1 and the feature file: `Ok`
+/// where it names `home.arpa`, with whether the one rule names the sender, and the code otherwise.
+fn zone_alone(section: &dns_proto::Question<'_>, named: bool) -> Result<bool, Rcode> {
+    if section.qclass != dns_proto::Class::IN || !section.name.is_subdomain_of(&apex()) {
+        return Err(Rcode::REFUSED);
+    }
+    match (section.name == apex(), named) {
+        (true, named) => Ok(named),
+        (false, true) => Err(Rcode::NOTAUTH),
+        (false, false) => Err(Rcode::REFUSED),
+    }
+}
+
+/// The code of the answer to `query`, and whether it carries code 18, read without the branch of
+/// the pipeline.
+fn expected(query: &[u8], transport: Transport, named: bool) -> (Rcode, bool) {
+    let update = match Update::parse(query) {
+        Ok(update) => update,
+        Err(dns_proto::ProtoError::UpdateZoneClass { .. }) => return (Rcode::REFUSED, false),
+        Err(
+            dns_proto::ProtoError::UpdateZoneCount { .. }
+            | dns_proto::ProtoError::UpdateZoneType { .. },
+        ) => return (Rcode::FORMERR, false),
+        Err(_) => {
+            let code = match dns_proto::Question::parse(query, Header::LEN) {
+                Ok((section, _)) if section.qtype == RecordType::SOA => {
+                    match zone_alone(&section, named) {
+                        Ok(true) => Rcode::FORMERR,
+                        Ok(false) => Rcode::REFUSED,
+                        Err(code) => code,
+                    }
+                }
+                _ => Rcode::FORMERR,
+            };
+            return (code, false);
+        }
+    };
+    if update.edns().is_some_and(|edns| edns.version > 0) {
+        return (Rcode::BADVERS, false);
+    }
+    match zone_alone(update.zone(), named) {
+        Err(code) => (code, false),
+        Ok(false) => (Rcode::REFUSED, false),
+        Ok(true) => {
+            let held = zones().covering(&apex()).cloned();
+            let sender = std::net::IpAddr::from([192, 168, 0, 1]);
+            let allowed = transport != Transport::Https
+                && held
+                    .is_some_and(|zone| zone.allows(&update, sender, transport == Transport::Udp));
+            match allowed {
+                true => (Rcode::NOTIMP, false),
+                false => (
+                    Rcode::REFUSED,
+                    !transport.is_datagram() && update.edns().is_some(),
+                ),
+            }
+        }
+    }
+}
 
 /// The padding rules of the module documentation.
 fn check_padding(answer: &Message<'_>, request: &Message<'_>, transport: Transport, len: usize) {
@@ -143,7 +392,10 @@ fn check_padding(answer: &Message<'_>, request: &Message<'_>, transport: Transpo
     let padded = !paddings.is_empty();
     let ceiling = match (transport, &request.edns) {
         (Transport::Udp | Transport::Tcp, _) | (_, None) => {
-            assert!(!padded, "padding over {transport:?} or without an OPT record");
+            assert!(
+                !padded,
+                "padding over {transport:?} or without an OPT record"
+            );
             return;
         }
         (Transport::Tls, Some(edns)) => usize::from(edns.effective_payload_size(u16::MAX)),
@@ -151,7 +403,10 @@ fn check_padding(answer: &Message<'_>, request: &Message<'_>, transport: Transpo
     };
     let block = usize::from(Padding::RESPONSE_BLOCK);
     if padded {
-        assert!(len <= ceiling, "padded to {len} past a ceiling of {ceiling}");
+        assert!(
+            len <= ceiling,
+            "padded to {len} past a ceiling of {ceiling}"
+        );
         assert!(
             len % block == 0 || len == ceiling,
             "padded to {len}, neither a block nor the ceiling of {ceiling}"
