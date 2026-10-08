@@ -1123,9 +1123,10 @@ const MAX_FILES: usize = 10_000;
 /// this is a bound on memory. Far past any real installation and far below
 /// anything that hurts.
 ///
-/// `09-authoritative-zones/04-zone-files.md` raises it to 256 MiB, once the stage step links an
-/// unchanged file and a pass of the watcher no longer holds two whole sets in memory. Until then a
-/// master file of a zone holds a quarter of it.
+/// `09-authoritative-zones/04-zone-files.md` raises it to 256 MiB once a pass of the watcher no
+/// longer holds two whole sets in memory. Until then a master file of a zone holds a quarter of it.
+/// The stage step links an unchanged master file already, so kept generations share a zone that
+/// did not change.
 ///
 /// Public because a restore reads a staged generation into memory as well, and it must hold the
 /// same bound (`tadoru::cli::usable`).
