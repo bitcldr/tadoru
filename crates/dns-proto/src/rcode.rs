@@ -33,6 +33,14 @@ impl Rcode {
     /// A name exists that ought not to (RFC 2136 section 2.2). A resolver answers with it where a
     /// DNAME rewrites a name past 255 octets (RFC 6672 section 2.2).
     pub const YXDOMAIN: Self = Self(6);
+    /// A record set exists that ought not to (RFC 2136 section 2.2).
+    pub const YXRRSET: Self = Self(7);
+    /// A record set that ought to exist does not (RFC 2136 section 2.2).
+    pub const NXRRSET: Self = Self(8);
+    /// The server is not authoritative for the zone of the update (RFC 2136 section 2.2).
+    pub const NOTAUTH: Self = Self(9);
+    /// A name of the update is outside the zone it names (RFC 2136 section 2.2).
+    pub const NOTZONE: Self = Self(10);
     /// Unsupported EDNS version (RFC 6891). Needs an OPT record to express.
     pub const BADVERS: Self = Self(16);
 
@@ -98,6 +106,10 @@ impl fmt::Display for Rcode {
             Self::NOTIMP => "NOTIMP",
             Self::REFUSED => "REFUSED",
             Self::YXDOMAIN => "YXDOMAIN",
+            Self::YXRRSET => "YXRRSET",
+            Self::NXRRSET => "NXRRSET",
+            Self::NOTAUTH => "NOTAUTH",
+            Self::NOTZONE => "NOTZONE",
             Self::BADVERS => "BADVERS",
             Self(other) => return write!(f, "RCODE{other}"),
         };
@@ -116,6 +128,11 @@ mod tests {
         assert_eq!(Rcode::NOERROR.value(), 0);
         assert_eq!(Rcode::FORMERR.value(), 1);
         assert_eq!(Rcode::YXDOMAIN.value(), 6);
+        // RFC 2136 section 2.2.
+        assert_eq!(Rcode::YXRRSET.value(), 7);
+        assert_eq!(Rcode::NXRRSET.value(), 8);
+        assert_eq!(Rcode::NOTAUTH.value(), 9);
+        assert_eq!(Rcode::NOTZONE.value(), 10);
         assert_eq!(Rcode::SERVFAIL.value(), 2);
         assert_eq!(Rcode::NXDOMAIN.value(), 3);
         assert_eq!(Rcode::NOTIMP.value(), 4);
