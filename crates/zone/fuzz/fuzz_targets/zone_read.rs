@@ -6,7 +6,14 @@
 //!
 //! What this target holds the reader to:
 //!
-//! - It answers. Text is a zone or a refusal, and a refusal on a line names that line.
+//! - It answers. Text is a zone or a refusal, and a refusal on a line names that line and a file
+//!   that the input gave.
+//! - The text is up to four files. Each of the first three NUL bytes ends one, and the last file
+//!   holds the rest of the text, any NUL in it included. The first file is `records.zone`, and the
+//!   rest are the files of [`INCLUDED`], which an `$INCLUDE` line of the text can name. A text with
+//!   no NUL is one file, as every input was before the reader took includes
+//!   (`09-authoritative-zones/04-zone-files.md`). A refusal and a warning about a file that no
+//!   include reads each name a file that the input gave.
 //! - A zone that read holds no more records than the limit, and holds a SOA at its apex.
 //! - Every record the zone holds comes back from its owner and its type, record by record. The
 //!   expectation comes from [`Zone::holds`], which is the records themselves, rather than from a
@@ -30,7 +37,9 @@ use std::collections::{HashMap, HashSet};
 
 use dns_proto::{Name, RData, Record, RecordType, Rewrite};
 use libfuzzer_sys::fuzz_target;
-use zone::{Found, MAX_RECORDS, MAX_TEXT_BYTES, Served, Zone, ZoneError, ZoneId, Zones};
+use zone::{
+    Files, Found, MAX_RECORDS, MAX_TEXT_BYTES, Served, Zone, ZoneError, ZoneId, ZoneWarning, Zones,
+};
 
 /// How many names above an owner get looked up, across the whole file.
 ///
@@ -63,6 +72,24 @@ fn below(name: &Name<'_>) -> Option<Name<'static>> {
             true => Name::from_text(&format!("{label}.")),
             false => Name::from_text(&format!("{label}.{name}")),
         })
+}
+
+/// The names of the files after the first, in the order of the parts of the input. Short and fixed,
+/// so a seed and a mutation can name them in an `$INCLUDE` line.
+const INCLUDED: [&str; 3] = ["a.zone", "b.zone", "c.zone"];
+
+/// The files of a zone from the text of one input, and their names: the parts between the first
+/// three NUL bytes, the first as `records.zone` and the rest under the names of [`INCLUDED`].
+/// `tests/regressions.rs` splits an input the same way.
+fn files_of(text: &str) -> (Files<'_>, Vec<&'static str>) {
+    let mut parts = text.splitn(1 + INCLUDED.len(), '\0');
+    let mut files = Files::one(parts.next().unwrap_or_default());
+    let mut given = vec![Files::START];
+    for (name, part) in INCLUDED.iter().zip(parts) {
+        files.insert(name, part);
+        given.push(name);
+    }
+    (files, given)
 }
 
 /// What a zone holds, as text that keeps the case of every name: each record with its bytes, and
@@ -114,13 +141,19 @@ fuzz_target!(|data: &[u8]| {
     let text = String::from_utf8_lossy(text);
 
     let id = ZoneId::new("fuzzed").expect("an id this target writes");
-    let zone = match Zone::read(id, apex.clone(), &text) {
+    let (files, names) = files_of(&text);
+    let given = |file: &str| names.contains(&file);
+    let zone = match Zone::read_files(id, apex.clone(), &files) {
         Ok(zone) => zone,
         Err(error) => {
-            // A refusal about one line says which line. The rest are about the zone as a
-            // whole or about the set of zones, and there is no line to name.
-            if let ZoneError::Line { line, .. } = &error {
+            // A refusal about one line says which line, and the file of that line. The rest are
+            // about the zone as a whole or about the set of zones, and there is no line to name.
+            if let ZoneError::Line { line, file, .. } = &error {
                 assert!(*line > 0, "a refusal names line 0: {error}");
+                assert!(
+                    given(file),
+                    "a refusal names a file the input did not give: {error}"
+                );
             }
             // Every refusal reads as a sentence, and the formatting must not panic either.
             assert!(!error.to_string().is_empty());
@@ -134,6 +167,14 @@ fuzz_target!(|data: &[u8]| {
         zone.records()
     );
     assert_eq!(zone.apex(), &apex, "the zone moved its own apex");
+    for warning in zone.warnings() {
+        if let ZoneWarning::Unread { file, .. } = warning {
+            assert!(
+                given(file),
+                "a warning names a file the input did not give: {warning}"
+            );
+        }
+    }
 
     // The export is the text an operator takes to another server and back, so whatever reads must
     // read back from it, unchanged. An export past the text one zone reads is the one exception:
