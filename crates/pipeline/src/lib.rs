@@ -20,6 +20,7 @@ mod identity;
 pub mod rate;
 pub mod scoped;
 pub mod telemetry;
+mod update;
 
 use std::net::SocketAddr;
 use std::sync::{Arc, Mutex, PoisonError, Weak};
@@ -2660,6 +2661,39 @@ impl DnsService {
                 gate.close();
             }
             return response;
+        }
+
+        // An update goes its own way before the parse, which refuses the records of a deletion
+        // (`09-authoritative-zones/05-dynamic-updates.md`).
+        if update::is_update(query) {
+            let sender = ctx.client_ip();
+            let zones = &policy.settings.zones;
+            let (read, verdict) = match dns_proto::Update::parse(query) {
+                Ok(read) => {
+                    counter!(
+                        telemetry::QUERIES,
+                        "transport" => transport,
+                        "opcode" => Opcode::UPDATE.to_string(),
+                    )
+                    .increment(1);
+                    let verdict = update::judge(zones, &read, sender, ctx.transport);
+                    (Some(read), verdict)
+                }
+                Err(error) => {
+                    counter!(telemetry::MALFORMED, "transport" => transport).increment(1);
+                    (None, update::unread(zones, query, &error, sender))
+                }
+            };
+            let rcode = update::write(query, read.as_ref(), verdict, &ctx, out);
+            counter!(
+                telemetry::RESPONSES,
+                "transport" => transport,
+                "rcode" => rcode.to_string(),
+            )
+            .increment(1);
+            histogram!(telemetry::QUERY_DURATION, "transport" => transport)
+                .record(ctx.received_at.elapsed().as_secs_f64());
+            return Response::Answered;
         }
 
         // Decode. A packet we cannot read gets no reply at all.
@@ -19600,7 +19634,8 @@ mod tests {
     #[tokio::test]
     async fn an_unsupported_opcode_is_notimp() {
         let mut query = query_for(b"\x07example\x04test\x00", RecordType::A);
-        query[2] |= 0x28; // opcode 5, UPDATE
+        // Opcode 2, STATUS. Opcode 5 is an update, which goes its own way (`update.rs`).
+        query[2] |= 0x10;
 
         let (_, out) = answer(&query, Transport::Udp).await;
         assert_eq!(Message::parse(&out).unwrap().rcode(), Rcode::NOTIMP);
