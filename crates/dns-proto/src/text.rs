@@ -607,6 +607,17 @@ fn number_of(word: &Word) -> Result<u32, TextError> {
     text.parse::<u32>().map_err(|_| bad())
 }
 
+/// The units of a lifetime that [`seconds_of`] reads, each a lowercase letter and the seconds it
+/// stands for. Public because `manual/zones.md` names them, and a test of `zone` holds the page to
+/// this list.
+pub const LIFETIME_UNITS: [(u8, u64); 5] = [
+    (b'w', 604_800),
+    (b'd', 86_400),
+    (b'h', 3_600),
+    (b'm', 60),
+    (b's', 1),
+];
+
 /// A lifetime in seconds, as a master file writes it: a number of seconds, or numbers each with a
 /// unit, as BIND, Knot and Technitium write `1h30m` and `2d`
 /// (`09-authoritative-zones/04-zone-files.md`). No RFC defines the units. Each of `w`, `d`, `h`, `m`
@@ -614,13 +625,6 @@ fn number_of(word: &Word) -> Result<u32, TextError> {
 /// 5400. The last number carries its unit, so `1h30` is refused, as BIND refuses it. A total past
 /// `u32::MAX` is refused. A writer writes the seconds back.
 pub fn seconds_of(word: &Word) -> Result<u32, TextError> {
-    const UNITS: [(u8, u64); 5] = [
-        (b'w', 604_800),
-        (b'd', 86_400),
-        (b'h', 3_600),
-        (b'm', 60),
-        (b's', 1),
-    ];
     let text = plain(word)?;
     let bad = || TextError::BadLifetime {
         word: preview(text),
@@ -642,7 +646,7 @@ pub fn seconds_of(word: &Word) -> Result<u32, TextError> {
             return Err(bad());
         };
         let number: u64 = digits.parse().map_err(|_| bad())?;
-        let (_, seconds) = UNITS
+        let (_, seconds) = LIFETIME_UNITS
             .iter()
             .find(|(letter, _)| *letter == unit.to_ascii_lowercase())
             .ok_or_else(bad)?;

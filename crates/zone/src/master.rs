@@ -2454,6 +2454,85 @@ mod tests {
         );
     }
 
+    /// The manual page names every unit of a lifetime that the reader takes, in the order of the
+    /// list, and the example it gives reads as the number it says.
+    #[test]
+    fn the_manual_names_every_unit() {
+        let page = crate::manual::flowed();
+        let sentence = page
+            .split(". ")
+            .find(|part| part.starts_with("The letters"))
+            .expect("manual/zones.md has a sentence starting `The letters`");
+        let said: Vec<&str> = sentence.split('`').skip(1).step_by(2).collect();
+        let want: Vec<String> = text::LIFETIME_UNITS
+            .iter()
+            .map(|(letter, _)| char::from(*letter).to_string())
+            .collect();
+        assert_eq!(said, want, "the units of manual/zones.md");
+
+        // One place says what the example reads as, so a second, right one cannot hide a wrong one.
+        let example = Word::new("1h30m", false);
+        let seconds = text::seconds_of(&example).expect("the example of the page");
+        let claims: Vec<&str> = page.split("`1h30m` reads as ").skip(1).collect();
+        assert_eq!(
+            claims.len(),
+            1,
+            "manual/zones.md says what 1h30m reads as once"
+        );
+        let said: String = claims[0].chars().take_while(char::is_ascii_digit).collect();
+        assert_eq!(said, seconds.to_string(), "what 1h30m reads as");
+    }
+
+    /// The manual page states the rule of a name an `$INCLUDE` gives: a name that ends in `.zone`
+    /// and does not start with a dot, of letters, digits and the punctuation the sentence lists.
+    /// Each printable character is tried against [`Files::is_file_name`], so the page and the reader
+    /// cannot part.
+    #[test]
+    fn the_manual_names_the_rule_of_an_included_file() {
+        let page = crate::manual::flowed();
+        let sentence = page
+            .split(". ")
+            .find(|part| part.starts_with("The name ends in `.zone`"))
+            .expect("manual/zones.md has a sentence starting `The name ends in `.zone``");
+        let listed = sentence
+            .split("holds letters, digits,")
+            .nth(1)
+            .expect("the sentence lists what a name holds");
+        // Each span is one character, or a span such as `--` would read as a claim about `-`.
+        let said: Vec<char> = listed
+            .split('`')
+            .skip(1)
+            .step_by(2)
+            .map(|span| {
+                let mut characters = span.chars();
+                match (characters.next(), characters.next()) {
+                    (Some(character), None) => character,
+                    _ => panic!("manual/zones.md lists {span:?}, which is not one character"),
+                }
+            })
+            .collect();
+        for byte in 0x21_u8..0x7f {
+            let character = char::from(byte);
+            let named = character.is_ascii_alphanumeric() || said.contains(&character);
+            // In the middle of a name, and first, where the page refuses a dot alone.
+            for (name, held) in [
+                (format!("a{character}b.zone"), named),
+                (format!("{character}a.zone"), named && character != '.'),
+            ] {
+                assert_eq!(
+                    Files::is_file_name(&name),
+                    held,
+                    "manual/zones.md and the reader part on {name:?}"
+                );
+            }
+        }
+        assert!(sentence.contains("does not start with a dot"));
+        // The name ends in `.zone`, and in nothing after it.
+        for name in [".a.zone", "a.toml", "a.zone.bak", "a.zonex", "a.ZONE"] {
+            assert!(!Files::is_file_name(name), "{name}");
+        }
+    }
+
     /// The manual page names the two lengths one record answers to.
     ///
     /// Each phrase carries its subject, so the two numbers cannot swap places and still pass.
