@@ -55,7 +55,7 @@ pub(crate) const HELD: [RecordType; 22] = [
 /// The DNSSEC types that a signer makes from the records of a zone (RFC 4035 section 2). A zone
 /// file never holds them: a signed zone keeps them in a file it generates beside the source
 /// (ADR-066). DS stays in `HELD`, because it is the data of the parent at a cut.
-const SIGNED: [RecordType; 5] = [
+pub(crate) const SIGNED: [RecordType; 5] = [
     RecordType::RRSIG,
     RecordType::NSEC,
     RecordType::DNSKEY,
