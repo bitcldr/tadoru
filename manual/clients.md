@@ -275,8 +275,10 @@ A selector that cannot mean what it says is refused as well. A `/0` subnet is on
 that is what `default` already means. A link-local IPv6 address is another, and so is a subnet
 that holds the whole of `fe80::/10`, such as `fe00::/8`. An IPv4 address or subnet written as an
 IPv6 one is refused too, such as `::ffff:192.168.1.10`: a client of it arrives as an IPv4 address,
-and a rule of one family holds no address of the other. A client with no selector at all is
-refused, because no query can ever be it.
+and a rule of one family holds no address of the other. `::/96` and each subnet inside it, such
+as `::/120`, are refused for the same reason. A subnet that holds nothing but `::` and `::1`,
+such as `::/127`, is read. A client with no selector at all is refused, because no query can ever
+be it.
 
 Read the file before the server does:
 

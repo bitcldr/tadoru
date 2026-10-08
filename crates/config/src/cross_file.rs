@@ -700,32 +700,54 @@ mod tests {
 
     /// An IPv4 range written as an IPv6 one matches no client, because a rule of one family
     /// holds no address of the other. So every list of client rules refuses the spelling rather
-    /// than reading like a rule and matching nothing. Review found `bypass` taking it.
+    /// than reading like a rule and matching nothing. Review found `bypass` taking it, and later
+    /// every list taking `::/96` and the ranges inside it, whose address `::` means itself.
     #[test]
     fn a_client_rule_is_not_an_ipv4_range_written_as_an_ipv6_one() {
+        // Whether the refusal is the one of `::/96` and the ranges inside it, whose address `::`
+        // means itself, rather than the one of an address that embeds an IPv4 address.
+        let at_unspecified = |entry: &str| entry.starts_with("::0.") || entry == "::/120";
+        let range = "::/96 or a range inside it";
         // Both spellings: the mapped form, and the deprecated compatible one that review found
         // walking past the first version of the rule.
-        for entry in ["::ffff:192.168.1.0/120", "::192.168.1.0/120"] {
+        for entry in [
+            "::ffff:192.168.1.0/120",
+            "::192.168.1.0/120",
+            "::0.0.0.0/96",
+            "::/120",
+        ] {
             let text = format!("listen = [\"127.0.0.1:5300\"]\nallow_recursion = [\"{entry}\"]\n");
             let raw: crate::raw::Node = toml::from_str(&text).expect("valid TOML");
             let error = crate::node::Node::validate(raw, Path::new(crate::node::FILE))
                 .expect_err("that matches no client");
             assert_eq!(error.setting.as_deref(), Some("allow_recursion"), "{entry}");
             assert!(error.to_string().contains(entry), "{error}");
+            assert_eq!(
+                error.problem.contains(range),
+                at_unspecified(entry),
+                "{error}"
+            );
         }
 
-        // And the two addresses inside that space which mean themselves. `::1` is in the
-        // default list of this very setting.
-        let text = "listen = [\"127.0.0.1:5300\"]\nallow_recursion = [\"::1\", \"::/0\"]\n";
+        // And the entries inside that space which mean themselves: `::`, `::1` and the range of
+        // the two. `::1` is in the default list of this very setting.
+        let text = "listen = [\"127.0.0.1:5300\"]\nallow_recursion = [\"::\", \"::1\", \"::/127\", \"::/0\"]\n";
         let raw: crate::raw::Node = toml::from_str(text).expect("valid TOML");
         crate::node::Node::validate(raw, Path::new(crate::node::FILE))
             .expect("loopback and the whole of IPv6 are not IPv4 written as IPv6");
 
-        let raw: crate::raw::Blocking =
-            toml::from_str("bypass = [\"::ffff:192.168.1.10\"]\n").expect("valid TOML");
-        let error = crate::blocking::Blocking::validate(raw, Path::new(crate::blocking::FILE))
-            .expect_err("that matches no client");
-        assert_eq!(error.setting.as_deref(), Some("bypass"));
+        for entry in ["::ffff:192.168.1.10", "::0.0.0.0/96"] {
+            let raw: crate::raw::Blocking =
+                toml::from_str(&format!("bypass = [\"{entry}\"]\n")).expect("valid TOML");
+            let error = crate::blocking::Blocking::validate(raw, Path::new(crate::blocking::FILE))
+                .expect_err("that matches no client");
+            assert_eq!(error.setting.as_deref(), Some("bypass"), "{entry}");
+            assert_eq!(
+                error.problem.contains(range),
+                at_unspecified(entry),
+                "{error}"
+            );
+        }
 
         // A prefix of zero stays legal here, and ADR-032 is why: it is the durable way to stop
         // blocking for everybody. Review found the first version of this change refusing it.
@@ -738,13 +760,24 @@ mod tests {
             ("addresses", "addresses = [\"::ffff:192.168.1.10\"]"),
             ("arrived_on", "arrived_on = [\"::ffff:192.168.1.5\"]"),
             ("subnets", "subnets = [\"::ffff:192.168.1.0/120\"]"),
+            ("subnets", "subnets = [\"::/120\"]"),
         ] {
             let text = format!("[[client]]\nname = \"mapped\"\n{line}\n");
             let raw: crate::raw::Clients = toml::from_str(&text).expect("valid TOML");
             let error = crate::clients::validate(raw, Path::new(crate::clients::FILE))
                 .expect_err("that matches no client");
             assert_eq!(error.setting.as_deref(), Some(setting), "{line}");
+            assert_eq!(
+                error.problem.contains(range),
+                line.contains("::/120"),
+                "{error}"
+            );
         }
+        let raw: crate::raw::Clients =
+            toml::from_str("[[client]]\nname = \"loopback\"\nsubnets = [\"::/127\"]\n")
+                .expect("valid TOML");
+        crate::clients::validate(raw, Path::new(crate::clients::FILE))
+            .expect("::/127 holds :: and ::1, which mean themselves");
     }
 
     /// A destination is one address with a port, so neither list takes a wildcard or port zero.
