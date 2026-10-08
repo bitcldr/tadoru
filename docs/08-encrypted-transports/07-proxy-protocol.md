@@ -160,7 +160,7 @@ entry. It goes in `node.toml` because it names neighbours of this machine, as `e
 | --------------------- | ------- | -------------------------------------------------------------- |
 | `proxy_protocol_from` | `[]`    | Sources that must send a PROXY header, on every DNS listener    |
 
-The list goes through `client_ranges` and `check::not_a_mapped_client`, the same as every list of
+The list goes through `client_ranges` and `check::not_a_mapped_range`, the same as every list of
 client rules. It holds 64 entries at most. Entries that together hold every address of a family
 are refused, because they let every client on the internet choose its own address. A `/0` entry is
 the plain case, and `0.0.0.0/1` with `128.0.0.0/1` is the same list written another way. The list

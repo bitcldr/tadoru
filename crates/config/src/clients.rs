@@ -399,7 +399,7 @@ pub fn validate(raw: raw::Clients, file: &Path) -> Result<Checked, ConfigError> 
                 )
             })?;
             crate::check::refuse_a_link_local(net.address(), written, file, "subnets")?;
-            crate::check::not_a_mapped_client(file, "subnets", written, net.address())?;
+            crate::check::not_a_mapped_range(file, "subnets", written, net)?;
             if net.prefix() == 0 {
                 return Err(ConfigError::invalid(
                     file,

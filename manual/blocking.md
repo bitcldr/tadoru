@@ -582,10 +582,11 @@ itself.
 A wide prefix bypasses many clients rather than one. `0.0.0.0/0` bypasses every IPv4 client this
 server hears from, and `::/0` every IPv6 one. The pair stops blocking for everybody, and that is
 the durable way to do it. Two narrower ways exist: `blocking = false` on a group, and the timed
-disable over the API. `bypass` holds 64 entries at most. An IPv4 range written as an IPv6 one is refused as well,
-such as `::ffff:192.168.10.0/120`. A client of that network arrives as an IPv4 address, and the
-line matches nothing. `allow_recursion` and the client selectors refuse it for the same
-reason.
+disable over the API. `bypass` holds 64 entries at most. An IPv4 range written as an IPv6 one is
+refused as well, such as `::ffff:192.168.10.0/120`. A client of that network arrives as an IPv4
+address, and the line matches no IPv4 client. `::/96` and each range inside it, such as `::/120`,
+are refused for the same reason. A range that holds nothing but `::` and `::1`, such as `::/127`,
+is read. `allow_recursion` and the client selectors refuse both.
 
 A bypassed client's query is still logged. Its row carries no list and no rule, the same as a
 name nobody blocked.
