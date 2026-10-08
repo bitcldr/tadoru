@@ -2,7 +2,7 @@
 
 use std::net::IpAddr;
 
-use crate::ip_net::IpNet;
+use dns_proto::IpNet;
 
 /// The clients this server does work for.
 ///
@@ -14,8 +14,8 @@ use crate::ip_net::IpNet;
 /// A name in a local zone is not in this list's way. This server holds that data, so answering it
 /// costs nothing and hides nothing (`04-blocking-and-first-deploy/11-first-deploy-safety.md`).
 ///
-/// In `core` for the reason [`IpNet`] is: `config` checks a written list, `pipeline` asks whether a
-/// client is in it, and neither crate can depend on the other. It is a separate value from the
+/// In `core` because `config` checks a written list, `pipeline` asks whether a client is in it,
+/// and neither crate can depend on the other. It is a separate value from the
 /// subnets of the client table, and the two mean different things. The client table says who a
 /// client is, and this says what this server will do for them.
 #[derive(Debug, Clone, PartialEq, Eq)]

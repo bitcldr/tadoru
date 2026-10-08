@@ -1034,9 +1034,9 @@ impl Server {
                         ),
                     ));
                 }
-                let mut inside: Vec<tadoru_core::IpNet> = Vec::with_capacity(entries.len());
+                let mut inside: Vec<dns_proto::IpNet> = Vec::with_capacity(entries.len());
                 for entry in &entries {
-                    let range = tadoru_core::IpNet::parse(entry).ok_or_else(|| {
+                    let range = dns_proto::IpNet::parse(entry).ok_or_else(|| {
                         ConfigError::invalid(
                             file,
                             "rebind_inside",
@@ -1111,9 +1111,9 @@ impl Server {
                         ),
                     ));
                 }
-                let mut nat64: Vec<tadoru_core::IpNet> = Vec::with_capacity(entries.len());
+                let mut nat64: Vec<dns_proto::IpNet> = Vec::with_capacity(entries.len());
                 for entry in &entries {
-                    let range = tadoru_core::IpNet::parse(entry).ok_or_else(|| {
+                    let range = dns_proto::IpNet::parse(entry).ok_or_else(|| {
                         ConfigError::invalid(
                             file,
                             "rebind_nat64",
@@ -1148,7 +1148,7 @@ impl Server {
                     // it at another length is a prefix no translator uses. The local-use prefixes
                     // of RFC 8215 do not reach it, so this refuses none of those.
                     let well_known =
-                        tadoru_core::IpNet::parse(WELL_KNOWN_NAT64).ok_or_else(|| {
+                        dns_proto::IpNet::parse(WELL_KNOWN_NAT64).ok_or_else(|| {
                             ConfigError::invalid(
                                 file,
                                 "rebind_nat64",
@@ -1806,17 +1806,17 @@ const GLOBAL_UNICAST: &str = "2000::/3";
 /// Written as what is allowed. The other way round is a list of what IPv6 keeps for something else,
 /// and a range left off that list becomes a way to serve an address the rebinding check refuses,
 /// because the NAT64 rule is read first.
-fn nat64_space(range: &tadoru_core::IpNet) -> bool {
+fn nat64_space(range: &dns_proto::IpNet) -> bool {
     [WELL_KNOWN_NAT64, LOCAL_USE_NAT64, GLOBAL_UNICAST]
         .iter()
-        .filter_map(|text| tadoru_core::IpNet::parse(text))
+        .filter_map(|text| dns_proto::IpNet::parse(text))
         .any(|space| space.contains(range.address()) && space.prefix() <= range.prefix())
 }
 
 /// The octet an entry holds at bits 64 to 71, which RFC 6052 section 2.2 reserves.
 ///
 /// Only meaningful for a prefix that reaches those bits, which of the six lengths is 96 alone.
-fn reserved_octet_of(range: &tadoru_core::IpNet) -> u8 {
+fn reserved_octet_of(range: &dns_proto::IpNet) -> u8 {
     match range.address() {
         std::net::IpAddr::V4(_) => 0,
         std::net::IpAddr::V6(six) => six.octets()[8],
@@ -1827,7 +1827,7 @@ fn reserved_octet_of(range: &tadoru_core::IpNet) -> u8 {
 ///
 /// Two prefixes either nest or stay apart, so one holds the other's first address wherever they
 /// meet at all. That makes the test two containment questions rather than any arithmetic.
-fn overlapping(one: &tadoru_core::IpNet, other: &tadoru_core::IpNet) -> bool {
+fn overlapping(one: &dns_proto::IpNet, other: &dns_proto::IpNet) -> bool {
     one.contains(other.address()) || other.contains(one.address())
 }
 
@@ -1848,13 +1848,13 @@ const NAT64_PREFIX_LENGTHS: [u8; 6] = [32, 40, 48, 56, 64, 96];
 /// Two prefixes overlap where either one holds the other's first address, which is what this asks.
 /// Reading the entry's own address instead let `::fffe:0:0/95` through, and that range holds every
 /// mapped IPv4 address. Review found it.
-fn embeds_ipv4(range: &tadoru_core::IpNet) -> bool {
+fn embeds_ipv4(range: &dns_proto::IpNet) -> bool {
     if matches!(range.address(), std::net::IpAddr::V4(_)) {
         return false;
     }
     ["::ffff:0:0/96", "::/96"]
         .iter()
-        .filter_map(|text| tadoru_core::IpNet::parse(text))
+        .filter_map(|text| dns_proto::IpNet::parse(text))
         .any(|space| space.contains(range.address()) || range.contains(space.address()))
 }
 

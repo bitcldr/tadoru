@@ -6,6 +6,9 @@
 //! - Never panics on network input; every entry point is fuzzed.
 //! - Unknown record types round-trip losslessly (RFC 3597).
 //!
+//! Beside the wire format it holds [`IpNet`], an address or a range of them, which `zone` needs and
+//! `zone` reaches nothing but this crate (ADR-073).
+//!
 //! Implementation follows docs/01-wire-format-and-transports/ in file order.
 
 mod base64;
@@ -21,6 +24,7 @@ mod error;
 mod flags;
 mod freshness;
 mod header;
+pub mod ip_net;
 mod message;
 mod name;
 mod nsec;
@@ -46,6 +50,7 @@ pub use error::{ProtoError, Section};
 pub use flags::{Flags, MessageKind};
 pub use freshness::freshness;
 pub use header::Header;
+pub use ip_net::IpNet;
 pub use message::{Kept, MAX_MESSAGE_LEN, Message, Padded, Refusal, Written};
 pub use name::{Labels, Name, Rewrite};
 pub use nsec::{HashedName, Nsec, Nsec3, Nsec3Hash, Nsec3Param, TypeBitmap};

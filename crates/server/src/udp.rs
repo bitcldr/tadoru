@@ -725,7 +725,7 @@ mod tests {
                 service.reload(
                     1,
                     pipeline::Settings {
-                        proxy_protocol_from: vec![tadoru_core::IpNet::parse("127.0.0.1").unwrap()],
+                        proxy_protocol_from: vec![dns_proto::IpNet::parse("127.0.0.1").unwrap()],
                         ..running
                     },
                 );

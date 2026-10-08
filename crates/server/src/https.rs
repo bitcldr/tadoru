@@ -75,7 +75,7 @@ const ALT_SVC_AGE: u32 = 86_400;
 pub struct Http {
     pub(crate) path: String,
     pub(crate) client_header: HeaderName,
-    trust: Vec<tadoru_core::IpNet>,
+    trust: Vec<dns_proto::IpNet>,
     /// The addresses of `http3_listen`, which an Alt-Svc header names to a client of HTTP/1.1 or
     /// HTTP/2 (RFC 7838).
     http3: Vec<SocketAddr>,
@@ -89,7 +89,7 @@ impl Http {
     pub fn new(
         path: String,
         client_header: &str,
-        trust: Vec<tadoru_core::IpNet>,
+        trust: Vec<dns_proto::IpNet>,
     ) -> Result<Self, InvalidHeaderName> {
         Ok(Self {
             path,
@@ -1044,7 +1044,7 @@ mod tests {
 
     /// `service` with `trust` in its policy as well, as the binary builds both from one revision.
     /// `handle` checks every HTTP claim against the policy (`07-proxy-protocol.md`).
-    fn trusting(service: DnsService, trust: &[tadoru_core::IpNet]) -> DnsService {
+    fn trusting(service: DnsService, trust: &[dns_proto::IpNet]) -> DnsService {
         let running = service.settings();
         service.reload(
             1,
@@ -1068,9 +1068,9 @@ mod tests {
         let certificate: Live = Arc::new(arc_swap::ArcSwapOption::from_pointee(
             server_config(certified()).unwrap(),
         ));
-        let trust: Vec<tadoru_core::IpNet> = trust
+        let trust: Vec<dns_proto::IpNet> = trust
             .iter()
-            .map(|text| tadoru_core::IpNet::parse(text).unwrap())
+            .map(|text| dns_proto::IpNet::parse(text).unwrap())
             .collect();
         let service = trusting(service, &trust);
         let http = Arc::new(ArcSwap::from_pointee(
@@ -1094,7 +1094,7 @@ mod tests {
         let http = Http::new(
             String::from("/dns-query"),
             "X-Forwarded-For",
-            vec![tadoru_core::IpNet::parse("192.0.2.1").unwrap()],
+            vec![dns_proto::IpNet::parse("192.0.2.1").unwrap()],
         )
         .unwrap();
         assert!(http.trusts("192.0.2.1".parse().unwrap()));
@@ -1673,9 +1673,9 @@ mod tests {
         Arc<tokio::sync::Semaphore>,
         tokio::task::JoinHandle<()>,
     ) {
-        let trust: Vec<tadoru_core::IpNet> = trust
+        let trust: Vec<dns_proto::IpNet> = trust
             .iter()
-            .map(|text| tadoru_core::IpNet::parse(text).unwrap())
+            .map(|text| dns_proto::IpNet::parse(text).unwrap())
             .collect();
         let service = trusting(service, &trust);
         let peer = Peer {
@@ -1813,7 +1813,7 @@ mod tests {
             let service = service();
             let client = serve_trusting(service.clone(), &[], false);
             let trusted = reset_after(client, &service, extra, |settings| {
-                settings.http_trust = vec![tadoru_core::IpNet::parse("127.0.0.1").unwrap()];
+                settings.http_trust = vec![dns_proto::IpNet::parse("127.0.0.1").unwrap()];
             })
             .await;
             assert!(trusted, "the request was answered, header {extra:?}");
@@ -1849,7 +1849,7 @@ mod tests {
         let service = service();
         let (client, http) = serve_trusting(service.clone(), &[], true);
         revise(&service, &http, |settings| {
-            settings.proxy_protocol_from = vec![tadoru_core::IpNet::parse("127.0.0.1").unwrap()];
+            settings.proxy_protocol_from = vec![dns_proto::IpNet::parse("127.0.0.1").unwrap()];
             settings.http_client_header = Box::from("x-FORWARDED-for");
         });
         let mut peer = RawPeer::open(client).await;
@@ -1862,7 +1862,7 @@ mod tests {
             "before the revision"
         );
         let after = paused_then(&mut peer, 3, &service, &http, &named, |settings| {
-            settings.proxy_protocol_from = vec![tadoru_core::IpNet::parse("127.0.0.0/8").unwrap()];
+            settings.proxy_protocol_from = vec![dns_proto::IpNet::parse("127.0.0.0/8").unwrap()];
         })
         .await;
         assert_eq!(after, Got::Answered, "after the revision");
@@ -1937,7 +1937,7 @@ mod tests {
         assert_eq!(refused, Got::Refused);
         tokio::time::sleep_until(start + Duration::from_secs(5)).await;
         revise(&service, &http, |settings| {
-            settings.http_trust = vec![tadoru_core::IpNet::parse("127.0.0.1").unwrap()];
+            settings.http_trust = vec![dns_proto::IpNet::parse("127.0.0.1").unwrap()];
         });
         let (_, ended) = peer.rest().await;
         task.await.unwrap();
@@ -2146,9 +2146,9 @@ mod tests {
     fn plain_listening(service: DnsService, trust: &[&str]) -> SocketAddr {
         let bound = bind("127.0.0.1:0".parse().unwrap()).unwrap();
         let address = bound.address();
-        let trust: Vec<tadoru_core::IpNet> = trust
+        let trust: Vec<dns_proto::IpNet> = trust
             .iter()
-            .map(|text| tadoru_core::IpNet::parse(text).unwrap())
+            .map(|text| dns_proto::IpNet::parse(text).unwrap())
             .collect();
         let service = trusting(service, &trust);
         let http = Arc::new(ArcSwap::from_pointee(
@@ -2589,7 +2589,7 @@ mod tests {
             "https",
         );
         let trust = match proxy_only {
-            true => vec![tadoru_core::IpNet::parse("127.0.0.1").unwrap()],
+            true => vec![dns_proto::IpNet::parse("127.0.0.1").unwrap()],
             false => Vec::new(),
         };
         let service = trusting(service, &trust);
@@ -2667,7 +2667,7 @@ mod tests {
             service.reload(
                 1,
                 pipeline::Settings {
-                    proxy_protocol_from: vec![tadoru_core::IpNet::parse("127.0.0.1").unwrap()],
+                    proxy_protocol_from: vec![dns_proto::IpNet::parse("127.0.0.1").unwrap()],
                     ..running
                 },
             );
@@ -2837,7 +2837,7 @@ mod tests {
                 let reset = reset_after((client, http), &service, extra, |settings| {
                     settings
                         .http_trust
-                        .push(tadoru_core::IpNet::parse("198.51.100.7").unwrap());
+                        .push(dns_proto::IpNet::parse("198.51.100.7").unwrap());
                 })
                 .await;
                 assert!(reset, "the request was answered, header {extra:?}");

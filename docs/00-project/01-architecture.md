@@ -12,7 +12,7 @@ carry.
 ```
 tadoru/
 ├── crates/
-│   ├── dns-proto/    # DNS wire format: parse/serialize, record types, EDNS. No IO. Fuzzable.
+│   ├── dns-proto/    # DNS wire format: parse/serialize, record types, EDNS, and IpNet. No IO. Fuzzable.
 │   ├── dhcp-proto/   # DHCP/BOOTP wire format and options. No IO. Fuzzable.
 │   ├── core/         # Shared domain types: cache keys, query context, config snapshot types.
 │   ├── cache/        # L1 in-memory cache (concrete, sync) + optional async L2 trait.
@@ -47,7 +47,8 @@ Dependency rules that prevent cycles (from external review):
   or a database. `config` reads the two files of a zone and compiles them while it checks a
   generation. The query path then holds zones that already parsed
   (`04-blocking-and-first-deploy/10-local-zone-lite.md`). It depends on `dns-proto` alone,
-  for the record types and for reading a name written as text.
+  for the record types, for reading a name written as text, and for `IpNet`, which the update
+  policy of a zone names (ADR-073).
 - `pipeline` depends on `zone`, which is the `blocklist` rule again: the pure engine is what the
   query path can name. The zones arrive compiled, so a lookup there is a map read. `zone` never
   depends on `pipeline`.
@@ -59,9 +60,10 @@ Dependency rules that prevent cycles (from external review):
   binary crate, not by depending on `zone`.
 - The request pipeline lives in its own crate; `server` only adapts bytes from a
   transport into calls on the pipeline.
-- `server` depends on `tadoru-core` for the ranges of `http_trust`, the proxies whose client
-  header a DNS over HTTPS listener believes (`08-encrypted-transports/02-doh.md`). `core` is the
-  pure crate under the pipeline, so this adds no edge the pipeline does not already have.
+- `server` reads the ranges of `http_trust`, the proxies whose client header a DNS over HTTPS
+  listener believes (`08-encrypted-transports/02-doh.md`), as `dns_proto::IpNet` (ADR-073). It
+  depends on `tadoru-core` for `Transport`, and `core` is the pure crate under the pipeline, so
+  this adds no edge the pipeline does not already have.
 - `config` and `state` are separate crates because they are separate technologies with
   separate failure modes (ADR-012). Neither exposes a universal storage trait; both
   offer concrete types whose public APIs speak domain types only (ADR-006, ADR-011).

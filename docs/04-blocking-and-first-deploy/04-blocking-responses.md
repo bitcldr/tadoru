@@ -389,15 +389,15 @@ server already promises.
       string names it `blocklist::telemetry::OWN_ENTRIES` in place of one, the same word the
       blocking counter already uses for the same case.
 - [x] `bypass`, by address and by subnet, and a log row with no block columns for a bypassed
-      client. `IpNet` lives in `core`, the same reason `Blocked` does. `config` settles one
-      where the file is read, and `pipeline` asks whether a client's address falls inside one,
+      client. `IpNet` lived in `core`, the same reason `Blocked` does, and moved to `dns-proto`
+      with ADR-073. `config` settles one where the file is read, and `pipeline` asks whether a client's address falls inside one,
       on every query. `05-client-identity.md` already names this shape `IpNet` and needs it
       canonical. `parse` refuses an address that holds a bit outside its own prefix, rather
       than rounding it down. `policy` below is what lets the row say `bypassed` rather than
       empty.
 - [x] The disable switch: `Switch` in an `ArcSwap`, lazy expiry, `tadoru blocking disable
     [duration]`, `enable` and `status`. A timed disable is bounded to 24 hours and an untimed
-      one is not. `Switch` lives in `core`, the same reason `Blocked` and `IpNet` do. `pipeline`
+      one is not. `Switch` lives in `core`, the same reason `Blocked` does. `pipeline`
       reads it on every query and `api` writes it, and one crate must not depend on the other.
       The command line has no offline form of any of the three. The switch is memory a running
       server holds, with no file behind it, so a stopped server has nothing to reach.

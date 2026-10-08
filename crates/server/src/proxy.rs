@@ -335,9 +335,9 @@ fn v2_addresses<const N: usize>(rest: &[u8]) -> Result<Header, Refusal> {
 /// deprecated compatible form, `::192.0.2.1`, is in a space that no rule names, because the
 /// configuration refuses both IPv6 spellings of an IPv4 address. `::` and `::1` mean themselves.
 fn proxied(source: SocketAddr, destination: SocketAddr) -> Result<Header, Refusal> {
-    // The source is unmapped already, so only the compatible form is left. The rule is `core`'s,
+    // The source is unmapped already, so only the compatible form is left. The rule is `dns-proto`'s,
     // which the HTTP header reads too.
-    if tadoru_core::ip_net::embeds_ipv4_address(source.ip()) {
+    if dns_proto::ip_net::embeds_ipv4_address(source.ip()) {
         return Err(Refusal::Unsupported(
             "a source in the IPv4-compatible IPv6 form",
         ));

@@ -425,8 +425,8 @@ unrelated IPv4 networks in one IPv6 prefix.
 
 `IpAddr::to_canonical` converts the mapped form only. A compatible address then enters a space
 that no client rule can name, because `check::not_a_mapped_client` refuses both forms. So the
-predicate of that check moves to `core` as `ip_net::embeds_ipv4_address`, and the setter and
-the check read the one rule. A PROXY header with a compatible source is `unsupported`, and the
+predicate of that check moves to `core` as `ip_net::embeds_ipv4_address`, in `dns-proto` since
+ADR-073, and the setter and the check read the one rule. A PROXY header with a compatible source is `unsupported`, and the
 connection closes. An HTTP header with one is not one address, so it gets 400.
 `client` stays the peer that the socket saw, so `Observed` stays what this server observed
 (ADR-033).
@@ -626,7 +626,7 @@ judged as itself.
       client as `192.0.2.1` and as `::ffff:192.0.2.1`, over DoH and over TCP. Each form gets the
       same client, access rule and rate key, and the same `client_ip`, which both holds of a
       failed walk read. The listener tasks send both forms through each header.
-- [x] `ip_net::embeds_ipv4_address` in `core`, read by the setter and by
+- [x] `ip_net::embeds_ipv4_address` in `core` (in `dns-proto` since ADR-073), read by the setter and by
       `check::not_a_mapped_client`, the PROXY reader and the reader of the HTTP header. Tests
       send `::192.0.2.1` through each header: the PROXY
       connection closes as `unsupported`, and the HTTP request gets 400. A native IPv6 client,

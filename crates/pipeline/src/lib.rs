@@ -176,7 +176,7 @@ impl QueryContext {
     #[must_use]
     pub fn with_client_address(mut self, address: std::net::IpAddr) -> Option<Self> {
         let address = address.to_canonical();
-        if tadoru_core::ip_net::embeds_ipv4_address(address) {
+        if dns_proto::ip_net::embeds_ipv4_address(address) {
             return None;
         }
         self.client_address = Some(address);
@@ -190,7 +190,7 @@ impl QueryContext {
     pub fn claimed_address(&self) -> Option<std::net::IpAddr> {
         self.client_address
             .map(|address| address.to_canonical())
-            .filter(|address| !tadoru_core::ip_net::embeds_ipv4_address(*address))
+            .filter(|address| !dns_proto::ip_net::embeds_ipv4_address(*address))
     }
 
     /// The address this query is answered for: the client a trusted proxy named, or the sender.
@@ -467,11 +467,11 @@ pub struct Settings {
     /// The load balancers that must send a PROXY protocol header, from `proxy_protocol_from` in
     /// `node.toml` (`08-encrypted-transports/07-proxy-protocol.md`). A transport reads it through
     /// [`DnsService::expects_proxy_header`], for each connection and for each datagram.
-    pub proxy_protocol_from: Vec<tadoru_core::IpNet>,
+    pub proxy_protocol_from: Vec<dns_proto::IpNet>,
     /// The reverse proxies whose HTTP client header names the client, from `http_trust` in
     /// `node.toml` (`08-encrypted-transports/02-doh.md`). `handle` checks the claim of each DoH
     /// request against it, beside the list the transport read.
-    pub http_trust: Vec<tadoru_core::IpNet>,
+    pub http_trust: Vec<dns_proto::IpNet>,
     /// The name of that header, `http_client_header`, compared without case.
     pub http_client_header: Box<str>,
     /// The SVCB records this node answers for `_dns.resolver.arpa`, or `None` where it advertises
@@ -660,7 +660,7 @@ pub struct Blocking {
     /// Whether a TXT question about a blocked name answers with the list and the rule.
     pub report: bool,
     /// A client address or subnet no rule ever blocks.
-    pub bypass: Vec<tadoru_core::IpNet>,
+    pub bypass: Vec<dns_proto::IpNet>,
     /// The operator's own block and allow entries, which beat every list.
     ///
     /// The baseline tier: it applies to every group that tests anything, and a group's own
@@ -2720,7 +2720,7 @@ impl DnsService {
         // The option cleared every bit past its source when it was read, so its network is
         // always one `IpNet` takes.
         if let Subnet::Honoured(option) = subnet
-            && let Some(net) = tadoru_core::IpNet::new(option.address(), option.source())
+            && let Some(net) = dns_proto::IpNet::new(option.address(), option.source())
         {
             delegated = delegated.with_client_subnet(net);
         }
@@ -3897,7 +3897,7 @@ impl DnsService {
             }
         }
         let listed =
-            |ranges: &[tadoru_core::IpNet]| ranges.iter().any(|range| range.contains(client));
+            |ranges: &[dns_proto::IpNet]| ranges.iter().any(|range| range.contains(client));
         if listed(&settings.proxy_protocol_from) {
             return None;
         }
@@ -8480,7 +8480,7 @@ mod tests {
             ["0.0.0.0/0", "::/0"]
                 .iter()
                 .map(|text| {
-                    tadoru_core::IpNet::parse(text).unwrap_or_else(|| panic!("{text} is a range"))
+                    dns_proto::IpNet::parse(text).unwrap_or_else(|| panic!("{text} is a range"))
                 })
                 .collect(),
         )
@@ -8733,7 +8733,7 @@ mod tests {
             2,
             Settings {
                 rates: tadoru_core::RateLimits::off().with_connections(1),
-                proxy_protocol_from: vec![tadoru_core::IpNet::parse("192.0.2.10").unwrap()],
+                proxy_protocol_from: vec![dns_proto::IpNet::parse("192.0.2.10").unwrap()],
                 ..settings()
             },
         );
@@ -8764,7 +8764,7 @@ mod tests {
         service.reload(
             2,
             Settings {
-                proxy_protocol_from: vec![tadoru_core::IpNet::parse("192.0.2.0/28").unwrap()],
+                proxy_protocol_from: vec![dns_proto::IpNet::parse("192.0.2.0/28").unwrap()],
                 ..settings()
             },
         );
@@ -9777,7 +9777,7 @@ mod tests {
                 ],
                 inside
                     .iter()
-                    .map(|prefix| tadoru_core::IpNet::parse(prefix).expect("a prefix"))
+                    .map(|prefix| dns_proto::IpNet::parse(prefix).expect("a prefix"))
                     .collect(),
                 Vec::new(),
             )
@@ -9830,7 +9830,7 @@ mod tests {
                             Name::from_text("OTHER.example.net").expect("a name"),
                             Name::from_text("lb.example.net").expect("a name"),
                         ],
-                        vec![tadoru_core::IpNet::parse("198.51.100.0/24").expect("a prefix")],
+                        vec![dns_proto::IpNet::parse("198.51.100.0/24").expect("a prefix")],
                         Vec::new(),
                     ),
                     ..service.settings()
@@ -9886,7 +9886,7 @@ mod tests {
                     rebinding: tadoru_core::Rebinding::new(
                         true,
                         Vec::new(),
-                        vec![tadoru_core::IpNet::parse("198.51.100.0/24").expect("a prefix")],
+                        vec![dns_proto::IpNet::parse("198.51.100.0/24").expect("a prefix")],
                         Vec::new(),
                     ),
                     ..service.settings()
@@ -11288,7 +11288,7 @@ mod tests {
                     report: true,
                     bypass: bypass
                         .iter()
-                        .map(|text| tadoru_core::IpNet::parse(text).expect("a valid fixture"))
+                        .map(|text| dns_proto::IpNet::parse(text).expect("a valid fixture"))
                         .collect(),
                     entries: Arc::new(entries),
                 },
@@ -12197,7 +12197,7 @@ mod tests {
             ranges
                 .iter()
                 .map(|text| {
-                    tadoru_core::IpNet::parse(text).unwrap_or_else(|| panic!("{text} is a range"))
+                    dns_proto::IpNet::parse(text).unwrap_or_else(|| panic!("{text} is a range"))
                 })
                 .collect(),
         )
@@ -12685,7 +12685,7 @@ mod tests {
         service.reload(
             3,
             Settings {
-                http_trust: vec![tadoru_core::IpNet::parse("192.0.2.1").unwrap()],
+                http_trust: vec![dns_proto::IpNet::parse("192.0.2.1").unwrap()],
                 ..settings_of(&service)
             },
         );
@@ -12704,7 +12704,7 @@ mod tests {
             4,
             Settings {
                 http_trust: Vec::new(),
-                proxy_protocol_from: vec![tadoru_core::IpNet::parse("192.0.2.0/24").unwrap()],
+                proxy_protocol_from: vec![dns_proto::IpNet::parse("192.0.2.0/24").unwrap()],
                 ..settings_of(&service)
             },
         );
@@ -14002,7 +14002,7 @@ mod tests {
             2,
             Settings {
                 blocking: Blocking {
-                    bypass: vec![tadoru_core::IpNet::parse("192.0.2.10/32").expect("a subnet")],
+                    bypass: vec![dns_proto::IpNet::parse("192.0.2.10/32").expect("a subnet")],
                     ..running.blocking.clone()
                 },
                 groups: Arc::new(groups),
@@ -16957,7 +16957,7 @@ mod tests {
             RecordType::A,
             Class::IN,
             policy.cache_generation,
-            tadoru_core::IpNet::parse("198.51.100.0/24").unwrap(),
+            dns_proto::IpNet::parse("198.51.100.0/24").unwrap(),
             scoped::Match::Inside,
             vec![addresses],
             undecided,
@@ -18228,7 +18228,7 @@ mod tests {
             subnets: tadoru_core::SubnetPolicy::new(
                 bits,
                 true,
-                vec![tadoru_core::IpNet::parse(trust).expect("a range")],
+                vec![dns_proto::IpNet::parse(trust).expect("a range")],
             ),
             ..settings_of(&service)
         };
@@ -21331,7 +21331,7 @@ mod tests {
         let house = tadoru_core::Rebinding::new(
             true,
             Vec::new(),
-            vec![tadoru_core::IpNet::parse(DELEGATED).expect("a prefix this test wrote")],
+            vec![dns_proto::IpNet::parse(DELEGATED).expect("a prefix this test wrote")],
             Vec::new(),
         );
 
@@ -21386,7 +21386,7 @@ mod tests {
                 true,
                 Vec::new(),
                 Vec::new(),
-                vec![tadoru_core::IpNet::parse("64:ff9b::/96").expect("a prefix")],
+                vec![dns_proto::IpNet::parse("64:ff9b::/96").expect("a prefix")],
             )
         };
         let query = query_for(&wire_of("tracker.example.com"), RecordType::AAAA);
@@ -21468,7 +21468,7 @@ mod tests {
                     true,
                     Vec::new(),
                     vec![
-                        tadoru_core::IpNet::parse("2001:db8:1234::/56")
+                        dns_proto::IpNet::parse("2001:db8:1234::/56")
                             .expect("a prefix this test wrote"),
                     ],
                     Vec::new(),
@@ -21523,7 +21523,7 @@ mod tests {
                     Vec::new(),
                     Vec::new(),
                     vec![
-                        tadoru_core::IpNet::parse("2001:db8:122::/48")
+                        dns_proto::IpNet::parse("2001:db8:122::/48")
                             .expect("a prefix this test wrote"),
                     ],
                 ),
@@ -22559,8 +22559,8 @@ mod tests {
                 .expect("a client address")
         }
 
-        fn one(text: &str) -> tadoru_core::IpNet {
-            tadoru_core::IpNet::parse(text).expect("a range")
+        fn one(text: &str) -> dns_proto::IpNet {
+            dns_proto::IpNet::parse(text).expect("a range")
         }
 
         /// `service` with the encrypted list open, so a reader past the access list sees both
@@ -22758,8 +22758,8 @@ mod tests {
 
         const BALANCER: &str = "203.0.113.1";
 
-        fn trust(text: &str) -> Vec<tadoru_core::IpNet> {
-            vec![tadoru_core::IpNet::parse(text).expect("a range")]
+        fn trust(text: &str) -> Vec<dns_proto::IpNet> {
+            vec![dns_proto::IpNet::parse(text).expect("a range")]
         }
 
         fn claim(sender: &str, header: Option<&str>) -> Option<HttpClaim> {
@@ -22923,8 +22923,8 @@ mod tests {
                 .expect("a client address")
         }
 
-        fn one(text: &str) -> tadoru_core::IpNet {
-            tadoru_core::IpNet::parse(text).expect("a range")
+        fn one(text: &str) -> dns_proto::IpNet {
+            dns_proto::IpNet::parse(text).expect("a range")
         }
 
         fn named(text: &str) -> Vec<u8> {
@@ -23265,7 +23265,7 @@ mod tests {
                 subnets: tadoru_core::SubnetPolicy::new(
                     None,
                     true,
-                    vec![tadoru_core::IpNet::parse(sender).expect("a range")],
+                    vec![dns_proto::IpNet::parse(sender).expect("a range")],
                 ),
                 ..zoned_settings()
             })
@@ -23484,7 +23484,7 @@ mod tests {
             let service = DnsService::new().built_with(Settings {
                 rates: tadoru_core::RateLimits::new(
                     2,
-                    vec![tadoru_core::IpNet::parse("192.0.2.0/24").expect("a range")],
+                    vec![dns_proto::IpNet::parse("192.0.2.0/24").expect("a range")],
                 ),
                 ..zoned_settings()
             });
@@ -23961,7 +23961,7 @@ mod tests {
             let service = recursing(root);
             let running = settings_of(&service);
             let allowed = match open {
-                true => vec![tadoru_core::IpNet::parse("192.0.2.10/32").expect("a range")],
+                true => vec![dns_proto::IpNet::parse("192.0.2.10/32").expect("a range")],
                 false => Vec::new(),
             };
             service.reload(
@@ -23989,7 +23989,7 @@ mod tests {
                 Settings {
                     recursion: tadoru_core::Recursion::of(Vec::new()),
                     encrypted_recursion: tadoru_core::Recursion::of(vec![
-                        tadoru_core::IpNet::parse("192.0.2.10/32").expect("a range"),
+                        dns_proto::IpNet::parse("192.0.2.10/32").expect("a range"),
                     ]),
                     ..running
                 },
@@ -24526,7 +24526,7 @@ mod tests {
                     subnets: tadoru_core::SubnetPolicy::new(
                         Some(tadoru_core::SendBits { v4: 24, v6: 56 }),
                         true,
-                        vec![tadoru_core::IpNet::parse(trusted).expect("a range")],
+                        vec![dns_proto::IpNet::parse(trusted).expect("a range")],
                     ),
                     prefetch,
                     ..settings()
@@ -26154,7 +26154,7 @@ mod tests {
                 RecordType::A,
                 Class::IN,
                 service.cache_generation(),
-                tadoru_core::IpNet::parse("198.51.100.0/24").unwrap(),
+                dns_proto::IpNet::parse("198.51.100.0/24").unwrap(),
                 scoped::Match::Inside,
                 vec![addresses_at(text)],
                 tadoru_core::Validation::Unchecked,
