@@ -176,6 +176,67 @@ impl<'a> Update<'a> {
     pub fn edns(&self) -> Option<&Edns<'a>> {
         self.edns.as_ref()
     }
+
+    /// The same update, owning every name and every record, so it outlives the packet. The query
+    /// path reads an update, and the command applier applies it after the packet is gone
+    /// (`09-authoritative-zones/05-dynamic-updates.md`).
+    pub fn into_owned(self) -> Update<'static> {
+        Update {
+            id: self.id,
+            flags: self.flags,
+            zone: self.zone.into_owned(),
+            prerequisites: self
+                .prerequisites
+                .into_iter()
+                .map(Prerequisite::into_owned)
+                .collect(),
+            updates: self
+                .updates
+                .into_iter()
+                .map(UpdateRecord::into_owned)
+                .collect(),
+            additionals: self
+                .additionals
+                .into_iter()
+                .map(Record::into_owned)
+                .collect(),
+            edns: self.edns.map(Edns::into_owned),
+        }
+    }
+}
+
+impl Prerequisite<'_> {
+    /// The same condition, owning its name and its record.
+    pub fn into_owned(self) -> Prerequisite<'static> {
+        match self {
+            Self::InUse(name) => Prerequisite::InUse(name.into_owned()),
+            Self::Exists { name, rtype } => Prerequisite::Exists {
+                name: name.into_owned(),
+                rtype,
+            },
+            Self::NotInUse(name) => Prerequisite::NotInUse(name.into_owned()),
+            Self::Absent { name, rtype } => Prerequisite::Absent {
+                name: name.into_owned(),
+                rtype,
+            },
+            Self::Holds(record) => Prerequisite::Holds(record.into_owned()),
+        }
+    }
+}
+
+impl UpdateRecord<'_> {
+    /// The same change, owning its name and its record.
+    pub fn into_owned(self) -> UpdateRecord<'static> {
+        match self {
+            Self::Add(record) => UpdateRecord::Add(record.into_owned()),
+            Self::DeleteName(name) => UpdateRecord::DeleteName(name.into_owned()),
+            Self::DeleteSet { name, rtype } => UpdateRecord::DeleteSet {
+                name: name.into_owned(),
+                rtype,
+            },
+            Self::DeleteRecord(record) => UpdateRecord::DeleteRecord(record.into_owned()),
+        }
+    }
 }
 
 /// The fields of one record of the prerequisite or the update section, before its class says what
@@ -499,6 +560,32 @@ mod tests {
             panic!("one record to delete: {:?}", read.updates()[2]);
         };
         assert_eq!(gone.rdata, RData::A(Ipv4Addr::new(192, 0, 2, 5)));
+    }
+
+    /// An owned update equals the update it came from, every kind of condition and change with
+    /// it, and outlives its packet.
+    #[test]
+    fn an_owned_update_is_the_same_update() {
+        let bytes = || {
+            let mut after = record(LAPTOP, 255, 255, 0, b"");
+            after.extend(record(LAPTOP, 1, 255, 0, b""));
+            after.extend(record(LAPTOP, 255, 254, 0, b""));
+            after.extend(record(LAPTOP, 1, 254, 0, b""));
+            after.extend(record(LAPTOP, 1, 1, 0, &[192, 0, 2, 5]));
+            after.extend(record(LAPTOP, 255, 255, 0, b""));
+            after.extend(record(LAPTOP, 1, 255, 0, b""));
+            after.extend(record(LAPTOP, 1, 254, 0, &[192, 0, 2, 5]));
+            after.extend(record(LAPTOP, 1, 1, 300, &[192, 0, 2, 6]));
+            after.extend([0x00, 0x00, 0x29, 0x04, 0xd0, 0, 0, 0, 0, 0, 0]);
+            update([1, 5, 4, 1], &after)
+        };
+        let first = bytes();
+        let owned = Update::parse(&first).unwrap().into_owned();
+        drop(first);
+        let second = bytes();
+        assert_eq!(owned, Update::parse(&second).unwrap());
+        assert_eq!((owned.prerequisites().len(), owned.updates().len()), (5, 4));
+        assert!(owned.edns().is_some());
     }
 
     /// Every format rule of RFC 2136 that this reader holds is refused with its own error.

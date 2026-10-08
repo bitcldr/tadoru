@@ -18,6 +18,7 @@ mod snapshots;
 mod socket;
 mod tlsa;
 mod trust_store;
+mod updates;
 
 use std::collections::HashSet;
 use std::net::SocketAddr;
@@ -560,10 +561,14 @@ fn start(args: &Args) -> Result<(), Box<dyn std::error::Error>> {
     // Whether blocking is on, read by every query and written by `/api/blocking/state`. On by
     // default, and a restart always starts here (`04-blocking-responses.md`).
     let switch = Arc::new(arc_swap::ArcSwap::from_pointee(tadoru_core::Switch::On));
+    // The channel of RFC 2136 updates, whose other end the binary answers
+    // (`09-authoritative-zones/05-dynamic-updates.md`).
+    let (update_channel, update_requests) = tokio::sync::mpsc::unbounded_channel();
     let mut service = DnsService::new()
         .with_cache(Arc::clone(&cache))
         .with_sources(Arc::clone(&compiled))
-        .with_switch(Arc::clone(&switch));
+        .with_switch(Arc::clone(&switch))
+        .with_updates(update_channel);
     if let Some(telemetry) = &telemetry {
         service = service.with_query_log(telemetry.log.clone());
     }
@@ -919,6 +924,8 @@ fn start(args: &Args) -> Result<(), Box<dyn std::error::Error>> {
 
     // The two cache routes, answered on the query path. The flush has the snapshot task delete the
     // file, so it goes through that task's handle (`06-advanced-cache/04-cache-api.md`).
+    runtime.spawn(updates::answer(update_requests));
+
     let (cache_control, cache_asks) = api::cache::CacheControl::channel();
     runtime.spawn(cache_routes::answer(
         service.clone(),
