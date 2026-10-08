@@ -288,6 +288,10 @@ carry data:
 - The data of a record reads strictly, as the generic form of a zone file reads it. Data of a known
   type that does not read as that type is a format error, where an answer from upstream keeps it as
   opaque bytes. An update writes into a zone, and a zone holds no record that its reader refuses.
+  So an add of data that breaks a rule of its type, such as a CAA with a reserved flag, is a format
+  error too, `UpdateBreaksRule`. The fuzz target `zone_update` found such a CAA in a zone whose
+  export did not read back. A condition or a deletion that names such data reads, because it matches
+  no record: the condition fails with NXRRSET, and the deletion changes nothing.
 - A zone section of class ANY or NONE names no zone, and its own variant, `UpdateZoneClass`, is
   answered with the REFUSED of a zone this server does not hold, not FORMERR. The reader stops at
   it, before a record can give FORMERR first.
