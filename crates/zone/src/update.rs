@@ -1517,10 +1517,14 @@ a.b.deep A     192.0.2.60
     /// each kind does. Written by `TADORU_WRITE_FUZZ_SEEDS=1 cargo test -p zone seeds`.
     #[test]
     fn seeds_for_the_zone_update_target() {
+        // `old.dhcp` is a name of the DHCP server with an address and a DHCID, so a deletion of
+        // it reads both types. Review found the release seed deleting a name that held nothing.
         let seed = |prerequisites: &[Vec<u8>], updates: &[Vec<u8>]| {
-            let mut out =
-                format!("{ZONE}svc TYPE11 \\# 6 C000020506 01\nsvc TYPE11 \\# 6 C000020511 01\n")
-                    .into_bytes();
+            let mut out = format!(
+                "{ZONE}svc TYPE11 \\# 6 C000020506 01\nsvc TYPE11 \\# 6 C000020511 01\n\
+                 old.dhcp A 192.0.2.9\nold.dhcp TYPE49 \\# 4 00020161\n"
+            )
+            .into_bytes();
             out.push(0);
             out.push(u8::try_from(prerequisites.len()).unwrap());
             out.push(u8::try_from(updates.len()).unwrap());
@@ -1545,12 +1549,16 @@ a.b.deep A     192.0.2.60
             (
                 "dhcp-new-lease",
                 seed(
-                    &[bare("laptop", RecordType::ANY, NONE)],
+                    &[bare("laptop.dhcp", RecordType::ANY, NONE)],
                     &[
-                        data("laptop", IN, 300, a(5)),
-                        raw("laptop", RecordType::DHCID, b"\x00\x02\x01abc"),
+                        data("laptop.dhcp", IN, 300, a(5)),
+                        raw("laptop.dhcp", RecordType::DHCID, b"\x00\x02\x01abc"),
                     ],
                 ),
+            ),
+            (
+                "dhcp-release",
+                seed(&[], &[bare("old.dhcp", RecordType::ANY, ANY)]),
             ),
             (
                 "dhcp-renew",
@@ -1685,6 +1693,356 @@ a.b.deep A     192.0.2.60
                 bytes,
                 "{label} is stale: TADORU_WRITE_FUZZ_SEEDS=1 cargo test -p zone seeds"
             );
+        }
+    }
+
+    /// The cover rules of a policy (`Zone::allows`), on the zone of these tests.
+    mod cover {
+        use super::*;
+        use crate::{NamePattern, UpdatePolicy, UpdateRule, UpdateTypes};
+        use dns_proto::{Dhcid, IpNet};
+
+        fn rule(from: &str, names: &[&str], types: Option<&[RecordType]>, udp: bool) -> UpdateRule {
+            let types = match types {
+                None => UpdateTypes::Every,
+                Some(types) => UpdateTypes::Only(types.to_vec()),
+            };
+            let names = names
+                .iter()
+                .map(|text| NamePattern::parse(text).unwrap())
+                .collect();
+            UpdateRule::new(vec![IpNet::parse(from).unwrap()], names, types, udp).unwrap()
+        }
+
+        /// The zone with the policy of the example in the design: the DHCP server at
+        /// `192.168.1.2` over UDP, and the printer network for the A record of the printer.
+        fn example() -> Zone {
+            let dhcp = [
+                RecordType::A,
+                RecordType::AAAA,
+                RecordType::TXT,
+                RecordType::DHCID,
+            ];
+            zone().with_policy(UpdatePolicy::new(vec![
+                rule("192.168.1.2", &["*.dhcp.home.arpa"], Some(&dhcp), true),
+                rule(
+                    "192.168.1.0/24",
+                    &["printer.home.arpa"],
+                    Some(&[RecordType::A]),
+                    false,
+                ),
+            ]))
+        }
+
+        fn one(rules: Vec<UpdateRule>) -> Zone {
+            zone().with_policy(UpdatePolicy::new(rules))
+        }
+
+        fn allows(
+            zone: &Zone,
+            prerequisites: &[Vec<u8>],
+            updates: &[Vec<u8>],
+            sender: &str,
+            udp: bool,
+        ) -> bool {
+            let bytes = message(prerequisites, updates);
+            let update = Update::parse(&bytes).unwrap();
+            zone.allows(&update, sender.parse().unwrap(), udp)
+        }
+
+        fn dhcid() -> RData<'static> {
+            RData::Dhcid(Dhcid::new(vec![0, 1, 1, 2, 3, 4]))
+        }
+
+        /// The standard add of a DHCP server (RFC 4703 section 5.3.1): "name not in use", then
+        /// the address and the DHCID, over UDP, under the first rule of the example.
+        #[test]
+        fn the_dhcp_add_passes_the_example_over_udp() {
+            let zone = example();
+            let condition = [bare("laptop.dhcp", RecordType::ANY, NONE)];
+            let adds = [
+                data("laptop.dhcp", IN, 300, a(5)),
+                data("laptop.dhcp", IN, 300, dhcid()),
+            ];
+            assert!(allows(&zone, &condition, &adds, "192.168.1.2", true));
+            assert!(
+                allows(&zone, &condition, &adds, "::ffff:192.168.1.2", true),
+                "a mapped sender is its IPv4 address"
+            );
+            assert!(!allows(&zone, &condition, &adds, "192.168.1.3", true));
+            let six = one(vec![rule(
+                "2001:db8::/32",
+                &["*.dhcp.home.arpa"],
+                None,
+                true,
+            )]);
+            assert!(allows(&six, &condition, &adds, "2001:db8::5", true));
+            assert!(
+                !allows(&six, &condition, &adds, "192.168.1.2", true),
+                "the other family"
+            );
+            assert!(
+                !allows(&zone, &condition, &adds, "192.168.1.3", false),
+                "printer names only"
+            );
+        }
+
+        /// A zone without a policy takes nothing, and a sender outside every rule nothing, an
+        /// update of no record included.
+        #[test]
+        fn no_policy_and_no_rule_allow_nothing() {
+            let add = [data("laptop.dhcp", IN, 300, a(5))];
+            assert!(!allows(&zone(), &[], &add, "192.168.1.2", false));
+            assert!(!allows(&zone(), &[], &[], "192.168.1.2", false));
+            let zone = example();
+            assert!(!allows(&zone, &[], &[], "10.0.0.1", false));
+            assert!(allows(&zone, &[], &[], "192.168.1.2", false));
+        }
+
+        /// A rule without `udp` takes an update over TCP and not over UDP.
+        #[test]
+        fn udp_needs_a_rule_that_takes_it() {
+            let zone = example();
+            let add = [data("printer", IN, 300, a(7))];
+            assert!(allows(&zone, &[], &add, "192.168.1.7", false));
+            assert!(!allows(&zone, &[], &add, "192.168.1.7", true));
+        }
+
+        /// An update record is held to the names and the types of a rule, and a condition to
+        /// the names alone.
+        #[test]
+        fn a_record_is_held_to_names_and_types_and_a_condition_to_names() {
+            let zone = example();
+            let sender = "192.168.1.7";
+            assert!(!allows(
+                &zone,
+                &[],
+                &[
+                    data("printer", IN, 300, a(7)),
+                    data("scanner", IN, 300, a(8))
+                ],
+                sender,
+                false
+            ));
+            assert!(!allows(
+                &zone,
+                &[],
+                &[data("printer", IN, 300, dhcid())],
+                sender,
+                false
+            ));
+            assert!(!allows(
+                &zone,
+                &[],
+                &[bare("printer", RecordType::TXT, ANY)],
+                sender,
+                false
+            ));
+            assert!(allows(
+                &zone,
+                &[],
+                &[bare("printer", RecordType::A, ANY)],
+                sender,
+                false
+            ));
+            assert!(allows(
+                &zone,
+                &[],
+                &[data("printer", NONE, 0, a(7))],
+                sender,
+                false
+            ));
+            let add = [data("printer", IN, 300, a(7))];
+            assert!(allows(
+                &zone,
+                &[bare("printer", RecordType::MX, ANY)],
+                &add,
+                sender,
+                false
+            ));
+            assert!(!allows(
+                &zone,
+                &[bare("nas", RecordType::ANY, ANY)],
+                &add,
+                sender,
+                false
+            ));
+        }
+
+        /// Each record needs a rule of its own sender, and two rules can cover two records of one
+        /// update. Over UDP the printer rule drops out, and its record with it.
+        #[test]
+        fn each_record_takes_any_rule_of_the_sender() {
+            let zone = example();
+            let both = [
+                data("laptop.dhcp", IN, 300, a(5)),
+                data("printer", IN, 300, a(7)),
+            ];
+            assert!(allows(&zone, &[], &both, "192.168.1.2", false));
+            assert!(!allows(&zone, &[], &both, "192.168.1.2", true));
+            assert!(!allows(&zone, &[], &both, "192.168.1.7", false));
+        }
+
+        /// A deletion of every set at a name needs a rule of that name, and a rule of that name
+        /// must cover each type that the name holds: `nas` holds A and TXT, `lab` is a cut with
+        /// its NS set, and `ns.lab` is glue.
+        #[test]
+        fn a_delete_of_a_name_needs_every_type_it_holds() {
+            let sender = "192.168.1.2";
+            let delete = |owner: &str| [bare(owner, RecordType::ANY, ANY)];
+            let only = |types: &[RecordType]| {
+                one(vec![rule(sender, &["*.home.arpa"], Some(types), false)])
+            };
+            assert!(!allows(
+                &only(&[RecordType::A]),
+                &[],
+                &delete("nas"),
+                sender,
+                false
+            ));
+            assert!(allows(
+                &only(&[RecordType::A, RecordType::TXT]),
+                &[],
+                &delete("nas"),
+                sender,
+                false
+            ));
+            assert!(!allows(
+                &only(&[RecordType::A]),
+                &[],
+                &delete("lab"),
+                sender,
+                false
+            ));
+            assert!(allows(
+                &only(&[RecordType::NS]),
+                &[],
+                &delete("lab"),
+                sender,
+                false
+            ));
+            assert!(
+                allows(
+                    &only(&[RecordType::A]),
+                    &[],
+                    &delete("laptop"),
+                    sender,
+                    false
+                ),
+                "a name with nothing"
+            );
+            let split = one(vec![
+                rule(sender, &["nas.home.arpa"], Some(&[RecordType::A]), false),
+                rule(sender, &["nas.home.arpa"], Some(&[RecordType::TXT]), false),
+            ]);
+            assert!(
+                allows(&split, &[], &delete("nas"), sender, false),
+                "two rules cover what two deletions of a set would"
+            );
+            let elsewhere = one(vec![rule(sender, &["nas.home.arpa"], None, false)]);
+            assert!(
+                !allows(&elsewhere, &[], &delete("laptop"), sender, false),
+                "a name with nothing still needs a rule"
+            );
+            assert!(
+                allows(
+                    &only(&[RecordType::A]),
+                    &[],
+                    &delete("ns.lab"),
+                    sender,
+                    false
+                ),
+                "the glue at a name"
+            );
+            assert!(!allows(
+                &only(&[RecordType::TXT]),
+                &[],
+                &delete("ns.lab"),
+                sender,
+                false
+            ));
+            let signed = Zone::read(
+                ZoneId::new("home-arpa").unwrap(),
+                name("home.arpa"),
+                &format!("{ZONE}lab DS 12345 13 2 {}\n", "ab".repeat(32)),
+            )
+            .unwrap()
+            .with_policy(UpdatePolicy::new(vec![rule(
+                sender,
+                &["*.home.arpa"],
+                Some(&[RecordType::NS]),
+                false,
+            )]));
+            assert!(
+                !allows(&signed, &[], &delete("lab"), sender, false),
+                "the DS set at a cut"
+            );
+        }
+
+        /// A rule by address never covers the SOA or the NS set at the apex, even with every
+        /// type. A deletion of every set at the apex keeps both, so it needs no rule for them.
+        #[test]
+        fn the_apex_soa_and_ns_are_never_covered() {
+            let sender = "192.168.1.2";
+            let every = one(vec![rule(
+                sender,
+                &["home.arpa", "*.home.arpa"],
+                None,
+                false,
+            )]);
+            let apex_ns = [data("@", IN, 300, RData::Ns(at("ns3")))];
+            assert!(!allows(&every, &[], &apex_ns, sender, false));
+            assert!(!allows(
+                &every,
+                &[],
+                &[bare("@", RecordType::NS, ANY)],
+                sender,
+                false
+            ));
+            assert!(!allows(
+                &every,
+                &[],
+                &[data("@", IN, 300, soa_of(9))],
+                sender,
+                false
+            ));
+            assert!(!allows(
+                &every,
+                &[],
+                &[bare("@", RecordType::SOA, ANY)],
+                sender,
+                false
+            ));
+            assert!(allows(
+                &every,
+                &[],
+                &[data("@", IN, 300, a(9))],
+                sender,
+                false
+            ));
+            assert!(
+                allows(
+                    &every,
+                    &[],
+                    &[data("lab", IN, 300, RData::Ns(at("ns3")))],
+                    sender,
+                    false
+                ),
+                "an NS set below the apex"
+            );
+            let apex_a = one(vec![rule(
+                sender,
+                &["home.arpa"],
+                Some(&[RecordType::A]),
+                false,
+            )]);
+            assert!(allows(
+                &apex_a,
+                &[],
+                &[bare("@", RecordType::ANY, ANY)],
+                sender,
+                false
+            ));
         }
     }
 }

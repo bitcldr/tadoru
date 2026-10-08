@@ -36,21 +36,208 @@
 //!   zone before. A refusal carries the code of the first check that fails, read in order: the
 //!   conditions, the sets they hold, then the first pass of the changes. Without this, a
 //!   `Zone::update` that ignored the update passed every other check. Review found it.
+//! - `Zone::allows` answers as a second reading of the cover rules does, for two policies and over
+//!   both transports, whether the update applies or not. [`WHOLE`] covers every name at or below
+//!   the apex, and [`HOLED`] leaves names out, splits the types of one name over two rules, takes
+//!   UDP in some rules and holds a rule of another sender.
+//! - The policy covers what the update changes. The zone carries [`WHOLE`], and where its sender
+//!   is let in, each record that the change removes or adds is one that a rule covers: a type of
+//!   [`BELOW`] below the apex, or a type at the apex except the NS set. No record of the update
+//!   names the SOA or the NS set at the apex, so the SOA changes by the move of its serial alone.
 
 #![no_main]
 
 use std::collections::{BTreeSet, HashMap, HashSet};
+use std::net::{IpAddr, Ipv4Addr};
 use std::time::SystemTime;
 
 use dns_proto::{Name, Prerequisite, RData, Rcode, Record, RecordType, Update, UpdateRecord};
 use libfuzzer_sys::fuzz_target;
-use zone::{Change, MAX_RECORDS, MAX_TEXT_BYTES, SerialScheme, UpdateError, Zone, ZoneId};
+use zone::{
+    Change, MAX_RECORDS, MAX_TEXT_BYTES, NamePattern, SerialScheme, UpdateError, UpdatePolicy,
+    UpdateRule, UpdateTypes, Zone, ZoneId,
+};
 
 /// The apex of the zone, which the zone section of every update names.
 const APEX: &str = "home.arpa";
 
 /// The time of every update. The scheme is `Increment`, which reads no clock.
 const NOW: SystemTime = SystemTime::UNIX_EPOCH;
+
+/// The sender of every update.
+const SENDER: IpAddr = IpAddr::V4(Ipv4Addr::new(192, 0, 2, 1));
+
+/// The types that the rule below the apex of [`WHOLE`] covers.
+const BELOW: [RecordType; 4] = [
+    RecordType::A,
+    RecordType::TXT,
+    RecordType::CNAME,
+    RecordType::MX,
+];
+
+/// One rule of a policy as written: `from`, one name or pattern, the types (`None` is every type),
+/// and `udp`. The target builds an `UpdatePolicy` from it, and [`expected`] reads it on its own.
+/// Its `from` holds [`SENDER`] where it is written as `192.0.2.1`, by the text alone.
+struct Written {
+    from: &'static str,
+    name: &'static str,
+    types: Option<&'static [RecordType]>,
+    udp: bool,
+}
+
+/// The names below the apex for the types of [`BELOW`], and the apex for every type, over TCP.
+const WHOLE: [Written; 2] = [
+    Written {
+        from: "192.0.2.1",
+        name: "*.home.arpa",
+        types: Some(&BELOW),
+        udp: false,
+    },
+    Written {
+        from: "192.0.2.1",
+        name: APEX,
+        types: None,
+        udp: false,
+    },
+];
+
+/// A policy with holes: one branch over UDP, one name whose two types sit in two rules, the apex
+/// with its NS set named, and every name for a sender that is not [`SENDER`].
+const HOLED: [Written; 5] = [
+    Written {
+        from: "192.0.2.1",
+        name: "*.dhcp.home.arpa",
+        types: None,
+        udp: true,
+    },
+    Written {
+        from: "192.0.2.1",
+        name: "nas.home.arpa",
+        types: Some(&[RecordType::A]),
+        udp: false,
+    },
+    Written {
+        from: "192.0.2.1",
+        name: "nas.home.arpa",
+        types: Some(&[RecordType::TXT]),
+        udp: false,
+    },
+    Written {
+        from: "192.0.2.1",
+        name: APEX,
+        types: Some(&[RecordType::MX, RecordType::NS]),
+        udp: true,
+    },
+    Written {
+        from: "198.51.100.0/24",
+        name: "*.home.arpa",
+        types: None,
+        udp: true,
+    },
+];
+
+/// The `UpdatePolicy` of a written policy.
+fn policy(written: &[Written]) -> Option<UpdatePolicy> {
+    let rules = written.iter().map(|rule| {
+        let from = dns_proto::IpNet::parse(rule.from).expect("a range this target writes");
+        let name = NamePattern::parse(rule.name).expect("a pattern this target writes");
+        let types = match rule.types {
+            None => UpdateTypes::Every,
+            Some(types) => UpdateTypes::Only(types.to_vec()),
+        };
+        UpdateRule::new(vec![from], vec![name], types, rule.udp)
+    });
+    UpdatePolicy::new(rules.collect::<Option<Vec<_>>>()?)
+}
+
+/// Whether a written policy lets [`SENDER`] make `update` over UDP where `udp` says so, read from
+/// the text of the policy and the records of the zone, without `Zone::allows`.
+fn expected(
+    zone: &Zone,
+    update: &Update<'_>,
+    apex: &Name<'_>,
+    written: &[Written],
+    udp: bool,
+) -> bool {
+    let rules: Vec<&Written> = written
+        .iter()
+        .filter(|rule| rule.from == "192.0.2.1" && (rule.udp || !udp))
+        .collect();
+    let names = |rule: &Written, name: &Name<'_>| match rule.name.strip_prefix("*.") {
+        Some(base) => {
+            let base = Name::from_text(base).expect("a name this target writes");
+            name != &base && name.is_subdomain_of(&base)
+        }
+        None => name == &Name::from_text(rule.name).expect("a name this target writes"),
+    };
+    let types =
+        |rule: &Written, rtype: RecordType| rule.types.is_none_or(|list| list.contains(&rtype));
+    let apex_only = |name: &Name<'_>, rtype: RecordType| {
+        name == apex && [RecordType::SOA, RecordType::NS].contains(&rtype)
+    };
+    let set = |name: &Name<'_>, rtype: RecordType| {
+        !apex_only(name, rtype)
+            && rules
+                .iter()
+                .any(|rule| names(rule, name) && types(rule, rtype))
+    };
+    let conditions = update.prerequisites().iter().all(|condition| {
+        let name = match condition {
+            Prerequisite::InUse(name)
+            | Prerequisite::NotInUse(name)
+            | Prerequisite::Exists { name, .. }
+            | Prerequisite::Absent { name, .. } => name,
+            Prerequisite::Holds(record) => &record.name,
+        };
+        rules.iter().any(|rule| names(rule, name))
+    });
+    let changes = update.updates().iter().all(|change| match change {
+        UpdateRecord::Add(record) | UpdateRecord::DeleteRecord(record) => {
+            set(&record.name, record.record_type())
+        }
+        UpdateRecord::DeleteSet { name, rtype } => set(name, *rtype),
+        UpdateRecord::DeleteName(name) => {
+            let named: Vec<&&Written> = rules.iter().filter(|rule| names(rule, name)).collect();
+            !named.is_empty()
+                && zone
+                    .holds()
+                    .filter(|record| record.name == *name && !apex_only(name, record.record_type()))
+                    .all(|record| named.iter().any(|rule| types(rule, record.record_type())))
+        }
+    });
+    !rules.is_empty() && conditions && changes
+}
+
+/// Each record that an allowed update removes or adds is one that a rule of [`WHOLE`] covers,
+/// read without `Zone::allows`. No record of the update names the SOA or the NS set at the apex,
+/// so the SOA changes by the move of its serial alone.
+fn policy_explained(update: &Update<'_>, apex: &Name<'_>, change: &Change) {
+    for change in update.updates() {
+        let (name, rtype) = match change {
+            UpdateRecord::Add(record) | UpdateRecord::DeleteRecord(record) => {
+                (&record.name, record.record_type())
+            }
+            UpdateRecord::DeleteSet { name, rtype } => (name, *rtype),
+            UpdateRecord::DeleteName(_) => continue,
+        };
+        assert!(
+            !(name == apex && (rtype == RecordType::SOA || rtype == RecordType::NS)),
+            "an allowed update names {rtype} at the apex"
+        );
+    }
+    for record in change.removed.iter().chain(&change.added) {
+        let rtype = record.record_type();
+        let covered = if record.name == *apex {
+            rtype != RecordType::NS
+        } else {
+            record.name.is_subdomain_of(apex) && BELOW.contains(&rtype)
+        };
+        assert!(
+            covered,
+            "an allowed update changes {record}, which no rule covers"
+        );
+    }
+}
 
 /// One record as the change counts it: the owner as written, the type, the data as written, and
 /// the lifetime.
@@ -549,12 +736,24 @@ fuzz_target!(|data: &[u8]| {
     let Ok(zone) = Zone::read(id, apex.clone(), &String::from_utf8_lossy(text)) else {
         return;
     };
+    let holed = zone.clone().with_policy(policy(&HOLED));
+    let zone = zone.with_policy(policy(&WHOLE));
     let bytes = message(&apex, *prerequisites, *updates, records);
     // A message that does not read is the business of `update_parse`.
     let Ok(update) = Update::parse(&bytes) else {
         return;
     };
 
+    for udp in [false, true] {
+        for (held, written) in [(&zone, &WHOLE[..]), (&holed, &HOLED[..])] {
+            assert_eq!(
+                held.allows(&update, SENDER, udp),
+                expected(held, &update, &apex, written, udp),
+                "the two readings of the policy disagree, over UDP {udp}"
+            );
+        }
+    }
+    let allowed = zone.allows(&update, SENDER, false);
     let applied = match zone.update(&update, SerialScheme::Increment, NOW) {
         Ok(applied) => applied,
         Err(error) => {
@@ -593,6 +792,9 @@ fuzz_target!(|data: &[u8]| {
         "applied, and the reading in order refuses"
     );
     change_explained(&zone, &update, &apex, after, change);
+    if allowed {
+        policy_explained(&update, &apex, change);
+    }
 
     // The change accounts for every record: before, less what it removed, plus what it added.
     let mut expected = counted(zone.holds());
