@@ -398,7 +398,7 @@ pub fn validate(raw: raw::Clients, file: &Path) -> Result<Checked, ConfigError> 
                     format!("{written} is not an address or a subnet"),
                 )
             })?;
-            refuse_a_link_local(net.address(), written, file, "subnets")?;
+            crate::check::refuse_a_link_local(net.address(), written, file, "subnets")?;
             crate::check::not_a_mapped_client(file, "subnets", written, net.address())?;
             if net.prefix() == 0 {
                 return Err(ConfigError::invalid(
@@ -414,7 +414,7 @@ pub fn validate(raw: raw::Clients, file: &Path) -> Result<Checked, ConfigError> 
             // A prefix wider than `fe80::/10` holds every link-local address without
             // being one, so checking the network address alone let `fe00::/8` in.
             // Found by review.
-            if net.contains(IpAddr::V6(LINK_LOCAL)) {
+            if net.contains(IpAddr::V6(crate::check::LINK_LOCAL)) {
                 return Err(ConfigError::invalid(
                     file,
                     "subnets",
@@ -777,46 +777,9 @@ fn one_address(written: &str, file: &Path, setting: &str) -> Result<IpAddr, Conf
             format!("{written} is not an address. A subnet goes in `subnets`"),
         )
     })?;
-    refuse_a_link_local(address, written, file, setting)?;
+    crate::check::refuse_a_link_local(address, written, file, setting)?;
     crate::check::not_a_mapped_client(file, setting, written, address)?;
     Ok(address)
-}
-
-/// The first address of `fe80::/10`, which is where link-local space starts.
-///
-/// A subnet that holds this address holds the whole range, because every prefix
-/// wider than `/10` that contains it contains all of it.
-const LINK_LOCAL: std::net::Ipv6Addr = std::net::Ipv6Addr::new(0xfe80, 0, 0, 0, 0, 0, 0, 0);
-
-/// Refuse a link-local IPv6 address, whichever selector names it.
-///
-/// It is ambiguous without a zone: `fe80::1` is a different machine on every link,
-/// and this server compares the address a socket reported without one. So a policy
-/// about it is a policy nobody can read.
-///
-/// IPv4 has no equivalent to refuse. `169.254.0.0/16` is link-local as well, and it
-/// carries no zone anywhere, so an address in it names one machine the same way any
-/// other IPv4 address does.
-fn refuse_a_link_local(
-    address: IpAddr,
-    written: &str,
-    file: &Path,
-    setting: &str,
-) -> Result<(), ConfigError> {
-    let IpAddr::V6(six) = address else {
-        return Ok(());
-    };
-    if six.segments()[0] & 0xffc0 != 0xfe80 {
-        return Ok(());
-    }
-    Err(ConfigError::invalid(
-        file,
-        setting,
-        format!(
-            "{written} is a link-local address, which names a different machine on every link. \
-             Name an address this server keeps"
-        ),
-    ))
 }
 
 /// The refusal for two clients naming one thing, with both of them in it.

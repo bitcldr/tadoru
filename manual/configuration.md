@@ -1563,6 +1563,55 @@ The name limit is the one to know about, because a zone names more than it lists
 `a.b.c.example` names `b.c.example` and `c.example` as well, so 30,000 names of ten labels reach
 the limit while the file looks small.
 
+### Updates: `[[update.allow]]`
+
+This build reads and checks these rules, and does not take an update yet: it answers every update
+with NOTIMP, rules or not. A later version takes updates by them.
+
+A zone takes no update until its `zone.toml` names who can send one. An update is a DNS message
+that adds or removes records, such as the one a DHCP server sends for the name of a laptop. Each
+`[[update.allow]]` is one rule: the networks a sender comes from, and the names and the types it
+can change.
+
+```toml
+# zones/home-arpa/zone.toml
+name = "home.arpa"
+kind = "primary"
+
+[[update.allow]]
+from = ["192.168.1.2/32"]          # the DHCP server
+names = ["*.dhcp.home.arpa"]
+types = ["A", "AAAA", "TXT", "DHCID"]
+udp = true
+
+[[update.allow]]
+from = ["192.168.1.0/24"]
+names = ["printer.home.arpa"]
+types = ["A"]
+```
+
+| Key            | Default | Range                                              | What it does                                |
+| -------------- | ------- | -------------------------------------------------- | ------------------------------------------- |
+| `update`       |         | A table that holds `allow`                         | Who can update the zone. Without it, nobody |
+| `update.allow` |         | One rule or more                                   | The rules, one `[[update.allow]]` each      |
+| `from`         |         | Addresses or ranges, one at least                  | The networks a sender comes from            |
+| `names`        |         | Names in the zone or `*.` and a name, one at least | The names the rule covers                   |
+| `types`        |         | Type names, one at least, or `*` alone             | The types the rule covers                   |
+| `udp`          | `false` | `true` or `false`                                  | Whether the rule takes an update over UDP   |
+
+- `*.dhcp.home.arpa` covers every name below `dhcp.home.arpa`, and not that name itself.
+- A range is written as `192.168.1.0/24`, and its address has no bit set past its prefix. An IPv4
+  range written in IPv6 form, such as `::ffff:192.168.1.0/120`, is refused, because a sender of it
+  arrives as an IPv4 address. A link-local IPv6 address or range, such as `fe80::1`, is refused,
+  because it names a different machine on every link. A range of every address, such as
+  `0.0.0.0/0` or `::/0`, is refused too, because a rule names the networks it trusts.
+- `types` names types that a record has. A type that only a question or a message carries, such
+  as `ANY`, `AXFR`, `OPT` or `TSIG`, is refused, and so is a type that only signing a zone makes,
+  such as `RRSIG` or `DNSKEY`.
+- A sender over UDP can forge its address, so a rule takes an update over UDP only with
+  `udp = true`. Over TCP, the connection proves that a reply reached the address. That is trust in
+  a network, not proof of a sender: any program on that machine, or behind that NAT, can send.
+
 ## Changing a file by hand
 
 Edit it, save it, and the watcher notices. A file that validates becomes the next

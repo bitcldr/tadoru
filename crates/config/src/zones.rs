@@ -28,7 +28,11 @@ use std::collections::BTreeMap;
 use std::path::{Component, Path};
 
 use dns_proto::Name;
-use zone::{Files, Served, Zone, ZoneError, ZoneId, Zones};
+use dns_proto::{IpNet, RecordType};
+use zone::{
+    Files, NamePattern, Served, UpdatePolicy, UpdateRule, UpdateTypes, Zone, ZoneError, ZoneId,
+    Zones,
+};
 
 use crate::error::ConfigError;
 use crate::raw;
@@ -432,12 +436,14 @@ fn one(root: &Path, id: &ZoneId, parts: &Parts<'_>) -> Result<Zone, ConfigError>
     let raw: raw::Zone =
         toml::from_str(meta).map_err(|error| ConfigError::unparsable(&meta_path, &error, meta))?;
     let apex = validate_meta(&raw, &meta_path)?;
+    let policy = policy_of(&raw, &meta_path, &apex)?;
     let mut files = Files::one(records);
     for (name, text) in &parts.included {
         files.insert(name, text);
     }
     let zone = Zone::read_files(id.clone(), apex, &files)
-        .map_err(|error| refused(&records_path, &error))?;
+        .map_err(|error| refused(&records_path, &error))?
+        .with_policy(policy);
     // The zone is served, and the operator learns what it does not do.
     for warning in zone.warnings() {
         tracing::warn!(path = %records_path.display(), "{warning}");
@@ -515,6 +521,162 @@ pub fn validate_meta(raw: &raw::Zone, meta: &Path) -> Result<Name<'static>, Conf
         ));
     }
     Ok(apex)
+}
+
+/// The update policy that `[[update.allow]]` of `zone.toml` writes, checked, or `None` where the
+/// file writes no rule and the zone takes no update (ADR-071).
+///
+/// Each rule names at least one network and one name. A network is an address or a canonical
+/// range, and an IPv4 address or range written in IPv6 form is refused (ADR-073), because a sender
+/// of it arrives as an IPv4 address. A name is the name itself or `*.` and a name, at or
+/// below the apex. A type is a name of a type that a record can have, or `*` alone for every type.
+pub fn policy_of(
+    raw: &raw::Zone,
+    meta: &Path,
+    apex: &Name<'static>,
+) -> Result<Option<UpdatePolicy>, ConfigError> {
+    let Some(update) = &raw.update else {
+        return Ok(None);
+    };
+    let rules = update.allow.as_deref().unwrap_or_default();
+    if rules.is_empty() {
+        return Err(ConfigError::invalid(
+            meta,
+            "update.allow",
+            "holds no rule. Write a rule, or leave out [update] to take no update",
+        ));
+    }
+    let mut checked = Vec::with_capacity(rules.len());
+    for rule in rules {
+        let mut networks = Vec::new();
+        for written in rule.from.as_deref().unwrap_or_default() {
+            let net = IpNet::parse(written).ok_or_else(|| {
+                ConfigError::invalid(
+                    meta,
+                    "from",
+                    format!("{written} is not an address or a range"),
+                )
+            })?;
+            crate::check::not_a_mapped_range(meta, "from", written, net)?;
+            crate::check::refuse_a_link_local(net.address(), written, meta, "from")?;
+            // Every address of a family, which no network of trust is (ADR-071). Before the check
+            // of the link-local range, which `::/0` holds too. Review found it under that message.
+            if net.prefix() == 0 {
+                return Err(ConfigError::invalid(
+                    meta,
+                    "from",
+                    format!(
+                        "{written} holds every address of its family, and a rule names the \
+                         networks it trusts"
+                    ),
+                ));
+            }
+            // A range wider than `fe80::/10` holds every link-local address without being one.
+            if net.contains(std::net::IpAddr::V6(crate::check::LINK_LOCAL)) {
+                return Err(ConfigError::invalid(
+                    meta,
+                    "from",
+                    format!(
+                        "{written} holds the whole of fe80::/10. A link-local address names a \
+                         different machine on every link, so no rule is about one"
+                    ),
+                ));
+            }
+            networks.push(net);
+        }
+        let mut names = Vec::new();
+        for written in rule.names.as_deref().unwrap_or_default() {
+            let pattern = NamePattern::parse(written).ok_or_else(|| {
+                ConfigError::invalid(
+                    meta,
+                    "names",
+                    format!("{written:?} is not a name or `*.` and a name"),
+                )
+            })?;
+            if !pattern.name().is_subdomain_of(apex) {
+                return Err(ConfigError::invalid(
+                    meta,
+                    "names",
+                    format!("{written:?} is outside the zone {apex}"),
+                ));
+            }
+            names.push(pattern);
+        }
+        if networks.is_empty() {
+            return Err(ConfigError::invalid(
+                meta,
+                "from",
+                "names no network, and a rule covers the networks it names",
+            ));
+        }
+        if names.is_empty() {
+            return Err(ConfigError::invalid(
+                meta,
+                "names",
+                "names no name, and a rule covers the names it names",
+            ));
+        }
+        let types = types_of(rule.types.as_deref().unwrap_or_default(), meta)?;
+        // The two checks above leave `UpdateRule::new` nothing to refuse. Its guard stays, so a
+        // rule that covers nothing cannot be built anywhere else either.
+        let checked_rule = UpdateRule::new(networks, names, types, rule.udp.unwrap_or(false))
+            .ok_or_else(|| {
+                ConfigError::invalid(meta, "update.allow", "covers no network or no name")
+            })?;
+        checked.push(checked_rule);
+    }
+    Ok(UpdatePolicy::new(checked))
+}
+
+/// The types of a rule: `*` alone for every type, or names of types that a record can have.
+fn types_of(written: &[String], meta: &Path) -> Result<UpdateTypes, ConfigError> {
+    if written.is_empty() {
+        return Err(ConfigError::invalid(
+            meta,
+            "types",
+            "names no type. Write `*` for every type",
+        ));
+    }
+    if written.iter().any(|text| text == "*") {
+        return match written {
+            [_] => Ok(UpdateTypes::Every),
+            _ => Err(ConfigError::invalid(
+                meta,
+                "types",
+                "writes `*` with another entry, and `*` already covers every type",
+            )),
+        };
+    }
+    let mut types = Vec::with_capacity(written.len());
+    for text in written {
+        let rtype = RecordType::parse(text)
+            .filter(|rtype| {
+                // A question type, OPT, and the metadata of a message, such as TSIG, name no
+                // record (RFC 6895 section 3.1).
+                let value = rtype.value();
+                !rtype.is_query_only()
+                    && !rtype.is_pseudo()
+                    && value != 0
+                    && value != 65_535
+                    && !(128..=255).contains(&value)
+            })
+            .ok_or_else(|| {
+                ConfigError::invalid(
+                    meta,
+                    "types",
+                    format!("{text:?} is not a type that a record has"),
+                )
+            })?;
+        if zone::made_by_a_signer(rtype) {
+            return Err(ConfigError::invalid(
+                meta,
+                "types",
+                format!("{text:?} records come from signing a zone, and an update cannot add one"),
+            ));
+        }
+        types.push(rtype);
+    }
+    Ok(UpdateTypes::Only(types))
 }
 
 /// A zone refusal as a configuration refusal, with the line when there is one.
@@ -1002,6 +1164,7 @@ mod tests {
             let raw = raw::Zone {
                 name: Some(String::from(text)),
                 kind: None,
+                update: None,
             };
             let refused = validate_meta(&raw, Path::new(META)).expect_err("onion is not a zone");
             assert_eq!(refused.setting.as_deref(), Some("name"), "{text}");
@@ -1013,6 +1176,7 @@ mod tests {
         let raw = raw::Zone {
             name: Some(String::from("printer.local")),
             kind: None,
+            update: None,
         };
         assert!(validate_meta(&raw, Path::new(META)).is_ok());
     }
@@ -1024,6 +1188,7 @@ mod tests {
             let raw = raw::Zone {
                 name: Some(String::from(text)),
                 kind: None,
+                update: None,
             };
             let refused =
                 validate_meta(&raw, Path::new(META)).expect_err("resolver.arpa is not a zone");
@@ -1036,6 +1201,7 @@ mod tests {
         let raw = raw::Zone {
             name: Some(String::from("other.arpa")),
             kind: None,
+            update: None,
         };
         assert!(validate_meta(&raw, Path::new(META)).is_ok());
     }
@@ -1835,5 +2001,146 @@ mod tests {
             crate::watcher::IGNORED_ENDS,
             "manual/zones.md names the wrong name endings"
         );
+    }
+
+    /// The rules of `[[update.allow]]` read into the policy of the zone, and each refusal names its
+    /// key: an empty list of rules, a rule with no network or no name, a network that is no range, an
+    /// IPv4 range in IPv6 form, a link-local address or range, a range of every address, a name
+    /// outside the zone, a `*` in a name but as the whole first label, `*` with another type, a
+    /// type that no record has, and a type that a signer makes.
+    #[test]
+    fn the_update_policy_reads_and_refuses_by_key() {
+        let apex = Name::from_text("home.arpa").unwrap();
+        let read = |toml: &str| {
+            let raw: raw::Zone = toml::from_str(&format!("name = \"home.arpa\"\n{toml}")).unwrap();
+            policy_of(&raw, Path::new(META), &apex)
+        };
+        assert_eq!(read("").unwrap(), None, "no [update], no policy");
+        let policy = read(
+            "[[update.allow]]\nfrom = [\"192.168.1.2/32\"]\nnames = [\"*.dhcp.home.arpa\"]\n\
+             types = [\"A\", \"AAAA\", \"TXT\", \"DHCID\"]\nudp = true\n\
+             [[update.allow]]\nfrom = [\"192.168.1.0/24\"]\nnames = [\"printer.home.arpa\"]\n\
+             types = [\"*\"]\n",
+        )
+        .unwrap()
+        .expect("a policy");
+        assert_eq!(policy.rules().len(), 2);
+        assert!(policy.rules()[0].udp());
+        assert!(!policy.rules()[1].udp(), "udp is off unless set");
+        assert_eq!(
+            policy.rules()[0].types(),
+            &UpdateTypes::Only(vec![
+                RecordType::A,
+                RecordType::AAAA,
+                RecordType::TXT,
+                RecordType::DHCID
+            ])
+        );
+        assert_eq!(policy.rules()[1].types(), &UpdateTypes::Every);
+
+        let refused = |toml: &str| read(toml).unwrap_err().setting;
+        let rule = |from: &str, names: &str, types: &str| {
+            format!("[[update.allow]]\nfrom = [{from}]\nnames = [{names}]\ntypes = [{types}]\n")
+        };
+        let (net, name, a) = ("\"192.168.1.2\"", "\"x.home.arpa\"", "\"A\"");
+        assert_eq!(
+            refused("[update]\nallow = []\n").as_deref(),
+            Some("update.allow")
+        );
+        assert_eq!(
+            refused(&rule("\"192.168.1.2/16\"", name, a)).as_deref(),
+            Some("from")
+        );
+        assert_eq!(
+            refused(&rule("\"::ffff:192.168.1.0/120\"", name, a)).as_deref(),
+            Some("from")
+        );
+        assert_eq!(
+            refused(&rule(net, "\"x.example.net\"", a)).as_deref(),
+            Some("names")
+        );
+        assert_eq!(
+            refused(&rule(net, "\"a.*.home.arpa\"", a)).as_deref(),
+            Some("names")
+        );
+        assert_eq!(
+            refused(&rule(net, name, "\"*\", \"A\"")).as_deref(),
+            Some("types")
+        );
+        assert_eq!(
+            refused(&rule(net, name, "\"AXFR\"")).as_deref(),
+            Some("types")
+        );
+        assert_eq!(
+            refused(&rule(net, name, "\"TSIG\"")).as_deref(),
+            Some("types")
+        );
+        assert_eq!(refused(&rule(net, name, "")).as_deref(), Some("types"));
+        let message = |toml: &str| read(toml).unwrap_err().problem;
+        assert!(message(&rule(net, name, "\"RRSIG\"")).contains("signing a zone"));
+        assert!(message(&rule("\"0.0.0.0/0\"", name, a)).contains("every address"));
+        assert!(message(&rule("\"::/0\"", name, a)).contains("every address"));
+        assert!(
+            message(&rule("\"::192.168.1.0/120\"", name, a))
+                .contains("IPv4 address as an IPv6 one")
+        );
+        for compatible in ["\"::0.0.0.0/96\"", "\"::/120\"", "\"::/126\""] {
+            assert!(
+                message(&rule(compatible, name, a)).contains("::/96 or a range inside it"),
+                "{compatible}"
+            );
+        }
+        for itself in [
+            "\"::\"",
+            "\"::1\"",
+            "\"::/127\"",
+            "\"::/64\"",
+            "\"64:ff9b::192.168.1.0/120\"",
+        ] {
+            assert!(read(&rule(itself, name, a)).is_ok(), "{itself}");
+        }
+        assert!(message(&rule(net, name, "\"AXFR\"")).contains("not a type that a record has"));
+        assert_eq!(
+            refused(&rule("\"fe80::1\"", name, a)).as_deref(),
+            Some("from")
+        );
+        assert_eq!(
+            refused(&rule("\"fe80::/64\"", name, a)).as_deref(),
+            Some("from")
+        );
+        assert_eq!(
+            refused(&rule("\"fe00::/8\"", name, a)).as_deref(),
+            Some("from")
+        );
+        assert_eq!(refused(&rule("", name, a)).as_deref(), Some("from"));
+        assert_eq!(refused(&rule(net, "", a)).as_deref(), Some("names"));
+        assert_eq!(
+            refused(&rule(net, "\"host*.home.arpa\"", a)).as_deref(),
+            Some("names")
+        );
+        let missing = "[[update.allow]]\nnames = [\"x.home.arpa\"]\ntypes = [\"A\"]\n";
+        assert_eq!(refused(missing).as_deref(), Some("from"));
+    }
+
+    /// A zone read through the configuration carries the policy of its `zone.toml`, and a check of
+    /// `zone.toml` alone refuses what the read refuses.
+    #[test]
+    fn a_zone_read_carries_its_policy() {
+        let dir = tempfile::tempdir().unwrap();
+        let directory = dir.path().join(DIR).join("home");
+        std::fs::create_dir_all(&directory).unwrap();
+        let rules = "[[update.allow]]\nfrom = [\"192.168.1.2\"]\nnames = [\"*.dhcp.home.arpa\"]\n\
+                     types = [\"A\"]\n";
+        std::fs::write(directory.join(META), format!("{META_TEXT}{rules}")).unwrap();
+        std::fs::write(directory.join(RECORDS), RECORDS_TEXT).unwrap();
+        let zones = read(dir.path(), Served::Upstream).unwrap();
+        let held = zones
+            .covering(&Name::from_text("home.arpa").unwrap())
+            .expect("the zone");
+        assert_eq!(held.policy().map(|policy| policy.rules().len()), Some(1));
+
+        let empty = format!("{META_TEXT}[update]\nallow = []\n");
+        let refused = crate::check_file(&directory.join(META), &empty).unwrap_err();
+        assert_eq!(refused.setting.as_deref(), Some("update.allow"));
     }
 }

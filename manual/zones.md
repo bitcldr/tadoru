@@ -42,7 +42,7 @@ Save both files. Write both before you save either, because a directory with one
 files is a refused revision. The server notices the change and applies it, usually at once. If
 the file notification is lost, a check every 30 seconds finds the change instead.
 Then `dig @127.0.0.1 -p 5300 nas.home.arpa A +short` answers `192.168.1.10`, with no restart.
-[Configuration](configuration.md) has the two keys of `zone.toml` with their ranges, and the
+[Configuration](configuration.md) has the keys of `zone.toml` with their ranges, and the
 port this server listens on.
 
 ## A record line

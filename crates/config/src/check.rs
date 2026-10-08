@@ -251,6 +251,35 @@ pub fn not_a_mapped_client(
     ))
 }
 
+/// Refuse an IPv4 range written as an IPv6 one, as [`not_a_mapped_client`] refuses an address.
+///
+/// `::/96` is the IPv4 space in the compatible form, and `::0.0.0.0/96` writes it. Its address is
+/// `::`, which [`not_a_mapped_client`] lets through, because `::` means itself. So `::/96` and
+/// each range inside it are refused whatever the address, unless the range holds nothing but `::`
+/// and `::1`: `::/127`, `::` and `::1`. Review found `::0.0.0.0/96` taken, and then `::/127` refused.
+pub fn not_a_mapped_range(
+    file: &Path,
+    setting: &str,
+    written: &str,
+    net: dns_proto::IpNet,
+) -> Result<(), ConfigError> {
+    not_a_mapped_client(file, setting, written, net.address())?;
+    match net.address() {
+        IpAddr::V6(six) if (96..127).contains(&net.prefix()) && six.segments()[..6] == [0; 6] => {
+            Err(ConfigError::invalid(
+                file,
+                setting,
+                format!(
+                    "{written} is ::/96 or a range inside it, which writes IPv4 addresses in IPv6 form. \
+                     A sender of one arrives as an IPv4 address, so the range matches none of \
+                     them. Write the range in the IPv4 form"
+                ),
+            ))
+        }
+        _ => Ok(()),
+    }
+}
+
 /// Refuse port zero, which asks the operating system to choose.
 ///
 /// A chosen port is not a served port. Every UDP worker and the TCP listener
@@ -280,6 +309,44 @@ pub fn not_empty<T>(file: &Path, setting: &str, list: &[T], why: &str) -> Result
         file,
         setting,
         format!("is empty. {why}"),
+    ))
+}
+
+/// The first address of `fe80::/10`, which is where link-local space starts.
+///
+/// A subnet that holds this address holds the whole range, because every prefix
+/// wider than `/10` that contains it contains all of it.
+pub(crate) const LINK_LOCAL: std::net::Ipv6Addr =
+    std::net::Ipv6Addr::new(0xfe80, 0, 0, 0, 0, 0, 0, 0);
+
+/// Refuse a link-local IPv6 address, whichever selector or rule names it.
+///
+/// It is ambiguous without a zone: `fe80::1` is a different machine on every link,
+/// and this server compares the address a socket reported without one. So a policy
+/// about it is a policy nobody can read.
+///
+/// IPv4 has no equivalent to refuse. `169.254.0.0/16` is link-local as well, and it
+/// carries no zone anywhere, so an address in it names one machine the same way any
+/// other IPv4 address does.
+pub(crate) fn refuse_a_link_local(
+    address: IpAddr,
+    written: &str,
+    file: &Path,
+    setting: &str,
+) -> Result<(), ConfigError> {
+    let IpAddr::V6(six) = address else {
+        return Ok(());
+    };
+    if six.segments()[0] & 0xffc0 != 0xfe80 {
+        return Ok(());
+    }
+    Err(ConfigError::invalid(
+        file,
+        setting,
+        format!(
+            "{written} is a link-local address, which names a different machine on every link. \
+             Name an address this server keeps"
+        ),
     ))
 }
 

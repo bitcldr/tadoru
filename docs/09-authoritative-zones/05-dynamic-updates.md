@@ -140,6 +140,24 @@ The response repeats the header and the zone section, with the code and nothing 
 The policy type and its check live in `zone`, because `pipeline` and `config` both check it and
 neither depends on the other. Its networks are `dns_proto::IpNet` (ADR-073).
 
+What is built (`crates/zone/src/policy.rs`, and `policy_of` in `crates/config/src/zones.rs`):
+
+- `UpdatePolicy` holds one `UpdateRule` or more, and a zone carries it as `Zone::policy`, which an
+  update keeps. `config` reads it from `[[update.allow]]` when it reads the zone, and when it checks
+  `zone.toml` alone.
+- A rule names one network and one name at least. A network is an `IpNet`. An IPv4 address or
+  range in IPv6 form is refused. That includes `::/96` and each range inside it, except `::/127`,
+  `::` and `::1`. A link-local address or range and a range of every address are refused too. A
+  name is a `NamePattern`: the name, or `*.` and a name for the names below it, at or below the
+  apex. A `*` elsewhere in a name is refused.
+- `types` is `*` alone or names of types that a record has: a question type, OPT and the metadata
+  types of RFC 6895 section 3.1 are refused. `udp` is `false` unless set.
+- `[update]` with no rule is refused, because it reads like a policy and allows nothing.
+- `types` also refuses the types that a signer makes, which `Zone::update` refuses on every add.
+- RFC 6895 section 3.1 is `partial` in the RFC index from here: `Update::parse` and the policy
+  refuse the types that name no record, a question type, OPT and the metadata types. The rest of
+  the RFC is the registries of IANA, which this server has nothing to do with.
+
 A zone takes no update until its `zone.toml` names a policy. Without one, an update is REFUSED. A
 sender inside `query_from` gets Extended DNS Error 18, "Prohibited". Every other sender gets the
 REFUSED of a zone that this server does not hold (above).
@@ -665,8 +683,11 @@ ADR-070, and each file gets a note that names the ADR, in the same commit as thi
       export.
 - [x] The serial moves on a change and stays on a change of nothing.
 - [x] `IpNet` in `dns-proto`, so the policy can live in `zone` (ADR-073).
-- [ ] The policy in `zone.toml`, held in `zone`, read and checked by `config`, with the cover
-      rules, the apex rule and `udp`.
+- [x] The policy in `zone.toml`, held in `zone`, read and checked by `config`: `from`, `names`,
+      `types` and `udp`, with `manual/configuration.md`.
+- [ ] The cover rules of the policy: every record of an update covered by a rule whose `from` holds
+      the sender, the conditions held to `from` and `names`, a deletion of every set held to the
+      types the name holds, the apex rule, and `udp`.
 - [ ] The pipeline branch for opcode 5, with NOTAUTH, REFUSED and Extended DNS Error 18 before the
       channel.
 - [ ] `UpdateRequest`, the channel, and the queue of 64 per zone with the deadline.

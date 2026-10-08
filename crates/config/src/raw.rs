@@ -750,6 +750,31 @@ pub struct Zone {
     /// What kind of zone it is. `primary` means the records are here, and it is the one kind
     /// this build holds.
     pub kind: Option<String>,
+    /// Who can change the zone with an RFC 2136 update. Without it, the zone takes no update.
+    pub update: Option<ZoneUpdate>,
+}
+
+/// `[update]` of `zone.toml`: the rules of the update policy of a zone.
+#[derive(Debug, Default, Deserialize, Serialize, utoipa::ToSchema)]
+#[serde(deny_unknown_fields)]
+pub struct ZoneUpdate {
+    /// The rules, each one `[[update.allow]]`. An update must be covered by them.
+    pub allow: Option<Vec<UpdateAllow>>,
+}
+
+/// One `[[update.allow]]`: who can change which names and types of the zone.
+#[derive(Debug, Default, Deserialize, Serialize, utoipa::ToSchema)]
+#[serde(deny_unknown_fields)]
+pub struct UpdateAllow {
+    /// The networks a sender comes from, as addresses or ranges, such as `192.168.1.2/32`.
+    pub from: Option<Vec<String>>,
+    /// The names the rule covers: a name, or `*.` and a name for every name below it.
+    pub names: Option<Vec<String>>,
+    /// The types the rule covers, by name, or `*` for every type.
+    pub types: Option<Vec<String>>,
+    /// Whether the rule takes an update over UDP, where a sender can forge its address. Off
+    /// unless set.
+    pub udp: Option<bool>,
 }
 
 /// One `[[block]]` or `[[allow]]`: a name an operator decided about.
@@ -995,14 +1020,24 @@ mod tests {
 
     /// Every key a zone's `zone.toml` can carry.
     ///
-    /// Two, and both are settings of the file rather than of a table in it. The records beside
-    /// it are a master file rather than TOML, so no key of this list is about them.
+    /// `name` and `kind`, `update`, and the keys of one `[[update.allow]]` under it. The records
+    /// beside it are a master file rather than TOML, so no key of this list is about them.
     fn zones_keys() -> Vec<String> {
         let example = Zone {
             name: Some(String::from("home.arpa")),
             kind: Some(String::from("primary")),
+            update: Some(ZoneUpdate { allow: None }),
         };
-        settings(&example)
+        let rule = UpdateAllow {
+            from: Some(vec![String::from("192.168.1.2")]),
+            names: Some(vec![String::from("*.dhcp.home.arpa")]),
+            types: Some(vec![String::from("A")]),
+            udp: Some(true),
+        };
+        let mut out = settings(&example);
+        out.push(String::from("update.allow"));
+        out.extend(settings(&rule));
+        out
     }
 
     /// Every setting with the default the server uses, written the way TOML writes it.

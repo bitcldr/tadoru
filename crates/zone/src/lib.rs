@@ -38,11 +38,13 @@
 
 mod export;
 mod master;
+mod policy;
 mod serial;
 mod served;
 mod update;
 
-pub use master::{Files, Problem};
+pub use master::{Files, Problem, made_by_a_signer};
+pub use policy::{NamePattern, UpdatePolicy, UpdateRule, UpdateTypes};
 pub use serial::SerialScheme;
 pub use update::{Applied, Change, MAX_UPDATE_RECORDS, UpdateError};
 
@@ -1259,6 +1261,9 @@ pub struct Zone {
     /// The ANAME records, one set per owner, by [`key_of`] the owner. Apart from `names`, so a
     /// lookup never answers one (ADR-068).
     anames: HashMap<Vec<u8>, AnameOwner>,
+    /// Who can change the zone with an update. `None` takes no update (ADR-071). `config` sets it
+    /// from `zone.toml`, and an update keeps it.
+    policy: Option<UpdatePolicy>,
 }
 
 impl Zone {
@@ -1602,6 +1607,7 @@ impl Zone {
             shape: Shape::Written,
             origin: Origin::Operator,
             anames,
+            policy: None,
         };
         zone.check_chains()?;
         zone.check_aname_places()?;
@@ -2242,6 +2248,17 @@ impl Zone {
     /// zone for an operator logs them.
     pub fn warnings(&self) -> &[ZoneWarning] {
         &self.warnings
+    }
+
+    /// The zone with the update policy of its `zone.toml`, or none.
+    pub fn with_policy(mut self, policy: Option<UpdatePolicy>) -> Self {
+        self.policy = policy;
+        self
+    }
+
+    /// Who can change the zone with an update, or `None` where nobody can.
+    pub fn policy(&self) -> Option<&UpdatePolicy> {
+        self.policy.as_ref()
     }
 
     /// Who put this zone in the set.
