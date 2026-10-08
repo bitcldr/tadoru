@@ -154,6 +154,17 @@ What is built (`crates/zone/src/policy.rs`, and `policy_of` in `crates/config/sr
   types of RFC 6895 section 3.1 are refused. `udp` is `false` unless set.
 - `[update]` with no rule is refused, because it reads like a policy and allows nothing.
 - `types` also refuses the types that a signer makes, which `Zone::update` refuses on every add.
+- `Zone::allows` holds an update to the policy: the update, the sender and whether it came over
+  UDP in, yes or no out. The rules whose `from` holds the sender, and which take UDP where the
+  update came over it, are the rules of the update. A sender outside every rule is refused, for an
+  update of no record too. Each record is covered by one of these rules, and two records can be
+  covered by two rules. A deletion of every set reads the types at the name from the zone that
+  `allows` is asked of. The pipeline branch will ask the live zone, and `config` the zone under
+  the lock, in tasks below. Each of those types can be covered by a different rule of the name,
+  because two deletions of a set get the same result that way. Review found the first version
+  asking for one rule of every type. A sender in the IPv4-mapped form counts as its IPv4 address.
+  The fuzz target `zone_update` holds `Zone::allows` to a second reading of two policies, and the
+  change of every allowed update to the names and the types of its policy.
 - RFC 6895 section 3.1 is `partial` in the RFC index from here: `Update::parse` and the policy
   refuse the types that name no record, a question type, OPT and the metadata types. The rest of
   the RFC is the registries of IANA, which this server has nothing to do with.
@@ -194,9 +205,10 @@ udp = true
 Every record of the prerequisite and the update sections must be covered by a rule whose `from` holds
 the sender. A prerequisite reads the zone, so it is held to the `from` and the `names` of a rule. It
 is not held to `types`: the standard update of a DHCP server (RFC 4703) asks "name not in use", which
-is class NONE and type ANY. A rule of address types must still take it. A deletion
-of every set at a name is covered only by a rule that holds every type that the name holds at that
-moment.
+is class NONE and type ANY. A rule of address types must still take it. A deletion of every set at
+a name needs a rule of that name, and each type that the name holds must be covered by a rule of
+that name. The SOA and the NS set at the apex do not count, because that deletion keeps them. The
+types are read from the zone that the check reads, before the update.
 
 A rule by address never covers the SOA or the NS set at the apex, whatever `types` says. Phase 10
 brings rules by key name, which can.
@@ -685,7 +697,7 @@ ADR-070, and each file gets a note that names the ADR, in the same commit as thi
 - [x] `IpNet` in `dns-proto`, so the policy can live in `zone` (ADR-073).
 - [x] The policy in `zone.toml`, held in `zone`, read and checked by `config`: `from`, `names`,
       `types` and `udp`, with `manual/configuration.md`.
-- [ ] The cover rules of the policy: every record of an update covered by a rule whose `from` holds
+- [x] The cover rules of the policy: every record of an update covered by a rule whose `from` holds
       the sender, the conditions held to `from` and `names`, a deletion of every set held to the
       types the name holds, the apex rule, and `udp`.
 - [ ] The pipeline branch for opcode 5, with NOTAUTH, REFUSED and Extended DNS Error 18 before the

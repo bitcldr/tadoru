@@ -4,9 +4,96 @@
 //! The policy lives here rather than in `config` because two places check it: `pipeline` before an
 //! update waits in the queue, and `config` under the lock of the zone. Neither depends on the
 //! other, and both reach `zone` (ADR-073). `config` reads it from `zone.toml`, and this module holds
-//! what it read. Whether a rule covers an update is the next step of the feature.
+//! what it read, and says whether it covers an update ([`Zone::allows`]).
 
-use dns_proto::{IpNet, Name, RecordType};
+use std::collections::HashSet;
+use std::net::IpAddr;
+
+use dns_proto::{IpNet, Name, Prerequisite, RecordType, Update, UpdateRecord};
+
+use crate::Zone;
+
+impl Zone {
+    /// Whether the policy of the zone lets `sender` make `update`, which came over UDP where `udp`
+    /// says so (`09-authoritative-zones/05-dynamic-updates.md`, ADR-071).
+    ///
+    /// The rules whose `from` holds the sender, and which take UDP where the update came over it,
+    /// are the rules of this update. Each record of both sections must be covered by one of them.
+    /// A condition reads the zone, so it is held to the names of a rule and not to its types: the
+    /// "name not in use" of a DHCP server (RFC 4703) is type ANY. A deletion of every set at a name
+    /// is held to each type that the name holds in this zone, before the update, except the SOA
+    /// and the NS set at the apex, which that deletion keeps. A rule by address never covers the
+    /// SOA or the NS set at the apex. A zone without a policy allows nothing, and so does a sender
+    /// outside every rule, an update of no record included.
+    pub fn allows(&self, update: &Update<'_>, sender: IpAddr, udp: bool) -> bool {
+        let Some(policy) = &self.policy else {
+            return false;
+        };
+        let sender = sender.to_canonical();
+        let rules: Vec<&UpdateRule> = policy
+            .rules
+            .iter()
+            .filter(|rule| rule.covers_sender(sender) && (rule.udp || !udp))
+            .collect();
+        if rules.is_empty() {
+            return false;
+        }
+        let read = update.prerequisites().iter().all(|condition| {
+            let name = match condition {
+                Prerequisite::InUse(name) | Prerequisite::NotInUse(name) => name,
+                Prerequisite::Exists { name, .. } | Prerequisite::Absent { name, .. } => name,
+                Prerequisite::Holds(record) => &record.name,
+            };
+            rules.iter().any(|rule| rule.covers_name(name))
+        });
+        // A name deleted twice reads the same types twice, so the second one is skipped. A name
+        // with many records, deleted by every record of an update, would read them all each time.
+        // Review found it.
+        let mut deleted = HashSet::new();
+        read && update.updates().iter().all(|change| match change {
+            UpdateRecord::DeleteName(name) if !deleted.insert(crate::key_of(name)) => true,
+            change => self.covers_change(change, &rules),
+        })
+    }
+
+    /// Whether `rules` cover one record of the update section.
+    fn covers_change(&self, change: &UpdateRecord<'_>, rules: &[&UpdateRule]) -> bool {
+        let set = |name: &Name<'_>, rtype: RecordType| {
+            !self.apex_only(name, rtype)
+                && rules
+                    .iter()
+                    .any(|rule| rule.covers_name(name) && rule.types.covers(rtype))
+        };
+        match change {
+            UpdateRecord::Add(record) | UpdateRecord::DeleteRecord(record) => {
+                set(&record.name, record.record_type())
+            }
+            UpdateRecord::DeleteSet { name, rtype } => set(name, *rtype),
+            // Each type by any rule of the name, as each record of the update is, because a set
+            // deleted one by one takes that too. The name needs a rule though it holds nothing.
+            // Review found the first version asking for one rule of every type.
+            UpdateRecord::DeleteName(name) => {
+                let named: Vec<&&UpdateRule> =
+                    rules.iter().filter(|rule| rule.covers_name(name)).collect();
+                let mut types: Vec<RecordType> = self
+                    .types_at(name)
+                    .filter(|rtype| !self.apex_only(name, *rtype))
+                    .collect();
+                types.sort_unstable_by_key(|rtype| rtype.value());
+                types.dedup();
+                !named.is_empty()
+                    && types
+                        .iter()
+                        .all(|rtype| named.iter().any(|rule| rule.types.covers(*rtype)))
+            }
+        }
+    }
+
+    /// Whether a set is the SOA or the NS set at the apex, which a rule by address never covers.
+    fn apex_only(&self, name: &Name<'_>, rtype: RecordType) -> bool {
+        (rtype == RecordType::SOA || rtype == RecordType::NS) && name == &self.apex
+    }
+}
 
 /// The rules of a zone, in the order `zone.toml` writes them. A zone without a policy takes no
 /// update, so a policy holds at least one rule.
@@ -69,6 +156,16 @@ impl UpdateRule {
     /// unless the rule says so (ADR-071).
     pub fn udp(&self) -> bool {
         self.udp
+    }
+
+    /// Whether a network of `from` holds `sender`.
+    pub fn covers_sender(&self, sender: IpAddr) -> bool {
+        self.networks.iter().any(|net| net.contains(sender))
+    }
+
+    /// Whether a pattern of `names` covers `name`.
+    pub fn covers_name(&self, name: &Name<'_>) -> bool {
+        self.names.iter().any(|pattern| pattern.covers(name))
     }
 }
 

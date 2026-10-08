@@ -2296,6 +2296,22 @@ impl Zone {
             .chain(self.glue.values().flat_map(|set| set.iter()))
     }
 
+    /// The types of the records at `name`, with the NS and DS sets of a cut and the glue, as
+    /// [`Zone::holds`] holds them. A type held twice is named twice.
+    pub(crate) fn types_at(&self, name: &Name<'_>) -> impl Iterator<Item = RecordType> {
+        let key = key_of(name);
+        let held = self.names.get(&key).map(|held| held.records.as_slice());
+        let cut = self.cuts.get(&key);
+        let ns = cut.map(|cut| cut.ns.as_slice());
+        let ds = cut.map(|cut| cut.ds.as_slice());
+        let glue = self.glue.get(&key).map(|set| &set[..]);
+        [held, ns, ds, glue]
+            .into_iter()
+            .flatten()
+            .flatten()
+            .map(Record::record_type)
+    }
+
     /// The SOA record a negative answer carries in its authority section.
     ///
     /// Its lifetime is the smaller of the SOA record's own TTL and the SOA's minimum field
