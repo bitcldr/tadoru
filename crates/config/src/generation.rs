@@ -34,9 +34,11 @@ const STAGING_PREFIX: &str = ".staging.";
 
 /// How many generations are kept, beyond the active one.
 ///
-/// A generation is the whole file set, which is kilobytes. Keeping ten costs
-/// nothing and keeping all of them is unbounded growth in a directory nobody
-/// looks at.
+/// A generation is the whole file set: kilobytes without zones, and up to 64
+/// MiB with them. The stage links an unchanged master file of a zone to the
+/// one of the generation before it, so the kept generations share a zone that
+/// did not change. Keeping all of them is unbounded growth in a directory
+/// nobody looks at.
 pub const KEEP: usize = 10;
 
 /// Whether a file travels with the node or with the cluster.
@@ -293,19 +295,22 @@ impl Generations {
         // left a directory with a revision's number holding a generation
         // nobody had checked, and `stage` refuses a revision that already
         // exists, so that number could never be written again. Found by review.
-        let staged = self.write_all(&staging, files).and_then(|manifest| {
-            let generation = ConfigGeneration {
-                revision,
-                parent_revision: parent,
-                manifest,
-                deletions,
-            };
-            // Read back what was written. A full disk truncates without
-            // saying so, and a generation checked only at startup is one
-            // found to be broken at the worst moment.
-            verify(&staging, &generation)?;
-            Ok(generation)
-        });
+        let parent_directory = parent.map(|revision| self.directory(revision));
+        let staged = self
+            .write_all(&staging, files, parent_directory.as_deref())
+            .and_then(|manifest| {
+                let generation = ConfigGeneration {
+                    revision,
+                    parent_revision: parent,
+                    manifest,
+                    deletions,
+                };
+                // Read back what was written. A full disk truncates without
+                // saying so, and a generation checked only at startup is one
+                // found to be broken at the worst moment.
+                verify(&staging, &generation)?;
+                Ok(generation)
+            });
 
         let generation = match staged {
             Ok(generation) => generation,
@@ -396,7 +401,20 @@ impl Generations {
         })
     }
 
-    fn write_all(&self, staging: &Path, files: &FileSet) -> Result<Vec<FileEntry>, ConfigError> {
+    /// Write every file of the set under `staging`, and say what was written.
+    ///
+    /// A master file of a zone that `parent`, the directory of the generation this one follows,
+    /// holds with the same bytes is a hard link to that file rather than a copy
+    /// (`09-authoritative-zones/04-zone-files.md`). A file of a generation is never written after
+    /// its stage, so the link shares nothing that changes, and a change to `server.toml` no longer
+    /// copies a zone of 16 MiB. Every other file is a copy, as [`links_between_generations`] says
+    /// why.
+    fn write_all(
+        &self,
+        staging: &Path,
+        files: &FileSet,
+        parent: Option<&Path>,
+    ) -> Result<Vec<FileEntry>, ConfigError> {
         // Every path first, before anything is written. A set with one bad path
         // in it writes nothing at all, rather than half of itself.
         for path in files.keys() {
@@ -407,15 +425,19 @@ impl Generations {
         let mut directories = Vec::new();
         for (path, (contents, scope)) in files {
             let target = staging.join(path);
-            if let Some(parent) = target.parent()
-                && parent != staging
+            if let Some(directory) = target.parent()
+                && directory != staging
             {
                 // Every level, not only the deepest. `zones/example-test` needs
                 // `zones` flushed too, or a power failure can lose the entry
                 // that names it. Found by review.
-                directories.extend(make_directory(staging, parent)?);
+                directories.extend(make_directory(staging, directory)?);
             }
-            write_and_flush(&target, contents)?;
+            let linked = links_between_generations(path)
+                && parent.is_some_and(|parent| link_unchanged(parent, path, &target, contents));
+            if !linked {
+                write_and_flush(&target, contents)?;
+            }
             manifest.push(FileEntry {
                 path: path.clone(),
                 bytes: contents.len() as u64,
@@ -724,6 +746,117 @@ fn verify(directory: &Path, generation: &ConfigGeneration) -> Result<(), ConfigE
     Ok(())
 }
 
+/// Whether the stage links the file at `path` to the same file of the parent generation, rather
+/// than copy it: a master file of a zone, of any size.
+///
+/// A link makes one file of two generations, so a file damaged on the disk is damaged in every
+/// generation that links it, and a rollback to one of those is refused as well. The master files
+/// of zones are what made a stage costly: 200 zones and 16 MiB each, against a few configuration
+/// files of 4 MiB at most. So they share, and each configuration file stays a copy of its own,
+/// which a rollback can reach where one is damaged. A bound by size was the first version, and
+/// review found that nothing changes at any one size.
+fn links_between_generations(path: &Path) -> bool {
+    crate::zones::is_zone_file(path)
+}
+
+/// Make `target` a hard link to the file at `path` in `parent`, where that is a regular file that
+/// holds `contents`.
+///
+/// `false` where it is not, or where the link cannot be made, such as on another filesystem, and
+/// the caller then writes the file. The bytes are compared rather than the record of the parent,
+/// so a parent file damaged on the disk is never linked: the copy is written fresh, and the
+/// read-back of the stage checks every file either way.
+fn link_unchanged(parent: &Path, path: &Path, target: &Path, contents: &[u8]) -> bool {
+    // The directory of the parent and every level below it must be a plain directory, or the link
+    // would reach a file outside the store, as `verify` refuses for a generation of its own. The
+    // stage holds the lock of the state root, in directories this server made, so a swap between
+    // this look and the link is a second writer with the server's own user, as the walk of a config
+    // root takes it.
+    let is_directory = std::fs::symlink_metadata(parent).is_ok_and(|found| found.is_dir());
+    if !is_directory || no_links_below(parent, path).is_err() {
+        return false;
+    }
+    let source = parent.join(path);
+    let Ok(metadata) = std::fs::symlink_metadata(&source) else {
+        return false;
+    };
+    if !metadata.is_file()
+        || metadata.len() != contents.len() as u64
+        || !as_a_copy_would_be(&metadata, target)
+        || has_access_acl(&source)
+        || target.parent().is_none_or(has_default_acl)
+    {
+        return false;
+    }
+    match std::fs::read(&source) {
+        Ok(held) if held == contents => match std::fs::hard_link(&source, target) {
+            Ok(()) => true,
+            // A store on a filesystem that takes no link copies every time, and this says why.
+            Err(error) => {
+                tracing::debug!(path = %source.display(), "a copy rather than a link: {error}");
+                false
+            }
+        },
+        _ => false,
+    }
+}
+
+/// Whether a file has the mode that a copy gets, and the owner and group of the directory it would
+/// be linked into, which this process made. A link shares the inode, so a file whose mode was
+/// widened or whose owner changed after its stage is copied rather than linked. Review found a
+/// widened mode carried into the next generation.
+#[cfg(unix)]
+fn as_a_copy_would_be(metadata: &std::fs::Metadata, target: &Path) -> bool {
+    use std::os::unix::fs::MetadataExt as _;
+    let Some(directory) = target
+        .parent()
+        .and_then(|directory| std::fs::symlink_metadata(directory).ok())
+    else {
+        return false;
+    };
+    metadata.mode() & 0o7777 == crate::CONFIG_FILE_MODE
+        && metadata.uid() == directory.uid()
+        && metadata.gid() == directory.gid()
+}
+
+/// Where there is no mode, as a copy elsewhere has none either.
+#[cfg(not(unix))]
+fn as_a_copy_would_be(_: &std::fs::Metadata, _: &Path) -> bool {
+    true
+}
+
+/// Whether a file has an access ACL, on Linux, where it is an extended attribute. The mode bits
+/// do not show its named entries, and a link would carry them into the next generation, where a
+/// copy gets the ACL of its directory. So a file with one is copied. Review found the ACL carried
+/// by a link.
+fn has_access_acl(path: &Path) -> bool {
+    has_acl(path, "system.posix_acl_access")
+}
+
+/// Whether a directory has a default ACL, which a file copied into it takes and a link does not.
+/// So a link into such a directory would miss a grant that a copy gets, and the file is copied.
+/// Review found the default ACL of a store set after the stage of the parent.
+fn has_default_acl(directory: &Path) -> bool {
+    has_acl(directory, "system.posix_acl_default")
+}
+
+/// Whether `path` holds the ACL attribute `name`. An error other than "no such attribute" or "not
+/// supported here" counts as one, so a doubt is a copy.
+#[cfg(target_os = "linux")]
+fn has_acl(path: &Path, name: &str) -> bool {
+    !matches!(
+        rustix::fs::lgetxattr(path, name, &mut [0_u8; 0][..]),
+        Err(rustix::io::Errno::NODATA | rustix::io::Errno::NOTSUP)
+    )
+}
+
+/// Elsewhere the store reads the mode alone. macOS has ACLs too, and they are not read here: the
+/// server ships for Linux, and the other targets are for development.
+#[cfg(not(target_os = "linux"))]
+fn has_acl(_: &Path, _: &str) -> bool {
+    false
+}
+
 fn digest_of(contents: &[u8]) -> [u8; 32] {
     Sha256::digest(contents).into()
 }
@@ -939,6 +1072,229 @@ mod tests {
             store.activate(staged).unwrap();
         }
         made
+    }
+
+    /// The master file of a zone, beside the two files of [`files`] and a small file that never
+    /// changes.
+    fn with_zone(marker: &str, zone: &[u8]) -> FileSet {
+        let mut set = files(marker);
+        set.insert(PathBuf::from(ZONE), (zone.to_vec(), Scope::Shared));
+        set.insert(
+            PathBuf::from("blocking.toml"),
+            (b"# the same in every revision\n".to_vec(), Scope::Shared),
+        );
+        set
+    }
+
+    const ZONE: &str = "zones/home-arpa/records.zone";
+
+    /// The text of a master file, for the tests of the link. Any size links.
+    fn zone_text() -> Vec<u8> {
+        b"; a zone of the test\n".repeat(64)
+    }
+
+    /// The inode of a file, and how many names it has.
+    #[cfg(unix)]
+    fn inode(path: &Path) -> (u64, u64) {
+        use std::os::unix::fs::MetadataExt as _;
+        let metadata = std::fs::symlink_metadata(path).unwrap();
+        (metadata.ino(), metadata.nlink())
+    }
+
+    /// Stage revision `revision` of `set` on top of `parent`, and activate it.
+    fn staged(store: &Generations, revision: u64, parent: Option<u64>, set: &FileSet) {
+        let staged = store.stage(revision, parent, set, Vec::new()).unwrap();
+        store.activate(staged).unwrap();
+    }
+
+    /// Whether a store links nothing here, by design: its directory gives each file an ACL. Said on
+    /// standard error, so a test that stops for it is not silent.
+    fn links_nothing(store: &Generations) -> bool {
+        let gives_an_acl = has_access_acl(&store.directory(1).join(ZONE));
+        if gives_an_acl {
+            eprintln!("the temporary directory gives each file an ACL, so nothing links here");
+        }
+        gives_an_acl
+    }
+
+    /// Two generations that differ in `server.toml` share the master file of a zone, one file under
+    /// two names. A configuration file that did not change either is a copy in each.
+    #[cfg(unix)]
+    #[test]
+    fn an_unchanged_master_file_is_linked_and_another_file_copied() {
+        let (_dir, store) = store();
+        let zone = zone_text();
+        staged(&store, 1, None, &with_zone("1", &zone));
+        if links_nothing(&store) {
+            return;
+        }
+        staged(&store, 2, Some(1), &with_zone("2", &zone));
+
+        let (first, second) = (store.directory(1), store.directory(2));
+        assert_eq!(
+            inode(&first.join(ZONE)).0,
+            inode(&second.join(ZONE)).0,
+            "one file"
+        );
+        assert_eq!(inode(&second.join(ZONE)).1, 2, "under two names");
+        assert_ne!(
+            inode(&first.join("blocking.toml")).0,
+            inode(&second.join("blocking.toml")).0,
+            "a configuration file is a copy"
+        );
+    }
+
+    /// A configuration file larger than any zone of the test is copied, because the rule is by
+    /// kind and not by size, and a master file that changed is written new.
+    #[cfg(unix)]
+    #[test]
+    fn a_configuration_file_or_a_changed_master_file_is_copied() {
+        let (_dir, store) = store();
+        let zone = zone_text();
+        let mut large = with_zone("1", &zone);
+        let list = vec![b'#'; 2 * 1024 * 1024];
+        large.insert(
+            PathBuf::from("blocking.toml"),
+            (list.clone(), Scope::Shared),
+        );
+        staged(&store, 1, None, &large);
+        large.insert(
+            PathBuf::from("server.toml"),
+            (b"# 2 shared\n".to_vec(), Scope::Shared),
+        );
+        staged(&store, 2, Some(1), &large);
+        let list_file = store.directory(2).join("blocking.toml");
+        assert_eq!(inode(&list_file).1, 1, "a large configuration file");
+
+        let mut changed = zone.clone();
+        changed[0] = b'#';
+        staged(&store, 3, Some(2), &with_zone("3", &changed));
+        assert_eq!(inode(&store.directory(3).join(ZONE)).1, 1, "a changed file");
+    }
+
+    /// A parent file damaged on the disk is never linked: the stage compares the bytes, writes the
+    /// file fresh, and the new generation verifies.
+    #[cfg(unix)]
+    #[test]
+    fn a_damaged_parent_file_is_not_linked() {
+        let (_dir, store) = store();
+        let zone = zone_text();
+        staged(&store, 1, None, &with_zone("1", &zone));
+        let mut damaged = zone.clone();
+        damaged[7] = b'!';
+        std::fs::write(store.directory(1).join(ZONE), &damaged).unwrap();
+
+        let staged = store
+            .stage(2, Some(1), &with_zone("2", &zone), Vec::new())
+            .unwrap();
+        let generation = staged.generation().clone();
+        store.activate(staged).unwrap();
+        assert_eq!(inode(&store.directory(2).join(ZONE)).1, 1, "a copy");
+        store.verify(&generation).unwrap();
+    }
+
+    /// A parent file whose mode was widened after its stage is copied, so the next generation has
+    /// the mode a copy gets rather than the widened one of the shared inode.
+    #[cfg(unix)]
+    #[test]
+    fn a_parent_file_with_another_mode_is_not_linked() {
+        use std::os::unix::fs::PermissionsExt as _;
+        let (_dir, store) = store();
+        let zone = zone_text();
+        staged(&store, 1, None, &with_zone("1", &zone));
+        let widened = store.directory(1).join(ZONE);
+        std::fs::set_permissions(&widened, std::fs::Permissions::from_mode(0o666)).unwrap();
+
+        staged(&store, 2, Some(1), &with_zone("2", &zone));
+        let copy = store.directory(2).join(ZONE);
+        assert_eq!(inode(&copy).1, 1, "a copy");
+        let mode = std::fs::metadata(&copy).unwrap().permissions().mode() & 0o7777;
+        assert_eq!(mode, crate::CONFIG_FILE_MODE);
+    }
+
+    /// A parent file with an access ACL is copied, because the mode bits do not show the named
+    /// entries that a link would carry into the next generation. Where the filesystem takes no
+    /// ACL, there is nothing to test.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_parent_file_with_an_acl_is_not_linked() {
+        let (_dir, store) = store();
+        let zone = zone_text();
+        staged(&store, 1, None, &with_zone("1", &zone));
+        let granted = store.directory(1).join(ZONE);
+
+        // The access ACL of mode 0640 with one named user who reads: version 2, then entries
+        // of a tag, the permissions and an id, in the order the kernel keeps them.
+        let mut acl = 2_u32.to_le_bytes().to_vec();
+        let entry = |tag: u16, permissions: u16, id: u32| {
+            [
+                &tag.to_le_bytes()[..],
+                &permissions.to_le_bytes(),
+                &id.to_le_bytes(),
+            ]
+            .concat()
+        };
+        let unset = u32::MAX;
+        acl.extend(entry(0x01, 6, unset)); // the owner reads and writes
+        acl.extend(entry(0x02, 4, 4242)); // user 4242 reads
+        acl.extend(entry(0x04, 4, unset)); // the group reads
+        acl.extend(entry(0x10, 4, unset)); // the mask
+        acl.extend(entry(0x20, 0, unset)); // others nothing
+        match rustix::fs::lsetxattr(
+            &granted,
+            "system.posix_acl_access",
+            &acl,
+            rustix::fs::XattrFlags::empty(),
+        ) {
+            Err(rustix::io::Errno::NOTSUP) => {
+                eprintln!("the temporary directory takes no ACL, so there is nothing to test");
+                return;
+            }
+            other => other.unwrap(),
+        }
+        assert!(has_access_acl(&granted));
+
+        staged(&store, 2, Some(1), &with_zone("2", &zone));
+        // A copy, and not what ACL it has: a default ACL on the temporary directory gives the copy
+        // one of its own. Review found that assertion fragile.
+        assert_eq!(inode(&store.directory(2).join(ZONE)).1, 1, "a copy");
+
+        // A default ACL set on the store after the stage of the parent: a copy takes it and a link
+        // would not, so the file of a parent with no ACL is copied too.
+        let root = store.directory(2).parent().unwrap().to_path_buf();
+        rustix::fs::lsetxattr(
+            &root,
+            "system.posix_acl_default",
+            &acl,
+            rustix::fs::XattrFlags::empty(),
+        )
+        .unwrap();
+        staged(&store, 3, Some(2), &with_zone("3", &zone));
+        assert_eq!(inode(&store.directory(3).join(ZONE)).1, 1, "a copy");
+    }
+
+    /// The parent going, as pruning makes it go, leaves the linked file in the child whole.
+    #[cfg(unix)]
+    #[test]
+    fn a_linked_file_outlives_its_parent() {
+        let (_dir, store) = store();
+        let zone = zone_text();
+        staged(&store, 1, None, &with_zone("1", &zone));
+        if links_nothing(&store) {
+            return;
+        }
+        let staged = store
+            .stage(2, Some(1), &with_zone("2", &zone), Vec::new())
+            .unwrap();
+        let generation = staged.generation().clone();
+        store.activate(staged).unwrap();
+        let kept = store.directory(2).join(ZONE);
+        assert_eq!(inode(&kept).1, 2, "a link, before the parent goes");
+
+        std::fs::remove_dir_all(store.directory(1)).unwrap();
+        assert_eq!(inode(&kept).1, 1, "one name left");
+        store.verify(&generation).unwrap();
+        assert_eq!(std::fs::read(&kept).unwrap(), zone);
     }
 
     #[test]
