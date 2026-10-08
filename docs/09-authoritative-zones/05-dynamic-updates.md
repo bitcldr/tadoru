@@ -650,7 +650,7 @@ ADR-070, and each file gets a note that names the ADR, in the same commit as thi
       class ANY and NONE, and a fuzz target `update_parse`.
 - [x] `Zone::update` with the two tables, the rules of section 3.4.2, one lifetime per set, the zone
       rules and the bound of 1,000 records.
-- [ ] A fuzz target `zone_update` holds `Zone::update` to the rule that a failed update returns no
+- [x] A fuzz target `zone_update` holds `Zone::update` to the rule that a failed update returns no
       zone, and that an update that applies gives a zone that `Zone::read` reads back from its
       export.
 - [ ] The serial moves on a change and stays on a change of nothing.

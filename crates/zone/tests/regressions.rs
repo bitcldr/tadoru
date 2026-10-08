@@ -1,4 +1,5 @@
-//! Every input that ever failed the `zone_read` fuzz target, replayed under `cargo test`.
+//! Every input that ever failed the `zone_read` or the `zone_update` fuzz target, replayed under
+//! `cargo test`.
 //!
 //! Two layers, for the reason given in `crates/dns-proto/tests/regressions.rs`: a named test per
 //! input stating what it must do, and a replay of every file so a new crash file joins by being
@@ -10,19 +11,22 @@
 
 use std::path::{Path, PathBuf};
 
-use dns_proto::{Name, RecordType};
-use zone::{Files, Found, Served, Zone, ZoneError, ZoneId, Zones};
+use dns_proto::{Name, ProtoError, Rcode, RecordType, Update};
+use zone::{Files, Found, MAX_TEXT_BYTES, Served, Zone, ZoneError, ZoneId, Zones};
 
-fn regressions_dir() -> PathBuf {
+/// The targets that have a replay below. A regression directory of another target would sit there
+/// untested, so `every_regression_directory_is_replayed` fails on one.
+const REPLAYED: &[&str] = &["zone_read", "zone_update"];
+
+fn regressions_root() -> PathBuf {
     PathBuf::from(env!("CARGO_MANIFEST_DIR"))
         .join("fuzz")
         .join("regressions")
-        .join("zone_read")
 }
 
 /// Every input file, in a stable order, with every failure loud. The README is not an input.
-fn inputs() -> Vec<(String, Vec<u8>)> {
-    let dir = regressions_dir();
+fn inputs(target: &str) -> Vec<(String, Vec<u8>)> {
+    let dir = regressions_root().join(target);
     let entries = std::fs::read_dir(&dir)
         .unwrap_or_else(|error| panic!("reading {}: {error}", dir.display()));
     let mut found = Vec::new();
@@ -79,7 +83,7 @@ fn as_the_target_reads(input: &[u8]) -> (Name<'static>, Result<Zone, ZoneError>)
 }
 
 fn fixture(name: &str) -> Vec<u8> {
-    inputs()
+    inputs("zone_read")
         .into_iter()
         .find(|(found, _)| found == name)
         .map(|(_, bytes)| bytes)
@@ -134,10 +138,139 @@ fn an_owner_of_an_aname_alone_is_a_name() {
     }
 }
 
+/// The zone and the message that the `zone_update` target reads from one of its inputs: the text
+/// before the first NUL is the zone `home.arpa`, the two bytes after it are the counts of the two
+/// sections, and the records follow, behind a header and a zone section that the target writes.
+/// `None` where the target returns before it reads the message.
+fn as_the_update_target_reads(input: &[u8]) -> Option<(Result<Zone, ZoneError>, Vec<u8>)> {
+    let split = input
+        .iter()
+        .position(|byte| *byte == 0)
+        .unwrap_or(input.len());
+    let (text, rest) = input.split_at(split);
+    let [prerequisites, updates, records @ ..] = rest.get(1..).unwrap_or_default() else {
+        return None;
+    };
+    let apex = Name::from_text("home.arpa").expect("an apex this test writes");
+    let id = ZoneId::new("fuzzed").expect("an id this test writes");
+    let zone = Zone::read(id, apex.clone(), &String::from_utf8_lossy(text));
+    let mut message = vec![0x12, 0x34, 0x28, 0x00, 0x00, 0x01, 0x00, *prerequisites];
+    message.extend_from_slice(&[0x00, *updates, 0x00, 0x00]);
+    apex.write(&mut message);
+    message.extend_from_slice(&[0x00, 0x06, 0x00, 0x01]);
+    message.extend_from_slice(records);
+    Some((zone, message))
+}
+
+/// The records of a zone as text that keeps the case of every name and the bytes of the data,
+/// sorted.
+fn records_of(zone: &Zone) -> Vec<String> {
+    let mut records: Vec<String> = zone
+        .holds()
+        .map(|record| {
+            let mut wire = Vec::new();
+            record.rdata.write(&mut wire);
+            let (name, ttl) = (&record.name, record.ttl.seconds());
+            format!("{name} {ttl} {} {wire:02X?}", record.record_type())
+        })
+        .collect();
+    records.sort();
+    records
+}
+
+/// An update that adds a CAA with a reserved flag. `Update::parse` took it, the zone held it, and
+/// the export of the zone did not read back. The parse refuses it now, as a zone file refuses it.
+#[test]
+fn a_caa_with_a_reserved_flag_is_no_update() {
+    let input = inputs("zone_update")
+        .into_iter()
+        .find(|(found, _)| found == "caa-with-a-reserved-flag")
+        .map(|(_, bytes)| bytes)
+        .expect("the input");
+    let (zone, message) = as_the_update_target_reads(&input).expect("an input with counts");
+    zone.expect("the zone reads");
+    let refused = Update::parse(&message).expect_err("a CAA with a reserved flag");
+    assert!(
+        matches!(
+            refused,
+            ProtoError::UpdateBreaksRule {
+                rtype: RecordType::CAA,
+                rule: "the flags set no bit but 128, the critical flag",
+                ..
+            }
+        ),
+        "{refused}"
+    );
+}
+
+/// Mirrors the cheap checks of `zone_update`: every input reads, parses and updates without a panic,
+/// a refusal carries a code of RFC 2136, and the export of the zone after an update reads back to the
+/// same records.
+#[test]
+fn every_update_input_runs_without_a_panic() {
+    for (name, bytes) in inputs("zone_update") {
+        let Some((Ok(zone), message)) = as_the_update_target_reads(&bytes) else {
+            continue;
+        };
+        let Ok(update) = Update::parse(&message) else {
+            continue;
+        };
+        let applied = match zone.update(&update) {
+            Ok(applied) => applied,
+            Err(error) => {
+                let codes = [
+                    Rcode::NOTZONE,
+                    Rcode::NXDOMAIN,
+                    Rcode::YXDOMAIN,
+                    Rcode::NXRRSET,
+                    Rcode::YXRRSET,
+                    Rcode::REFUSED,
+                ];
+                assert!(codes.contains(&error.rcode()), "{name}: {error}");
+                continue;
+            }
+        };
+        // An export past the text that one zone reads is refused by the reader, and the target passes
+        // over it the same way. Review found the replay reading it.
+        let exported = applied.zone.export();
+        if exported.len() > MAX_TEXT_BYTES {
+            continue;
+        }
+        let again = Zone::read(
+            ZoneId::new("fuzzed").expect("an id this test writes"),
+            applied.zone.apex().clone(),
+            &exported,
+        )
+        .unwrap_or_else(|error| panic!("{name}: the export does not read back: {error}"));
+        assert_eq!(records_of(&again), records_of(&applied.zone), "{name}");
+    }
+}
+
+/// Every directory of regression inputs has a replay in this file.
+#[test]
+fn every_regression_directory_is_replayed() {
+    let root = regressions_root();
+    let entries = std::fs::read_dir(&root)
+        .unwrap_or_else(|error| panic!("reading {}: {error}", root.display()));
+    for entry in entries {
+        let path = entry
+            .unwrap_or_else(|error| panic!("reading an entry of {}: {error}", root.display()))
+            .path();
+        if !path.is_dir() {
+            continue;
+        }
+        let target = file_name(&path);
+        assert!(
+            REPLAYED.contains(&target.as_str()),
+            "{target} has regression inputs and no replay in this file"
+        );
+    }
+}
+
 /// Every input reads to a zone or a refusal without a panic, and a zone holds a SOA at its apex.
 #[test]
 fn every_input_reads_without_a_panic() {
-    for (name, bytes) in inputs() {
+    for (name, bytes) in inputs("zone_read") {
         let (apex, read) = as_the_target_reads(&bytes);
         if let Ok(zone) = read {
             assert!(

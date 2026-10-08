@@ -1302,4 +1302,191 @@ a.b.deep A     192.0.2.60
             assert_eq!(again.change, applied.change);
         }
     }
+
+    /// The seeds of the fuzz target `zone_update`: the zone of these tests with two WKS records, then
+    /// a NUL, the two counts, and the records of an update of each kind. The tests above hold what
+    /// each kind does. Written by `TADORU_WRITE_FUZZ_SEEDS=1 cargo test -p zone seeds`.
+    #[test]
+    fn seeds_for_the_zone_update_target() {
+        let seed = |prerequisites: &[Vec<u8>], updates: &[Vec<u8>]| {
+            let mut out =
+                format!("{ZONE}svc TYPE11 \\# 6 C000020506 01\nsvc TYPE11 \\# 6 C000020511 01\n")
+                    .into_bytes();
+            out.push(0);
+            out.push(u8::try_from(prerequisites.len()).unwrap());
+            out.push(u8::try_from(updates.len()).unwrap());
+            for record in prerequisites.iter().chain(updates) {
+                out.extend_from_slice(record);
+            }
+            out
+        };
+        let soa_of = |serial: u32| {
+            RData::Soa(Soa {
+                mname: at("ns"),
+                rname: at("admin"),
+                serial,
+                refresh: 3600,
+                retry: 600,
+                expire: 604_800,
+                minimum: 300,
+            })
+        };
+        let soa = soa_of(5);
+        // A record of class IN and a lifetime of 300, with its data as bytes.
+        let raw = |owner: &str, rtype: RecordType, rdata: &[u8]| {
+            let mut out = Vec::new();
+            at(owner).write(&mut out);
+            out.extend_from_slice(&rtype.value().to_be_bytes());
+            out.extend_from_slice(&IN.value().to_be_bytes());
+            out.extend_from_slice(&300u32.to_be_bytes());
+            out.extend_from_slice(&u16::try_from(rdata.len()).unwrap().to_be_bytes());
+            out.extend_from_slice(rdata);
+            out
+        };
+        let seeds = [
+            (
+                "dhcp-new-lease",
+                seed(
+                    &[bare("laptop", RecordType::ANY, NONE)],
+                    &[
+                        data("laptop", IN, 300, a(5)),
+                        raw("laptop", RecordType::DHCID, b"\x00\x02\x01abc"),
+                    ],
+                ),
+            ),
+            (
+                "dhcp-renew",
+                seed(
+                    &[bare("nas", RecordType::A, ANY)],
+                    &[bare("nas", RecordType::A, ANY), data("nas", IN, 300, a(10))],
+                ),
+            ),
+            (
+                "every-condition",
+                seed(
+                    &[
+                        bare("nas", RecordType::ANY, ANY),
+                        bare("nas", RecordType::A, ANY),
+                        bare("laptop", RecordType::ANY, NONE),
+                        bare("nas", RecordType::AAAA, NONE),
+                        data("nas", IN, 0, a(10)),
+                    ],
+                    &[],
+                ),
+            ),
+            (
+                "every-change",
+                seed(
+                    &[],
+                    &[
+                        bare("nas", RecordType::ANY, ANY),
+                        bare("ns2", RecordType::A, ANY),
+                        data("ns", NONE, 0, a(1)),
+                        data("laptop", IN, 60, a(6)),
+                    ],
+                ),
+            ),
+            (
+                "alias-rules",
+                seed(
+                    &[],
+                    &[
+                        data("nas", IN, 300, RData::Cname(at("ns"))),
+                        data("files", IN, 300, a(7)),
+                        data("files", IN, 300, RData::Cname(at("ns2"))),
+                        data("old", IN, 300, RData::Dname(name("example.org"))),
+                    ],
+                ),
+            ),
+            (
+                "apex",
+                seed(
+                    &[],
+                    &[
+                        bare("@", RecordType::ANY, ANY),
+                        data("@", IN, 300, soa),
+                        data("@", NONE, 0, RData::Ns(at("ns"))),
+                        data("@", NONE, 0, RData::Ns(at("ns2"))),
+                    ],
+                ),
+            ),
+            (
+                "broken",
+                seed(
+                    &[],
+                    &[data("www", IN, 300, a(6)), data("x.old", IN, 300, a(6))],
+                ),
+            ),
+            (
+                "wks",
+                seed(&[], &[raw("svc", WKS, &[192, 0, 2, 5, 6, 0x80])]),
+            ),
+            ("case", seed(&[], &[data("NAS", IN, 300, a(10))])),
+            (
+                "cname-deleted-again",
+                seed(
+                    &[],
+                    &[
+                        data("x", IN, 300, RData::Cname(at("nas"))),
+                        bare("x", RecordType::CNAME, ANY),
+                        data("x", IN, 300, a(12)),
+                    ],
+                ),
+            ),
+            (
+                "cname-deleted-by-record",
+                seed(
+                    &[],
+                    &[
+                        data("x", IN, 300, RData::Cname(at("nas"))),
+                        data("x", NONE, 0, RData::Cname(at("nas"))),
+                        data("x", IN, 300, a(12)),
+                    ],
+                ),
+            ),
+            ("new-lifetime", seed(&[], &[data("nas", IN, 60, a(10))])),
+            (
+                "dhcp-new-address",
+                seed(
+                    &[],
+                    &[bare("nas", RecordType::A, ANY), data("nas", IN, 300, a(12))],
+                ),
+            ),
+            (
+                "two-soas",
+                seed(
+                    &[],
+                    &[
+                        data("@", IN, 300, soa_of(1_073_741_825)),
+                        data("@", IN, 300, soa_of(2_147_483_650)),
+                    ],
+                ),
+            ),
+            (
+                "cut-and-glue",
+                seed(
+                    &[
+                        bare("lab", RecordType::NS, ANY),
+                        bare("ns.lab", RecordType::A, ANY),
+                    ],
+                    &[
+                        data("ns.lab", IN, 300, a(54)),
+                        data("lab", IN, 300, RData::Ns(at("ns2.lab"))),
+                    ],
+                ),
+            ),
+        ];
+        let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("fuzz/seeds/zone_update");
+        for (label, bytes) in seeds {
+            if std::env::var_os("TADORU_WRITE_FUZZ_SEEDS").is_some() {
+                std::fs::create_dir_all(&dir).unwrap();
+                std::fs::write(dir.join(label), &bytes).unwrap();
+            }
+            assert_eq!(
+                std::fs::read(dir.join(label)).unwrap(),
+                bytes,
+                "{label} is stale: TADORU_WRITE_FUZZ_SEEDS=1 cargo test -p zone seeds"
+            );
+        }
+    }
 }
