@@ -555,6 +555,7 @@ dependencies = [
  "blocklist",
  "dns-proto",
  "notify",
+ "rand 0.9.5",
  "rustix",
  "serde",
  "serde_json",

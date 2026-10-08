@@ -3,7 +3,7 @@ name = "config"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
-description = "Where the configuration lives and what it says, and the one write path that changes it."
+description = "Where the configuration lives and what it says, and the one write path that changes it, the journal of each zone included."
 
 # Rule: owns the config roots, the file set, and the parsing. It reads and
 # writes files and knows nothing about DNS (`docs/00-project/01-architecture.md`).
@@ -21,6 +21,9 @@ sha2.workspace = true
 # The fingerprint of a source's settings, which is the hash the artifact uses as well
 # (`04-blocking-and-first-deploy/02-atomic-list-compilation.md`).
 blake3.workspace = true
+# The random id of the journal of a zone, which a new journal of the zone must never share with
+# an old one (ADR-037, `docs/09-authoritative-zones/05-dynamic-updates.md`).
+rand.workspace = true
 tadoru-core.workspace = true
 # `blocking.toml` becomes the checked types of `blocklist` while a generation is checked,
 # so a bad source id is a refused revision rather than a value the refresh task defends

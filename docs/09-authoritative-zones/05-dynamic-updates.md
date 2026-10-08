@@ -528,19 +528,33 @@ What is built (`crates/zone/src/journal.rs`):
 - The fuzz target `journal_read` reads its input in one of four modes, which the first octet
   chooses: as it is, sealed as one frame behind a valid header, as up to four valid transactions
   built from the input, or sealed as the fields of a header. So the readers of the fields see more
-  than the seeds. It holds each stop to
-  a second reading of the layout, and the built transactions to a reading that gives them back
-  whole, octet for octet.
+  than the seeds. It holds each stop to a second reading of the layout, and the built transactions
+  to a reading that gives them back whole, octet for octet.
+- `config::journal::Journal` owns the file for the command applier. `create` takes
+  `STATE_ROOT/zones` and a header whose random id the caller made (`journal::new_id`). It makes each
+  missing directory, gives it and the one it finds mode 0750 whatever the umask, refuses a file or a
+  link in their place, and syncs the one above each. It writes the header in a file of mode 0640,
+  and syncs the file, the directory of the zone and `zones` before it returns. An existing journal
+  is an error, because only the start makes one again, and a create that fails removes its file
+  where it can. `open` syncs the two directories and the state root, reads the file, refuses a
+  journal of another zone, and stands after the last whole transaction with what follows it: no
+  tail, a short frame, a damaged one, or an append that failed. `cut` cuts a short frame alone,
+  because the design never cuts damage. `append` takes the transaction after the last one where
+  nothing follows it, writes it, and calls `sync_data` before it returns, which writes the length of
+  the file with its data. A write or sync that fails leaves what the disk holds unknown, so the
+  journal cuts the file back and syncs it as far as the disk lets it, and takes no append until it
+  is opened again. The command applier calls it in the task of `Payload::ZoneUpdate`.
 
 A start reads the journal of each zone after the base of the current generation. The framing
 decides what a bad transaction is:
 
-- **A torn append.** The last frame is short: its length or its length check is incomplete, or
-  its length passes its check and asks for more octets than the file holds. No outcome row of the ledger for this journal id
-  records a sequence number past the last whole frame. No generation names such a number either.
-  Rows of an earlier journal of the zone do not count. A short header can lack the command id, so the start reads the sequence numbers of the
-  ledger rather than the id. The append never finished, so the change was never synced or
-  answered. The start cuts the file before it and logs a warning.
+- **A torn append.** The last frame is short: its length or its length check is incomplete, or its
+  length passes its check and asks for more octets than the file holds. No outcome row of the ledger
+  for this journal id records a sequence number past the last whole frame. No generation names such
+  a number either. Rows of an earlier journal of the zone do not count. A short header can lack the
+  command id, so the start reads the sequence numbers of the ledger rather than the id. The append
+  never finished, so the change was never synced or answered. The start cuts the file before it and
+  logs a warning.
 - **A transaction that the start writes again.** A short last frame where the active generation
   names a transaction that the start appends: a rollback, a thaw or a base (the sections below). The
   generation is the commit of that change, and `pending.jnl` holds its bytes. The start cuts the
@@ -782,7 +796,7 @@ ADR-070, and each file gets a note that names the ADR, in the same commit as thi
 - [x] The journal format in `zone`: the header with the random journal id, and each transaction
       with its length check and its checksum, written and read as bytes, with the fuzz target
       `journal_read`.
-- [ ] The file of the journal in the command applier, with `fsync` before the answer.
+- [x] The file of the journal for the command applier, with `fsync` before the answer.
 - [ ] The start reads the journal, cuts a torn tail, and stops one zone on damage in the middle.
 - [ ] `Payload::ZoneUpdate` and the recovery of a command by its id in the journal.
 - [ ] `JournalMark` base and head in the generation. This closes the two open tasks of
