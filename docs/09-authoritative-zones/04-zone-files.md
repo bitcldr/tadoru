@@ -380,7 +380,7 @@ that changes. A link also costs no `fsync` of its own, where a copy costs one pe
 - [x] The stage step of `03-config-store-and-api/03-generations.md` links an unchanged file.
 - [ ] The fuzz target `zone_read` takes several files and `$INCLUDE`, and a new target
       `zone_rewrite` holds `apply` to the rule that the result reads as the changed zone.
-- [ ] `manual/zones.md`: the directives, the units, the includes, the limits and the commands. Its
+- [x] `manual/zones.md`: the directives, the units, the includes, the limits and the commands. Its
       tests hold it to the lists of the reader.
 
 ## Testing
