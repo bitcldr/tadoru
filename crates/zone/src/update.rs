@@ -6,12 +6,14 @@
 //! failed update gives no zone at all, so a caller cannot serve half of one.
 
 use std::collections::{BTreeMap, HashMap, HashSet};
+use std::time::SystemTime;
 
 use dns_proto::{
     Class, Name, Prerequisite, RData, Rcode, Record, RecordType, Ttl, Update, UpdateRecord,
 };
 
-use crate::{Aname, Origin, Zone, ZoneError, ZoneWarning, key_of};
+use crate::serial::is_ahead;
+use crate::{Aname, Origin, SerialScheme, Zone, ZoneError, ZoneWarning, key_of};
 
 /// WKS, which `dns-proto` names by number alone. An add of it replaces the record of the same
 /// address and protocol (RFC 2136 section 3.4.2.2).
@@ -36,7 +38,8 @@ pub struct Applied {
 /// that an update deletes and adds again the same is no change, and a new lifetime is a removal and
 /// an add. An add of a record that the set still holds keeps the zone's record, so an add that
 /// differs from it in the case of a name alone is no change. A deletion and an add in another case
-/// is a change, and the zone takes the case of the add.
+/// is a change, and the zone takes the case of the add. A change that moves the serial carries the
+/// SOA before in `removed` and the SOA after in `added`.
 ///
 /// Both lists are in a fixed order: `removed` in the order of the zone, owner by owner, and `added`
 /// in the order of the zone after the update.
@@ -143,10 +146,17 @@ impl Zone {
     /// whole set its lifetime, as RFC 2181 section 5.2 asks. The zone after the update compiles and
     /// its targets check, or the update is [`UpdateError::Broken`].
     ///
-    /// The serial does not move here on its own. That is the next step of the feature, and it reads
-    /// [`Change`] rather than compares zones: a deletion of a set and its records added again in
-    /// another order leaves no change and a zone whose sets hold another order.
-    pub fn update(&self, update: &Update<'_>) -> Result<Applied, UpdateError> {
+    /// An update that changes the zone and leaves its serial where it was moves the serial by
+    /// `scheme` at `now` (RFC 2136 section 3.6), and the change carries the SOA before and after. An
+    /// update that sets a serial of its own keeps it, and one that changes nothing keeps the serial.
+    /// "Changes" reads [`Change`] rather than compares zones: a deletion of a set and its records
+    /// added again in another order is no change, though the zone after holds the new order.
+    pub fn update(
+        &self,
+        update: &Update<'_>,
+        scheme: SerialScheme,
+        now: SystemTime,
+    ) -> Result<Applied, UpdateError> {
         // The zone and its class (RFC 2136 section 3.1.1). Every zone of this server is of class IN,
         // so an update of another class names a zone it does not hold. Review found the class
         // unread.
@@ -198,6 +208,7 @@ impl Zone {
         for change in update.updates() {
             working.apply(change, &self.apex);
         }
+        working.move_serial(&self.apex, scheme, now);
 
         let change = working.change();
         let after = working.into_records();
@@ -472,6 +483,21 @@ impl Working {
         self.before.insert(key, records);
     }
 
+    /// Whether the changes changed a record, by the reading of [`Working::change`]. It stops at the
+    /// first owner that differs, so the change is listed once, after the serial moves. Review found
+    /// the whole change computed twice.
+    fn changed(&self) -> bool {
+        self.before.iter().any(|(key, before)| {
+            let after: Vec<Record<'static>> = self
+                .owners
+                .get(key)
+                .map(|sets| sets.values().flat_map(Set::current).collect())
+                .unwrap_or_default();
+            let (removed, added) = difference(before, &after);
+            !removed.is_empty() || !added.is_empty()
+        })
+    }
+
     /// What the changes did, owner by owner: each record counted by its owner, type, data and
     /// lifetime, as written.
     fn change(&self) -> Change {
@@ -570,6 +596,35 @@ impl Working {
         }
     }
 
+    /// Move the serial of the SOA at `apex` by `scheme` at `now`, where the changes changed the zone
+    /// and left the serial where it was (RFC 2136 section 3.6). A change that set a serial of its
+    /// own keeps it.
+    fn move_serial(&mut self, apex: &Name<'static>, scheme: SerialScheme, now: SystemTime) {
+        if !self.changed() {
+            return;
+        }
+        self.touch(apex);
+        let Some(set) = self
+            .owners
+            .get_mut(&key_of(apex))
+            .and_then(|sets| sets.get_mut(&RecordType::SOA.value()))
+        else {
+            return;
+        };
+        let Some(mut soa) = set.current().next() else {
+            return;
+        };
+        let RData::Soa(fields) = &mut soa.rdata else {
+            return;
+        };
+        if fields.serial != self.serial {
+            return;
+        }
+        fields.serial = scheme.next(self.serial, now);
+        set.clear();
+        set.insert(soa);
+    }
+
     /// An add (section 3.4.2.2, and RFC 6672 section 5.2 for DNAME).
     fn add(&mut self, record: Record<'static>, apex: &Name<'static>) {
         let name = record.name.clone();
@@ -586,7 +641,7 @@ impl Working {
                         rdata: RData::Soa(old),
                         ..
                     }),
-                ) => serial_after(new.serial, old.serial) && serial_after(new.serial, self.serial),
+                ) => is_ahead(new.serial, old.serial) && is_ahead(new.serial, self.serial),
                 _ => false,
             };
             if name == *apex && larger {
@@ -651,12 +706,6 @@ fn data_of(record: &Record<'_>) -> Vec<u8> {
         record.rdata.write(&mut bytes);
     }
     bytes
-}
-
-/// Whether serial `new` comes after serial `old` by the arithmetic of RFC 1982 section 3.2. A
-/// distance of exactly half the space is no order, so it is not after.
-fn serial_after(new: u32, old: u32) -> bool {
-    new != old && new.wrapping_sub(old) < 1 << 31
 }
 
 /// The records of `before` that `after` lacks, in the order of `before`, and the records of `after`
@@ -736,6 +785,19 @@ a.b.deep A     192.0.2.60
         RData::A(Ipv4Addr::new(192, 0, 2, last))
     }
 
+    /// The SOA of the zone of these tests, with `serial`.
+    fn soa_of(serial: u32) -> RData<'static> {
+        RData::Soa(Soa {
+            mname: at("ns"),
+            rname: at("admin"),
+            serial,
+            refresh: 3600,
+            retry: 600,
+            expire: 604_800,
+            minimum: 300,
+        })
+    }
+
     /// One record of a section with data, as the wire carries it.
     fn data(owner: &str, class: Class, ttl: u32, rdata: RData<'static>) -> Vec<u8> {
         let mut out = Vec::new();
@@ -772,7 +834,7 @@ a.b.deep A     192.0.2.60
     fn apply(prerequisites: &[Vec<u8>], updates: &[Vec<u8>]) -> Result<Applied, UpdateError> {
         let bytes = message(prerequisites, updates);
         let update = Update::parse(&bytes).expect("an update that reads");
-        zone().update(&update)
+        zone().update(&update, SerialScheme::Increment, now())
     }
 
     /// The records of one name and type after an update.
@@ -781,6 +843,20 @@ a.b.deep A     192.0.2.60
             Found::Data(records) => records.to_vec(),
             _ => Vec::new(),
         }
+    }
+
+    /// 2026-10-07 12:00:00 UTC, the time of every update of these tests.
+    fn now() -> SystemTime {
+        SystemTime::UNIX_EPOCH + std::time::Duration::from_secs(1_791_374_400)
+    }
+
+    /// The records of a list of a change but the SOA, which every change that changes the zone
+    /// moves by its serial.
+    fn but_soa<'a>(records: &'a [Record<'static>]) -> Vec<&'a Record<'static>> {
+        records
+            .iter()
+            .filter(|record| record.record_type() != RecordType::SOA)
+            .collect()
     }
 
     const ANY: Class = Class::ANY;
@@ -851,7 +927,7 @@ a.b.deep A     192.0.2.60
         )
         .unwrap();
         assert!(matches!(
-            other.update(&update),
+            other.update(&update, SerialScheme::Increment, now()),
             Err(UpdateError::OtherZone { .. })
         ));
     }
@@ -862,19 +938,19 @@ a.b.deep A     192.0.2.60
     fn an_add_lands_and_gives_its_set_one_lifetime() {
         let applied = apply(&[], &[data("laptop", IN, 300, a(5))]).unwrap();
         assert_eq!(set(&applied.zone, "laptop", RecordType::A).len(), 1);
-        assert_eq!(applied.change.added.len(), 1);
-        assert!(applied.change.removed.is_empty());
+        assert_eq!(but_soa(&applied.change.added).len(), 1);
+        assert!(but_soa(&applied.change.removed).is_empty());
 
         let applied = apply(&[], &[data("nas", IN, 60, a(11))]).unwrap();
         let nas = set(&applied.zone, "nas", RecordType::A);
         assert_eq!(nas.len(), 2);
         assert!(nas.iter().all(|record| record.ttl == Ttl::new(60).unwrap()));
         assert_eq!(
-            applied.change.removed.len(),
+            but_soa(&applied.change.removed).len(),
             1,
             "the old lifetime of 192.0.2.10"
         );
-        assert_eq!(applied.change.added.len(), 2);
+        assert_eq!(but_soa(&applied.change.added).len(), 2);
 
         let applied = apply(&[], &[data("nas", IN, 300, a(10))]).unwrap();
         assert!(applied.change.is_empty(), "the record is there as it was");
@@ -910,28 +986,17 @@ a.b.deep A     192.0.2.60
     /// ANAME owner keeps the ANAME.
     #[test]
     fn the_apex_keeps_what_it_needs() {
-        let soa = |serial: u32| {
-            RData::Soa(Soa {
-                mname: at("ns"),
-                rname: at("admin"),
-                serial,
-                refresh: 3600,
-                retry: 600,
-                expire: 604_800,
-                minimum: 300,
-            })
-        };
-        let applied = apply(&[], &[data("@", IN, 300, soa(5))]).unwrap();
+        let applied = apply(&[], &[data("@", IN, 300, soa_of(5))]).unwrap();
         assert_eq!(applied.zone.soa().serial, 5);
-        let applied = apply(&[], &[data("@", IN, 300, soa(0))]).unwrap();
+        let applied = apply(&[], &[data("@", IN, 300, soa_of(0))]).unwrap();
         assert_eq!(applied.zone.soa().serial, 1, "a smaller serial is ignored");
         // Each add is ahead of the SOA before it, and the second is behind the serial the update
         // started from, because the two steps add up to more than half the space.
         let applied = apply(
             &[],
             &[
-                data("@", IN, 300, soa(1_073_741_825)),
-                data("@", IN, 300, soa(2_147_483_650)),
+                data("@", IN, 300, soa_of(1_073_741_825)),
+                data("@", IN, 300, soa_of(2_147_483_650)),
             ],
         )
         .unwrap();
@@ -963,7 +1028,7 @@ a.b.deep A     192.0.2.60
         assert!(applied.zone.aname(&at("www")).is_some(), "the ANAME stays");
         let applied = apply(&[], &[bare("nas", RecordType::ANY, ANY)]).unwrap();
         assert!(set(&applied.zone, "nas", RecordType::A).is_empty());
-        assert_eq!(applied.change.removed.len(), 2);
+        assert_eq!(but_soa(&applied.change.removed).len(), 2);
     }
 
     /// A deletion of a set and an add of a new address after it, as a DHCP server sends for a new
@@ -979,9 +1044,9 @@ a.b.deep A     192.0.2.60
         let nas = set(&applied.zone, "nas", RecordType::A);
         assert_eq!(nas.len(), 1);
         assert_eq!(nas[0].rdata, a(12));
-        assert_eq!(applied.change.removed.len(), 1);
-        assert_eq!(applied.change.removed[0].rdata, a(10));
-        assert_eq!(applied.change.added.len(), 1);
+        assert_eq!(but_soa(&applied.change.removed).len(), 1);
+        assert_eq!(but_soa(&applied.change.removed)[0].rdata, a(10));
+        assert_eq!(but_soa(&applied.change.added).len(), 1);
     }
 
     /// A CNAME added and deleted again, by its set or by its record, leaves the owner free for an
@@ -1015,8 +1080,8 @@ a.b.deep A     192.0.2.60
         let nas = set(&applied.zone, "nas", RecordType::A);
         assert_eq!(nas.len(), 1);
         assert_eq!(nas[0].ttl, Ttl::new(60).unwrap());
-        assert_eq!(applied.change.removed.len(), 1);
-        assert_eq!(applied.change.added.len(), 1);
+        assert_eq!(but_soa(&applied.change.removed).len(), 1);
+        assert_eq!(but_soa(&applied.change.added).len(), 1);
     }
 
     /// A record deleted and added again the same, as Kea renews a name, is no change.
@@ -1063,7 +1128,9 @@ a.b.deep A     192.0.2.60
         let class = 12 + at("@").wire().len() + 3;
         bytes[class] = 0x03;
         let update = Update::parse(&bytes).unwrap();
-        let refused = zone().update(&update).unwrap_err();
+        let refused = zone()
+            .update(&update, SerialScheme::Increment, now())
+            .unwrap_err();
         assert!(matches!(
             refused,
             UpdateError::OtherZone { class, .. } if class == Class::new(3)
@@ -1086,11 +1153,13 @@ a.b.deep A     192.0.2.60
         };
         let bytes = message(&[], &[wks(0x80)]);
         let update = Update::parse(&bytes).unwrap();
-        let applied = held.update(&update).unwrap();
+        let applied = held
+            .update(&update, SerialScheme::Increment, now())
+            .unwrap();
         let set = set(&applied.zone, "svc", WKS);
         assert_eq!(set.len(), 1, "one WKS for the address and protocol");
-        assert_eq!(applied.change.removed.len(), 1);
-        assert_eq!(applied.change.added.len(), 1);
+        assert_eq!(but_soa(&applied.change.removed).len(), 1);
+        assert_eq!(but_soa(&applied.change.added).len(), 1);
     }
 
     /// A WKS add among many records of the same address and protocol leaves its own record alone,
@@ -1116,11 +1185,23 @@ a.b.deep A     192.0.2.60
             out
         };
         let bytes = message(&[], &[wks(&[0xff, 0xff, 0xff])]);
-        let applied = held.update(&Update::parse(&bytes).unwrap()).unwrap();
+        let applied = held
+            .update(
+                &Update::parse(&bytes).unwrap(),
+                SerialScheme::Increment,
+                now(),
+            )
+            .unwrap();
         assert_eq!(set(&applied.zone, "svc", WKS).len(), 1);
-        assert_eq!(applied.change.removed.len(), 5_000);
+        assert_eq!(but_soa(&applied.change.removed).len(), 5_000);
         let bytes = message(&[], &[wks(&[0x00, 0x00, 0x07]), wks(&[0x00, 0x00, 0x08])]);
-        let applied = held.update(&Update::parse(&bytes).unwrap()).unwrap();
+        let applied = held
+            .update(
+                &Update::parse(&bytes).unwrap(),
+                SerialScheme::Increment,
+                now(),
+            )
+            .unwrap();
         let svc = set(&applied.zone, "svc", WKS);
         assert_eq!(svc.len(), 1, "the second add replaces the first");
         let mut last = Vec::new();
@@ -1138,10 +1219,14 @@ a.b.deep A     192.0.2.60
         add.extend_from_slice(&[0x00, 0x0b, 0x00, 0x01, 0, 0, 1, 44, 0x00, 0x06]);
         add.extend_from_slice(&[0xc0, 0x00, 0x02, 0x06, 0x06, 0x80]);
         let applied = held
-            .update(&Update::parse(&message(&[], &[add])).unwrap())
+            .update(
+                &Update::parse(&message(&[], &[add])).unwrap(),
+                SerialScheme::Increment,
+                now(),
+            )
             .unwrap();
         assert_eq!(set(&applied.zone, "svc", WKS).len(), 2);
-        assert!(applied.change.removed.is_empty());
+        assert!(but_soa(&applied.change.removed).is_empty());
 
         // The same address and UDP, protocol 17, where the held record is TCP, protocol 6.
         let mut add = Vec::new();
@@ -1149,10 +1234,14 @@ a.b.deep A     192.0.2.60
         add.extend_from_slice(&[0x00, 0x0b, 0x00, 0x01, 0, 0, 1, 44, 0x00, 0x06]);
         add.extend_from_slice(&[0xc0, 0x00, 0x02, 0x05, 0x11, 0x80]);
         let applied = held
-            .update(&Update::parse(&message(&[], &[add])).unwrap())
+            .update(
+                &Update::parse(&message(&[], &[add])).unwrap(),
+                SerialScheme::Increment,
+                now(),
+            )
             .unwrap();
         assert_eq!(set(&applied.zone, "svc", WKS).len(), 2);
-        assert!(applied.change.removed.is_empty());
+        assert!(but_soa(&applied.change.removed).is_empty());
     }
 
     /// A WKS add of data the zone holds, with the owner in another case, is no change: the record
@@ -1166,7 +1255,11 @@ a.b.deep A     192.0.2.60
         add.extend_from_slice(&[0x00, 0x0b, 0x00, 0x01, 0, 0, 1, 44, 0x00, 0x06]);
         add.extend_from_slice(&[0xc0, 0x00, 0x02, 0x05, 0x06, 0x01]);
         let applied = held
-            .update(&Update::parse(&message(&[], &[add])).unwrap())
+            .update(
+                &Update::parse(&message(&[], &[add])).unwrap(),
+                SerialScheme::Increment,
+                now(),
+            )
             .unwrap();
         assert!(applied.change.is_empty(), "{:?}", applied.change);
         let svc = set(&applied.zone, "svc", WKS);
@@ -1190,7 +1283,9 @@ a.b.deep A     192.0.2.60
             .expect("the built-in home.arpa");
         let bytes = message(&[], &[]);
         let update = Update::parse(&bytes).unwrap();
-        let refused = held.update(&update).unwrap_err();
+        let refused = held
+            .update(&update, SerialScheme::Increment, now())
+            .unwrap_err();
         assert!(matches!(refused, UpdateError::BuiltIn { .. }));
         assert_eq!(refused.rcode(), Rcode::REFUSED);
     }
@@ -1204,7 +1299,13 @@ a.b.deep A     192.0.2.60
         let held =
             Zone::read_files(ZoneId::new("home-arpa").unwrap(), name("home.arpa"), &files).unwrap();
         let bytes = message(&[], &[data("laptop", IN, 300, a(5))]);
-        let applied = held.update(&Update::parse(&bytes).unwrap()).unwrap();
+        let applied = held
+            .update(
+                &Update::parse(&bytes).unwrap(),
+                SerialScheme::Increment,
+                now(),
+            )
+            .unwrap();
         assert!(
             applied
                 .zone
@@ -1253,8 +1354,8 @@ a.b.deep A     192.0.2.60
         )
         .unwrap();
         assert_eq!(ttl(&set(&applied.zone, "nas", RecordType::A)), [60]);
-        assert_eq!(applied.change.removed.len(), 1);
-        assert_eq!(applied.change.added.len(), 1);
+        assert_eq!(but_soa(&applied.change.removed).len(), 1);
+        assert_eq!(but_soa(&applied.change.added).len(), 1);
     }
 
     /// A condition reads the records at a zone cut and its glue, which the zone holds but does
@@ -1295,12 +1396,99 @@ a.b.deep A     192.0.2.60
             .removed
             .iter()
             .map(Record::record_type)
+            .filter(|rtype| *rtype != RecordType::SOA)
             .collect();
         assert_eq!(removed, [RecordType::A, RecordType::TXT]);
         for _ in 0..16 {
             let again = apply(&[], &[bare("nas", RecordType::ANY, ANY)]).unwrap();
             assert_eq!(again.change, applied.change);
         }
+    }
+
+    /// An update that changes the zone moves the serial by the scheme, and the change carries the
+    /// SOA it replaced. An update that changes nothing keeps the serial, and one that sets a serial
+    /// of its own keeps that serial (RFC 2136 section 3.6).
+    #[test]
+    fn the_serial_moves_on_a_change_and_stays_on_none() {
+        let applied = apply(&[], &[data("laptop", IN, 300, a(5))]).unwrap();
+        assert_eq!(applied.zone.soa().serial, 2);
+        let soa_record =
+            |serial: u32| Record::new(at("@"), IN, Ttl::new(300).unwrap(), soa_of(serial));
+        let records = |list: &[Record<'static>]| -> Vec<Record<'static>> {
+            list.iter()
+                .filter(|r| r.record_type() == RecordType::SOA)
+                .cloned()
+                .collect()
+        };
+        assert_eq!(records(&applied.change.removed), [soa_record(1)]);
+        assert_eq!(records(&applied.change.added), [soa_record(2)]);
+
+        let applied = apply(&[], &[data("nas", IN, 300, a(10))]).unwrap();
+        assert!(applied.change.is_empty(), "no change, no new serial");
+        assert_eq!(applied.zone.soa().serial, 1);
+
+        // A new lifetime alone, and one record out and another in, keep the count of the owner.
+        let applied = apply(&[], &[data("nas", IN, 60, a(10))]).unwrap();
+        assert_eq!(applied.zone.soa().serial, 2, "a new lifetime is a change");
+        let applied = apply(
+            &[],
+            &[bare("nas", RecordType::A, ANY), data("nas", IN, 300, a(12))],
+        )
+        .unwrap();
+        assert_eq!(
+            applied.zone.soa().serial,
+            2,
+            "one out and one in is a change"
+        );
+
+        let applied = apply(
+            &[],
+            &[data("laptop", IN, 300, a(5)), data("@", IN, 300, soa_of(9))],
+        )
+        .unwrap();
+        assert_eq!(applied.zone.soa().serial, 9, "the serial the update set");
+    }
+
+    /// A serial that moves keeps every other field of the SOA and its lifetime.
+    #[test]
+    fn a_moved_serial_keeps_the_rest_of_the_soa() {
+        let before = zone();
+        let applied = apply(&[], &[data("laptop", IN, 300, a(5))]).unwrap();
+        let (old, new) = (before.soa(), applied.zone.soa());
+        assert_eq!(new.serial, old.serial + 1);
+        assert_eq!(
+            (
+                &new.mname,
+                &new.rname,
+                new.refresh,
+                new.retry,
+                new.expire,
+                new.minimum
+            ),
+            (
+                &old.mname,
+                &old.rname,
+                old.refresh,
+                old.retry,
+                old.expire,
+                old.minimum
+            )
+        );
+        let lifetime = |zone: &Zone| {
+            zone.holds()
+                .find(|record| record.record_type() == RecordType::SOA)
+                .map(|record| record.ttl)
+        };
+        assert_eq!(lifetime(&applied.zone), lifetime(&before));
+    }
+
+    /// The serial moves by the scheme it is given: `date` gives the day of the update.
+    #[test]
+    fn the_serial_moves_by_its_scheme() {
+        let bytes = message(&[], &[data("laptop", IN, 300, a(5))]);
+        let update = Update::parse(&bytes).unwrap();
+        let applied = zone().update(&update, SerialScheme::Date, now()).unwrap();
+        assert_eq!(applied.zone.soa().serial, 2_026_100_700);
     }
 
     /// The seeds of the fuzz target `zone_update`: the zone of these tests with two WKS records, then
@@ -1319,17 +1507,6 @@ a.b.deep A     192.0.2.60
                 out.extend_from_slice(record);
             }
             out
-        };
-        let soa_of = |serial: u32| {
-            RData::Soa(Soa {
-                mname: at("ns"),
-                rname: at("admin"),
-                serial,
-                refresh: 3600,
-                retry: 600,
-                expire: 604_800,
-                minimum: 300,
-            })
         };
         let soa = soa_of(5);
         // A record of class IN and a lifetime of 300, with its data as bytes.
