@@ -10,9 +10,10 @@
 #![allow(clippy::expect_used)]
 
 use std::path::{Path, PathBuf};
+use std::time::SystemTime;
 
 use dns_proto::{Name, ProtoError, Rcode, RecordType, Update};
-use zone::{Files, Found, MAX_TEXT_BYTES, Served, Zone, ZoneError, ZoneId, Zones};
+use zone::{Files, Found, MAX_TEXT_BYTES, SerialScheme, Served, Zone, ZoneError, ZoneId, Zones};
 
 /// The targets that have a replay below. A regression directory of another target would sit there
 /// untested, so `every_regression_directory_is_replayed` fails on one.
@@ -215,7 +216,7 @@ fn every_update_input_runs_without_a_panic() {
         let Ok(update) = Update::parse(&message) else {
             continue;
         };
-        let applied = match zone.update(&update) {
+        let applied = match zone.update(&update, SerialScheme::Increment, SystemTime::UNIX_EPOCH) {
             Ok(applied) => applied,
             Err(error) => {
                 let codes = [

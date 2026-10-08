@@ -20,7 +20,9 @@
 //!   removed, plus the records it added, are the records after, each counted by its owner as
 //!   written, its type, its data and its lifetime. No record is both removed and added.
 //! - The ANAME sets stay, because an update never changes them, and the zone keeps its apex.
-//! - The SOA stays at the apex, and its serial never goes back by the arithmetic of RFC 1982.
+//! - The SOA stays at the apex, and the SOA after is the one that a second reading gives, byte for
+//!   byte with its lifetime: the last add of a SOA at the apex that lands, or else the SOA before
+//!   with its serial moved by the scheme where the update changed the zone, or kept where not.
 //! - The zone after holds the rules of a zone: the limit of records, and the checks of the targets.
 //! - The export of the zone after reads back into the same records and the same ANAME sets, where
 //!   it fits the text one zone reads (`09-authoritative-zones/05-dynamic-updates.md`).
@@ -38,13 +40,17 @@
 #![no_main]
 
 use std::collections::{BTreeSet, HashMap, HashSet};
+use std::time::SystemTime;
 
 use dns_proto::{Name, Prerequisite, RData, Rcode, Record, RecordType, Update, UpdateRecord};
 use libfuzzer_sys::fuzz_target;
-use zone::{Change, MAX_RECORDS, MAX_TEXT_BYTES, UpdateError, Zone, ZoneId};
+use zone::{Change, MAX_RECORDS, MAX_TEXT_BYTES, SerialScheme, UpdateError, Zone, ZoneId};
 
 /// The apex of the zone, which the zone section of every update names.
 const APEX: &str = "home.arpa";
+
+/// The time of every update. The scheme is `Increment`, which reads no clock.
+const NOW: SystemTime = SystemTime::UNIX_EPOCH;
 
 /// One record as the change counts it: the owner as written, the type, the data as written, and
 /// the lifetime.
@@ -354,7 +360,11 @@ fn change_explained(
             _ => None,
         })
         .collect();
-    for added in &change.added {
+    // The SOA at the apex moves by the serial, which the checks of the serial hold.
+    let serial = |record: &Record<'_>| {
+        record.record_type() == RecordType::SOA && record.name == *zone.apex()
+    };
+    for added in change.added.iter().filter(|record| !serial(record)) {
         assert!(
             adds.iter().any(|add| same(add, added)) || zone.holds().any(|held| same(held, added)),
             "the change added {added}, which no add holds"
@@ -373,7 +383,7 @@ fn change_explained(
                 || (wks_head(add).is_some() && wks_head(add) == wks_head(removed))
                 || add.ttl != removed.ttl)
     };
-    for removed in &change.removed {
+    for removed in change.removed.iter().filter(|record| !serial(record)) {
         let named = update.updates().iter().any(|change| match change {
             UpdateRecord::DeleteName(name) => key(name) == key(&removed.name),
             UpdateRecord::DeleteSet { name, rtype } => {
@@ -517,9 +527,9 @@ fn change_explained(
     }
 }
 
-/// Whether serial `new` is `old` or comes after it by RFC 1982 section 3.2.
-fn not_before(new: u32, old: u32) -> bool {
-    new.wrapping_sub(old) < 1 << 31
+/// Whether serial `new` comes after `old` by RFC 1982 section 3.2.
+fn ahead(new: u32, old: u32) -> bool {
+    new != old && new.wrapping_sub(old) < 1 << 31
 }
 
 fuzz_target!(|data: &[u8]| {
@@ -545,7 +555,7 @@ fuzz_target!(|data: &[u8]| {
         return;
     };
 
-    let applied = match zone.update(&update) {
+    let applied = match zone.update(&update, SerialScheme::Increment, NOW) {
         Ok(applied) => applied,
         Err(error) => {
             assert!(
@@ -624,11 +634,51 @@ fuzz_target!(|data: &[u8]| {
         content(&zone).1,
         "the update changed an ANAME set"
     );
+    // RFC 2136 sections 3.4.2.2 and 3.6: the SOA after the update, read again. An add of a SOA at
+    // the apex replaces it where its serial is ahead of the SOA before it and of the one the update
+    // started from, in order, and other SOA adds are ignored. Where none landed and the update
+    // changed the zone, the serial alone moves by the scheme. Review found the other fields of the
+    // SOA unread, and an ignored add taken for the serial.
+    let start = zone.soa().serial;
+    let mut soa = zone
+        .holds()
+        .find(|record| record.record_type() == RecordType::SOA && record.name == apex)
+        .expect("the SOA of a zone that read")
+        .clone();
+    for change in update.updates() {
+        let UpdateRecord::Add(add) = change else {
+            continue;
+        };
+        let (RData::Soa(new), RData::Soa(held)) = (&add.rdata, &soa.rdata) else {
+            continue;
+        };
+        if add.name == apex && ahead(new.serial, held.serial) && ahead(new.serial, start) {
+            soa = add.clone().into_owned();
+        }
+    }
+    let moved =
+        matches!(&soa.rdata, RData::Soa(held) if held.serial == start) && !change.is_empty();
+    if moved {
+        let others = |records: &[Record<'static>]| {
+            records
+                .iter()
+                .any(|record| record.record_type() != RecordType::SOA)
+        };
+        assert!(
+            others(&change.added) || others(&change.removed),
+            "the serial moved, and nothing else changed"
+        );
+        if let RData::Soa(held) = &mut soa.rdata {
+            held.serial = SerialScheme::Increment.next(start, NOW);
+        }
+    }
+    let held = after
+        .holds()
+        .find(|record| record.record_type() == RecordType::SOA && record.name == apex)
+        .expect("the SOA of a zone after an update");
     assert!(
-        not_before(after.soa().serial, zone.soa().serial),
-        "the serial went back from {} to {}",
-        zone.soa().serial,
-        after.soa().serial
+        identity(held) == identity(&soa),
+        "the SOA after is {held}, and the reading of the update gives {soa}"
     );
     assert!(
         after.records() <= MAX_RECORDS,
@@ -670,7 +720,7 @@ fuzz_target!(|data: &[u8]| {
 
     // The update reads no clock and no random state, so it gives the same result again.
     let again = zone
-        .update(&update)
+        .update(&update, SerialScheme::Increment, NOW)
         .unwrap_or_else(|error| panic!("the same update failed the second time: {error}"));
     assert!(
         again.zone == applied.zone,

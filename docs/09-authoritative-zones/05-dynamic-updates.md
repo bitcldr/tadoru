@@ -313,7 +313,12 @@ The rules of the two tables, against a zone:
 ```rust
 impl Zone {
     /// Check the prerequisites and apply the update records, all or nothing.
-    pub fn update(&self, update: &Update<'_>) -> Result<Applied, UpdateError>;
+    pub fn update(
+        &self,
+        update: &Update<'_>,
+        scheme: SerialScheme,
+        now: SystemTime,
+    ) -> Result<Applied, UpdateError>;
 }
 
 pub struct Applied {
@@ -330,8 +335,8 @@ target holds `update` to the rule that a failed update returns no zone at all.
 
 What is built (`crates/zone/src/update.rs`):
 
-- `Zone::update(&self, update)` takes no time yet, where the plan gave it `now`. The time comes with
-  aging, which is the one rule that reads it.
+- `Zone::update` takes the scheme of the serial of the zone and the time, `now`, for the serial.
+  Aging reads the same time in a later task.
 - `UpdateError` has no `FormErr`, which the plan listed: every format rule is a refusal of
   `Update::parse`, so the update that `zone` gets has none. It has four variants that the plan did
   not list, each answered REFUSED. `OtherZone` is a zone section that names another zone than this
@@ -371,9 +376,11 @@ What is built (`crates/zone/src/update.rs`):
 - A SOA add must be ahead of the serial of the zone before the update, as well as of the SOA it
   replaces. Two adds that each step less than half the space can add up to more, which leaves the
   serial behind where it started (RFC 1982 section 3.2). The second add is ignored then.
-- The serial does not move on its own yet. That is the next task, and it reads `Change` rather than
-  compares the zone before and after. A set deleted and added again in another order is no change,
-  but the zone after holds that set in the new order.
+- An update that changes the zone and leaves its serial where it was moves the serial by the scheme
+  of `08-zone-defaults.md`, and the SOA it replaces is in the `Change`. An update that sets a serial
+  of its own keeps it. An update that changes nothing keeps the serial. "Changes" reads `Change`
+  rather than compares the zone before and after, so a set deleted and added again in another order
+  is no change, though the zone after holds that set in the new order.
 
 `update` builds a new `Zone` from the old one and the change. A zone of 100,000 records costs a copy
 of its maps per update. The benchmark of this task measures that cost, and a persistent map is the
@@ -653,7 +660,7 @@ ADR-070, and each file gets a note that names the ADR, in the same commit as thi
 - [x] A fuzz target `zone_update` holds `Zone::update` to the rule that a failed update returns no
       zone, and that an update that applies gives a zone that `Zone::read` reads back from its
       export.
-- [ ] The serial moves on a change and stays on a change of nothing.
+- [x] The serial moves on a change and stays on a change of nothing.
 - [ ] The policy in `zone.toml`, read and checked by `config`, with the cover rules, the apex rule and
       `udp`.
 - [ ] The pipeline branch for opcode 5, with NOTAUTH, REFUSED and Extended DNS Error 18 before the
