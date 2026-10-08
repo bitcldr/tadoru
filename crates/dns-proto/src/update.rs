@@ -307,7 +307,21 @@ impl<'a> Raw<'a> {
             }
             class if class == zone => {
                 let ttl = Ttl::from_wire(self.ttl);
-                Ok(UpdateRecord::Add(self.record(message, ttl)?))
+                let (offset, rtype) = (self.data.start, self.rtype);
+                let record = self.record(message, ttl)?;
+                // The rules of the type hold for an add, as they hold in both forms of a zone file,
+                // or the export of the zone would not read. The fuzz target `zone_update` found a
+                // CAA with a reserved flag. A condition or a deletion that names such data matches
+                // no record, so it reads, and fails or changes nothing. Review found the check on
+                // every record.
+                if let Some(rule) = crate::text::rules_broken(&record.rdata) {
+                    return Err(ProtoError::UpdateBreaksRule {
+                        offset,
+                        rtype,
+                        rule,
+                    });
+                }
+                Ok(UpdateRecord::Add(record))
             }
             class => Err(ProtoError::UpdateClass {
                 offset: self.offset,
@@ -578,6 +592,30 @@ mod tests {
             Update::parse(&empty_hinfo).is_err(),
             "an empty HINFO is no record"
         );
+        // Data that reads as its type and breaks a rule of it, which a zone file refuses too: a CAA
+        // with a reserved flag. The same CAA with the critical flag alone reads.
+        let reserved = update(
+            [1, 0, 1, 0],
+            &record(LAPTOP, 257, 1, 300, b"\x01\x05issueca"),
+        );
+        assert!(matches!(
+            refused(reserved),
+            ProtoError::UpdateBreaksRule { rule, .. }
+                if rule == "the flags set no bit but 128, the critical flag"
+        ));
+        let critical = update(
+            [1, 0, 1, 0],
+            &record(LAPTOP, 257, 1, 300, b"\x80\x05issueca"),
+        );
+        Update::parse(&critical).expect("a CAA with the critical flag alone");
+        // A condition and a deletion that name such data read: they match no record of a zone.
+        let condition = update([1, 1, 0, 0], &record(LAPTOP, 257, 1, 0, b"\x01\x05issueca"));
+        Update::parse(&condition).expect("a condition on a CAA a zone cannot hold");
+        let deletion = update(
+            [1, 0, 1, 0],
+            &record(LAPTOP, 257, 254, 0, b"\x01\x05issueca"),
+        );
+        Update::parse(&deletion).expect("a deletion of a CAA a zone cannot hold");
 
         let chaos = update([1, 0, 1, 0], &record(LAPTOP, 1, 3, 300, &[192, 0, 2, 5]));
         assert!(matches!(refused(chaos), ProtoError::UpdateClass { .. }));
