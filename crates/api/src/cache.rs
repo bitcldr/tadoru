@@ -765,7 +765,7 @@ mod tests {
             denied_by: None,
             tailored: vec![TailoredAnswer {
                 rtype: RecordType::A,
-                network: Some(tadoru_core::IpNet::parse("198.51.100.0/24").unwrap()),
+                network: Some(dns_proto::IpNet::parse("198.51.100.0/24").unwrap()),
                 ttl: Ttl::new(20).unwrap(),
                 records: vec![record],
             }],

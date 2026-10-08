@@ -10,9 +10,8 @@ use std::net::IpAddr;
 use std::ops::Bound;
 use std::sync::atomic::{AtomicU64, Ordering};
 
-use dns_proto::{Name, Record, RecordType, Ttl};
+use dns_proto::{IpNet, Name, Record, RecordType, Ttl};
 
-use crate::IpNet;
 use crate::value::Validation;
 
 /// What a flush removes.

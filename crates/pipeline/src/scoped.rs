@@ -10,9 +10,9 @@ use std::net::IpAddr;
 use std::sync::{Mutex, MutexGuard};
 use std::time::Instant;
 
-use dns_proto::{Class, Name, RecordType, Ttl};
+use dns_proto::{Class, IpNet, Name, RecordType, Ttl};
 use tadoru_core::cached::{BelowNames, Flush, TailoredAnswer, TailoredTotals};
-use tadoru_core::{Generation, IpNet, Prefetch, RecordSet, Validation};
+use tadoru_core::{Generation, Prefetch, RecordSet, Validation};
 
 /// The most networks one name holds. A content network tailors a name to a handful of regions,
 /// and a name with a thousand networks is somebody filling the store.

@@ -2,7 +2,7 @@
 
 use std::net::IpAddr;
 
-use crate::ip_net::IpNet;
+use dns_proto::IpNet;
 
 /// How many bits of a client's address this server sends, per family.
 ///

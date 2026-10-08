@@ -221,7 +221,7 @@ pub struct Blocking {
     cname_blocking: bool,
     canary: bool,
     private_relay_blocked: bool,
-    bypass: Vec<tadoru_core::IpNet>,
+    bypass: Vec<dns_proto::IpNet>,
 }
 
 impl Default for Blocking {
@@ -413,7 +413,7 @@ impl Blocking {
     }
 
     /// A client address or subnet no rule blocks.
-    pub fn bypass(&self) -> &[tadoru_core::IpNet] {
+    pub fn bypass(&self) -> &[dns_proto::IpNet] {
         &self.bypass
     }
 
@@ -622,7 +622,7 @@ impl Blocking {
         let bypass = bypass_text
             .iter()
             .map(|text| {
-                let net = tadoru_core::IpNet::parse(text).ok_or_else(|| {
+                let net = dns_proto::IpNet::parse(text).ok_or_else(|| {
                     ConfigError::invalid(
                         file,
                         "bypass",
