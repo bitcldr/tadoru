@@ -60,7 +60,7 @@ Status values: `planned`, `in-progress`, `done`, `partial`.
 | [6840](https://datatracker.ietf.org/doc/html/rfc6840)                                              | DNSSEC Clarifications and Implementation Notes         | 07         | partial |
 | [6844](https://datatracker.ietf.org/doc/html/rfc6844)                                              | CAA record (replaced by 8659)                             | 09         | done    |
 | [6891](https://datatracker.ietf.org/doc/html/rfc6891)                                              | EDNS(0)                                                | 01         | done    |
-| [6895](https://datatracker.ietf.org/doc/html/rfc6895)                                              | DNS IANA Considerations (the type list 9156 picks from) | 05         | planned |
+| [6895](https://datatracker.ietf.org/doc/html/rfc6895)                                              | DNS IANA Considerations (the type list 9156 picks from) | 05, 09     | partial |
 | [7129](https://datatracker.ietf.org/doc/html/rfc7129)                                              | Authenticated Denial of Existence                      | 07         | done    |
 | [7218](https://datatracker.ietf.org/doc/html/rfc7218)                                              | DANE Acronyms                                          | 09         | done    |
 | [7314](https://datatracker.ietf.org/doc/html/rfc7314)                                              | EDNS EXPIRE Option                                     | 10         | planned |
