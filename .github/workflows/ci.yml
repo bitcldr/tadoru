@@ -89,6 +89,7 @@ jobs:
           - { crate: dns-proto, target: freshness }
           - { crate: dns-proto, target: svcb_parse }
           - { crate: dns-proto, target: rdata_text }
+          - { crate: dns-proto, target: update_parse }
           - { crate: pipeline, target: pipeline }
           - { crate: server, target: doh_request }
           - { crate: server, target: proxy_header }
