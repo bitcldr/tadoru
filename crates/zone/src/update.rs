@@ -197,7 +197,7 @@ impl Zone {
             };
             self.inside(name)?;
             if let UpdateRecord::Add(record) = change
-                && crate::master::SIGNED.contains(&record.record_type())
+                && crate::made_by_a_signer(record.record_type())
             {
                 return Err(UpdateError::SignedType {
                     name: record.name.clone().into_owned(),
@@ -234,6 +234,7 @@ impl Zone {
             .cloned();
         zone.warnings.extend(about_files);
         zone.check_targets().map_err(UpdateError::Broken)?;
+        zone.policy = self.policy.clone();
         Ok(Applied { zone, change })
     }
 
@@ -1447,6 +1448,26 @@ a.b.deep A     192.0.2.60
         )
         .unwrap();
         assert_eq!(applied.zone.soa().serial, 9, "the serial the update set");
+    }
+
+    /// An update keeps the policy of the zone, which `config` set and an update cannot change.
+    #[test]
+    fn an_update_keeps_the_policy() {
+        let rule = crate::UpdateRule::new(
+            vec![dns_proto::IpNet::parse("192.168.1.2").unwrap()],
+            vec![crate::NamePattern::parse("*.home.arpa").unwrap()],
+            crate::UpdateTypes::Every,
+            false,
+        )
+        .unwrap();
+        let policy = crate::UpdatePolicy::new(vec![rule]).unwrap();
+        let held = zone().with_policy(Some(policy.clone()));
+        let bytes = message(&[], &[data("laptop", IN, 300, a(5))]);
+        let update = Update::parse(&bytes).unwrap();
+        let applied = held
+            .update(&update, SerialScheme::Increment, now())
+            .unwrap();
+        assert_eq!(applied.zone.policy(), Some(&policy));
     }
 
     /// A serial that moves keeps every other field of the SOA and its lifetime.

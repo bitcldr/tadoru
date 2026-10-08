@@ -77,7 +77,7 @@ Where each piece of it lives, one row per file.
 | `blocking.toml`                | Blocklist source URLs, blocking defaults, rules      | Yes                |
 | `clients.toml`                 | Client identities, groups, selectors, group policies | Yes                |
 | `dhcp.toml`                    | Scopes, reservations, options, and never leases      | Yes                |
-| `zones/<zone-id>/zone.toml`    | The name the zone answers for, and its kind          | Yes                |
+| `zones/<zone-id>/zone.toml`    | The name, the kind and the update policy of the zone | Yes                |
 | `zones/<zone-id>/records.zone` | Unsigned primary zone data (RFC 1035 master file)    | Yes                |
 
 Rules:

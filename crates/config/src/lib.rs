@@ -254,13 +254,14 @@ pub fn check_file(path: &Path, text: &str) -> Result<(), ConfigError> {
                 .map_err(|error| ConfigError::unparsable(path, &error, text))?;
             clients::validate(raw, path)?;
         }
-        // What a zone is called and what kind it is. The records beside it are not read here,
-        // because a zone is the pair and this call has one file. `zones::check_one` takes the
-        // directory and reads both, which is what the command line uses.
+        // What a zone is called, what kind it is, and who can update it. The records beside it are
+        // not read here, because a zone is the pair and this call has one file. `zones::check_one`
+        // takes the directory and reads both, which is what the command line uses.
         zones::META => {
             let raw: raw::Zone = toml::from_str(text)
                 .map_err(|error| ConfigError::unparsable(path, &error, text))?;
-            zones::validate_meta(&raw, path)?;
+            let apex = zones::validate_meta(&raw, path)?;
+            zones::policy_of(&raw, path, &apex)?;
         }
         _ => {}
     }
