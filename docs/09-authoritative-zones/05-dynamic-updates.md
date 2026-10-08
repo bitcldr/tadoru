@@ -173,16 +173,33 @@ What is built (`crates/zone/src/policy.rs`, and `policy_of` in `crates/config/sr
   FORMERR for a record that does not read, or code 18 for a refusal. Every other sender gets the
   REFUSED of a name outside every zone, for a held apex and a zone without a policy too. Review
   found code 18 going to every sender at a held apex. From a sender that a rule names, an update
-  over DNS over HTTPS, or outside the policy, is REFUSED with code 18. Over UDP the code goes without it, as the refusal of
-  recursion does, because the source of a datagram can be forged.
+  over DNS over HTTPS, or outside the policy, is REFUSED with code 18. Over UDP the code goes
+  without it, as the refusal of recursion does, because the source of a datagram can be forged.
 - The answer is the header and the zone section, with the code and an OPT record where the update
   had one. RFC 2136 section 3.8 also lets a server copy every section back, which this server
   never does. An update that does not read gets the header alone, twelve bytes. Over UDP an
   answer is never longer than the update. A zone name that points into the header reads longer
   than it was written, and then the answer goes without the zone section. It keeps its OPT record
-  where it has one, which carries the upper bits of a code such as BADVERS. The flags are QR and opcode 5, and the
-  Z field of the update goes back clear (RFC 2136 section 2.2). An update that passes every check
-  gets NOTIMP until the channel to the command applier lands.
+  where it has one, which carries the upper bits of a code such as BADVERS. The flags are QR and
+  opcode 5, and the Z field of the update goes back clear (RFC 2136 section 2.2). An update that
+  passes every check goes to the command applier (below).
+- An update that passes every check goes to the command applier as a `pipeline::UpdateRequest`:
+  the zone id, the update as `Update<'static>` (`Update::into_owned`), the sender, the transport,
+  the deadline of the query, and a `oneshot` for the code. `DnsService::with_updates` takes the
+  query path's end of the channel, and `tadoru/src/updates.rs` holds the other end. Until the
+  command applier takes `Payload::ZoneUpdate`, that end answers NOTIMP. It drops a request that
+  nobody waits for: its deadline passed, or its query is gone.
+- Each request holds a place in the queue of its zone until it is dropped, wherever that happens,
+  and a zone holds 64 places (`UPDATES_PER_ZONE`). The 65th update gets SERVFAIL at once. So the
+  channel needs no bound of its own, and a send never waits. Review found a channel of 64 that one
+  zone could fill, and places that a cancelled query gave back while its request still waited.
+  The command applier runs one command at a time, so an update of another zone still waits
+  behind the updates that came first. An update whose deadline passed before it is sent, that
+  waits past the deadline, or whose channel has no receiver gets SERVFAIL. A code that is there when the
+  query path wakes is the answer, even where the deadline passed meanwhile, because the change it
+  reports happened. An update with an OPT record
+  of an unknown version gets BADVERS and never reaches the channel. A service without a channel
+  answers NOTIMP.
 - Two parts wait: the `query_from` of a zone (`08-zone-defaults.md`), which every sender is inside
   until it lands, and the row of the query log, which needs the column for the kind of a request.
   The counters `dns_queries_total`, `dns_responses_total` and `dns_query_duration_seconds` count an
@@ -727,7 +744,7 @@ ADR-070, and each file gets a note that names the ADR, in the same commit as thi
       types the name holds, the apex rule, and `udp`.
 - [x] The pipeline branch for opcode 5, with NOTAUTH, REFUSED and Extended DNS Error 18 before the
       channel.
-- [ ] `UpdateRequest`, the channel, and the queue of 64 per zone with the deadline.
+- [x] `UpdateRequest`, the channel, and the queue of 64 per zone with the deadline.
 - [ ] The random journal id in the header and in each outcome row of the ledger, and a lost journal
       made again above every known sequence number.
 - [ ] The quiet checkpoint of a zone without an update policy, scheduled again at the start.

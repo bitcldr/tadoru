@@ -22,6 +22,8 @@ pub mod scoped;
 pub mod telemetry;
 mod update;
 
+pub use update::{UPDATES_PER_ZONE, UpdateRequest};
+
 use std::net::SocketAddr;
 use std::sync::{Arc, Mutex, PoisonError, Weak};
 
@@ -305,6 +307,10 @@ pub struct DnsService {
     /// query at an owner reads (`09-authoritative-zones/03-aname.md`). Shared by every clone and
     /// kept across a reload.
     flattened: Arc<flattened::Flattened>,
+    /// The channel to the command applier that takes an update, with the queue of each zone, where
+    /// the binary set one (`09-authoritative-zones/05-dynamic-updates.md`). `None` answers an
+    /// update that the policy lets in with NOTIMP.
+    updates: Option<update::Updates>,
 }
 
 /// Which answers a cache snapshot may hold, as `store_names` goes off and on.
@@ -1694,7 +1700,19 @@ impl DnsService {
             names: Arc::default(),
             flushes: Arc::default(),
             flattened: Arc::default(),
+            updates: None,
         }
+    }
+
+    /// This service, sending each update that the policy lets in to `channel`, whose other end
+    /// applies it (`09-authoritative-zones/05-dynamic-updates.md`).
+    #[must_use]
+    pub fn with_updates(
+        mut self,
+        channel: tokio::sync::mpsc::UnboundedSender<UpdateRequest>,
+    ) -> Self {
+        self.updates = Some(update::Updates::new(channel));
+        self
     }
 
     /// The answer for a query a rate limit refuses, or `None` where it may go on.
@@ -2676,7 +2694,24 @@ impl DnsService {
                         "opcode" => Opcode::UPDATE.to_string(),
                     )
                     .increment(1);
-                    let verdict = update::judge(zones, &read, sender, ctx.transport);
+                    let mut verdict = update::judge(zones, &read, sender, ctx.transport);
+                    // An OPT record of a version this server does not speak is BADVERS, which
+                    // `update::write` answers. It never reaches the command applier. Review found
+                    // it queued.
+                    let unspoken = read
+                        .edns()
+                        .is_some_and(|edns| edns.version > Edns::SUPPORTED_VERSION);
+                    if let (update::Verdict::Allowed, Some(updates), false) =
+                        (verdict, &self.updates, unspoken)
+                        && let Some(zone) =
+                            zones.covering_in(&read.zone().name, zone::Origin::Operator)
+                    {
+                        let request = read.clone().into_owned();
+                        let rcode = updates
+                            .ask(zone.id().clone(), request, sender, ctx.transport, deadline)
+                            .await;
+                        verdict = update::Verdict::Applied(rcode);
+                    }
                     (Some(read), verdict)
                 }
                 Err(error) => {
