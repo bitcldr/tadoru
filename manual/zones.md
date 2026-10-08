@@ -541,6 +541,23 @@ The server checks a revision whole. So one zone that does not read refuses every
 in that revision, and the last good configuration keeps serving. Fix that zone, or move it out
 of `zones/`.
 
+## Moving a zone
+
+`tadoru zone export` prints a zone as one master file, and `tadoru zone import` makes a zone from
+one. Use them to move a zone between this server and another, or to keep a copy of a zone.
+
+```bash
+tadoru zone export home-arpa > home.arpa.zone
+tadoru zone import lab --name lab.home.arpa lab.zone
+tadoru zone import home-arpa --replace home.arpa.zone
+```
+
+BIND and Knot read the export. An ANAME line is the exception: this server alone reads it, and the
+command names such lines on standard error. A file to import holds all the records of its zone, so
+an `$INCLUDE` in it is refused. For a zone from BIND, `named-compilezone -o - <zone> <file>` writes
+the zone as one file first. The import needs the server stopped. [The command line](cli.md) has both
+commands and their options.
+
 ## What is refused
 
 A zone this server cannot use is refused whole, and the last good configuration keeps serving.
