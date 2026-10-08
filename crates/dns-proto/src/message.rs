@@ -151,11 +151,11 @@ fn same_set(a: &Record<'_>, b: &Record<'_>) -> bool {
 }
 
 /// Smallest question on the wire: root name, QTYPE, QCLASS.
-const MIN_QUESTION_LEN: usize = 1 + 4;
+pub(crate) const MIN_QUESTION_LEN: usize = 1 + 4;
 
 /// Smallest record on the wire: root name, TYPE, CLASS, TTL, RDLENGTH, and an
 /// empty payload.
-const MIN_RECORD_LEN: usize = 1 + 10;
+pub(crate) const MIN_RECORD_LEN: usize = 1 + 10;
 
 /// A parsed DNS message.
 ///
@@ -1057,11 +1057,11 @@ impl<'a> Message<'a> {
 /// - The EDNS state, lifted out of the section.
 /// - The upper eight bits of the response code, which rode in the OPT record.
 /// - How many ordinary records preceded OPT.
-type ParsedAdditional<'a> = (Vec<Record<'a>>, Option<Edns<'a>>, u8, Option<usize>);
+pub(crate) type ParsedAdditional<'a> = (Vec<Record<'a>>, Option<Edns<'a>>, u8, Option<usize>);
 
 /// Read the additional section, routing the one OPT record it can contain to
 /// `Edns` instead of collecting it as a resource record.
-fn parse_additional<'a>(
+pub(crate) fn parse_additional<'a>(
     message: &'a [u8],
     pos: &mut usize,
     count: u16,

@@ -134,6 +134,54 @@ pub enum ProtoError {
     #[error("the type bitmap at offset {offset} is malformed")]
     MalformedTypeBitmap { offset: usize },
 
+    /// An UPDATE whose zone section holds other than one entry (RFC 2136 section 3.1.1).
+    #[error("the zone section of an update holds {count} entries, and an update names one zone")]
+    UpdateZoneCount { count: u16 },
+
+    /// An UPDATE whose zone section asks for a type other than SOA (RFC 2136 section 3.1.1).
+    #[error("the zone section of an update asks for {rtype}, and an update asks for SOA")]
+    UpdateZoneType { rtype: crate::RecordType },
+
+    /// An UPDATE whose zone section has the class ANY or NONE, which names no zone. A record of
+    /// the class of the zone would then have two meanings. Not a format error: the answer is the
+    /// REFUSED of a zone this server does not hold (RFC 2136 section 3.1.1 answers NOTAUTH).
+    #[error("the zone section of an update has the class {class}, which names no zone")]
+    UpdateZoneClass { class: crate::Class },
+
+    /// A record of an UPDATE whose class is not the class of the zone, ANY or NONE (RFC 2136
+    /// sections 3.2.5 and 3.4.1.3).
+    #[error("a record of an update at offset {offset} has the class {class}, which it cannot have")]
+    UpdateClass { offset: usize, class: crate::Class },
+
+    /// A prerequisite with a lifetime other than zero (RFC 2136 section 3.2.1).
+    #[error("a prerequisite at offset {offset} has a lifetime, which must be zero")]
+    PrerequisiteTtl { offset: usize },
+
+    /// A record of class ANY, or a prerequisite of class NONE, that carries data (RFC 2136
+    /// sections 2.4 and 2.5.2).
+    #[error("a record of an update at offset {offset} has the class {class} and carries data")]
+    UpdateDataWhereNone { offset: usize, class: crate::Class },
+
+    /// A deletion with a lifetime other than zero (RFC 2136 sections 2.5.2 to 2.5.4).
+    #[error("a deletion at offset {offset} has a lifetime, which must be zero")]
+    UpdateDeletionTtl { offset: usize },
+
+    /// An add or a deletion that names a type of a question, such as AXFR, where a record belongs
+    /// (RFC 2136 section 3.4.1.3).
+    #[error("a record of an update at offset {offset} has the type {rtype}, which no record has")]
+    UpdateMetaType {
+        offset: usize,
+        rtype: crate::RecordType,
+    },
+
+    /// The data of a record of an UPDATE that does not read as its type, where the type has a form
+    /// of data that this crate reads. A zone holds no record its reader refuses.
+    #[error("the data of a record of an update at offset {offset} does not read as {rtype}")]
+    UpdateDataNotOfType {
+        offset: usize,
+        rtype: crate::RecordType,
+    },
+
     /// An NSEC3 whose hash is empty. A hash of no bytes covers nothing (RFC 5155 section 3.2).
     #[error("the NSEC3 at offset {offset} has an empty hash")]
     EmptyNsec3Hash { offset: usize },
