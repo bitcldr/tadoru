@@ -61,7 +61,8 @@ ahead, even where it is a larger number. Take an old serial of 4294967295 and a 
 2147483648: the time is a smaller serial under RFC 1982, so the scheme writes 0, the old serial plus 1.
 
 The fallback "the old serial plus 1" keeps every scheme correct after the first change of a day.
-For `date`, the hundredth change of a day gives a serial that reads as the next day. The serial is
+For `date`, the 101st change of a day passes the two digits of the counter, and its serial reads as a
+later date, which can be no date at all, such as `2026103200` on the 31st of October. The serial is
 still correct, and the date it shows runs ahead. A zone with many updates a day keeps `increment`,
 and the manual says so.
 
@@ -133,6 +134,25 @@ impl SerialScheme {
 It lives in `zone`, beside the update, because `Zone::update` calls it (`05-dynamic-updates.md`). A
 property test holds `next` to the rule for every scheme, every old serial and every time.
 
+What is built (`crates/zone/src/serial.rs`):
+
+- `SerialScheme` derives `Default` as `Increment`, the default of the table.
+- `UnixTime` reads the seconds since 1970 modulo 2^32, the space of a serial. `Date` reads the day in
+  UTC with the `civil_from_days` of Howard Hinnant, which `config` holds as well for its moments.
+  `config` depends on `zone`, a civil date is no part of the API of `zone`, and `zone` depends on
+  `dns-proto` alone, so the function is in both crates. A year past 4294 does not fit
+  in `YYYYMMDD00`, and its value wraps like any serial. A time before 1970 reads as 1970-01-01. The
+  day count is an `i64`, so a time of any `u64` of seconds reads as its own day.
+- `is_ahead` is the comparison of RFC 1982 section 3.2, and a distance of exactly 2^31 is not ahead.
+  It is the third such comparison in the workspace, beside `SerialTime` of `resolver` and the spans
+  of `cache`. A serial type in `dns-proto` that all three share waits for phase 10, where the
+  transfer of a zone compares serials too.
+- The property test checks the edges of the space and a million pairs of a seeded generator, because
+  every old serial times every time is too many to check one by one. Each pair also tries a time
+  near the edges of the order. It checks each result against the value of its scheme, with its own
+  comparison of RFC 1982, and not against `is_ahead`. The day of `Date` is counted in the test, and
+  the civil date is checked against its inverse. Literal dates hold the turn at midnight UTC.
+
 The scheme moves the serial for every change that the server makes: an update, a record change
 through the API, an aging sweep, an ACME challenge, a rollback and `thaw --serial-bump`. A hand edit
 keeps the serial that the operator wrote.
@@ -171,7 +191,7 @@ chain. It never gets the data of the zone that it has no right to ask.
       `retry`.
 - [ ] `responsible` as a local part or as a whole address, written as an RNAME with its escapes.
 - [ ] `default_ttl`, `serial` and `query_from` in `zone.toml`, winning over the table.
-- [ ] `SerialScheme` and `next`, with a property test.
+- [x] `SerialScheme` and `next`, with a property test.
 - [ ] Every change that the server makes moves the serial by the scheme of its zone.
 - [ ] `POST /api/zones` writes the SOA and the NS set from the defaults, and refuses a zone without a
       name server. A `name_server` inside the new zone needs its address in the request. BIND
@@ -195,7 +215,8 @@ chain. It never gets the data of the zone that it has no right to ask.
 - **`responsible` writes RNAME.** `first.last@example.com` gives `first\.last.example.com.`.
 - **`date` gives today.** The first change of a day on a zone with yesterday's serial gives
   `YYYYMMDD00` for today, and the second gives `YYYYMMDD01`.
-- **`date` after a hundred changes** runs into the next day's numbers and is still larger.
+- **`date` after a hundred changes**: the 101st change of a day runs into the next numbers, which
+  can be no date, and is still larger.
 - **`increment` wraps** from 4294967295 to 0.
 - **`unixtime` stays larger** than an old serial that is ahead of the clock.
 - **A clock more than half the space ahead is not used.** An old serial of 4294967295 and a time of
