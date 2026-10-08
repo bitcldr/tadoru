@@ -238,6 +238,10 @@ yet, so an update that the rules cover gets NOTIMP. The other answers:
 | NOTAUTH               | A rule names you, and the zone section names a name below the apex                    |
 | FORMERR               | The zone section is not one SOA entry, or a rule names you and a record is broken     |
 
+SERVFAIL means the server did not finish the update: 64 updates of the zone were waiting already,
+or the update reached the deadline of its query, half a second past `resolution_deadline_ms`. Send
+it again later.
+
 Code 18, "Prohibited", comes over every connection, DNS over HTTPS included, where the refusal is
 the transport itself: a proxy can name the address of its sender. Over UDP the answer leaves the
 code out, because the source address of a datagram can be forged. An update with no OPT record
