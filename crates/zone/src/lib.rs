@@ -40,9 +40,11 @@ mod export;
 mod master;
 mod serial;
 mod served;
+mod update;
 
 pub use master::{Files, Problem};
 pub use serial::SerialScheme;
+pub use update::{Applied, Change, MAX_UPDATE_RECORDS, UpdateError};
 
 use std::borrow::Cow;
 use std::collections::{HashMap, HashSet};

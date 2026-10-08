@@ -309,7 +309,7 @@ The rules of the two tables, against a zone:
 ```rust
 impl Zone {
     /// Check the prerequisites and apply the update records, all or nothing.
-    pub fn update(&self, update: &Update<'_>, now: SystemTime) -> Result<Applied, UpdateError>;
+    pub fn update(&self, update: &Update<'_>) -> Result<Applied, UpdateError>;
 }
 
 pub struct Applied {
@@ -320,9 +320,56 @@ pub struct Applied {
 }
 ```
 
-`UpdateError` maps to the code of the response: `NotZone`, `NxDomain`, `YxDomain`, `NxRrset`,
-`YxRrset`, `FormErr` and `Broken(ZoneError)`. A fuzz target holds `update` to the rule that a failed
-update returns no zone at all.
+`UpdateError` maps to the code of the response: `OtherZone`, `BuiltIn`, `NotZone`, `NxDomain`,
+`YxDomain`, `NxRrset`, `YxRrset`, `TooManyRecords`, `SignedType` and `Broken(ZoneError)`. A fuzz
+target holds `update` to the rule that a failed update returns no zone at all.
+
+What is built (`crates/zone/src/update.rs`):
+
+- `Zone::update(&self, update)` takes no time yet, where the plan gave it `now`. The time comes with
+  aging, which is the one rule that reads it.
+- `UpdateError` has no `FormErr`, which the plan listed: every format rule is a refusal of
+  `Update::parse`, so the update that `zone` gets has none. It has four variants that the plan did
+  not list, each answered REFUSED. `OtherZone` is a zone section that names another zone than this
+  one. `BuiltIn` is a zone that this build serves itself. `TooManyRecords` is the bound of 1,000.
+  `SignedType` is an add of a type that a signer makes, which a zone file never holds.
+  `UpdateError::rcode` gives the code of each.
+- `Change` lists the records removed and the records added, each counted by its owner, type, data
+  and lifetime as written. A record deleted and added again the same is in neither list. A new
+  lifetime is a removal and an add. The flags of `;off` and the refresh times join it with
+  `07-zone-types.md` and with aging.
+- The prerequisites read the records that `Zone::holds` gives, the records of the cuts and their
+  glue included, and an ANAME counts as a record of its owner. The rule of a CNAME beside data reads
+  an ANAME as data too, so a CNAME added at an ANAME owner is ignored, as section 3.4.2.2 ignores
+  one beside data.
+- An add of data of length zero is taken where the type has no form of data of its own, because
+  the generic form `\# 0` writes such a record and a zone file reads it.
+- The conditions that hold records are gathered by name and type and compared last, as sets of
+  their canonical data.
+- Two records of a set are the same where their canonical data is, as `Zone::read` decides for a
+  duplicate. So an add of a record the zone holds keeps the zone's record as written, and gives the
+  set the lifetime of the add. An add that differs in the case of a name alone is no change. A
+  deletion and an add in another case, in one update, is a change, and the file takes the case of
+  the add. A WKS record replaces the one of the same address and protocol, as section 3.4.2.2 says.
+- An update whose zone section names the zone in a class other than IN is `OtherZone`, because every
+  zone of this server is of class IN. An update of a zone that this build serves itself, such as the
+  empty `home.arpa`, is `BuiltIn`. The update rebuilds a zone as an operator's, and that one would
+  lose its own answers.
+- Each set keeps an index by canonical data while the changes apply, and the lifetime of the last
+  add reaches the whole set. So an add or a deletion costs one lookup, an add of WKS the size of the
+  group of its address and protocol, and a set of 100,000 records with 1,000 adds is no quadratic
+  walk. `Change` compares only the owners that a change named, each
+  against a copy taken before its first change. It lists the removed records in the order of the
+  zone and the added ones in the order of the zone after, so one update gives one `Change`.
+- The zone after the update goes through `Zone::compile` and `Zone::check_targets`, the checks of a
+  zone file. A failure is `Broken`, and the zone before stays. The checks across zones, such as a
+  `[[forward]]` that a new cut moves, belong to the command applier.
+- A SOA add must be ahead of the serial of the zone before the update, as well as of the SOA it
+  replaces. Two adds that each step less than half the space can add up to more, which leaves the
+  serial behind where it started (RFC 1982 section 3.2). The second add is ignored then.
+- The serial does not move on its own yet. That is the next task, and it reads `Change` rather than
+  compares the zone before and after. A set deleted and added again in another order is no change,
+  but the zone after holds that set in the new order.
 
 `update` builds a new `Zone` from the old one and the change. A zone of 100,000 records costs a copy
 of its maps per update. The benchmark of this task measures that cost, and a persistent map is the
@@ -597,8 +644,11 @@ ADR-070, and each file gets a note that names the ADR, in the same commit as thi
 
 - [x] `dns_proto::Update`: the zone, the prerequisites and the update records, with the empty data of
       class ANY and NONE, and a fuzz target `update_parse`.
-- [ ] `Zone::update` with the two tables, the rules of section 3.4.2, one lifetime per set, the zone
+- [x] `Zone::update` with the two tables, the rules of section 3.4.2, one lifetime per set, the zone
       rules and the bound of 1,000 records.
+- [ ] A fuzz target `zone_update` holds `Zone::update` to the rule that a failed update returns no
+      zone, and that an update that applies gives a zone that `Zone::read` reads back from its
+      export.
 - [ ] The serial moves on a change and stays on a change of nothing.
 - [ ] The policy in `zone.toml`, read and checked by `config`, with the cover rules, the apex rule and
       `udp`.
