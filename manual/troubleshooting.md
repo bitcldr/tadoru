@@ -201,6 +201,30 @@ the private ranges, `test`, `invalid`, `home.arpa` and `local`. [Configuration](
 has the `local_zones` setting that sends the reverse names upstream instead, and
 [Local Zones](zones.md) lists what each of them answers until you write one.
 
+## An update rule the server will not take
+
+A rule of `[[update.allow]]` in `zone.toml` is checked when the zone is read and by
+`tadoru config validate`. A refusal names the key, and the last good configuration keeps serving:
+
+```
+tadoru: ./data/config/zones/home/zone.toml, setting names: "laptop.example.net" is outside the zone home.arpa.
+```
+
+| Refused                                                   | Why                                                          |
+| --------------------------------------------------------- | ------------------------------------------------------------ |
+| `[update]` with no `[[update.allow]]`                     | It reads like a policy and allows nothing                    |
+| A rule with no `from`, or with no `names`                 | A rule covers the networks and the names it names            |
+| A `from` entry that is not an address or a range          | A range is written as `192.168.1.0/24`, with no bit past it  |
+| An IPv4 range written in IPv6 form in `from`              | A sender of it arrives as an IPv4 address                    |
+| `::/96` or a range inside it in `from`, but `::/127`      | It writes IPv4 addresses in IPv6 form                        |
+| A link-local IPv6 address or range in `from`              | `fe80::1` names a different machine on every link            |
+| `0.0.0.0/0` or `::/0` in `from`                           | A rule names the networks it trusts                          |
+| A name outside the zone in `names`                        | A rule covers names of its own zone                          |
+| A `*` anywhere but as the whole first label of a name     | `*.` and a name is the one pattern; `host*` matches nothing  |
+| No `types`                                                | A rule covers the types it names, or `*` for every type      |
+| `*` with another entry in `types`                         | `*` already covers every type                                |
+| A type that only a question, a message or a signer makes  | An update never writes such a record                         |
+
 ## An `$INCLUDE` that is refused
 
 An `$INCLUDE` line names a file of the zone's directory. A refusal names the file and the line of

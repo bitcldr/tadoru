@@ -52,6 +52,12 @@ pub(crate) const HELD: [RecordType; 22] = [
     RecordType::DHCID,
 ];
 
+/// Whether records of `rtype` come from signing a zone, which a zone file never holds and an update
+/// never adds (ADR-066).
+pub fn made_by_a_signer(rtype: RecordType) -> bool {
+    SIGNED.contains(&rtype)
+}
+
 /// The DNSSEC types that a signer makes from the records of a zone (RFC 4035 section 2). A zone
 /// file never holds them: a signed zone keeps them in a file it generates beside the source
 /// (ADR-066). DS stays in `HELD`, because it is the data of the parent at a cut.
