@@ -137,8 +137,8 @@ as `tls_listen`. Feature 06 relaxes it for both.
 `http_path` must start with `/` and hold no `?`, `#` or space. A revision with another value is
 refused.
 
-`http_trust` takes addresses and subnets, up to 64, through `check::not_a_mapped_client` as
-`ecs_trust` does. `http_client_header` must be a valid header name.
+`http_trust` takes addresses and subnets, up to 64, through `check::not_a_mapped_range`, as
+every list of client rules does. `http_client_header` must be a valid header name.
 
 No entry says whether a peer on `doh.sock` is trusted. The file mode of the socket decides who
 can connect, so whoever connects is the proxy.

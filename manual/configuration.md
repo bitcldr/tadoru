@@ -328,8 +328,9 @@ want. An entry is an address or a subnet, and a subnet whose address holds a bit
 its own prefix is refused: write `192.168.1.0/24` rather than `192.168.1.42/24`. One range
 named twice is refused as well. So is an IPv4 entry written as an IPv6 one, such as
 `::ffff:192.168.1.0/120`. A client of it arrives as an IPv4 address, and the entry matches
-nothing. An empty list resolves for nobody, which leaves a server
-that answers its own zones alone.
+nothing. `::/96` and each range inside it, such as `::/120`, write IPv4 addresses that way too,
+and are refused. An entry that holds nothing but `::` and `::1`, such as `::/127`, is read. An
+empty list resolves for nobody, which leaves a server that answers its own zones alone.
 
 Do not write `0.0.0.0/0` or `::/0`. Each one opens this server to every client on the
 internet, and both together open it to every client of either kind. The server accepts them,
@@ -1602,8 +1603,9 @@ types = ["A"]
 - `*.dhcp.home.arpa` covers every name below `dhcp.home.arpa`, and not that name itself.
 - A range is written as `192.168.1.0/24`, and its address has no bit set past its prefix. An IPv4
   range written in IPv6 form, such as `::ffff:192.168.1.0/120`, is refused, because a sender of it
-  arrives as an IPv4 address. A link-local IPv6 address or range, such as `fe80::1`, is refused,
-  because it names a different machine on every link. A range of every address, such as
+  arrives as an IPv4 address. So are `::/96` and each range inside it, but a range that holds
+  nothing but `::` and `::1`, such as `::/127`, is read. A link-local IPv6 address or range, such
+  as `fe80::1`, is refused, because it names a different machine on every link. A range of every address, such as
   `0.0.0.0/0` or `::/0`, is refused too, because a rule names the networks it trusts.
 - `types` names types that a record has. A type that only a question or a message carries, such
   as `ANY`, `AXFR`, `OPT` or `TSIG`, is refused, and so is a type that only signing a zone makes,
