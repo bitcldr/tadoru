@@ -2295,6 +2295,64 @@ mod tests {
     /// output is not a page anybody reads. The list of commands and flags is still the
     /// code's, so this test owns it: a subcommand or a flag added without its mention in
     /// the manual fails the build.
+    /// Every `tadoru zone` command that `manual/zones.md` names is a command of this binary. The
+    /// page of zones is not the page of commands, so a renamed command left it behind before this.
+    #[test]
+    fn the_zones_page_names_commands_that_exist() {
+        use clap::CommandFactory as _;
+
+        let page = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .parent()
+            .expect("the workspace root is one directory up")
+            .join("manual/zones.md");
+        let text = std::fs::read_to_string(&page).expect("the manual page is there");
+        let command = Args::command();
+        let zone = command
+            .find_subcommand("zone")
+            .expect("tadoru has a zone command");
+        let named: Vec<&str> = text
+            .split("tadoru zone ")
+            .skip(1)
+            .filter_map(|rest| {
+                rest.split(|c: char| !c.is_ascii_alphanumeric() && c != '-')
+                    .next()
+            })
+            .collect();
+        assert!(!named.is_empty(), "manual/zones.md names no zone command");
+        for name in named {
+            assert!(
+                zone.find_subcommand(name).is_some(),
+                "manual/zones.md names `tadoru zone {name}`, which this binary does not have"
+            );
+        }
+
+        // And each example line parses, its flags and its arguments, up to a redirection of the
+        // shell. A flag renamed in the code left the example behind before this. Review found it.
+        let mut fenced = false;
+        let mut parsed = 0;
+        for line in text.lines() {
+            if line.starts_with("```") {
+                fenced = !fenced;
+                continue;
+            }
+            if !fenced || !line.starts_with("tadoru zone ") {
+                continue;
+            }
+            let words: Vec<&str> = line
+                .split_whitespace()
+                .take_while(|word| !word.starts_with('>') && !word.starts_with('#'))
+                .collect();
+            if let Err(error) = <Args as clap::Parser>::try_parse_from(&words) {
+                panic!("manual/zones.md has `{line}`, which does not parse: {error}");
+            }
+            parsed += 1;
+        }
+        assert!(
+            parsed > 0,
+            "manual/zones.md has no example of a zone command"
+        );
+    }
+
     #[test]
     fn the_manual_names_every_command_and_flag() {
         use clap::CommandFactory as _;
