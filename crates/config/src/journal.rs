@@ -60,6 +60,10 @@ pub enum JournalFileError {
         sequence: u64,
         last: u64,
     },
+    /// The sequence is past what the ledger can record, `i64::MAX`, so its outcome could not be
+    /// written. It is refused before anything is appended. Review found it.
+    #[error("{path}: transaction {sequence} is past the highest sequence the ledger records")]
+    TooHigh { path: PathBuf, sequence: u64 },
     /// The journal takes no append now: it holds octets after its last whole transaction, or an
     /// append failed and what the disk holds is not known.
     #[error("{path}: the journal takes no append: {tail}")]
@@ -254,6 +258,12 @@ impl Journal {
                 path: self.path.clone(),
                 sequence: transaction.sequence,
                 last: self.sequence,
+            });
+        }
+        if i64::try_from(transaction.sequence).is_err() {
+            return Err(JournalFileError::TooHigh {
+                path: self.path.clone(),
+                sequence: transaction.sequence,
             });
         }
         let mut bytes = Vec::new();
@@ -655,6 +665,24 @@ mod tests {
         let refused = Journal::open(&zones, &zone()).unwrap_err();
         assert!(refused.to_string().contains(FILE), "{refused}");
         assert!(matches!(refused, JournalFileError::Header { .. }));
+    }
+
+    /// A sequence the ledger cannot record is refused before it is written.
+    #[test]
+    fn a_sequence_past_the_ledger_is_refused() {
+        let dir = tempfile::tempdir().unwrap();
+        let zones = dir.path().join("zones");
+        let mut high = header();
+        high.base = u64::try_from(i64::MAX).unwrap();
+        let mut journal = Journal::create(&zones, &high).unwrap();
+        let refused = journal.append(&transaction(high.base + 1)).unwrap_err();
+        assert!(
+            matches!(refused, JournalFileError::TooHigh { .. }),
+            "{refused}"
+        );
+        assert_eq!(journal.tail(), Tail::None);
+        let (_, reading) = Journal::open(&zones, &zone()).unwrap();
+        assert!(reading.transactions.is_empty());
     }
 
     /// Two journals never share an id.

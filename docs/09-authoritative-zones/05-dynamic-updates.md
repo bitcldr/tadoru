@@ -501,7 +501,8 @@ After the header, the file holds transactions, each written whole:
 The format lives in `zone`, as a pure writer and reader of bytes. The file belongs to the command
 applier in `config`, which opens, appends and syncs it.
 
-What is built (`crates/zone/src/journal.rs`):
+What is built (`crates/zone/src/journal.rs`, `crates/config/src/journal.rs` and the ledger in
+`crates/state/src/control.rs`):
 
 - The header is the magic `TADORUJ1`, the zone id with its length and padded with zeros to 40
   octets, the 16 octets of the journal id, the base sequence and its checksum, a flag and the cut,
@@ -530,6 +531,17 @@ What is built (`crates/zone/src/journal.rs`):
   built from the input, or sealed as the fields of a header. So the readers of the fields see more
   than the seeds. It holds each stop to a second reading of the layout, and the built transactions
   to a reading that gives them back whole, octet for octet.
+- The ledger records where each transaction of a command sits: migration 2 of `control.sqlite` adds
+  the table `journal_places` (command, journal id, sequence), keyed by journal id and sequence,
+  because one command can write to the journals of several zones. It also adds `journal_highest`,
+  the highest sequence of each journal id, which stays when the rows of old commands go.
+  `ControlStore::finish_in_journals` writes the state of a command and its places in one
+  transaction: the state and the places it is given land together or not at all. A command finishes
+  once, a place that another command holds is refused, and the highest sequence never moves down.
+  `places_of` and `highest_sequence` read them. The places of a command go with it, and the highest
+  stays. Both tables are STRICT and refuse an id of another length and a negative sequence. Review
+  found the first version writing the place apart from the state, in columns of `commands` that one
+  command could overwrite.
 - `config::journal::Journal` owns the file for the command applier. `create` takes
   `STATE_ROOT/zones` and a header whose random id the caller made (`journal::new_id`). It makes each
   missing directory, gives it and the one it finds mode 0750 whatever the umask, refuses a file or a
@@ -543,7 +555,8 @@ What is built (`crates/zone/src/journal.rs`):
   nothing follows it, writes it, and calls `sync_data` before it returns, which writes the length of
   the file with its data. A write or sync that fails leaves what the disk holds unknown, so the
   journal cuts the file back and syncs it as far as the disk lets it, and takes no append until it
-  is opened again. The command applier calls it in the task of `Payload::ZoneUpdate`.
+  is opened again. `append` refuses a sequence past `i64::MAX`, which the ledger cannot record. The
+  command applier calls it in the task of `Payload::ZoneUpdate`.
 
 A start reads the journal of each zone after the base of the current generation. The framing
 decides what a bad transaction is:
@@ -790,15 +803,20 @@ ADR-070, and each file gets a note that names the ADR, in the same commit as thi
 - [x] The pipeline branch for opcode 5, with NOTAUTH, REFUSED and Extended DNS Error 18 before the
       channel.
 - [x] `UpdateRequest`, the channel, and the queue of 64 per zone with the deadline.
-- [ ] The random journal id in the header and in each outcome row of the ledger, and a lost journal
-      made again above every known sequence number.
+- [x] The random journal id in the header, and in the ledger beside the sequence of each
+      transaction that a command wrote, with the highest sequence of each journal id. The outcome
+      of an update writes them in the task of `Payload::ZoneUpdate`.
+- [ ] A lost journal made again above every known sequence number. Needs the head marks of
+      `JournalMark` base and head in the generation, a task below.
 - [ ] The quiet checkpoint of a zone without an update policy, scheduled again at the start.
 - [x] The journal format in `zone`: the header with the random journal id, and each transaction
       with its length check and its checksum, written and read as bytes, with the fuzz target
       `journal_read`.
 - [x] The file of the journal for the command applier, with `fsync` before the answer.
 - [ ] The start reads the journal, cuts a torn tail, and stops one zone on damage in the middle.
-- [ ] `Payload::ZoneUpdate` and the recovery of a command by its id in the journal.
+- [ ] `Payload::ZoneUpdate` and the recovery of a command by its id in the journal. The outcome
+      writes its place with `ControlStore::finish_in_journals`, which finishes a command once, so
+      the recovery of the journal runs before the recovery that discards a command at `received`.
 - [ ] `JournalMark` base and head in the generation. This closes the two open tasks of
       `03-config-store-and-api/03-generations.md` in the form ADR-070 gives them.
 - [ ] The checkpoint through `Document::apply`, with its two triggers.

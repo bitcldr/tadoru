@@ -57,9 +57,10 @@ fn truncated(text: &str, limit: usize) -> String {
 }
 
 /// Every migration, in order. Append only; never edit one that has shipped.
-const MIGRATIONS: &[Migration] = &[Migration {
-    version: 1,
-    statements: "
+const MIGRATIONS: &[Migration] = &[
+    Migration {
+        version: 1,
+        statements: "
         CREATE TABLE commands (
             id            TEXT    PRIMARY KEY,
             revision      INTEGER NOT NULL UNIQUE,
@@ -75,7 +76,32 @@ const MIGRATIONS: &[Migration] = &[Migration {
         CREATE INDEX commands_by_time ON commands (received_at);
         CREATE INDEX commands_by_state ON commands (state);
     ",
-}];
+    },
+    // The places of commands in the journals of zones: the random id of a journal and the
+    // sequence number of a transaction, which the outcome of a command that writes a journal
+    // records with it (`docs/09-authoritative-zones/05-dynamic-updates.md`). A table of their own,
+    // because one command can write to the journals of several zones. The highest sequence of
+    // each journal is a table of its own too, because the rows of old commands go and that number
+    // must not go with them: the places of a command go with it, and its highest stays. Both are
+    // STRICT, so a value of another type is refused rather than kept. Review found both.
+    Migration {
+        version: 2,
+        statements: "
+            CREATE TABLE journal_places (
+                command   TEXT    NOT NULL,
+                journal   BLOB    NOT NULL CHECK (length(journal) = 16),
+                sequence  INTEGER NOT NULL CHECK (sequence >= 0),
+                PRIMARY KEY (journal, sequence),
+                FOREIGN KEY (command) REFERENCES commands (id) ON DELETE CASCADE
+            ) STRICT;
+            CREATE INDEX journal_places_by_command ON journal_places (command);
+            CREATE TABLE journal_highest (
+                journal   BLOB    NOT NULL PRIMARY KEY CHECK (length(journal) = 16),
+                sequence  INTEGER NOT NULL CHECK (sequence >= 0)
+            ) STRICT;
+        ",
+    },
+];
 
 /// One command as it was recorded.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -287,6 +313,156 @@ impl ControlStore {
         Ok(())
     }
 
+    /// Finish a command that wrote to journals: its state, and the place of each of its
+    /// transactions, in one transaction of the ledger. This is step 4 of an update, after the
+    /// journal is synced (`docs/09-authoritative-zones/05-dynamic-updates.md`). A crash leaves the
+    /// state and the places it is given together or neither. A command that is finished already is
+    /// an error, and so is a place that another command holds. The highest sequence of each journal
+    /// moves up with it and never down.
+    pub fn finish_in_journals(
+        &self,
+        id: &CommandId,
+        state: CommandState,
+        problem: Option<&str>,
+        now: i64,
+        places: &[JournalPlace],
+    ) -> Result<(), StoreError> {
+        if state.needs_recovery() {
+            return Err(StoreError::Failed {
+                operation: "finishing a command in its journals",
+                problem: format!("{} is not a state a command finishes in", state.label()),
+            });
+        }
+        let rows: Vec<([u8; 16], i64)> = places
+            .iter()
+            .map(|place| place.row())
+            .collect::<Result<_, _>>()?;
+        let problem = problem.map(|text| truncated(text, MAX_TEXT));
+        let mut connection = self.lock();
+        let transaction = connection
+            .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)
+            .map_err(|error| StoreError::failed("finishing a command in its journals", &error))?;
+        let failed = |error: rusqlite::Error| {
+            StoreError::failed("finishing a command in its journals", &error)
+        };
+        // Finished once, judged by the state as the rest of the ledger judges it: a second finish
+        // could give a command another outcome, or places that its journal never held. Review
+        // found it.
+        let found: Option<String> = transaction
+            .query_row(
+                "SELECT state FROM commands WHERE id = ?1",
+                params![id.as_str()],
+                |row| row.get(0),
+            )
+            .optional()
+            .map_err(failed)?;
+        let unfinished = [CommandState::Received.label(), CommandState::Staged.label()];
+        match found {
+            None => {
+                return Err(StoreError::unreadable(
+                    "commands",
+                    id.as_str(),
+                    "no such command, so it cannot be finished",
+                ));
+            }
+            Some(found) if !unfinished.contains(&found.as_str()) => {
+                return Err(StoreError::Failed {
+                    operation: "finishing a command in its journals",
+                    problem: format!("command {} is {found} already", id.as_str()),
+                });
+            }
+            Some(_) => {}
+        }
+        transaction
+            .execute(
+                "UPDATE commands SET state = ?2, problem = ?3, finished_at = ?4 WHERE id = ?1",
+                params![id.as_str(), state.label(), problem, now],
+            )
+            .map_err(failed)?;
+        for (journal, sequence) in rows {
+            let holder: Option<String> = transaction
+                .query_row(
+                    "SELECT command FROM journal_places WHERE journal = ?1 AND sequence = ?2",
+                    params![journal.as_slice(), sequence],
+                    |row| row.get(0),
+                )
+                .optional()
+                .map_err(failed)?;
+            match holder {
+                Some(holder) if holder == id.as_str() => continue,
+                Some(holder) => {
+                    return Err(StoreError::Failed {
+                        operation: "finishing a command in its journals",
+                        problem: format!(
+                            "sequence {sequence} of that journal is the place of command {holder}"
+                        ),
+                    });
+                }
+                None => {}
+            }
+            transaction
+                .execute(
+                    "INSERT INTO journal_places (command, journal, sequence) VALUES (?1, ?2, ?3)",
+                    params![id.as_str(), journal.as_slice(), sequence],
+                )
+                .map_err(failed)?;
+            transaction
+                .execute(
+                    "INSERT INTO journal_highest (journal, sequence) VALUES (?1, ?2)
+                     ON CONFLICT (journal) DO UPDATE SET sequence = MAX(sequence, excluded.sequence)",
+                    params![journal.as_slice(), sequence],
+                )
+                .map_err(failed)?;
+        }
+        transaction.commit().map_err(failed)
+    }
+
+    /// The places that a command recorded in journals, by journal and sequence.
+    pub fn places_of(&self, id: &CommandId) -> Result<Vec<JournalPlace>, StoreError> {
+        let connection = self.lock();
+        let mut statement = connection
+            .prepare(
+                "SELECT journal, sequence FROM journal_places WHERE command = ?1
+                 ORDER BY journal, sequence",
+            )
+            .map_err(|error| StoreError::failed("reading the places of a command", &error))?;
+        let rows = statement
+            .query_map(params![id.as_str()], |row| {
+                Ok((row.get::<_, Vec<u8>>(0)?, row.get::<_, i64>(1)?))
+            })
+            .map_err(|error| StoreError::failed("reading the places of a command", &error))?;
+        rows.map(|row| {
+            let (journal, sequence) =
+                row.map_err(|error| StoreError::failed("reading the places of a command", &error))?;
+            JournalPlace::from_row(&journal, sequence)
+        })
+        .collect()
+    }
+
+    /// The highest sequence that any command recorded in `journal`, or `None` where none did. It
+    /// stays when the rows of old commands go. The start reads it to tell a torn append from one
+    /// that was answered.
+    pub fn highest_sequence(&self, journal: [u8; 16]) -> Result<Option<u64>, StoreError> {
+        let highest: Option<i64> = self
+            .lock()
+            .query_row(
+                "SELECT sequence FROM journal_highest WHERE journal = ?1",
+                params![journal.as_slice()],
+                |row| row.get(0),
+            )
+            .optional()
+            .map_err(|error| {
+                StoreError::failed("reading the highest sequence of a journal", &error)
+            })?;
+        highest
+            .map(|sequence| {
+                u64::try_from(sequence).map_err(|_| {
+                    StoreError::unreadable("journal_highest", "a journal", "a negative sequence")
+                })
+            })
+            .transpose()
+    }
+
     /// One command, or `None` when this identifier has not been seen.
     pub fn get(&self, id: &CommandId) -> Result<Option<Recorded>, StoreError> {
         read_one(&self.lock(), id)
@@ -391,6 +567,41 @@ impl ControlStore {
             .map_err(|error| StoreError::failed("reading the audit trail", &error))?;
 
         collect(rows)
+    }
+}
+
+/// Where a transaction sits in the journal of a zone: the random id of the journal and the
+/// sequence number. The ledger holds it as an integer of SQLite, so a sequence past `i64::MAX` is
+/// refused before anything is written.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct JournalPlace {
+    pub journal: [u8; 16],
+    pub sequence: u64,
+}
+
+impl JournalPlace {
+    /// The place as a row holds it.
+    fn row(&self) -> Result<([u8; 16], i64), StoreError> {
+        let sequence = i64::try_from(self.sequence).map_err(|_| StoreError::Failed {
+            operation: "finishing a command in its journals",
+            problem: format!("sequence {} is past what the ledger holds", self.sequence),
+        })?;
+        Ok((self.journal, sequence))
+    }
+
+    /// The place a row holds.
+    fn from_row(journal: &[u8], sequence: i64) -> Result<Self, StoreError> {
+        let journal: [u8; 16] = journal.try_into().map_err(|_| {
+            StoreError::unreadable(
+                "journal_places",
+                "journal",
+                "a journal id that is not 16 octets",
+            )
+        })?;
+        let sequence = u64::try_from(sequence).map_err(|_| {
+            StoreError::unreadable("journal_places", "sequence", "a negative sequence")
+        })?;
+        Ok(Self { journal, sequence })
     }
 }
 
@@ -544,6 +755,176 @@ mod tests {
             Outcome::AlreadyRecorded(recorded) => {
                 panic!("expected a new record, got revision {}", recorded.revision)
             }
+        }
+    }
+
+    fn place(journal: u8, sequence: u64) -> JournalPlace {
+        JournalPlace {
+            journal: [journal; 16],
+            sequence,
+        }
+    }
+
+    /// A command finishes with its places in one write, a command can hold places in several
+    /// journals, and the highest sequence of each journal is the highest place recorded in it.
+    #[test]
+    fn a_command_finishes_with_its_places() {
+        let (_dir, store) = store();
+        let cases = [
+            ("a", vec![place(1, 7)]),
+            ("b", vec![place(1, 9), place(2, 40)]),
+            ("c", vec![]),
+        ];
+        for (name, places) in &cases {
+            store.record(&id(name), &api(), "an update", 1).unwrap();
+            store
+                .finish_in_journals(&id(name), CommandState::Activated, None, 2, places)
+                .unwrap();
+        }
+        assert_eq!(
+            store.places_of(&id("b")).unwrap(),
+            [place(1, 9), place(2, 40)]
+        );
+        assert!(store.places_of(&id("c")).unwrap().is_empty());
+        assert_eq!(
+            store.get(&id("a")).unwrap().unwrap().state,
+            CommandState::Activated
+        );
+        assert_eq!(store.get(&id("a")).unwrap().unwrap().finished_at, Some(2));
+        assert_eq!(store.highest_sequence([1; 16]).unwrap(), Some(9));
+        assert_eq!(store.highest_sequence([2; 16]).unwrap(), Some(40));
+        assert_eq!(store.highest_sequence([3; 16]).unwrap(), None);
+    }
+
+    /// A place that another command holds is refused, and nothing of that write lands: neither the
+    /// state nor any place. A command finishes once. A lower place never lowers the highest
+    /// sequence.
+    #[test]
+    fn a_place_is_held_once() {
+        let (_dir, store) = store();
+        for name in ["a", "b", "c"] {
+            store.record(&id(name), &api(), "an update", 1).unwrap();
+        }
+        store
+            .finish_in_journals(&id("a"), CommandState::Activated, None, 2, &[place(1, 9)])
+            .unwrap();
+        let refused = store.finish_in_journals(
+            &id("b"),
+            CommandState::Activated,
+            None,
+            3,
+            &[place(1, 10), place(1, 9)],
+        );
+        assert!(refused.is_err());
+        assert_eq!(
+            store.get(&id("b")).unwrap().unwrap().state,
+            CommandState::Received
+        );
+        assert!(
+            store.places_of(&id("b")).unwrap().is_empty(),
+            "nothing of it landed"
+        );
+        assert_eq!(store.highest_sequence([1; 16]).unwrap(), Some(9));
+
+        let again =
+            store.finish_in_journals(&id("a"), CommandState::Failed, None, 4, &[place(1, 11)]);
+        assert!(again.is_err(), "a command finishes once");
+        assert_eq!(store.places_of(&id("a")).unwrap(), [place(1, 9)]);
+        assert_eq!(
+            store.get(&id("a")).unwrap().unwrap().state,
+            CommandState::Activated
+        );
+
+        store
+            .finish_in_journals(&id("c"), CommandState::Activated, None, 3, &[place(1, 4)])
+            .unwrap();
+        assert_eq!(
+            store.highest_sequence([1; 16]).unwrap(),
+            Some(9),
+            "never lowered"
+        );
+    }
+
+    /// The places of a command go with it, and the highest sequence of its journal stays.
+    #[test]
+    fn the_highest_outlives_the_command() {
+        let (_dir, store) = store();
+        store.record(&id("a"), &api(), "an update", 1).unwrap();
+        store
+            .finish_in_journals(&id("a"), CommandState::Activated, None, 2, &[place(1, 9)])
+            .unwrap();
+        store
+            .lock_for_tests()
+            .execute("DELETE FROM commands WHERE id = 'a'", [])
+            .unwrap();
+        assert!(store.places_of(&id("a")).unwrap().is_empty());
+        assert_eq!(store.highest_sequence([1; 16]).unwrap(), Some(9));
+    }
+
+    /// A state a command does not finish in, an unknown command, and a sequence past what the
+    /// ledger holds are refused before anything is written.
+    #[test]
+    fn a_finish_that_cannot_be_written_is_refused() {
+        let (_dir, store) = store();
+        store.record(&id("a"), &api(), "an update", 1).unwrap();
+        for state in [CommandState::Received, CommandState::Staged] {
+            assert!(
+                store
+                    .finish_in_journals(&id("a"), state, None, 2, &[place(1, 1)])
+                    .is_err()
+            );
+        }
+        let past = place(1, u64::MAX);
+        assert!(
+            store
+                .finish_in_journals(&id("a"), CommandState::Activated, None, 2, &[past])
+                .is_err()
+        );
+        assert_eq!(
+            store.get(&id("a")).unwrap().unwrap().state,
+            CommandState::Received
+        );
+        assert!(
+            store
+                .finish_in_journals(
+                    &id("nothing"),
+                    CommandState::Activated,
+                    None,
+                    2,
+                    &[place(1, 1)]
+                )
+                .is_err()
+        );
+        assert_eq!(store.highest_sequence([1; 16]).unwrap(), None);
+    }
+
+    /// The ledger refuses a row this build would not write: a journal id of another length, of
+    /// another type or missing, and a sequence that is negative or not an integer.
+    #[test]
+    fn the_tables_refuse_a_broken_place() {
+        let (_dir, store) = store();
+        store.record(&id("a"), &api(), "an update", 1).unwrap();
+        let connection = store.lock_for_tests();
+        let good = "x'01010101010101010101010101010101'";
+        for statement in [
+            format!("INSERT INTO journal_places VALUES ('a', {good}, 1)"),
+            format!("INSERT INTO journal_highest VALUES ({good}, 1)"),
+        ] {
+            connection
+                .execute(&statement, [])
+                .expect("a row this build writes");
+        }
+        for statement in [
+            "INSERT INTO journal_places VALUES ('a', x'0102', 2)",
+            "INSERT INTO journal_places VALUES ('a', x'01010101010101010101010101010101', -1)",
+            "INSERT INTO journal_highest VALUES (x'0102', 1)",
+            "INSERT INTO journal_highest VALUES (x'01010101010101010101010101010101', -1)",
+            "INSERT INTO journal_highest VALUES (NULL, 1)",
+            "INSERT INTO journal_places VALUES ('a', '0123456789abcdef', 1)",
+            "INSERT INTO journal_places VALUES ('a', x'01010101010101010101010101010101', 1.5)",
+            "INSERT INTO journal_highest VALUES (x'01010101010101010101010101010101', 'x')",
+        ] {
+            assert!(connection.execute(statement, []).is_err(), "{statement}");
         }
     }
 
@@ -946,6 +1327,37 @@ mod tests {
             .lock()
             .query_row("SELECT COUNT(*) FROM schema_version", [], |row| row.get(0))
             .unwrap();
-        assert_eq!(versions, 1, "a migration ran again");
+        assert_eq!(
+            versions,
+            i64::try_from(MIGRATIONS.len()).unwrap(),
+            "a migration ran again"
+        );
+    }
+
+    /// A ledger of the first version, with a command in it, takes the tables of the journal places
+    /// and keeps its command.
+    #[test]
+    fn a_first_ledger_takes_the_journal_tables() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join(FILE);
+        let first = open(&path, Durability::Flush, &MIGRATIONS[..1]).unwrap();
+        first
+            .execute(
+                "INSERT INTO commands (id, revision, origin, summary, state, received_at)
+                 VALUES ('old', 1, 'filesystem', 'from before', 'received', 1)",
+                [],
+            )
+            .unwrap();
+        drop(first);
+        let store = ControlStore::open(dir.path()).unwrap();
+        assert_eq!(
+            store.get(&id("old")).unwrap().unwrap().summary,
+            "from before"
+        );
+        assert!(store.places_of(&id("old")).unwrap().is_empty());
+        store
+            .finish_in_journals(&id("old"), CommandState::Activated, None, 2, &[place(4, 2)])
+            .unwrap();
+        assert_eq!(store.highest_sequence([4; 16]).unwrap(), Some(2));
     }
 }
