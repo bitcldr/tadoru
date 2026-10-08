@@ -823,6 +823,7 @@ dependencies = [
  "libfuzzer-sys",
  "pipeline",
  "tokio",
+ "zone",
 ]
 
 [[package]]

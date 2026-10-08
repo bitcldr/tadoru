@@ -1566,8 +1566,9 @@ the limit while the file looks small.
 
 ### Updates: `[[update.allow]]`
 
-This build reads and checks these rules, and does not take an update yet: it answers every update
-with NOTIMP, rules or not. A later version takes updates by them.
+This build reads and checks these rules, and does not change a zone yet. It refuses an update
+that the rules do not cover, and answers one that they cover with NOTIMP. A later version applies
+it.
 
 A zone takes no update until its `zone.toml` names who can send one. An update is a DNS message
 that adds or removes records, such as the one a DHCP server sends for the name of a laptop. Each
