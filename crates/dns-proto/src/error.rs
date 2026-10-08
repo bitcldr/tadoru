@@ -182,6 +182,16 @@ pub enum ProtoError {
         rtype: crate::RecordType,
     },
 
+    /// The data of an add of an UPDATE that reads as its type and breaks a rule of it, such as a CAA
+    /// with a reserved flag. A zone file refuses such data in both text forms, so a zone holds no
+    /// such record.
+    #[error("the {rtype} data of a record of an update at offset {offset} breaks a rule: {rule}")]
+    UpdateBreaksRule {
+        offset: usize,
+        rtype: crate::RecordType,
+        rule: &'static str,
+    },
+
     /// An NSEC3 whose hash is empty. A hash of no bytes covers nothing (RFC 5155 section 3.2).
     #[error("the NSEC3 at offset {offset} has an empty hash")]
     EmptyNsec3Hash { offset: usize },

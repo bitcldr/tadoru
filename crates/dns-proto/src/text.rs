@@ -499,7 +499,7 @@ fn apl_item_of(word: &Word) -> Result<AplItem, TextError> {
 
 /// The rule of its type that `rdata` breaks, or `None`. The wire form carries such a record, and a
 /// zone refuses it in either text form.
-fn rules_broken(rdata: &RData<'_>) -> Option<&'static str> {
+pub(crate) fn rules_broken(rdata: &RData<'_>) -> Option<&'static str> {
     match rdata {
         RData::Naptr(naptr) => naptr.rule_broken(),
         RData::Apl(apl) => apl.rule_broken(),
