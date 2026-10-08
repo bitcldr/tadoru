@@ -1,0 +1,683 @@
+//! Fuzz the update of a zone: a zone file and the records of an update in, a new zone or a refusal
+//! out, and never a panic.
+//!
+//! The records of an update come off the network from any sender that a policy lets in, so the rule
+//! of `dns-proto` holds here too: no input takes the server down.
+//!
+//! The input is the text of `records.zone` up to the first NUL byte, then two bytes, then records.
+//! The two bytes are the count of prerequisites and the count of update records. The target writes
+//! the header and the zone section itself, for `home.arpa` in class IN, so the fuzzer spends its
+//! time on the records rather than on the zone section. The seeds come from
+//! `TADORU_WRITE_FUZZ_SEEDS=1 cargo test -p zone seeds`.
+//!
+//! What this target holds `Zone::update` to:
+//!
+//! - It answers. A refusal carries one of the codes of RFC 2136 section 2.2, and never the refusal
+//!   of another zone or of the bound, which the input cannot reach. A failed update returns no
+//!   zone, which the type of `Zone::update` holds: the zone before is borrowed, and the error
+//!   carries no zone.
+//! - The change accounts for every record. The records before, less the records the change
+//!   removed, plus the records it added, are the records after, each counted by its owner as
+//!   written, its type, its data and its lifetime. No record is both removed and added.
+//! - The ANAME sets stay, because an update never changes them, and the zone keeps its apex.
+//! - The SOA stays at the apex, and its serial never goes back by the arithmetic of RFC 1982.
+//! - The zone after holds the rules of a zone: the limit of records, and the checks of the targets.
+//! - The export of the zone after reads back into the same records and the same ANAME sets, where
+//!   it fits the text one zone reads (`09-authoritative-zones/05-dynamic-updates.md`).
+//! - The same update of the same zone gives the same zone and the same change.
+//! - The update explains the change, by a second reading of RFC 2136 that shares no code with
+//!   `Zone::update`. Each added record comes from an add, or is a record the zone held. Each set
+//!   holds the lifetime of its last add. Each removed record is at an owner and a type that the
+//!   update names, and a WKS at the address and protocol of an add. The section is read in order:
+//!   a deletion that nothing protects leaves only what a later add names, and an add that no rule
+//!   ignores and no later deletion reaches lands. Each condition holds by its own reading of the
+//!   zone before. A refusal carries the code of the first check that fails, read in order: the
+//!   conditions, the sets they hold, then the first pass of the changes. Without this, a
+//!   `Zone::update` that ignored the update passed every other check. Review found it.
+
+#![no_main]
+
+use std::collections::{BTreeSet, HashMap, HashSet};
+
+use dns_proto::{Name, Prerequisite, RData, Rcode, Record, RecordType, Update, UpdateRecord};
+use libfuzzer_sys::fuzz_target;
+use zone::{Change, MAX_RECORDS, MAX_TEXT_BYTES, UpdateError, Zone, ZoneId};
+
+/// The apex of the zone, which the zone section of every update names.
+const APEX: &str = "home.arpa";
+
+/// One record as the change counts it: the owner as written, the type, the data as written, and
+/// the lifetime.
+type Identity = (Vec<u8>, u16, Vec<u8>, u32);
+
+fn identity(record: &Record<'_>) -> Identity {
+    let mut data = Vec::new();
+    record.rdata.write(&mut data);
+    (
+        record.name.wire().to_vec(),
+        record.record_type().value(),
+        data,
+        record.ttl.seconds(),
+    )
+}
+
+/// How many times each record is held.
+fn counted<'a>(records: impl Iterator<Item = &'a Record<'static>>) -> HashMap<Identity, usize> {
+    let mut counts = HashMap::new();
+    for record in records {
+        *counts.entry(identity(record)).or_default() += 1;
+    }
+    counts
+}
+
+/// What a zone holds, as text that keeps the case of every name: each record with its bytes, and
+/// each ANAME set, sorted. The same as `content` of `zone_read`.
+fn content(zone: &Zone) -> (Vec<String>, Vec<String>) {
+    let mut records: Vec<String> = zone
+        .holds()
+        .map(|record| {
+            let mut wire = Vec::new();
+            record.rdata.write(&mut wire);
+            format!(
+                "{} {} {} {wire:02X?}",
+                record.name,
+                record.ttl.seconds(),
+                record.record_type()
+            )
+        })
+        .collect();
+    records.sort();
+    let anames = zone
+        .anames()
+        .iter()
+        .map(|owner| {
+            let targets: Vec<String> = owner.targets().iter().map(ToString::to_string).collect();
+            format!("{} {} {targets:?}", owner.name(), owner.ttl().seconds())
+        })
+        .collect();
+    (records, anames)
+}
+
+/// An UPDATE of [`APEX`] in class IN, with these counts and these records after the zone section.
+fn message(apex: &Name<'_>, prerequisites: u8, updates: u8, records: &[u8]) -> Vec<u8> {
+    let mut out = vec![0x12, 0x34, 0x28, 0x00, 0x00, 0x01, 0x00, prerequisites];
+    out.extend_from_slice(&[0x00, updates, 0x00, 0x00]);
+    apex.write(&mut out);
+    out.extend_from_slice(&[0x00, 0x06, 0x00, 0x01]);
+    out.extend_from_slice(records);
+    out
+}
+
+/// The key of a name, which compares without case.
+fn key(name: &Name<'_>) -> Vec<u8> {
+    name.wire().to_ascii_lowercase()
+}
+
+/// The data in its canonical form, or as written where it has none.
+fn canonical(rdata: &RData<'_>) -> Vec<u8> {
+    let mut bytes = Vec::new();
+    if rdata.write_canonical(&mut bytes).is_err() {
+        bytes.clear();
+        rdata.write(&mut bytes);
+    }
+    bytes
+}
+
+/// The address and protocol of a WKS record, the first five octets of its data, which an add of WKS
+/// replaces (RFC 2136 section 3.4.2.2). `None` for any other type.
+fn wks_head(record: &Record<'_>) -> Option<Vec<u8>> {
+    if record.record_type().value() != 11 {
+        return None;
+    }
+    let mut data = Vec::new();
+    record.rdata.write(&mut data);
+    data.get(..5).map(<[u8]>::to_vec)
+}
+
+/// Whether two records are the same record: the owner without case, the type, and the data.
+fn same(left: &Record<'_>, right: &Record<'_>) -> bool {
+    key(&left.name) == key(&right.name)
+        && left.record_type() == right.record_type()
+        && canonical(&left.rdata) == canonical(&right.rdata)
+}
+
+/// The code that one condition fails with against the zone before, or `None`. A name is in use
+/// where it owns a record or an ANAME. The conditions that hold records are read by [`sets_differ`].
+fn fails_with(
+    zone: &Zone,
+    owners: &HashSet<Vec<u8>>,
+    prerequisite: &Prerequisite<'_>,
+) -> Option<Rcode> {
+    let in_use = |name: &Name<'_>| owners.contains(&key(name)) || zone.aname(name).is_some();
+    let exists = |name: &Name<'_>, rtype: RecordType| {
+        zone.holds()
+            .any(|record| key(&record.name) == key(name) && record.record_type() == rtype)
+    };
+    match prerequisite {
+        Prerequisite::InUse(name) => (!in_use(name)).then_some(Rcode::NXDOMAIN),
+        Prerequisite::NotInUse(name) => in_use(name).then_some(Rcode::YXDOMAIN),
+        Prerequisite::Exists { name, rtype } => (!exists(name, *rtype)).then_some(Rcode::NXRRSET),
+        Prerequisite::Absent { name, rtype } => exists(name, *rtype).then_some(Rcode::YXRRSET),
+        Prerequisite::Holds(_) => None,
+    }
+}
+
+/// Whether a set that the conditions hold records of is another set in the zone before, compared
+/// by owner, type and the canonical data of each record (RFC 2136 section 3.2.3).
+fn sets_differ(zone: &Zone, prerequisites: &[Prerequisite<'_>]) -> bool {
+    let mut wanted: HashMap<(Vec<u8>, u16), BTreeSet<Vec<u8>>> = HashMap::new();
+    for prerequisite in prerequisites {
+        if let Prerequisite::Holds(record) = prerequisite {
+            wanted
+                .entry((key(&record.name), record.record_type().value()))
+                .or_default()
+                .insert(canonical(&record.rdata));
+        }
+    }
+    wanted.into_iter().any(|((owner, rtype), want)| {
+        let have: BTreeSet<Vec<u8>> = zone
+            .holds()
+            .filter(|record| key(&record.name) == owner && record.record_type().value() == rtype)
+            .map(|record| canonical(&record.rdata))
+            .collect();
+        have != want
+    })
+}
+
+/// A refusal carries the code of the first check that fails, read in order by [`first_refusal`],
+/// and a refusal for a zone rule, `Broken`, comes only where every check passes. A NOTZONE names
+/// the name that [`notzone_explained`] holds it to.
+fn refusal_explained(zone: &Zone, update: &Update<'_>, error: &UpdateError) {
+    let first = first_refusal(zone, update);
+    assert_eq!(
+        Some(error.rcode()).filter(|_| !matches!(error, UpdateError::Broken(_))),
+        first,
+        "refused with {error}, and the reading in order gives {first:?}"
+    );
+    if error.rcode() == Rcode::NOTZONE {
+        notzone_explained(zone, update, error);
+    }
+}
+
+/// The types that a signer makes, which an add refuses. The same list as the reader of a zone.
+const SIGNED: [u16; 5] = [46, 47, 48, 50, 51];
+
+/// The code of the first refusal, read in order as RFC 2136 sections 3.2 and 3.4.1 read the
+/// sections: each condition, its name outside the zone first, then the sets that the conditions
+/// hold, then each change of the first pass. `None` where every check passes, and the zone rules
+/// decide. Review found the conditions read as a bag, which took the code of any failing condition
+/// rather than the first.
+fn first_refusal(zone: &Zone, update: &Update<'_>) -> Option<Rcode> {
+    let outside = |name: &Name<'_>| !name.is_subdomain_of(zone.apex());
+    let owners: HashSet<Vec<u8>> = zone.holds().map(|record| key(&record.name)).collect();
+    for prerequisite in update.prerequisites() {
+        let named = match prerequisite {
+            Prerequisite::InUse(name)
+            | Prerequisite::NotInUse(name)
+            | Prerequisite::Exists { name, .. }
+            | Prerequisite::Absent { name, .. } => name,
+            Prerequisite::Holds(record) => &record.name,
+        };
+        if outside(named) {
+            return Some(Rcode::NOTZONE);
+        }
+        if let Some(code) = fails_with(zone, &owners, prerequisite) {
+            return Some(code);
+        }
+    }
+    if sets_differ(zone, update.prerequisites()) {
+        return Some(Rcode::NXRRSET);
+    }
+    for change in update.updates() {
+        let named = match change {
+            UpdateRecord::Add(record) | UpdateRecord::DeleteRecord(record) => &record.name,
+            UpdateRecord::DeleteName(name) | UpdateRecord::DeleteSet { name, .. } => name,
+        };
+        if outside(named) {
+            return Some(Rcode::NOTZONE);
+        }
+        if let UpdateRecord::Add(record) = change
+            && SIGNED.contains(&record.record_type().value())
+        {
+            return Some(Rcode::REFUSED);
+        }
+    }
+    None
+}
+
+/// A NOTZONE names a name outside the zone that the update carries. The conditions come in order, so
+/// no condition before the first one outside the zone fails. A name outside the zone in the update
+/// section comes up only after every condition holds. Review found this branch empty, which passed a
+/// `Zone::update` that refused every update as NOTZONE.
+fn notzone_explained(zone: &Zone, update: &Update<'_>, error: &UpdateError) {
+    let UpdateError::NotZone { name } = error else {
+        panic!("NOTZONE from {error}");
+    };
+    let outside = |name: &Name<'_>| !name.is_subdomain_of(zone.apex());
+    assert!(
+        outside(name),
+        "NOTZONE for {name}, which is inside the zone"
+    );
+    let owners: HashSet<Vec<u8>> = zone.holds().map(|record| key(&record.name)).collect();
+    for prerequisite in update.prerequisites() {
+        let named = match prerequisite {
+            Prerequisite::InUse(name)
+            | Prerequisite::NotInUse(name)
+            | Prerequisite::Exists { name, .. }
+            | Prerequisite::Absent { name, .. } => name,
+            Prerequisite::Holds(record) => &record.name,
+        };
+        if outside(named) {
+            assert_eq!(
+                named, name,
+                "NOTZONE names another name than the first outside"
+            );
+            return;
+        }
+        let failed = fails_with(zone, &owners, prerequisite);
+        assert!(
+            failed.is_none(),
+            "NOTZONE, and {prerequisite:?} fails first with {failed:?}"
+        );
+    }
+    assert!(
+        !sets_differ(zone, update.prerequisites()),
+        "NOTZONE, and a set that the conditions hold is another set"
+    );
+    let first = update.updates().iter().find_map(|change| {
+        let named = match change {
+            UpdateRecord::Add(record) | UpdateRecord::DeleteRecord(record) => &record.name,
+            UpdateRecord::DeleteName(name) | UpdateRecord::DeleteSet { name, .. } => name,
+        };
+        outside(named).then_some(named)
+    });
+    assert_eq!(
+        first,
+        Some(name),
+        "NOTZONE names no first name outside the zone"
+    );
+}
+
+/// Whether a CNAME can stand at `owner` after the `earlier` changes, read in order, which blocks
+/// an add of other data there. `true` where it is held or where the reading cannot tell, such as a
+/// CNAME added at an owner whose other data decides whether it lands, so the check of the add is
+/// left out rather than wrong. Review found any earlier add of a CNAME taken as a block, even one
+/// that a later deletion removed.
+fn cname_before(zone: &Zone, owner: &[u8], earlier: &[UpdateRecord<'_>]) -> bool {
+    // The canonical data of the CNAME that can stand at the owner. An added CNAME counts whether or
+    // not it lands, and a deletion of its data removes it either way. Review found a deletion by
+    // record ignored after such an add.
+    let mut cname: Option<Vec<u8>> = zone
+        .holds()
+        .find(|held| key(&held.name) == owner && held.record_type() == RecordType::CNAME)
+        .map(|held| canonical(&held.rdata));
+    for change in earlier {
+        match change {
+            UpdateRecord::DeleteName(name) if key(name) == owner => cname = None,
+            UpdateRecord::DeleteSet { name, rtype }
+                if key(name) == owner && *rtype == RecordType::CNAME =>
+            {
+                cname = None;
+            }
+            UpdateRecord::DeleteRecord(record)
+                if key(&record.name) == owner && record.record_type() == RecordType::CNAME =>
+            {
+                if cname.as_ref() == Some(&canonical(&record.rdata)) {
+                    cname = None;
+                }
+            }
+            UpdateRecord::Add(record)
+                if key(&record.name) == owner && record.record_type() == RecordType::CNAME =>
+            {
+                cname = Some(canonical(&record.rdata));
+            }
+            _ => {}
+        }
+    }
+    cname.is_some()
+}
+
+/// The update explains the change and the zone after, by the rules of RFC 2136 section 3.4.2, read
+/// again here rather than through `Zone::update`.
+fn change_explained(
+    zone: &Zone,
+    update: &Update<'_>,
+    apex: &Name<'_>,
+    after: &Zone,
+    change: &Change,
+) {
+    let adds: Vec<&Record<'_>> = update
+        .updates()
+        .iter()
+        .filter_map(|change| match change {
+            UpdateRecord::Add(record) => Some(record),
+            _ => None,
+        })
+        .collect();
+    for added in &change.added {
+        assert!(
+            adds.iter().any(|add| same(add, added)) || zone.holds().any(|held| same(held, added)),
+            "the change added {added}, which no add holds"
+        );
+    }
+    // An add replaces the record of the same data, the CNAME, the DNAME, the SOA and the WKS of the
+    // same address and protocol, and gives its set its lifetime.
+    let replaces = |add: &Record<'_>, removed: &Record<'_>| {
+        key(&add.name) == key(&removed.name)
+            && add.record_type() == removed.record_type()
+            && (canonical(&add.rdata) == canonical(&removed.rdata)
+                || matches!(
+                    add.record_type(),
+                    RecordType::CNAME | RecordType::DNAME | RecordType::SOA
+                )
+                || (wks_head(add).is_some() && wks_head(add) == wks_head(removed))
+                || add.ttl != removed.ttl)
+    };
+    for removed in &change.removed {
+        let named = update.updates().iter().any(|change| match change {
+            UpdateRecord::DeleteName(name) => key(name) == key(&removed.name),
+            UpdateRecord::DeleteSet { name, rtype } => {
+                key(name) == key(&removed.name) && *rtype == removed.record_type()
+            }
+            UpdateRecord::DeleteRecord(record) => same(record, removed),
+            UpdateRecord::Add(add) => replaces(add, removed),
+        });
+        assert!(
+            named,
+            "the change removed {removed}, which the update does not name"
+        );
+    }
+
+    // The section applies in order (RFC 2136 section 3.4.2), so a deletion is undone only by an add
+    // after it, and an add only by a deletion after it. Review found the section read as a bag,
+    // which held nothing of "delete the set, then add", the update that a DHCP server sends.
+    let apex = key(apex);
+    let kept = |owner: &[u8], rtype: RecordType| {
+        rtype == RecordType::SOA || (owner == apex.as_slice() && rtype == RecordType::NS)
+    };
+    let changes = update.updates();
+    for (at, change) in changes.iter().enumerate() {
+        let (earlier, later) = (&changes[..at], &changes[at + 1..]);
+        let later_adds = || {
+            later.iter().filter_map(|change| match change {
+                UpdateRecord::Add(record) => Some(record),
+                _ => None,
+            })
+        };
+        // The records at `owner` that `held` picks hold only what a later add names, where an add of
+        // the owner follows the deletion, and nothing where none does.
+        let left_only_by_later_adds =
+            |owner: &[u8], held: &dyn Fn(&Record<'_>) -> bool, what: &str| {
+                let added_later = later_adds().any(|add| key(&add.name) == owner && held(add));
+                for record in after
+                    .holds()
+                    .filter(|record| key(&record.name) == owner && held(record))
+                {
+                    assert!(
+                        added_later && later_adds().any(|add| same(add, record)),
+                        "{what} at {at} left {record}, which no later add names"
+                    );
+                }
+            };
+        match change {
+            UpdateRecord::DeleteSet { name, rtype } => {
+                let owner = key(name);
+                if !kept(&owner, *rtype) {
+                    let what = format!("the deletion of the {rtype} set at {name}");
+                    left_only_by_later_adds(
+                        &owner,
+                        &|record| record.record_type() == *rtype,
+                        &what,
+                    );
+                }
+            }
+            UpdateRecord::DeleteName(name) => {
+                let owner = key(name);
+                let what = format!("the deletion of every set at {name}");
+                left_only_by_later_adds(
+                    &owner,
+                    &|record| !kept(&owner, record.record_type()),
+                    &what,
+                );
+            }
+            UpdateRecord::DeleteRecord(record) => {
+                let undone = later_adds().any(|add| same(add, record));
+                if !kept(&key(&record.name), record.record_type()) && !undone {
+                    assert!(
+                        !after.holds().any(|held| same(held, record)),
+                        "the deletion of {record} at {at} left it"
+                    );
+                }
+            }
+            UpdateRecord::Add(record) => {
+                let rtype = record.record_type();
+                let owner = key(&record.name);
+                let undone = later.iter().any(|change| match change {
+                    UpdateRecord::DeleteName(name) => key(name) == owner,
+                    UpdateRecord::DeleteSet {
+                        name,
+                        rtype: deleted,
+                    } => key(name) == owner && *deleted == rtype,
+                    UpdateRecord::DeleteRecord(deleted) => same(deleted, record),
+                    // A later WKS of the same address and protocol and other data replaces it.
+                    UpdateRecord::Add(add) => {
+                        wks_head(record).is_some()
+                            && key(&add.name) == owner
+                            && wks_head(add) == wks_head(record)
+                            && !same(add, record)
+                    }
+                });
+                // A CNAME blocks the add: one the zone holds that no earlier change removed, or one
+                // an earlier add put there. A deletion of a CNAME of other data removes nothing.
+                let blocked = cname_before(zone, &owner, earlier);
+                let ignored = matches!(
+                    rtype,
+                    RecordType::SOA | RecordType::CNAME | RecordType::DNAME
+                ) || undone
+                    || blocked
+                    || zone.aname(&record.name).is_some();
+                if !ignored {
+                    assert!(
+                        after.holds().any(|held| same(held, record)),
+                        "the add of {record} at {at} did not land"
+                    );
+                }
+                // The last add of a set gives every record of the set its lifetime (RFC 2181
+                // section 5.2), an add that a later deletion of its record undoes included. Where
+                // the set was deleted whole after this add, or a later add of the set follows, this
+                // add decides nothing. Review found the lifetimes unread: an update that dropped the
+                // new lifetime of a held record passed.
+                let decides = !later.iter().any(|change| match change {
+                    UpdateRecord::Add(add) => key(&add.name) == owner && add.record_type() == rtype,
+                    UpdateRecord::DeleteName(name) => key(name) == owner,
+                    UpdateRecord::DeleteSet {
+                        name,
+                        rtype: deleted,
+                    } => key(name) == owner && *deleted == rtype,
+                    UpdateRecord::DeleteRecord(_) => false,
+                });
+                let lands = !matches!(
+                    rtype,
+                    RecordType::SOA | RecordType::CNAME | RecordType::DNAME
+                ) && !blocked
+                    && zone.aname(&record.name).is_none();
+                if decides && lands {
+                    for held in after
+                        .holds()
+                        .filter(|held| key(&held.name) == owner && held.record_type() == rtype)
+                    {
+                        assert_eq!(
+                            held.ttl, record.ttl,
+                            "{held} holds another lifetime than the last add of its set, at {at}"
+                        );
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// Whether serial `new` is `old` or comes after it by RFC 1982 section 3.2.
+fn not_before(new: u32, old: u32) -> bool {
+    new.wrapping_sub(old) < 1 << 31
+}
+
+fuzz_target!(|data: &[u8]| {
+    let split = data
+        .iter()
+        .position(|byte| *byte == 0)
+        .unwrap_or(data.len());
+    let (text, rest) = data.split_at(split);
+    let rest = rest.get(1..).unwrap_or_default();
+    let [prerequisites, updates, records @ ..] = rest else {
+        return;
+    };
+
+    let apex = Name::from_text(APEX).expect("an apex this target writes");
+    let id = ZoneId::new("fuzzed").expect("an id this target writes");
+    // A zone that does not read is the business of `zone_read`.
+    let Ok(zone) = Zone::read(id, apex.clone(), &String::from_utf8_lossy(text)) else {
+        return;
+    };
+    let bytes = message(&apex, *prerequisites, *updates, records);
+    // A message that does not read is the business of `update_parse`.
+    let Ok(update) = Update::parse(&bytes) else {
+        return;
+    };
+
+    let applied = match zone.update(&update) {
+        Ok(applied) => applied,
+        Err(error) => {
+            assert!(
+                !matches!(
+                    error,
+                    UpdateError::OtherZone { .. }
+                        | UpdateError::BuiltIn { .. }
+                        | UpdateError::TooManyRecords { .. }
+                ),
+                "a refusal the input cannot reach: {error}"
+            );
+            assert!(
+                [
+                    Rcode::NOTZONE,
+                    Rcode::NXDOMAIN,
+                    Rcode::YXDOMAIN,
+                    Rcode::NXRRSET,
+                    Rcode::YXRRSET,
+                    Rcode::REFUSED,
+                ]
+                .contains(&error.rcode()),
+                "{error} answers {}",
+                error.rcode()
+            );
+            assert!(!error.to_string().is_empty());
+            refusal_explained(&zone, &update, &error);
+            return;
+        }
+    };
+    let after = &applied.zone;
+    let change = &applied.change;
+    assert_eq!(
+        first_refusal(&zone, &update),
+        None,
+        "applied, and the reading in order refuses"
+    );
+    change_explained(&zone, &update, &apex, after, change);
+
+    // The change accounts for every record: before, less what it removed, plus what it added.
+    let mut expected = counted(zone.holds());
+    for record in &change.removed {
+        let held = expected.get_mut(&identity(record));
+        let held =
+            held.unwrap_or_else(|| panic!("the change removed {record}, which was not held"));
+        assert!(
+            *held > 0,
+            "the change removed {record} more times than it was held"
+        );
+        *held -= 1;
+    }
+    for record in &change.added {
+        *expected.entry(identity(record)).or_default() += 1;
+    }
+    expected.retain(|_, count| *count > 0);
+    assert_eq!(
+        expected,
+        counted(after.holds()),
+        "the change does not account for the records after"
+    );
+    let removed = counted(change.removed.iter());
+    for record in &change.added {
+        assert!(
+            !removed.contains_key(&identity(record)),
+            "the change removed and added {record}"
+        );
+    }
+    assert_eq!(
+        change.is_empty(),
+        counted(zone.holds()) == counted(after.holds()),
+        "the change is empty where the records are not the same, or the other way round"
+    );
+
+    assert_eq!(after.apex(), &apex, "the update moved the apex");
+    assert_eq!(
+        content(after).1,
+        content(&zone).1,
+        "the update changed an ANAME set"
+    );
+    assert!(
+        not_before(after.soa().serial, zone.soa().serial),
+        "the serial went back from {} to {}",
+        zone.soa().serial,
+        after.soa().serial
+    );
+    assert!(
+        after.records() <= MAX_RECORDS,
+        "{} records passed the limit",
+        after.records()
+    );
+    assert_eq!(
+        after.check_targets(),
+        Ok(()),
+        "the zone after breaks a target"
+    );
+    let apex_soa = after
+        .holds()
+        .filter(|record| record.name == apex && record.record_type() == RecordType::SOA)
+        .count();
+    assert_eq!(apex_soa, 1, "one SOA at the apex");
+    assert!(
+        after
+            .holds()
+            .all(|record| record.record_type() != RecordType::SOA || record.name == apex),
+        "a SOA away from the apex"
+    );
+
+    // The export is the text an operator takes to another server and back.
+    let exported = after.export();
+    if exported.len() <= MAX_TEXT_BYTES {
+        let again = Zone::read(
+            ZoneId::new("fuzzed").expect("an id this target writes"),
+            apex.clone(),
+            &exported,
+        )
+        .unwrap_or_else(|error| panic!("the export does not read back: {error}\n{exported}"));
+        assert_eq!(
+            content(&again),
+            content(after),
+            "the export changed the zone:\n{exported}"
+        );
+    }
+
+    // The update reads no clock and no random state, so it gives the same result again.
+    let again = zone
+        .update(&update)
+        .unwrap_or_else(|error| panic!("the same update failed the second time: {error}"));
+    assert!(
+        again.zone == applied.zone,
+        "the same update gave another zone"
+    );
+    assert_eq!(
+        again.change, applied.change,
+        "the same update gave another change"
+    );
+});

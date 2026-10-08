@@ -26,3 +26,10 @@ path = "fuzz_targets/zone_read.rs"
 test = false
 doc = false
 bench = false
+
+[[bin]]
+name = "zone_update"
+path = "fuzz_targets/zone_update.rs"
+test = false
+doc = false
+bench = false
