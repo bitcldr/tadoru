@@ -61,6 +61,17 @@ impl UpdateFailed {
         }
     }
 
+    /// The failure of an update that `Zone::update` did not apply. A change that does not replay is
+    /// a defect of this build rather than something the update asks, so it fails with SERVFAIL as
+    /// `Failed`, which is also how the ledger reads it back. Every other reason is refused with its
+    /// own code. Review found the defect filed as `Refused` and read back as `Failed`.
+    fn from_update(error: zone::UpdateError) -> Self {
+        match error {
+            zone::UpdateError::Unreplayable { .. } => Self::failed(error.to_string()),
+            error => Self::refused(error.rcode(), error.to_string()),
+        }
+    }
+
     fn failed(reason: impl Into<String>) -> Self {
         Self::Failed {
             reason: reason.into(),
@@ -80,7 +91,7 @@ impl UpdateFailed {
         format!("rcode {}: {self}", self.rcode().value())
     }
 
-    /// The refusal a `problem` row records, read back for a retry.
+    /// The failure a `problem` row records, read back for a retry.
     fn from_problem(problem: &str) -> Option<Self> {
         let rest = problem.strip_prefix("rcode ")?;
         let (code, reason) = rest.split_once(": ")?;
@@ -613,7 +624,7 @@ impl ConfigManager {
         // (`08-zone-defaults.md`).
         let applied = before
             .update(update, SerialScheme::default(), at)
-            .map_err(|error| UpdateFailed::refused(error.rcode(), error.to_string()))?;
+            .map_err(UpdateFailed::from_update)?;
         if applied.change.is_empty() {
             self.control
                 .set_state(&command.id, CommandState::Activated, None, now)
@@ -1865,6 +1876,39 @@ mod tests {
         let record = manager.recorded_generation(running).unwrap().unwrap();
         assert!(record.journals.is_empty(), "{:?}", record.journals);
         assert_eq!(record.unmarked, ["example-test"]);
+    }
+
+    /// A change that does not replay fails as `Failed`, with SERVFAIL, and every other reason of
+    /// `Zone::update` is refused with its own code. Each reads back from the ledger as the same
+    /// variant, so a retry gets the same answer.
+    #[test]
+    fn an_update_error_is_refused_or_failed_by_its_kind() {
+        let name = dns_proto::Name::from_text("a.example.test").unwrap();
+        let unreplayable = zone::UpdateError::Unreplayable {
+            name: name.clone(),
+            rtype: dns_proto::RecordType::A,
+        };
+        let failed = UpdateFailed::from_update(unreplayable);
+        assert!(matches!(failed, UpdateFailed::Failed { .. }));
+        assert!(matches!(
+            UpdateFailed::from_problem(&failed.problem()),
+            Some(UpdateFailed::Failed { .. })
+        ));
+        let refused = UpdateFailed::from_update(zone::UpdateError::NotZone { name });
+        assert!(matches!(
+            refused,
+            UpdateFailed::Refused {
+                rcode: Rcode::NOTZONE,
+                ..
+            }
+        ));
+        assert!(matches!(
+            UpdateFailed::from_problem(&refused.problem()),
+            Some(UpdateFailed::Refused {
+                rcode: Rcode::NOTZONE,
+                ..
+            })
+        ));
     }
 
     /// A hand edit that moves the serial to where the journal ended does not make the file hold
