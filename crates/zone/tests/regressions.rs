@@ -204,6 +204,81 @@ fn a_caa_with_a_reserved_flag_is_no_update() {
     );
 }
 
+/// An update that adds `nas A 192.0.2.11`, deletes `nas A 192.0.2.10` and adds it back unchanged.
+/// The change of the update, replayed onto the zone before, gives the zone after it, set by set in
+/// order, and the record keeps its place before the new one.
+#[test]
+fn a_record_deleted_and_added_back_keeps_its_place() {
+    use zone::journal::{Added, Addition, Kind, Removal, Removed, Transaction};
+    let input = inputs("zone_update")
+        .into_iter()
+        .find(|(found, _)| found == "a-record-deleted-and-added-back")
+        .map(|(_, bytes)| bytes)
+        .expect("the input");
+    let (zone, message) = as_the_update_target_reads(&input).expect("an input with counts");
+    let zone = zone.expect("the zone reads");
+    let update = Update::parse(&message).expect("an update that reads");
+    let applied = zone
+        .update(&update, SerialScheme::Increment, SystemTime::UNIX_EPOCH)
+        .expect("the update applies");
+    let transaction = Transaction {
+        kind: Kind::Change,
+        sequence: 1,
+        serial_before: zone.soa().serial,
+        serial_after: applied.zone.soa().serial,
+        time: 0,
+        command: [0; 16],
+        removed: applied
+            .change
+            .removed
+            .iter()
+            .map(|record| Removed {
+                record: record.clone(),
+                how: Removal::Deleted,
+            })
+            .collect(),
+        added: applied
+            .change
+            .added
+            .iter()
+            .map(|record| Added {
+                record: record.clone(),
+                refreshed: None,
+                how: Addition::New,
+            })
+            .collect(),
+    };
+    let replayed = zone.replay(&transaction).expect("the change replays");
+    let in_order = |zone: &Zone| {
+        let mut sets: std::collections::BTreeMap<(String, u16), Vec<String>> =
+            std::collections::BTreeMap::new();
+        for record in zone.holds() {
+            let mut wire = Vec::new();
+            record.rdata.write(&mut wire);
+            let key = (
+                record.name.to_string().to_ascii_lowercase(),
+                record.record_type().value(),
+            );
+            sets.entry(key).or_default().push(format!(
+                "{} {} {wire:02X?}",
+                record.name,
+                record.ttl.seconds()
+            ));
+        }
+        sets
+    };
+    assert_eq!(in_order(&replayed), in_order(&applied.zone));
+    let nas = Name::from_text("nas.home.arpa").expect("a name this test writes");
+    let Found::Data(records) = applied.zone.look_up(&nas, RecordType::A) else {
+        panic!("nas holds its A set");
+    };
+    let addresses: Vec<String> = records
+        .iter()
+        .map(|record| record.rdata.to_string())
+        .collect();
+    assert_eq!(addresses, ["192.0.2.10", "192.0.2.11"]);
+}
+
 /// Mirrors the cheap checks of `zone_update`: every input reads, parses and updates without a panic,
 /// a refusal carries a code of RFC 2136, and the export of the zone after an update reads back to the
 /// same records.

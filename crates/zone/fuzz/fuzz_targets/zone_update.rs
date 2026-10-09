@@ -36,6 +36,10 @@
 //!   zone before. A refusal carries the code of the first check that fails, read in order: the
 //!   conditions, the sets they hold, then the first pass of the changes. Without this, a
 //!   `Zone::update` that ignored the update passed every other check. Review found it.
+//! - The change, written as a transaction of the journal, read back, and replayed onto the zone
+//!   before (`Zone::replay`), gives the zone after: each set with the same records, exactly as
+//!   written, in the same order. Replayed onto the zone after, it is refused. An empty change gives
+//!   the zone before, each set exactly as written and in order.
 //! - `Zone::allows` answers as a second reading of the cover rules does, for two policies and over
 //!   both transports, whether the update applies or not. [`WHOLE`] covers every name at or below
 //!   the apex, and [`HOLED`] leaves names out, splits the types of one name over two rules, takes
@@ -714,6 +718,117 @@ fn change_explained(
     }
 }
 
+/// The change, written as a transaction of the journal, read back from its bytes and replayed onto
+/// the zone before, gives the zone after: each set with the same records, exactly as written, in
+/// the same order. The same transaction replayed onto the zone after is refused, because the
+/// serial moved. An empty change is not journaled, and the zone after it is the zone before, order
+/// included.
+fn replay_explained(before: &Zone, after: &Zone, change: &Change) {
+    use zone::journal::{Added, Addition, Header, JournalId, Kind, Removal, Removed, Transaction};
+    if change.is_empty() {
+        assert_eq!(
+            sets(after),
+            sets(before),
+            "an empty change gives the zone before, order included"
+        );
+        return;
+    }
+    let transaction = Transaction {
+        kind: Kind::Change,
+        sequence: 1,
+        serial_before: before.soa().serial,
+        serial_after: after.soa().serial,
+        time: 0,
+        command: [0; 16],
+        removed: change
+            .removed
+            .iter()
+            .map(|record| Removed {
+                record: record.clone(),
+                how: Removal::Deleted,
+            })
+            .collect(),
+        added: change
+            .added
+            .iter()
+            .map(|record| Added {
+                record: record.clone(),
+                refreshed: None,
+                how: Addition::New,
+            })
+            .collect(),
+    };
+    // Through the bytes of a journal, as the start reads it.
+    let header = Header {
+        zone: before.id().clone(),
+        id: JournalId::new([1; 16]),
+        base: 0,
+        base_checksum: [0; 32],
+        cut: None,
+    };
+    let mut bytes = Vec::new();
+    header.write(&mut bytes);
+    // A change past the size of a frame is the journal's to refuse, and the replay is held on the
+    // transaction as built.
+    let read = match transaction.write(&mut bytes) {
+        Ok(_) => {
+            let reading = zone::journal::read(&bytes).expect("a journal this target wrote");
+            let [(read, _)] = &reading.transactions[..] else {
+                panic!("one transaction written, and {} read", reading.transactions.len());
+            };
+            assert_eq!(*read, transaction, "the transaction reads back");
+            read.clone()
+        }
+        Err(_) => transaction,
+    };
+    let read = &read;
+    let replayed = before
+        .replay(read)
+        .unwrap_or_else(|error| panic!("the change of an update does not replay: {error}"));
+    assert_eq!(sets(&replayed), sets(after), "the replay of the change");
+    assert_eq!(
+        exact(&replayed.negative_soa()),
+        exact(&after.negative_soa()),
+        "the SOA after the replay"
+    );
+    assert!(
+        matches!(
+            after.replay(read),
+            Err(zone::ReplayError::SerialBefore { .. })
+        ),
+        "the change replayed onto the zone after it"
+    );
+}
+
+/// A record exactly as written: its owner in its case, its class, its type, its lifetime and its
+/// data, as bytes. `Record` compares names without case, so it cannot hold a replay to the case.
+type Exact = (Vec<u8>, u16, u16, u32, Vec<u8>);
+
+fn exact(record: &Record<'_>) -> Exact {
+    let mut data = Vec::new();
+    record.rdata.write(&mut data);
+    (
+        record.name.wire().to_vec(),
+        record.class.value(),
+        record.record_type().value(),
+        record.ttl.seconds(),
+        data,
+    )
+}
+
+/// Each set of a zone in its order, each record exactly as written, by its owner folded to lower
+/// case and its type.
+fn sets(zone: &Zone) -> std::collections::BTreeMap<(Vec<u8>, u16), Vec<Exact>> {
+    let mut sets: std::collections::BTreeMap<_, Vec<_>> = std::collections::BTreeMap::new();
+    for record in zone.holds() {
+        let owner = record.name.wire().to_ascii_lowercase();
+        sets.entry((owner, record.record_type().value()))
+            .or_default()
+            .push(exact(record));
+    }
+    sets
+}
+
 /// Whether serial `new` comes after `old` by RFC 1982 section 3.2.
 fn ahead(new: u32, old: u32) -> bool {
     new != old && new.wrapping_sub(old) < 1 << 31
@@ -795,6 +910,7 @@ fuzz_target!(|data: &[u8]| {
     if allowed {
         policy_explained(&update, &apex, change);
     }
+    replay_explained(&zone, after, change);
 
     // The change accounts for every record: before, less what it removed, plus what it added.
     let mut expected = counted(zone.holds());
