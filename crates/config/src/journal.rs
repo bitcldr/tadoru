@@ -23,6 +23,197 @@ pub fn new_id() -> JournalId {
     JournalId::new(rand::random())
 }
 
+/// Where the files of a new generation come from, which decides what its marks can follow.
+pub enum Lineage<'a> {
+    /// No record of the generation before: where no generation is running, or a rollback whose
+    /// running generation has a record that cannot be read. A journal that the new generation finds
+    /// is left from a state it knows nothing about, and none is marked.
+    Unknown,
+    /// The files follow the running generation, `parent`, with the edits of one command.
+    /// `unchanged` says whether the records of a zone and its apex match the parent's, so a
+    /// journal made since the parent applies to them.
+    Follow {
+        parent: &'a crate::generation::ConfigGeneration,
+        unchanged: &'a dyn Fn(&ZoneId) -> bool,
+    },
+    /// The files of another generation, put back by a rollback or a restore. The marks of the
+    /// running generation, `parent`, say nothing about them, and its lists still name the zones
+    /// it knew.
+    PutBack {
+        parent: &'a crate::generation::ConfigGeneration,
+    },
+}
+
+/// The marks of the zones of a new generation (`docs/09-authoritative-zones/05-dynamic-updates.md`,
+/// ADR-070), and the zones whose journal it cannot mark (ADR-074).
+///
+/// Where a rollback or a restore puts back other files, each zone that the parent marked or listed
+/// is unmarked, whatever its journal holds. The rollback and restore tasks replace this with marks
+/// of their own. Otherwise a journal that reads whole and belongs to its zone is marked this way:
+///
+/// - Where the parent does not hold the zone, the journal is unmarked, empty or not. No journal is
+///   made for a zone that does not exist, so the journal is left from a state that the parent knows
+///   nothing about: a zone made again over a kept journal, or a lineage that is `Unknown`.
+/// - Where the parent marked it, the marks move forward: the parent's base and head must still be
+///   in the journal, each with its checksum, and the head moves to the last transaction. A journal
+///   that disagrees keeps the parent's marks.
+/// - Where the parent listed the zone as unmarked, it stays unmarked, until the task that binds the
+///   journal to the files again clears the entry: a checkpoint, a thaw, a lost, cut or remade
+///   journal, or a rollback or a restore that records its own marks.
+/// - A journal that holds no transaction past the base of its header, as a journal just made, gets
+///   that base as base and head. It replays nothing, onto whatever files the generation holds.
+/// - A journal that no parent marked or listed, for a zone whose records and apex match the
+///   parent's, gets the base of its header and its last transaction: the journal was made since
+///   the parent, onto those records. This is the ordinary first marking, because an update makes
+///   no generation.
+/// - Any other journal with history is unmarked: under files put back, and for a zone whose
+///   records or apex changed.
+///
+/// A journal that is missing, damaged, of another zone or unreadable keeps the parent's marks or
+/// its unmarked entry. With neither, a missing journal records nothing and the rest are unmarked.
+/// Every case that does not mark warns, but a missing journal with nothing to keep. This reads each
+/// journal and writes nothing. Review found each of these cases.
+pub fn marks(zones_dir: &Path, zones: &[ZoneId], lineage: Lineage<'_>) -> crate::generation::Marks {
+    use crate::generation::{JournalMark, Marks, ZoneMarks};
+    let mut out = Marks::default();
+    for zone in zones {
+        let path = zones_dir.join(zone.as_str()).join(FILE);
+        let parent = match &lineage {
+            Lineage::Unknown => None,
+            Lineage::Follow { parent, .. } | Lineage::PutBack { parent } => Some(*parent),
+        };
+        let parent_marks = parent.and_then(|parent| {
+            parent
+                .journals
+                .iter()
+                .find(|marks| marks.zone == zone.as_str())
+                .cloned()
+        });
+        let parent_unmarked =
+            parent.is_some_and(|parent| parent.unmarked.iter().any(|id| id == zone.as_str()));
+        let put_back = matches!(lineage, Lineage::PutBack { .. });
+        if put_back && (parent_marks.is_some() || parent_unmarked) {
+            tracing::warn!(
+                path = %path.display(),
+                "the new generation puts back other files, so it cannot mark the journal of this zone"
+            );
+            out.unmarked.push(zone.as_str().to_string());
+            continue;
+        }
+        // What a journal that cannot be read leaves: the parent's marks, its unmarked entry, or
+        // an unmarked entry of its own.
+        let fail = |out: &mut Marks, why: &str| {
+            tracing::warn!(
+                path = %path.display(),
+                why,
+                "the generation records no new marks for the journal of this zone"
+            );
+            match &parent_marks {
+                Some(kept) => out.zones.push(kept.clone()),
+                None => out.unmarked.push(zone.as_str().to_string()),
+            }
+        };
+        let bytes = match std::fs::read(&path) {
+            Ok(bytes) => bytes,
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+                if parent_marks.is_some() || parent_unmarked {
+                    fail(&mut out, "the journal is missing");
+                }
+                continue;
+            }
+            Err(_) => {
+                fail(&mut out, "the journal cannot be read");
+                continue;
+            }
+        };
+        let Ok(reading) = zone::journal::read(&bytes) else {
+            fail(&mut out, "the header of the journal does not read");
+            continue;
+        };
+        if reading.header.zone != *zone {
+            fail(&mut out, "the journal belongs to another zone");
+            continue;
+        }
+        if let zone::journal::End::Damaged { .. } = reading.end {
+            fail(&mut out, "the journal is damaged");
+            continue;
+        }
+        let meta = Path::new(crate::zones::DIR)
+            .join(zone.as_str())
+            .join(crate::zones::META);
+        let held =
+            parent.is_some_and(|parent| parent.manifest.iter().any(|entry| entry.path == meta));
+        if !held {
+            tracing::warn!(
+                path = %path.display(),
+                "the parent of the new generation is unknown or does not hold the zone, so its \
+                 journal is left from an earlier state and the new generation cannot mark it"
+            );
+            out.unmarked.push(zone.as_str().to_string());
+            continue;
+        }
+        let journal = reading.header.id.octets();
+        let header_base = JournalMark {
+            journal,
+            sequence: reading.header.base,
+            checksum: reading.header.base_checksum,
+        };
+        let head = reading
+            .transactions
+            .last()
+            .map_or(header_base, |(transaction, checksum)| JournalMark {
+                journal,
+                sequence: transaction.sequence,
+                checksum: *checksum,
+            });
+        let mark = |base: JournalMark| ZoneMarks {
+            zone: zone.as_str().to_string(),
+            base,
+            head,
+        };
+        if let Some(parent_marks) = &parent_marks {
+            // A mark is in this journal where it is the header's base, or a whole transaction of
+            // it with the same checksum.
+            let holds = |mark: &JournalMark| {
+                mark.journal == journal
+                    && (*mark == header_base
+                        || reading.transactions.iter().any(|(transaction, checksum)| {
+                            transaction.sequence == mark.sequence && *checksum == mark.checksum
+                        }))
+            };
+            if holds(&parent_marks.base) && holds(&parent_marks.head) {
+                out.zones.push(mark(parent_marks.base));
+            } else {
+                tracing::warn!(
+                    path = %path.display(),
+                    "the journal does not agree with the marks of the parent, which the new \
+                     generation keeps"
+                );
+                out.zones.push(parent_marks.clone());
+            }
+            continue;
+        }
+        // An empty journal of a listed zone stays listed: it can be the old journal cut short, and
+        // the transactions that come back would then pass as made since. Review found it.
+        if !parent_unmarked && head == header_base {
+            out.zones.push(mark(header_base));
+            continue;
+        }
+        let made_since = !parent_unmarked
+            && matches!(lineage, Lineage::Follow { unchanged, .. } if unchanged(zone));
+        if made_since {
+            out.zones.push(mark(header_base));
+        } else {
+            tracing::warn!(
+                path = %path.display(),
+                "the new generation cannot mark the journal of this zone"
+            );
+            out.unmarked.push(zone.as_str().to_string());
+        }
+    }
+    out
+}
+
 /// Why the journal could not be created, read or written.
 #[derive(Debug, thiserror::Error)]
 pub enum JournalFileError {
@@ -683,6 +874,231 @@ mod tests {
         assert_eq!(journal.tail(), Tail::None);
         let (_, reading) = Journal::open(&zones, &zone()).unwrap();
         assert!(reading.transactions.is_empty());
+    }
+
+    /// The marks of a generation, each case held so that it fails without its own rule.
+    #[test]
+    fn a_generation_marks_each_journal() {
+        use crate::generation::{ConfigGeneration, JournalMark, ZoneMarks};
+        let dir = tempfile::tempdir().unwrap();
+        let zones = dir.path().join("zones");
+        let home = zone();
+        let one = std::slice::from_ref(&home);
+        let same = |_: &ZoneId| true;
+        let changed = |_: &ZoneId| false;
+        let generation = |journals: Vec<ZoneMarks>, unmarked: Vec<String>| ConfigGeneration {
+            revision: 1,
+            parent_revision: None,
+            manifest: vec![crate::generation::FileEntry {
+                path: PathBuf::from("zones/home-arpa/zone.toml"),
+                bytes: 0,
+                digest: [0; 32],
+                scope: crate::generation::Scope::Shared,
+            }],
+            deletions: Vec::new(),
+            journals,
+            unmarked,
+        };
+        let empty_parent = generation(Vec::new(), Vec::new());
+        let listed = generation(Vec::new(), vec!["home-arpa".into()]);
+        let of = |generation: &ConfigGeneration, unchanged: &dyn Fn(&ZoneId) -> bool| {
+            marks(
+                &zones,
+                one,
+                Lineage::Follow {
+                    parent: generation,
+                    unchanged,
+                },
+            )
+        };
+        let put_back = |generation: &ConfigGeneration| {
+            marks(&zones, one, Lineage::PutBack { parent: generation })
+        };
+        assert_eq!(marks(&zones, one, Lineage::Unknown), Default::default());
+
+        let made = header();
+        let mut journal = Journal::create(&zones, &made).unwrap();
+        let id = made.id.octets();
+        let mark = |sequence: u64, checksum: [u8; 32]| JournalMark {
+            journal: id,
+            sequence,
+            checksum,
+        };
+        let zone_marks = |base: JournalMark, head: JournalMark| ZoneMarks {
+            zone: "home-arpa".into(),
+            base,
+            head,
+        };
+        let base = mark(0, [0; 32]);
+        assert_eq!(
+            of(&empty_parent, &changed).zones,
+            [zone_marks(base, base)],
+            "an empty journal the parent did not know, under records that changed"
+        );
+        assert_eq!(
+            marks(&zones, one, Lineage::Unknown).unmarked,
+            ["home-arpa"],
+            "an empty journal with no record before"
+        );
+        assert_eq!(
+            of(&listed, &same).unmarked,
+            ["home-arpa"],
+            "an empty journal of a listed zone"
+        );
+        assert_eq!(
+            put_back(&listed).unmarked,
+            ["home-arpa"],
+            "an empty journal of a listed zone, under files put back"
+        );
+        assert_eq!(
+            put_back(&empty_parent).zones,
+            [zone_marks(base, base)],
+            "an empty journal the parent did not know, under files put back"
+        );
+        let stranger = ConfigGeneration {
+            manifest: Vec::new(),
+            ..empty_parent.clone()
+        };
+        assert_eq!(
+            of(&stranger, &same).unmarked,
+            ["home-arpa"],
+            "an empty journal of a zone the parent does not hold"
+        );
+        assert_eq!(
+            put_back(&stranger),
+            crate::generation::Marks {
+                zones: Vec::new(),
+                unmarked: vec!["home-arpa".into()],
+            },
+            "an empty journal of a zone the parent does not hold, under files put back"
+        );
+
+        let sums: Vec<[u8; 32]> = (1..=3)
+            .map(|sequence| journal.append(&transaction(sequence)).unwrap())
+            .collect();
+        drop(journal);
+        let head = mark(3, sums[2]);
+        // The ordinary first marking: made since the parent, onto its files.
+        assert_eq!(of(&empty_parent, &same).zones, [zone_marks(base, head)]);
+        // History that cannot be marked.
+        for unmarked in [
+            of(&empty_parent, &changed),
+            of(&listed, &same),
+            marks(&zones, one, Lineage::Unknown),
+            put_back(&empty_parent),
+        ] {
+            assert!(unmarked.zones.is_empty());
+            assert_eq!(unmarked.unmarked, ["home-arpa"]);
+        }
+
+        // Marks move forward where the journal agrees, and stay where it does not.
+        let behind = generation(
+            vec![zone_marks(mark(1, sums[0]), mark(1, sums[0]))],
+            Vec::new(),
+        );
+        assert_eq!(
+            of(&behind, &changed).zones,
+            [zone_marks(mark(1, sums[0]), head)]
+        );
+        assert_eq!(
+            put_back(&behind).unmarked,
+            ["home-arpa"],
+            "marks of the parent, under files put back"
+        );
+        for kept in [
+            zone_marks(mark(1, [7; 32]), mark(1, sums[0])),
+            zone_marks(mark(1, sums[0]), mark(2, [7; 32])),
+            zone_marks(
+                JournalMark {
+                    journal: [9; 16],
+                    ..mark(1, sums[0])
+                },
+                mark(1, sums[0]),
+            ),
+            zone_marks(mark(1, sums[0]), mark(4, sums[2])),
+        ] {
+            let parent = generation(vec![kept.clone()], Vec::new());
+            assert_eq!(of(&parent, &same).zones, [kept]);
+        }
+
+        // Damage after a readable prefix ahead of the parent's head.
+        let path = zones.join("home-arpa").join(FILE);
+        let whole = std::fs::read(&path).unwrap();
+        let mut damaged = whole.clone();
+        let flip = whole.len() - 40;
+        damaged[flip] ^= 0x01;
+        std::fs::write(&path, &damaged).unwrap();
+        assert_eq!(
+            of(&behind, &same).zones,
+            behind.journals,
+            "a damaged journal"
+        );
+        assert_eq!(
+            of(&empty_parent, &same).unmarked,
+            ["home-arpa"],
+            "damaged, no marks"
+        );
+
+        // A journal of another zone that would otherwise agree and move the head.
+        let other = ZoneId::new("other").unwrap();
+        std::fs::create_dir_all(zones.join("other")).unwrap();
+        std::fs::write(zones.join("other").join(FILE), &whole).unwrap();
+        let theirs = ConfigGeneration {
+            manifest: vec![crate::generation::FileEntry {
+                path: PathBuf::from("zones/other/zone.toml"),
+                bytes: 0,
+                digest: [0; 32],
+                scope: crate::generation::Scope::Shared,
+            }],
+            ..generation(
+                vec![ZoneMarks {
+                    zone: "other".into(),
+                    ..behind.journals[0].clone()
+                }],
+                Vec::new(),
+            )
+        };
+        let lineage = Lineage::Follow {
+            parent: &theirs,
+            unchanged: &same,
+        };
+        let kept = marks(&zones, std::slice::from_ref(&other), lineage);
+        assert_eq!(kept.zones, theirs.journals, "a journal of another zone");
+
+        std::fs::remove_file(&path).unwrap();
+        assert_eq!(
+            of(&behind, &same).zones,
+            behind.journals,
+            "a missing journal"
+        );
+        assert_eq!(
+            of(&listed, &same).unmarked,
+            ["home-arpa"],
+            "missing, listed"
+        );
+        for parent in [&behind, &listed] {
+            assert_eq!(
+                put_back(parent).unmarked,
+                ["home-arpa"],
+                "missing, known, under files put back"
+            );
+        }
+        assert_eq!(
+            marks(&zones, one, Lineage::Unknown),
+            Default::default(),
+            "missing, with no record before"
+        );
+        assert_eq!(
+            of(&empty_parent, &same),
+            Default::default(),
+            "missing, nothing to keep"
+        );
+        std::fs::write(&path, b"damaged").unwrap();
+        assert_eq!(
+            of(&behind, &same).zones,
+            behind.journals,
+            "a header that does not read"
+        );
     }
 
     /// Two journals never share an id.
