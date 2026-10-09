@@ -65,6 +65,11 @@ pub enum Lineage<'a> {
 ///   journal, or a rollback or a restore that records its own marks.
 /// - A journal that holds no transaction past the base of its header, as a journal just made, gets
 ///   that base as base and head. It replays nothing, onto whatever files the generation holds.
+///   `behind` says whether the ledger, or a head of this process, knows a sequence of a journal id
+///   past a given sequence, and the caller answers yes where the ledger cannot be read. The journal
+///   is marked as empty only where `behind` answers no for its base. A journal known past its base
+///   can be the old journal cut to its header, whose transactions can come back, so it takes the
+///   rules of a journal with history below.
 /// - A journal that no parent marked or listed, for a zone whose records and apex match the
 ///   parent's, gets the base of its header and its last transaction: the journal was made since the
 ///   parent, onto those records. This is the ordinary first marking, because an update makes no
@@ -82,7 +87,12 @@ pub enum Lineage<'a> {
 /// its unmarked entry. With neither, a missing journal records nothing and the rest are unmarked.
 /// Every case that does not mark warns, but a missing journal with nothing to keep. This reads each
 /// journal and writes nothing. Review found each of these cases.
-pub fn marks(zones_dir: &Path, zones: &[ZoneId], lineage: Lineage<'_>) -> crate::generation::Marks {
+pub fn marks(
+    zones_dir: &Path,
+    zones: &[ZoneId],
+    lineage: Lineage<'_>,
+    behind: &dyn Fn([u8; 16], u64) -> bool,
+) -> crate::generation::Marks {
     use crate::generation::{JournalMark, Marks, ZoneMarks};
     let mut out = Marks::default();
     for zone in zones {
@@ -203,10 +213,22 @@ pub fn marks(zones_dir: &Path, zones: &[ZoneId], lineage: Lineage<'_>) -> crate:
             continue;
         }
         // An empty journal of a listed zone stays listed: it can be the old journal cut short, and
-        // the transactions that come back would then pass as made since. Review found it.
+        // the transactions that come back would then pass as made since. Review found it. An empty
+        // journal known past its base can be the old journal cut to its header, so it takes the
+        // rules of a journal with history: its transactions can come back and move the marks
+        // forward onto records that do not hold them.
         if !parent_unmarked && head == header_base {
-            out.zones.push(mark(header_base));
-            continue;
+            if !behind(journal, header_base.sequence) {
+                out.zones.push(mark(header_base));
+                continue;
+            }
+            tracing::warn!(
+                path = %path.display(),
+                base = header_base.sequence,
+                "the ledger or this process knows a transaction of this journal past its header, \
+                 or the ledger cannot be read, so the journal takes the rules of a journal with \
+                 history"
+            );
         }
         // The ledger says whether the journal was made while the parent was served. `marks` reads
         // it in this arm alone. Review found a journal, missing at a generation and back since,
@@ -962,6 +984,10 @@ mod tests {
         // The revision the ledger says was served when the applier made the journal.
         let first = std::cell::Cell::new(Some(1));
         let known = |_: [u8; 16]| first.get();
+        // The highest sequence the ledger knows of the journal, `None` for none. It ignores the id:
+        // the tests in `command::updates` hold that `marks` asks about the journal's own id.
+        let highest = std::cell::Cell::new(None::<u64>);
+        let ledger = |_: [u8; 16], last: u64| highest.get().is_some_and(|highest| highest > last);
         let of = |generation: &ConfigGeneration, unchanged: &dyn Fn(&ZoneId) -> bool| {
             marks(
                 &zones,
@@ -971,12 +997,18 @@ mod tests {
                     unchanged,
                     first_revision: &known,
                 },
+                &ledger,
             )
         };
         let put_back = |generation: &ConfigGeneration| {
-            marks(&zones, one, Lineage::PutBack { parent: generation })
+            marks(
+                &zones,
+                one,
+                Lineage::PutBack { parent: generation },
+                &ledger,
+            )
         };
-        let unknown = || marks(&zones, one, Lineage::Unknown);
+        let unknown = || marks(&zones, one, Lineage::Unknown, &ledger);
         assert_eq!(unknown(), Default::default());
 
         let made = header();
@@ -1018,6 +1050,36 @@ mod tests {
             [zone_marks(base, base)],
             "an empty journal the parent did not know, under files put back"
         );
+        // The ledger knows the journal past its base: the old journal cut to its header, which
+        // takes the rules of a journal with history. Records that changed, files put back, or a
+        // first revision that is not the parent's list it. One made under the parent onto the same
+        // records keeps its marks at the base.
+        highest.set(Some(1));
+        first.set(Some(2));
+        for refused in [
+            of(&empty_parent, &changed),
+            put_back(&empty_parent),
+            of(&empty_parent, &same),
+        ] {
+            assert!(
+                refused.zones.is_empty(),
+                "an empty journal behind the ledger"
+            );
+            assert_eq!(refused.unmarked, ["home-arpa"]);
+        }
+        first.set(Some(1));
+        assert_eq!(
+            of(&empty_parent, &same).zones,
+            [zone_marks(base, base)],
+            "made under the parent"
+        );
+        highest.set(Some(0));
+        assert_eq!(
+            of(&empty_parent, &changed).zones,
+            [zone_marks(base, base)],
+            "at the base"
+        );
+        highest.set(None);
         let stranger = ConfigGeneration {
             manifest: Vec::new(),
             ..empty_parent.clone()
@@ -1152,7 +1214,7 @@ mod tests {
             unchanged: &same,
             first_revision: &known,
         };
-        let kept = marks(&zones, std::slice::from_ref(&other), lineage);
+        let kept = marks(&zones, std::slice::from_ref(&other), lineage, &ledger);
         assert_eq!(kept.zones, theirs.journals, "a journal of another zone");
 
         std::fs::remove_file(&path).unwrap();
