@@ -554,8 +554,81 @@ What is built (`crates/zone/src/journal.rs`, `crates/config/src/journal.rs` and 
   zone or unreadable keeps the parent's marks or its unmarked entry. With neither, a missing journal
   records nothing, and the rest are unmarked. Every case that does not mark warns, but a missing
   journal with nothing to keep. A generation written before journals reads with neither list. Each
-  generation reads every journal, which the task of `Payload::ZoneUpdate` can replace with the heads
-  that the applier holds.
+  generation reads every journal. The heads that the applier holds since the task of
+  `Payload::ZoneUpdate` can replace that read, which no task does yet.
+- `ConfigManager::submit_update` (`crates/config/src/command/updates.rs`) applies a
+  `Payload::ZoneUpdate` under the lock of the applier. It is the one way in: `submit` refuses the
+  payload, alone or in a batch, before it spends a revision. The steps: the ledger row without a
+  revision, whose summary names the zone and a digest of the update; the operator's zone as the live
+  pointer holds it; the zone held to its journal, before anything is decided against it;
+  `Zone::update`; `Zones::with_zone` for the checks of a zone set and `cross_file::check` for the
+  checks across the files, because an update makes no generation and nothing else runs them; one
+  transaction appended and synced, in a journal made where the zone never had one; the new zones
+  published; and the outcome with its place through `finish_in_journals`. Every rule below reads the
+  revision of the live snapshot, not the one the pointer of the generations names, because the rule
+  is about the zone served. A mark is a journal id, a sequence and a checksum: the base of the
+  header, or a whole transaction. The head this process appended is a digest chained over the whole
+  encoded header and every transaction, because the checksum of a frame covers that frame alone. A
+  head of an earlier revision still binds the journal: it must hold that head with the same digest.
+  A journal is lost where it is missing, or differs from what is known of it: the head this process
+  appended while that revision is live, the highest sequence of the ledger, or the head of the marks
+  of that revision. A missing journal is lost where this process wrote it, where the revision marks
+  it at all, or where the zone is listed as unmarked, because a new journal could not match what is
+  known. A generation drops the head of a zone it no longer holds, so a zone deleted by one
+  generation and made again by another is another zone. One batch that deletes a zone and makes it
+  again keeps the head. A generation whose commit does not return drops no head, because the
+  snapshot before it is still served: a zone it deleted takes updates until the next generation
+  publishes, and a zone made again over a missing journal after it is refused until a restart. A
+  writer of the journal in this process other than the applier makes a new revision first or moves
+  the head, or the next update reads the journal as lost. After a restart the heads are gone, so a
+  missing journal that no revision marks and no list names is taken as never made, and a new journal
+  starts at zero, even where the ledger holds places of an earlier journal of the zone. A journal
+  replaced by a header alone, with another id that the ledger does not know or with a base above 0,
+  passes the same way. A replacement that holds transactions does not, because no revision marks
+  them and the file holds none. The applier reads the marks of the live revision alone, where the
+  definition under "The journal (ADR-070)" reads every kept generation: a journal that an earlier
+  kept generation marked, missing under a zone deleted and made again, starts over at zero in the
+  process too. The definition does not count rows of a journal that no kept generation names, so
+  that a zone deleted and made again is not refused. The task of a lost journal decides both. A lost
+  journal is refused with SERVFAIL, and a later task makes it again above every known sequence
+  number. The zone served holds its journal in two cases alone: it is the zone this process
+  published after its last append, while that revision is live, or it is the file of that revision,
+  and the journal holds no transaction past the base of its marks, or past the base of its header
+  where no revision marks it. Any other case is refused with SERVFAIL, whatever the update asks, a
+  change that is no change and a prerequisite that fails included. The replay at the start and in
+  every generation (later tasks) makes those cases hold, so until then a zone with updates takes no
+  further update after a change of the configuration or a restart. A zone listed as unmarked is
+  refused with its own reason: a checkpoint, a thaw, a lost, cut or remade journal, or a rollback or
+  a restore that records its own marks binds its journal to the files again (ADR-074). Review found
+  a guess from the serial defeated by a hand edit that moved the serial by one, a deletion answered
+  NOERROR against a zone that lacked the add it deleted, and a journal made again with the same id
+  and another frame passing. The answer is `Applied`, `Unchanged` (no transaction, no publish) or
+  `Repeated`, or a failure: `Refused` with the code of the answer; `Failed`, SERVFAIL with nothing
+  written; `Unsettled`; or `Command`, an identifier that names a change of the configuration or a
+  command that has not settled, or a failure of the ledger itself, whose row stays where it was. A
+  refusal and a failure are written to the ledger as `failed`, with the code first in the reason, so
+  a retry gets the same code. That holds for a failure of the server that would pass a moment later
+  too, so a retry of it needs a new identifier. An identifier reused for another update, zone or
+  origin is refused. An append whose write to the disk fails is `Unsettled`: the disk can hold the
+  transaction or not, so the row stays at `received` for the recovery by the command id, and the
+  zone takes no further update in this process. A publish that does not return, such as a zones hook
+  that panics, leaves the zone unsettled the same way. An append refused before any write is
+  `Failed`. The head of this process is set once the publish returns. The publish goes through
+  `Live::publish_zones` and the zones hook `ConfigManager::with_zones_commit`: the revision and
+  every other part of the snapshot stay, the generation's `commit` does not run, and no reader of
+  `Live::changed` wakes. Review found an update that ran the commit of a generation emptying the
+  served certificate of an ACME source, and every update restarting the probes of the negative trust
+  anchors. So an ANAME owner whose target an update changes follows at the end of its lifetime, not
+  at once as after a change of the configuration. `hash_payload` hashes the whole update, so two
+  different updates of one zone get two identifiers. Two requests with the same content get one, and
+  the random part of the identifier of each update (a later task) tells them apart. The serial
+  scheme is the default until the zone defaults carry one. Each transaction holds its added records
+  with no refresh time and its removed records as deleted, until the aging task. Before it decides,
+  each update, one that changes nothing included, decodes the record of the live revision, and where
+  the journal exists opens it with three syncs of directories and reads the whole of it. An update
+  that changes the zone also copies the snapshot when it publishes. The benchmark task measures
+  both. The policy check under the lock, the recovery by the command id, and the channel of the
+  binary are later tasks.
 - The fuzz target `journal_read` reads its input in one of four modes, which the first octet
   chooses: as it is, sealed as one frame behind a valid header, as up to four valid transactions
   built from the input, or sealed as the fields of a header. So the readers of the fields see more
@@ -836,9 +909,20 @@ ADR-070, and each file gets a note that names the ADR, in the same commit as thi
 - [x] The random journal id in the header, and in the ledger beside the sequence of each
       transaction that a command wrote, with the highest sequence of each journal id. The outcome
       of an update writes them in the task of `Payload::ZoneUpdate`.
-- [ ] A lost journal made again above every known sequence number. The head marks it reads are
-      in the generation now. A journal made again has a new id, which `journal::marks` keeps the
+- [ ] A lost journal made again above every known sequence number. The head marks it reads are in
+      the generation now. A journal made again has a new id, which `journal::marks` keeps the
       parent's marks or the unmarked entry for, until this task says what the new generation marks.
+      It also decides whether a restart refuses a journal that the heads of the applier refused in
+      the process: a missing journal, or one replaced by another id or cut to a header above 0, that
+      no kept generation names, where the ledger holds places of the zone newer than the generation
+      that last made the zone. The definition under "The journal (ADR-070)" changes with that
+      decision, in the same task. It reads the marks of every kept generation, where the applier
+      reads the live revision alone, so a missing journal that an earlier kept generation marked is
+      lost. A journal cut by hand to a header above 0 is first-marked at that base by the next
+      generation, so its marks are no evidence. The decision needs the zone and the time of each
+      place in the ledger, which `journal_places` does not hold: the origin names a zone for
+      `DynamicUpdate` alone, the summary is text, and the rows of those origins go with the prune of
+      the ledger.
 - [ ] The quiet checkpoint of a zone without an update policy, scheduled again at the start.
 - [x] The journal format in `zone`: the header with the random journal id, and each transaction
       with its length check and its checksum, written and read as bytes, with the fuzz target
@@ -849,11 +933,11 @@ ADR-070, and each file gets a note that names the ADR, in the same commit as thi
       `revision` be empty, and `ControlStore::record_without_revision` records one. ADR-075 makes a
       change of the records of a zone a command that makes no revision, so the revisions count
       configuration changes alone, and the audit leaves out the rows of RFC 2136 updates.
-- [ ] `Payload::ZoneUpdate` in the command applier, recorded without a revision: `Zone::update` on
-      the zone that the query path serves, the checks across zones through `Zones::with_zone`, the
-      journal made where it is missing, the transaction appended and synced, the new zones
-      published, and the outcome with its place through `ControlStore::finish_in_journals`. It makes
-      no generation.
+- [x] `Payload::ZoneUpdate` in the command applier, recorded without a revision: `Zone::update` on
+      the zone that the query path serves, held to its journal, the checks across zones through
+      `Zones::with_zone` and across files through `cross_file::check`, the journal made where
+      nothing knows of one, the transaction appended and synced, the new zones published, and the
+      outcome with its place through `ControlStore::finish_in_journals`. It makes no generation.
 - [ ] The recovery of a command by its id in the journal. A command at `received` whose id is in
       the journal finishes `applied` with its place, before the recovery that discards a command at
       `received`. This task gives `journal::marks` the order in which each journal id was first
@@ -861,9 +945,13 @@ ADR-070, and each file gets a note that names the ADR, in the same commit as thi
       rather than marked onto other records: a journal first written before the command of the
       parent is listed. The journal id alone does not tell it. A journal with history whose id has
       no place left in the ledger is listed too.
-- [ ] The binary sends each `UpdateRequest` to the command applier, drops one that nobody waits
-      for, and answers its code. Needs the start and every generation to replay the journal (the
-      tasks of the start and of the checks of a generation), or a restart and the next
+- [ ] The binary sends each `UpdateRequest` to the command applier, drops one that nobody waits for,
+      and answers its code. It hands in `ConfigManager::with_zones_commit`, a reload of the zones in
+      `DnsService` that keeps the forwarders, the questions in flight and the flattened sets, and
+      that builds the designation again from the new zones and publishes the discovery report,
+      because both read the address of `tls_server_name` from a zone. It starts the channel after
+      the first publish of the start. Needs the start and every generation to replay the journal
+      (the tasks of the start and of the checks of a generation), or a restart and the next
       configuration change lose the update.
 - [x] `JournalMark` base and head in the generation. This closes the two open tasks of
       `03-config-store-and-api/03-generations.md` in the form ADR-070 gives them.
@@ -883,8 +971,13 @@ ADR-070, and each file gets a note that names the ADR, in the same commit as thi
       `unmarked`.
 - [ ] The policy checked again under the lock of the zone, against the current configuration.
 - [ ] A rollback of a frozen zone refused, and the freeze state never changed by a rollback.
-- [ ] The prune of the journal behind the kept generations.
-- [ ] Aging: the refresh time, `refresh_after`, the hourly sweep, and `;refreshed=` in the file.
+- [ ] The prune of the journal behind the kept generations. The prune runs under the lock of the
+      applier, and it moves the `Head::At` of each journal it rewrites to the history of the pruned
+      journal, or drops it and keeps a missing journal of the zone lost another way, because the
+      head binds the header that it rewrites.
+- [ ] Aging: the refresh time, `refresh_after`, the hourly sweep, and `;refreshed=` in the file. The
+      sweep goes through `submit_update`, or moves the head of the applier, because a head of the
+      live revision reads any other append as a lost journal.
 - [ ] The ledger keeps a row of origin `DynamicUpdate` or `Acme` while the journal holds its
       transaction, and the highest sequence of each journal id, which the start reads. Older rows
       go. `docs/00-project/05-storage-layout.md` and `manual/backup.md` say so. Without the rule,
@@ -903,7 +996,11 @@ ADR-070, and each file gets a note that names the ADR, in the same commit as thi
       journal that ends short of its marks to the path of a lost journal. A note in
       `03-config-store-and-api/14-backup-restore.md`.
 - [ ] A benchmark of `Zone::update` on zones of 1,000 and 100,000 records, and of the whole of step 3
-      with a set of one million records, in `benchmarks.md`.
+      with a set of one million records, in `benchmarks.md`. Step 3 counts what `submit_update`
+      does before it decides: the decode of the record of the live revision, and the open of an
+      existing journal with its three syncs of directories and its read. The copy of the snapshot
+      comes with a change alone. A cache of the binding of each zone per revision is the answer
+      where that is too slow.
 - [ ] The command applier writes and syncs `STATE_ROOT/zones/<zone-id>/pending.jnl`, beside
       `updates.jnl` and outside the generation, before it activates the generation of a rollback, a
       thaw or a base. The start appends that copy and deletes the file.
