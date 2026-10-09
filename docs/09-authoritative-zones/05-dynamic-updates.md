@@ -597,11 +597,12 @@ What is built (`crates/zone/src/journal.rs`, `crates/config/src/journal.rs` and 
   of `zone.toml`, such as the update policy, changes no record and does not count. Any other journal
   with history is unmarked: under files put back, and under records or an apex that changed. A
   journal that is missing, damaged, of another zone or unreadable keeps the parent's marks or its
-  unmarked entry. With neither, a missing journal records nothing, and the rest are unmarked. Every
-  case that does not mark warns, but a missing journal with nothing to keep. A generation written
-  before journals reads with neither list. Each generation reads every journal. The heads that the
-  applier holds since the task of `Payload::ZoneUpdate` can replace that read, which no task does
-  yet.
+  unmarked entry. With neither, a missing journal and a header cut short record nothing, and the
+  rest are unmarked. Under an unknown lineage, where no parent is read, a header cut short records
+  nothing too, as a missing journal does. Every case that does not mark warns, but a missing journal
+  with nothing to keep. A generation written before journals reads with neither list. Each
+  generation reads every journal. The heads that the applier holds since the task of
+  `Payload::ZoneUpdate` can replace that read, which no task does yet.
 - `ConfigManager::submit_update` (`crates/config/src/command/updates.rs`) applies a
   `Payload::ZoneUpdate` under the lock of the applier. It is the one way in: `submit` refuses the
   payload, alone or in a batch, before it spends a revision. The steps: the ledger row without a
@@ -643,9 +644,11 @@ What is built (`crates/zone/src/journal.rs`, `crates/config/src/journal.rs` and 
   while that revision is live, or it is the file of that revision, and the journal holds no
   transaction past the base of its marks, or past the base of its header where no revision marks it.
   Any other case is refused with SERVFAIL, whatever the update asks, a change that is no change and
-  a prerequisite that fails included. The replay at the start and in every generation (later tasks)
-  makes those cases hold, so until then a zone with updates takes no further update after a change
-  of the configuration or a restart. A zone listed as unmarked is refused with its own reason: a
+  a prerequisite that fails included. The replay at the start makes those cases hold after a
+  restart, because the start sets the head of each zone it replayed once the replayed snapshot is
+  published. The replay in every generation (a later
+  task) makes them hold after a change of the configuration, so until then a zone with updates takes
+  no further update after such a change. A zone listed as unmarked is refused with its own reason: a
   checkpoint, a thaw, a lost, cut or remade journal, or a rollback or a restore that records its own
   marks binds its journal to the files again (ADR-074). Review found a guess from the serial
   defeated by a hand edit that moved the serial by one, a deletion answered NOERROR against a zone
@@ -721,8 +724,58 @@ What is built (`crates/zone/src/journal.rs`, `crates/config/src/journal.rs` and 
   which names the journal), which only a journal changed by hand gives, writes the command off as
   `failed` with the reason. Any other failure of the ledger stops the start and leaves the command
   for the next one. A command that no journal holds is discarded with a reason that says so. The
-  change of a recovered command is in the journal and not yet served: the replay at the start (a
-  later task) serves it.
+  change of a recovered command is in the journal, and the replay at the start serves it.
+- `ConfigManager::replay_journals` (`crates/config/src/command/updates.rs`) takes the snapshot of
+  the running revision at the start and gives it back with the journal of each operator's zone
+  replayed onto it. Each zone reads its journal after the base of its marks, or after the base of
+  the header where the revision marks no journal, and replays each whole transaction past it with
+  `Zone::replay`. A journal with history that no revision marked is replayed only where the ledger
+  says it was made while this revision was served (ADR-076). One made under another revision, or one
+  whose first revision the ledger does not know or cannot read, is not replayed onto these files. A
+  journal that holds no transaction past its header needs no such witness, but the ledger and the
+  heads must know no sequence of it past its base (ADR-077). In a zone that the revision does not
+  list, a damaged frame is named as damage first, before the marks, the ledger and the end are read,
+  because a damaged frame also cuts the reading short of the marks. Once the whole frames replay, a
+  short last frame that nothing knows past is a torn append, and the start cuts it with
+  `Journal::cut`. A header cut short in a zone that the revision neither marks nor lists is taken as
+  a create that did not finish, because the header is synced before any append. Another cause can
+  leave the same file, so the start keeps its octets: it syncs the file, reserves the first free
+  name of `updates.jnl.torn`, `updates.jnl.torn.2` and on as a new empty file, renames the journal
+  onto it, and syncs the directory. No earlier file moved aside is replaced. `journal::marks`
+  records nothing for such a header where the parent neither marks nor lists the journal, so a
+  reconcile before the replay does not list it as unmarked. Each cut is logged as a warning and
+  named in `Replayed::cut`. The replayed zones go into the set together, through
+  `Zones::with_zones`, which runs the checks of a set once: a check after each zone could refuse a
+  mixture of replayed zones and zones still at their files. The checks across the files
+  (`cross_file::check`) then run on that set, as an update runs them, because the generation was
+  checked against its files alone. Where either refuses, the replayed zones go in one at a time, in
+  order, each checked with the zones kept before it. The pass runs again over the zones it refused
+  until a pass keeps no zone, so a zone that needs a zone later in the order is kept once that zone
+  is. Where the passes stall, the kept zones with every waiting zone but one are checked, one left
+  out at a time, and the first such set that passes is kept. Updates can build zones whose replays
+  need each other, one valid update after another, and those pass only together. Each zone still
+  refused serves its files alone, with the reason of its last check, and the zone left out with the
+  refusal of the whole set, which is the set kept with that zone. Where two zones each break a check
+  of their own, a group of zones that need each other can still serve their files alone. A zone also
+  serves its files alone where the revision lists it as unmarked, its journal is missing while the
+  revision marks or lists it, as the binding of an update reads a lost journal, the journal is
+  behind a link to nothing, does not open or read, is damaged, does not hold the marks of the
+  revision, ends short of a sequence that the ledger or a head knows, or holds a transaction that
+  does not replay. `Replayed::alone` and the log say why. The next task answers such a zone with
+  SERVFAIL and names it in the health report. No head is set by the replay. The binary calls
+  `ConfigManager::replay_and_publish`, which replays, publishes the replayed snapshot where the
+  revision is not live yet or where `Replayed::replayed` names a zone, and then sets the head of
+  each zone in the snapshot it published. The reconcile of the start can publish the revision first
+  from its files alone, and the replayed zones still have to replace them. So the next update finds
+  the zone served holding its journal, and no head names a zone that is not served. A zone that
+  serves its files alone and has a head from an update before the replay gets an unsettled head at
+  the same place, and a zone whose head is unsettled before the replay keeps it, so neither takes a
+  further update in this process. All of it runs under the lock of the applier, so an update runs
+  before the replay, which then reads its transaction, or after the heads are set. Review found the
+  start keeping the snapshot of the reconcile while the heads named the replay, then that order held
+  by a test helper alone, and then an update between the replay and its publish taken away by the
+  publish while its head stayed. The transaction that the start writes again (`pending.jnl`) and the
+  lost journal remade above every known sequence are tasks of their own.
 - The fuzz target `journal_read` reads its input in one of four modes, which the first octet
   chooses: as it is, sealed as one frame behind a valid header, as up to four valid transactions
   built from the input, or sealed as the fields of a header. So the readers of the fields see more
@@ -1046,9 +1099,12 @@ ADR-070, and each file gets a note that names the ADR, in the same commit as thi
       that breaks a rule. `Zone::update` builds its zone by replaying its own change, so the change
       of an update, replayed onto the zone before it, gives the zone after it, which the fuzz target
       `zone_update` holds.
-- [ ] The start reads the journal of each zone after the base of its marks and replays it onto the
+- [x] The start reads the journal of each zone after the base of its marks and replays it onto the
       zone it serves, and cuts a torn tail by the rules above. A journal that does not replay is
-      damage.
+      damage. `ConfigManager::replay_and_publish` does it, after the recovery and the reconcile of
+      the start: it replays, publishes the replayed snapshot, and then sets the heads of the
+      replayed zones. Until the next task, a zone whose journal does not
+      replay serves its files alone, and the log says why.
 - [ ] A damaged journal stops its zone alone: the zone answers SERVFAIL, the health report names it,
       and the rest of the server starts.
 - [x] The ledger records a command that makes no revision: migration 3 of `control.sqlite` lets
@@ -1084,12 +1140,12 @@ ADR-070, and each file gets a note that names the ADR, in the same commit as thi
       `DnsService` that keeps the forwarders, the questions in flight and the flattened sets, and
       that builds the designation again from the new zones and publishes the discovery report,
       because both read the address of `tls_server_name` from a zone. It starts the channel after
-      the first publish of the start. Needs the start and every generation to replay the journal
-      (the tasks of the start and of the checks of a generation), or a restart and the next
-      configuration change lose the update. One journal that cannot be read keeps every update that
-      a crash left at `received` undecided, so the binary task waits for `tadoru zone journal cut`,
-      the remake of a lost journal (task 939) for a journal that the marks name and that is missing,
-      or a troubleshooting entry that says how to clear each.
+      `ConfigManager::replay_and_publish` returns. Needs the start and every generation to replay
+      the journal (the tasks of the start and of the checks of a generation), or a restart and the
+      next configuration change lose the update. One journal that cannot be read keeps every update
+      that a crash left at `received` undecided, so the binary task waits for `tadoru zone journal
+      cut`, the remake of a lost journal (task 939) for a journal that the marks name and that is
+      missing, or a troubleshooting entry that says how to clear each.
 - [x] `JournalMark` base and head in the generation. This closes the two open tasks of
       `03-config-store-and-api/03-generations.md` in the form ADR-070 gives them.
 - [ ] Each reader of the marks says what a zone in `unmarked` means (ADR-074): the prune, the path of
@@ -1150,7 +1206,10 @@ ADR-070, and each file gets a note that names the ADR, in the same commit as thi
       revision waits. The scan runs after that append. Otherwise the scan counts the head that
       `pending.jnl` supplies as lost.
 - [ ] Every check of a generation, `tadoru config validate` and the check of a restore compile a zone
-      as its file with its journal replayed to the head (below).
+      as its file with its journal replayed to the head (below). The reconcile of the start is such
+      a generation. Until this task, a reconcile that publishes serves each zone at its files, and
+      the listeners can answer from them, until the replay of the start publishes the zones after.
+      A negative answer from that window can outlive it in the caches of resolvers downstream.
 - [ ] `tadoru zone journal cut`, with the cut in its header, the audit row, `manual/cli.md` and
       `manual/troubleshooting.md`. A cut journal has a new id, which `journal::marks` keeps the
       parent's marks or the unmarked entry for, until this task says what follows a cut.

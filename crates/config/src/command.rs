@@ -186,7 +186,7 @@ pub enum CommandError {
 }
 
 mod updates;
-pub use updates::{UpdateDone, UpdateFailed};
+pub use updates::{Replayed, UpdateDone, UpdateFailed};
 
 /// The one writer of every config file.
 pub struct ConfigManager {

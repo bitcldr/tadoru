@@ -766,10 +766,11 @@ fn start(args: &Args) -> Result<(), Box<dyn std::error::Error>> {
     // pass above could not judge changes what an operator reads and not what
     // the server answers with.
     //
-    // A command applied above committed and published its own snapshot. This is
-    // the ordinary start, where nothing changed: the generation that is already
-    // current has to be bound, served, and published, in that order, by the same
-    // three steps a command goes through.
+    // A command applied above committed and published its own snapshot. Where
+    // nothing changed, nothing is published yet: the generation that is already
+    // current is bound, served and published below, by the same three steps a
+    // command goes through, inside the replay of the journals, which also
+    // publishes again where it changed a zone.
     // Checked against the record, not only pointed at. A generation that does not
     // match what was recorded for it stops the start, and the error says so: serving an
     // older one instead left the pointer naming one revision while the server ran
@@ -796,11 +797,17 @@ fn start(args: &Args) -> Result<(), Box<dyn std::error::Error>> {
         &compiled,
     ));
 
-    if live.revision() != revision {
+    // The journal of each zone, replayed onto the zone of the generation, and the result published:
+    // an update is answered once its transaction is in the journal, so a zone served without it
+    // loses that update at every restart (`09-authoritative-zones/05-dynamic-updates.md`). A zone
+    // whose journal cannot be replayed serves its files alone, and the replay logs why. The publish
+    // runs where the revision is not live yet, or where a zone was replayed: the reconcile above
+    // can have published the revision from its files alone. The heads of the replayed zones are set
+    // after it.
+    let replayed = manager.replay_and_publish(held, |snapshot| {
         // The snapshot read above rather than a second read of the same revision. Validating a
         // revision compiles every group's pattern rules, so a second read paid for that twice at
         // every start (`04-blocking-and-first-deploy/07-regex-rules.md`). Found by review.
-        let snapshot = held;
         reload.bind_for(&snapshot).map_err(|problem| {
             format!("the configuration that is running cannot be served: {problem}")
         })?;
@@ -812,7 +819,11 @@ fn start(args: &Args) -> Result<(), Box<dyn std::error::Error>> {
         // The commit and the publish are one critical section, so a writer of
         // something keyed to a revision cannot read the revision before this one
         // while queries are already answered under this one. Found by review.
-        live.publish_after(snapshot.clone(), |snapshot| reload.commit(snapshot));
+        live.publish_after(snapshot, |snapshot| reload.commit(snapshot));
+        Ok::<(), Box<dyn std::error::Error>>(())
+    })?;
+    for (zone, transactions) in &replayed.replayed {
+        tracing::info!(%zone, transactions, "replayed the journal of the zone");
     }
 
     if listeners.serving() == 0 {

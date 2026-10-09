@@ -84,7 +84,8 @@ pub enum Lineage<'a> {
 ///   records or apex changed.
 ///
 /// A journal that is missing, damaged, of another zone or unreadable keeps the parent's marks or
-/// its unmarked entry. With neither, a missing journal records nothing and the rest are unmarked.
+/// its unmarked entry. With neither, a missing journal and a header cut short record nothing, and
+/// the rest are unmarked.
 /// Every case that does not mark warns, but a missing journal with nothing to keep. This reads each
 /// journal and writes nothing. Review found each of these cases.
 pub fn marks(
@@ -145,9 +146,26 @@ pub fn marks(
                 continue;
             }
         };
-        let Ok(reading) = zone::journal::read(&bytes) else {
-            fail(&mut out, "the header of the journal does not read");
-            continue;
+        let reading = match zone::journal::read(&bytes) {
+            Ok(reading) => reading,
+            // A header cut short that the parent neither marks nor lists is taken as a create that
+            // did not finish, because the header is synced before any append: it records nothing,
+            // as a missing journal does, and the start moves it aside and keeps its octets. Under
+            // `Lineage::Unknown` no parent is read, and the header takes the same rule as a missing
+            // journal there. Review found a generation made before the start listing it as
+            // unmarked, which kept the start from moving it.
+            Err(HeaderError::Short) if parent_marks.is_none() && !parent_unmarked => {
+                tracing::warn!(
+                    path = %path.display(),
+                    "the header of the journal is cut short, so the generation records nothing \
+                     for it"
+                );
+                continue;
+            }
+            Err(_) => {
+                fail(&mut out, "the header of the journal does not read");
+                continue;
+            }
         };
         if reading.header.zone != *zone {
             fail(&mut out, "the journal belongs to another zone");
@@ -359,10 +377,10 @@ impl Journal {
     /// Create the journal of the zone that `header` names, in its directory under `zones`, which is
     /// `STATE_ROOT/zones`. Each of the two directories, made or found, gets the mode of a directory
     /// of this server, and the directory above it is synced. Something other than a directory in
-    /// their place is an error, and keeps its mode. The file, the directory of the zone and `zones` are
-    /// synced before this returns, so the first update that the zone answers never sits in a file
-    /// whose name the disk did not keep. An existing journal is an error, because only the start
-    /// makes one again. A create that fails takes its file away again where it can.
+    /// their place is an error, and keeps its mode. The file, the directory of the zone and `zones`
+    /// are synced before this returns, so the first update that the zone answers never sits in a
+    /// file whose name the disk did not keep. An existing journal is an error, because only the
+    /// start makes one again. A create that fails takes its file away again where it can.
     pub fn create(zones: &Path, header: &Header) -> Result<Self, JournalFileError> {
         let zone = zones.join(header.zone.as_str());
         make_directory(zones)?;
@@ -1250,6 +1268,49 @@ mod tests {
             of(&behind, &same).zones,
             behind.journals,
             "a header that does not read"
+        );
+    }
+
+    /// A header cut short records nothing where the parent neither marks nor lists the zone, as
+    /// a missing journal does. A listed zone stays listed, so the start does not move its journal
+    /// aside and take updates against files that nothing places.
+    #[test]
+    fn a_header_cut_short_records_nothing_only_where_nothing_names_it() {
+        use crate::generation::ConfigGeneration;
+        let dir = tempfile::tempdir().unwrap();
+        let zones = dir.path().join("zones");
+        let home = zone();
+        let one = std::slice::from_ref(&home);
+        let same = |_: &ZoneId| true;
+        let generation = |unmarked: Vec<String>| ConfigGeneration {
+            revision: 1,
+            parent_revision: None,
+            manifest: Vec::new(),
+            deletions: Vec::new(),
+            journals: Vec::new(),
+            unmarked,
+        };
+        let known = |_: [u8; 16]| None;
+        let ledger = |_: [u8; 16], _: u64| false;
+        let of = |parent: &ConfigGeneration| {
+            marks(
+                &zones,
+                one,
+                Lineage::Follow {
+                    parent,
+                    unchanged: &same,
+                    first_revision: &known,
+                },
+                &ledger,
+            )
+        };
+        std::fs::create_dir_all(zones.join(home.as_str())).unwrap();
+        std::fs::write(zones.join(home.as_str()).join(FILE), b"TADORUJ1").unwrap();
+        assert_eq!(of(&generation(Vec::new())), Default::default());
+        assert_eq!(
+            of(&generation(vec!["home-arpa".into()])).unmarked,
+            ["home-arpa"],
+            "a listed zone stays listed"
         );
     }
 
