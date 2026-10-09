@@ -752,13 +752,14 @@ refused, and why.
 
 The server serves the generation its pointer names, and it checks that generation against
 what was recorded for it first. Three things stop the start: a file that changed behind the
-server's back, a file nobody recorded, and a pointer that is gone. The message names the
-file and the way out.
+server's back, a file nobody recorded, and a pointer that is gone. The message names the file
+and the way out.
 
 It does not fall back to an older revision. That leaves the pointer naming one revision and
 the server running another, and then nothing says which is current.
 
-There are three ways out, and the message names them.
+For a file that changed or a file nobody recorded, there are three ways out. The message names
+the first two.
 
 ```bash
 # Which revisions are on disk. The pointer names the one that was being served.
@@ -773,6 +774,17 @@ The rollback reads revision 4 and checks it against its own record, so it never 
 damaged one. The second way out is a restore from a backup, which
 [Backup and restore](backup.md) covers. The third is to move the state root aside and start fresh,
 which loses the history and the accounts with it.
+
+A pointer that is gone where revisions are on disk has two ways out, and the message names them: a
+restore from a backup, or a fresh state root. Where the directory of the generations holds only
+entries named like a revision, such as a file or a link, the message says so instead. Look at each
+entry. Remove it if it is not a revision, then start again.
+
+With no pointer, a directory of the generations that cannot be listed stops the start too, because
+the server cannot tell a lost pointer from a first boot. The message names the directory and the
+error. The server sets the mode of that directory at every start, so the cause is a directory that
+went away, a disk or a mount that failed, or a security policy that refused the read. Remove the
+cause, then start again.
 
 ## A restore that did not finish
 

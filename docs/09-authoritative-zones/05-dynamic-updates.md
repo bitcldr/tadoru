@@ -610,13 +610,13 @@ What is built (`crates/zone/src/journal.rs`, `crates/config/src/journal.rs` and 
   a retry gets the same code. That holds for a failure of the server that would pass a moment later
   too, so a retry of it needs a new identifier. An identifier reused for another update, zone or
   origin is refused. An append whose write to the disk fails is `Unsettled`: the disk can hold the
-  transaction or not, so the row stays at `received` for the recovery by the command id, and the
-  zone takes no further update in this process. A publish that does not return, such as a zones hook
-  that panics, leaves the zone unsettled the same way. An append refused before any write is
-  `Failed`. The head of this process is set once the publish returns. The publish goes through
-  `Live::publish_zones` and the zones hook `ConfigManager::with_zones_commit`: the revision and
-  every other part of the snapshot stay, the generation's `commit` does not run, and no reader of
-  `Live::changed` wakes. Review found an update that ran the commit of a generation emptying the
+  transaction or not, so the row stays at `received` for the recovery by the command id at the next
+  start, and the zone takes no further update in this process. A publish that does not return, such
+  as a zones hook that panics, leaves the zone unsettled the same way. An append refused before any
+  write is `Failed`. The head of this process is set once the publish returns. The publish goes
+  through `Live::publish_zones` and the zones hook `ConfigManager::with_zones_commit`: the revision
+  and every other part of the snapshot stay, the generation's `commit` does not run, and no reader
+  of `Live::changed` wakes. Review found an update that ran the commit of a generation emptying the
   served certificate of an ACME source, and every update restarting the probes of the negative trust
   anchors. So an ANAME owner whose target an update changes follows at the end of its lifetime, not
   at once as after a change of the configuration. `hash_payload` hashes the whole update, so two
@@ -627,8 +627,54 @@ What is built (`crates/zone/src/journal.rs`, `crates/config/src/journal.rs` and 
   each update, one that changes nothing included, decodes the record of the live revision, and where
   the journal exists opens it with three syncs of directories and reads the whole of it. An update
   that changes the zone also copies the snapshot when it publishes. The benchmark task measures
-  both. The policy check under the lock, the recovery by the command id, and the channel of the
-  binary are later tasks.
+  both. The policy check under the lock and the channel of the binary are later tasks.
+- `ConfigManager::recover` finishes a command without a revision that the last run left at
+  `received` where its transaction is in a journal: the append is the commit of an update, so a
+  crash after it and before the outcome, or a publish that did not return, leaves a change that was
+  made. Where such a command is left at `received`, it reads the journals under `STATE_ROOT/zones`
+  (`updates::journaled_commands`) for those commands alone, a zone directory that is a link
+  included, as the writer follows it. It syncs the directory of the zones and the one above it once,
+  and each journal and its directory before it reads it, because a frame that the last run wrote and
+  did not sync can be in the cache and not on the disk, and the ledger must not record a place the
+  disk does not hold. A command is decided only where the scan is complete: the directory of the
+  zones is not there, with no link to nothing in its place, or was synced and listed whole, the
+  marks of the running generation were read, and every journal that is there, or that the running
+  generation marks or lists, was synced and read to its end with at most a short last frame, names
+  the zone of its directory in its header, ends at a sequence that the ledger can hold, the ledger
+  gave its highest sequence for the journal without an error, and the journal ends at or past every
+  sequence of it that the ledger or the marks know. A journal that cannot be synced or read, whose
+  header is damaged or names another zone than its directory, that is damaged after its header, that
+  ends short of a sequence that the ledger or the marks of the running generation know, whose
+  highest sequence the ledger cannot give, that is missing or cut below its header while the running
+  generation marks or lists it, or whose sequence is past what the ledger holds, and a link to
+  nothing in place of the zones, a zone or a journal, and a directory of the zones that cannot be
+  read whole, keep every such command at `received` (`Recovered::waiting`). A command of an update
+  names its zone only in its payload, so no journal can be ruled out, and a discard would deny a
+  change that can be on disk. A file beside the zones is not a zone. A header shorter than a header
+  in a zone that the running generation neither marks nor lists is treated as holding no
+  transaction, because a create syncs its header before any append, so a crash during a create is
+  the ordinary cause. A pointer or a record of the running generation that cannot be read keeps
+  every such command at `received` too. So does a pointer that is gone where the store of the
+  generations holds an entry named like a revision or cannot be listed: a listing that fails, a link
+  to nothing, or a store that is not there. Each of these also stops the start, and no update is
+  decided before that. The start refuses a pointer that does not read, and a pointer that is gone
+  while the store of the generations holds an entry named like a revision or cannot be listed,
+  before the recovery runs (`refuse_a_lost_pointer` in the binary). `recover` returns the error of a
+  record that does not decode after its loop. The check of the running generation
+  (`verified_current`) refuses a pointer to a revision without a record after the recovery. The scan
+  reads the marks and the list of the running generation alone, after every staged command is
+  settled. A journal made after the last change of the configuration, and so marked by no
+  generation, that is then deleted or cut below its header, is taken as never made, and its updates
+  are discarded, though the ledger knows its journal id: the ledger keeps no zone for a place. Task
+  939 (the lost journal) widens the scan to every kept generation, to a journal replaced by another,
+  and to that case. Where the scan is complete, the command finishes `activated` with every place it
+  has, through `finish_in_journals`, before the discard of the other commands at `received`, and
+  `Recovered::journaled` names it. A place that another command holds (`StoreError::PlaceHeld`,
+  which names the journal), which only a journal changed by hand gives, writes the command off as
+  `failed` with the reason. Any other failure of the ledger stops the start and leaves the command
+  for the next one. A command that no journal holds is discarded with a reason that says so. The
+  change of a recovered command is in the journal and not yet served: the replay at the start (a
+  later task) serves it.
 - The fuzz target `journal_read` reads its input in one of four modes, which the first octet
   chooses: as it is, sealed as one frame behind a valid header, as up to four valid transactions
   built from the input, or sealed as the fields of a header. So the readers of the fields see more
@@ -677,11 +723,12 @@ decides what a bad transaction is:
   short frame, appends the bytes of `pending.jnl`, syncs them, and then serves. It never computes
   the transaction again.
 - **Damage.** Every other bad frame: a length that fails its check, a whole transaction that fails
-  its checksum at the end or in the middle, or a short frame whose command has an outcome. A whole
-  transaction was written and synced, and the server can answer it before step 4 records the outcome.
-  The start never cuts it. The zone answers SERVFAIL, the health report names it, and the rest of the
-  server starts. The zone keeps its place in the configuration as its file alone, so a generation
-  that changes something else is still checked and made.
+  its checksum at the end or in the middle, or a short frame where the ledger or a generation
+  records a sequence of this journal id past the last whole frame, other than a transaction that the
+  start writes again. A whole transaction was written and synced, and the server can answer it
+  before step 4 records the outcome. The start never cuts it. The zone answers SERVFAIL, the health
+  report names it, and the rest of the server starts. The zone keeps its place in the configuration
+  as its file alone, so a generation that changes something else is still checked and made.
 
 A damaged journal has a way back. `tadoru zone journal cut <zone-id> --at <sequence>` runs with the
 server stopped. It keeps the frames up to the last whole one before the damage and writes them into a
@@ -706,11 +753,19 @@ decides the recovery:
 3. The zone is published to the query path.
 4. The outcome row is written: the code, and the sequence number of the transaction.
 
-A start reads the journal before it serves. A command at `received` whose id is in the journal gets
-the outcome `applied`, with that sequence number. A command at `received` whose id is not there is
-discarded, which is the recovery of `04-command-write-path.md`. The client of an interrupted update
-lost its response either way. A retry through the API carries the same `Idempotency-Key`, and it gets
-the recorded outcome.
+A start reads the journal before it serves. Where the scan of the journals is complete, a command at
+`received` whose id is in a journal gets the outcome `activated`, with its places, and a command at
+`received` whose id is in no journal is discarded, which is the recovery of
+`04-command-write-path.md`. The scan is complete where the directory of the zones is not there, with
+no link to nothing in its place, or was synced and listed whole, the marks of the running generation
+were read, and every journal that is there, or that the running generation marks or lists, was
+synced and read to its end with at most a short last frame, names the zone of its directory in its
+header, ends at a sequence that the ledger can hold, the ledger gave its highest sequence for the
+journal without an error, and the journal ends at or past every sequence of it that the ledger or
+the marks know. A header shorter than a header, in a zone that the running generation neither marks
+nor lists, counts as a journal with no transaction. Otherwise every such command stays at `received`
+until a start whose scan is complete. The client of an interrupted update lost its response either
+way. A retry through the API carries the same `Idempotency-Key`, and it gets the recorded outcome.
 
 The ledger, not the journal, is where a retry is matched. The journal holds the id for the recovery
 alone. A row of origin `DynamicUpdate` or `Acme` stays in the ledger while the journal holds its
@@ -922,7 +977,9 @@ ADR-070, and each file gets a note that names the ADR, in the same commit as thi
       generation, so its marks are no evidence. The decision needs the zone and the time of each
       place in the ledger, which `journal_places` does not hold: the origin names a zone for
       `DynamicUpdate` alone, the summary is text, and the rows of those origins go with the prune of
-      the ledger.
+      the ledger. The recovery at the start (`ConfigManager::recover`) follows the same definition,
+      so a command whose journal the start reads as lost waits rather than being discarded. The wait
+      ends at the start after the one that makes the journal again.
 - [ ] The quiet checkpoint of a zone without an update policy, scheduled again at the start.
 - [x] The journal format in `zone`: the header with the random journal id, and each transaction
       with its length check and its checksum, written and read as bytes, with the fuzz target
@@ -938,13 +995,14 @@ ADR-070, and each file gets a note that names the ADR, in the same commit as thi
       `Zones::with_zone` and across files through `cross_file::check`, the journal made where
       nothing knows of one, the transaction appended and synced, the new zones published, and the
       outcome with its place through `ControlStore::finish_in_journals`. It makes no generation.
-- [ ] The recovery of a command by its id in the journal. A command at `received` whose id is in
-      the journal finishes `applied` with its place, before the recovery that discards a command at
-      `received`. This task gives `journal::marks` the order in which each journal id was first
-      written, so a journal that was missing at a generation and came back is listed as `unmarked`
-      rather than marked onto other records: a journal first written before the command of the
-      parent is listed. The journal id alone does not tell it. A journal with history whose id has
-      no place left in the ledger is listed too.
+- [x] The recovery of a command by its id in the journal. A command at `received` whose id is in
+      the journal finishes `activated` with its place, before the recovery that discards a command
+      at `received`.
+- [ ] `journal::marks` reads the order in which each journal id was first written, so a journal
+      that was missing at a generation and came back is listed as `unmarked` rather than marked
+      onto other records: a journal first written before the command of the parent is listed. The
+      journal id alone does not tell it. A journal with history whose id has no place left in the
+      ledger is listed too.
 - [ ] The binary sends each `UpdateRequest` to the command applier, drops one that nobody waits for,
       and answers its code. It hands in `ConfigManager::with_zones_commit`, a reload of the zones in
       `DnsService` that keeps the forwarders, the questions in flight and the flattened sets, and
@@ -952,7 +1010,10 @@ ADR-070, and each file gets a note that names the ADR, in the same commit as thi
       because both read the address of `tls_server_name` from a zone. It starts the channel after
       the first publish of the start. Needs the start and every generation to replay the journal
       (the tasks of the start and of the checks of a generation), or a restart and the next
-      configuration change lose the update.
+      configuration change lose the update. One journal that cannot be read keeps every update that
+      a crash left at `received` undecided, so the binary task waits for `tadoru zone journal cut`,
+      the remake of a lost journal (task 939) for a journal that the marks name and that is missing,
+      or a troubleshooting entry that says how to clear each.
 - [x] `JournalMark` base and head in the generation. This closes the two open tasks of
       `03-config-store-and-api/03-generations.md` in the form ADR-070 gives them.
 - [ ] Each reader of the marks says what a zone in `unmarked` means (ADR-074): the prune, the path of
@@ -974,7 +1035,10 @@ ADR-070, and each file gets a note that names the ADR, in the same commit as thi
 - [ ] The prune of the journal behind the kept generations. The prune runs under the lock of the
       applier, and it moves the `Head::At` of each journal it rewrites to the history of the pruned
       journal, or drops it and keeps a missing journal of the zone lost another way, because the
-      head binds the header that it rewrites.
+      head binds the header that it rewrites. The recovery finds a command by the digest of its id
+      alone, so once the ledger drops old rows and an id can come back, the prune decides how a
+      stale frame in a journal that no prune reaches is told from the new command: the time of the
+      transaction against the time of the row, or places kept for pruned rows.
 - [ ] Aging: the refresh time, `refresh_after`, the hourly sweep, and `;refreshed=` in the file. The
       sweep goes through `submit_update`, or moves the head of the applier, because a head of the
       live revision reads any other append as a lost journal.
@@ -1003,7 +1067,12 @@ ADR-070, and each file gets a note that names the ADR, in the same commit as thi
       where that is too slow.
 - [ ] The command applier writes and syncs `STATE_ROOT/zones/<zone-id>/pending.jnl`, beside
       `updates.jnl` and outside the generation, before it activates the generation of a rollback, a
-      thaw or a base. The start appends that copy and deletes the file.
+      thaw or a base. The start appends that copy and deletes the file. The recovery at the start
+      reads a head of the marks past the last whole frame as a lost journal. The recovery decides
+      which generation is active. So it appends `pending.jnl` of the active generation once every
+      command with a revision is settled, at every start, whether or not a command without a
+      revision waits. The scan runs after that append. Otherwise the scan counts the head that
+      `pending.jnl` supplies as lost.
 - [ ] Every check of a generation, `tadoru config validate` and the check of a restore compile a zone
       as its file with its journal replayed to the head (below).
 - [ ] `tadoru zone journal cut`, with the cut in its header, the audit row, `manual/cli.md` and
@@ -1049,7 +1118,7 @@ ADR-070, and each file gets a note that names the ADR, in the same commit as thi
 - **An update that breaks a rule is REFUSED** and names the rule.
 - **The serial moves once per update** that changes the zone, and not for one that changes nothing.
 - **A crash after the append keeps the update.** A test kills the writer after `fsync` and before the
-  outcome, and the start finishes the command from the journal with the outcome `applied`.
+  outcome, and the start finishes the command from the journal with the outcome `activated`.
 - **A crash before the append discards the command**, and the zone holds no trace of it.
 - **A crash during the prune** leaves either the old journal or the new one, and both read whole.
 - **A policy narrowed while an update waits** refuses that update under the lock.

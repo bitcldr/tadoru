@@ -493,11 +493,10 @@ impl ControlStore {
             match holder {
                 Some(holder) if holder == id.as_str() => continue,
                 Some(holder) => {
-                    return Err(StoreError::Failed {
-                        operation: "finishing a command in its journals",
-                        problem: format!(
-                            "sequence {sequence} of that journal is the place of command {holder}"
-                        ),
+                    return Err(StoreError::PlaceHeld {
+                        journal: journal.iter().map(|octet| format!("{octet:02x}")).collect(),
+                        sequence,
+                        holder,
                     });
                 }
                 None => {}

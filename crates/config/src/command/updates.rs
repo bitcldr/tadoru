@@ -42,7 +42,7 @@ pub enum UpdateFailed {
     #[error("{reason}")]
     Failed { reason: String },
     /// The append failed, and the disk can hold the transaction whole or not at all. The row
-    /// stays at `received` for the recovery by the command id (a later task), the answer is
+    /// stays at `received` for the recovery by the command id at the next start, the answer is
     /// SERVFAIL, and the zone takes no further update in this process. A publish that did not
     /// return leaves the zone the same way, though nothing answers it.
     #[error("{reason}")]
@@ -156,6 +156,235 @@ fn history_step(history: [u8; 32], sequence: u64, checksum: &[u8; 32]) -> [u8; 3
     *hasher.finalize().as_bytes()
 }
 
+/// The first 16 octets of the `blake3` digest of a command id, which a transaction carries so that
+/// the recovery finds its command.
+pub(super) fn command_digest(id: &tadoru_core::CommandId) -> [u8; 16] {
+    let digest = blake3::hash(id.as_str().as_bytes());
+    let mut first = [0; 16];
+    first.copy_from_slice(&digest.as_bytes()[..16]);
+    first
+}
+
+/// What a scan of the journals of the zones found for the commands that wait at `received`.
+#[derive(Debug, Default)]
+pub(super) struct Scan {
+    /// Every place of each wanted command, by the digest of its id, in order and once each.
+    pub places: std::collections::HashMap<[u8; 16], Vec<JournalPlace>>,
+    /// The zones, by the name of their directory, whose journal could not be synced or read; whose
+    /// header is damaged, names another zone, or is cut short while the running generation marks or
+    /// lists the zone; that is damaged after its header; that is behind what the ledger or the
+    /// marks know, or whose place in the ledger cannot be read; whose sequence is past what the
+    /// ledger holds; that is a link to nothing; or that is missing while the running generation
+    /// marks or lists it.
+    pub unread: std::collections::BTreeSet<String>,
+    /// Whether the directory of the zones could not be synced or listed whole, or a zone in it is a
+    /// link to nothing.
+    pub unlisted: bool,
+    /// Whether the pointer or the record of the running generation could not be read, or the
+    /// pointer is gone where the store of the generations is not known to be empty, so the marks
+    /// are not known.
+    pub marks_unknown: bool,
+}
+
+impl Scan {
+    /// Whether no known obstacle stands before a decision: the directory of the zones is not there,
+    /// with no link to nothing in its place, or was synced and listed whole, the marks of the
+    /// running generation were read, and every journal that is there, or that the running
+    /// generation marks or lists, was synced and read to its end with at most a short last frame,
+    /// names the zone of its directory in its header, ends at a sequence that the ledger can hold,
+    /// the ledger gave its highest sequence for the journal without an error, and the journal ends
+    /// at or past every sequence of it that the ledger or the marks know. A header shorter than a
+    /// header, in a zone that the running generation neither marks nor lists, counts as a journal
+    /// with no transaction. Then a command found nowhere is taken as never written, and a command
+    /// found is taken to have every one of its places. A journal that nothing marks and that went
+    /// missing or was cut below its header is not known, which task 939 of the feature file owns. A
+    /// command of an update names the zone it writes only in its payload, so no other journal can
+    /// be ruled out. Review found a decision from the zone of the origin, which nothing ties to the
+    /// journal.
+    pub fn complete(&self) -> bool {
+        !self.unlisted && !self.marks_unknown && self.unread.is_empty()
+    }
+}
+
+/// Where each wanted command stands in the journals of the zones, by the digest of its id. Every
+/// whole transaction before a short last frame counts.
+///
+/// The directory of the zones and the one above it are synced once, and each journal and its
+/// directory before it is read: a frame that the last run wrote and did not sync can be in the
+/// cache and not on the disk, and the ledger must not record a place the disk does not hold.
+/// Review found the scan trusting the cache. What could not be read is in `Scan::unread`, so the
+/// commands that wait are not decided. A zone directory that is a link is followed, as the writer
+/// follows it.
+///
+/// `behind` says whether the ledger or the marks of the running generation know a sequence of a
+/// journal past its last whole transaction: the zone, the journal id and that sequence. It answers
+/// yes where the ledger cannot be read. Such a journal is not a torn append, which no answer
+/// depended on, but a journal that lost a transaction, and its zone is unread. Review found a short
+/// frame taken as torn whatever the ledger held. `marked` names the zones whose journal the running
+/// generation marks, or lists as unmarked: such a journal that is missing, or cut below its header,
+/// lost what the marks name. A link whose target is missing makes the scan incomplete, in place of
+/// the zones, a zone or a journal, because the target can come back. Task 939 of the feature file
+/// (the lost journal) widens what `behind` and `marked` read to every kept generation.
+pub(super) fn journaled_commands(
+    zones_dir: &std::path::Path,
+    wanted: &std::collections::HashSet<[u8; 16]>,
+    behind: &dyn Fn(&str, [u8; 16], u64) -> bool,
+    marked: &std::collections::BTreeSet<String>,
+) -> Scan {
+    use std::io::Read as _;
+    let mut scan = Scan::default();
+    let unlisted = |scan: &mut Scan, path: &std::path::Path, error: &dyn std::fmt::Display| {
+        tracing::error!(path = %path.display(), %error, "the zones cannot be read whole");
+        scan.unlisted = true;
+    };
+    // A name that is there, a link to nothing included.
+    let present = |path: &std::path::Path| std::fs::symlink_metadata(path).is_ok();
+    let entries = match std::fs::read_dir(zones_dir) {
+        Ok(entries) => entries,
+        // `present` follows every link above the last name, so a state root that is gone or is a
+        // link to nothing reads here as no zones. Where it was gone before the marks were read, the
+        // store of the generations, which is under the same state root, could not be read either,
+        // and the marks are unknown. A state root that goes away between the two reads, where the
+        // running generation marks or lists no zone, is the unmarked loss that task 939 owns.
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound && !present(zones_dir) => {
+            // No zones at all: a journal the marks name is lost with them.
+            scan.unread.extend(marked.iter().cloned());
+            return scan;
+        }
+        Err(error) => {
+            unlisted(&mut scan, zones_dir, &error);
+            return scan;
+        }
+    };
+    let synced = std::fs::File::open(zones_dir)
+        .and_then(|directory| directory.sync_all())
+        .and_then(|()| match zones_dir.parent() {
+            Some(parent) => std::fs::File::open(parent)?.sync_all(),
+            None => Ok(()),
+        });
+    if let Err(error) = synced {
+        unlisted(&mut scan, zones_dir, &error);
+        return scan;
+    }
+    let mut seen = std::collections::BTreeSet::new();
+    for entry in entries {
+        let entry = match entry {
+            Ok(entry) => entry,
+            Err(error) => {
+                unlisted(&mut scan, zones_dir, &error);
+                continue;
+            }
+        };
+        let directory = entry.path();
+        // A zone is a directory, or a link to one. A file beside them, such as one an editor
+        // left, is not one. An entry whose kind cannot be read can be a zone.
+        match std::fs::metadata(&directory) {
+            Ok(kind) if kind.is_dir() => {}
+            Ok(_) => continue,
+            Err(error) => {
+                unlisted(&mut scan, &directory, &error);
+                continue;
+            }
+        }
+        let name = entry.file_name().to_string_lossy().into_owned();
+        seen.insert(name.clone());
+        let path = directory.join(FILE);
+        let is_marked = marked.contains(&name);
+        let mut unread = |why: &dyn std::fmt::Display| {
+            tracing::error!(path = %path.display(), %why, "a journal cannot be read at the start");
+            scan.unread.insert(name.clone());
+        };
+        let mut file = match std::fs::File::open(&path) {
+            Ok(file) => file,
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound && !present(&path) => {
+                if is_marked {
+                    unread(&"the running generation marks a journal that is missing");
+                }
+                continue;
+            }
+            Err(error) => {
+                unread(&error);
+                continue;
+            }
+        };
+        let synced = file
+            .sync_all()
+            .and_then(|()| std::fs::File::open(&directory)?.sync_all());
+        if let Err(error) = synced {
+            unread(&error);
+            continue;
+        }
+        let mut bytes = Vec::new();
+        if let Err(error) = file.read_to_end(&mut bytes) {
+            unread(&error);
+            continue;
+        }
+        let reading = match zone::journal::read(&bytes) {
+            Ok(reading) => reading,
+            // A header shorter than a header, in a zone that the running generation neither marks
+            // nor lists, is treated as holding no transaction: a create syncs its header before
+            // any append, so a crash during a create is the ordinary cause.
+            Err(zone::journal::HeaderError::Short) if !is_marked => continue,
+            Err(error) => {
+                unread(&error);
+                continue;
+            }
+        };
+        if reading.header.zone.as_str() != name {
+            unread(&format!("the header names zone {}", reading.header.zone));
+            continue;
+        }
+        // Damage can hide a whole frame after it, which an operator's cut or repair decides. A
+        // short last frame is a torn append, which no answer depended on.
+        if let zone::journal::End::Damaged { .. } = reading.end {
+            unread(&"the journal is damaged after its header");
+            continue;
+        }
+        let journal = reading.header.id.octets();
+        let last = reading
+            .transactions
+            .last()
+            .map_or(reading.header.base, |(transaction, _)| transaction.sequence);
+        if behind(&name, journal, last) {
+            unread(
+                &"the ledger cannot say where the journal ends, or the ledger or the marks know a \
+                  transaction past its end",
+            );
+            continue;
+        }
+        // The ledger holds a sequence as an integer of SQLite, so a place past it is a journal
+        // made by hand, which an operator decides.
+        if i64::try_from(last).is_err() {
+            unread(&"a sequence past what the ledger records");
+            continue;
+        }
+        for (transaction, _) in &reading.transactions {
+            if wanted.contains(&transaction.command) {
+                scan.places
+                    .entry(transaction.command)
+                    .or_default()
+                    .push(JournalPlace {
+                        journal,
+                        sequence: transaction.sequence,
+                    });
+            }
+        }
+    }
+    // A zone that the marks name and whose directory is gone lost its journal too.
+    for zone in marked.difference(&seen) {
+        tracing::error!(
+            zone,
+            "the running generation marks a journal of a zone that is missing"
+        );
+        scan.unread.insert(zone.clone());
+    }
+    for places in scan.places.values_mut() {
+        places.sort_by_key(|place| (place.journal, place.sequence));
+        places.dedup();
+    }
+    scan
+}
+
 /// What the journal of a zone is before an update, once it is known that the zone served holds
 /// every transaction of it.
 enum Bound {
@@ -166,6 +395,88 @@ enum Bound {
 }
 
 impl ConfigManager {
+    /// The scan of the journals for the commands without a revision that wait at `received`
+    /// (`wanted`), with what the ledger and the marks of the running generation know of each
+    /// journal. A pointer that cannot be read, a pointer that is gone where the store of the
+    /// generations holds an entry named like a revision or cannot be listed, or a record that
+    /// cannot be read leaves the marks unknown, and a ledger read that fails counts as knowing
+    /// more, so the scan is not complete rather than a command discarded. Review found an error of
+    /// the pointer or of the record read as knowing nothing.
+    pub(super) fn scan_journals(&self, wanted: &std::collections::HashSet<[u8; 16]>) -> Scan {
+        let running = match self.generations.current() {
+            // No pointer where the store holds an entry named like a revision, or cannot be
+            // listed, is not known to be a first boot, so the marks of the running generation are
+            // not known. Review found a deleted pointer read as no marks at all, and then a
+            // listing that failed read as no generation.
+            Ok(None) => match self.generations.holds_revision() {
+                Ok(false) => Ok(None),
+                Ok(true) => Err(
+                    "the pointer of the generations is gone, and the store holds an \
+                                 entry named like a revision"
+                        .to_string(),
+                ),
+                Err(error) => Err(format!("the pointer of the generations is gone: {error}")),
+            },
+            Ok(Some(revision)) => match self.recorded_generation(revision) {
+                Ok(Some(generation)) => Ok(Some(generation)),
+                Ok(None) => Err(format!("revision {revision} has no record that reads")),
+                Err(error) => Err(format!("revision {revision}: {error}")),
+            },
+            Err(error) => Err(format!("the pointer of the generations: {error}")),
+        };
+        let running = match running {
+            Ok(running) => Some(running),
+            Err(problem) => {
+                tracing::error!(
+                    %problem,
+                    "the running generation cannot be read, so no update left unfinished is \
+                     decided at this start"
+                );
+                None
+            }
+        };
+        let marks_unknown = running.is_none();
+        let running = running.flatten();
+        let behind = |zone: &str, journal: [u8; 16], last: u64| {
+            let ledger = match self.control.highest_sequence(journal) {
+                Ok(highest) => highest.is_some_and(|highest| highest > last),
+                Err(error) => {
+                    tracing::error!(zone, %error, "the ledger cannot say where a journal ends");
+                    true
+                }
+            };
+            let marks = running.as_ref().is_some_and(|generation| {
+                generation.journals.iter().any(|marks| {
+                    marks.zone == zone
+                        && marks.head.journal == journal
+                        && marks.head.sequence > last
+                })
+            });
+            ledger || marks
+        };
+        // The zones whose journal the running generation knows of: marked, or listed as unmarked,
+        // which holds history too (ADR-074).
+        let marked: std::collections::BTreeSet<String> = running
+            .as_ref()
+            .map(|generation| {
+                generation
+                    .journals
+                    .iter()
+                    .map(|marks| marks.zone.clone())
+                    .chain(generation.unmarked.iter().cloned())
+                    .collect()
+            })
+            .unwrap_or_default();
+        let mut scan = journaled_commands(
+            &self.roots.state.path.join(crate::zones::DIR),
+            wanted,
+            &behind,
+            &marked,
+        );
+        scan.marks_unknown = marks_unknown;
+        scan
+    }
+
     /// Apply the update that `command` carries, and answer with what it did.
     ///
     /// Under the lock of the applier, as every command is. The steps are those of the design: the
@@ -593,9 +904,7 @@ impl OpenJournal {
         let sequence = self.journal.sequence().checked_add(1).ok_or_else(|| {
             Append::Refused("the journal is at the highest sequence there is".to_string())
         })?;
-        let digest = blake3::hash(command.id.as_str().as_bytes());
-        let mut digest16 = [0; 16];
-        digest16.copy_from_slice(&digest.as_bytes()[..16]);
+        let digest16 = command_digest(&command.id);
         let transaction = Transaction {
             kind: Kind::Change,
             sequence,
@@ -1949,5 +2258,866 @@ mod tests {
         assert!(transactions(&dir).is_empty());
         let row = manager.control.get(&id("u2")).unwrap().unwrap();
         assert_eq!(row.state, CommandState::Failed);
+    }
+
+    /// A journal of zone `example-test` under `dir` with one transaction that names `command`.
+    fn journal_naming(dir: &tempfile::TempDir, command: &str) -> JournalPlace {
+        let header = Header {
+            zone: zone::ZoneId::new("example-test").unwrap(),
+            id: new_id(),
+            base: 0,
+            base_checksum: [0; 32],
+            cut: None,
+        };
+        let zones = dir.path().join("state").join(crate::zones::DIR);
+        let mut journal = Journal::create(&zones, &header).unwrap();
+        journal
+            .append(&Transaction {
+                kind: Kind::Change,
+                sequence: 1,
+                serial_before: 1,
+                serial_after: 2,
+                time: 1,
+                command: command_digest(&id(command)),
+                removed: Vec::new(),
+                added: Vec::new(),
+            })
+            .unwrap();
+        JournalPlace {
+            journal: header.id.octets(),
+            sequence: 1,
+        }
+    }
+
+    fn origin() -> tadoru_core::ChangeOrigin {
+        ChangeOrigin::DynamicUpdate {
+            zone: "example-test".into(),
+        }
+    }
+
+    /// An update whose transaction the last run appended and whose outcome it never wrote is
+    /// finished `activated` with its place by the recovery, not discarded.
+    #[test]
+    fn a_command_in_the_journal_is_finished_by_the_recovery() {
+        let (dir, manager) = crate::command::tests::manager();
+        manager
+            .control
+            .record_without_revision(&id("u1"), &origin(), "update", 100)
+            .unwrap();
+        let place = journal_naming(&dir, "u1");
+        let recovered = manager.recover(200).unwrap();
+        assert_eq!(recovered.journaled, [id("u1")]);
+        assert!(recovered.discarded.is_empty());
+        let row = manager.control.get(&id("u1")).unwrap().unwrap();
+        assert_eq!(row.state, CommandState::Activated);
+        assert_eq!(manager.control.places_of(&id("u1")).unwrap(), [place]);
+        assert_eq!(
+            manager.control.highest_sequence(place.journal).unwrap(),
+            Some(1)
+        );
+    }
+
+    /// An update not in any journal is discarded, with a reason that names the journal. A change
+    /// of the configuration left at `received` keeps the reason of staging.
+    #[test]
+    fn a_command_not_in_the_journal_is_discarded() {
+        let (dir, manager) = crate::command::tests::manager();
+        journal_naming(&dir, "someone-else");
+        manager
+            .control
+            .record_without_revision(&id("u1"), &origin(), "update", 100)
+            .unwrap();
+        manager
+            .control
+            .record(&id("c1"), &origin(), "a change", 110)
+            .unwrap();
+        let recovered = manager.recover(200).unwrap();
+        assert!(recovered.journaled.is_empty());
+        assert_eq!(recovered.discarded.len(), 2);
+        let update = manager.control.get(&id("u1")).unwrap().unwrap();
+        assert_eq!(update.state, CommandState::Failed);
+        assert!(update.problem.unwrap().contains("journal"));
+        let change = manager.control.get(&id("c1")).unwrap().unwrap();
+        assert!(change.problem.unwrap().contains("staged"));
+    }
+
+    /// A place that another command holds cannot be given to a second one: the command is written
+    /// off with the reason, and the recovery goes on.
+    #[test]
+    fn a_place_held_by_another_command_is_written_off() {
+        let (dir, manager) = crate::command::tests::manager();
+        let place = journal_naming(&dir, "u1");
+        manager
+            .control
+            .record_without_revision(&id("u0"), &origin(), "update", 90)
+            .unwrap();
+        manager
+            .control
+            .finish_in_journals(&id("u0"), CommandState::Activated, None, 95, &[place])
+            .unwrap();
+        manager
+            .control
+            .record_without_revision(&id("u1"), &origin(), "update", 100)
+            .unwrap();
+        let recovered = manager.recover(200).unwrap();
+        assert_eq!(recovered.unfinishable.len(), 1);
+        assert!(
+            recovered.unfinishable[0].1.contains("u0"),
+            "{:?}",
+            recovered
+        );
+        assert!(recovered.journaled.is_empty());
+        let row = manager.control.get(&id("u1")).unwrap().unwrap();
+        assert_eq!(row.state, CommandState::Failed);
+        assert!(manager.control.places_of(&id("u1")).unwrap().is_empty());
+        assert_eq!(manager.control.places_of(&id("u0")).unwrap(), [place]);
+    }
+
+    fn wanted(names: &[&str]) -> std::collections::HashSet<[u8; 16]> {
+        names.iter().map(|name| command_digest(&id(name))).collect()
+    }
+
+    /// The scan counts the whole frames before a short last frame, reads only the commands it is
+    /// asked for, skips a file beside the zones, follows a link to a zone, and reports a journal
+    /// damaged after its header, one whose header does not read, one whose header names another
+    /// zone, and one it cannot read at all.
+    #[test]
+    fn the_scan_reads_whole_frames_and_reports_what_it_cannot_read() {
+        let (dir, _manager) = crate::command::tests::manager();
+        let place = journal_naming(&dir, "u1");
+        let zones = dir.path().join("state").join(crate::zones::DIR);
+        let whole = std::fs::read(journal(&dir)).unwrap();
+        let mut second = Vec::new();
+        Transaction {
+            kind: Kind::Change,
+            sequence: 2,
+            serial_before: 2,
+            serial_after: 3,
+            time: 1,
+            command: command_digest(&id("u2")),
+            removed: Vec::new(),
+            added: Vec::new(),
+        }
+        .write(&mut second)
+        .unwrap();
+
+        // A frame of `u2` cut by one octet is a short last frame: `u1` before it counts.
+        let mut short = whole.clone();
+        short.extend_from_slice(&second[..second.len() - 1]);
+        std::fs::write(journal(&dir), &short).unwrap();
+        assert!(matches!(
+            zone::journal::read(&short).unwrap().end,
+            zone::journal::End::Short { .. }
+        ));
+        let scan = journaled_commands(
+            &zones,
+            &wanted(&["u1", "u2"]),
+            &|_, _, _| false,
+            &Default::default(),
+        );
+        assert_eq!(scan.places[&command_digest(&id("u1"))], [place]);
+        assert!(!scan.places.contains_key(&command_digest(&id("u2"))));
+        assert!(scan.complete());
+        assert!(
+            journaled_commands(
+                &zones,
+                &wanted(&["u9"]),
+                &|_, _, _| false,
+                &Default::default()
+            )
+            .places
+            .is_empty()
+        );
+
+        // Damage with a whole frame after it can hide a command, so the journal is unread.
+        let mut damaged = whole.clone();
+        damaged.extend_from_slice(&[0xff; 40]);
+        damaged.extend_from_slice(&second);
+        std::fs::write(journal(&dir), &damaged).unwrap();
+        let scan = journaled_commands(
+            &zones,
+            &wanted(&["u1", "u2"]),
+            &|_, _, _| false,
+            &Default::default(),
+        );
+        assert!(scan.places.is_empty());
+        assert!(!scan.complete());
+        std::fs::write(journal(&dir), &whole).unwrap();
+
+        std::fs::write(zones.join(".DS_Store"), b"a file beside the zones").unwrap();
+        std::fs::create_dir_all(zones.join("broken")).unwrap();
+        std::fs::write(zones.join("broken").join(FILE), b"not a journal").unwrap();
+        std::fs::create_dir_all(zones.join("moved")).unwrap();
+        std::fs::copy(journal(&dir), zones.join("moved").join(FILE)).unwrap();
+        std::fs::create_dir_all(zones.join("folder").join(FILE)).unwrap();
+        let scan = journaled_commands(
+            &zones,
+            &wanted(&["u1"]),
+            &|_, _, _| false,
+            &Default::default(),
+        );
+        assert_eq!(
+            scan.unread.iter().map(String::as_str).collect::<Vec<_>>(),
+            ["broken", "folder", "moved"]
+        );
+        assert!(!scan.unlisted);
+        assert!(!scan.complete());
+    }
+
+    /// A command whose journal could not be read stays at `received`, and the next start that
+    /// reads it finishes it. A zones directory that cannot be listed keeps every such command.
+    #[test]
+    fn a_command_whose_journal_cannot_be_read_waits() {
+        let (dir, manager) = crate::command::tests::manager();
+        manager
+            .control
+            .record_without_revision(&id("u1"), &origin(), "update", 100)
+            .unwrap();
+        journal_naming(&dir, "u1");
+        let bytes = std::fs::read(journal(&dir)).unwrap();
+        std::fs::remove_file(journal(&dir)).unwrap();
+        std::fs::create_dir_all(journal(&dir)).unwrap();
+        let recovered = manager.recover(200).unwrap();
+        assert_eq!(recovered.waiting, [id("u1")]);
+        assert!(!recovered.is_empty());
+        let row = manager.control.get(&id("u1")).unwrap().unwrap();
+        assert_eq!(row.state, CommandState::Received);
+
+        std::fs::remove_dir(journal(&dir)).unwrap();
+        std::fs::write(journal(&dir), &bytes).unwrap();
+        let recovered = manager.recover(300).unwrap();
+        assert_eq!(recovered.journaled, [id("u1")]);
+
+        let (dir, manager) = crate::command::tests::manager();
+        manager
+            .control
+            .record_without_revision(&id("u2"), &origin(), "update", 100)
+            .unwrap();
+        let zones = dir.path().join("state").join(crate::zones::DIR);
+        let _ = std::fs::remove_dir_all(&zones);
+        std::fs::write(&zones, b"not a directory").unwrap();
+        let recovered = manager.recover(200).unwrap();
+        assert_eq!(recovered.waiting, [id("u2")]);
+    }
+
+    /// A zone directory that is a link is followed, as the writer follows it.
+    #[cfg(unix)]
+    #[test]
+    fn the_scan_follows_a_link_to_a_zone() {
+        let (dir, _manager) = crate::command::tests::manager();
+        let place = journal_naming(&dir, "u1");
+        let zones = dir.path().join("state").join(crate::zones::DIR);
+        let elsewhere = dir.path().join("elsewhere");
+        std::fs::rename(zones.join("example-test"), &elsewhere).unwrap();
+        std::os::unix::fs::symlink(&elsewhere, zones.join("example-test")).unwrap();
+        let scan = journaled_commands(
+            &zones,
+            &wanted(&["u1"]),
+            &|_, _, _| false,
+            &Default::default(),
+        );
+        assert_eq!(scan.places[&command_digest(&id("u1"))], [place]);
+        assert!(scan.complete());
+    }
+
+    /// A command found in one journal while another journal is unread waits: its other places
+    /// can be in the journal not read. The next start that reads both finishes it with both, and
+    /// the highest sequence of each journal moves. A change of the configuration left at
+    /// `received` is discarded whatever the journals say.
+    #[test]
+    fn a_command_found_while_a_journal_is_unread_waits() {
+        let (dir, manager) = crate::command::tests::manager();
+        manager
+            .control
+            .record_without_revision(&id("u1"), &origin(), "update", 100)
+            .unwrap();
+        manager
+            .control
+            .record(&id("c1"), &origin(), "a change", 110)
+            .unwrap();
+        let first = journal_naming(&dir, "u1");
+        let zones = dir.path().join("state").join(crate::zones::DIR);
+        let header = Header {
+            zone: zone::ZoneId::new("other-zone").unwrap(),
+            id: new_id(),
+            base: 0,
+            base_checksum: [0; 32],
+            cut: None,
+        };
+        let mut other = Journal::create(&zones, &header).unwrap();
+        other
+            .append(&Transaction {
+                kind: Kind::Change,
+                sequence: 1,
+                serial_before: 1,
+                serial_after: 2,
+                time: 1,
+                command: command_digest(&id("u1")),
+                removed: Vec::new(),
+                added: Vec::new(),
+            })
+            .unwrap();
+        drop(other);
+        let second_path = zones.join("other-zone").join(FILE);
+        let bytes = std::fs::read(&second_path).unwrap();
+        std::fs::remove_file(&second_path).unwrap();
+        std::fs::create_dir_all(&second_path).unwrap();
+        let recovered = manager.recover(200).unwrap();
+        assert_eq!(recovered.waiting, [id("u1")]);
+        assert_eq!(recovered.discarded, [id("c1")]);
+        assert!(manager.control.places_of(&id("u1")).unwrap().is_empty());
+
+        std::fs::remove_dir(&second_path).unwrap();
+        std::fs::write(&second_path, &bytes).unwrap();
+        let recovered = manager.recover(300).unwrap();
+        assert_eq!(recovered.journaled, [id("u1")]);
+        let mut places = manager.control.places_of(&id("u1")).unwrap();
+        places.sort_by_key(|place| (place.journal, place.sequence));
+        let second = JournalPlace {
+            journal: header.id.octets(),
+            sequence: 1,
+        };
+        let mut expected = vec![first, second];
+        expected.sort_by_key(|place| (place.journal, place.sequence));
+        assert_eq!(places, expected);
+        assert_eq!(
+            manager.control.highest_sequence(second.journal).unwrap(),
+            Some(1)
+        );
+    }
+
+    /// A journal that ends short of what the ledger knows is not a torn append: it lost a
+    /// transaction, so the scan is not complete and the command waits.
+    #[test]
+    fn a_journal_behind_the_ledger_makes_the_command_wait() {
+        let (dir, manager) = crate::command::tests::manager();
+        let place = journal_naming(&dir, "u1");
+        manager
+            .control
+            .record_without_revision(&id("u0"), &origin(), "update", 90)
+            .unwrap();
+        manager
+            .control
+            .finish_in_journals(
+                &id("u0"),
+                CommandState::Activated,
+                None,
+                95,
+                &[JournalPlace {
+                    journal: place.journal,
+                    sequence: 2,
+                }],
+            )
+            .unwrap();
+        manager
+            .control
+            .record_without_revision(&id("u1"), &origin(), "update", 100)
+            .unwrap();
+        let recovered = manager.recover(200).unwrap();
+        assert_eq!(recovered.waiting, [id("u1")]);
+        assert_eq!(
+            manager.control.get(&id("u1")).unwrap().unwrap().state,
+            CommandState::Received
+        );
+    }
+
+    /// A link to nothing, in place of the zones, of a zone or of a journal, makes the command
+    /// wait: the target can come back. A journal whose sequence is past what the ledger holds
+    /// makes it wait too.
+    #[cfg(unix)]
+    #[test]
+    fn a_link_to_nothing_and_a_sequence_too_high_make_the_command_wait() {
+        let nowhere = |dir: &tempfile::TempDir| dir.path().join("nowhere");
+        let zones_of = |dir: &tempfile::TempDir| dir.path().join("state").join(crate::zones::DIR);
+        // What a case makes under the state root: the zones, then where a link points.
+        type Make = fn(&tempfile::TempDir, std::path::PathBuf, std::path::PathBuf);
+        let cases: [(&str, Make); 4] = [
+            ("zones", |_, zones, nowhere| {
+                std::fs::remove_dir_all(&zones).unwrap();
+                std::os::unix::fs::symlink(nowhere, zones).unwrap();
+            }),
+            ("zone", |_, zones, nowhere| {
+                std::os::unix::fs::symlink(nowhere, zones.join("gone-zone")).unwrap();
+            }),
+            ("journal", |_, zones, nowhere| {
+                std::fs::create_dir_all(zones.join("gone-zone")).unwrap();
+                std::os::unix::fs::symlink(nowhere, zones.join("gone-zone").join(FILE)).unwrap();
+            }),
+            ("sequence", |_, zones, _| {
+                let header = Header {
+                    zone: zone::ZoneId::new("high-zone").unwrap(),
+                    id: new_id(),
+                    base: u64::MAX,
+                    base_checksum: [0; 32],
+                    cut: None,
+                };
+                Journal::create(&zones, &header).unwrap();
+            }),
+        ];
+        for (name, make) in cases {
+            let (dir, manager) = crate::command::tests::manager();
+            manager
+                .control
+                .record_without_revision(&id("u1"), &origin(), "update", 100)
+                .unwrap();
+            std::fs::create_dir_all(zones_of(&dir)).unwrap();
+            make(&dir, zones_of(&dir), nowhere(&dir));
+            let recovered = manager.recover(200).unwrap();
+            assert_eq!(recovered.waiting, [id("u1")], "{name}");
+        }
+    }
+
+    /// A command that wrote to two journals is finished with both places, and the highest
+    /// sequence of each moves.
+    #[test]
+    fn a_command_in_two_journals_gets_both_places() {
+        let (dir, manager) = crate::command::tests::manager();
+        manager
+            .control
+            .record_without_revision(&id("u1"), &origin(), "update", 100)
+            .unwrap();
+        let first = journal_naming(&dir, "u1");
+        let header = Header {
+            zone: zone::ZoneId::new("other-zone").unwrap(),
+            id: new_id(),
+            base: 4,
+            base_checksum: [0; 32],
+            cut: None,
+        };
+        let zones = dir.path().join("state").join(crate::zones::DIR);
+        let mut other = Journal::create(&zones, &header).unwrap();
+        other
+            .append(&Transaction {
+                kind: Kind::Change,
+                sequence: 5,
+                serial_before: 1,
+                serial_after: 2,
+                time: 1,
+                command: command_digest(&id("u1")),
+                removed: Vec::new(),
+                added: Vec::new(),
+            })
+            .unwrap();
+        let second = JournalPlace {
+            journal: header.id.octets(),
+            sequence: 5,
+        };
+        manager.recover(200).unwrap();
+        let mut places = manager.control.places_of(&id("u1")).unwrap();
+        places.sort_by_key(|place| (place.journal, place.sequence));
+        let mut expected = vec![first, second];
+        expected.sort_by_key(|place| (place.journal, place.sequence));
+        assert_eq!(places, expected);
+        assert_eq!(
+            manager.control.highest_sequence(second.journal).unwrap(),
+            Some(5)
+        );
+    }
+
+    /// One recovery that meets a change of the configuration at `received`, an update in a
+    /// journal and an update in none decides each in its own way.
+    #[test]
+    fn a_mixed_recovery_decides_each_command() {
+        let (dir, manager) = crate::command::tests::manager();
+        manager
+            .control
+            .record(&id("c1"), &origin(), "a change", 90)
+            .unwrap();
+        manager
+            .control
+            .record_without_revision(&id("u1"), &origin(), "update", 100)
+            .unwrap();
+        manager
+            .control
+            .record_without_revision(&id("u2"), &origin(), "update", 110)
+            .unwrap();
+        journal_naming(&dir, "u1");
+        let recovered = manager.recover(200).unwrap();
+        assert_eq!(recovered.journaled, [id("u1")]);
+        assert_eq!(recovered.discarded, [id("c1"), id("u2")]);
+        assert!(recovered.waiting.is_empty());
+    }
+
+    /// The real path: the append is on disk, the publish panics before the outcome, and the next
+    /// start finishes the command from its journal.
+    #[test]
+    fn an_update_whose_publish_panicked_is_finished_at_the_next_start() {
+        let (dir, manager) = crate::command::tests::manager();
+        let live = Arc::new(Live::starting());
+        let manager = manager
+            .with_live(Arc::clone(&live))
+            .with_zones_commit(Box::new(|_| panic!("a zones hook that fails")));
+        let files = |name: &str, content: &str| Payload::CreateFile {
+            path: std::path::PathBuf::from(format!("zones/example-test/{name}")),
+            content: content.into(),
+        };
+        generation(
+            &manager,
+            "add-zone",
+            Payload::Batch(vec![
+                files("zone.toml", ZONE_META),
+                files("records.zone", ZONE_RECORDS),
+            ]),
+            100,
+        );
+        let first = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            manager.submit_update(command("u1", add("a", 1)), 200)
+        }));
+        assert!(first.is_err());
+        assert_eq!(
+            manager.control.get(&id("u1")).unwrap().unwrap().state,
+            CommandState::Received
+        );
+        drop(manager);
+        let restarted = ConfigManager::open(&crate::command::tests::roots_of(&dir)).unwrap();
+        let recovered = restarted.recover(300).unwrap();
+        assert_eq!(recovered.journaled, [id("u1")]);
+        let places = restarted.control.places_of(&id("u1")).unwrap();
+        assert_eq!(places.len(), 1);
+        assert_eq!(places[0].sequence, 1);
+        // A retry of the command gets the answer of a change that was made.
+        assert_eq!(
+            restarted
+                .submit_update(command("u1", add("a", 1)), 400)
+                .unwrap(),
+            UpdateDone::Repeated
+        );
+    }
+
+    /// The marks of the running generation alone tell that a journal lost a transaction: a
+    /// journal cut to its header, missing, or cut below its header, while the marks name its
+    /// transaction 1 and the ledger knows nothing of it. The command waits, and the start after
+    /// the journal comes back finishes it. A record of the generation that cannot be read waits
+    /// too.
+    #[test]
+    fn the_marks_alone_keep_a_command_waiting() {
+        type Damage = fn(&std::path::Path, &[u8], usize);
+        let cases: [(&str, Damage); 5] = [
+            ("cut to its header", |path, _, header| {
+                let bytes = std::fs::read(path).unwrap();
+                std::fs::write(path, &bytes[..header]).unwrap();
+            }),
+            ("missing", |path, _, _| std::fs::remove_file(path).unwrap()),
+            ("cut below its header", |path, _, _| {
+                let bytes = std::fs::read(path).unwrap();
+                std::fs::write(path, &bytes[..10]).unwrap();
+            }),
+            ("its zone directory gone", |path, _, _| {
+                std::fs::remove_dir_all(path.parent().unwrap()).unwrap();
+            }),
+            ("the zones directory gone", |path, _, _| {
+                std::fs::remove_dir_all(path.parent().unwrap().parent().unwrap()).unwrap();
+            }),
+        ];
+        for (name, damage) in cases {
+            let (dir, manager, _live) = serving();
+            journal_naming(&dir, "u2");
+            manager
+                .control
+                .record_without_revision(&id("u2"), &origin(), "update", 150)
+                .unwrap();
+            generation(&manager, "note", note(), 160);
+            let running = manager.generations.current().unwrap().unwrap();
+            let record = manager.recorded_generation(running).unwrap().unwrap();
+            assert_eq!(record.journals[0].head.sequence, 1, "{name}: marked at 1");
+            let whole = std::fs::read(journal(&dir)).unwrap();
+            let (_, header) = Header::read(&whole).unwrap();
+            damage(&journal(&dir), &whole, header);
+            let recovered = manager.recover(200).unwrap();
+            assert_eq!(recovered.waiting, [id("u2")], "{name}");
+            std::fs::create_dir_all(journal(&dir).parent().unwrap()).unwrap();
+            std::fs::write(journal(&dir), &whole).unwrap();
+            let recovered = manager.recover(300).unwrap();
+            assert_eq!(
+                recovered.journaled,
+                [id("u2")],
+                "{name}: the journal came back"
+            );
+        }
+
+        // A pointer to a revision that has no record leaves the marks unknown: the update waits,
+        // and `recover` returns. The check of the running generation then stops the start in the
+        // binary. A pointer that does not read stops `recover`, and the update is not decided
+        // before that.
+        for (pointer, starts) in [("99\n", true), ("not a number\n", false)] {
+            let (dir, manager, _live) = serving();
+            journal_naming(&dir, "u2");
+            manager
+                .control
+                .record_without_revision(&id("u2"), &origin(), "update", 150)
+                .unwrap();
+            std::fs::write(
+                dir.path().join("state").join("generations").join("current"),
+                pointer,
+            )
+            .unwrap();
+            let recovered = manager.recover(200);
+            assert_eq!(recovered.is_ok(), starts, "{pointer}");
+            if let Ok(recovered) = recovered {
+                assert_eq!(recovered.waiting, [id("u2")], "{pointer}");
+            }
+            assert_eq!(
+                manager.control.get(&id("u2")).unwrap().unwrap().state,
+                CommandState::Received,
+                "{pointer}"
+            );
+        }
+    }
+
+    /// A header cut short in a zone that the running generation neither marks nor lists is treated
+    /// as holding no transaction, even where the file was a whole journal with a transaction before
+    /// the cut: the scan is complete, and a command that no journal holds is discarded.
+    #[test]
+    fn a_short_header_in_an_unmarked_zone_holds_nothing() {
+        let (dir, manager) = crate::command::tests::manager();
+        journal_naming(&dir, "someone-else");
+        let bytes = std::fs::read(journal(&dir)).unwrap();
+        std::fs::write(journal(&dir), &bytes[..10]).unwrap();
+        let zones = dir.path().join("state").join(crate::zones::DIR);
+        let scan = journaled_commands(
+            &zones,
+            &wanted(&["u1"]),
+            &|_, _, _| false,
+            &Default::default(),
+        );
+        assert!(scan.complete());
+        manager
+            .control
+            .record_without_revision(&id("u1"), &origin(), "update", 100)
+            .unwrap();
+        let recovered = manager.recover(200).unwrap();
+        assert_eq!(recovered.discarded, [id("u1")]);
+    }
+
+    /// A journal cut under a new id (`tadoru zone journal cut`), holding its header alone, is read
+    /// whole: the marks of the old id say nothing of it, and a command that no journal holds is
+    /// discarded. A journal replaced by another without a cut reads the same today, which task 939
+    /// owns.
+    #[test]
+    fn a_journal_cut_under_a_new_id_is_read() {
+        let (dir, manager, _live) = serving();
+        let old = journal_naming(&dir, "someone-else");
+        generation(&manager, "note", note(), 150);
+        let header = Header {
+            zone: zone::ZoneId::new("example-test").unwrap(),
+            id: new_id(),
+            base: 0,
+            base_checksum: [0; 32],
+            cut: Some(zone::journal::Cut {
+                at: 0,
+                from: zone::journal::JournalId::new(old.journal),
+            }),
+        };
+        let mut bytes = Vec::new();
+        header.write(&mut bytes);
+        std::fs::write(journal(&dir), &bytes).unwrap();
+        manager
+            .control
+            .record_without_revision(&id("u1"), &origin(), "update", 160)
+            .unwrap();
+        let recovered = manager.recover(200).unwrap();
+        assert_eq!(recovered.discarded, [id("u1")]);
+        assert!(recovered.waiting.is_empty());
+    }
+
+    /// A zone that the running generation lists as unmarked has a journal with history, so its
+    /// journal missing is a lost journal, and the command waits.
+    #[test]
+    fn a_missing_journal_of_a_listed_zone_keeps_the_command_waiting() {
+        let (dir, manager, _live) = serving();
+        manager
+            .submit_update(command("u1", add("a", 1)), 200)
+            .unwrap();
+        generation(&manager, "note", note(), 250);
+        generation(&manager, "back", Payload::Rollback { to: 1 }, 260);
+        let running = manager.generations.current().unwrap().unwrap();
+        let record = manager.recorded_generation(running).unwrap().unwrap();
+        assert_eq!(record.unmarked, ["example-test"]);
+        assert!(record.journals.is_empty());
+        manager
+            .control
+            .record_without_revision(&id("u2"), &origin(), "update", 300)
+            .unwrap();
+        std::fs::remove_file(journal(&dir)).unwrap();
+        let recovered = manager.recover(400).unwrap();
+        assert_eq!(recovered.waiting, [id("u2")]);
+    }
+
+    /// The scan reads the marks after the staged commands are settled: a generation left staged
+    /// that marks the journal is activated first, and its marks keep the update waiting where
+    /// the journal lost the transaction they name. The start after the journal comes back
+    /// finishes it.
+    #[test]
+    fn the_scan_reads_the_marks_of_the_generation_the_recovery_activates() {
+        use crate::generation::{JournalMark, Marks, ZoneMarks};
+        let (dir, manager, _live) = serving();
+        let place = journal_naming(&dir, "u2");
+        manager
+            .control
+            .record_without_revision(&id("u2"), &origin(), "update", 150)
+            .unwrap();
+        let whole = std::fs::read(journal(&dir)).unwrap();
+        let reading = zone::journal::read(&whole).unwrap();
+        let mark = |sequence: u64, checksum: [u8; 32]| JournalMark {
+            journal: place.journal,
+            sequence,
+            checksum,
+        };
+        let mut files = manager.current_files(Some(1)).unwrap();
+        files.insert(
+            std::path::PathBuf::from("notes/a.md"),
+            (b"x\n".to_vec(), crate::generation::Scope::Shared),
+        );
+        let marks = Marks {
+            zones: vec![ZoneMarks {
+                zone: "example-test".into(),
+                base: mark(0, [0; 32]),
+                head: mark(1, reading.transactions[0].1),
+            }],
+            unmarked: Vec::new(),
+        };
+        let staged = manager
+            .generations
+            .stage_with_marks(2, Some(1), &files, Vec::new(), marks)
+            .unwrap();
+        let generation = staged.generation().clone();
+        drop(staged);
+        manager
+            .control
+            .record(&id("c2"), &origin(), "a change", 160)
+            .unwrap();
+        manager
+            .control
+            .stage(&id("c2"), &generation.to_bytes().unwrap())
+            .unwrap();
+        let (_, header) = Header::read(&whole).unwrap();
+        std::fs::write(journal(&dir), &whole[..header]).unwrap();
+
+        let recovered = manager.recover(200).unwrap();
+        assert_eq!(recovered.finished, [id("c2")]);
+        assert_eq!(recovered.waiting, [id("u2")]);
+        std::fs::write(journal(&dir), &whole).unwrap();
+        let recovered = manager.recover(300).unwrap();
+        assert_eq!(recovered.journaled, [id("u2")]);
+        assert_eq!(manager.control.places_of(&id("u2")).unwrap(), [place]);
+    }
+
+    /// A record of the running generation that does not decode keeps the update undecided, and
+    /// the start then stops on that record.
+    #[test]
+    fn a_record_that_does_not_decode_keeps_the_update_undecided() {
+        let (dir, manager, _live) = serving();
+        journal_naming(&dir, "u2");
+        manager
+            .control
+            .record_without_revision(&id("u2"), &origin(), "update", 150)
+            .unwrap();
+        manager
+            .control
+            .stage(&id("add-zone"), b"not a generation")
+            .unwrap();
+        manager
+            .control
+            .set_state(&id("add-zone"), CommandState::Activated, None, 160)
+            .unwrap();
+        assert!(manager.recover(200).is_err());
+        assert_eq!(
+            manager.control.get(&id("u2")).unwrap().unwrap().state,
+            CommandState::Received
+        );
+    }
+
+    /// A pointer that is gone while the store holds a revision is not a first boot: the marks are
+    /// not known, so the update waits.
+    #[test]
+    fn a_lost_pointer_keeps_the_update_waiting() {
+        let (dir, manager, _live) = serving();
+        journal_naming(&dir, "u2");
+        manager
+            .control
+            .record_without_revision(&id("u2"), &origin(), "update", 150)
+            .unwrap();
+        std::fs::remove_file(dir.path().join("state").join("generations").join("current")).unwrap();
+        let recovered = manager.recover(200).unwrap();
+        assert_eq!(recovered.waiting, [id("u2")]);
+    }
+
+    /// A store of the generations that is a link to nothing is not a first boot either: the
+    /// update waits, and it finishes once the store is back.
+    #[cfg(unix)]
+    #[test]
+    fn a_store_that_is_a_link_to_nothing_keeps_the_update_waiting() {
+        let (dir, manager, _live) = serving();
+        journal_naming(&dir, "u2");
+        manager
+            .control
+            .record_without_revision(&id("u2"), &origin(), "update", 150)
+            .unwrap();
+        let store = dir.path().join("state").join("generations");
+        let moved = dir.path().join("state").join("generations.moved");
+        std::fs::rename(&store, &moved).unwrap();
+        std::os::unix::fs::symlink(dir.path().join("nowhere"), &store).unwrap();
+        let recovered = manager.recover(200).unwrap();
+        assert_eq!(recovered.waiting, [id("u2")]);
+        std::fs::remove_file(&store).unwrap();
+        std::fs::rename(&moved, &store).unwrap();
+        let recovered = manager.recover(300).unwrap();
+        assert_eq!(recovered.journaled, [id("u2")]);
+    }
+
+    /// A state root moved away after the open, with a link to nothing in its place, is not a
+    /// first boot either: the update waits, and it finishes once the state root is back.
+    #[cfg(unix)]
+    #[test]
+    fn a_state_root_that_is_gone_keeps_the_update_waiting() {
+        let (dir, manager, _live) = serving();
+        journal_naming(&dir, "u2");
+        manager
+            .control
+            .record_without_revision(&id("u2"), &origin(), "update", 150)
+            .unwrap();
+        let state = dir.path().join("state");
+        let moved = dir.path().join("state.moved");
+        std::fs::rename(&state, &moved).unwrap();
+        std::os::unix::fs::symlink(dir.path().join("nowhere"), &state).unwrap();
+        let recovered = manager.recover(200).unwrap();
+        assert_eq!(recovered.waiting, [id("u2")]);
+        std::fs::remove_file(&state).unwrap();
+        std::fs::rename(&moved, &state).unwrap();
+        let recovered = manager.recover(300).unwrap();
+        assert_eq!(recovered.journaled, [id("u2")]);
+    }
+
+    /// A missing pointer in a store that cannot be listed is not a first boot either: the update
+    /// stays at `received` at this start. The start refuses this state before the recovery, so no
+    /// adopt hides the marks.
+    #[cfg(unix)]
+    #[test]
+    fn a_lost_pointer_in_a_store_that_cannot_be_listed_keeps_the_update_received() {
+        use std::os::unix::fs::PermissionsExt as _;
+        let (dir, manager, _live) = serving();
+        journal_naming(&dir, "u2");
+        manager
+            .control
+            .record_without_revision(&id("u2"), &origin(), "update", 150)
+            .unwrap();
+        let store = dir.path().join("state").join("generations");
+        std::fs::remove_file(store.join("current")).unwrap();
+        // The pointer path still resolves to nothing, and the listing fails.
+        std::fs::set_permissions(&store, std::fs::Permissions::from_mode(0o300)).unwrap();
+        if std::fs::read_dir(&store).is_ok() {
+            // Running as root, which lists it anyway, and then this proves nothing.
+            std::fs::set_permissions(&store, std::fs::Permissions::from_mode(0o755)).unwrap();
+            return;
+        }
+        let recovered = manager.recover(200);
+        std::fs::set_permissions(&store, std::fs::Permissions::from_mode(0o755)).unwrap();
+        if let Ok(recovered) = recovered {
+            assert_eq!(recovered.waiting, [id("u2")]);
+        }
+        assert_eq!(
+            manager.control.get(&id("u2")).unwrap().unwrap().state,
+            CommandState::Received
+        );
     }
 }
