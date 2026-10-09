@@ -32,7 +32,7 @@ use std::path::Path;
 
 pub use command::{
     Applied, Command, CommandError, CommandOutcome, ConfigManager, Overwrite, Payload, Projected,
-    UpdateDone, UpdateFailed, command_id, command_id_for_key,
+    Replayed, UpdateDone, UpdateFailed, command_id, command_id_for_key,
 };
 // Re-exported so a caller that builds a command does not need `tadoru-core`
 // for one enum. There stays one definition of it.
