@@ -467,11 +467,14 @@ impl Journal {
                 })?;
         // `sync_data` writes the length of the file with its data, because a reader needs the
         // length to find the data (fdatasync(2)).
-        let written = self
-            .file
-            .seek(SeekFrom::Start(self.end))
-            .and_then(|_| self.file.write_all(&bytes))
-            .and_then(|()| self.file.sync_data());
+        let written = if fail_for_a_test() {
+            Err(std::io::Error::other("a write that fails for a test"))
+        } else {
+            self.file
+                .seek(SeekFrom::Start(self.end))
+                .and_then(|_| self.file.write_all(&bytes))
+                .and_then(|()| self.file.sync_data())
+        };
         if let Err(source) = written {
             self.tail = Tail::Unknown;
             let _ = self
@@ -483,6 +486,26 @@ impl Journal {
         self.end += offset(bytes.len());
         self.sequence = transaction.sequence;
         Ok(checksum)
+    }
+}
+
+#[cfg(test)]
+thread_local! {
+    /// Set by a test to make the next append of this thread fail as a write to the disk fails,
+    /// which no test can make the disk do.
+    pub(crate) static FAIL_NEXT_APPEND: std::cell::Cell<bool> =
+        const { std::cell::Cell::new(false) };
+}
+
+/// Whether a test asked the next append to fail. Never in a build that is not a test.
+fn fail_for_a_test() -> bool {
+    #[cfg(test)]
+    {
+        FAIL_NEXT_APPEND.with(|fail| fail.replace(false))
+    }
+    #[cfg(not(test))]
+    {
+        false
     }
 }
 

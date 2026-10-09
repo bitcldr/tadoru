@@ -61,7 +61,8 @@ pub enum ChangeOrigin {
     Filesystem,
     /// Replicated from another node in the cluster.
     Cluster { node: String },
-    /// A dynamic update to this zone.
+    /// A dynamic update to this zone. The zone is what the sender named, for the log. The zone
+    /// that a command writes is the one its payload names, and nothing checks the two agree.
     DynamicUpdate { zone: String },
 }
 
