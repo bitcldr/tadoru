@@ -66,12 +66,12 @@ next start resolves it.
 A command therefore has a durable **state**, and the state is what a restart
 reads:
 
-| State       | Means                                                                                     | Recovery                    |
-| ----------- | ----------------------------------------------------------------------------------------- | --------------------------- |
-| `received`  | Recorded, with a revision allocated where the command makes one (ADR-075). Nothing staged | Discard; the caller retries |
-| `staged`    | The directory is written and verified                                                     | Finish: activate it         |
-| `activated` | The pointer names it                                                                      | Nothing to do               |
-| `failed`    | Recorded with a reason                                                                    | Nothing to do               |
+| State       | Means                                                                                     | Recovery                                                                                                                                                                               |
+| ----------- | ----------------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `received`  | Recorded, with a revision allocated where the command makes one (ADR-075). Nothing staged | Discard; the caller retries. A change of the records of a zone whose transaction is in a journal finishes `activated`; one whose journals or marks cannot all be read stays `received` |
+| `staged`    | The directory is written and verified                                                     | Finish: activate it                                                                                                                                                                    |
+| `activated` | The pointer names it, or its transactions are in their journals                           | Nothing to do                                                                                                                                                                          |
+| `failed`    | Recorded with a reason                                                                    | Nothing to do                                                                                                                                                                          |
 
 The order of the writes is what makes those states recoverable:
 

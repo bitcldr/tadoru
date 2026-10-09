@@ -3,7 +3,8 @@
 //! The whole point of the socket path is that a change lands without stopping the
 //! server, so this test runs the built binary twice: once as the server, and once as the
 //! command. Nothing here reaches inside the crates, because what is being tested is the
-//! thing an operator types (ADR-025, `06-config-cli.md`).
+//! thing an operator types (ADR-025, `06-config-cli.md`). One test runs a start alone, which
+//! must refuse a state root that lost its pointer.
 
 // A test panics where a program would answer, and that is the point of `expect` here:
 // the message says which step of the setup failed.
@@ -984,4 +985,56 @@ fn a_refused_change_in_the_past_does_not_fail_the_health_check() {
         .unwrap_or_default();
     assert!(problem.contains("forward[0].suffix"), "{json}");
     let _ = config;
+}
+
+/// A start with no pointer, where the store of the generations holds a revision or only an entry
+/// named like one, stops before it adopts anything, and it writes no pointer. An adopt there hides
+/// the marks that keep an unfinished update waiting, and the next start discards the update.
+#[test]
+fn a_start_with_a_lost_pointer_adopts_nothing() {
+    for (entry, said_here) in [
+        ("1", "generations up to revision 1"),
+        ("5", "an entry named like a revision"),
+    ] {
+        let dir = tempfile::tempdir().expect("a temporary directory");
+        let (_config, runtime) = roots(dir.path());
+        let store = dir.path().join("state").join("generations");
+        std::fs::create_dir_all(&store).expect("the store can be made");
+        if entry == "1" {
+            std::fs::create_dir(store.join(entry)).expect("a revision directory");
+        } else {
+            std::fs::write(store.join(entry), b"").expect("an entry named like a revision");
+        }
+
+        let log = dir.path().join("start.log");
+        let mut process = Command::new(BINARY)
+            .arg("--data-dir")
+            .arg(dir.path())
+            .arg("--runtime-dir")
+            .arg(&runtime)
+            .stdout(Stdio::null())
+            .stderr(std::fs::File::create(&log).expect("the log can be made"))
+            .spawn()
+            .expect("the server starts");
+        let mut status = None;
+        for _ in 0..600 {
+            status = process.try_wait().expect("the process can be read");
+            if status.is_some() {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(50));
+        }
+        let Some(status) = status else {
+            let _ = process.kill();
+            let _ = process.wait();
+            panic!("the server started over a lost pointer with {entry} in the store");
+        };
+        let said = std::fs::read_to_string(&log).expect("the log can be read");
+        assert!(!status.success(), "the start went on: {said}");
+        assert!(
+            said.contains("names no active revision") && said.contains(said_here),
+            "the refusal did not say why: {said}"
+        );
+        assert!(!store.join("current").exists(), "a pointer was written");
+    }
 }
