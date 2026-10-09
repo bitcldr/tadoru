@@ -1105,6 +1105,22 @@ impl ConfigManager {
         // replaces the journals. Review found both taking the marks of the files, and then both
         // dropping the parent's lists.
         let put_back = matches!(command.payload, Payload::Rollback { .. } | Payload::Adopt);
+        // A first revision that cannot be read is not known, so the journal is not marked.
+        let first_revision = |journal: [u8; 16]| {
+            self.control
+                .first_revision(journal)
+                .inspect_err(|error| {
+                    let journal: String =
+                        journal.iter().map(|octet| format!("{octet:02x}")).collect();
+                    tracing::warn!(
+                        %error,
+                        journal,
+                        "the first revision of a journal cannot be read"
+                    );
+                })
+                .ok()
+                .flatten()
+        };
         let lineage = match &parent {
             // No generation runs, or its record cannot be read. The second reaches here only
             // through a rollback, because the check of the base refuses every other command first.
@@ -1113,6 +1129,7 @@ impl ConfigManager {
             Some(parent) => crate::journal::Lineage::Follow {
                 parent,
                 unchanged: &unchanged,
+                first_revision: &first_revision,
             },
         };
         let marks = crate::journal::marks(&zones_dir, &zone_ids, lineage);
@@ -4119,7 +4136,11 @@ mod tests {
                 },
             ])
         };
-        let write_journal = |state: &Path| {
+        // A journal with the ledger's record of the revision it was made under, recorded before
+        // the file exists (ADR-076). The applier records the revision of the live snapshot. This
+        // fixture has no live snapshot, so the pointer's revision stands for it. Where the live
+        // snapshot has kept up with the pointer, the two are the same.
+        let write_journal = |manager: &ConfigManager, state: &Path| {
             let header = Header {
                 zone: zone::ZoneId::new("example-test").unwrap(),
                 id: new_id(),
@@ -4127,6 +4148,11 @@ mod tests {
                 base_checksum: [0; 32],
                 cut: None,
             };
+            let served = manager.generations.current().unwrap().unwrap();
+            manager
+                .control
+                .record_first_revision(header.id.octets(), served)
+                .unwrap();
             let zones_dir = state.join(crate::zones::DIR);
             let mut journal = Journal::create(&zones_dir, &header).unwrap();
             journal
@@ -4151,7 +4177,7 @@ mod tests {
         manager
             .submit(command("add-zone", zone_files()), 100)
             .unwrap();
-        let head = write_journal(&dir.path().join("state"));
+        let head = write_journal(&manager, &dir.path().join("state"));
         manager
             .submit(command("first", note("first")), 200)
             .unwrap();
@@ -4189,7 +4215,7 @@ mod tests {
             manager
                 .submit(command("add-zone", zone_files()), 100)
                 .unwrap();
-            write_journal(&dir.path().join("state"));
+            write_journal(&manager, &dir.path().join("state"));
             for (at, edit) in edits.into_iter().enumerate() {
                 manager
                     .submit(command(&format!("edit-{at}"), edit), 200 + at as i64)
@@ -4316,7 +4342,7 @@ mod tests {
         manager
             .submit(command("add-zone", zone_files()), 100)
             .unwrap();
-        write_journal(&dir.path().join("state"));
+        write_journal(&manager, &dir.path().join("state"));
         let renamed = ZONE_META.replace("example.test", "other.test");
         std::fs::write(
             manager
