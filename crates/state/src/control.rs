@@ -37,7 +37,7 @@ pub const MAX_TEXT: usize = 4096;
 /// database through this column.
 pub const MAX_GENERATION_BYTES: usize = 1 << 20;
 
-/// The most rows one audit query returns.
+/// The most rows one query of the audit or of the revisions returns.
 ///
 /// A caller asking for more gets this. A `usize` that reached SQLite as a
 /// negative number meant no limit at all, which read the whole history while
@@ -101,15 +101,74 @@ const MIGRATIONS: &[Migration] = &[
             ) STRICT;
         ",
     },
+    // A command that makes no revision: a change of the records of a zone, which writes its journal
+    // and makes no generation (ADR-070, ADR-075). SQLite cannot drop `NOT NULL` from a column, so
+    // the table is made again with `revision` that can be empty, and the rows move across. The
+    // runner turns foreign keys off for it, so `journal_places` keeps its rows, and checks them
+    // before the commit. `UNIQUE` still holds for every revision, and lets several rows be empty.
+    // The two partial indexes keep the audit and the last failure fast when updates are most of
+    // the rows: each query names the condition of its index, which is how SQLite chooses it.
+    Migration {
+        version: 3,
+        statements: "
+            CREATE TABLE commands_new (
+                id            TEXT    PRIMARY KEY,
+                revision      INTEGER UNIQUE,
+                origin        TEXT    NOT NULL,
+                actor         TEXT,
+                summary       TEXT    NOT NULL,
+                state         TEXT    NOT NULL,
+                problem       TEXT,
+                generation    BLOB,
+                received_at   INTEGER NOT NULL,
+                finished_at   INTEGER
+            );
+            INSERT INTO commands_new
+                (id, revision, origin, actor, summary, state, problem, generation, received_at,
+                 finished_at)
+              SELECT id, revision, origin, actor, summary, state, problem, generation, received_at,
+                     finished_at
+              FROM commands;
+            DROP TABLE commands;
+            ALTER TABLE commands_new RENAME TO commands;
+            CREATE INDEX commands_audit ON commands (received_at, revision)
+              WHERE origin <> 'dynamic-update';
+            CREATE INDEX commands_refused_changes ON commands (state, received_at, revision)
+              WHERE revision IS NOT NULL;
+        ",
+    },
 ];
+
+/// The query of [`ControlStore::last_failure`]. It names the condition of the index
+/// `commands_refused_changes`, so SQLite reads that index.
+const LAST_FAILURE: &str =
+    "SELECT id, revision, origin, actor, summary, state, problem, generation,
+        received_at, finished_at
+     FROM commands WHERE state = ?1 AND revision IS NOT NULL
+     ORDER BY received_at DESC, revision DESC LIMIT 1";
+
+/// The query of [`ControlStore::revisions`]. `UNIQUE` on `revision` indexes it, so SQLite reads
+/// the newest revisions from that index and the rows without one cost it nothing.
+const REVISIONS: &str = "SELECT id, revision, origin, actor, summary, state, problem, generation,
+        received_at, finished_at
+     FROM commands WHERE revision IS NOT NULL
+     ORDER BY revision DESC LIMIT ?1";
+
+/// The query of [`ControlStore::audit`]. It names the condition of the index `commands_audit`,
+/// so SQLite reads that index.
+const AUDIT: &str = "SELECT id, revision, origin, actor, summary, state, problem, generation,
+        received_at, finished_at
+     FROM commands WHERE received_at >= ?1 AND origin <> 'dynamic-update'
+     ORDER BY received_at DESC, revision DESC LIMIT ?2";
 
 /// One command as it was recorded.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Recorded {
     pub id: CommandId,
     /// Allocated when the command was recorded, in the same transaction, so a
-    /// number is never handed out for a change that was not written down.
-    pub revision: u64,
+    /// number is never handed out for a change that was not written down. `None` for a command
+    /// that makes no revision, such as an RFC 2136 update ([`ControlStore::record_without_revision`]).
+    pub revision: Option<u64>,
     pub origin: ChangeOrigin,
     /// What the command asked for, in words, for somebody reading the log.
     pub summary: String,
@@ -236,6 +295,49 @@ impl ControlStore {
 
         #[allow(clippy::cast_sign_loss)]
         Ok(Outcome::Recorded(revision as u64))
+    }
+
+    /// Record a command that makes no revision, at `received`: a change of the records of a zone,
+    /// such as an RFC 2136 update, which writes the journal of its zone and makes no generation
+    /// (ADR-070, ADR-075). So the revisions count changes of the configuration alone, and a DHCP
+    /// server that renews every few seconds does not move them.
+    ///
+    /// A repeated identifier writes nothing and answers with what happened the first time, as
+    /// [`ControlStore::record`] does. That row can hold a revision, where the identifier names a
+    /// change of the configuration, and the caller refuses it.
+    pub fn record_without_revision(
+        &self,
+        id: &CommandId,
+        origin: &ChangeOrigin,
+        summary: &str,
+        now: i64,
+    ) -> Result<Outcome<()>, StoreError> {
+        let mut connection = self.lock();
+        // `BEGIN IMMEDIATE` for the reason `record` gives: a read, then a write against it.
+        let transaction = connection
+            .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)
+            .map_err(|error| StoreError::failed("beginning a transaction", &error))?;
+        if let Some(existing) = read_one(&transaction, id)? {
+            return Ok(Outcome::AlreadyRecorded(existing));
+        }
+        transaction
+            .execute(
+                "INSERT INTO commands (id, origin, actor, summary, state, received_at)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+                params![
+                    id.as_str(),
+                    origin.label(),
+                    origin.actor().map(|actor| truncated(actor, MAX_TEXT)),
+                    truncated(summary, MAX_TEXT),
+                    CommandState::Received.label(),
+                    now,
+                ],
+            )
+            .map_err(|error| StoreError::failed("recording a command", &error))?;
+        transaction
+            .commit()
+            .map_err(|error| StoreError::failed("committing a command", &error))?;
+        Ok(Outcome::Recorded(()))
     }
 
     /// Mark a command staged, with what was staged.
@@ -492,7 +594,8 @@ impl ControlStore {
             .transpose()
     }
 
-    /// Every command a restart still has something to do about, oldest first.
+    /// Every command a restart still has something to do about: the changes of the configuration in
+    /// the order of their revisions, then the commands without a revision, oldest first.
     ///
     /// `received` is discarded and `staged` is finished. Both are read at
     /// startup, before anything else writes.
@@ -508,7 +611,8 @@ impl ControlStore {
             .prepare(
                 "SELECT id, revision, origin, actor, summary, state, problem, generation,
                         received_at, finished_at
-                 FROM commands WHERE state NOT IN (?1, ?2) ORDER BY revision",
+                 FROM commands WHERE state NOT IN (?1, ?2)
+                 ORDER BY revision IS NULL, revision, received_at",
             )
             .map_err(|error| StoreError::failed("preparing the unfinished query", &error))?;
 
@@ -525,7 +629,8 @@ impl ControlStore {
         collect(rows)
     }
 
-    /// The newest command that was refused, or `None` when none was.
+    /// The newest change of the configuration that was refused, or `None` when none was. A
+    /// command that makes no revision, such as a change of the records of a zone, is not one.
     ///
     /// One row rather than a page of them, because `/health` asks this on every
     /// check (`09-http-api.md`). Reading the audit page to find it would read two
@@ -534,10 +639,7 @@ impl ControlStore {
         let connection = self.lock();
         connection
             .query_row(
-                "SELECT id, revision, origin, actor, summary, state, problem, generation,
-                        received_at, finished_at
-                 FROM commands WHERE state = ?1
-                 ORDER BY received_at DESC, revision DESC LIMIT 1",
+                LAST_FAILURE,
                 params![CommandState::Failed.label()],
                 row_to_recorded,
             )
@@ -546,17 +648,29 @@ impl ControlStore {
             .transpose()
     }
 
-    /// The audit trail: every command, newest first, with its origin, its time,
-    /// its outcome and its revision.
+    /// Every command that made a revision, newest first: the history of the configuration, which
+    /// `GET /api/revisions` lists. The filter runs before the limit, so a page of changes of
+    /// records does not push the revisions off it. Review found the route filtering after the
+    /// limit of the audit.
+    pub fn revisions(&self, limit: usize) -> Result<Vec<Recorded>, StoreError> {
+        let connection = self.lock();
+        let mut statement = connection
+            .prepare(REVISIONS)
+            .map_err(|error| StoreError::failed("preparing the revisions query", &error))?;
+        let rows = statement
+            .query_map(params![limit.min(MAX_AUDIT_ROWS) as i64], row_to_recorded)
+            .map_err(|error| StoreError::failed("reading the revisions", &error))?;
+        collect(rows)
+    }
+
+    /// The audit trail: every command but an RFC 2136 update, newest first, with its origin, its
+    /// time, its outcome and its revision, where it made one. A DHCP server renews a name every few
+    /// seconds, and those rows would push what an operator did off the page. A change of records
+    /// through the API stays, with no revision (ADR-075).
     pub fn audit(&self, since: i64, limit: usize) -> Result<Vec<Recorded>, StoreError> {
         let connection = self.lock();
         let mut statement = connection
-            .prepare(
-                "SELECT id, revision, origin, actor, summary, state, problem, generation,
-                        received_at, finished_at
-                 FROM commands WHERE received_at >= ?1
-                 ORDER BY received_at DESC, revision DESC LIMIT ?2",
-            )
+            .prepare(AUDIT)
             .map_err(|error| StoreError::failed("preparing the audit query", &error))?;
 
         let rows = statement
@@ -605,11 +719,12 @@ impl JournalPlace {
     }
 }
 
-/// What `record` did.
+/// What `record` did, and with `()` in place of the revision, what `record_without_revision` did.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub enum Outcome {
-    /// Written down, with this revision allocated.
-    Recorded(u64),
+pub enum Outcome<T = u64> {
+    /// Written down: with this revision allocated by `record`, and with `()` by
+    /// `record_without_revision`.
+    Recorded(T),
     /// This identifier was already used. Nothing was written, and here is what
     /// happened the first time.
     AlreadyRecorded(Recorded),
@@ -638,7 +753,7 @@ type RowResult = Result<Recorded, StoreError>;
 
 fn row_to_recorded(row: &rusqlite::Row<'_>) -> rusqlite::Result<RowResult> {
     let id: String = row.get(0)?;
-    let revision: i64 = row.get(1)?;
+    let revision: Option<i64> = row.get(1)?;
     let origin: String = row.get(2)?;
     let actor: Option<String> = row.get(3)?;
     let summary: String = row.get(4)?;
@@ -665,7 +780,7 @@ fn row_to_recorded(row: &rusqlite::Row<'_>) -> rusqlite::Result<RowResult> {
 #[allow(clippy::too_many_arguments)]
 fn build(
     id: String,
-    revision: i64,
+    revision: Option<i64>,
     origin: &str,
     actor: Option<&str>,
     summary: String,
@@ -696,12 +811,16 @@ fn build(
             format!("a state this build does not know: {state:?}"),
         ));
     };
-    let Ok(revision) = u64::try_from(revision) else {
-        return Err(StoreError::unreadable(
-            "commands",
-            id,
-            format!("a revision that is not a number of one: {revision}"),
-        ));
+    let revision = match revision.map(u64::try_from) {
+        None => None,
+        Some(Ok(revision)) => Some(revision),
+        Some(Err(_)) => {
+            return Err(StoreError::unreadable(
+                "commands",
+                id,
+                format!("a revision that is not a number of one: {revision:?}"),
+            ));
+        }
     };
 
     Ok(Recorded {
@@ -743,6 +862,196 @@ mod tests {
         CommandId::new(text).expect("a test identifier is not empty")
     }
 
+    /// A command that makes no revision leaves the numbers of the others alone, answers a repeat
+    /// with its row, and finishes in its journal like any other.
+    #[test]
+    fn a_command_without_a_revision_takes_no_number() {
+        let (_dir, store) = store();
+        assert_eq!(
+            revision(store.record(&id("c1"), &api(), "one", 100).unwrap()),
+            1
+        );
+        let update = ChangeOrigin::DynamicUpdate {
+            zone: "home-arpa".into(),
+        };
+        assert_eq!(
+            store
+                .record_without_revision(&id("u1"), &update, "update", 110)
+                .unwrap(),
+            Outcome::Recorded(())
+        );
+        assert_eq!(
+            revision(store.record(&id("c2"), &api(), "two", 120).unwrap()),
+            2
+        );
+
+        let Outcome::AlreadyRecorded(again) = store
+            .record_without_revision(&id("u1"), &update, "update", 130)
+            .unwrap()
+        else {
+            panic!("recorded before");
+        };
+        assert_eq!(again.revision, None);
+        assert_eq!(again.state, CommandState::Received);
+        assert_eq!(again.received_at, 110);
+        assert_eq!(store.by_revision(2).unwrap().unwrap().id, id("c2"));
+
+        let place = JournalPlace {
+            journal: [7; 16],
+            sequence: 1,
+        };
+        store
+            .finish_in_journals(&id("u1"), CommandState::Activated, None, 140, &[place])
+            .unwrap();
+        assert_eq!(store.places_of(&id("u1")).unwrap(), [place]);
+        let row = store.get(&id("u1")).unwrap().unwrap();
+        assert_eq!((row.revision, row.state), (None, CommandState::Activated));
+
+        // The audit leaves out an RFC 2136 update and keeps a change of records through the API.
+        // The last failure is a change of the configuration, so it is neither.
+        store
+            .record_without_revision(&id("u2"), &update, "refused", 150)
+            .unwrap();
+        store
+            .set_state(&id("u2"), CommandState::Failed, Some("refused"), 160)
+            .unwrap();
+        store
+            .record_without_revision(&id("a1"), &api(), "add a record", 170)
+            .unwrap();
+        store
+            .set_state(&id("a1"), CommandState::Failed, Some("refused"), 180)
+            .unwrap();
+        let audit: Vec<(CommandId, Option<u64>)> = store
+            .audit(0, 10)
+            .unwrap()
+            .into_iter()
+            .map(|row| (row.id, row.revision))
+            .collect();
+        assert_eq!(
+            audit,
+            [(id("a1"), None), (id("c2"), Some(2)), (id("c1"), Some(1))]
+        );
+        assert!(store.last_failure().unwrap().is_none());
+        let revisions: Vec<CommandId> = store
+            .revisions(2)
+            .unwrap()
+            .into_iter()
+            .map(|row| row.id)
+            .collect();
+        assert_eq!(revisions, [id("c2"), id("c1")], "filtered before the limit");
+    }
+
+    /// Migration 3 makes the table of commands again. Every row keeps its revision, and every
+    /// place in a journal stays with its command.
+    #[test]
+    fn migration_3_keeps_every_command_and_its_places() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join(FILE);
+        let connection = open(&path, Durability::Flush, &MIGRATIONS[..2]).unwrap();
+        connection
+            .execute_batch(
+                "INSERT INTO commands (id, revision, origin, summary, state, received_at)
+                   VALUES ('c7', 7, 'filesystem', 'seven', 'activated', 70);
+                 INSERT INTO journal_places (command, journal, sequence)
+                   VALUES ('c7', zeroblob(16), 3);",
+            )
+            .unwrap();
+        drop(connection);
+
+        let store = ControlStore::open(dir.path()).unwrap();
+        let row = store.by_revision(7).unwrap().expect("the row moved across");
+        assert_eq!((row.id, row.revision), (id("c7"), Some(7)));
+        assert_eq!(
+            store.places_of(&id("c7")).unwrap(),
+            [JournalPlace {
+                journal: [0; 16],
+                sequence: 3
+            }]
+        );
+        assert_eq!(
+            revision(store.record(&id("c8"), &api(), "eight", 80).unwrap()),
+            8
+        );
+
+        // `UNIQUE` and the cascade came across with the table.
+        let connection = store.lock();
+        assert!(
+            connection
+                .execute(
+                    "INSERT INTO commands (id, revision, origin, summary, state, received_at)
+                   VALUES ('again', 7, 'filesystem', 'seven', 'activated', 90)",
+                    [],
+                )
+                .is_err()
+        );
+        connection
+            .execute("DELETE FROM commands WHERE id = 'c7'", [])
+            .unwrap();
+        let places: i64 = connection
+            .query_row("SELECT COUNT(*) FROM journal_places", [], |row| row.get(0))
+            .unwrap();
+        assert_eq!(places, 0, "the places go with their command");
+    }
+
+    /// Recovery reads the configuration commands in the order of their revisions, whatever the
+    /// clock said when each arrived, and the commands without a revision after them.
+    #[test]
+    fn unfinished_commands_come_in_the_order_of_their_revisions() {
+        let (_dir, store) = store();
+        let update = ChangeOrigin::DynamicUpdate {
+            zone: "home-arpa".into(),
+        };
+        store
+            .record_without_revision(&id("u1"), &update, "update", 10)
+            .unwrap();
+        // The clock stepped back between the two changes.
+        store.record(&id("c1"), &api(), "one", 300).unwrap();
+        store.record(&id("c2"), &api(), "two", 200).unwrap();
+        let order: Vec<CommandId> = store
+            .unfinished()
+            .unwrap()
+            .into_iter()
+            .map(|row| row.id)
+            .collect();
+        assert_eq!(order, [id("c1"), id("c2"), id("u1")]);
+    }
+
+    /// The audit, the revisions and the last failure each read an index, so rows of updates cost
+    /// them nothing. SQLite takes a partial index only where the query names its condition.
+    #[test]
+    fn the_audit_the_revisions_and_the_last_failure_read_their_indexes() {
+        let (_dir, store) = store();
+        let connection = store.lock();
+        let plan = |query: &str, values: &[&dyn rusqlite::ToSql]| -> Vec<String> {
+            connection
+                .prepare(&format!("EXPLAIN QUERY PLAN {query}"))
+                .unwrap()
+                .query_map(values, |row| row.get::<_, String>(3))
+                .unwrap()
+                .collect::<Result<_, _>>()
+                .unwrap()
+        };
+        let audit = plan(AUDIT, &[&0, &10]);
+        assert!(
+            audit.iter().any(|step| step.contains("commands_audit")),
+            "{audit:?}"
+        );
+        let revisions = plan(REVISIONS, &[&10]);
+        assert!(
+            revisions
+                .iter()
+                .any(|step| step.contains("sqlite_autoindex_commands_2")),
+            "{revisions:?}"
+        );
+        let failure = plan(LAST_FAILURE, &[&"failed"]);
+        assert!(
+            failure
+                .iter()
+                .any(|step| step.contains("commands_refused_changes")),
+            "{failure:?}"
+        );
+    }
+
     fn api() -> ChangeOrigin {
         ChangeOrigin::Api {
             user: "dfisenko".into(),
@@ -753,7 +1062,10 @@ mod tests {
         match outcome {
             Outcome::Recorded(revision) => revision,
             Outcome::AlreadyRecorded(recorded) => {
-                panic!("expected a new record, got revision {}", recorded.revision)
+                panic!(
+                    "expected a new record, got revision {:?}",
+                    recorded.revision
+                )
             }
         }
     }
@@ -962,7 +1274,7 @@ mod tests {
         let again = store.record(&id("c1"), &api(), "set a thing", 200).unwrap();
         match again {
             Outcome::AlreadyRecorded(recorded) => {
-                assert_eq!(recorded.revision, first);
+                assert_eq!(recorded.revision, Some(first));
                 assert_eq!(recorded.state, CommandState::Activated);
                 assert_eq!(recorded.received_at, 100, "the retry rewrote the time");
             }
@@ -1242,7 +1554,7 @@ mod tests {
             .audit(0, 100)
             .unwrap()
             .into_iter()
-            .map(|recorded| recorded.revision)
+            .filter_map(|recorded| recorded.revision)
             .collect();
         revisions.sort_unstable();
         assert_eq!(
@@ -1304,7 +1616,7 @@ mod tests {
         let store = ControlStore::open(dir.path()).unwrap();
         let recorded = store.get(&id("c1")).unwrap().unwrap();
         assert_eq!(recorded.state, CommandState::Staged);
-        assert_eq!(recorded.revision, 1);
+        assert_eq!(recorded.revision, Some(1));
         assert_eq!(
             recorded.generation.as_deref(),
             Some(b"what was staged".as_slice()),

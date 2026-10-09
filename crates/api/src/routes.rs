@@ -437,11 +437,14 @@ async fn health(State(state): State<ApiState>) -> axum::response::Response {
     let config = std::sync::Arc::clone(&state.config);
     let refused = tokio::task::spawn_blocking(move || config.last_failure()).await;
     let last_failure = match refused {
-        Ok(Ok(Some(row))) => row.problem.map(|problem| Failure {
-            revision: row.revision,
-            problem,
-            at: row.finished_at.unwrap_or(row.received_at),
-        }),
+        Ok(Ok(Some(row))) => row
+            .problem
+            .zip(row.revision)
+            .map(|(problem, revision)| Failure {
+                revision,
+                problem,
+                at: row.finished_at.unwrap_or(row.received_at),
+            }),
         Ok(Ok(None)) => None,
         // A history that cannot be read is not a server that cannot answer. The
         // liveness answer is the point of this endpoint, so it still answers,
@@ -2223,7 +2226,7 @@ pub struct ChangeAccount {
         (status = 415, body = Problem, content_type = "application/problem+json", description = "The content type is not one this route takes. A JSON body needs `application/json`, and a configuration file is sent as text"),
         (status = 401, body = Problem, content_type = "application/problem+json", description = "No credentials, or none this server knows"),
         (status = 403, body = Problem, content_type = "application/problem+json", description = "A role that is not allowed to change the configuration, or a session cookie without its forgery token"),
-        (status = 409, body = Problem, content_type = "application/problem+json", description = "A revision that moved, or a change already refused"),
+        (status = 409, body = Problem, content_type = "application/problem+json", description = "A revision that moved, a change already refused, or a key that names a change of the records of a zone"),
         (status = 422, body = Problem, content_type = "application/problem+json", description = "A setting the server cannot use"),
         (status = 503, body = Problem, content_type = "application/problem+json", description = "Not settled inside the write timeout, and the outcome is unknown"),
         (status = 500, body = Problem, content_type = "application/problem+json", description = "Recording the change failed, or reading the credential failed"),
@@ -2377,7 +2380,7 @@ async fn still_carried(
         (status = 415, body = Problem, content_type = "application/problem+json", description = "The content type is not one this route takes. A JSON body needs `application/json`, and a configuration file is sent as text"),
         (status = 401, body = Problem, content_type = "application/problem+json", description = "No credentials, or none this server knows"),
         (status = 403, body = Problem, content_type = "application/problem+json", description = "A role that is not allowed to change the configuration, or a session cookie without its forgery token"),
-        (status = 409, body = Problem, content_type = "application/problem+json", description = "A revision that moved, or a change already refused"),
+        (status = 409, body = Problem, content_type = "application/problem+json", description = "A revision that moved, a change already refused, or a key that names a change of the records of a zone"),
         (status = 422, body = Problem, content_type = "application/problem+json", description = "A setting the server cannot use"),
         (status = 503, body = Problem, content_type = "application/problem+json", description = "Not settled inside the write timeout, and the outcome is unknown"),
         (status = 500, body = Problem, content_type = "application/problem+json", description = "Recording the change failed, or reading the credential failed"),
@@ -2436,7 +2439,7 @@ async fn patch_node(
         (status = 400, body = Problem, content_type = "application/problem+json", description = "A body or a header this cannot read"),
         (status = 401, body = Problem, content_type = "application/problem+json", description = "No credentials, or none this server knows"),
         (status = 403, body = Problem, content_type = "application/problem+json", description = "A role that is not allowed to change the configuration, or a session cookie without its forgery token"),
-        (status = 409, body = Problem, content_type = "application/problem+json", description = "A revision that moved, or a change already refused"),
+        (status = 409, body = Problem, content_type = "application/problem+json", description = "A revision that moved, a change already refused, or a key that names a change of the records of a zone"),
         (status = 422, body = Problem, content_type = "application/problem+json", description = "A file the server cannot use"),
         (status = 503, body = Problem, content_type = "application/problem+json", description = "Not settled inside the write timeout, and the outcome is unknown"),
         (status = 500, body = Problem, content_type = "application/problem+json", description = "Recording the change failed, or reading the credential failed"),
@@ -2490,7 +2493,7 @@ async fn replace_server(
         (status = 400, body = Problem, content_type = "application/problem+json", description = "A body or a header this cannot read"),
         (status = 401, body = Problem, content_type = "application/problem+json", description = "No credentials, or none this server knows"),
         (status = 403, body = Problem, content_type = "application/problem+json", description = "A role that is not allowed to change the configuration, or a session cookie without its forgery token"),
-        (status = 409, body = Problem, content_type = "application/problem+json", description = "A revision that moved, or a change already refused"),
+        (status = 409, body = Problem, content_type = "application/problem+json", description = "A revision that moved, a change already refused, or a key that names a change of the records of a zone"),
         (status = 422, body = Problem, content_type = "application/problem+json", description = "A file the server cannot use"),
         (status = 503, body = Problem, content_type = "application/problem+json", description = "Not settled inside the write timeout, and the outcome is unknown"),
         (status = 500, body = Problem, content_type = "application/problem+json", description = "Recording the change failed, or reading the credential failed"),
@@ -4271,7 +4274,7 @@ pub struct Revision {
     pub command: String,
     /// What the change was, in words.
     pub summary: String,
-    /// Where it came from: `api`, `filesystem`, `cluster` or `dynamic-update`.
+    /// Where it came from: `api`, `filesystem` or `cluster`.
     pub origin: String,
     /// Who or what inside that origin. Absent for an origin with nobody behind it.
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -4311,21 +4314,24 @@ async fn revisions(
     // On a blocking thread, because SQLite is synchronous and a transaction must
     // never span an `await` (`08-state-stores.md`).
     let config = std::sync::Arc::clone(&state.config);
-    let read = tokio::task::spawn_blocking(move || config.audit(0, 200)).await;
+    let read = tokio::task::spawn_blocking(move || config.revisions(200)).await;
 
     match read {
         Ok(Ok(rows)) => {
+            // `revisions` reads the rows with a revision alone, so `filter_map` drops nothing.
             let history: Vec<Revision> = rows
                 .into_iter()
-                .map(|row| Revision {
-                    revision: row.revision,
-                    command: row.id.to_string(),
-                    summary: row.summary,
-                    origin: row.origin.label().to_string(),
-                    actor: row.origin.actor().map(ToString::to_string),
-                    state: row.state.label().to_string(),
-                    problem: row.problem,
-                    at: row.received_at,
+                .filter_map(|row| {
+                    Some(Revision {
+                        revision: row.revision?,
+                        command: row.id.to_string(),
+                        summary: row.summary,
+                        origin: row.origin.label().to_string(),
+                        actor: row.origin.actor().map(ToString::to_string),
+                        state: row.state.label().to_string(),
+                        problem: row.problem,
+                        at: row.received_at,
+                    })
                 })
                 .collect();
             Json(history).into_response()
@@ -4364,7 +4370,7 @@ async fn revisions(
         (status = 200, body = Applied, description = "Applied, with the new revision it became", example = json!({"revision": 5, "command": "api:6c11a254b8879d46b4680d06"})),
         (status = 401, body = Problem, content_type = "application/problem+json", description = "No credentials, or none this server knows"),
         (status = 403, body = Problem, content_type = "application/problem+json", description = "A role that is not allowed to change the configuration, or a session cookie without its forgery token"),
-        (status = 409, body = Problem, content_type = "application/problem+json", description = "A revision that moved, or a change already refused"),
+        (status = 409, body = Problem, content_type = "application/problem+json", description = "A revision that moved, a change already refused, or a key that names a change of the records of a zone"),
         (status = 422, body = Problem, content_type = "application/problem+json", description = "There is no such revision to restore"),
         (status = 503, body = Problem, content_type = "application/problem+json", description = "Not settled inside the write timeout, and the outcome is unknown"),
         (status = 500, body = Problem, content_type = "application/problem+json", description = "Recording the change failed, or reading the credential failed"),
@@ -6298,6 +6304,37 @@ mod tests {
                 .any(|row| row["state"] == "failed" && row["problem"].is_string()),
             "the refusal is not in the history: {body}"
         );
+    }
+
+    /// The history lists the revisions however many changes of records came after them, because
+    /// it takes the rows with a revision before its limit. Review found the route filtering after
+    /// the limit, which a page of changes of records through the API would have emptied.
+    #[tokio::test]
+    async fn the_history_keeps_its_revisions_under_changes_of_records() {
+        let (dir, router, _) = served();
+        call(&router, patch(r#"{"max_retries":3}"#)).await;
+        let ledger = state::ControlStore::open(&dir.path().join("state")).unwrap();
+        let api = tadoru_core::ChangeOrigin::Api {
+            user: "admin".into(),
+        };
+        for at in 0..250 {
+            let id = tadoru_core::CommandId::new(format!("record-{at}")).unwrap();
+            ledger
+                .record_without_revision(&id, &api, "add a record", i64::MAX / 2 + at)
+                .unwrap();
+        }
+        drop(ledger);
+
+        let (status, body) = call(&router, get("/api/revisions")).await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        let history: Vec<serde_json::Value> = serde_json::from_str(&body).unwrap();
+        assert!(
+            history
+                .iter()
+                .any(|row| row["origin"] == "api" && row["state"] == "activated"),
+            "{body}"
+        );
+        assert!(history.iter().all(|row| row["revision"].is_u64()), "{body}");
     }
 
     /// A `PUT` is the file's text, and it replaces the whole file. So what the

@@ -88,6 +88,12 @@ Down-migrations are not written. A database at a version this binary does not
 know is a refusal to start, with a message naming both versions, because running
 an older binary against a newer schema silently misreads columns.
 
+Foreign keys are off while a migration runs, and every key is checked before its
+commit. SQLite cannot change a column in place, so a migration makes the table
+again, and dropping the old table with the keys on deletes the rows of each table
+that cascades from it. Migration 3 of `control.sqlite` is the first to make a
+table again: it lets `revision` be empty, and `journal_places` keeps its rows.
+
 ### No universal storage trait
 
 Three concrete types: `ControlStore`, `AuthStore` and `TelemetryStore`, with
@@ -111,6 +117,12 @@ impl ControlStore {
     /// A repeated identifier writes nothing and returns what happened before.
     pub fn record(&self, id: &CommandId, origin: &ChangeOrigin, summary: &str, now: i64)
         -> Result<Outcome, StoreError>;
+    /// Record a command that makes no revision, such as an RFC 2136 update.
+    /// `Outcome::Recorded(())` where it is new, and what happened before where
+    /// it is not.
+    pub fn record_without_revision(&self, id: &CommandId, origin: &ChangeOrigin,
+                                   summary: &str, now: i64)
+        -> Result<Outcome<()>, StoreError>;
     /// Mark it staged, with what was staged. One call, because a `staged`
     /// row without that is a command a restart cannot finish.
     pub fn stage(&self, id: &CommandId, generation: &[u8]) -> Result<(), StoreError>;
@@ -122,6 +134,8 @@ impl ControlStore {
     /// Everything a restart still has something to do about.
     pub fn unfinished(&self) -> Result<Vec<Recorded>, StoreError>;
     pub fn audit(&self, since: i64, limit: usize) -> Result<Vec<Recorded>, StoreError>;
+    /// Every command that made a revision, newest first.
+    pub fn revisions(&self, limit: usize) -> Result<Vec<Recorded>, StoreError>;
 }
 ```
 
@@ -151,16 +165,39 @@ how the store records a command without knowing what a configuration file is.
 Review found the gap; the first version stored the state alone, which made the
 recovery rule in `04-command-write-path.md` unimplementable.
 
-### Rows are never deleted, which is what keeps revisions unique
+### A command that makes no revision
+
+A change of the records of a zone writes its journal and makes no generation
+(ADR-070), and it makes no revision either (ADR-075). That is an RFC 2136
+update, a change of records through the API, and a challenge record of ACME. Its
+row holds no number, and the revisions count changes of the configuration alone.
+A DHCP server that renews a name every few seconds would otherwise move the
+number by thousands between two edits of a file.
+
+The audit leaves out the rows of RFC 2136 updates, so the renewals do not push
+what an operator did out of a page of it, and it keeps a change of records
+through the API and an ACME record. No route reads the audit
+yet. A later task of `09-authoritative-zones/05-dynamic-updates.md` gives each
+update a row in the query log. The last failure reads the rows with a revision,
+because `/health` reports a refused change of the configuration. Each of the two
+queries reads a partial index, so the rows of updates cost them nothing.
+`GET /api/revisions` reads `revisions`, which takes the rows with a revision
+before its limit, from the index that `UNIQUE` gives the column. A
+configuration command whose identifier names a row without a revision is
+refused, whatever the state of that row.
+
+### Rows with a revision are never deleted, which is what keeps revisions unique
 
 A revision is the highest one in the table plus one. That is safe while rows
 stay: a command discarded at `received` keeps its row, marked `failed`, and its
-number is spent rather than freed.
+number is spent rather than freed. The rows of RFC 2136 updates hold no revision,
+and a task of `09-authoritative-zones/05-dynamic-updates.md` deletes them once
+the journal no longer holds their transactions.
 
-Deleting rows would break it, and there is no reason to. The audit trail is the
-point of this table, and a discarded command is exactly the kind of thing an
-operator asks about. Pruning it later needs an allocation counter that does not
-depend on what is still there.
+Deleting a row with a revision would break it, and there is no reason to. The
+audit trail is the point of this table, and a discarded command is exactly the
+kind of thing an operator asks about. Pruning those rows later needs an
+allocation counter that does not depend on what is still there.
 
 ### Text from a submitter is bounded
 
