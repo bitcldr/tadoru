@@ -602,6 +602,28 @@ impl Generations {
         }
     }
 
+    /// Whether an entry named like a revision is in the store, its kind aside. A store that cannot
+    /// be listed is an error, not an empty store, whatever the cause: a listing that fails, a link
+    /// to nothing, or a store that is not there. `prepare` makes the store when the owner opens
+    /// it, so a store that is not there after that is a loss. The start and the recovery read a
+    /// missing pointer as a first boot only where this is `false`, and `revisions` takes a failed
+    /// listing as no revision. Review found a link to nothing above the store read as no store.
+    pub fn holds_revision(&self) -> Result<bool, ConfigError> {
+        let entries = std::fs::read_dir(&self.root)
+            .map_err(|error| ConfigError::unreadable(&self.root, &error))?;
+        for entry in entries {
+            let entry = entry.map_err(|error| ConfigError::unreadable(&self.root, &error))?;
+            if entry
+                .file_name()
+                .to_str()
+                .is_some_and(|name| name.parse::<u64>().is_ok())
+            {
+                return Ok(true);
+            }
+        }
+        Ok(false)
+    }
+
     /// Every revision on disk, smallest first.
     pub fn revisions(&self) -> Vec<u64> {
         let Ok(entries) = std::fs::read_dir(&self.root) else {
@@ -1095,6 +1117,33 @@ fn sync_directory(parent: &Path) {
 #[allow(clippy::unwrap_used, clippy::expect_used)]
 mod tests {
     use super::*;
+
+    /// Only a store listed whole is empty. An entry named like a revision, of any kind, counts.
+    /// A store that is not there, a link to nothing, and a store that cannot be listed are errors.
+    #[test]
+    fn holds_revision_takes_only_a_store_listed_whole_as_empty() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = dir.path().join(DIRECTORY);
+        let generations = Generations::new(dir.path());
+        assert!(generations.holds_revision().is_err());
+        std::fs::create_dir_all(&store).unwrap();
+        assert!(!generations.holds_revision().unwrap());
+        std::fs::write(store.join("5"), b"").unwrap();
+        assert!(generations.holds_revision().unwrap());
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt as _;
+            std::fs::set_permissions(&store, std::fs::Permissions::from_mode(0o300)).unwrap();
+            // Running as root lists it anyway, and then this case proves nothing.
+            if std::fs::read_dir(&store).is_err() {
+                assert!(generations.holds_revision().is_err());
+            }
+            std::fs::set_permissions(&store, std::fs::Permissions::from_mode(0o755)).unwrap();
+            std::fs::remove_dir_all(&store).unwrap();
+            std::os::unix::fs::symlink(dir.path().join("nowhere"), &store).unwrap();
+            assert!(generations.holds_revision().is_err());
+        }
+    }
 
     /// A generation with the marks of its journals reads back with them, and one written before
     /// journals existed reads with none.
