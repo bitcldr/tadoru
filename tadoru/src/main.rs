@@ -665,8 +665,10 @@ fn start(args: &Args) -> Result<(), Box<dyn std::error::Error>> {
     });
 
     // Finish what the last run left half done, before anything else writes.
-    // A command left staged is activated, which is safe to repeat, and one left
-    // recorded and never staged is written off.
+    // A command left staged is activated, which is safe to repeat. A change of
+    // records whose transaction is in a journal is finished, one whose
+    // journals or marks could not all be read waits, and any other command left recorded and never
+    // staged is written off.
     //
     // It runs before anything else touches the state root, so the pointer is
     // settled before anything reads it.
@@ -685,22 +687,13 @@ fn start(args: &Args) -> Result<(), Box<dyn std::error::Error>> {
     // Only when there is no configuration yet. Afterwards the generation is
     // what the configuration is, and a missing file is somebody's deletion.
     if manager.generations().current()?.is_none() {
-        // No pointer with generations on disk is damage, not a first boot. Treating it
-        // as one writes the defaults and adopts them as a new revision, which leaves
+        // No pointer, where the store holds an entry named like a revision or cannot be
+        // listed, is damage or not known to be a first boot. Treating it as one writes
+        // the defaults and adopts them as a new revision, which leaves
         // the history that is still there with nothing pointing into it. The pointer is
         // the one authoritative marker (ADR-022 rule 1), so losing it is a restore or a
         // deliberate fresh start and not something to guess past. Found by review.
-        let staged = manager.generations().revisions();
-        if let Some(newest) = staged.last() {
-            return Err(format!(
-                "{} names no active revision, and this state root holds generations up \
-                 to revision {newest}. A pointer that is gone is damage rather than a \
-                 first boot, so nothing here is adopted. Restore from a backup, or move \
-                 the state root aside to start fresh",
-                roots.state.path.join("generations/current").display(),
-            )
-            .into());
-        }
+        refuse_a_lost_pointer(manager.generations(), &roots.state.path)?;
         let prepared = config::write_missing_defaults(&roots)?;
         if prepared.was_first_boot() {
             tracing::info!(
@@ -716,6 +709,9 @@ fn start(args: &Args) -> Result<(), Box<dyn std::error::Error>> {
             finished = recovered.finished.len(),
             discarded = recovered.discarded.len(),
             unfinishable = recovered.unfinishable.len(),
+            superseded = recovered.superseded.len(),
+            journaled = recovered.journaled.len(),
+            waiting = recovered.waiting.len(),
             "recovered commands the last run did not finish"
         );
     }
@@ -2129,10 +2125,80 @@ fn install_metrics(address: SocketAddr) -> Result<(), Box<dyn std::error::Error>
     Ok(())
 }
 
+/// Refuse a start with no pointer where the store of the generations is not known to be empty.
+///
+/// No pointer, where the store holds an entry named like a revision, is damage, not a first boot. A
+/// store that cannot be listed is not known to be empty either: an adopt over it hides the marks
+/// that keep an unfinished update waiting, and the next recovery discards the update. Found by
+/// review.
+fn refuse_a_lost_pointer(
+    generations: &config::Generations,
+    state_root: &std::path::Path,
+) -> Result<(), String> {
+    let pointer = state_root.join("generations").join("current");
+    let store = state_root.join("generations");
+    match generations.holds_revision() {
+        Ok(false) => Ok(()),
+        Ok(true) => Err(match generations.revisions().last() {
+            Some(newest) => format!(
+                "{} names no active revision, and this state root holds generations up to \
+                     revision {newest}. A pointer that is gone is damage rather than a first boot, \
+                     so nothing here is adopted. Restore from a backup, or move the state root \
+                     aside to start fresh",
+                pointer.display(),
+            ),
+            None => format!(
+                "{} names no active revision, and {} holds an entry named like a revision but \
+                     no directory of a revision, so nothing here is adopted. Look at that entry, \
+                     and remove it if it is not a revision, then start again",
+                pointer.display(),
+                store.display(),
+            ),
+        }),
+        Err(error) => Err(format!(
+            "{} names no active revision, and the store of the generations cannot be listed \
+             ({error}), so the server cannot tell a lost pointer from a first boot. Make sure that \
+             the directory is there and that the server can read it, and look at the disk or the \
+             mount that holds it, then start again",
+            pointer.display(),
+        )),
+    }
+}
+
 #[cfg(test)]
 #[allow(clippy::unwrap_used, clippy::expect_used)]
 mod tests {
     use super::*;
+
+    /// With no pointer, only a store listed whole and empty is a first boot. A revision, an entry
+    /// named like one, and a store that cannot be listed each stop the start with their own
+    /// message.
+    #[test]
+    fn a_start_with_no_pointer_refuses_a_store_not_known_to_be_empty() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = dir.path().join("generations");
+        let generations = config::Generations::new(dir.path());
+        let refused = |generations: &config::Generations| {
+            refuse_a_lost_pointer(generations, dir.path()).unwrap_err()
+        };
+        assert!(refused(&generations).contains("cannot be listed"));
+        std::fs::create_dir_all(&store).unwrap();
+        refuse_a_lost_pointer(&generations, dir.path()).unwrap();
+        std::fs::write(store.join("5"), b"").unwrap();
+        assert!(refused(&generations).contains("an entry named like a revision"));
+        std::fs::create_dir(store.join("1")).unwrap();
+        assert!(refused(&generations).contains("generations up to revision 1"));
+        #[cfg(unix)]
+        {
+            std::fs::remove_dir_all(&store).unwrap();
+            std::os::unix::fs::symlink(dir.path().join("nowhere"), &store).unwrap();
+            let message = refused(&generations);
+            assert!(
+                message.contains("cannot be listed")
+                    && message.contains("names no active revision")
+            );
+        }
+    }
 
     /// The two node-local refusals, which are what the preflight adds to a validated generation.
     ///
