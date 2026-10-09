@@ -110,12 +110,26 @@ pub enum UpdateError {
     /// The zone after the update breaks a rule of the zone, so the update is refused whole.
     #[error("the update leaves a zone that breaks a rule: {0}")]
     Broken(ZoneError),
+    /// The [`Change`] of the update does not replay onto the zone before it, which is a defect of
+    /// this build. The update fails with it and nothing is journaled, because the start could not
+    /// replay the `Change`. It catches a `Change` that names a record the zone does not hold, or
+    /// holds already. A `Change` that misses an edit of an owner would still replay; the working
+    /// sets of an update edit an owner only through `Working::owner_mut`, which keeps that from
+    /// happening, and the tests and the fuzz target `zone_update` hold it.
+    #[error(
+        "the change of the update does not replay onto the zone at the {rtype} record of {name}, \
+         which is a defect of this server"
+    )]
+    Unreplayable {
+        name: Name<'static>,
+        rtype: RecordType,
+    },
 }
 
 impl UpdateError {
     /// The response code of the answer (RFC 2136 section 2.2). Another zone, a built-in zone, too
     /// many records, a type that a signer makes and a zone that breaks a rule are REFUSED, the code of
-    /// this server's own rules.
+    /// this server's own rules. A change that does not replay, a defect of this build, is SERVFAIL.
     pub fn rcode(&self) -> Rcode {
         match self {
             Self::NotZone { .. } => Rcode::NOTZONE,
@@ -128,6 +142,7 @@ impl UpdateError {
             | Self::TooManyRecords { .. }
             | Self::SignedType { .. }
             | Self::Broken(_) => Rcode::REFUSED,
+            Self::Unreplayable { .. } => Rcode::SERVFAIL,
         }
     }
 }
@@ -150,7 +165,8 @@ impl Zone {
     /// `scheme` at `now` (RFC 2136 section 3.6), and the change carries the SOA before and after. An
     /// update that sets a serial of its own keeps it, and one that changes nothing keeps the serial.
     /// "Changes" reads [`Change`] rather than compares zones: a deletion of a set and its records
-    /// added again in another order is no change, though the zone after holds the new order.
+    /// added again in another order is no change. The zone after is the `Change` replayed onto the
+    /// zone before, so an empty `Change` gives the zone before, order included.
     pub fn update(
         &self,
         update: &Update<'_>,
@@ -211,7 +227,34 @@ impl Zone {
         working.move_serial(&self.apex, scheme, now);
 
         let change = working.change();
-        let after = working.into_records();
+        // The zone after is the zone before with the `Change` replayed, so a replay of the journal
+        // gives the same zone, set by set in order. A record that the update deleted and added back
+        // unchanged is in no `Change`, and it keeps its place, and an empty `Change` gives the zone
+        // before, order included. Review found the replay of such a change giving another order.
+        // Only the owners that a change of the update section reached are put back and replayed, so
+        // a large zone is not copied twice. The `Change` is the difference of each of those owners
+        // before and after, so it fits. Where it does not, the update fails with `Unreplayable` and
+        // nothing is journaled, because the start could not replay it.
+        let mut replaying = working.into_replaying();
+        for record in &change.removed {
+            if !replaying.remove_as_written(record) {
+                return Err(unreplayable(record));
+            }
+        }
+        for record in &change.added {
+            if !replaying.insert_new(record.clone()) {
+                return Err(unreplayable(record));
+            }
+        }
+        let records = replaying.into_records();
+        let zone = self.with_records(records).map_err(UpdateError::Broken)?;
+        Ok(Applied { zone, change })
+    }
+
+    /// This zone with `records` in place of its own: the same id, apex, ANAME sets, warnings about
+    /// its files and policy, and the checks of a zone. An update and a replay of the journal both
+    /// change records and nothing else.
+    pub(crate) fn with_records(&self, records: Vec<Record<'static>>) -> Result<Zone, ZoneError> {
         let anames: Vec<Aname> = self
             .anames
             .values()
@@ -223,9 +266,8 @@ impl Zone {
                 })
             })
             .collect();
-        let mut zone = Self::compile(self.id.clone(), self.apex.clone(), after, anames)
-            .map_err(UpdateError::Broken)?;
-        // A warning about the files of the zone stays: the update changes records, not files.
+        let mut zone = Self::compile(self.id.clone(), self.apex.clone(), records, anames)?;
+        // A warning about the files of the zone stays: the change is of records, not files.
         // `compile` makes the warnings about records again. Review found the others dropped.
         let about_files = self
             .warnings
@@ -233,9 +275,9 @@ impl Zone {
             .filter(|warning| matches!(warning, ZoneWarning::Unread { .. }))
             .cloned();
         zone.warnings.extend(about_files);
-        zone.check_targets().map_err(UpdateError::Broken)?;
+        zone.check_targets()?;
         zone.policy = self.policy.clone();
-        Ok(Applied { zone, change })
+        Ok(zone)
     }
 
     /// `name`, when it is at or below the apex, or NOTZONE.
@@ -333,9 +375,13 @@ struct Working {
     /// it replaces, or two adds in one update carry the serial past half the space and behind where
     /// it started (RFC 1982 section 3.2). Review found it.
     serial: u32,
-    /// The records of each owner that a change named, as they were before its first change. The
-    /// change for the journal compares these owners alone. Review found the whole zone written out
-    /// four times for one add.
+    /// The records of each owner that a change of the update section reached through
+    /// [`Working::owner_mut`], as they were before the first change that reached it, in the order
+    /// of the zone. An owner can be here and not change. The `Change` compares these owners alone,
+    /// and the zone after the update is these owners with the `Change` replayed
+    /// ([`Working::into_replaying`]). Every change of the update section that changes the records
+    /// of an owner goes through `owner_mut`, which keeps them first, so none can miss it. Review
+    /// found the whole zone written out four times for one add.
     before: BTreeMap<Vec<u8>, Vec<Record<'static>>>,
 }
 
@@ -446,31 +492,22 @@ impl Set {
 }
 
 impl Working {
-    /// The working sets of `records`. The records of one owner and type keep the order they come in,
-    /// which is the order of the set in the zone: [`Zone::holds`] gives each set from one list.
+    /// The working sets of `records` ([`sets_of`]).
     fn of<'z>(
         records: impl Iterator<Item = &'z Record<'static>>,
         anames: HashSet<Vec<u8>>,
         serial: u32,
     ) -> Self {
-        let mut owners: BTreeMap<Vec<u8>, BTreeMap<u16, Set>> = BTreeMap::new();
-        for record in records {
-            owners
-                .entry(key_of(&record.name))
-                .or_default()
-                .entry(record.record_type().value())
-                .or_default()
-                .insert(record.clone());
-        }
         Self {
-            owners,
+            owners: sets_of(records),
             anames,
             serial,
             before: BTreeMap::new(),
         }
     }
 
-    /// Keep the records of the owner of `name` as they are, the first time a change names it.
+    /// Keep the records of the owner of `name` as they are, before the first change that reaches
+    /// it.
     fn touch(&mut self, name: &Name<'_>) {
         let key = key_of(name);
         if self.before.contains_key(&key) {
@@ -547,33 +584,32 @@ impl Working {
         })
     }
 
+    /// The sets of the owner of `name`, for a change of the update section. It keeps the records of
+    /// the owner before its first change ([`Working::touch`]), so the `Change` and the zone after
+    /// both see every change. Every change of the update section that changes the records of an
+    /// owner goes through here.
+    fn owner_mut(&mut self, name: &Name<'_>) -> &mut BTreeMap<u16, Set> {
+        self.touch(name);
+        self.owners.entry(key_of(name)).or_default()
+    }
+
+    /// One set of the owner of `name`, for a change of the update section, through
+    /// [`Working::owner_mut`].
     fn set_mut(&mut self, name: &Name<'_>, rtype: RecordType) -> &mut Set {
-        self.owners
-            .entry(key_of(name))
-            .or_default()
-            .entry(rtype.value())
-            .or_default()
+        self.owner_mut(name).entry(rtype.value()).or_default()
     }
 
     /// One change of the update section (RFC 2136 section 3.4.2), which can be one the RFC ignores.
     fn apply(&mut self, change: &UpdateRecord<'_>, apex: &Name<'static>) {
-        let name = match change {
-            UpdateRecord::Add(record) | UpdateRecord::DeleteRecord(record) => &record.name,
-            UpdateRecord::DeleteName(name) | UpdateRecord::DeleteSet { name, .. } => name,
-        };
-        self.touch(name);
         match change {
             UpdateRecord::Add(record) => self.add(record.clone().into_owned(), apex),
             UpdateRecord::DeleteName(name) => {
                 let at_apex = name == apex;
-                if let Some(sets) = self.owners.get_mut(&key_of(name)) {
-                    // The apex keeps its SOA and its NS set (sections 3.4.2.3 and 3.4.2.4).
-                    sets.retain(|rtype, _| {
-                        at_apex
-                            && (*rtype == RecordType::SOA.value()
-                                || *rtype == RecordType::NS.value())
-                    });
-                }
+                // The apex keeps its SOA and its NS set (sections 3.4.2.3 and 3.4.2.4).
+                self.owner_mut(name).retain(|rtype, _| {
+                    at_apex
+                        && (*rtype == RecordType::SOA.value() || *rtype == RecordType::NS.value())
+                });
             }
             UpdateRecord::DeleteSet { name, rtype } => {
                 let kept = *rtype == RecordType::SOA || (name == apex && *rtype == RecordType::NS);
@@ -604,12 +640,8 @@ impl Working {
         if !self.changed() {
             return;
         }
-        self.touch(apex);
-        let Some(set) = self
-            .owners
-            .get_mut(&key_of(apex))
-            .and_then(|sets| sets.get_mut(&RecordType::SOA.value()))
-        else {
+        let serial = self.serial;
+        let Some(set) = self.owner_mut(apex).get_mut(&RecordType::SOA.value()) else {
             return;
         };
         let Some(mut soa) = set.current().next() else {
@@ -618,10 +650,10 @@ impl Working {
         let RData::Soa(fields) = &mut soa.rdata else {
             return;
         };
-        if fields.serial != self.serial {
+        if fields.serial != serial {
             return;
         }
-        fields.serial = scheme.next(self.serial, now);
+        fields.serial = scheme.next(serial, now);
         set.clear();
         set.insert(soa);
     }
@@ -677,13 +709,128 @@ impl Working {
         set.insert(record);
     }
 
-    fn into_records(self) -> Vec<Record<'static>> {
+    /// The records of each owner that a change of the update section reached, put back as they were
+    /// before the update, as sets for a replay of the `Change`. Every change of the update section
+    /// that changes the records of an owner goes through [`Working::owner_mut`], which keeps them
+    /// before the first change, in the order of the zone, so an owner that is not put back is the
+    /// same here as in the zone. Those records are the zone's own: a set takes a lifetime of its
+    /// own only from an add, after its owner is kept. The `Working` is given up to make it.
+    fn into_replaying(self) -> Replaying {
+        let mut owners = self.owners;
+        for (key, records) in self.before {
+            let mut sets: BTreeMap<u16, Set> = BTreeMap::new();
+            for record in records {
+                sets.entry(record.record_type().value())
+                    .or_default()
+                    .insert(record);
+            }
+            owners.insert(key, sets);
+        }
+        Replaying { owners }
+    }
+}
+
+/// The sets of a zone while removed and added records are replayed onto them: a transaction of the
+/// journal ([`Zone::replay`]), or the [`Change`] of an update that [`Zone::update`] builds the zone
+/// after from. It changes an owner without keeping the owner first, so it is a type of its own, and
+/// the changes of the update section cannot go through it: a `Working` that is still in use changes
+/// its owners only through [`Working::owner_mut`].
+pub(crate) struct Replaying {
+    owners: BTreeMap<Vec<u8>, BTreeMap<u16, Set>>,
+}
+
+impl Replaying {
+    /// The sets of the records of `zone`, for a replay of its journal.
+    pub(crate) fn of_zone(zone: &Zone) -> Self {
+        Self {
+            owners: sets_of(zone.holds()),
+        }
+    }
+
+    /// Remove `record` where the zone holds it as written: its owner in its case, its type, its
+    /// data and its lifetime, as [`Change`] counts a record. Whether it was held.
+    pub(crate) fn remove_as_written(&mut self, record: &Record<'static>) -> bool {
+        let data = data_of(record);
+        let Some(set) = self
+            .owners
+            .get_mut(&key_of(&record.name))
+            .and_then(|sets| sets.get_mut(&record.record_type().value()))
+        else {
+            return false;
+        };
+        let held = set
+            .index
+            .get(&data)
+            .and_then(|at| set.records[*at].as_ref())
+            .is_some_and(|held| identity(held) == identity(record));
+        if held {
+            set.remove(&data);
+        }
+        held
+    }
+
+    /// Add `record` where the zone holds no record of its owner, type and data. Whether it was
+    /// added.
+    pub(crate) fn insert_new(&mut self, record: Record<'static>) -> bool {
+        let set = self
+            .owners
+            .entry(key_of(&record.name))
+            .or_default()
+            .entry(record.record_type().value())
+            .or_default();
+        if set.index.contains_key(&data_of(&record)) {
+            return false;
+        }
+        set.insert(record);
+        true
+    }
+
+    /// The records after the replay: owner by owner, type by type, each set in its order.
+    pub(crate) fn into_records(self) -> Vec<Record<'static>> {
         self.owners
             .into_values()
             .flat_map(BTreeMap::into_values)
             .flat_map(Set::into_records)
             .collect()
     }
+}
+
+/// The `Unreplayable` failure of an update whose `Change` does not replay at `record`.
+fn unreplayable(record: &Record<'static>) -> UpdateError {
+    UpdateError::Unreplayable {
+        name: record.name.clone(),
+        rtype: record.record_type(),
+    }
+}
+
+/// The sets of `records`, owner by owner and type by type. The records of one owner and type keep
+/// the order they come in, which is the order of the set in the zone: [`Zone::holds`] gives each
+/// set from one list.
+fn sets_of<'z>(
+    records: impl Iterator<Item = &'z Record<'static>>,
+) -> BTreeMap<Vec<u8>, BTreeMap<u16, Set>> {
+    let mut owners: BTreeMap<Vec<u8>, BTreeMap<u16, Set>> = BTreeMap::new();
+    for record in records {
+        owners
+            .entry(key_of(&record.name))
+            .or_default()
+            .entry(record.record_type().value())
+            .or_default()
+            .insert(record.clone());
+    }
+    owners
+}
+
+/// A record as [`Change`] counts it: its owner as written, its type, its data and its lifetime.
+fn identity(record: &Record<'_>) -> (Vec<u8>, u16, Vec<u8>, u32) {
+    let mut data = Vec::new();
+    record.rdata.write(&mut data);
+    (
+        record.name.wire().to_vec(),
+        record.record_type().value(),
+        data,
+        record.ttl.seconds(),
+    )
 }
 
 /// The address and protocol of a WKS record, the first five octets of its data, or `None` for a
@@ -717,16 +864,6 @@ fn difference(
     before: &[Record<'static>],
     after: &[Record<'static>],
 ) -> (Vec<Record<'static>>, Vec<Record<'static>>) {
-    let identity = |record: &Record<'_>| {
-        let mut data = Vec::new();
-        record.rdata.write(&mut data);
-        (
-            record.name.wire().to_vec(),
-            record.record_type().value(),
-            data,
-            record.ttl.seconds(),
-        )
-    };
     let mut left: HashMap<_, Vec<usize>> = HashMap::new();
     for (at, record) in before.iter().enumerate() {
         left.entry(identity(record)).or_default().push(at);
@@ -849,6 +986,398 @@ a.b.deep A     192.0.2.60
     /// 2026-10-07 12:00:00 UTC, the time of every update of these tests.
     fn now() -> SystemTime {
         SystemTime::UNIX_EPOCH + std::time::Duration::from_secs(1_791_374_400)
+    }
+
+    /// The transaction of the journal that holds `applied`, made from `before`.
+    fn transaction_of(before: &Zone, applied: &Applied) -> crate::journal::Transaction {
+        use crate::journal::{Added, Addition, Kind, Removal, Removed, Transaction};
+        Transaction {
+            kind: Kind::Change,
+            sequence: 1,
+            serial_before: before.soa().serial,
+            serial_after: applied.zone.soa().serial,
+            time: 1,
+            command: [0; 16],
+            removed: applied
+                .change
+                .removed
+                .iter()
+                .map(|record| Removed {
+                    record: record.clone(),
+                    how: Removal::Deleted,
+                })
+                .collect(),
+            added: applied
+                .change
+                .added
+                .iter()
+                .map(|record| Added {
+                    record: record.clone(),
+                    refreshed: None,
+                    how: Addition::New,
+                })
+                .collect(),
+        }
+    }
+
+    /// A record exactly as written: its owner in its case, its class, its type, its lifetime and
+    /// its data, as bytes. `Record` compares names without case, so it cannot hold a replay to the
+    /// case.
+    type Exact = (Vec<u8>, u16, u16, u32, Vec<u8>);
+
+    fn exact(record: &Record<'_>) -> Exact {
+        let mut data = Vec::new();
+        record.rdata.write(&mut data);
+        (
+            record.name.wire().to_vec(),
+            record.class.value(),
+            record.record_type().value(),
+            record.ttl.seconds(),
+            data,
+        )
+    }
+
+    /// Each set of a zone in its order, each record exactly as written. `holds` gives the names in
+    /// an order of its own.
+    fn sets(zone: &Zone) -> BTreeMap<(Vec<u8>, u16), Vec<Exact>> {
+        let mut sets: BTreeMap<_, Vec<_>> = BTreeMap::new();
+        for record in zone.holds() {
+            let key = (key_of(&record.name), record.record_type().value());
+            sets.entry(key).or_default().push(exact(record));
+        }
+        sets
+    }
+
+    /// The change of an update, replayed onto the zone before it, gives the zone after it: each set
+    /// with the same records, exactly as written, in the same order.
+    #[test]
+    fn a_replay_of_the_change_gives_the_zone_after() {
+        let ns = |target: &str| RData::Ns(at(target));
+        let cases: Vec<(&str, Vec<Vec<u8>>)> = vec![
+            ("a new name", vec![data("printer", Class::IN, 300, a(40))]),
+            (
+                "a record added to a set",
+                vec![data("nas", Class::IN, 300, a(11))],
+            ),
+            (
+                "a set with a new lifetime",
+                vec![data("nas", Class::IN, 600, a(12))],
+            ),
+            ("a record deleted", vec![data("ns2", Class::NONE, 0, a(2))]),
+            (
+                "a set deleted",
+                vec![bare("nas", RecordType::TXT, Class::ANY)],
+            ),
+            (
+                "a name deleted",
+                vec![bare("a.b.deep", RecordType::ANY, Class::ANY)],
+            ),
+            (
+                "a record in another case",
+                vec![
+                    data("nas", Class::NONE, 0, a(10)),
+                    data("NAS", Class::IN, 300, a(10)),
+                ],
+            ),
+            (
+                "an alias replaced",
+                vec![
+                    bare("files", RecordType::CNAME, Class::ANY),
+                    data("files", Class::IN, 300, RData::Cname(at("ns"))),
+                ],
+            ),
+            (
+                "a SOA of its own",
+                vec![data("@", Class::IN, 300, soa_of(40))],
+            ),
+            (
+                "two names",
+                vec![
+                    data("one", Class::IN, 300, a(41)),
+                    data("two", Class::IN, 300, a(42)),
+                ],
+            ),
+            // The record deleted and added back unchanged is in no change, and it keeps its place
+            // in the zone after the update too. Review found it moved to the end of its set.
+            (
+                "a record deleted and added back",
+                vec![
+                    data("@", Class::NONE, 0, ns("ns")),
+                    data("@", Class::IN, 300, ns("ns3")),
+                    data("@", Class::IN, 300, ns("ns")),
+                ],
+            ),
+        ];
+        for (what, updates) in cases {
+            let before = zone();
+            let applied = apply(&[], &updates).unwrap();
+            assert!(!applied.change.is_empty(), "{what}: a change");
+            let replayed = before.replay(&transaction_of(&before, &applied)).unwrap();
+            assert_eq!(sets(&replayed), sets(&applied.zone), "{what}");
+            assert_eq!(
+                exact(&replayed.negative_soa()),
+                exact(&applied.zone.negative_soa()),
+                "{what}"
+            );
+        }
+        // The case of a name is kept: `NAS` after the update, and after the replay.
+        let applied = apply(
+            &[],
+            &[
+                data("nas", Class::NONE, 0, a(10)),
+                data("NAS", Class::IN, 300, a(10)),
+            ],
+        )
+        .unwrap();
+        let owner = |zone: &Zone| {
+            zone.holds()
+                .find(|record| record.rdata == a(10))
+                .map(|record| record.name.wire().to_vec())
+        };
+        let replayed = zone().replay(&transaction_of(&zone(), &applied)).unwrap();
+        assert_eq!(owner(&replayed), Some(at("NAS").wire().to_vec()));
+        // The apex NS set keeps `ns` before `ns2`, and adds `ns3` after them.
+        let applied = apply(
+            &[],
+            &[
+                data("@", Class::NONE, 0, ns("ns")),
+                data("@", Class::IN, 300, ns("ns3")),
+                data("@", Class::IN, 300, ns("ns")),
+            ],
+        )
+        .unwrap();
+        assert_eq!(
+            set(&applied.zone, "@", RecordType::NS),
+            vec![
+                Record::new(at("@"), Class::IN, Ttl::new(300).unwrap(), ns("ns")),
+                Record::new(at("@"), Class::IN, Ttl::new(300).unwrap(), ns("ns2")),
+                Record::new(at("@"), Class::IN, Ttl::new(300).unwrap(), ns("ns3")),
+            ]
+        );
+    }
+
+    /// A change that does not replay is a defect of this build, answered SERVFAIL, apart from the
+    /// refusals of this server's own rules.
+    #[test]
+    fn a_change_that_does_not_replay_is_servfail() {
+        let unreplayable = UpdateError::Unreplayable {
+            name: at("nas"),
+            rtype: RecordType::A,
+        };
+        assert_eq!(unreplayable.rcode(), Rcode::SERVFAIL);
+        assert_eq!(
+            UpdateError::TooManyRecords {
+                records: 1_001,
+                limit: 1_000
+            }
+            .rcode(),
+            Rcode::REFUSED
+        );
+    }
+
+    /// An update whose change is empty gives the zone before, order included: a set deleted and
+    /// added again in another order keeps its order and its serial.
+    #[test]
+    fn an_empty_change_keeps_the_order_of_the_zone() {
+        let text = format!("{ZONE}multi A 192.0.2.20\nmulti A 192.0.2.21\n");
+        let before =
+            Zone::read(ZoneId::new("home-arpa").unwrap(), name("home.arpa"), &text).unwrap();
+        let bytes = message(
+            &[],
+            &[
+                bare("multi", RecordType::A, Class::ANY),
+                data("multi", Class::IN, 300, a(21)),
+                data("multi", Class::IN, 300, a(20)),
+            ],
+        );
+        let update = Update::parse(&bytes).unwrap();
+        let applied = before
+            .update(&update, SerialScheme::Increment, now())
+            .unwrap();
+        assert!(applied.change.is_empty());
+        assert_eq!(applied.zone.soa().serial, before.soa().serial);
+        let multi = |last: u8| Record::new(at("multi"), Class::IN, Ttl::new(300).unwrap(), a(last));
+        assert_eq!(
+            set(&applied.zone, "multi", RecordType::A),
+            vec![multi(20), multi(21)]
+        );
+    }
+
+    /// A transaction that does not fit the zone gives no zone, with the reason.
+    #[test]
+    fn a_transaction_that_does_not_fit_is_refused() {
+        use crate::ReplayError;
+        use crate::journal::{Added, Addition, Kind, Removal, Removed, Transaction};
+        use std::num::NonZeroU64;
+        let before = zone();
+        let applied = apply(&[], &[data("nas", Class::NONE, 0, a(10))]).unwrap();
+        let good = transaction_of(&before, &applied);
+        let refused = |change: &dyn Fn(&mut Transaction)| {
+            let mut transaction = good.clone();
+            change(&mut transaction);
+            before.replay(&transaction).unwrap_err()
+        };
+        let nas_a = |t: &mut Transaction| -> usize {
+            t.removed
+                .iter()
+                .position(|r| r.record.record_type() == RecordType::A)
+                .unwrap()
+        };
+        let added = |record: Record<'static>| Added {
+            record,
+            refreshed: None,
+            how: Addition::New,
+        };
+        assert_eq!(
+            refused(&|t| {
+                t.serial_before += 1;
+                t.serial_after += 1;
+            }),
+            ReplayError::SerialBefore {
+                sequence: 1,
+                transaction: 2,
+                zone: 1
+            }
+        );
+        assert!(matches!(
+            refused(&|t| t.serial_after += 1),
+            ReplayError::SerialAfter { .. }
+        ));
+        // A change that leaves the serial where it was, or moves it back.
+        assert!(matches!(
+            refused(&|t| t.serial_after = t.serial_before),
+            ReplayError::SerialNotAhead { .. }
+        ));
+        assert!(matches!(
+            refused(&|t| t.serial_after = t.serial_before.wrapping_sub(1)),
+            ReplayError::SerialNotAhead { .. }
+        ));
+        assert_eq!(
+            refused(&|t| t.kind = Kind::Freeze),
+            ReplayError::Kind {
+                sequence: 1,
+                kind: Kind::Freeze
+            }
+        );
+        assert!(
+            refused(&|t| t.kind = Kind::Thaw)
+                .to_string()
+                .contains("is a thaw")
+        );
+        assert!(matches!(
+            refused(&|t| t.removed[0].how = Removal::TurnedOff),
+            ReplayError::TurnedOffOrOn { .. }
+        ));
+        assert!(matches!(
+            refused(&|t| t.added[0].how = Addition::AddedOff),
+            ReplayError::TurnedOffOrOn { .. }
+        ));
+        assert_eq!(
+            refused(&|t| t.added[0].refreshed = NonZeroU64::new(17)),
+            ReplayError::Refreshed { sequence: 1 }
+        );
+        // A removed record of another lifetime, or in another case, is not the record the zone
+        // holds as written. Each refusal names the record that failed.
+        let not_held = ReplayError::NotHeld {
+            sequence: 1,
+            name: at("nas"),
+            rtype: RecordType::A,
+        };
+        assert_eq!(
+            refused(&|t| {
+                let at_a = nas_a(t);
+                t.removed[at_a].record.ttl = Ttl::new(301).unwrap();
+            }),
+            not_held
+        );
+        // `Name` compares without case, so the owner is checked as bytes.
+        let ReplayError::NotHeld { name: named, .. } = refused(&|t| {
+            let at_a = nas_a(t);
+            t.removed[at_a].record.name = name("NAS.home.arpa");
+        }) else {
+            panic!("a record in another case is not held as written");
+        };
+        assert_eq!(named.wire(), name("NAS.home.arpa").wire());
+        // Every record is of class IN.
+        assert!(matches!(
+            refused(&|t| {
+                let at_a = nas_a(t);
+                t.removed[at_a].record.class = Class::CH;
+            }),
+            ReplayError::Class {
+                class: Class::CH,
+                ..
+            }
+        ));
+        assert!(matches!(
+            refused(&|t| t.added.push(added(Record::new(
+                at("chaos"),
+                Class::CH,
+                Ttl::new(300).unwrap(),
+                a(9)
+            )))),
+            ReplayError::Class { .. }
+        ));
+        // A type that a zone does not hold: a meta type, and a type that a signer makes.
+        let meta = RData::Unknown(
+            dns_proto::UnknownRdata::new(RecordType::new(200), &[1, 0])
+                .unwrap()
+                .into_owned(),
+        );
+        let signed = RData::Nsec3Param(
+            dns_proto::Nsec3Param::new(dns_proto::Nsec3Hash::SHA1, 0, 0, Vec::new()).unwrap(),
+        );
+        for rdata in [meta, signed] {
+            let record = Record::new(at("x"), Class::IN, Ttl::new(300).unwrap(), rdata);
+            assert_eq!(
+                refused(&|t| t.added.push(added(record.clone()))),
+                ReplayError::NotZoneData {
+                    sequence: 1,
+                    name: at("x"),
+                    rtype: record.record_type(),
+                },
+            );
+        }
+        // An added record that the zone holds.
+        assert_eq!(
+            refused(&|t| t.added.push(added(Record::new(
+                at("ns"),
+                Class::IN,
+                Ttl::new(300).unwrap(),
+                a(1)
+            )))),
+            ReplayError::Held {
+                sequence: 1,
+                name: at("ns"),
+                rtype: RecordType::A,
+            }
+        );
+        // A change that leaves the zone without its SOA breaks a rule of a zone.
+        let soa = before
+            .holds()
+            .find(|record| record.record_type() == RecordType::SOA)
+            .unwrap()
+            .clone();
+        assert!(matches!(
+            refused(&|t| {
+                t.added
+                    .retain(|a| a.record.record_type() != RecordType::SOA);
+                t.removed
+                    .retain(|r| r.record.record_type() != RecordType::SOA);
+                t.removed.push(Removed {
+                    record: soa.clone(),
+                    how: Removal::Deleted,
+                });
+            }),
+            ReplayError::Broken { .. }
+        ));
+        // A zone that this build serves itself takes no transaction.
+        let mut built_in = zone();
+        built_in.origin = Origin::BuiltIn;
+        assert!(matches!(
+            built_in.replay(&good),
+            Err(ReplayError::BuiltIn { .. })
+        ));
     }
 
     /// The records of a list of a change but the SOA, which every change that changes the zone

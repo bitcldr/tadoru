@@ -58,6 +58,13 @@ pub fn made_by_a_signer(rtype: RecordType) -> bool {
     SIGNED.contains(&rtype)
 }
 
+/// Whether `rtype` is no data of a record: OPT, the meta types 128 to 255, and the reserved 0 and
+/// 65535. A zone file refuses them, and so does the replay of the journal.
+pub(crate) fn not_record_data(rtype: RecordType) -> bool {
+    let reserved = matches!(rtype.value(), 0 | u16::MAX);
+    reserved || rtype.is_pseudo() || (128..=255).contains(&rtype.value())
+}
+
 /// The DNSSEC types that a signer makes from the records of a zone (RFC 4035 section 2). A zone
 /// file never holds them: a signed zone keeps them in a file it generates beside the source
 /// (ADR-066). DS stays in `HELD`, because it is the data of the parent at a cut.
@@ -777,8 +784,7 @@ impl<'a> Reader<'_, 'a> {
         // OPT and the types 128 to 255 are no data of a record, and a signer makes the DNSSEC types
         // of `SIGNED` (ADR-066). Neither is a type that this build lacks, so each refusal names its
         // own reason. The type word decides, so `TYPE46 \# ...` is refused as RRSIG is.
-        let reserved = matches!(rtype.value(), 0 | u16::MAX);
-        if reserved || rtype.is_pseudo() || (128..=255).contains(&rtype.value()) {
+        if not_record_data(rtype) {
             return Err(refuse(Problem::NotRecordData { rtype }));
         }
         if SIGNED.contains(&rtype) {

@@ -79,6 +79,18 @@ pub enum Kind {
     Base,
 }
 
+impl core::fmt::Display for Kind {
+    /// The name of the kind, as the journal section of the design names it.
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        f.write_str(match self {
+            Self::Change => "change",
+            Self::Freeze => "freeze",
+            Self::Thaw => "thaw",
+            Self::Base => "base",
+        })
+    }
+}
+
 /// How a record left the zone (`07-zone-types.md`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Removal {
