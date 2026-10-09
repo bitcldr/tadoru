@@ -100,6 +100,48 @@ pub struct ConfigGeneration {
     /// Files the parent had and this one does not. An absent file is otherwise
     /// indistinguishable from one that failed to copy.
     pub deletions: Vec<PathBuf>,
+    /// Where the journal of each zone that has one stood when this generation was made
+    /// (`09-authoritative-zones/05-dynamic-updates.md`, ADR-070). A generation written before
+    /// journals existed reads with none.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub journals: Vec<ZoneMarks>,
+    /// The ids of the zones whose journal this generation cannot mark, for example a zone that the
+    /// parent marked, after a rollback (ADR-074). A later generation does not mark them either,
+    /// until a checkpoint, a thaw, a lost, cut or remade journal, or a rollback or a restore that
+    /// records its own marks, binds the journal to the files again
+    /// (`09-authoritative-zones/05-dynamic-updates.md`).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub unmarked: Vec<String>,
+}
+
+/// The marks a new generation records: the marks of each zone it can mark, and the zones whose
+/// journal it cannot mark (`crate::journal::marks`).
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Marks {
+    pub zones: Vec<ZoneMarks>,
+    pub unmarked: Vec<String>,
+}
+
+/// One point of the journal of a zone: the random id of the journal, a sequence number, and the
+/// checksum of the transaction of that number, as the header of a journal records its base. The
+/// base of a new journal, with no transaction before it, has a checksum of zeros.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct JournalMark {
+    pub journal: [u8; 16],
+    pub sequence: u64,
+    pub checksum: [u8; 32],
+}
+
+/// The two marks of one zone in a generation (ADR-070). The base is the transaction that the
+/// `records.zone` of the generation already holds, and the head is the last transaction when the
+/// generation was made. The zone at the head is that file with the journal replayed from the base
+/// to the head.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ZoneMarks {
+    /// The id of the zone, as its directory is named.
+    pub zone: String,
+    pub base: JournalMark,
+    pub head: JournalMark,
 }
 
 impl ConfigGeneration {
@@ -256,6 +298,19 @@ impl Generations {
         files: &FileSet,
         deletions: Vec<PathBuf>,
     ) -> Result<Staged, ConfigError> {
+        self.stage_with_marks(revision, parent, files, deletions, Marks::default())
+    }
+
+    /// The same as [`Generations::stage`], with the marks of the journals of the zones, which the
+    /// command applier reads when it makes a generation (`crate::journal::marks`).
+    pub fn stage_with_marks(
+        &self,
+        revision: u64,
+        parent: Option<u64>,
+        files: &FileSet,
+        deletions: Vec<PathBuf>,
+        marks: Marks,
+    ) -> Result<Staged, ConfigError> {
         // A generation is the whole file set, and `check` refuses a manifest
         // with nothing in it, so a generation staged from nothing could never be
         // activated or recovered. Refusing it here says so at the point where
@@ -304,6 +359,8 @@ impl Generations {
                     parent_revision: parent,
                     manifest,
                     deletions,
+                    journals: marks.zones,
+                    unmarked: marks.unmarked,
                 };
                 // Read back what was written. A full disk truncates without
                 // saying so, and a generation checked only at startup is one
@@ -857,7 +914,7 @@ fn has_acl(_: &Path, _: &str) -> bool {
     false
 }
 
-fn digest_of(contents: &[u8]) -> [u8; 32] {
+pub(crate) fn digest_of(contents: &[u8]) -> [u8; 32] {
     Sha256::digest(contents).into()
 }
 
@@ -1038,6 +1095,37 @@ fn sync_directory(parent: &Path) {
 #[allow(clippy::unwrap_used, clippy::expect_used)]
 mod tests {
     use super::*;
+
+    /// A generation with the marks of its journals reads back with them, and one written before
+    /// journals existed reads with none.
+    #[test]
+    fn a_generation_keeps_its_marks() {
+        let mark = JournalMark {
+            journal: [1; 16],
+            sequence: 3,
+            checksum: [2; 32],
+        };
+        let generation = ConfigGeneration {
+            revision: 2,
+            parent_revision: Some(1),
+            manifest: Vec::new(),
+            deletions: Vec::new(),
+            journals: vec![ZoneMarks {
+                zone: "home-arpa".into(),
+                base: mark,
+                head: JournalMark {
+                    sequence: 5,
+                    ..mark
+                },
+            }],
+            unmarked: vec!["lab".into()],
+        };
+        let bytes = generation.to_bytes().unwrap();
+        assert_eq!(ConfigGeneration::from_bytes(&bytes).unwrap(), generation);
+        let older = "revision = 1\nmanifest = []\ndeletions = []\n";
+        let read = ConfigGeneration::from_bytes(older.as_bytes()).unwrap();
+        assert!(read.journals.is_empty() && read.unmarked.is_empty());
+    }
 
     fn store() -> (tempfile::TempDir, Generations) {
         let dir = tempfile::tempdir().unwrap();

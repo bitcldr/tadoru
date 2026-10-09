@@ -530,6 +530,32 @@ What is built (`crates/zone/src/journal.rs`, `crates/config/src/journal.rs` and 
   name compressed into a record reads as damage. Whether a short frame is a torn append is the
   command applier's to decide, from the ledger.
 - The random journal id is the caller's to make, because `zone` takes no randomness.
+- Each generation records `ZoneMarks` per zone whose journal it can mark: the zone id, the base and
+  the head, each a `JournalMark` of the journal id, the sequence and the checksum. It also lists in
+  `unmarked` the zones whose journal it cannot mark (ADR-074). The command applier reads both with
+  `config::journal::marks` when it makes a generation, with the running generation as the parent. A
+  rollback and a restore put back the files of another generation, so their generation lists each
+  zone that the parent marked or listed, and takes no first marking. A journal of a zone that the
+  parent does not hold is listed, empty or not, because no journal is made for a zone that does not
+  exist. This covers a zone made again over a kept journal, a generation made where no generation is
+  running, and a rollback whose running record cannot be read. Otherwise, where the parent marked
+  the journal, the marks move forward. The parent's base and head must still be in the journal, each
+  with its checksum, and the head moves to the last transaction. A journal that disagrees keeps the
+  parent's marks. A zone that the parent listed stays listed, until a checkpoint, a thaw, a lost,
+  cut or remade journal, or a rollback or a restore that records its own marks, binds the journal to
+  the files again. A journal that holds no transaction past the base of its header gets that base as
+  base and head, because it replays nothing. A journal that no parent marked or listed gets the base
+  of its header and its last transaction, where the records and the apex of the zone match the
+  parent's. It was made since the parent, onto those records, which is the ordinary first marking
+  because an update makes no generation. The records are every file of the zone but `zone.toml`, and
+  the parent's apex comes from its generation. The rest of `zone.toml`, such as the update policy,
+  changes no record and does not count. Any other journal with history is unmarked: under files put
+  back, and under records or an apex that changed. A journal that is missing, damaged, of another
+  zone or unreadable keeps the parent's marks or its unmarked entry. With neither, a missing journal
+  records nothing, and the rest are unmarked. Every case that does not mark warns, but a missing
+  journal with nothing to keep. A generation written before journals reads with neither list. Each
+  generation reads every journal, which the task of `Payload::ZoneUpdate` can replace with the heads
+  that the applier holds.
 - The fuzz target `journal_read` reads its input in one of four modes, which the first octet
   chooses: as it is, sealed as one frame behind a valid header, as up to four valid transactions
   built from the input, or sealed as the fields of a header. So the readers of the fields see more
@@ -810,8 +836,9 @@ ADR-070, and each file gets a note that names the ADR, in the same commit as thi
 - [x] The random journal id in the header, and in the ledger beside the sequence of each
       transaction that a command wrote, with the highest sequence of each journal id. The outcome
       of an update writes them in the task of `Payload::ZoneUpdate`.
-- [ ] A lost journal made again above every known sequence number. Needs the head marks of
-      `JournalMark` base and head in the generation, a task below.
+- [ ] A lost journal made again above every known sequence number. The head marks it reads are
+      in the generation now. A journal made again has a new id, which `journal::marks` keeps the
+      parent's marks or the unmarked entry for, until this task says what the new generation marks.
 - [ ] The quiet checkpoint of a zone without an update policy, scheduled again at the start.
 - [x] The journal format in `zone`: the header with the random journal id, and each transaction
       with its length check and its checksum, written and read as bytes, with the fuzz target
@@ -821,13 +848,27 @@ ADR-070, and each file gets a note that names the ADR, in the same commit as thi
 - [ ] `Payload::ZoneUpdate` and the recovery of a command by its id in the journal. The outcome
       writes its place with `ControlStore::finish_in_journals`, which finishes a command once, so
       the recovery of the journal runs before the recovery that discards a command at `received`.
-- [ ] `JournalMark` base and head in the generation. This closes the two open tasks of
+      This task gives `journal::marks` the order in which each journal id was first written, so a
+      journal that was missing at a generation and came back is listed as `unmarked` rather than
+      marked onto other records: a journal first written before the command of the parent is
+      listed. The journal id alone does not tell it. A journal with history whose id has no place
+      left in the ledger is listed too.
+- [x] `JournalMark` base and head in the generation. This closes the two open tasks of
       `03-config-store-and-api/03-generations.md` in the form ADR-070 gives them.
-- [ ] The checkpoint through `Document::apply`, with its two triggers.
+- [ ] Each reader of the marks says what a zone in `unmarked` means (ADR-074): the prune, the path of
+      a lost journal, the replay at the start and in the checks, and the test of a dynamic zone.
+- [ ] The checkpoint through `Document::apply`, with its two triggers. A checkpoint moves the base
+      of the zone to its head, where `journal::marks` keeps the parent's base, and it clears the
+      zone's entry in `unmarked`.
 - [ ] The rollback: the six rows of the table, the base transaction, the generation as the commit,
       the transaction appended at the start where it is missing, and the refusal where the journal
-      no longer reaches.
-- [ ] The journal of a deleted zone kept while a kept generation holds the zone.
+      no longer reaches. The rollback records the marks of its generation. Until then,
+      `journal::marks` lists as `unmarked` each zone that the parent marked or listed, each zone
+      that the parent does not hold and whose journal exists, each other zone whose journal holds
+      history, and each zone whose journal it finds where the running record cannot be read.
+- [ ] The journal of a deleted zone kept while a kept generation holds the zone. A zone made again
+      over a kept journal has history that no parent marked, which `journal::marks` lists as
+      `unmarked`.
 - [ ] The policy checked again under the lock of the zone, against the current configuration.
 - [ ] A rollback of a frozen zone refused, and the freeze state never changed by a rollback.
 - [ ] The prune of the journal behind the kept generations.
@@ -837,8 +878,11 @@ ADR-070, and each file gets a note that names the ADR, in the same commit as thi
       go. `docs/00-project/05-storage-layout.md` and `manual/backup.md` say so. Without the rule,
       every DHCP renewal adds two rows to `control.sqlite` for ever.
 - [ ] The restore replaces and removes journals, with the note in
-      `03-config-store-and-api/14-backup-restore.md`.
-- [ ] `JournalMark` holds the journal id.
+      `03-config-store-and-api/14-backup-restore.md`. The restore records the marks of its
+      generation, which clears the zones it lists. Until then, a journal from after the backup
+      stays, and `journal::marks` lists its zone as `unmarked`, because a restore puts back files
+      and takes no first marking.
+- [x] `JournalMark` holds the journal id.
 - [ ] The records of a name age as one group, and a delete and an add of the same record is a
       refresh.
 - [ ] The query log row and the two metrics. The row needs a column for the kind of a request in
@@ -854,7 +898,8 @@ ADR-070, and each file gets a note that names the ADR, in the same commit as thi
 - [ ] Every check of a generation, `tadoru config validate` and the check of a restore compile a zone
       as its file with its journal replayed to the head (below).
 - [ ] `tadoru zone journal cut`, with the cut in its header, the audit row, `manual/cli.md` and
-      `manual/troubleshooting.md`.
+      `manual/troubleshooting.md`. A cut journal has a new id, which `journal::marks` keeps the
+      parent's marks or the unmarked entry for, until this task says what follows a cut.
 - [ ] Each command that the binary makes for an update, a sweep and an ACME record gets an id with a
       random 128-bit part, so two of them never share the digest in the journal.
 - [ ] NOTAUTH and code 18 only for a sender that the zone answers.

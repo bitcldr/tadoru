@@ -138,9 +138,14 @@ in one place. The message names the command: `freeze the zone first: tadoru zone
 configuration root and make no generation, as the table of the freeze says.
 
 The rule is about editing the records of a zone that stays. A command that deletes a whole zone, all
-its files in one `Batch`, or creates a whole zone, is not an edit. `DELETE /api/zones/{id}` on a
-dynamic zone that is not frozen therefore passes, and its journal is kept as
-`05-dynamic-updates.md` says. A frozen zone is thawed first, as the table says.
+its files in one `Batch`, and leaves no zone of that id, is not an edit. A command that creates a
+whole zone where no zone of that id was is not an edit either. A `Batch` that deletes a zone and
+makes it again under the same id is an edit, whatever its records and its apex. So is a change of
+`name` in `zone.toml`, because the journal holds names under the old apex. Where the parent marked
+the journal, `journal::marks` moves the marks forward over both, so the refusal is what stops them.
+`DELETE /api/zones/{id}` on a dynamic zone that is not frozen passes, because it deletes the whole
+zone, and its journal is kept as `05-dynamic-updates.md` says. A frozen zone is thawed first, as the
+table says.
 
 A zone that is not dynamic takes a hand edit at once, as in phase 04. Where the records change and the
 serial does not move, the server logs a warning and imports the file. Phase 04 zones were edited
@@ -170,11 +175,14 @@ update between the two.
 - [ ] The watcher leaves every file of a frozen zone alone, and logs it once.
 - [ ] The projection and the start check leave every file of a frozen zone alone.
 - [ ] `tadoru zone thaw`: read, check, compare, the serial rule, the generation with the thaw in its
-      manifest, append.
+      manifest, append. The thaw sets the marks of its generation and clears the zone's entry in
+      `unmarked`, where `journal::marks` lists the zone because its records changed.
 - [ ] The start finishes a thaw whose generation is active and whose transaction is missing.
 - [ ] `--serial-bump`, through `Document::apply`.
 - [ ] The refusal of a hand edit of a dynamic zone that is not frozen, in the command applier, for
-      `ReplaceFile`, `CreateFile` and `DeleteFile` of a `*.zone` file.
+      `ReplaceFile`, `CreateFile` and `DeleteFile` of a `*.zone` file. A `Batch` that deletes a zone
+      and makes it again under the same id, and a change of `name` in `zone.toml`, are hand edits
+      too, because `journal::marks` moves the marks of the journal forward over them.
 - [ ] The warning for a static zone whose records changed without its serial.
 - [ ] The two routes, the state in `tadoru zone list` and `GET /api/zones`, and the health list.
 - [ ] `manual/zones.md` gains a section on editing a dynamic zone, and `manual/cli.md` the two
