@@ -2181,3 +2181,43 @@ Decided 2026-10-08 by the maintainer, with the first task of `Payload::ZoneUpdat
   - A reader of the ledger meets a row without a revision, and `Recorded.revision` is an `Option`.
   - The migration runner turns foreign keys off while a migration runs, because migration 3 makes
     the table of commands again, and it checks every key before the commit.
+
+## ADR-076: A journal with history is first-marked only if made under the parent (adds to ADR-074)
+
+Decided 2026-10-09, with the task of `journal::marks` and the order in which journals were made, in
+`09-authoritative-zones/05-dynamic-updates.md`.
+
+- **Context:** ADR-074 first-marks a journal that no parent marked or listed, where the records and
+  the apex of its zone match the parent's. That match does not say when the journal was written. A
+  journal written before the parent, missing when the parent was made and back since, also passes,
+  and its history then binds to records that do not hold it. The ledger orders commands by a time
+  in seconds, which two commands often share. Its places go with their command, and a place that
+  the start recovers cannot know the revision that was served. Review found each.
+- **Decision:**
+  - The ledger keeps, for each journal id, the revision that was served when the command applier
+    made the journal: the table `journal_first_revision` of `control.sqlite`, migration 4. The
+    applier writes it before the file of the journal exists, so every transaction of the journal
+    comes after it. A journal that the applier did not make gets no row, and an append to it writes
+    none.
+  - The first marking of a journal with history past the base of its header, where the parent
+    neither marked nor listed the zone, needs that revision to be the parent's revision. The next
+    generation after a journal is made has the revision served at that time as its parent, so an
+    ordinary journal passes. A journal made before the parent, one whose revision is past the
+    parent's, and one that the ledger holds no row for are listed in `unmarked`.
+  - Where the publish of a generation did not return, the live snapshot still serves the revision
+    before it. A journal made then records that revision, and the next generation lists it, because
+    the parent's records can differ from the records the journal was written onto. The applier
+    records the revision served, not the one the pointer names.
+  - A journal that holds no transaction past its header keeps the rule of ADR-074: it is marked at
+    that base. A later task checks it against the highest sequence of the ledger.
+  - The rows of `journal_first_revision` do not go with the rows of their commands, and nothing
+    deletes them. Every path that makes a journal records its id, or a journal with history that it
+    made is listed at its first marking.
+- **Consequences:**
+  - A journal with history that the local ledger holds no row for, such as one copied in by hand
+    from another server or out of a backup, is listed at its first marking, until a task that binds
+    a journal to the files again clears the entry.
+  - A journal with history made before migration 4 is listed at its first marking.
+  - A restore replaces the ledger and the journals with those of the archive, so each row of
+    `journal_first_revision` is compared only with revisions of the same history. The generation of
+    the restore puts back files and first-marks nothing (ADR-074).
