@@ -2445,20 +2445,31 @@ fn summarize(payload: &Payload) -> String {
 pub struct Recovered {
     /// Commands that were staged and are now activated.
     pub finished: Vec<CommandId>,
-    /// Commands recorded and never staged, now marked failed.
+    /// Commands recorded and never staged, or changes of records that no journal holds, now
+    /// marked failed.
     ///
     /// A retry needs a **new** identifier. The old one is settled now, and
     /// submitting it again answers with the refusal rather than trying afresh,
     /// which is what makes a retry safe everywhere else.
     pub discarded: Vec<CommandId>,
-    /// Commands that were staged and could not be finished, with the reason.
-    /// Marked failed, because the alternative is a server that will not start
-    /// over one row.
+    /// Commands that were staged and could not be finished, and changes of records whose place
+    /// in a journal another command holds, with the reason. Marked failed, because the
+    /// alternative is a server that will not start over one row.
     pub unfinishable: Vec<(CommandId, String)>,
     /// Commands left staged that a later revision has already replaced. Marked
     /// failed, because activating one would put an older configuration back
     /// over a newer one.
     pub superseded: Vec<CommandId>,
+    /// Commands without a revision left at `received` whose transaction is in the journal of a
+    /// zone, now activated with its place. The append is the commit of an update, so a crash
+    /// after it and before the outcome leaves a change that was made.
+    pub journaled: Vec<CommandId>,
+    /// Commands without a revision left at `received` while a journal could not be read whole, lost
+    /// a transaction that the ledger or the marks know, or is missing where the running generation
+    /// marks or lists its zone, the zones could not be listed, or the marks are not known. They
+    /// stay at `received`, because a discard would deny a change that can be on disk, and a later
+    /// start whose scan is complete decides them.
+    pub waiting: Vec<CommandId>,
 }
 
 impl Recovered {
@@ -2467,6 +2478,8 @@ impl Recovered {
             && self.discarded.is_empty()
             && self.unfinishable.is_empty()
             && self.superseded.is_empty()
+            && self.journaled.is_empty()
+            && self.waiting.is_empty()
     }
 }
 
@@ -2478,14 +2491,18 @@ impl ConfigManager {
     /// generation that is already active writes the pointer the value it
     /// already holds.
     ///
-    /// `received` means a revision was allocated and the command never got as
-    /// far as saying it had staged one. There may be a complete generation
-    /// directory carrying that number, because the crash can fall between the
-    /// staging and the record of it; that directory is one nothing points at,
-    /// which is the state a stage nobody activated is already in. The command
-    /// is marked failed, which keeps its row and its number: the number stays
-    /// spent, which is what keeps the next allocation unique, and the operator
-    /// who asks what happened to their change gets an answer.
+    /// A command with a revision at `received` means the revision was allocated and the command
+    /// never got as far as saying it had staged one. There may be a complete generation directory
+    /// carrying that number, because the crash can fall between the staging and the record of it;
+    /// that directory is one nothing points at, which is the state a stage nobody activated is
+    /// already in. The command is marked failed, which keeps its row and its number: the number
+    /// stays spent, which is what keeps the next allocation unique, and the operator who asks what
+    /// happened to their change gets an answer.
+    ///
+    /// A command without a revision at `received` is a change of the records of a zone. While the
+    /// scan of the journals is not complete (`updates::Scan::complete`), it stays at `received` for
+    /// a later start. Otherwise, where its transaction is in a journal, the append was its commit,
+    /// and it finishes `activated` with its places, and where no journal holds it, it is discarded.
     pub fn recover(&self, now: i64) -> Result<Recovered, CommandError> {
         let _applying = self
             .applying
@@ -2493,7 +2510,19 @@ impl ConfigManager {
             .unwrap_or_else(std::sync::PoisonError::into_inner);
 
         let mut recovered = Recovered::default();
-        for command in self.control.unfinished()? {
+        let unfinished = self.control.unfinished()?;
+        // The journals are read only where a command without a revision is left at `received`, the
+        // one kind a journal can finish, and only for those commands.
+        let wanted: std::collections::HashSet<[u8; 16]> = unfinished
+            .iter()
+            .filter(|command| command.revision.is_none() && command.state == CommandState::Received)
+            .map(|command| updates::command_digest(&command.id))
+            .collect();
+        // Built when the first command without a revision comes up. `unfinished` gives every
+        // command with a revision first, so a staged one is settled before the marks of the
+        // running generation are read. Review found the scan reading the marks before that.
+        let mut scan: Option<updates::Scan> = None;
+        for command in unfinished {
             match command.state {
                 CommandState::Staged => match self.finish(&command) {
                     Ok(Finished::Activated) => {
@@ -2563,17 +2592,90 @@ impl ConfigManager {
                         recovered.unfinishable.push((command.id, reason));
                     }
                 },
+                // A command without a revision is decided only where the scan is complete
+                // (`updates::Scan::complete`): it can be in any journal, and a discard would deny a
+                // change that can be on disk. It waits for a start whose scan is complete. Then a
+                // transaction in a journal is its commit, which the design in
+                // `09-authoritative-zones/05-dynamic-updates.md` sets out.
+                CommandState::Received if command.revision.is_none() => {
+                    let scan = scan.get_or_insert_with(|| self.scan_journals(&wanted));
+                    let digest = updates::command_digest(&command.id);
+                    if !scan.complete() {
+                        tracing::error!(
+                            command = %command.id,
+                            unread = ?scan.unread,
+                            unlisted = scan.unlisted,
+                            marks_unknown = scan.marks_unknown,
+                            "a command waits, because the journals or the marks could not all be \
+                             read, so it stays undecided"
+                        );
+                        recovered.waiting.push(command.id);
+                    } else if let Some(places) = scan.places.get(&digest) {
+                        match self.control.finish_in_journals(
+                            &command.id,
+                            CommandState::Activated,
+                            None,
+                            now,
+                            places,
+                        ) {
+                            Ok(()) => {
+                                tracing::warn!(
+                                    command = %command.id,
+                                    places = places.len(),
+                                    "finished a command whose transaction the last run wrote to \
+                                     a journal"
+                                );
+                                recovered.journaled.push(command.id);
+                            }
+                            // Its place is another command's, which only a journal changed by
+                            // hand can make. It is written off with the reason.
+                            Err(error @ StoreError::PlaceHeld { .. }) => {
+                                let reason = error.to_string();
+                                self.control.set_state(
+                                    &command.id,
+                                    CommandState::Failed,
+                                    Some(&reason),
+                                    now,
+                                )?;
+                                tracing::error!(
+                                    command = %command.id,
+                                    %reason,
+                                    "a command found in a journal could not be finished"
+                                );
+                                recovered.unfinishable.push((command.id, reason));
+                            }
+                            // Any other failure of the ledger leaves the command at `received`
+                            // for the next start: the transaction is on disk, and a write-off
+                            // would deny a change that was made. Review found a transient error
+                            // writing one off.
+                            Err(error) => return Err(error.into()),
+                        }
+                    } else {
+                        let reason = "the last run stopped before this finished, and no journal \
+                                      holds its transaction";
+                        self.control.set_state(
+                            &command.id,
+                            CommandState::Failed,
+                            Some(reason),
+                            now,
+                        )?;
+                        tracing::warn!(
+                            command = %command.id,
+                            reason,
+                            "discarding a command the last run did not finish"
+                        );
+                        recovered.discarded.push(command.id);
+                    }
+                }
                 CommandState::Received => {
-                    self.control.set_state(
-                        &command.id,
-                        CommandState::Failed,
-                        Some("the server stopped before this was staged"),
-                        now,
-                    )?;
+                    let reason = "the server stopped before this was staged";
+                    self.control
+                        .set_state(&command.id, CommandState::Failed, Some(reason), now)?;
                     tracing::warn!(
                         command = %command.id,
                         revision = command.revision,
-                        "discarding a command that was never staged"
+                        reason,
+                        "discarding a command the last run did not finish"
                     );
                     recovered.discarded.push(command.id);
                 }
@@ -2923,18 +3025,23 @@ mod tests {
 
     pub(super) fn manager() -> (tempfile::TempDir, ConfigManager) {
         let dir = tempfile::tempdir().unwrap();
+        let roots = roots_of(&dir);
+        crate::prepare(&roots).unwrap();
+        let manager = ConfigManager::open(&roots).unwrap();
+        (dir, manager)
+    }
+
+    /// The roots of a test under `dir`, as `manager` lays them out.
+    pub(super) fn roots_of(dir: &tempfile::TempDir) -> Roots {
         let decided = |name: &str| Decided {
             path: dir.path().join(name),
             source: Source::Flag,
         };
-        let roots = Roots {
+        Roots {
             config: decided("config"),
             state: decided("state"),
             runtime: decided("run"),
-        };
-        crate::prepare(&roots).unwrap();
-        let manager = ConfigManager::open(&roots).unwrap();
-        (dir, manager)
+        }
     }
 
     pub(super) fn id(text: &str) -> CommandId {

@@ -60,6 +60,16 @@ pub enum StoreError {
         problem: String,
     },
 
+    /// A place in a journal that another command holds. A command finishes in its own places
+    /// alone, so this is a journal changed by hand. The recovery writes the command off with it.
+    #[error("sequence {sequence} of journal {journal} is the place of command {holder}")]
+    PlaceHeld {
+        /// The random id of the journal, in hexadecimal.
+        journal: String,
+        sequence: i64,
+        holder: String,
+    },
+
     /// A caller asked the store to hold something it will not hold, such as a name
     /// that breaks the rule in `tadoru_core::account`.
     ///
