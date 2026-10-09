@@ -209,6 +209,24 @@ impl Live {
         let _ = self.changed.send(revision);
     }
 
+    /// Make the query path use these zones, then put them in force here, in the snapshot that runs.
+    ///
+    /// For an RFC 2136 update, which changes the zones alone and makes no revision (ADR-075). The
+    /// revision and every other part of the snapshot stay. `activate` runs first and inside the
+    /// publishing lock, as in [`Live::publish_after`]. No signal goes out on [`Live::changed`],
+    /// because the signal says a new revision runs, and its readers reload or restart work on it.
+    /// Review found every update restarting the probes of the negative trust anchors.
+    pub fn publish_zones(&self, zones: Arc<zone::Zones>, activate: impl FnOnce(&Arc<zone::Zones>)) {
+        let held = self.hold();
+        activate(&zones);
+        let current = self.current.load_full();
+        self.current.store(Arc::new(Snapshot {
+            zones,
+            ..(*current).clone()
+        }));
+        drop(held);
+    }
+
     /// A receiver that wakes when a new revision is published.
     pub fn changed(&self) -> watch::Receiver<u64> {
         self.changed.subscribe()
@@ -281,6 +299,43 @@ mod tests {
         live.publish(snapshot(2));
         assert_eq!(live.revision(), 2);
         assert_eq!(live.load().revision, 2);
+    }
+
+    /// The zones of an update go in force with the revision and every other part of the snapshot
+    /// kept, after the hook, and no reader of `changed` wakes.
+    #[test]
+    fn zones_alone_are_published_without_a_new_revision() {
+        let mut before = snapshot(4);
+        let raw: crate::raw::Server = toml::from_str("max_retries = 7").unwrap();
+        before.server = Server::validate(raw, std::path::Path::new(crate::server::FILE)).unwrap();
+        assert_ne!(before.server, Server::default());
+        let live = Live::new(before.clone());
+        let mut changed = live.changed();
+        changed.borrow_and_update();
+        let old = Arc::clone(&before.zones);
+        let zones = Arc::new(zone::Zones::default());
+        let mut activated = false;
+        live.publish_zones(Arc::clone(&zones), |given| {
+            // The hook runs first: the query path takes the zones before a reader of `Live` can
+            // see them.
+            activated = Arc::ptr_eq(given, &zones) && Arc::ptr_eq(&live.load().zones, &old);
+        });
+        assert!(
+            activated,
+            "the hook got the new zones while the old ones were live"
+        );
+        assert_eq!(
+            **live.load(),
+            Snapshot {
+                zones: Arc::clone(&zones),
+                ..before
+            },
+            "every other part of the snapshot stays"
+        );
+        assert!(
+            !changed.has_changed().unwrap(),
+            "a reader of `changed` woke for an update"
+        );
     }
 
     /// A reader that took a snapshot keeps it across a publish, which is what

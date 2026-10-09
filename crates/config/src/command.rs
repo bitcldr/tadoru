@@ -42,9 +42,8 @@ pub struct Command {
 
 /// What a command changes.
 ///
-/// A change, not a file. `ZoneUpdate` is not here yet: it needs the zone engine
-/// and its journal marks from phase 09, and the feature file says so beside its
-/// task.
+/// A change, not a file, except `ZoneUpdate`, which changes the records of a zone through its
+/// journal.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Payload {
     /// Change one setting and leave the rest of the file exactly as it is.
@@ -96,6 +95,13 @@ pub enum Payload {
     /// says where the configuration came from rather than it appearing from
     /// nowhere (ADR-005).
     Adopt,
+    /// Change the records of one zone with an RFC 2136 update. It appends one transaction to the
+    /// journal of the zone and makes no generation and no revision (ADR-070, ADR-075), so it goes
+    /// through [`ConfigManager::submit_update`] and no other entry point.
+    ZoneUpdate {
+        zone: zone::ZoneId,
+        update: dns_proto::Update<'static>,
+    },
 }
 
 /// What one command in a batch did.
@@ -179,6 +185,9 @@ pub enum CommandError {
     Storage(#[from] StoreError),
 }
 
+mod updates;
+pub use updates::{UpdateDone, UpdateFailed};
+
 /// The one writer of every config file.
 pub struct ConfigManager {
     roots: Roots,
@@ -222,12 +231,29 @@ pub struct ConfigManager {
     /// reader can see is a revision the query path is already running
     /// (`07-hot-reload.md`).
     commit: Option<Committed>,
+    /// What makes the zones of an RFC 2136 update the ones being served, when the server is
+    /// running. A second hook beside `commit`, because an update changes the zones alone: the
+    /// commit of a generation reloads every part of the server and needs its preflight first.
+    /// Review found an update that ran it without the preflight emptying the served certificate
+    /// of an ACME source.
+    zones_commit: Option<ZonesCommitted>,
+    /// Where the journal of each zone stood after the last transaction this process appended,
+    /// or that an append did not settle. Under the lock of the applier
+    /// (`command/updates.rs`).
+    heads: Mutex<std::collections::HashMap<zone::ZoneId, updates::Head>>,
     /// The clock gate of the process, for the write-path refusal of a negative trust anchor.
     ///
     /// `None` where nobody handed one in, and then the refusal reads the bounds of `until` alone.
     /// The binary hands in the gate the query path reads, so both agree on the clock.
     clock: Option<Arc<tadoru_core::ClockGate>>,
 }
+
+/// Run before the zones of an RFC 2136 update are published, to make them the ones being served.
+///
+/// An update changes the zones and nothing else, and it makes no revision (ADR-075). So this
+/// reloads the zones alone. Called with the config manager's lock held, under the same two rules as
+/// [`Committed`].
+pub type ZonesCommitted = Box<dyn Fn(&Arc<zone::Zones>) + Send + Sync>;
 
 /// Checked after validation and before anything is written.
 ///
@@ -295,6 +321,8 @@ impl ConfigManager {
             live: None,
             preflight: None,
             commit: None,
+            zones_commit: None,
+            heads: Mutex::default(),
             clock: None,
         };
         if ownership == Ownership::Owner {
@@ -329,6 +357,12 @@ impl ConfigManager {
     #[must_use]
     pub fn with_commit(mut self, commit: Committed) -> Self {
         self.commit = Some(commit);
+        self
+    }
+
+    /// Hand in what makes the zones of an RFC 2136 update the ones being served.
+    pub fn with_zones_commit(mut self, zones_commit: ZonesCommitted) -> Self {
+        self.zones_commit = Some(zones_commit);
         self
     }
 
@@ -752,6 +786,16 @@ impl ConfigManager {
     /// against another, so a projection could be read as an edit and older text
     /// written over a newer command. Found by review.
     fn apply_locked(&self, command: Command, now: i64) -> Result<Applied, CommandError> {
+        // An update of a zone makes no revision, so it is refused before one is spent. Review
+        // found a `ZoneUpdate` sent here taking revision 2 and leaving a refused row with it.
+        if holds_zone_update(&command.payload) {
+            return Err(CommandError::Invalid(ConfigError::invalid(
+                &self.roots.config.path,
+                "payload",
+                "an update of a zone changes no file, and is sent as an update, not as a change \
+                 of the configuration",
+            )));
+        }
         // 1. Record it and allocate its revision, in one transaction. A
         //    repeated identifier stops here with the answer it got before.
         let summary = summarize(&command.payload);
@@ -842,6 +886,21 @@ impl ConfigManager {
                     (Some(commit), None) => commit(&snapshot),
                     (None, None) => {}
                 }
+
+                // The head of the journal of a zone that this generation no longer holds goes
+                // with the zone, so a zone made again is another zone (`command/updates.rs`).
+                // After the publish: a commit hook that panics leaves the snapshot before served,
+                // and the heads of its zones must stay. Review found the heads dropped before the
+                // publish, and a missing journal of a zone still served made again at zero.
+                self.heads
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner)
+                    .retain(|id, _| {
+                        snapshot
+                            .zones
+                            .iter()
+                            .any(|zone| zone.origin() == zone::Origin::Operator && zone.id() == id)
+                    });
 
                 self.control
                     .set_state(&command.id, CommandState::Activated, None, now)?;
@@ -1713,6 +1772,15 @@ fn validate(files: &FileSet, roots: &Roots) -> Result<crate::Config, CommandErro
     Ok(config)
 }
 
+/// Whether a payload is, or holds, an update of a zone.
+fn holds_zone_update(payload: &Payload) -> bool {
+    match payload {
+        Payload::ZoneUpdate { .. } => true,
+        Payload::Batch(members) => members.iter().any(holds_zone_update),
+        _ => false,
+    }
+}
+
 /// Change a file set the way a payload says.
 fn apply_payload(
     payload: &Payload,
@@ -1763,6 +1831,18 @@ fn apply_payload(
         // Nothing to change. The file set is already what the config root
         // holds, which is the whole of what this means.
         Payload::Adopt => {}
+        // It changes no file, and `submit_update` is its only way in. A member of a batch would
+        // make a generation that holds no change.
+        Payload::ZoneUpdate { zone, .. } => {
+            return Err(CommandError::Invalid(ConfigError::invalid(
+                &roots.config.path,
+                "payload",
+                format!(
+                    "an update of zone {zone} changes no file, and is sent as an update, not as \
+                     a change of the configuration"
+                ),
+            )));
+        }
         Payload::Batch(members) => {
             if members.is_empty() {
                 return Err(CommandError::Invalid(ConfigError::invalid(
@@ -2199,6 +2279,87 @@ fn hash_payload(payload: &Payload, hasher: &mut sha2::Sha256) {
             hasher.update(to.to_le_bytes());
         }
         Payload::Adopt => hasher.update(b"adopt"),
+        // Every part of the update, so two different updates of one zone never share an
+        // identifier. Review found the zone alone hashed, and a second update answered as the
+        // first. An update makes no revision, so the salt of a revision does not tell them apart.
+        Payload::ZoneUpdate { zone, update } => {
+            hasher.update(b"zone-update");
+            field(zone.as_str().as_bytes(), hasher);
+            hash_update(update, hasher);
+        }
+    }
+}
+
+/// The zone section, the prerequisites and the update records of an update, into a hash. Each
+/// part with a tag and its fields in a fixed order, and each name and record in its wire form.
+fn hash_update(update: &dns_proto::Update<'_>, hasher: &mut sha2::Sha256) {
+    use dns_proto::{Prerequisite, UpdateRecord};
+    let name = |name: &dns_proto::Name<'_>, hasher: &mut sha2::Sha256| {
+        let mut bytes = Vec::new();
+        name.write(&mut bytes);
+        field(&bytes, hasher);
+    };
+    let record = |record: &dns_proto::Record<'_>, hasher: &mut sha2::Sha256| {
+        let mut bytes = Vec::new();
+        // A record that does not write is hashed by its debug form, which still differs where
+        // the records do. `Update::parse` read each one, so none fails today.
+        match record.write(&mut bytes) {
+            Ok(()) => field(&bytes, hasher),
+            Err(_) => field(format!("{record:?}").as_bytes(), hasher),
+        }
+    };
+    let zone = update.zone();
+    name(&zone.name, hasher);
+    hasher.update(zone.qtype.value().to_le_bytes());
+    hasher.update(zone.qclass.value().to_le_bytes());
+    hasher.update((update.prerequisites().len() as u64).to_le_bytes());
+    for condition in update.prerequisites() {
+        match condition {
+            Prerequisite::InUse(owner) => {
+                hasher.update(b"in-use");
+                name(owner, hasher);
+            }
+            Prerequisite::Exists { name: owner, rtype } => {
+                hasher.update(b"exists");
+                name(owner, hasher);
+                hasher.update(rtype.value().to_le_bytes());
+            }
+            Prerequisite::NotInUse(owner) => {
+                hasher.update(b"not-in-use");
+                name(owner, hasher);
+            }
+            Prerequisite::Absent { name: owner, rtype } => {
+                hasher.update(b"absent");
+                name(owner, hasher);
+                hasher.update(rtype.value().to_le_bytes());
+            }
+            Prerequisite::Holds(held) => {
+                hasher.update(b"holds");
+                record(held, hasher);
+            }
+        }
+    }
+    hasher.update((update.updates().len() as u64).to_le_bytes());
+    for change in update.updates() {
+        match change {
+            UpdateRecord::Add(added) => {
+                hasher.update(b"add");
+                record(added, hasher);
+            }
+            UpdateRecord::DeleteName(owner) => {
+                hasher.update(b"delete-name");
+                name(owner, hasher);
+            }
+            UpdateRecord::DeleteSet { name: owner, rtype } => {
+                hasher.update(b"delete-set");
+                name(owner, hasher);
+                hasher.update(rtype.value().to_le_bytes());
+            }
+            UpdateRecord::DeleteRecord(deleted) => {
+                hasher.update(b"delete-record");
+                record(deleted, hasher);
+            }
+        }
     }
 }
 
@@ -2265,6 +2426,17 @@ fn summarize(payload: &Payload) -> String {
         }
         Payload::Rollback { to } => format!("roll back to revision {to}"),
         Payload::Adopt => "adopt the configuration files as they are".to_string(),
+        // With a digest of the update, so the row of a command says which change it was, and a
+        // repeated identifier with other content is told apart (`command/updates.rs`).
+        Payload::ZoneUpdate { zone, update } => {
+            let mut hasher = sha2::Sha256::new();
+            hash_update(update, &mut hasher);
+            let digest: String = hasher.finalize()[..8]
+                .iter()
+                .map(|byte| format!("{byte:02x}"))
+                .collect();
+            format!("update the records of zone {zone} ({digest})")
+        }
     }
 }
 
@@ -2743,13 +2915,13 @@ mod tests {
 
     /// A zone that reads, as the two files of it. The write path builds a zone out of the
     /// pair, so a test about a zone needs both halves to be real.
-    const ZONE_META: &str = "name = \"example.test\"\nkind = \"primary\"\n";
-    const ZONE_RECORDS: &str = "$TTL 300\n\
+    pub(super) const ZONE_META: &str = "name = \"example.test\"\nkind = \"primary\"\n";
+    pub(super) const ZONE_RECORDS: &str = "$TTL 300\n\
          @  IN SOA ns.example.test. admin.example.test. ( 1 3600 600 604800 300 )\n\
          @  IN NS  ns.example.test.\n\
          ns IN A   192.0.2.1\n";
 
-    fn manager() -> (tempfile::TempDir, ConfigManager) {
+    pub(super) fn manager() -> (tempfile::TempDir, ConfigManager) {
         let dir = tempfile::tempdir().unwrap();
         let decided = |name: &str| Decided {
             path: dir.path().join(name),
@@ -2765,7 +2937,7 @@ mod tests {
         (dir, manager)
     }
 
-    fn id(text: &str) -> CommandId {
+    pub(super) fn id(text: &str) -> CommandId {
         CommandId::new(text).expect("a test identifier is not empty")
     }
 
@@ -2824,7 +2996,7 @@ mod tests {
         }
     }
 
-    fn command(name: &str, payload: Payload) -> Command {
+    pub(super) fn command(name: &str, payload: Payload) -> Command {
         Command {
             id: id(name),
             origin: api(),
@@ -2833,7 +3005,7 @@ mod tests {
         }
     }
 
-    fn replace(path: &str, content: &str) -> Payload {
+    pub(super) fn replace(path: &str, content: &str) -> Payload {
         Payload::ReplaceFile {
             path: PathBuf::from(path),
             content: content.to_string(),
