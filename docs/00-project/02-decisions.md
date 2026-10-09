@@ -2154,3 +2154,30 @@ Decided 2026-10-08, with the task of `JournalMark` in `09-authoritative-zones/05
   - Each reader of the marks has a third case to handle: the prune, the path of a lost journal, the
     replay at the start, the replay in the checks, and the test of a dynamic zone.
   - A generation written before this decision reads with an empty list.
+
+## ADR-075: A change of the records of a zone makes no revision (adds to ADR-070)
+
+Decided 2026-10-08 by the maintainer, with the first task of `Payload::ZoneUpdate` in
+`09-authoritative-zones/05-dynamic-updates.md`.
+
+- **Context:** ADR-070 makes an RFC 2136 update, a change of records through the API and a challenge
+  record of ACME into commands that append to the journal of a zone and make no generation. Every
+  command of the ledger took a revision, so each of them would still move the number. A DHCP server
+  renews a name every few seconds, and the revision would move by thousands between two edits of a
+  file. `04-command-write-path.md` already said such a command makes no revision.
+- **Decision:**
+  - A change of the records of a zone makes no revision. Its row in `control.sqlite` holds none, and
+    migration 3 lets the column be empty.
+  - The audit (`ControlStore::audit`) leaves out the rows of RFC 2136 updates and keeps every other
+    command, a change of records through the API and an ACME record included. No route reads the
+    audit yet. A later task gives each
+    update a row in the query log, where the query log is on.
+  - `GET /api/revisions` lists the commands that made a revision, filtered before its limit.
+  - `/health` reports the last refused command that made a revision.
+  - An identifier names one command. A configuration command whose identifier names a row without a
+    revision is refused, whatever the state of that row.
+- **Consequences:**
+  - A revision is a change of the configuration, and the numbers count those alone.
+  - A reader of the ledger meets a row without a revision, and `Recorded.revision` is an `Option`.
+  - The migration runner turns foreign keys off while a migration runs, because migration 3 makes
+    the table of commands again, and it checks every key before the commit.

@@ -66,12 +66,12 @@ next start resolves it.
 A command therefore has a durable **state**, and the state is what a restart
 reads:
 
-| State       | Means                                              | Recovery                |
-| ----------- | -------------------------------------------------- | ----------------------- |
-| `received`  | Recorded, with a revision allocated. Nothing staged | Discard; the caller retries |
-| `staged`    | The directory is written and verified               | Finish: activate it     |
-| `activated` | The pointer names it                                | Nothing to do           |
-| `failed`    | Recorded with a reason                              | Nothing to do           |
+| State       | Means                                                                                     | Recovery                    |
+| ----------- | ----------------------------------------------------------------------------------------- | --------------------------- |
+| `received`  | Recorded, with a revision allocated where the command makes one (ADR-075). Nothing staged | Discard; the caller retries |
+| `staged`    | The directory is written and verified                                                     | Finish: activate it         |
+| `activated` | The pointer names it                                                                      | Nothing to do               |
+| `failed`    | Recorded with a reason                                                                    | Nothing to do               |
 
 The order of the writes is what makes those states recoverable:
 
@@ -307,7 +307,8 @@ original outcome, so a retry gets the same answer as the attempt it is retrying.
 - [x] `CreateFile` and `DeleteFile`, the second becoming a generation deletion.
 - [ ] `ZoneUpdate`, carrying the journal mark. Needs the zone engine and its
       journal, which is phase 09. ADR-070 makes it a command that appends to the journal and makes
-      no revision. `09-authoritative-zones/05-dynamic-updates.md` owns the task.
+      no generation, and ADR-075 makes it a command that makes no revision.
+      `09-authoritative-zones/05-dynamic-updates.md` owns the task.
 - [x] `Rollback`, as a new revision copying an old one's content, checked against
       the manifest that revision was recorded with. A generation that has grown or
       lost a file since is refused rather than restored. ADR-019 records why a

@@ -389,7 +389,7 @@ Role: `operator` or `admin`.
 | 400 | [`Problem`](#schema-problem) as `application/problem+json` | A body or a header this cannot read |
 | 401 | [`Problem`](#schema-problem) as `application/problem+json` | No credentials, or none this server knows |
 | 403 | [`Problem`](#schema-problem) as `application/problem+json` | A role that is not allowed to change the configuration, or a session cookie without its forgery token |
-| 409 | [`Problem`](#schema-problem) as `application/problem+json` | A revision that moved, or a change already refused |
+| 409 | [`Problem`](#schema-problem) as `application/problem+json` | A revision that moved, a change already refused, or a key that names a change of the records of a zone |
 | 415 | [`Problem`](#schema-problem) as `application/problem+json` | The content type is not one this route takes. A JSON body needs `application/json`, and a configuration file is sent as text |
 | 422 | [`Problem`](#schema-problem) as `application/problem+json` | A setting the server cannot use |
 | 429 | [`Problem`](#schema-problem) as `application/problem+json` | Too many failed attempts with this credential. It is a fixed window per credential, and the answer says how long to wait |
@@ -429,7 +429,7 @@ Role: `operator` or `admin`.
 | 400 | [`Problem`](#schema-problem) as `application/problem+json` | A body or a header this cannot read |
 | 401 | [`Problem`](#schema-problem) as `application/problem+json` | No credentials, or none this server knows |
 | 403 | [`Problem`](#schema-problem) as `application/problem+json` | A role that is not allowed to change the configuration, or a session cookie without its forgery token |
-| 409 | [`Problem`](#schema-problem) as `application/problem+json` | A revision that moved, or a change already refused |
+| 409 | [`Problem`](#schema-problem) as `application/problem+json` | A revision that moved, a change already refused, or a key that names a change of the records of a zone |
 | 422 | [`Problem`](#schema-problem) as `application/problem+json` | A file the server cannot use |
 | 429 | [`Problem`](#schema-problem) as `application/problem+json` | Too many failed attempts with this credential. It is a fixed window per credential, and the answer says how long to wait |
 | 500 | [`Problem`](#schema-problem) as `application/problem+json` | Recording the change failed, or reading the credential failed |
@@ -570,7 +570,7 @@ Role: `operator` or `admin`.
 | 400 | [`Problem`](#schema-problem) as `application/problem+json` | A body or a header this cannot read |
 | 401 | [`Problem`](#schema-problem) as `application/problem+json` | No credentials, or none this server knows |
 | 403 | [`Problem`](#schema-problem) as `application/problem+json` | A role that is not allowed to change the configuration, or a session cookie without its forgery token |
-| 409 | [`Problem`](#schema-problem) as `application/problem+json` | A revision that moved, or a change already refused |
+| 409 | [`Problem`](#schema-problem) as `application/problem+json` | A revision that moved, a change already refused, or a key that names a change of the records of a zone |
 | 415 | [`Problem`](#schema-problem) as `application/problem+json` | The content type is not one this route takes. A JSON body needs `application/json`, and a configuration file is sent as text |
 | 422 | [`Problem`](#schema-problem) as `application/problem+json` | A setting the server cannot use |
 | 429 | [`Problem`](#schema-problem) as `application/problem+json` | Too many failed attempts with this credential. It is a fixed window per credential, and the answer says how long to wait |
@@ -610,7 +610,7 @@ Role: `operator` or `admin`.
 | 400 | [`Problem`](#schema-problem) as `application/problem+json` | A body or a header this cannot read |
 | 401 | [`Problem`](#schema-problem) as `application/problem+json` | No credentials, or none this server knows |
 | 403 | [`Problem`](#schema-problem) as `application/problem+json` | A role that is not allowed to change the configuration, or a session cookie without its forgery token |
-| 409 | [`Problem`](#schema-problem) as `application/problem+json` | A revision that moved, or a change already refused |
+| 409 | [`Problem`](#schema-problem) as `application/problem+json` | A revision that moved, a change already refused, or a key that names a change of the records of a zone |
 | 422 | [`Problem`](#schema-problem) as `application/problem+json` | A file the server cannot use |
 | 429 | [`Problem`](#schema-problem) as `application/problem+json` | Too many failed attempts with this credential. It is a fixed window per credential, and the answer says how long to wait |
 | 500 | [`Problem`](#schema-problem) as `application/problem+json` | Recording the change failed, or reading the credential failed |
@@ -746,7 +746,7 @@ Role: `operator` or `admin`.
 | 200 | [`Applied`](#schema-applied) as `application/json` | Applied, with the new revision it became |
 | 401 | [`Problem`](#schema-problem) as `application/problem+json` | No credentials, or none this server knows |
 | 403 | [`Problem`](#schema-problem) as `application/problem+json` | A role that is not allowed to change the configuration, or a session cookie without its forgery token |
-| 409 | [`Problem`](#schema-problem) as `application/problem+json` | A revision that moved, or a change already refused |
+| 409 | [`Problem`](#schema-problem) as `application/problem+json` | A revision that moved, a change already refused, or a key that names a change of the records of a zone |
 | 422 | [`Problem`](#schema-problem) as `application/problem+json` | There is no such revision to restore |
 | 429 | [`Problem`](#schema-problem) as `application/problem+json` | Too many failed attempts with this credential. It is a fixed window per credential, and the answer says how long to wait |
 | 500 | [`Problem`](#schema-problem) as `application/problem+json` | Recording the change failed, or reading the credential failed |
@@ -2333,7 +2333,7 @@ One revision, as the history shows it.
 | `actor` | string | no | Who or what inside that origin. Absent for an origin with nobody behind it. |
 | `at` | integer | yes | When it was recorded, in seconds since the Unix epoch. |
 | `command` | string | yes | The command that asked for it. A client whose change timed out with no key to retry with looks for this. |
-| `origin` | string | yes | Where it came from: `api`, `filesystem`, `cluster` or `dynamic-update`. |
+| `origin` | string | yes | Where it came from: `api`, `filesystem` or `cluster`. |
 | `problem` | string | no | Why it was refused. Absent for a change that was applied. |
 | `revision` | integer | yes | The number this change became. Numbers only ever go up, including for a rollback and for a change that was refused. |
 | `state` | string | yes | Where it got to: `activated` for a change that is running, `failed` for one that was refused, and `staged` or `received` for one a crash interrupted. |

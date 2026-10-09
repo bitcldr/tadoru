@@ -8,7 +8,7 @@
 
 use std::path::Path;
 
-use rusqlite::Connection;
+use rusqlite::{Connection, OptionalExtension as _};
 
 use crate::error::StoreError;
 
@@ -159,6 +159,11 @@ fn migrate(
         // table that already exists. Taking the write lock first, and looking again with
         // it held, makes the second one find the work done. Found while making the
         // account commands work beside a running server.
+        //
+        // Foreign keys are off while a migration runs, and every key is checked before the
+        // commit. SQLite rebuilds a table to change a column, and with the keys on, dropping the
+        // old table deletes the rows of every table that cascades from it. The pragma does nothing
+        // inside a transaction, so it is set before `BEGIN` and set back after the end.
         let apply = || -> rusqlite::Result<()> {
             connection.execute_batch("BEGIN IMMEDIATE")?;
             let applied: Option<u32> =
@@ -169,20 +174,47 @@ fn migrate(
                 return connection.execute_batch("COMMIT");
             }
             connection.execute_batch(migration.statements)?;
+            // The whole database, not only what this migration touched: a key that an edit by
+            // hand broke before is found here too, and the migration waits until it is mended.
+            let broken: Option<(String, String)> = connection
+                .query_row(
+                    r#"SELECT "table", parent FROM pragma_foreign_key_check LIMIT 1"#,
+                    [],
+                    |row| Ok((row.get(0)?, row.get(1)?)),
+                )
+                .optional()?;
+            if let Some((table, parent)) = broken {
+                return Err(rusqlite::Error::SqliteFailure(
+                    rusqlite::ffi::Error::new(rusqlite::ffi::SQLITE_CONSTRAINT_FOREIGNKEY),
+                    Some(format!(
+                        "a row of {table} names a row of {parent} that is not there"
+                    )),
+                ));
+            }
             connection.execute(
                 "INSERT INTO schema_version (version) VALUES (?1)",
                 [migration.version],
             )?;
             connection.execute_batch("COMMIT")
         };
-        if let Err(error) = apply() {
+        connection
+            .pragma_update(None, "foreign_keys", "OFF")
+            .map_err(|error| StoreError::unopenable(path, &error))?;
+        let applied = apply();
+        if applied.is_err() {
             let _ = connection.execute_batch("ROLLBACK");
+        }
+        // The keys go back on before either answer, and the failed migration is the answer that
+        // names the cause.
+        let keys_on = connection.pragma_update(None, "foreign_keys", "ON");
+        if let Err(error) = applied {
             return Err(StoreError::MigrationFailed {
                 path: path.to_path_buf(),
                 version: migration.version,
                 problem: error.to_string(),
             });
         }
+        keys_on.map_err(|error| StoreError::unopenable(path, &error))?;
 
         // Another process can have taken the database past this build while this loop
         // ran. Reading a schema from the future is what the check above the loop refuses,
@@ -309,6 +341,73 @@ mod tests {
         assert!(text.contains('2'), "{text}");
         assert!(text.contains('1'), "{text}");
         assert!(matches!(error, StoreError::SchemaFromTheFuture { .. }));
+    }
+
+    /// A migration that makes a table again keeps the rows of the tables that point at it, because
+    /// foreign keys are off while it runs. They are on again after it, and a migration that leaves
+    /// a key broken is refused whole.
+    #[test]
+    fn a_migration_runs_with_foreign_keys_off_and_checked() {
+        const PARENT: Migration = Migration {
+            version: 1,
+            statements: "
+                CREATE TABLE parent (id TEXT PRIMARY KEY, n INTEGER NOT NULL);
+                CREATE TABLE child (
+                    parent TEXT NOT NULL REFERENCES parent (id) ON DELETE CASCADE
+                );
+            ",
+        };
+        const REBUILT: &[Migration] = &[
+            PARENT,
+            Migration {
+                version: 2,
+                statements: "
+                    CREATE TABLE parent_new (id TEXT PRIMARY KEY, n INTEGER);
+                    INSERT INTO parent_new (id, n) SELECT id, n FROM parent;
+                    DROP TABLE parent;
+                    ALTER TABLE parent_new RENAME TO parent;
+                ",
+            },
+        ];
+        const BROKEN: &[Migration] = &[
+            PARENT,
+            Migration {
+                version: 2,
+                statements: "INSERT INTO child (parent) VALUES ('nobody')",
+            },
+        ];
+
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("t.sqlite");
+        let connection = open(&path, Durability::Flush, &[PARENT]).unwrap();
+        connection
+            .execute_batch("INSERT INTO parent VALUES ('a', 1); INSERT INTO child VALUES ('a');")
+            .unwrap();
+        drop(connection);
+        let connection = open(&path, Durability::Flush, REBUILT).unwrap();
+        let children: i64 = connection
+            .query_row("SELECT COUNT(*) FROM child", [], |row| row.get(0))
+            .unwrap();
+        assert_eq!(children, 1, "the rebuild cascaded into the child");
+        let on: bool = connection
+            .query_row("PRAGMA foreign_keys", [], |row| row.get(0))
+            .unwrap();
+        assert!(on, "foreign keys are off after the migration");
+        drop(connection);
+
+        let other = dir.path().join("broken.sqlite");
+        drop(open(&other, Durability::Flush, &[PARENT]).unwrap());
+        let error = open(&other, Durability::Flush, BROKEN).expect_err("a key is broken");
+        assert!(
+            matches!(
+                &error,
+                StoreError::MigrationFailed { version: 2, problem, .. }
+                    if problem.contains("a row of child names a row of parent")
+            ),
+            "{error}"
+        );
+        let connection = open(&other, Durability::Flush, &[PARENT]).unwrap();
+        assert_eq!(version(&connection), 1, "the version moved anyway");
     }
 
     /// A migration that fails undoes the part that had worked.

@@ -217,6 +217,12 @@ impl From<&CommandError> for Problem {
                     state.label()
                 ),
             ),
+            CommandError::NotARevision { .. } => Self::new(
+                StatusCode::CONFLICT,
+                "not-a-revision",
+                "That identifier names another command",
+                error.to_string(),
+            ),
             CommandError::Storage(inner) => Self::new(
                 StatusCode::INTERNAL_SERVER_ERROR,
                 "storage",
