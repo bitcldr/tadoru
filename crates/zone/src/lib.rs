@@ -2748,6 +2748,28 @@ impl Zones {
         Self::from_shared(zones, self.served)
     }
 
+    /// This set with each of `zones` in place of the operator's zone of the same id, as
+    /// [`Zones::with_zone`] does for one, and every refusal of a set run once, on the set with all
+    /// of them. A set checked after each zone can refuse a mixture of new and old zones that the
+    /// whole set does not break, such as an MX target that one zone adds and another stops being an
+    /// alias of. The start puts back the zones of every journal it replays this way
+    /// (`09-authoritative-zones/05-dynamic-updates.md`).
+    pub fn with_zones(&self, zones: Vec<Zone>) -> Result<Self, ZoneError> {
+        let mut held: Vec<Arc<Zone>> = self
+            .zones
+            .iter()
+            .filter(|held| held.origin == Origin::Operator)
+            .cloned()
+            .collect();
+        for zone in zones {
+            match (zone.origin, held.iter_mut().find(|held| held.id == zone.id)) {
+                (Origin::Operator, Some(held)) => *held = Arc::new(zone),
+                _ => return Err(ZoneError::NotHeld { id: zone.id }),
+            }
+        }
+        Self::from_shared(held, self.served)
+    }
+
     /// The set of these zones of an operator, each perhaps shared with another set, with the zones
     /// this build serves itself. Every refusal of a set is here.
     fn from_shared(zones: Vec<Arc<Zone>>, served: Served) -> Result<Self, ZoneError> {
@@ -5850,6 +5872,39 @@ ns.iot     IN A  192.168.6.2
                 assert_eq!(*reserved, "localhost");
             }
         }
+    }
+
+    /// Several zones put back at once are checked as one set: an MX target that one zone adds and
+    /// another stops being an alias of passes, where a check after each zone refuses the first.
+    #[test]
+    fn several_zones_put_back_are_checked_as_one_set() {
+        let zone = |id_text: &str, apex: &str, extra: &str| {
+            let text = format!(
+                "$TTL 300\n@ IN SOA ns admin ( 1 3600 600 604800 300 )\n@ IN NS ns\n\
+                 ns IN A 192.0.2.1\n{extra}"
+            );
+            Zone::read(id(id_text), name(apex), &text).expect("a zone this test wrote")
+        };
+        let live = Zones::new(
+            vec![
+                zone("lab", "lab.test", ""),
+                zone("home", "home.arpa", "mail IN CNAME ns\n"),
+            ],
+            Served::Locally,
+        )
+        .unwrap();
+        let lab = zone("lab", "lab.test", "@ IN MX 10 mail.home.arpa.\n");
+        let home = zone("home", "home.arpa", "mail IN A 192.0.2.25\n");
+        assert!(matches!(
+            live.with_zone(lab.clone()),
+            Err(ZoneError::TargetIsAlias { .. })
+        ));
+        let next = live.with_zones(vec![lab, home]).unwrap();
+        assert_eq!(next.len(), live.len());
+        assert!(matches!(
+            live.with_zones(vec![zone("other", "other.test", "")]),
+            Err(ZoneError::NotHeld { .. })
+        ));
     }
 
     /// A set with one zone changed shares each other zone of an operator, keeps their order and
