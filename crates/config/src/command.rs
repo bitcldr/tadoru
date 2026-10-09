@@ -1132,7 +1132,8 @@ impl ConfigManager {
                 first_revision: &first_revision,
             },
         };
-        let marks = crate::journal::marks(&zones_dir, &zone_ids, lineage);
+        let behind = |journal: [u8; 16], last: u64| self.knows_past(journal, last);
+        let marks = crate::journal::marks(&zones_dir, &zone_ids, lineage, &behind);
         let staged = self
             .generations
             .stage_with_marks(revision, current, &files, deletions, marks)?;
