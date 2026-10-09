@@ -161,6 +161,15 @@ pub enum CommandError {
     #[error("command {id} is at {state}, and recovery has not settled it yet")]
     Unfinished { id: CommandId, state: CommandState },
 
+    /// This identifier names a command that made no revision, a change of the records of a zone
+    /// such as an RFC 2136 update, and this one is a change of the configuration. One identifier
+    /// names one command (ADR-075).
+    #[error(
+        "command {id} names a change of the records of a zone, which makes no revision. Send \
+         the change with an identifier of its own"
+    )]
+    NotARevision { id: CommandId },
+
     /// A write to the control database failed.
     ///
     /// What is running depends on where it failed. Before the pointer moved,
@@ -437,7 +446,12 @@ impl ConfigManager {
         self.control.audit(since, limit).map_err(CommandError::from)
     }
 
-    /// The newest command that was refused, for `/health` to report.
+    /// Every command that made a revision, newest first, as [`ControlStore::revisions`] reads them.
+    pub fn revisions(&self, limit: usize) -> Result<Vec<Recorded>, CommandError> {
+        self.control.revisions(limit).map_err(CommandError::from)
+    }
+
+    /// The newest change of the configuration that was refused, for `/health` to report.
     pub fn last_failure(&self) -> Result<Option<Recorded>, CommandError> {
         self.control.last_failure().map_err(CommandError::from)
     }
@@ -748,10 +762,16 @@ impl ConfigManager {
             state::Outcome::Recorded(revision) => revision,
             // The answer the first attempt got, which is not always yes.
             state::Outcome::AlreadyRecorded(recorded) => {
+                // An identifier of a command that made no revision names another kind of
+                // command, whatever its state. Review found a failed update answering a change of
+                // the configuration with the reason the update failed.
+                let Some(revision) = recorded.revision else {
+                    return Err(CommandError::NotARevision { id: recorded.id });
+                };
                 return Err(match recorded.state {
                     CommandState::Activated => CommandError::AlreadyApplied(Applied {
                         id: recorded.id,
-                        revision: recorded.revision,
+                        revision,
                     }),
                     CommandState::Failed => CommandError::AlreadyFailed {
                         id: recorded.id,
@@ -3232,7 +3252,7 @@ mod tests {
         assert_eq!(running(&manager, "server.toml"), "# 3\n");
 
         let audit = manager.control.audit(0, 100).unwrap();
-        let revisions: Vec<u64> = audit.iter().map(|row| row.revision).collect();
+        let revisions: Vec<u64> = audit.iter().filter_map(|row| row.revision).collect();
         assert_eq!(revisions, vec![3, 2, 1], "the log is not newest first");
         assert!(audit.iter().all(|row| row.state == CommandState::Activated));
     }
@@ -4318,6 +4338,47 @@ mod tests {
         assert!(manager.recover(400).unwrap().is_empty());
     }
 
+    /// An identifier that names a change of the records of a zone, which made no revision, is
+    /// refused for a change of the configuration in every state, rather than answered with the
+    /// outcome of the other command.
+    #[test]
+    fn an_identifier_without_a_revision_is_refused_for_a_change() {
+        for (at, state) in [
+            CommandState::Received,
+            CommandState::Failed,
+            CommandState::Activated,
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let (_dir, manager) = manager();
+            let update = ChangeOrigin::DynamicUpdate {
+                zone: "home-arpa".into(),
+            };
+            manager
+                .control
+                .record_without_revision(&id("u1"), &update, "update", 100)
+                .unwrap();
+            if state != CommandState::Received {
+                manager
+                    .control
+                    .set_state(&id("u1"), state, Some("prerequisite failed"), 110)
+                    .unwrap();
+            }
+            let error = manager
+                .submit(
+                    command("u1", replace("server.toml", &format!("# {at}\n"))),
+                    120,
+                )
+                .expect_err("the identifier names an update");
+            assert!(
+                matches!(&error, CommandError::NotARevision { id: found } if *found == id("u1")),
+                "{state:?}: {error}"
+            );
+            assert_eq!(manager.generations.current().unwrap(), None);
+        }
+    }
+
     /// A crash before staging discards the command, and its revision number is
     /// skipped rather than reused.
     #[test]
@@ -4333,7 +4394,7 @@ mod tests {
 
         let row = manager.control.get(&id("c1")).unwrap().unwrap();
         assert_eq!(row.state, CommandState::Failed);
-        assert_eq!(row.revision, 1);
+        assert_eq!(row.revision, Some(1));
 
         // The next command gets 2, not 1.
         let applied = manager
@@ -5629,7 +5690,8 @@ mod tests {
         assert!(
             audit
                 .iter()
-                .any(|row| row.revision == 3 && row.summary.contains("roll back to revision 1")),
+                .any(|row| row.revision == Some(3)
+                    && row.summary.contains("roll back to revision 1")),
             "the audit log does not say what happened: {audit:?}"
         );
     }
