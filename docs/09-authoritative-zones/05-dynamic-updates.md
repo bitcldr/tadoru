@@ -544,25 +544,37 @@ What is built (`crates/zone/src/journal.rs`, `crates/config/src/journal.rs` and 
   parent's marks. A zone that the parent listed stays listed, until a checkpoint, a thaw, a lost,
   cut or remade journal, or a rollback or a restore that records its own marks, binds the journal to
   the files again. A journal that holds no transaction past the base of its header gets that base as
-  base and head, because it replays nothing. A journal that no parent marked or listed gets the base
-  of its header and its last transaction, where the records and the apex of the zone match the
-  parent's. It was made since the parent, onto those records, which is the ordinary first marking
-  because an update makes no generation. The ledger must also say that the applier made the journal
-  while the parent was served (`ControlStore::first_revision`, ADR-076). A journal made before the
-  parent, missing when the parent was made and back since, holds history of other records, and it is
-  unmarked. So is a journal made after the publish of a generation did not return, before the next
-  generation published: the live snapshot still served the revision before the parent, whose records
-  can differ from the parent's. So is a journal whose first revision the ledger does not hold or
-  cannot read, and one whose first revision is past the parent's, which no ordinary path makes. The
-  records are every file of the zone but `zone.toml`, and the parent's apex comes from its
-  generation. The rest of `zone.toml`, such as the update policy, changes no record and does not
-  count. Any other journal with history is unmarked: under files put back, and under records or an
-  apex that changed. A journal that is missing, damaged, of another zone or unreadable keeps the
-  parent's marks or its unmarked entry. With neither, a missing journal records nothing, and the
-  rest are unmarked. Every case that does not mark warns, but a missing journal with nothing to
-  keep. A generation written before journals reads with neither list. Each generation reads every
-  journal. The heads that the applier holds since the task of `Payload::ZoneUpdate` can replace that
-  read, which no task does yet.
+  base and head, because it replays nothing, where nothing knows a sequence of its id past that
+  base: the ledger's highest sequence, or the place in a head of this process, which can be the only
+  witness where the outcome of an update was not written (ADR-077). An append that failed is no
+  witness of its own, because `Journal::append` cuts the file back where it can, and the head of the
+  zone keeps the place the journal held before it. A journal known past its base can be the old
+  journal cut to its header, whose transactions can come back and move the marks forward, so it
+  takes the rules of a journal with history below. A ledger that cannot be read counts as knowing
+  more. After a restart, where the parent holds the zone but neither marks nor lists it, and the
+  ledger records no sequence of its id past the base, nothing tells hidden history from an empty
+  journal, and the journal is marked as empty. In the same process, an append that failed after it
+  wrote a whole frame and could not remove it, followed by a cut of the journal to its header, can
+  be marked as empty under the same conditions, where no head knows a sequence past the base either.
+  A journal that no parent marked or listed gets the base of its header and its last transaction,
+  where the records and the apex of the zone match the parent's. It was made since the parent, onto
+  those records, which is the ordinary first marking because an update makes no generation. The
+  ledger must also say that the applier made the journal while the parent was served
+  (`ControlStore::first_revision`, ADR-076). A journal made before the parent, missing when the
+  parent was made and back since, holds history of other records, and it is unmarked. So is a
+  journal made after the publish of a generation did not return, before the next generation
+  published: the live snapshot still served the revision before the parent, whose records can differ
+  from the parent's. So is a journal whose first revision the ledger does not hold or cannot read,
+  and one whose first revision is past the parent's, which no ordinary path makes. The records are
+  every file of the zone but `zone.toml`, and the parent's apex comes from its generation. The rest
+  of `zone.toml`, such as the update policy, changes no record and does not count. Any other journal
+  with history is unmarked: under files put back, and under records or an apex that changed. A
+  journal that is missing, damaged, of another zone or unreadable keeps the parent's marks or its
+  unmarked entry. With neither, a missing journal records nothing, and the rest are unmarked. Every
+  case that does not mark warns, but a missing journal with nothing to keep. A generation written
+  before journals reads with neither list. Each generation reads every journal. The heads that the
+  applier holds since the task of `Payload::ZoneUpdate` can replace that read, which no task does
+  yet.
 - `ConfigManager::submit_update` (`crates/config/src/command/updates.rs`) applies a
   `Payload::ZoneUpdate` under the lock of the applier. It is the one way in: `submit` refuses the
   payload, alone or in a batch, before it spends a revision. The steps: the ledger row without a
@@ -1020,11 +1032,14 @@ ADR-070, and each file gets a note that names the ADR, in the same commit as thi
       (migration 4, ADR-076), written before the file exists, and a first marking of such a journal
       needs that revision to be the parent's. A journal with history whose first revision the ledger
       does not know is listed too, and an append to it records none.
-- [ ] A journal that holds no transaction past its header is marked at that base as base and head.
+- [x] A journal that holds no transaction past its header is marked at that base as base and head.
       Where the ledger knows a sequence of that journal past the base (`journal_highest`), the
       journal is the old one cut to its header, and its transactions can come back and move the
-      marks forward onto records that do not hold them. `journal::marks` reads the highest sequence
-      before it marks such a journal as empty.
+      marks forward onto records that do not hold them. `journal::marks` asks the caller
+      (`ConfigManager::knows_past`) before it marks such a journal as empty. Where the ledger or a
+      head of this process knows a sequence past the base, or the ledger cannot be read, the journal
+      takes the rules of a journal with history, which list its zone unless it was made under the
+      parent onto the same records (ADR-077).
 - [ ] The binary sends each `UpdateRequest` to the command applier, drops one that nobody waits for,
       and answers its code. It hands in `ConfigManager::with_zones_commit`, a reload of the zones in
       `DnsService` that keeps the forwarders, the questions in flight and the flattened sets, and
