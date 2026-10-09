@@ -32,9 +32,12 @@ pub enum Lineage<'a> {
     /// The files follow the running generation, `parent`, with the edits of one command.
     /// `unchanged` says whether the records of a zone and its apex match the parent's, so a
     /// journal made since the parent applies to them.
+    /// `first_revision` gives the revision that was served when the applier made a journal, by its
+    /// id, from the ledger, or `None` where the ledger does not hold it or cannot be read.
     Follow {
         parent: &'a crate::generation::ConfigGeneration,
         unchanged: &'a dyn Fn(&ZoneId) -> bool,
+        first_revision: &'a dyn Fn([u8; 16]) -> Option<u64>,
     },
     /// The files of another generation, put back by a rollback or a restore. The marks of the
     /// running generation, `parent`, say nothing about them, and its lists still name the zones
@@ -63,9 +66,15 @@ pub enum Lineage<'a> {
 /// - A journal that holds no transaction past the base of its header, as a journal just made, gets
 ///   that base as base and head. It replays nothing, onto whatever files the generation holds.
 /// - A journal that no parent marked or listed, for a zone whose records and apex match the
-///   parent's, gets the base of its header and its last transaction: the journal was made since
-///   the parent, onto those records. This is the ordinary first marking, because an update makes
-///   no generation.
+///   parent's, gets the base of its header and its last transaction: the journal was made since the
+///   parent, onto those records. This is the ordinary first marking, because an update makes no
+///   generation. The ledger must also say that the applier made the journal while the parent was
+///   served (ADR-076). A journal made before the parent, missing when the parent was made and back
+///   since, holds history of other records, and it is unmarked. So is a journal made after the
+///   publish of a generation did not return, before the next generation published: the live
+///   snapshot still served the revision before the parent, whose records can differ from the
+///   parent's. So is a journal whose first revision the ledger does not hold or cannot read, and
+///   one whose first revision is past the parent's, which no ordinary path makes.
 /// - Any other journal with history is unmarked: under files put back, and for a zone whose
 ///   records or apex changed.
 ///
@@ -199,15 +208,41 @@ pub fn marks(zones_dir: &Path, zones: &[ZoneId], lineage: Lineage<'_>) -> crate:
             out.zones.push(mark(header_base));
             continue;
         }
-        let made_since = !parent_unmarked
-            && matches!(lineage, Lineage::Follow { unchanged, .. } if unchanged(zone));
-        if made_since {
+        // The ledger says whether the journal was made while the parent was served. `marks` reads
+        // it in this arm alone. Review found a journal, missing at a generation and back since,
+        // marked onto the records of that generation.
+        let marked = match &lineage {
+            Lineage::Follow {
+                parent,
+                unchanged,
+                first_revision,
+            } if !parent_unmarked && unchanged(zone) => {
+                let first = first_revision(journal);
+                let since = first == Some(parent.revision);
+                if !since {
+                    tracing::warn!(
+                        path = %path.display(),
+                        ?first,
+                        parent = parent.revision,
+                        "the ledger does not say that the journal of this zone was made while the \
+                         parent of the new generation was served, so the new generation cannot \
+                         mark it"
+                    );
+                }
+                since
+            }
+            _ => {
+                tracing::warn!(
+                    path = %path.display(),
+                    "the parent listed the zone, its records or apex changed, or the files were \
+                     put back, so the new generation cannot mark the journal of this zone"
+                );
+                false
+            }
+        };
+        if marked {
             out.zones.push(mark(header_base));
         } else {
-            tracing::warn!(
-                path = %path.display(),
-                "the new generation cannot mark the journal of this zone"
-            );
             out.unmarked.push(zone.as_str().to_string());
         }
     }
@@ -924,6 +959,9 @@ mod tests {
         };
         let empty_parent = generation(Vec::new(), Vec::new());
         let listed = generation(Vec::new(), vec!["home-arpa".into()]);
+        // The revision the ledger says was served when the applier made the journal.
+        let first = std::cell::Cell::new(Some(1));
+        let known = |_: [u8; 16]| first.get();
         let of = |generation: &ConfigGeneration, unchanged: &dyn Fn(&ZoneId) -> bool| {
             marks(
                 &zones,
@@ -931,13 +969,15 @@ mod tests {
                 Lineage::Follow {
                     parent: generation,
                     unchanged,
+                    first_revision: &known,
                 },
             )
         };
         let put_back = |generation: &ConfigGeneration| {
             marks(&zones, one, Lineage::PutBack { parent: generation })
         };
-        assert_eq!(marks(&zones, one, Lineage::Unknown), Default::default());
+        let unknown = || marks(&zones, one, Lineage::Unknown);
+        assert_eq!(unknown(), Default::default());
 
         let made = header();
         let mut journal = Journal::create(&zones, &made).unwrap();
@@ -959,7 +999,7 @@ mod tests {
             "an empty journal the parent did not know, under records that changed"
         );
         assert_eq!(
-            marks(&zones, one, Lineage::Unknown).unmarked,
+            unknown().unmarked,
             ["home-arpa"],
             "an empty journal with no record before"
         );
@@ -1003,11 +1043,37 @@ mod tests {
         let head = mark(3, sums[2]);
         // The ordinary first marking: made since the parent, onto its files.
         assert_eq!(of(&empty_parent, &same).zones, [zone_marks(base, head)]);
+        // The ledger decides whether it was made since: made under the parent's revision marks;
+        // before it, after it, or not known, lists the zone.
+        let later_parent = ConfigGeneration {
+            revision: 5,
+            ..empty_parent.clone()
+        };
+        for (written, marked) in [
+            (Some(4), false),
+            (None, false),
+            (Some(5), true),
+            (Some(6), false),
+        ] {
+            first.set(written);
+            let new = of(&later_parent, &same);
+            if marked {
+                assert_eq!(
+                    new.zones,
+                    [zone_marks(base, head)],
+                    "made under {written:?}"
+                );
+            } else {
+                assert!(new.zones.is_empty(), "made under {written:?}");
+                assert_eq!(new.unmarked, ["home-arpa"], "made under {written:?}");
+            }
+        }
+        first.set(Some(1));
         // History that cannot be marked.
         for unmarked in [
             of(&empty_parent, &changed),
             of(&listed, &same),
-            marks(&zones, one, Lineage::Unknown),
+            unknown(),
             put_back(&empty_parent),
         ] {
             assert!(unmarked.zones.is_empty());
@@ -1084,6 +1150,7 @@ mod tests {
         let lineage = Lineage::Follow {
             parent: &theirs,
             unchanged: &same,
+            first_revision: &known,
         };
         let kept = marks(&zones, std::slice::from_ref(&other), lineage);
         assert_eq!(kept.zones, theirs.journals, "a journal of another zone");
@@ -1107,7 +1174,7 @@ mod tests {
             );
         }
         assert_eq!(
-            marks(&zones, one, Lineage::Unknown),
+            unknown(),
             Default::default(),
             "missing, with no record before"
         );
