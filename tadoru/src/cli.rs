@@ -6268,7 +6268,7 @@ mod tests {
         assert!(
             audit
                 .iter()
-                .any(|row| row.origin.label() == "api" && row.revision == 2),
+                .any(|row| row.origin.label() == "api" && row.revision == Some(2)),
             "the change is not in the audit log as an api change: {audit:?}"
         );
     }

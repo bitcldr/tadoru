@@ -845,14 +845,26 @@ ADR-070, and each file gets a note that names the ADR, in the same commit as thi
       `journal_read`.
 - [x] The file of the journal for the command applier, with `fsync` before the answer.
 - [ ] The start reads the journal, cuts a torn tail, and stops one zone on damage in the middle.
-- [ ] `Payload::ZoneUpdate` and the recovery of a command by its id in the journal. The outcome
-      writes its place with `ControlStore::finish_in_journals`, which finishes a command once, so
-      the recovery of the journal runs before the recovery that discards a command at `received`.
-      This task gives `journal::marks` the order in which each journal id was first written, so a
-      journal that was missing at a generation and came back is listed as `unmarked` rather than
-      marked onto other records: a journal first written before the command of the parent is
-      listed. The journal id alone does not tell it. A journal with history whose id has no place
-      left in the ledger is listed too.
+- [x] The ledger records a command that makes no revision: migration 3 of `control.sqlite` lets
+      `revision` be empty, and `ControlStore::record_without_revision` records one. ADR-075 makes a
+      change of the records of a zone a command that makes no revision, so the revisions count
+      configuration changes alone, and the audit leaves out the rows of RFC 2136 updates.
+- [ ] `Payload::ZoneUpdate` in the command applier, recorded without a revision: `Zone::update` on
+      the zone that the query path serves, the checks across zones through `Zones::with_zone`, the
+      journal made where it is missing, the transaction appended and synced, the new zones
+      published, and the outcome with its place through `ControlStore::finish_in_journals`. It makes
+      no generation.
+- [ ] The recovery of a command by its id in the journal. A command at `received` whose id is in
+      the journal finishes `applied` with its place, before the recovery that discards a command at
+      `received`. This task gives `journal::marks` the order in which each journal id was first
+      written, so a journal that was missing at a generation and came back is listed as `unmarked`
+      rather than marked onto other records: a journal first written before the command of the
+      parent is listed. The journal id alone does not tell it. A journal with history whose id has
+      no place left in the ledger is listed too.
+- [ ] The binary sends each `UpdateRequest` to the command applier, drops one that nobody waits
+      for, and answers its code. Needs the start and every generation to replay the journal (the
+      tasks of the start and of the checks of a generation), or a restart and the next
+      configuration change lose the update.
 - [x] `JournalMark` base and head in the generation. This closes the two open tasks of
       `03-config-store-and-api/03-generations.md` in the form ADR-070 gives them.
 - [ ] Each reader of the marks says what a zone in `unmarked` means (ADR-074): the prune, the path of

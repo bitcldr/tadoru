@@ -821,7 +821,7 @@ mod tests {
 
         let row = manager.audit(0, 10).unwrap();
         assert_eq!(row[0].origin, ChangeOrigin::Filesystem);
-        assert_eq!(row[0].revision, 2);
+        assert_eq!(row[0].revision, Some(2));
     }
 
     /// Reading the same content again makes no second revision. The identifier

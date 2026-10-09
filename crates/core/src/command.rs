@@ -123,7 +123,7 @@ impl fmt::Display for ChangeOrigin {
 /// restart reads that and finishes or discards.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum CommandState {
-    /// Recorded, with a revision allocated. Nothing staged.
+    /// Recorded, with a revision allocated where the command makes one. Nothing staged.
     /// A restart discards it, and the caller retries.
     Received,
     /// The generation is written and verified. A restart activates it, which
