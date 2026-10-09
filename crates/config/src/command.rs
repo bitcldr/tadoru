@@ -14,7 +14,7 @@
 //! See `docs/03-config-store-and-api/04-command-write-path.md`.
 
 use std::collections::BTreeSet;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 
 use sha2::Digest;
@@ -934,6 +934,13 @@ impl ConfigManager {
             )
             .map_err(CommandError::Invalid)?;
         }
+        // The zones of an operator, whose journals the generation marks.
+        let zone_ids: Vec<zone::ZoneId> = checked
+            .zones
+            .iter()
+            .filter(|zone| zone.origin() == zone::Origin::Operator)
+            .map(|zone| zone.id().clone())
+            .collect();
         let snapshot = Snapshot::new(
             revision,
             checked.node,
@@ -959,9 +966,80 @@ impl ConfigManager {
 
         let mut deletions = deletions_in(&command.payload);
         deletions.extend(rolled_back_deletions);
+        // Where the journal of each zone stands, with the base of the parent generation where the
+        // journal is the same one (ADR-070).
+        // The marks of the parent, read through the guard that the record names its revision.
+        let parent = match current {
+            Some(current) => {
+                let parent = self.recorded_generation(current)?;
+                if parent.is_none() {
+                    tracing::warn!(
+                        revision = current,
+                        "the record of the running generation cannot be read, so the new one \
+                         marks no journal"
+                    );
+                }
+                parent
+            }
+            None => None,
+        };
+        let zones_dir = self.roots.state.path.join(crate::zones::DIR);
+        // Whether the records and the apex of a zone match the parent's, so a journal made since
+        // the parent applies to them. The rest of `zone.toml`, such as the update policy, changes
+        // no record. Review found a comment in `zone.toml` that made a zone unmarked.
+        let unchanged = |zone: &zone::ZoneId| {
+            let Some(parent) = &parent else {
+                return false;
+            };
+            let directory = Path::new(crate::zones::DIR).join(zone.as_str());
+            let meta = directory.join(crate::zones::META);
+            let in_records = |path: &Path| path.starts_with(&directory) && path != meta;
+            // Maps, so the compare does not lean on the order of the manifest.
+            let before: std::collections::BTreeMap<&Path, [u8; 32]> = parent
+                .manifest
+                .iter()
+                .filter(|entry| in_records(&entry.path))
+                .map(|entry| (entry.path.as_path(), entry.digest))
+                .collect();
+            let after: std::collections::BTreeMap<&Path, [u8; 32]> = files
+                .iter()
+                .filter(|(path, _)| in_records(path))
+                .map(|(path, (bytes, _))| (path.as_path(), crate::generation::digest_of(bytes)))
+                .collect();
+            let apex_of = |bytes: &[u8]| {
+                let text = std::str::from_utf8(bytes).ok()?;
+                let raw: crate::raw::Zone = toml::from_str(text).ok()?;
+                dns_proto::Name::from_text(raw.name.as_deref()?)
+            };
+            // The parent's apex comes from its generation, because the config root can already
+            // hold the edit.
+            let parent_apex =
+                std::fs::read(self.generations.directory(parent.revision).join(&meta))
+                    .ok()
+                    .and_then(|bytes| apex_of(&bytes));
+            let apex = files.get(&meta).and_then(|(bytes, _)| apex_of(bytes));
+            before == after && matches!((parent_apex, apex), (Some(old), Some(new)) if old == new)
+        };
+        // A rollback and a restore put back the files of another generation, so neither lets a
+        // journal with history be marked, and the parent's lists still hold. The rollback task
+        // marks its own (`09-authoritative-zones/05-dynamic-updates.md`), and the restore task
+        // replaces the journals. Review found both taking the marks of the files, and then both
+        // dropping the parent's lists.
+        let put_back = matches!(command.payload, Payload::Rollback { .. } | Payload::Adopt);
+        let lineage = match &parent {
+            // No generation runs, or its record cannot be read. The second reaches here only
+            // through a rollback, because the check of the base refuses every other command first.
+            None => crate::journal::Lineage::Unknown,
+            Some(parent) if put_back => crate::journal::Lineage::PutBack { parent },
+            Some(parent) => crate::journal::Lineage::Follow {
+                parent,
+                unchanged: &unchanged,
+            },
+        };
+        let marks = crate::journal::marks(&zones_dir, &zone_ids, lineage);
         let staged = self
             .generations
-            .stage(revision, current, &files, deletions)?;
+            .stage_with_marks(revision, current, &files, deletions, marks)?;
         let generation = staged.generation().clone();
 
         // 3. Mark it staged, with what was staged, so a restart can finish it.
@@ -3712,6 +3790,253 @@ mod tests {
         assert_eq!(manager.generations.current().unwrap(), Some(1));
         assert!(!running(&manager, "zones/example-test/zone.toml").is_empty());
         assert!(!running(&manager, "zones/example-test/records.zone").is_empty());
+    }
+
+    /// A generation marks the journal of a zone that was made and written since the parent, onto
+    /// the parent's records, as an update does between generations, and an edit of `zone.toml`
+    /// that keeps the apex keeps that rule. A rollback lists a zone whose journal holds history as
+    /// unmarked, and so do the generations after it, but it marks an empty journal of a zone that
+    /// the parent holds. A journal with history is unmarked too under records that changed, an
+    /// included file that changed, an apex that changed (also where the config root already holds
+    /// the new apex), files a restore puts back, and a zone made again over a kept journal. A
+    /// rollback over a running record that cannot be read lists even an empty journal.
+    #[test]
+    fn a_generation_records_the_marks_of_each_journal() {
+        use crate::journal::{Journal, new_id};
+        use zone::journal::{Header, Kind, Transaction};
+        let zone_files = || {
+            Payload::Batch(vec![
+                Payload::CreateFile {
+                    path: PathBuf::from("zones/example-test/zone.toml"),
+                    content: ZONE_META.into(),
+                },
+                Payload::CreateFile {
+                    path: PathBuf::from("zones/example-test/records.zone"),
+                    content: format!("{ZONE_RECORDS}$INCLUDE extra.zone\n"),
+                },
+                Payload::CreateFile {
+                    path: PathBuf::from("zones/example-test/extra.zone"),
+                    content: "extra IN A 192.0.2.7\n".into(),
+                },
+            ])
+        };
+        let write_journal = |state: &Path| {
+            let header = Header {
+                zone: zone::ZoneId::new("example-test").unwrap(),
+                id: new_id(),
+                base: 0,
+                base_checksum: [0; 32],
+                cut: None,
+            };
+            let zones_dir = state.join(crate::zones::DIR);
+            let mut journal = Journal::create(&zones_dir, &header).unwrap();
+            journal
+                .append(&Transaction {
+                    kind: Kind::Freeze,
+                    sequence: 1,
+                    serial_before: 1,
+                    serial_after: 1,
+                    time: 1,
+                    command: [1; 16],
+                    removed: Vec::new(),
+                    added: Vec::new(),
+                })
+                .unwrap()
+        };
+        let note = |name: &str| Payload::CreateFile {
+            path: PathBuf::from(format!("notes/{name}.md")),
+            content: "marks\n".into(),
+        };
+
+        let (dir, manager) = manager();
+        manager
+            .submit(command("add-zone", zone_files()), 100)
+            .unwrap();
+        let head = write_journal(&dir.path().join("state"));
+        manager
+            .submit(command("first", note("first")), 200)
+            .unwrap();
+        let second = manager.recorded_generation(2).unwrap().unwrap();
+        assert_eq!(
+            second.journals.len(),
+            1,
+            "made since the parent, onto its files"
+        );
+        assert_eq!(second.journals[0].zone, "example-test");
+        assert_eq!(
+            (
+                second.journals[0].base.sequence,
+                second.journals[0].head.sequence
+            ),
+            (0, 1)
+        );
+        assert_eq!(second.journals[0].head.checksum, head);
+
+        manager
+            .submit(command("back", Payload::Rollback { to: 1 }), 300)
+            .unwrap();
+        let third = manager.recorded_generation(3).unwrap().unwrap();
+        assert!(third.journals.is_empty());
+        assert_eq!(third.unmarked, ["example-test"], "a rollback marks nothing");
+        manager
+            .submit(command("after", note("after")), 400)
+            .unwrap();
+        let fourth = manager.recorded_generation(4).unwrap().unwrap();
+        assert_eq!(fourth.unmarked, ["example-test"], "and nothing after it");
+
+        // One edit after the journal was written, on a manager of its own.
+        let after = |edits: Vec<Payload>| {
+            let (dir, manager) = super::tests::manager();
+            manager
+                .submit(command("add-zone", zone_files()), 100)
+                .unwrap();
+            write_journal(&dir.path().join("state"));
+            for (at, edit) in edits.into_iter().enumerate() {
+                manager
+                    .submit(command(&format!("edit-{at}"), edit), 200 + at as i64)
+                    .unwrap();
+            }
+            let current = manager.generations.current().unwrap().unwrap();
+            manager.recorded_generation(current).unwrap().unwrap()
+        };
+        let meta = |content: String| Payload::ReplaceFile {
+            path: PathBuf::from("zones/example-test/zone.toml"),
+            content,
+        };
+        let marked = after(vec![meta(format!("{ZONE_META}# a comment\n"))]);
+        assert_eq!(
+            (marked.journals.len(), marked.unmarked.len()),
+            (1, 0),
+            "zone.toml changed, and the records and the apex did not"
+        );
+        let delete = Payload::Batch(vec![
+            Payload::DeleteFile {
+                path: PathBuf::from("zones/example-test/zone.toml"),
+            },
+            Payload::DeleteFile {
+                path: PathBuf::from("zones/example-test/records.zone"),
+            },
+            Payload::DeleteFile {
+                path: PathBuf::from("zones/example-test/extra.zone"),
+            },
+        ]);
+        for (edits, why) in [
+            (
+                vec![Payload::ReplaceFile {
+                    path: PathBuf::from("zones/example-test/records.zone"),
+                    content: format!("{ZONE_RECORDS}$INCLUDE extra.zone\nedited IN A 192.0.2.99\n"),
+                }],
+                "the records changed under the journal",
+            ),
+            (
+                vec![Payload::ReplaceFile {
+                    path: PathBuf::from("zones/example-test/extra.zone"),
+                    content: "extra IN A 192.0.2.8\n".into(),
+                }],
+                "an included file changed under the journal",
+            ),
+            (
+                vec![meta(ZONE_META.replace("example.test", "other.test"))],
+                "the apex changed under the journal",
+            ),
+            (vec![Payload::Adopt], "a restore puts back other files"),
+            (
+                vec![delete, zone_files()],
+                "a zone made again over a kept journal",
+            ),
+        ] {
+            let generation = after(edits);
+            assert!(generation.journals.is_empty(), "{why}");
+            assert_eq!(generation.unmarked, ["example-test"], "{why}");
+        }
+
+        // A rollback over a running record that cannot be read lists even an empty journal, which
+        // can be the old journal cut short.
+        let (dir, manager) = super::tests::manager();
+        manager
+            .submit(command("add-zone", zone_files()), 100)
+            .unwrap();
+        manager
+            .submit(command("first", note("first")), 200)
+            .unwrap();
+        let header = Header {
+            zone: zone::ZoneId::new("example-test").unwrap(),
+            id: new_id(),
+            base: 0,
+            base_checksum: [0; 32],
+            cut: None,
+        };
+        Journal::create(&dir.path().join("state").join(crate::zones::DIR), &header).unwrap();
+        let mut broken = manager.recorded_generation(2).unwrap().unwrap();
+        broken.revision = 9;
+        manager
+            .control
+            .stage(&id("first"), &broken.to_bytes().unwrap())
+            .unwrap();
+        manager
+            .submit(command("back", Payload::Rollback { to: 1 }), 300)
+            .unwrap();
+        let generation = manager.recorded_generation(3).unwrap().unwrap();
+        assert!(generation.journals.is_empty());
+        assert_eq!(
+            generation.unmarked,
+            ["example-test"],
+            "a rollback over a record that cannot be read"
+        );
+
+        // A rollback over a readable record marks an empty journal of a zone the parent holds and
+        // did not mark: it replays nothing.
+        let (dir, manager) = super::tests::manager();
+        manager
+            .submit(command("add-zone", zone_files()), 100)
+            .unwrap();
+        manager
+            .submit(command("first", note("first")), 200)
+            .unwrap();
+        Journal::create(&dir.path().join("state").join(crate::zones::DIR), &header).unwrap();
+        manager
+            .submit(command("back", Payload::Rollback { to: 1 }), 300)
+            .unwrap();
+        let generation = manager.recorded_generation(3).unwrap().unwrap();
+        assert!(
+            generation.unmarked.is_empty(),
+            "an empty journal, rolled back"
+        );
+        assert_eq!(
+            generation
+                .journals
+                .iter()
+                .map(|marks| (marks.base.sequence, marks.head.sequence))
+                .collect::<Vec<_>>(),
+            [(0, 0)]
+        );
+
+        // The parent's apex comes from its generation. The config root already holds the new
+        // apex when the watcher sends the edit, so a read of the root would see no change.
+        let (dir, manager) = super::tests::manager();
+        manager
+            .submit(command("add-zone", zone_files()), 100)
+            .unwrap();
+        write_journal(&dir.path().join("state"));
+        let renamed = ZONE_META.replace("example.test", "other.test");
+        std::fs::write(
+            manager
+                .roots
+                .config
+                .path
+                .join("zones/example-test/zone.toml"),
+            &renamed,
+        )
+        .unwrap();
+        manager
+            .submit(command("rename", meta(renamed)), 200)
+            .unwrap();
+        let generation = manager.recorded_generation(2).unwrap().unwrap();
+        assert_eq!(
+            generation.unmarked,
+            ["example-test"],
+            "the apex changed in the root first"
+        );
     }
 
     /// A long batch names the first few and then counts the rest, so the audit

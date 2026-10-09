@@ -2125,3 +2125,32 @@ Decided 2026-10-08, for the update policy of `09-authoritative-zones/05-dynamic-
     breaks the rule that the pure engine depends on `dns-proto` alone; and a policy in
     `tadoru-core` checked by a function that takes the types a name holds, which splits the check
     of one rule across two crates.
+
+## ADR-074: A generation lists the zones whose journal it cannot mark (adds to ADR-070)
+
+Decided 2026-10-08, with the task of `JournalMark` in `09-authoritative-zones/05-dynamic-updates.md`.
+
+- **Context:** ADR-070 gives each zone two marks in a generation, the base and the head. An update
+  makes no generation, so the first transaction of a journal always comes between two generations.
+  The next generation finds a journal that no parent marked. That journal can be one made since the
+  parent, onto the parent's records. It can also be a journal whose history the files do not hold:
+  after a rollback, after a restore, under records that changed, or for a zone made again over a
+  kept journal. A generation that leaves the zone out cannot tell the next one which case it was.
+  Review found both a rule that marked every such journal and a rule that marked none of them.
+- **Decision:**
+  - A generation lists in `unmarked` each zone whose journal it cannot mark.
+  - A journal that no parent marked or listed is marked from the base of its header to its last
+    transaction, where the parent holds the zone and its records and apex match the parent's. Every
+    other journal with history is listed.
+  - A rollback and a restore put back the files of another generation. Their generation lists each
+    zone that the parent marked or listed, and takes no first marking.
+  - A journal of a zone that the parent does not hold is listed, empty or not, because no journal
+    is made for a zone that does not exist. The same holds where no parent is known: where no
+    generation is running, and for a rollback whose running record cannot be read.
+  - A listed zone stays listed until a checkpoint, a thaw, a lost, cut or remade journal, or a
+    rollback or a restore that records its own marks, binds the journal to the files again.
+- **Consequences:**
+  - A generation says "not known" for a zone, rather than marks that replay the wrong history.
+  - Each reader of the marks has a third case to handle: the prune, the path of a lost journal, the
+    replay at the start, the replay in the checks, and the test of a dynamic zone.
+  - A generation written before this decision reads with an empty list.

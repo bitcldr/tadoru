@@ -41,7 +41,9 @@ change made through the API leaves the config root holding older text, and the
 watcher would read that as an edit and undo the change. The two are one
 mechanism rather than two features.
 
-Journal marks still wait on the zone engine (phase 09).
+Each generation records, for the journal of each zone that has one, either its marks, a base and
+a head (ADR-070), or an entry in the list of zones whose journal it cannot mark (ADR-074).
+`09-authoritative-zones/05-dynamic-updates.md` gives the rule.
 
 ### What a generation is
 
@@ -62,10 +64,13 @@ pub struct ConfigGeneration {
     pub parent_revision: Option<u64>,
     /// Every file, with its hash and its scope.
     pub manifest: Vec<FileEntry>,
-    /// Where each zone's journal stood when this generation was made.
-    pub journals: Vec<JournalMark>,
     /// Files the parent had and this one does not.
     pub deletions: Vec<PathBuf>,
+    /// Where each zone's journal stood when this generation was made: a base and a head per zone
+    /// (`ZoneMarks`), each a `JournalMark` (ADR-070).
+    pub journals: Vec<ZoneMarks>,
+    /// The zones whose journal this generation cannot mark (ADR-074).
+    pub unmarked: Vec<String>,
 }
 
 pub struct FileEntry {
@@ -527,12 +532,12 @@ about the manifest changed.
       happened to have.
 - [x] `ConfigGeneration` and `FileEntry`, with the hash, the length and the
       scope per file.
-- [ ] `JournalMark` per zone: the sequence number and the hash of the last
-      transaction (needs the zone engine, phase 09).
-- [ ] Restoring a generation truncates each journal to its mark, through the
-      zone engine, and refuses when a mark cannot be found (needs the zone
-      engine, phase 09). ADR-070 replaces the truncation with a transaction of the journal, and
-      `09-authoritative-zones/05-dynamic-updates.md` owns the task.
+- [x] `JournalMark` per zone: the sequence number and the hash of the last
+      transaction. ADR-070 gives each zone two marks, the base
+      and the head, with the journal id, and `09-authoritative-zones/05-dynamic-updates.md` builds
+      them.
+      The task that restored each journal to its mark is gone from this file: ADR-070 replaces the
+      truncation with a transaction of the journal, and the rollback task of that file owns it.
 - [x] `stage`: write into a temporary directory, `fsync` each file, rename.
       It reads every file back against the manifest before returning, because a
       full disk truncates without saying so and a generation first checked at
@@ -615,8 +620,9 @@ recovery in one command. Found by review.
 - **Rollback moves forward.** Roll back to 6 from 9 and assert the new revision
   is 10 with the content of 6, and that the audit says so.
 - **Rollback puts the journal back too.** Apply dynamic updates after revision
-  6, roll back to it, and assert the journal is truncated to its mark rather
-  than replaying transactions the master never saw. Waits for the zone engine.
+  6, roll back to it, and assert the zone holds the records of 6 rather than
+  replaying transactions the master never saw. ADR-070 does it with a transaction
+  of the journal, and `09-authoritative-zones/05-dynamic-updates.md` owns the test.
 - **A generation names the scope of every file**, so the shared subset can be
   taken without a second list.
 - **Retention keeps the active one.** Stage 15 generations and activate an early
