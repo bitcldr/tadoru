@@ -137,6 +137,21 @@ const MIGRATIONS: &[Migration] = &[
               WHERE revision IS NOT NULL;
         ",
     },
+    // The revision that was served when the command applier made a journal (ADR-076). A
+    // generation first-marks a journal with history only where that revision is its parent's, so a
+    // journal written before the parent, missing then and back since, is not marked onto the
+    // parent's records. A table of its own, written before the file exists, because a place is
+    // written after the append and goes with its command, and a recovered place cannot know the
+    // revision.
+    Migration {
+        version: 4,
+        statements: "
+            CREATE TABLE journal_first_revision (
+                journal   BLOB    NOT NULL PRIMARY KEY CHECK (length(journal) = 16),
+                revision  INTEGER NOT NULL CHECK (revision >= 1)
+            ) STRICT;
+        ",
+    },
 ];
 
 /// The query of [`ControlStore::last_failure`]. It names the condition of the index
@@ -559,6 +574,64 @@ impl ControlStore {
             .map(|sequence| {
                 u64::try_from(sequence).map_err(|_| {
                     StoreError::unreadable("journal_highest", "a journal", "a negative sequence")
+                })
+            })
+            .transpose()
+    }
+
+    /// Record that the command applier makes `journal` while `revision` is served. The applier
+    /// writes it before the file of the journal exists, so every transaction of the journal comes
+    /// after it (ADR-076). A second record of the same journal changes nothing, and a revision of 0
+    /// or past `i64::MAX` is refused.
+    pub fn record_first_revision(
+        &self,
+        journal: [u8; 16],
+        revision: u64,
+    ) -> Result<(), StoreError> {
+        let revision = i64::try_from(revision)
+            .ok()
+            .filter(|revision| *revision >= 1)
+            .ok_or_else(|| {
+                StoreError::failed(
+                    "recording the first revision of a journal",
+                    &"a revision of 0 or past the range of the ledger",
+                )
+            })?;
+        self.lock()
+            .execute(
+                "INSERT INTO journal_first_revision (journal, revision) VALUES (?1, ?2)
+                 ON CONFLICT (journal) DO NOTHING",
+                params![journal.as_slice(), revision],
+            )
+            .map_err(|error| {
+                StoreError::failed("recording the first revision of a journal", &error)
+            })?;
+        Ok(())
+    }
+
+    /// The revision that was served when the command applier made `journal`, or `None` where
+    /// nothing is recorded: a journal this ledger did not see made, or one made before the record
+    /// existed.
+    pub fn first_revision(&self, journal: [u8; 16]) -> Result<Option<u64>, StoreError> {
+        let revision: Option<i64> = self
+            .lock()
+            .query_row(
+                "SELECT revision FROM journal_first_revision WHERE journal = ?1",
+                params![journal.as_slice()],
+                |row| row.get(0),
+            )
+            .optional()
+            .map_err(|error| {
+                StoreError::failed("reading the first revision of a journal", &error)
+            })?;
+        revision
+            .map(|revision| {
+                u64::try_from(revision).map_err(|_| {
+                    StoreError::unreadable(
+                        "journal_first_revision",
+                        "a journal",
+                        "a negative revision",
+                    )
                 })
             })
             .transpose()
@@ -1220,6 +1293,7 @@ mod tests {
         for statement in [
             format!("INSERT INTO journal_places VALUES ('a', {good}, 1)"),
             format!("INSERT INTO journal_highest VALUES ({good}, 1)"),
+            format!("INSERT INTO journal_first_revision VALUES ({good}, 1)"),
         ] {
             connection
                 .execute(&statement, [])
@@ -1234,9 +1308,30 @@ mod tests {
             "INSERT INTO journal_places VALUES ('a', '0123456789abcdef', 1)",
             "INSERT INTO journal_places VALUES ('a', x'01010101010101010101010101010101', 1.5)",
             "INSERT INTO journal_highest VALUES (x'01010101010101010101010101010101', 'x')",
+            "INSERT INTO journal_first_revision VALUES (x'0102', 1)",
+            "INSERT INTO journal_first_revision VALUES (x'02020202020202020202020202020202', 0)",
+            "INSERT INTO journal_first_revision VALUES (x'02020202020202020202020202020202', NULL)",
+            "INSERT INTO journal_first_revision VALUES (x'02020202020202020202020202020202', 'x')",
         ] {
             assert!(connection.execute(statement, []).is_err(), "{statement}");
         }
+    }
+
+    /// The first revision recorded for a journal stays: a later record of the same journal changes
+    /// nothing, and a journal with no record reads as `None`.
+    #[test]
+    fn the_first_revision_of_a_journal_stays() {
+        let (_dir, store) = store();
+        assert_eq!(store.first_revision([1; 16]).unwrap(), None);
+        store.record_first_revision([1; 16], 4).unwrap();
+        store.record_first_revision([1; 16], 2).unwrap();
+        store.record_first_revision([1; 16], 9).unwrap();
+        store.record_first_revision([2; 16], 7).unwrap();
+        assert_eq!(store.first_revision([1; 16]).unwrap(), Some(4));
+        assert_eq!(store.first_revision([2; 16]).unwrap(), Some(7));
+        assert!(store.record_first_revision([3; 16], u64::MAX).is_err());
+        assert!(store.record_first_revision([3; 16], 0).is_err());
+        assert_eq!(store.first_revision([3; 16]).unwrap(), None);
     }
 
     #[test]

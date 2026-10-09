@@ -547,15 +547,22 @@ What is built (`crates/zone/src/journal.rs`, `crates/config/src/journal.rs` and 
   base and head, because it replays nothing. A journal that no parent marked or listed gets the base
   of its header and its last transaction, where the records and the apex of the zone match the
   parent's. It was made since the parent, onto those records, which is the ordinary first marking
-  because an update makes no generation. The records are every file of the zone but `zone.toml`, and
-  the parent's apex comes from its generation. The rest of `zone.toml`, such as the update policy,
-  changes no record and does not count. Any other journal with history is unmarked: under files put
-  back, and under records or an apex that changed. A journal that is missing, damaged, of another
-  zone or unreadable keeps the parent's marks or its unmarked entry. With neither, a missing journal
-  records nothing, and the rest are unmarked. Every case that does not mark warns, but a missing
-  journal with nothing to keep. A generation written before journals reads with neither list. Each
-  generation reads every journal. The heads that the applier holds since the task of
-  `Payload::ZoneUpdate` can replace that read, which no task does yet.
+  because an update makes no generation. The ledger must also say that the applier made the journal
+  while the parent was served (`ControlStore::first_revision`, ADR-076). A journal made before the
+  parent, missing when the parent was made and back since, holds history of other records, and it is
+  unmarked. So is a journal made after the publish of a generation did not return, before the next
+  generation published: the live snapshot still served the revision before the parent, whose records
+  can differ from the parent's. So is a journal whose first revision the ledger does not hold or
+  cannot read, and one whose first revision is past the parent's, which no ordinary path makes. The
+  records are every file of the zone but `zone.toml`, and the parent's apex comes from its
+  generation. The rest of `zone.toml`, such as the update policy, changes no record and does not
+  count. Any other journal with history is unmarked: under files put back, and under records or an
+  apex that changed. A journal that is missing, damaged, of another zone or unreadable keeps the
+  parent's marks or its unmarked entry. With neither, a missing journal records nothing, and the
+  rest are unmarked. Every case that does not mark warns, but a missing journal with nothing to
+  keep. A generation written before journals reads with neither list. Each generation reads every
+  journal. The heads that the applier holds since the task of `Payload::ZoneUpdate` can replace that
+  read, which no task does yet.
 - `ConfigManager::submit_update` (`crates/config/src/command/updates.rs`) applies a
   `Payload::ZoneUpdate` under the lock of the applier. It is the one way in: `submit` refuses the
   payload, alone or in a batch, before it spends a revision. The steps: the ledger row without a
@@ -563,60 +570,62 @@ What is built (`crates/zone/src/journal.rs`, `crates/config/src/journal.rs` and 
   pointer holds it; the zone held to its journal, before anything is decided against it;
   `Zone::update`; `Zones::with_zone` for the checks of a zone set and `cross_file::check` for the
   checks across the files, because an update makes no generation and nothing else runs them; one
-  transaction appended and synced, in a journal made where the zone never had one; the new zones
-  published; and the outcome with its place through `finish_in_journals`. Every rule below reads the
-  revision of the live snapshot, not the one the pointer of the generations names, because the rule
-  is about the zone served. A mark is a journal id, a sequence and a checksum: the base of the
-  header, or a whole transaction. The head this process appended is a digest chained over the whole
-  encoded header and every transaction, because the checksum of a frame covers that frame alone. A
-  head of an earlier revision still binds the journal: it must hold that head with the same digest.
-  A journal is lost where it is missing, or differs from what is known of it: the head this process
-  appended while that revision is live, the highest sequence of the ledger, or the head of the marks
-  of that revision. A missing journal is lost where this process wrote it, where the revision marks
-  it at all, or where the zone is listed as unmarked, because a new journal could not match what is
-  known. A generation drops the head of a zone it no longer holds, so a zone deleted by one
-  generation and made again by another is another zone. One batch that deletes a zone and makes it
-  again keeps the head. A generation whose commit does not return drops no head, because the
-  snapshot before it is still served: a zone it deleted takes updates until the next generation
-  publishes, and a zone made again over a missing journal after it is refused until a restart. A
-  writer of the journal in this process other than the applier makes a new revision first or moves
-  the head, or the next update reads the journal as lost. After a restart the heads are gone, so a
-  missing journal that no revision marks and no list names is taken as never made, and a new journal
-  starts at zero, even where the ledger holds places of an earlier journal of the zone. A journal
-  replaced by a header alone, with another id that the ledger does not know or with a base above 0,
-  passes the same way. A replacement that holds transactions does not, because no revision marks
-  them and the file holds none. The applier reads the marks of the live revision alone, where the
-  definition under "The journal (ADR-070)" reads every kept generation: a journal that an earlier
-  kept generation marked, missing under a zone deleted and made again, starts over at zero in the
-  process too. The definition does not count rows of a journal that no kept generation names, so
-  that a zone deleted and made again is not refused. The task of a lost journal decides both. A lost
-  journal is refused with SERVFAIL, and a later task makes it again above every known sequence
-  number. The zone served holds its journal in two cases alone: it is the zone this process
-  published after its last append, while that revision is live, or it is the file of that revision,
-  and the journal holds no transaction past the base of its marks, or past the base of its header
-  where no revision marks it. Any other case is refused with SERVFAIL, whatever the update asks, a
-  change that is no change and a prerequisite that fails included. The replay at the start and in
-  every generation (later tasks) makes those cases hold, so until then a zone with updates takes no
-  further update after a change of the configuration or a restart. A zone listed as unmarked is
-  refused with its own reason: a checkpoint, a thaw, a lost, cut or remade journal, or a rollback or
-  a restore that records its own marks binds its journal to the files again (ADR-074). Review found
-  a guess from the serial defeated by a hand edit that moved the serial by one, a deletion answered
-  NOERROR against a zone that lacked the add it deleted, and a journal made again with the same id
-  and another frame passing. The answer is `Applied`, `Unchanged` (no transaction, no publish) or
-  `Repeated`, or a failure: `Refused` with the code of the answer; `Failed`, SERVFAIL with nothing
-  written; `Unsettled`; or `Command`, an identifier that names a change of the configuration or a
-  command that has not settled, or a failure of the ledger itself, whose row stays where it was. A
-  refusal and a failure are written to the ledger as `failed`, with the code first in the reason, so
-  a retry gets the same code. That holds for a failure of the server that would pass a moment later
-  too, so a retry of it needs a new identifier. An identifier reused for another update, zone or
-  origin is refused. An append whose write to the disk fails is `Unsettled`: the disk can hold the
-  transaction or not, so the row stays at `received` for the recovery by the command id at the next
-  start, and the zone takes no further update in this process. A publish that does not return, such
-  as a zones hook that panics, leaves the zone unsettled the same way. An append refused before any
-  write is `Failed`. The head of this process is set once the publish returns. The publish goes
-  through `Live::publish_zones` and the zones hook `ConfigManager::with_zones_commit`: the revision
-  and every other part of the snapshot stay, the generation's `commit` does not run, and no reader
-  of `Live::changed` wakes. Review found an update that ran the commit of a generation emptying the
+  transaction appended and synced, in a journal made where the zone never had one, whose id the
+  ledger records with the revision served before the file exists
+  (`ControlStore::record_first_revision`, ADR-076); the new zones published; and the outcome with
+  its place through `finish_in_journals`. Every rule below reads the revision of the live snapshot,
+  not the one the pointer of the generations names, because the rule is about the zone served. A
+  mark is a journal id, a sequence and a checksum: the base of the header, or a whole transaction.
+  The head this process appended is a digest chained over the whole encoded header and every
+  transaction, because the checksum of a frame covers that frame alone. A head of an earlier
+  revision still binds the journal: it must hold that head with the same digest. A journal is lost
+  where it is missing, or differs from what is known of it: the head this process appended while
+  that revision is live, the highest sequence of the ledger, or the head of the marks of that
+  revision. A missing journal is lost where this process wrote it, where the revision marks it at
+  all, or where the zone is listed as unmarked, because a new journal could not match what is known.
+  A generation drops the head of a zone it no longer holds, so a zone deleted by one generation and
+  made again by another is another zone. One batch that deletes a zone and makes it again keeps the
+  head. A generation whose commit does not return drops no head, because the snapshot before it is
+  still served: a zone it deleted takes updates until the next generation publishes, and a zone made
+  again over a missing journal after it is refused until a restart. A writer of the journal in this
+  process other than the applier makes a new revision first or moves the head, or the next update
+  reads the journal as lost. After a restart the heads are gone, so a missing journal that no
+  revision marks and no list names is taken as never made, and a new journal starts at zero, even
+  where the ledger holds places of an earlier journal of the zone. A journal replaced by a header
+  alone, with another id that the ledger does not know or with a base above 0, passes the same way.
+  A replacement that holds transactions does not, because no revision marks them and the file holds
+  none. The applier reads the marks of the live revision alone, where the definition under "The
+  journal (ADR-070)" reads every kept generation: a journal that an earlier kept generation marked,
+  missing under a zone deleted and made again, starts over at zero in the process too. The
+  definition does not count rows of a journal that no kept generation names, so that a zone deleted
+  and made again is not refused. The task of a lost journal decides both. A lost journal is refused
+  with SERVFAIL, and a later task makes it again above every known sequence number. The zone served
+  holds its journal in two cases alone: it is the zone this process published after its last append,
+  while that revision is live, or it is the file of that revision, and the journal holds no
+  transaction past the base of its marks, or past the base of its header where no revision marks it.
+  Any other case is refused with SERVFAIL, whatever the update asks, a change that is no change and
+  a prerequisite that fails included. The replay at the start and in every generation (later tasks)
+  makes those cases hold, so until then a zone with updates takes no further update after a change
+  of the configuration or a restart. A zone listed as unmarked is refused with its own reason: a
+  checkpoint, a thaw, a lost, cut or remade journal, or a rollback or a restore that records its own
+  marks binds its journal to the files again (ADR-074). Review found a guess from the serial
+  defeated by a hand edit that moved the serial by one, a deletion answered NOERROR against a zone
+  that lacked the add it deleted, and a journal made again with the same id and another frame
+  passing. The answer is `Applied`, `Unchanged` (no transaction, no publish) or `Repeated`, or a
+  failure: `Refused` with the code of the answer; `Failed`, SERVFAIL with nothing written;
+  `Unsettled`; or `Command`, an identifier that names a change of the configuration or a command
+  that has not settled, or a failure of the ledger itself, whose row stays where it was. A refusal
+  and a failure are written to the ledger as `failed`, with the code first in the reason, so a retry
+  gets the same code. That holds for a failure of the server that would pass a moment later too, so
+  a retry of it needs a new identifier. An identifier reused for another update, zone or origin is
+  refused. An append whose write to the disk fails is `Unsettled`: the disk can hold the transaction
+  or not, so the row stays at `received` for the recovery by the command id at the next start, and
+  the zone takes no further update in this process. A publish that does not return, such as a zones
+  hook that panics, leaves the zone unsettled the same way. An append refused before any write is
+  `Failed`. The head of this process is set once the publish returns. The publish goes through
+  `Live::publish_zones` and the zones hook `ConfigManager::with_zones_commit`: the revision and
+  every other part of the snapshot stay, the generation's `commit` does not run, and no reader of
+  `Live::changed` wakes. Review found an update that ran the commit of a generation emptying the
   served certificate of an ACME source, and every update restarting the probes of the negative trust
   anchors. So an ANAME owner whose target an update changes follows at the end of its lifetime, not
   at once as after a change of the configuration. `hash_payload` hashes the whole update, so two
@@ -690,7 +699,12 @@ What is built (`crates/zone/src/journal.rs`, `crates/config/src/journal.rs` and 
   `places_of` and `highest_sequence` read them. The places of a command go with it, and the highest
   stays. Both tables are STRICT and refuse an id of another length and a negative sequence. Review
   found the first version writing the place apart from the state, in columns of `commands` that one
-  command could overwrite.
+  command could overwrite. Migration 4 adds `journal_first_revision`, the revision that was served
+  when the applier made each journal id (ADR-076). `record_first_revision` writes it before the file
+  of the journal exists, a second record of the same id changes nothing, and `first_revision` reads
+  it. Its rows do not go with the rows of commands, and nothing deletes them. Every path that makes
+  a journal records its id, or a journal with history that it made is listed at its first marking.
+  The table is STRICT and refuses an id of another length and a revision below 1.
 - `config::journal::Journal` owns the file for the command applier. `create` takes
   `STATE_ROOT/zones` and a header whose random id the caller made (`journal::new_id`). It makes each
   missing directory, gives it and the one it finds mode 0750 whatever the umask, refuses a file or a
@@ -998,11 +1012,19 @@ ADR-070, and each file gets a note that names the ADR, in the same commit as thi
 - [x] The recovery of a command by its id in the journal. A command at `received` whose id is in
       the journal finishes `activated` with its place, before the recovery that discards a command
       at `received`.
-- [ ] `journal::marks` reads the order in which each journal id was first written, so a journal
-      that was missing at a generation and came back is listed as `unmarked` rather than marked
-      onto other records: a journal first written before the command of the parent is listed. The
-      journal id alone does not tell it. A journal with history whose id has no place left in the
-      ledger is listed too.
+- [x] `journal::marks` reads the order in which each journal was made, as the revision served when
+      the applier made it, so a journal that was missing at a generation and came back is listed as
+      `unmarked` rather than marked onto other records: a journal with history past the base of its
+      header made before the parent is listed. The journal id alone does not tell it. The ledger
+      keeps the revision served when the applier made each journal in `journal_first_revision`
+      (migration 4, ADR-076), written before the file exists, and a first marking of such a journal
+      needs that revision to be the parent's. A journal with history whose first revision the ledger
+      does not know is listed too, and an append to it records none.
+- [ ] A journal that holds no transaction past its header is marked at that base as base and head.
+      Where the ledger knows a sequence of that journal past the base (`journal_highest`), the
+      journal is the old one cut to its header, and its transactions can come back and move the
+      marks forward onto records that do not hold them. `journal::marks` reads the highest sequence
+      before it marks such a journal as empty.
 - [ ] The binary sends each `UpdateRequest` to the command applier, drops one that nobody waits for,
       and answers its code. It hands in `ConfigManager::with_zones_commit`, a reload of the zones in
       `DnsService` that keeps the forwarders, the questions in flight and the flattened sets, and
