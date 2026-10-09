@@ -108,8 +108,15 @@ pub(super) enum Head {
         revision: u64,
     },
     /// An append failed, or a publish did not return, so the disk or the query path can hold the
-    /// transaction or not.
-    Unsettled,
+    /// transaction or not. `known` is the furthest place that this process saw the journal hold:
+    /// the place an append returned whose publish did not return, or the place the journal held
+    /// before an append that failed, which can be its header base. `known` witnesses history past a
+    /// sequence only where its own sequence is greater ([`ConfigManager::knows_past`]). A failed
+    /// append is no witness of its own: `Journal::append` cuts the file back where it can, and a
+    /// witness would list the zone at the next generation that changes its records. Review found a
+    /// committed append forgotten once its publish panicked, then an append that wrote nothing
+    /// taken as history, and then a failed append that erased the head before it.
+    Unsettled { known: JournalPlace },
 }
 
 /// The digest of a journal: its header, then each transaction by its sequence and checksum, each
@@ -572,7 +579,7 @@ impl ConfigManager {
             .ok()
             .and_then(|seconds| SystemTime::UNIX_EPOCH.checked_add(Duration::from_secs(seconds)))
             .ok_or_else(|| UpdateFailed::failed(format!("the clock reads {now}, before 1970")))?;
-        if self.head(id) == Some(Head::Unsettled) {
+        if matches!(self.head(id), Some(Head::Unsettled { .. })) {
             return Err(UpdateFailed::failed(format!(
                 "an append to the journal of zone {id}, or the publish after it, did not settle, \
                  and the zone takes no further update in this process"
@@ -637,6 +644,12 @@ impl ConfigManager {
             Bound::Journal(journal) => journal,
             Bound::None => self.made_journal(id, published.revision)?,
         };
+        // The place the journal holds before this append. Where the append fails, the head of the
+        // zone keeps it.
+        let held = JournalPlace {
+            journal: journal.id,
+            sequence: journal.journal.sequence(),
+        };
         let (place, history) =
             match journal.append_change(command, serial_before, serial_after, now, &applied.change)
             {
@@ -644,7 +657,7 @@ impl ConfigManager {
                 // A write to the disk that failed can leave the transaction whole or not at
                 // all. Every other refusal of `append` comes before anything is written.
                 Err(Append::Io(reason)) => {
-                    self.set_head(id, Head::Unsettled);
+                    self.set_head(id, Head::Unsettled { known: held });
                     return Err(UpdateFailed::Unsettled { reason });
                 }
                 Err(Append::Refused(reason)) => return Err(UpdateFailed::failed(reason)),
@@ -653,7 +666,7 @@ impl ConfigManager {
         // The zone is unsettled until the publish returns: a zones hook that panics leaves the
         // transaction on disk and the query path on the zones before it. Review found the head set
         // before the publish, and the next update journaled against the zones before.
-        self.set_head(id, Head::Unsettled);
+        self.set_head(id, Head::Unsettled { known: place });
 
         // The transaction is on disk, which is the commit. Publish the zones, then write the
         // outcome. The zones alone, through their own hook: the revision stays, and the readers
@@ -677,6 +690,38 @@ impl ConfigManager {
             .finish_in_journals(&command.id, CommandState::Activated, None, now, &[place])
             .map_err(super::CommandError::from)?;
         Ok(UpdateDone::Applied)
+    }
+
+    /// Whether the ledger, or a head of this process, knows a sequence of `journal` past `last`:
+    /// the place of an append that this process published, or the furthest place that this process
+    /// saw the journal hold where an append or its publish did not settle. Where the outcome of an
+    /// update was not written, a head can be the only witness in this process. Where the ledger
+    /// cannot be read, this answers yes.
+    pub(super) fn knows_past(&self, journal: [u8; 16], last: u64) -> bool {
+        let in_heads = self
+            .heads
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .values()
+            .any(|head| match head {
+                Head::At { place, .. } | Head::Unsettled { known: place } => {
+                    place.journal == journal && place.sequence > last
+                }
+            });
+        in_heads
+            || match self.control.highest_sequence(journal) {
+                Ok(highest) => highest.is_some_and(|highest| highest > last),
+                Err(error) => {
+                    let journal: String =
+                        journal.iter().map(|octet| format!("{octet:02x}")).collect();
+                    tracing::warn!(
+                        %error,
+                        journal,
+                        "the highest sequence of a journal cannot be read, so it counts as known"
+                    );
+                    true
+                }
+            }
     }
 
     fn head(&self, id: &zone::ZoneId) -> Option<Head> {
@@ -1618,6 +1663,203 @@ mod tests {
             Some(1),
             "the revision served"
         );
+        generation(&manager, "note", note(), 300);
+        let running = manager.generations.current().unwrap().unwrap();
+        let record = manager.recorded_generation(running).unwrap().unwrap();
+        assert!(record.journals.is_empty(), "{:?}", record.journals);
+        assert_eq!(record.unmarked, ["example-test"]);
+    }
+
+    /// A journal cut to its header, whose id the ledger or this process knows past that header, is
+    /// not marked as an empty journal under records that changed: its transactions can come back
+    /// and move the marks forward onto records that do not hold them. The witness is the ledger's
+    /// highest sequence, or the head of this process where the outcome was not written.
+    #[test]
+    fn an_empty_journal_behind_what_is_known_is_not_marked() {
+        let at_two = ZONE_RECORDS.replace("( 1 3600", "( 2 3600");
+        for witness in ["the ledger", "the head of this process"] {
+            let (dir, manager, _live) = serving();
+            manager
+                .submit_update(command("u1", add("a", 1)), 200)
+                .unwrap();
+            let path = journal(&dir);
+            let bytes = std::fs::read(&path).unwrap();
+            let (header, length) = Header::read(&bytes).unwrap();
+            if witness == "the head of this process" {
+                manager
+                    .control
+                    .lock_for_tests()
+                    .execute("DELETE FROM journal_highest", [])
+                    .unwrap();
+            } else {
+                manager
+                    .heads
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner)
+                    .clear();
+            }
+            std::fs::write(&path, &bytes[..length]).unwrap();
+            assert!(manager.knows_past(header.id.octets(), 0), "{witness}");
+            assert!(!manager.knows_past(header.id.octets(), 1), "{witness}");
+            assert!(
+                !manager.knows_past([9; 16], 0),
+                "{witness}: another journal"
+            );
+            generation(
+                &manager,
+                "edit",
+                super::super::tests::replace("zones/example-test/records.zone", &at_two),
+                300,
+            );
+            let running = manager.generations.current().unwrap().unwrap();
+            let record = manager.recorded_generation(running).unwrap().unwrap();
+            assert!(
+                record.journals.is_empty(),
+                "{witness}: {:?}",
+                record.journals
+            );
+            assert_eq!(record.unmarked, ["example-test"], "{witness}");
+        }
+    }
+
+    /// An append whose publish panicked leaves the head unsettled, and the outcome unwritten. The
+    /// place of the unsettled head still witnesses the transaction: the journal cut to its header
+    /// is not marked as empty under records that changed.
+    #[test]
+    fn an_unsettled_head_witnesses_an_empty_journal() {
+        let (dir, manager) = crate::command::tests::manager();
+        let live = Arc::new(Live::starting());
+        let manager = manager
+            .with_live(Arc::clone(&live))
+            .with_zones_commit(Box::new(|_| panic!("a zones hook that fails")));
+        let files = |name: &str, content: &str| Payload::CreateFile {
+            path: std::path::PathBuf::from(format!("zones/example-test/{name}")),
+            content: content.into(),
+        };
+        generation(
+            &manager,
+            "add-zone",
+            Payload::Batch(vec![
+                files("zone.toml", ZONE_META),
+                files("records.zone", ZONE_RECORDS),
+            ]),
+            100,
+        );
+        let first = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            manager.submit_update(command("u1", add("a", 1)), 200)
+        }));
+        assert!(first.is_err());
+        let path = journal(&dir);
+        let bytes = std::fs::read(&path).unwrap();
+        let (header, length) = Header::read(&bytes).unwrap();
+        assert_eq!(
+            manager
+                .control
+                .highest_sequence(header.id.octets())
+                .unwrap(),
+            None
+        );
+        std::fs::write(&path, &bytes[..length]).unwrap();
+        let at_two = ZONE_RECORDS.replace("( 1 3600", "( 2 3600");
+        generation(
+            &manager,
+            "edit",
+            super::super::tests::replace("zones/example-test/records.zone", &at_two),
+            300,
+        );
+        let running = manager.generations.current().unwrap().unwrap();
+        let record = manager.recorded_generation(running).unwrap().unwrap();
+        assert!(record.journals.is_empty(), "{:?}", record.journals);
+        assert_eq!(record.unmarked, ["example-test"]);
+    }
+
+    /// A first append that fails with an I/O error and writes nothing is no witness: the next
+    /// generation marks the empty journal at its base, under records that changed too.
+    #[test]
+    fn an_append_that_failed_is_no_witness() {
+        let (dir, manager, _live) = serving();
+        crate::journal::FAIL_NEXT_APPEND.with(|fail| fail.set(true));
+        let error = manager
+            .submit_update(command("u1", add("a", 1)), 200)
+            .expect_err("the write fails");
+        assert!(matches!(error, UpdateFailed::Unsettled { .. }), "{error}");
+        let (header, _) = Header::read(&std::fs::read(journal(&dir)).unwrap()).unwrap();
+        assert!(!manager.knows_past(header.id.octets(), 0));
+        let at_two = ZONE_RECORDS.replace("( 1 3600", "( 2 3600");
+        generation(
+            &manager,
+            "edit",
+            super::super::tests::replace("zones/example-test/records.zone", &at_two),
+            300,
+        );
+        let running = manager.generations.current().unwrap().unwrap();
+        let record = manager.recorded_generation(running).unwrap().unwrap();
+        assert!(record.unmarked.is_empty(), "{:?}", record.unmarked);
+        let marks = &record.journals[..];
+        assert_eq!(marks.len(), 1);
+        assert_eq!((marks[0].base.sequence, marks[0].head.sequence), (0, 0));
+    }
+
+    /// A failed append keeps the place the journal held before it as the head, so a transaction
+    /// whose outcome was not written keeps its witness: the journal cut to its header is not marked
+    /// as empty under records that changed.
+    #[test]
+    fn a_failed_append_keeps_the_witness_before_it() {
+        let (dir, manager, _live) = serving();
+        manager
+            .submit_update(command("u1", add("a", 1)), 200)
+            .unwrap();
+        manager
+            .control
+            .lock_for_tests()
+            .execute("DELETE FROM journal_highest", [])
+            .unwrap();
+        crate::journal::FAIL_NEXT_APPEND.with(|fail| fail.set(true));
+        let error = manager
+            .submit_update(command("u2", add("b", 2)), 210)
+            .expect_err("the write fails");
+        assert!(matches!(error, UpdateFailed::Unsettled { .. }), "{error}");
+        let path = journal(&dir);
+        let bytes = std::fs::read(&path).unwrap();
+        let (header, length) = Header::read(&bytes).unwrap();
+        assert!(manager.knows_past(header.id.octets(), 0));
+        assert!(!manager.knows_past(header.id.octets(), 1));
+        std::fs::write(&path, &bytes[..length]).unwrap();
+        let at_two = ZONE_RECORDS.replace("( 1 3600", "( 2 3600");
+        generation(
+            &manager,
+            "edit",
+            super::super::tests::replace("zones/example-test/records.zone", &at_two),
+            300,
+        );
+        let running = manager.generations.current().unwrap().unwrap();
+        let record = manager.recorded_generation(running).unwrap().unwrap();
+        assert!(record.journals.is_empty(), "{:?}", record.journals);
+        assert_eq!(record.unmarked, ["example-test"]);
+    }
+
+    /// A ledger that cannot be read counts as knowing more, so an empty journal it cannot vouch for
+    /// takes the rules of a journal with history, and a journal of unknown origin is listed.
+    #[test]
+    fn an_empty_journal_is_not_marked_where_the_ledger_cannot_be_read() {
+        let (dir, manager, _live) = serving();
+        let header = Header {
+            zone: zone::ZoneId::new("example-test").unwrap(),
+            id: new_id(),
+            base: 0,
+            base_checksum: [0; 32],
+            cut: None,
+        };
+        Journal::create(&dir.path().join("state").join(crate::zones::DIR), &header).unwrap();
+        manager
+            .control
+            .lock_for_tests()
+            .execute(
+                "ALTER TABLE journal_highest RENAME TO journal_highest_gone",
+                [],
+            )
+            .unwrap();
+        assert!(manager.knows_past(header.id.octets(), 0));
         generation(&manager, "note", note(), 300);
         let running = manager.generations.current().unwrap().unwrap();
         let record = manager.recorded_generation(running).unwrap().unwrap();
