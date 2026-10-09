@@ -635,7 +635,7 @@ impl ConfigManager {
 
         let mut journal = match bound {
             Bound::Journal(journal) => journal,
-            Bound::None => self.made_journal(id)?,
+            Bound::None => self.made_journal(id, published.revision)?,
         };
         let (place, history) =
             match journal.append_change(command, serial_before, serial_after, now, &applied.change)
@@ -853,8 +853,14 @@ impl ConfigManager {
         }))
     }
 
-    /// A new journal for a zone that never had one.
-    fn made_journal(&self, id: &zone::ZoneId) -> Result<OpenJournal, UpdateFailed> {
+    /// A new journal for a zone that never had one, made while `revision` is served.
+    ///
+    /// The ledger records that revision for the new id before the file exists, so every transaction
+    /// of the journal comes after it, and a recovered place needs no revision of its own (ADR-076).
+    /// An existing journal gets no record: where the ledger holds none, when it was made is not
+    /// known, and a record at a later append would claim it. Review found an append to a journal of
+    /// unknown origin recording the revision served then, as if the journal were made under it.
+    fn made_journal(&self, id: &zone::ZoneId, revision: u64) -> Result<OpenJournal, UpdateFailed> {
         let zones_dir = self.roots.state.path.join(crate::zones::DIR);
         let header = Header {
             zone: id.clone(),
@@ -863,6 +869,9 @@ impl ConfigManager {
             base_checksum: [0; 32],
             cut: None,
         };
+        self.control
+            .record_first_revision(header.id.octets(), revision)
+            .map_err(super::CommandError::from)?;
         let journal = Journal::create(&zones_dir, &header)
             .map_err(|error| UpdateFailed::failed(error.to_string()))?;
         Ok(OpenJournal {
@@ -1460,6 +1469,160 @@ mod tests {
             }
             assert!(transactions(&dir).is_empty());
         }
+    }
+
+    /// The applier records the revision served when it makes a journal. A journal made before a
+    /// generation that changed the records, missing when that generation was made and back since,
+    /// is listed by the next generation rather than marked onto the new records (ADR-076).
+    #[test]
+    fn a_journal_back_from_before_the_parent_is_not_marked() {
+        let at_two = ZONE_RECORDS.replace("( 1 3600", "( 2 3600");
+        let (dir, manager, _live) = serving();
+        let served = manager.generations.current().unwrap().unwrap();
+        manager
+            .submit_update(command("u1", add("a", 1)), 200)
+            .unwrap();
+        let path = journal(&dir);
+        let (header, _) = Header::read(&std::fs::read(&path).unwrap()).unwrap();
+        assert_eq!(
+            manager.control.first_revision(header.id.octets()).unwrap(),
+            Some(served)
+        );
+
+        let aside = path.with_extension("aside");
+        std::fs::rename(&path, &aside).unwrap();
+        generation(
+            &manager,
+            "edit",
+            super::super::tests::replace("zones/example-test/records.zone", &at_two),
+            300,
+        );
+        std::fs::rename(&aside, &path).unwrap();
+        generation(&manager, "note", note(), 400);
+        let running = manager.generations.current().unwrap().unwrap();
+        let record = manager.recorded_generation(running).unwrap().unwrap();
+        assert!(record.journals.is_empty(), "{:?}", record.journals);
+        assert_eq!(record.unmarked, ["example-test"]);
+    }
+
+    /// A journal that the applier did not make keeps no first revision: an append to it records
+    /// none, so the next generation lists its zone rather than marks it (ADR-076).
+    #[test]
+    fn an_append_to_a_journal_of_unknown_origin_records_no_first_revision() {
+        let (dir, manager, _live) = serving();
+        let header = Header {
+            zone: zone::ZoneId::new("example-test").unwrap(),
+            id: new_id(),
+            base: 0,
+            base_checksum: [0; 32],
+            cut: None,
+        };
+        Journal::create(&dir.path().join("state").join(crate::zones::DIR), &header).unwrap();
+        manager
+            .submit_update(command("u1", add("a", 1)), 200)
+            .unwrap();
+        let (on_disk, _) = Header::read(&std::fs::read(journal(&dir)).unwrap()).unwrap();
+        assert_eq!(
+            on_disk.id, header.id,
+            "the update appended to the journal there"
+        );
+        assert_eq!(
+            manager.control.first_revision(header.id.octets()).unwrap(),
+            None
+        );
+        generation(&manager, "note", note(), 300);
+        let running = manager.generations.current().unwrap().unwrap();
+        let record = manager.recorded_generation(running).unwrap().unwrap();
+        assert!(record.journals.is_empty(), "{:?}", record.journals);
+        assert_eq!(record.unmarked, ["example-test"]);
+    }
+
+    /// The ordinary first marking, with no record by hand: the applier makes the journal and
+    /// records the revision served, and the next generation, which leaves the zone alone, marks the
+    /// journal from its base to its head (ADR-076).
+    #[test]
+    fn the_next_generation_marks_a_journal_the_applier_made() {
+        let (_dir, manager, _live) = serving();
+        manager
+            .submit_update(command("u1", add("a", 1)), 200)
+            .unwrap();
+        generation(&manager, "note", note(), 300);
+        let running = manager.generations.current().unwrap().unwrap();
+        let record = manager.recorded_generation(running).unwrap().unwrap();
+        assert!(record.unmarked.is_empty(), "{:?}", record.unmarked);
+        let marks = &record.journals[..];
+        assert_eq!(marks.len(), 1);
+        assert_eq!(
+            (
+                marks[0].zone.as_str(),
+                marks[0].base.sequence,
+                marks[0].head.sequence
+            ),
+            ("example-test", 0, 1)
+        );
+    }
+
+    /// The applier records the revision served, not the one the pointer names. Where the commit of
+    /// a generation that changed the records did not return, the live snapshot still serves the
+    /// revision before it, a journal made then records that revision, and the next generation
+    /// lists the zone rather than marks the journal onto records that do not hold it (ADR-076).
+    #[test]
+    fn a_journal_made_after_a_publish_that_did_not_return_is_not_marked() {
+        use std::sync::atomic::{AtomicBool, Ordering};
+        let (dir, manager) = crate::command::tests::manager();
+        let live = Arc::new(Live::starting());
+        let armed = Arc::new(AtomicBool::new(false));
+        let manager = {
+            let armed = Arc::clone(&armed);
+            manager
+                .with_live(Arc::clone(&live))
+                .with_commit(Box::new(move |_| {
+                    if armed.swap(false, Ordering::SeqCst) {
+                        panic!("a commit hook that fails once");
+                    }
+                }))
+        };
+        let files = |name: &str, content: &str| Payload::CreateFile {
+            path: std::path::PathBuf::from(format!("zones/example-test/{name}")),
+            content: content.into(),
+        };
+        generation(
+            &manager,
+            "add-zone",
+            Payload::Batch(vec![
+                files("zone.toml", ZONE_META),
+                files("records.zone", ZONE_RECORDS),
+            ]),
+            100,
+        );
+        let at_two = ZONE_RECORDS.replace("( 1 3600", "( 2 3600");
+        armed.store(true, Ordering::SeqCst);
+        let edited = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            manager.submit(
+                super::super::tests::command(
+                    "edit",
+                    super::super::tests::replace("zones/example-test/records.zone", &at_two),
+                ),
+                150,
+            )
+        }));
+        assert!(edited.is_err());
+        assert_eq!(live.revision(), 1);
+        assert_eq!(manager.generations.current().unwrap(), Some(2));
+        manager
+            .submit_update(command("u1", add("a", 1)), 200)
+            .unwrap();
+        let (header, _) = Header::read(&std::fs::read(journal(&dir)).unwrap()).unwrap();
+        assert_eq!(
+            manager.control.first_revision(header.id.octets()).unwrap(),
+            Some(1),
+            "the revision served"
+        );
+        generation(&manager, "note", note(), 300);
+        let running = manager.generations.current().unwrap().unwrap();
+        let record = manager.recorded_generation(running).unwrap().unwrap();
+        assert!(record.journals.is_empty(), "{:?}", record.journals);
+        assert_eq!(record.unmarked, ["example-test"]);
     }
 
     /// A hand edit that moves the serial to where the journal ended does not make the file hold
@@ -2069,7 +2232,10 @@ mod tests {
     /// no place of the transaction cut and this process wrote none, is lost: only the marks know.
     #[test]
     fn a_journal_cut_below_the_head_of_its_marks_is_refused() {
-        // The journal comes from another server, so this ledger has no place of its transaction.
+        // A journal whose places the ledger never got: the outcome of its update was not written, a
+        // generation marked the journal, and the journal was cut before a start could recover the
+        // place. It is copied from another server here only to get such a journal, so the revision
+        // it was made under is recorded by hand.
         let (elsewhere, other, _other_live) = serving();
         other
             .submit_update(command("u1", add("a", 1)), 200)
@@ -2078,6 +2244,12 @@ mod tests {
         let (dir, manager, _live) = serving();
         std::fs::create_dir_all(journal(&dir).parent().unwrap()).unwrap();
         std::fs::write(journal(&dir), &bytes).unwrap();
+        let (header, _) = Header::read(&bytes).unwrap();
+        let served = manager.generations.current().unwrap().unwrap();
+        manager
+            .control
+            .record_first_revision(header.id.octets(), served)
+            .unwrap();
         generation(&manager, "note", note(), 250);
         let running = manager.generations.current().unwrap().unwrap();
         let record = manager.recorded_generation(running).unwrap().unwrap();
@@ -2784,11 +2956,11 @@ mod tests {
         );
     }
 
-    /// The marks of the running generation alone tell that a journal lost a transaction: a
-    /// journal cut to its header, missing, or cut below its header, while the marks name its
-    /// transaction 1 and the ledger knows nothing of it. The command waits, and the start after
-    /// the journal comes back finishes it. A record of the generation that cannot be read waits
-    /// too.
+    /// The marks of the running generation alone tell that a journal lost a transaction: a journal
+    /// cut to its header, missing, or cut below its header, while the marks name its transaction 1
+    /// and the ledger holds no place and no highest sequence of it. The command waits, and the
+    /// start after the journal comes back finishes it. A record of the generation that cannot be
+    /// read waits too.
     #[test]
     fn the_marks_alone_keep_a_command_waiting() {
         type Damage = fn(&std::path::Path, &[u8], usize);
@@ -2811,7 +2983,12 @@ mod tests {
         ];
         for (name, damage) in cases {
             let (dir, manager, _live) = serving();
-            journal_naming(&dir, "u2");
+            let place = journal_naming(&dir, "u2");
+            let served = manager.generations.current().unwrap().unwrap();
+            manager
+                .control
+                .record_first_revision(place.journal, served)
+                .unwrap();
             manager
                 .control
                 .record_without_revision(&id("u2"), &origin(), "update", 150)
