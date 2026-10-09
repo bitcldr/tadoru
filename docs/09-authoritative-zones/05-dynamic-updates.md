@@ -409,19 +409,21 @@ pub struct Applied {
 ```
 
 `UpdateError` maps to the code of the response: `OtherZone`, `BuiltIn`, `NotZone`, `NxDomain`,
-`YxDomain`, `NxRrset`, `YxRrset`, `TooManyRecords`, `SignedType` and `Broken(ZoneError)`. A fuzz
-target holds `update` to the rule that a failed update returns no zone at all.
+`YxDomain`, `NxRrset`, `YxRrset`, `TooManyRecords`, `SignedType`, `Broken(ZoneError)` and
+`Unreplayable`. A fuzz target holds `update` to the rule that a failed update returns no zone at all.
 
 What is built (`crates/zone/src/update.rs`):
 
 - `Zone::update` takes the scheme of the serial of the zone and the time, `now`, for the serial.
   Aging reads the same time in a later task.
 - `UpdateError` has no `FormErr`, which the plan listed: every format rule is a refusal of
-  `Update::parse`, so the update that `zone` gets has none. It has four variants that the plan did
-  not list, each answered REFUSED. `OtherZone` is a zone section that names another zone than this
-  one. `BuiltIn` is a zone that this build serves itself. `TooManyRecords` is the bound of 1,000.
-  `SignedType` is an add of a type that a signer makes, which a zone file never holds.
-  `UpdateError::rcode` gives the code of each.
+  `Update::parse`, so the update that `zone` gets has none. It has five variants that the plan did
+  not list. Four are answered REFUSED. `OtherZone` is a zone section that names another zone than
+  this one. `BuiltIn` is a zone that this build serves itself. `TooManyRecords` is the bound of
+  1,000. `SignedType` is an add of a type that a signer makes, which a zone file never holds. The
+  fifth, `Unreplayable`, is SERVFAIL, because it is a defect of this build rather than a refusal of
+  what the update asks: a change that does not replay onto the zone before. `UpdateError::rcode`
+  gives the code of each, and the command applier files `Unreplayable` as `Failed`.
 - `Change` lists the records removed and the records added, each counted by its owner, type, data
   and lifetime as written. A record deleted and added again the same is in neither list. A new
   lifetime is a removal and an add. The flags of `;off` and the refresh times join it with
@@ -446,7 +448,7 @@ What is built (`crates/zone/src/update.rs`):
 - Each set keeps an index by canonical data while the changes apply, and the lifetime of the last
   add reaches the whole set. So an add or a deletion costs one lookup, an add of WKS the size of the
   group of its address and protocol, and a set of 100,000 records with 1,000 adds is no quadratic
-  walk. `Change` compares only the owners that a change named, each
+  walk. `Change` compares only the owners that a change of the update section reached, each
   against a copy taken before its first change. It lists the removed records in the order of the
   zone and the added ones in the order of the zone after, so one update gives one `Change`.
 - The zone after the update goes through `Zone::compile` and `Zone::check_targets`, the checks of a
@@ -459,7 +461,32 @@ What is built (`crates/zone/src/update.rs`):
   of `08-zone-defaults.md`, and the SOA it replaces is in the `Change`. An update that sets a serial
   of its own keeps it. An update that changes nothing keeps the serial. "Changes" reads `Change`
   rather than compares the zone before and after, so a set deleted and added again in another order
-  is no change, though the zone after holds that set in the new order.
+  is no change. The zone after is the `Change` replayed onto the zone before, so an empty `Change`
+  gives the zone before, order included.
+- `Zone::replay` (`crates/zone/src/replay.rs`) applies one transaction of the journal, of kind
+  change, to a zone. Every record is of class IN, and an added record is of a type that a zone file
+  holds: not OPT, a meta or reserved type, or a type that a signer makes, by the rules the reader of
+  a zone file uses: `not_record_data` for OPT, meta and reserved types, and `made_by_a_signer` for
+  the types that a signer makes. The serial moves ahead by RFC 1982, from the serial of the zone to
+  the serial after. Each removed record must be in the zone as written, as `Change` counts a record:
+  its owner in its case, its type, its data and its lifetime. Each added record must be new to its
+  set. A record of a set keeps its place, and an added one goes after the others. `Zone::update`
+  builds the zone after the same way, by replaying its own `Change` onto the zone before, so the
+  replay of the journal gives the zone that the update served, set by set in order. It puts back
+  only the owners that a change of the update section reached, from the records it kept before their
+  first change, and every change of the update section that changes the records of an owner goes
+  through one accessor that keeps them first, while the replay changes its sets through a type of
+  its own (`Replaying`), so a zone of 100,000 records is not copied twice. Where a `Change` does not
+  replay, the update fails with `UpdateError::Unreplayable`, with SERVFAIL, and nothing is
+  journaled, because the start could not replay it. A record that an update deletes and adds back
+  unchanged is in no `Change`, and it keeps its place. Review found it moved to the end of its set,
+  which a replay could not follow. The fuzz target `zone_update` writes the `Change` of every update
+  it applies as a transaction, reads it back from the bytes, replays it onto the zone before, and
+  holds the result to the zone after, record by record as written. It also holds that the same
+  transaction onto the zone after is refused. A transaction that does not fit is a `ReplayError`,
+  and the zone before stays. A freeze, a thaw, a base, a record turned off or on, and a refresh time
+  wait for the tasks that write them. `Zone::with_records` rebuilds a zone from records for both,
+  with its ANAME sets, the warnings about its files and its policy.
 
 `update` builds a new `Zone` from the old one and the change. A zone of 100,000 records costs a copy
 of its maps per update. The benchmark of this task measures that cost, and a persistent map is the
@@ -1011,7 +1038,19 @@ ADR-070, and each file gets a note that names the ADR, in the same commit as thi
       with its length check and its checksum, written and read as bytes, with the fuzz target
       `journal_read`.
 - [x] The file of the journal for the command applier, with `fsync` before the answer.
-- [ ] The start reads the journal, cuts a torn tail, and stops one zone on damage in the middle.
+- [x] `Zone::replay` in `zone` applies one transaction of the journal, of kind change, to a zone,
+      and gives the zone after it or the reason it does not fit: a record not of class IN, an added
+      type that a zone does not hold, a serial that does not move ahead or differs before or after,
+      a removed record that the zone does not hold as written, an added record that it holds, a
+      freeze, a thaw, a base, a record turned off or on or a refresh time (later tasks), or a zone
+      that breaks a rule. `Zone::update` builds its zone by replaying its own change, so the change
+      of an update, replayed onto the zone before it, gives the zone after it, which the fuzz target
+      `zone_update` holds.
+- [ ] The start reads the journal of each zone after the base of its marks and replays it onto the
+      zone it serves, and cuts a torn tail by the rules above. A journal that does not replay is
+      damage.
+- [ ] A damaged journal stops its zone alone: the zone answers SERVFAIL, the health report names it,
+      and the rest of the server starts.
 - [x] The ledger records a command that makes no revision: migration 3 of `control.sqlite` lets
       `revision` be empty, and `ControlStore::record_without_revision` records one. ADR-075 makes a
       change of the records of a zone a command that makes no revision, so the revisions count
