@@ -2221,3 +2221,37 @@ Decided 2026-10-09, with the task of `journal::marks` and the order in which jou
   - A restore replaces the ledger and the journals with those of the archive, so each row of
     `journal_first_revision` is compared only with revisions of the same history. The generation of
     the restore puts back files and first-marks nothing (ADR-074).
+
+## ADR-077: An empty journal known past its base follows the rules of history (adds to ADR-076)
+
+Decided 2026-10-09, with the task of the empty journal in
+`09-authoritative-zones/05-dynamic-updates.md`.
+
+- **Context:** ADR-074 marks a journal that holds no transaction past its header at that base, as
+  base and head. ADR-076 left that rule to a later task. A journal cut to its header looks the
+  same as one just made. Its transactions can come back, and the next generation then moves the
+  marks forward onto records that do not hold them. Review found the case, and then a first rule
+  that listed every such journal, also where the history rules mark it correctly.
+- **Decision:**
+  - A journal that holds no transaction past its header takes the empty-journal rule of ADR-074
+    only where no witness knows a sequence of its id past the base. Otherwise it follows the rules
+    of a journal with history (ADR-074, ADR-076).
+  - The witnesses are the highest sequence of the ledger and the place in a head of this process:
+    the place of an append that this process published, the place an append returned whose
+    publish did not return, or the place the journal held before an append that failed. An
+    append that failed is no witness of its own, because `Journal::append` cuts the file back where
+    it can, and a witness would list the zone at the next generation that changes its records. The
+    head of the zone keeps the place before it, so the witness of an earlier append stays.
+  - A ledger that cannot be read counts as knowing more.
+  - The rules of a journal with history can still mark it at its base: where it was made under the
+    parent onto the same records. Otherwise they list it.
+- **Consequences:**
+  - After a restart the heads are gone. Where the parent holds the zone but neither marks nor lists
+    it, and the ledger records no sequence of the journal past the base, nothing tells hidden
+    history from an empty journal, and the journal is marked as empty. The recovery at the start
+    writes the place of a transaction it finds where its scan is complete, so this needs a journal
+    cut before such a start.
+  - An append that failed with an I/O error after it wrote a whole frame and could not remove it,
+    followed by a cut of the journal to its header, can be marked as empty in the same process too:
+    where the parent holds the zone but neither marks nor lists it, the ledger can be read and knows
+    no sequence past the base, and no head of this process knows one either.
