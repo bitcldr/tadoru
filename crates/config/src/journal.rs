@@ -423,6 +423,16 @@ impl Journal {
         })
     }
 
+    /// Remove a journal that holds only its header, where the ledger did not record it in place.
+    /// The directory of the zone is synced after, so the removal is on the disk. Only the command
+    /// applier calls it, on a journal that it made and did not append to.
+    pub(crate) fn remove(self) -> Result<(), JournalFileError> {
+        let Self { file, path, .. } = self;
+        drop(file);
+        std::fs::remove_file(&path).map_err(|source| io(&path, "remove the journal", source))?;
+        sync_directory(parent_of(&path))
+    }
+
     /// Open the journal of `zone` in its directory under `zones`, and read it. The journal stands
     /// after its last whole transaction, and says what follows it. The directory of the zone,
     /// `zones` and the directory above it are synced first. A create that failed at one of those
