@@ -1030,6 +1030,10 @@ What is built (`crates/zone/src/journal.rs`, `crates/config/src/journal.rs` and 
   the append, once every check passed. The health report names a listed zone that has an anchor
   only where the start stopped it or left it at its files, because such a zone takes updates.
   Review found the start, `bound` and the next start reading a moved header three ways.
+- A property test runs `lost` over 3,000 random lines of cuts and remakes, marked on one of the
+  journals or neither, with a file that is missing, cut short, the current journal at a random end,
+  an older journal, or a journal of no line, and random pairs and `Known`. A model that reads the
+  line alone gives the reason or none.
 - `config::journal::Journal` owns the file for the command applier. `create` takes
   `STATE_ROOT/zones` and a header whose random id the caller made (`journal::new_id`). It makes each
   missing directory, gives it and the one it finds mode 0750 whatever the umask, refuses a file or a
@@ -1368,9 +1372,13 @@ ADR-070, and each file gets a note that names the ADR, in the same commit as thi
       refusing a missing journal that the revision marks and that is not lost. The health report
       names each zone that the start stops or leaves at its files, and a listed zone with an
       anchor no longer. A journal lost while the server runs is named by the applier's task.
-- [ ] A property test holds the reading, with the update's own row in `bound`, a zone made again, a
-      remade journal past a checkpoint, and a cut below the head mark. A test holds a row out of
-      place with no file, then a first journal of the same zone that `made_journal` made after it.
+- [x] A property test holds the reading over random lines of cuts and remakes, files and pairs: the
+      update's own row in `bound` (no waiting command, and a test of `bound` with a waiting
+      command), a zone made again (pairs of a journal that no line holds, which never count), and a
+      cut below the head mark (a pair above a cut point). The mark is drawn at or above its header
+      base, and the marks are among the pairs. The test
+      `a_journal_not_in_place_is_recorded_before_its_append` holds a row out of place with no file,
+      then a first journal of the same zone that `made_journal` made after it.
 - [ ] The design text of the replay, of `bound` and of `zone_states` follows the lost reading, and
       `manual/troubleshooting.md` names the lost journal.
 - [ ] The recovery keeps the commands of a zone whose scan is incomplete, by ADR-079, and decides
@@ -1495,7 +1503,8 @@ ADR-070, and each file gets a note that names the ADR, in the same commit as thi
       Each reads a mark through the chain of the zone (ADR-079).
 - [ ] The checkpoint through `Document::apply`, with its two triggers. A checkpoint moves the base
       of the zone to its head, and `journal::marks` then gives the current journal its floor as the
-      base. It clears the zone's entry in `unmarked`.
+      base. It clears the zone's entry in `unmarked`. A test holds the lost reading of a remade
+      journal past a real checkpoint.
 - [ ] The rollback: the six rows of the table, the base transaction, the generation as the commit,
       the transaction appended at the start where it is missing, and the refusal where the journal
       no longer reaches. The current journal must hold the marks of the generation (ADR-079).
