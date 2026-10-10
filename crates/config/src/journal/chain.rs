@@ -281,7 +281,7 @@ impl Chain {
 }
 
 #[cfg(test)]
-#[allow(clippy::unwrap_used)]
+#[allow(clippy::unwrap_used, clippy::expect_used)]
 mod tests {
     use super::*;
     use zone::ZoneId;
@@ -560,17 +560,36 @@ mod tests {
     /// Rows that the ledger refuses, a circle of links, end the walk and the count all the same.
     #[test]
     fn a_circle_of_links_ends_the_walk() {
-        let ledger = [
-            row(1, 1, Some((2, 5)), false),
-            row(2, 1, Some((1, 5)), false),
-        ];
-        let chain = chain_of(&ledger, &Standing::Marked(mark(1, 1)), None);
-        assert_eq!(ids(&chain), [1, 2]);
-        assert!(!chain.counts([3; 16], 1));
-        // The check of a header link for a circle ends on the circle of the ledger too.
-        let file = header(1, cut(9, 0));
-        let chain = chain_of(&ledger, &Standing::Marked(mark(1, 1)), Some(&file));
-        assert_eq!(ids(&chain), [1, 2]);
+        // On a thread with a time limit, so a walk that does not end fails the test rather than
+        // hanging it.
+        let (sender, receiver) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            let ledger = [
+                row(1, 1, Some((2, 5)), false),
+                row(2, 1, Some((1, 5)), false),
+            ];
+            let chain = chain_of(&ledger, &Standing::Marked(mark(1, 1)), None);
+            let counted = chain.counts([3; 16], 1);
+            // The check of a header link for a circle ends on the circle of the ledger too.
+            let file = header(1, cut(9, 0));
+            let with_file = chain_of(&ledger, &Standing::Marked(mark(1, 1)), Some(&file));
+            let _ = sender.send((ids(&chain), counted, ids(&with_file)));
+        });
+        // The walk takes microseconds. Two seconds bounds a walk that does not end before it
+        // grows the memory of the test process too far.
+        let (walked, counted, with_file) =
+            match receiver.recv_timeout(std::time::Duration::from_secs(2)) {
+                Ok(answer) => answer,
+                Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {
+                    panic!("the walk of a circle did not end")
+                }
+                Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => {
+                    panic!("the thread of the walk panicked before it answered")
+                }
+            };
+        assert_eq!(walked, [1, 2]);
+        assert!(!counted);
+        assert_eq!(with_file, [1, 2]);
     }
 
     /// The floor of a remake comes from the ledger, which the prune keeps up to date, before the
@@ -616,5 +635,249 @@ mod tests {
             "past the end"
         );
         assert!(chain.holds(&base(2), (0, [0; 32]), |_| None));
+    }
+}
+
+/// A property test of `chain` over random histories. A history is a line of journals of one zone,
+/// each a cut or a remake of the one before, all made under one revision, and the zone is marked,
+/// listed or neither. The model knows the anchor, the current journal, the floor and which pairs
+/// count. Noise that must change nothing comes around it: journals of another zone, a link that
+/// only the header of the file holds, and a header that the ledger contradicts.
+#[cfg(test)]
+#[allow(clippy::unwrap_used)]
+mod property {
+    use super::*;
+    use zone::ZoneId;
+    use zone::journal::JournalId;
+
+    const ZONE: &str = "a-test";
+
+    /// A journal of the history: its id, its base, and how it replaces the one before.
+    #[derive(Debug, Clone, Copy)]
+    struct Made {
+        id: [u8; 16],
+        base: u64,
+        step: Option<Step>,
+    }
+
+    struct Random(u64);
+
+    impl Random {
+        fn below(&mut self, bound: u64) -> u64 {
+            self.0 = self
+                .0
+                .wrapping_mul(6_364_136_223_846_793_005)
+                .wrapping_add(1_442_695_040_888_963_407);
+            (self.0 >> 33) % bound
+        }
+    }
+
+    fn id(number: u64) -> [u8; 16] {
+        let mut id = [0; 16];
+        id[..8].copy_from_slice(&(number + 1).to_be_bytes());
+        id
+    }
+
+    fn checksum(base: u64) -> [u8; 32] {
+        let mut checksum = [0; 32];
+        checksum[..8].copy_from_slice(&base.to_be_bytes());
+        checksum
+    }
+
+    /// A line of 1 to 8 journals. A cut keeps the base of the journal it cuts, at a point not
+    /// below it. A remake starts at 0, or at a base that a prune moved.
+    fn history(random: &mut Random, first: u64) -> Vec<Made> {
+        let mut line = vec![Made {
+            id: id(first),
+            base: random.below(3),
+            step: None,
+        }];
+        for number in 1..=random.below(8) {
+            let before = line[line.len() - 1];
+            let made = match random.below(2) {
+                0 => Made {
+                    id: id(first + number),
+                    base: before.base,
+                    step: Some(Step::Cut {
+                        at: before.base + random.below(10),
+                    }),
+                },
+                _ => Made {
+                    id: id(first + number),
+                    base: random.below(2) * random.below(5),
+                    step: Some(Step::Remake),
+                },
+            };
+            line.push(made);
+        }
+        line
+    }
+
+    fn recorded(made: &Made, line: &[Made], zone: &'static str) -> Recorded<'static> {
+        let before = line.iter().position(|other| other.id == made.id).unwrap();
+        let replaces = made.step.map(|step| {
+            let from = line[before - 1].id;
+            match step {
+                Step::Cut { at } => (from, at),
+                Step::Remake => (from, 0),
+            }
+        });
+        Recorded {
+            id: made.id,
+            zone: Some(zone),
+            base: made.base,
+            base_checksum: checksum(made.base),
+            remake: made.step == Some(Step::Remake),
+            first_revision: Some(1),
+            replaces,
+        }
+    }
+
+    fn header(made: &Made, line: &[Made]) -> Header {
+        let before = line.iter().position(|other| other.id == made.id).unwrap();
+        let from = |at: usize| JournalId::new(line[at].id);
+        Header {
+            zone: ZoneId::new(ZONE).unwrap(),
+            id: JournalId::new(made.id),
+            base: made.base,
+            base_checksum: checksum(made.base),
+            replacement: made.step.map(|step| match step {
+                Step::Cut { at } => Replacement::Cut {
+                    at,
+                    from: from(before - 1),
+                },
+                Step::Remake => Replacement::Remake {
+                    from: Some(from(before - 1)),
+                },
+            }),
+        }
+    }
+
+    /// Whether the pair counts for the last journal of `line`, read from the line itself.
+    fn counts(line: &[Made], journal: [u8; 16], sequence: u64) -> bool {
+        for at in (0..line.len()).rev() {
+            if line[at].id == journal {
+                return true;
+            }
+            match line[at].step {
+                Some(Step::Cut { at: point }) if sequence <= point => {}
+                _ => return false,
+            }
+        }
+        false
+    }
+
+    #[test]
+    fn the_chain_follows_the_history_whatever_comes_around_it() {
+        let mut random = Random(0x0c4a_1e5e_ed00_0001);
+        for round in 0..3_000 {
+            let line = history(&mut random, 0);
+            let mut ledger: Vec<Recorded<'static>> = line
+                .iter()
+                .map(|made| recorded(made, &line, ZONE))
+                .collect();
+
+            // Journals of another zone, with a link between them, recorded among the others.
+            let stranger = history(&mut random, 100);
+            for made in &stranger {
+                let at = usize::try_from(random.below(ledger.len() as u64 + 1)).unwrap();
+                ledger.insert(at, recorded(made, &stranger, "b-test"));
+            }
+
+            let last = line[line.len() - 1];
+            let mut file = None;
+            match random.below(4) {
+                // The file holds the current journal, and its header carries the same link.
+                0 => file = Some(header(&last, &line)),
+                // Only the header holds the last link: the ledger has no row of the current
+                // journal.
+                1 if line.len() > 1 => {
+                    ledger.retain(|row| row.id != last.id);
+                    file = Some(header(&last, &line));
+                }
+                // A header that the ledger contradicts: the ledger records a link out of the
+                // current journal, into a journal of another zone, and the file holds a journal
+                // that names the current one. The link of the ledger does not count for the zone,
+                // but it still keeps the header link out.
+                2 => {
+                    let first = ledger
+                        .iter_mut()
+                        .find(|row| row.id == stranger[0].id)
+                        .unwrap();
+                    first.replaces = Some((last.id, last.base));
+                    file = Some(Header {
+                        zone: ZoneId::new(ZONE).unwrap(),
+                        id: JournalId::new(id(50)),
+                        base: last.base,
+                        base_checksum: checksum(last.base),
+                        replacement: Some(Replacement::Cut {
+                            at: last.base,
+                            from: JournalId::new(last.id),
+                        }),
+                    });
+                }
+                _ => {}
+            }
+
+            // The anchor: a mark on a journal of the line, the first journal of a zone that the
+            // revision neither marks nor lists, or the last remake that the ledger records for a
+            // listed zone, which has no anchor without one.
+            let base_of = |made: &Made| JournalMark {
+                journal: made.id,
+                sequence: made.base,
+                checksum: checksum(made.base),
+            };
+            let (standing, start, anchor) = match random.below(3) {
+                0 => {
+                    let start = usize::try_from(random.below(line.len() as u64)).unwrap();
+                    let mark = JournalMark {
+                        journal: line[start].id,
+                        sequence: line[start].base + random.below(3),
+                        checksum: [9; 32],
+                    };
+                    (Standing::Marked(mark), start, mark)
+                }
+                1 => (Standing::Neither, 0, base_of(&line[0])),
+                _ => {
+                    let remade = line.iter().rposition(|made| {
+                        made.step == Some(Step::Remake)
+                            && ledger.iter().any(|row| row.id == made.id)
+                    });
+                    let Some(start) = remade else {
+                        let none = super::chain(ZONE, 1, &Standing::Listed, &ledger, file.as_ref());
+                        assert_eq!(none, None, "round {round}: {line:?}");
+                        continue;
+                    };
+                    (Standing::Listed, start, base_of(&line[start]))
+                }
+            };
+            let chain = super::chain(ZONE, 1, &standing, &ledger, file.as_ref()).unwrap();
+            assert_eq!(chain.anchor(), anchor, "round {round}: {line:?}");
+
+            let expected: Vec<[u8; 16]> = line[start..].iter().map(|made| made.id).collect();
+            assert_eq!(chain.journals(), expected, "round {round}: {line:?}");
+            let floor = line[start + 1..]
+                .iter()
+                .rfind(|made| made.step == Some(Step::Remake))
+                .map(|made| JournalMark {
+                    journal: made.id,
+                    sequence: made.base,
+                    checksum: checksum(made.base),
+                })
+                .unwrap_or(anchor);
+            assert_eq!(chain.floor(), floor, "round {round}: {line:?}");
+            for _ in 0..8 {
+                let journal = match random.below(3) {
+                    0 => stranger[0].id,
+                    _ => line[usize::try_from(random.below(line.len() as u64)).unwrap()].id,
+                };
+                let sequence = random.below(14);
+                assert_eq!(
+                    chain.counts(journal, sequence),
+                    counts(&line, journal, sequence),
+                    "round {round}: ({journal:?}, {sequence}) in {line:?}"
+                );
+            }
+        }
     }
 }
