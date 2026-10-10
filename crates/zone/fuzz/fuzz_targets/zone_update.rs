@@ -764,7 +764,7 @@ fn replay_explained(before: &Zone, after: &Zone, change: &Change) {
         id: JournalId::new([1; 16]),
         base: 0,
         base_checksum: [0; 32],
-        cut: None,
+        replacement: None,
     };
     let mut bytes = Vec::new();
     header.write(&mut bytes);

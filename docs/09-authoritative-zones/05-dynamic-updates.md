@@ -609,11 +609,20 @@ What is built (`crates/zone/src/journal.rs`, `crates/config/src/journal.rs` and 
 `crates/state/src/control.rs`):
 
 - The header is the magic `TADORUJ1`, the zone id with its length and padded with zeros to 40
-  octets, the 16 octets of the journal id, the base sequence and its checksum, a flag and the cut,
-  zeros where there is none, and a `blake3` checksum of all of it. Every header has the same 162
+  octets, the 16 octets of the journal id, the base sequence and its checksum, a flag with a point
+  and the journal replaced, and a `blake3` checksum of all of it. Every header has the same 162
   octets, so no flipped octet can move where its checksum is read. The design names no checksum of
   the header. Without one, a flipped octet of the base would move every sequence number after it.
   Review found a flipped length of the zone id that made a whole header read as short.
+- The flag says how the journal replaces another (ADR-079), as `Header::replacement`. Zero is the
+  first journal of a zone, with zeros after it. One is a cut: it names the journal it cuts, which is
+  not the id of zeros. Two is a remake: its point is 0, and it names the journal it replaces or the
+  id of zeros for none. Neither names the journal itself. The reader reads any other header as
+  damage. The fuzz target `journal_read` holds the reader to a second reading of these rules.
+- A remake is made with a base of 0 and a checksum of zeros, and a cut with the base of the journal
+  it cuts. `record_replacement` holds those rules, and so will the writers of the cut and the
+  remake. The reader does not, because the prune moves the base of any journal. `Journal::create` refuses a header that does not read back as it
+  is. Review found the first version refusing a remake whose base the prune would move.
 - A header that does not read is short where the file is shorter than a header. The command
   applier decides from the ledger and the generations what that means, as for a short frame.
   Another magic is another format. A header that fails its checksum, or whose fields are not ones
@@ -1260,13 +1269,16 @@ ADR-070, and each file gets a note that names the ADR, in the same commit as thi
       that keeps a base, a checksum or a point. The rule on the base and the checksum belongs to
       the writer. The prune moves both, so no check of the table can hold it. Two reads give the
       journal that replaced another and the journal that another replaced.
+- [x] The flag of a remake in the header of `zone::journal` (ADR-079), with its fuzz seeds and the
+      doc comment of `Header::base`. A header says whether its journal is a cut or a remake, and of
+      which journal. The reader refuses a remake with a point, a cut of no journal, and a journal
+      that replaces itself.
 - [ ] The anchor, the chain, the floor and the rule that holds a pair (ADR-079), in one function of
-      `config::journal`. The flag of a remake goes in the header of `zone::journal`, with its fuzz
-      seeds and the doc comment of `Header::base`. A property test holds the function over marks,
-      links, headers and ledger rows. Its cases are a cut, a cut of a cut, a remake, a cut after a
-      remake, and a remake after a cut. They also include a mark of an older generation and a header
-      link that the ledger contradicts. Two journals made under one revision, and a link to a
-      journal of another zone, are cases too.
+      `config::journal`. A property test holds the function over marks, links, headers and ledger
+      rows. Its cases are a cut, a cut of a cut, a remake, a cut after a remake, and a remake after
+      a cut. They also include a mark of an older generation and a header link that the ledger
+      contradicts. Two journals made under one revision, and a link to a journal of another zone,
+      are cases too.
 - [ ] The start, `bound` and `zone_states` read a lost journal by ADR-079. The start stops the zone,
       and `bound` refuses its updates. `bound` reads the floor, so a remade or cut journal takes
       updates. A mark whose pair does not count is no reason for a stop. The start moves a header

@@ -1392,9 +1392,9 @@ impl ConfigManager {
     /// zone served. A journal is lost where it is missing and something knows of it, or where it
     /// does not hold what is known of it: the head this process appended (the whole journal while
     /// that revision is live, the journal up to that head after it), the head of the marks of that
-    /// revision with its checksum, or the highest sequence of the ledger. A later task makes a lost
-    /// journal again above every known sequence number, so this refuses rather than append or start
-    /// over at zero.
+    /// revision with its checksum, or the highest sequence of the ledger. This refuses rather than
+    /// append or start over at zero. `tadoru zone journal cut` and `tadoru zone journal remake`
+    /// are the way back (ADR-079).
     ///
     /// The zone served holds its journal in two cases alone. It is the zone that a head of this
     /// process names, while that revision is still live: the zone this process published after its
@@ -1560,7 +1560,7 @@ impl ConfigManager {
             id: new_id(),
             base: 0,
             base_checksum: [0; 32],
-            cut: None,
+            replacement: None,
         };
         // The row names the zone, the header base and the first revision, and stays out of place
         // until the file is there and synced. ADR-079 puts the row after the new file. The task
@@ -2227,7 +2227,7 @@ mod tests {
             id: new_id(),
             base: 0,
             base_checksum: [0; 32],
-            cut: None,
+            replacement: None,
         };
         let record = |manager: &ConfigManager, header: &Header| {
             manager
@@ -2388,7 +2388,7 @@ mod tests {
                 id: new_id(),
                 base: 0,
                 base_checksum: [0; 32],
-                cut: None,
+                replacement: None,
             };
             let mut bytes = Vec::new();
             other.write(&mut bytes);
@@ -2493,7 +2493,7 @@ mod tests {
                 id: new_id(),
                 base,
                 base_checksum: [0; 32],
-                cut: None,
+                replacement: None,
             };
             Journal::create(&dir.path().join("state").join(crate::zones::DIR), &header).unwrap();
             for name in ["u1", "u2"] {
@@ -2555,7 +2555,7 @@ mod tests {
             id: new_id(),
             base: 0,
             base_checksum: [0; 32],
-            cut: None,
+            replacement: None,
         };
         Journal::create(&dir.path().join("state").join(crate::zones::DIR), &header).unwrap();
         manager
@@ -2843,7 +2843,7 @@ mod tests {
             id: new_id(),
             base: 0,
             base_checksum: [0; 32],
-            cut: None,
+            replacement: None,
         };
         Journal::create(&dir.path().join("state").join(crate::zones::DIR), &header).unwrap();
         manager
@@ -3453,7 +3453,7 @@ mod tests {
             id: new_id(),
             base: 0,
             base_checksum: [0; 32],
-            cut: None,
+            replacement: None,
         };
         drop(Journal::create(&zones_dir, &header).unwrap());
         let (manager, _live, replayed) = restarted(&dir);
@@ -3906,7 +3906,7 @@ mod tests {
             id: new_id(),
             base: 0,
             base_checksum: [0; 32],
-            cut: None,
+            replacement: None,
         };
         Journal::create(&dir.path().join("state").join(crate::zones::DIR), &header).unwrap();
         manager
@@ -3977,7 +3977,7 @@ mod tests {
             id: new_id(),
             base: 0,
             base_checksum: [0; 32],
-            cut: None,
+            replacement: None,
         };
         Journal::create(&dir.path().join("state").join(crate::zones::DIR), &header).unwrap();
     }
@@ -4102,7 +4102,7 @@ mod tests {
             id: new_id(),
             base: 0,
             base_checksum: [0; 32],
-            cut: None,
+            replacement: None,
         };
         Journal::create(elsewhere.path(), &header).unwrap();
         let other = elsewhere.path().join("other-test").join(FILE);
@@ -4698,7 +4698,7 @@ mod tests {
             id: new_id(),
             base: 0,
             base_checksum: [0; 32],
-            cut: None,
+            replacement: None,
         };
         Journal::create(&dir.path().join("state").join(crate::zones::DIR), &header).unwrap();
         let (_manager, live, replayed) = restarted(&dir);
@@ -4717,7 +4717,7 @@ mod tests {
             id: new_id(),
             base: 0,
             base_checksum: [0; 32],
-            cut: None,
+            replacement: None,
         };
         Journal::create(&dir.path().join("state").join(crate::zones::DIR), &header).unwrap();
         manager
@@ -4895,7 +4895,7 @@ mod tests {
             id: new_id(),
             base: 0,
             base_checksum: [0; 32],
-            cut: None,
+            replacement: None,
         };
         Journal::create(&dir.path().join("state").join(crate::zones::DIR), &header).unwrap();
         generation(&manager, "note", note(), 150);
@@ -4940,7 +4940,7 @@ mod tests {
             id: new_id(),
             base: 0,
             base_checksum: [0; 32],
-            cut: None,
+            replacement: None,
         };
         Journal::create(&dir.path().join("state").join(crate::zones::DIR), &header).unwrap();
         generation(&manager, "note", note(), 150);
@@ -5251,7 +5251,7 @@ mod tests {
             id: zone::journal::JournalId::new([4; 16]),
             base: 0,
             base_checksum: checksum,
-            cut: None,
+            replacement: None,
         };
         Journal::create(
             &dir.path().join("state").join(crate::zones::DIR),
@@ -5282,7 +5282,7 @@ mod tests {
             id: new_id(),
             base: 0,
             base_checksum: [0; 32],
-            cut: None,
+            replacement: None,
         };
         Journal::create(&dir.path().join("state").join(crate::zones::DIR), &header).unwrap();
         generation(&manager, "note", note(), 150);
@@ -5398,7 +5398,7 @@ mod tests {
             id: zone::journal::JournalId::new([5; 16]),
             base: 0,
             base_checksum: checksum,
-            cut: None,
+            replacement: None,
         };
         Journal::create(
             &dir.path().join("state").join(crate::zones::DIR),
@@ -5487,7 +5487,7 @@ mod tests {
             id: new_id(),
             base: 0,
             base_checksum: [0; 32],
-            cut: None,
+            replacement: None,
         };
         let mut bytes = Vec::new();
         other.write(&mut bytes);
@@ -5512,7 +5512,7 @@ mod tests {
             .unwrap();
         let bytes = std::fs::read(journal(&dir)).unwrap();
         let (mut header, length) = Header::read(&bytes).unwrap();
-        header.cut = Some(zone::journal::Cut {
+        header.replacement = Some(zone::journal::Replacement::Cut {
             at: 0,
             from: zone::journal::JournalId::new([6; 16]),
         });
@@ -5637,7 +5637,7 @@ mod tests {
             id: new_id(),
             base: 0,
             base_checksum: [0; 32],
-            cut: None,
+            replacement: None,
         };
         let zones = dir.path().join("state").join(crate::zones::DIR);
         let mut journal = Journal::create(&zones, &header).unwrap();
@@ -5912,7 +5912,7 @@ mod tests {
             id: new_id(),
             base: 0,
             base_checksum: [0; 32],
-            cut: None,
+            replacement: None,
         };
         let mut other = Journal::create(&zones, &header).unwrap();
         other
@@ -6019,7 +6019,7 @@ mod tests {
                     id: new_id(),
                     base: u64::MAX,
                     base_checksum: [0; 32],
-                    cut: None,
+                    replacement: None,
                 };
                 Journal::create(&zones, &header).unwrap();
             }),
@@ -6052,7 +6052,7 @@ mod tests {
             id: new_id(),
             base: 4,
             base_checksum: [0; 32],
-            cut: None,
+            replacement: None,
         };
         let zones = dir.path().join("state").join(crate::zones::DIR);
         let mut other = Journal::create(&zones, &header).unwrap();
@@ -6279,7 +6279,7 @@ mod tests {
             id: new_id(),
             base: 0,
             base_checksum: [0; 32],
-            cut: Some(zone::journal::Cut {
+            replacement: Some(zone::journal::Replacement::Cut {
                 at: 0,
                 from: zone::journal::JournalId::new(old.journal),
             }),
