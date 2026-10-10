@@ -46,7 +46,7 @@ use zone::journal::{
 /// The magic of the format, written here a second time.
 const MAGIC: &[u8; 8] = b"TADORUJ1";
 /// The octets of a header: the magic, the zone id with its length padded to 40, the journal id,
-/// the base and its checksum, the cut, and the checksum.
+/// the base and its checksum, the flag with its point and the journal replaced, and the checksum.
 const HEADER: usize = 8 + 1 + 40 + 16 + 8 + 32 + 1 + 8 + 16 + 32;
 /// The smallest transaction after its length and its check.
 const SMALLEST: usize = 1 + 8 + 4 + 4 + 8 + 16 + 4 + 4 + 32;
@@ -61,7 +61,7 @@ fn sealed(body: &[u8]) -> Vec<u8> {
         id: JournalId::new([1; 16]),
         base: sequence.wrapping_sub(1),
         base_checksum: [0; 32],
-        cut: None,
+        replacement: None,
     };
     let mut bytes = Vec::new();
     header.write(&mut bytes);
@@ -77,14 +77,27 @@ fn sealed(body: &[u8]) -> Vec<u8> {
 
 /// Whether the 162 octets of a header are one this format writes, read without `zone`: the
 /// magic, the checksum, a zone id of 1 to 40 octets of lower case letters, digits and hyphens with
-/// zeros after it, and a cut flag of one, or of zero with zeros after it.
+/// zeros after it, and a flag. A flag of zero has zeros after it. A flag of one, a cut, names a
+/// journal that is neither the id of zeros nor the journal itself. A flag of two, a remake, has a
+/// point of zero and does not name the journal itself. No rule of the base, which the prune moves.
 fn valid_header(header: &[u8]) -> bool {
     let (signed, checksum) = header.split_at(HEADER - 32);
     let length = usize::from(signed[8]);
     let (zone, padding) = signed[9..49].split_at(length.min(40));
     // The magic and the length (9), the zone id (40), the journal id (16), the base (8) and its
-    // checksum (32) come before the flag.
-    let flag = signed[105];
+    // checksum (32) come before the flag, the point (8) and the journal replaced (16).
+    let number = |range: core::ops::Range<usize>| {
+        signed[range].iter().fold(0u64, |number, octet| number << 8 | u64::from(*octet))
+    };
+    let zeros = |range: core::ops::Range<usize>| signed[range].iter().all(|octet| *octet == 0);
+    let point = number(106..114);
+    let itself = signed[114..130] == signed[49..65] && !zeros(114..130);
+    let replacement = match signed[105] {
+        0 => zeros(106..130),
+        1 => !zeros(114..130) && !itself,
+        2 => point == 0 && !itself,
+        _ => false,
+    };
     &signed[..8] == MAGIC
         && checksum == blake3::hash(signed).as_bytes()
         && (1..=40).contains(&length)
@@ -92,7 +105,7 @@ fn valid_header(header: &[u8]) -> bool {
         && zone
             .iter()
             .all(|octet| octet.is_ascii_lowercase() || octet.is_ascii_digit() || *octet == b'-')
-        && (flag == 1 || (flag == 0 && signed[106..].iter().all(|octet| *octet == 0)))
+        && replacement
 }
 
 /// Up to four valid transactions built from `rest`, after a base the first octets choose.
@@ -105,7 +118,7 @@ fn built(rest: &[u8]) -> (Header, Vec<Transaction>) {
         id: JournalId::new([next(); 16]),
         base,
         base_checksum: [next(); 32],
-        cut: None,
+        replacement: None,
     };
     let record = |owner: u8, last: u8| {
         let name = Name::from_text(&format!("r{owner}.Home.arpa")).expect("a name");

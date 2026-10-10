@@ -4161,7 +4161,7 @@ mod tests {
                 id: new_id(),
                 base: 0,
                 base_checksum: [0; 32],
-                cut: None,
+                replacement: None,
             };
             let served = manager.generations.current().unwrap().unwrap();
             manager
@@ -4305,7 +4305,7 @@ mod tests {
             id: new_id(),
             base: 0,
             base_checksum: [0; 32],
-            cut: None,
+            replacement: None,
         };
         Journal::create(&dir.path().join("state").join(crate::zones::DIR), &header).unwrap();
         let mut broken = manager.recorded_generation(2).unwrap().unwrap();
