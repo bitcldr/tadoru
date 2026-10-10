@@ -771,23 +771,39 @@ What is built (`crates/zone/src/journal.rs`, `crates/config/src/journal.rs` and 
   and each journal and its directory before it reads it, because a frame that the last run wrote and
   did not sync can be in the cache and not on the disk, and the ledger must not record a place the
   disk does not hold. The recovery decides each command by the scans of the zones it names
-  (`Scan::complete_for`). A command that names no zone, which only a command from before migration
-  5 is, waits for every zone. A command whose zones the ledger cannot give waits too. A reason that names no zone makes every scan incomplete: a directory
-  of the zones that cannot be read whole, a link to nothing in place of the zones or of a zone, or
-  marks of the running generation that are not known. The scan of a zone is incomplete where its
-  journal cannot be synced or read, its header is damaged or names another zone, it is damaged after
-  its header, or its sequence is past what the ledger holds. It is also incomplete where the journal
-  ends short of a sequence that the ledger or the marks of the running generation know, where the
-  ledger cannot give its highest sequence, where it is missing or cut below its header while the
-  running generation marks or lists the zone, or where a link to nothing stands in place of it. A
-  command of a zone whose scan is incomplete stays at `received` (`Recovered::waiting`), because a
-  discard would deny a change that can be on disk. The places of a command come from the journals
-  of its own zones alone (`Scan::places_in`), because an update writes the journal of its own zone
-  alone. A copy of its transaction in the journal of another zone is no place of it. A file beside
-  the zones is not a zone. A header shorter than a header in a zone that the running generation
-  neither marks nor lists is treated as holding no transaction, because a create syncs its header
-  before any append, so a crash during a create is
-  the ordinary cause. A pointer or a record of the running generation that cannot be read keeps
+  (`Scan::complete_for`), by ADR-079. A command that names no zone, which only a command from
+  before migration 5 is, waits for every zone. A reason that names no zone makes every scan
+  incomplete: a directory of the zones that cannot be read whole, a link to nothing in place of the
+  zones, marks of the running generation that are not known, or a ledger that cannot list the zones
+  of its journals where a command names no zone. A command whose zones the ledger cannot give waits
+  too. The scan of a zone is incomplete where its journal cannot be synced or read, its header is
+  damaged or names another zone, it is damaged after its header, or its sequence is past what the
+  ledger holds. It is also incomplete where a link to nothing stands in place of the zone or of the
+  journal, or a name that is not a directory stands in place of a zone that is judged. The judge of
+  each zone (`ConfigManager::scan_judge`) adds the reasons of ADR-079. With an anchor, the scan is
+  incomplete where the current journal is lost (`journal::lost::lost`), or where its header is cut
+  short and the ledger records it in place. With no anchor, it is incomplete where the file holds a
+  journal and a pair that counts for that journal is past its end. The pairs are those of that
+  journal, of a journal that it replaces through cuts at or below each cut point, and the point of
+  the cut that made it, which decides. A link out of that journal does not count. The start reads
+  only the pairs of the journal itself for such a zone, by ADR-078, so the recovery can keep a
+  command of a zone that the start serves from its files. It is also incomplete where the zone is
+  listed, and its last recorded journal is in place, has no link out, and is missing. A listed zone
+  with no anchor and a header cut short is incomplete too, because the replay stops it. A zone with
+  no directory is judged as a missing file where the running generation marks or lists it, or a
+  waiting command names it. Where a command names no zone, every zone that the ledger records a journal of is judged
+  that way too. A command of a zone whose scan is incomplete stays at `received`
+  (`Recovered::waiting`), because a discard would deny a change that can be on disk. The places of a
+  command come from the journals of its own zones alone (`Scan::places_in`), because an update
+  writes the journal of its own zone alone. A copy of its transaction in the journal of another zone
+  is no place of it. A file beside the zones is not a zone. A header cut short of a journal that the
+  ledger does not record in place holds no transaction, because a create syncs its header before any
+  append, so a crash during a create is the ordinary cause. A zone with no anchor that is not listed
+  reads a header cut short as such a create even where the ledger records the journal in place, as
+  the start does: ADR-079 says no more of it. A journal with no anchor that the
+  running generation neither marks nor lists, such as one made while the publish of a generation did
+  not return, is still read as never made where its file is missing, as ADR-079 accepts. A pointer
+  or a record of the running generation that cannot be read keeps
   every such command at `received` too. So does a pointer that is gone where the store of the
   generations holds an entry named like a revision or cannot be listed: a listing that fails, a link
   to nothing, or a store that is not there. Each of these also stops the start, and no update is
@@ -797,12 +813,9 @@ What is built (`crates/zone/src/journal.rs`, `crates/config/src/journal.rs` and 
   record that does not decode after its loop. The check of the running generation
   (`verified_current`) refuses a pointer to a revision without a record after the recovery. The scan
   reads the marks and the list of the running generation alone, after every staged command is
-  settled. A journal made after the last change of the configuration, and so marked by no
-  generation, that is then deleted or cut below its header, is taken as never made, and its updates
-  are discarded, though the ledger records the journal in place. The judge of each zone by the lost
-  rule of ADR-079, the next task, keeps them. Where the scans of its zones are complete, the command
-  finishes `activated` with every place it has, through `finish_in_journals`, before the discard
-  of the other commands at `received`, and `Recovered::journaled` names it. A place that another command holds
+  settled. Where the scans of its zones are complete, the command finishes `activated` with every
+  place it has, through `finish_in_journals`, before the discard of the other commands at
+  `received`, and `Recovered::journaled` names it. A place that another command holds
   (`StoreError::PlaceHeld`, which names the journal), which only a journal changed by hand gives,
   writes the command off as `failed` with the reason. Any other failure of the ledger stops the
   start and leaves the command for the next one. A command that no journal holds is discarded with a
@@ -1108,11 +1121,13 @@ A start reads the journal before it serves. Where the scans of the zones that a 
 `received` names are complete, the command gets the outcome `activated` where its id is in a journal
 of those zones, with its places. A command whose id is in none of them is discarded, which is the
 recovery of `04-command-write-path.md`. A command that names no zone waits for every zone. The scan
-of a zone is incomplete where its journal does not read, or ends short of what the ledger or the
-marks know. A reason that names no zone, such as a directory of the zones that cannot be read whole
-or marks that are not known, makes every scan incomplete. A command of a zone whose scan is
-incomplete stays at `received` until a start whose scan of that zone is complete. The client of an
-interrupted update lost its response either
+of a zone is incomplete where its journal does not read or is lost (ADR-079). For a zone with no
+anchor, it is also incomplete where a pair that counts for its journal is past its end, or where the
+zone is listed and its last recorded journal is in place, has no link out, and is missing. A reason
+that names no zone, such as a directory of the zones that cannot be read whole or marks that are not
+known, makes every scan incomplete. A command of a zone whose scan is incomplete stays at `received`
+until a start whose scan of that zone is complete. The client of an interrupted update lost its
+response either
 way. A retry through the API carries the same `Idempotency-Key`, and it gets the recorded outcome.
 
 The ledger, not the journal, is where a retry is matched. The journal holds the id for the recovery
@@ -1382,7 +1397,7 @@ ADR-070, and each file gets a note that names the ADR, in the same commit as thi
       It reads commands with no revision alone, and takes the places of a command from the journals
       of its own zones. Tests: a command of another zone, a command with no revision that names no
       zone, and a command with a revision that waits for no zone.
-- [ ] The scan judges each zone by ADR-079: a lost current journal, and the two reasons of a zone
+- [x] The scan judges each zone by ADR-079: a lost current journal, and the two reasons of a zone
       with no anchor. It judges a zone with no directory where the running generation marks or lists
       it or a waiting command names it, and each zone of the ledger where a command names no zone.
       Tests: a waiting update of a lost zone, and the two reasons of a zone with no anchor.
@@ -1578,7 +1593,12 @@ ADR-070, and each file gets a note that names the ADR, in the same commit as thi
       header does not read, or that holds another journal. It refuses while `pending.jnl` exists.
       It reads the zone of a journal that the ledger records with no zone from its header, and
       refuses the cut where it differs. The audit row, `manual/cli.md` and
-      `manual/troubleshooting.md` follow. The tasks of ADR-079 read a cut journal.
+      `manual/troubleshooting.md` follow. The tasks of ADR-079 read a cut journal. A cut that stops
+      between the move of the old file aside and the move of the new one into place leaves the file
+      missing and the cut not in place, while `updates.jnl.new` holds its kept frames. The recovery
+      decides a waiting command of a missing journal that is not in place where no pair past the
+      floor counts, as for a cut at its floor, so the cut must refuse while a command of the zone
+      waits at `received`, or the recovery must keep such a command.
 - [ ] Each command that the binary makes for an update, a sweep and an ACME record gets an id with a
       random 128-bit part, so two of them never share the digest in the journal.
 - [ ] NOTAUTH and code 18 only for a sender that the zone answers.
