@@ -920,6 +920,9 @@ What is built (`crates/zone/src/journal.rs`, `crates/config/src/journal.rs` and 
   migration 5. The recovery reads commands with no revision alone, so a command with a revision
   needs no zone. A later command with a revision that writes a journal, such as a freeze, needs
   `record` to take zones too. `zones_of` reads the zones of a command.
+- `record_journal` writes the row of a journal and its first revision (ADR-076) in one transaction.
+  It refuses an id that `journals` holds. `record_in_place` records the file in place, and `journal`
+  reads the row.
 - `config::journal::Journal` owns the file for the command applier. `create` takes
   `STATE_ROOT/zones` and a header whose random id the caller made (`journal::new_id`). It makes each
   missing directory, gives it and the one it finds mode 0750 whatever the umask, refuses a file or a
@@ -1211,9 +1214,13 @@ ADR-070, and each file gets a note that names the ADR, in the same commit as thi
       base 0.
 - [x] The zones of migration 5 (ADR-079). `record_without_revision` takes the zones of a command,
       writes them in the transaction of its row, and refuses an empty list. `zones_of` reads them.
-- [ ] The journal rows of migration 5 (ADR-079). `record_journal` writes the row of a journal with
-      its zone, header base and first revision in one transaction, and `made_journal` records the
-      journal in place once `Journal::create` returns.
+- [x] The journal rows of migration 5 in the store (ADR-079). `record_journal` writes the row of a
+      journal with its zone, header base and first revision in one transaction, and refuses an id
+      that `journals` holds. `record_in_place` records the file in place, and `journal` reads the
+      row.
+- [ ] `made_journal` records each journal that it makes with `record_journal`, and in place once
+      `Journal::create` returns. Where the record in place fails, it removes the file.
+      `record_first_revision` goes, and its callers use `record_journal`.
 - [ ] The links of migration 5 (ADR-079). One call records a journal that replaces another, with
       its link and its kind, in one transaction. A remake with no journal to replace records the
       journal as a remake and no link. It refuses a second link out of a journal, a link
