@@ -912,9 +912,10 @@ What is built (`crates/zone/src/journal.rs`, `crates/config/src/journal.rs` and 
   `UNIQUE` on `replaces` keeps a journal to at most one link out, and the key on `journal` to at
   most one link in. A foreign key ties each link to the row of the journal that it goes into, with
   its remake flag. So a link cannot go into a journal that the ledger does not hold, and its flag
-  cannot disagree with that journal. A check keeps the point of a remake at 0. A header can name a journal that the ledger never recorded, so `replaces` has no
-  foreign key. The table refuses a link to itself and a link out of the id of zeros. A remake with
-  no journal to replace has no link.
+  cannot disagree with that journal. A check keeps the point of a remake at 0. A header can name
+  a journal that the ledger never recorded, so `replaces` has no foreign key. The table refuses a
+  link to itself and a link out of the id of zeros. A remake with no journal to replace has no
+  link.
 - `record_without_revision` takes the zones of the command and writes them in the transaction of
   its row. It refuses an empty list, so a command with no revision and no zone is one from before
   migration 5. The recovery reads commands with no revision alone, so a command with a revision
@@ -937,6 +938,20 @@ What is built (`crates/zone/src/journal.rs`, `crates/config/src/journal.rs` and 
   journal with no link, so the ledger holds both rows for the zone. The reading tasks read that
   case. Under ADR-079, a zone with an anchor makes a remake instead, which names no transaction
   that is gone. The links, and the refusals that read the ledger, are the next task.
+- `record_replacement` records a journal that a cut or a remake makes, with its first revision and
+  its link, in one transaction. `Replacement` says which: a cut of a journal at a point, or a remake
+  of a journal or of none. The ledger refuses a link out of a journal that already has one, and a
+  link into a journal that it recorded before. It refuses a link between two zones, and a link of a
+  journal to itself or to the id of zeros. It refuses a remake with a base or a checksum. A cut must
+  keep the header base and checksum of a journal that the ledger holds, and its point is not below
+  its base. A new journal with the id of zeros is refused.
+- A row before migration 5 takes the zone of the journal that replaces it. The writer reads the zone
+  of such a journal from the header of its file first, and refuses a link where that zone differs,
+  because only the writer can read the file. A journal that the ledger never recorded gets no row.
+  It cannot be recorded later, because it comes before the journal that replaces it.
+  `replacement` and `successor` read a link from either end. A random walk of writes holds the
+  rules after every step, and that each refusal is a refusal of the ledger that wrote nothing. The
+  walk found the rule on a journal with no row.
 - `config::journal::Journal` owns the file for the command applier. `create` takes
   `STATE_ROOT/zones` and a header whose random id the caller made (`journal::new_id`). It makes each
   missing directory, gives it and the one it finds mode 0750 whatever the umask, refuses a file or a
@@ -1237,7 +1252,7 @@ ADR-070, and each file gets a note that names the ADR, in the same commit as thi
       file of a row out of place. Where the row cannot be read or the removal fails, the zone takes
       no update until the next start. `record_first_revision` goes, and its callers use
       `record_journal`.
-- [ ] The links of migration 5 (ADR-079). One call records a journal that replaces another, with
+- [x] The links of migration 5 (ADR-079). One call records a journal that replaces another, with
       its link and its kind, in one transaction. A remake with no journal to replace records the
       journal as a remake and no link. It refuses a second link out of a journal, a link
       into a journal it recorded before, and a link between two zones. For a journal row with no
@@ -1298,8 +1313,10 @@ ADR-070, and each file gets a note that names the ADR, in the same commit as thi
       no anchor or stopped for its journal. It takes the order of ADR-079. It refuses while
       `pending.jnl` exists or a staged command waits. Tests: a crash after each step, a remake of a
       listed zone that then takes updates past a generation, and a restart after the remake that
-      keeps an update. Also a file that holds a journal of another zone. `manual/cli.md`,
-      `manual/troubleshooting.md` and the storage layout follow.
+      keeps an update. Also a file that holds a journal of another zone. The remake reads the zone
+      of a journal that the ledger records with no zone from its header, and refuses the link
+      where it differs. `manual/cli.md`, `manual/troubleshooting.md` and the storage layout
+      follow.
 - [ ] The quiet checkpoint of a zone without an update policy, scheduled again at the start.
 - [x] The journal format in `zone`: the header with the random journal id, and each transaction
       with its length check and its checksum, written and read as bytes, with the fuzz target
@@ -1452,8 +1469,9 @@ ADR-070, and each file gets a note that names the ADR, in the same commit as thi
       It takes the order of the remake, and a journal that ends short with no damage. It refuses a
       point below the floor, a missing file, and a zone with no anchor. It refuses a file whose
       header does not read, or that holds another journal. It refuses while `pending.jnl` exists.
-      The audit row, `manual/cli.md` and `manual/troubleshooting.md` follow. The tasks of ADR-079
-      read a cut journal.
+      It reads the zone of a journal that the ledger records with no zone from its header, and
+      refuses the cut where it differs. The audit row, `manual/cli.md` and
+      `manual/troubleshooting.md` follow. The tasks of ADR-079 read a cut journal.
 - [ ] Each command that the binary makes for an update, a sweep and an ACME record gets an id with a
       random 128-bit part, so two of them never share the digest in the journal.
 - [ ] NOTAUTH and code 18 only for a sender that the zone answers.
