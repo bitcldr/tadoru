@@ -955,7 +955,8 @@ impl ConfigManager {
     /// answers and why, in the order of the zone ids. The health report names them.
     ///
     /// A zone that `snapshot` holds stopped is [`ZoneState::Stopped`]. A zone is
-    /// [`ZoneState::AtFiles`] where the revision of `snapshot` lists it as unmarked, where the
+    /// [`ZoneState::AtFiles`] where the revision of `snapshot` lists it as unmarked and it has no
+    /// anchor (ADR-079), where the
     /// replay of the start left it at its files, or where it holds a head of an earlier revision
     /// than the one of `snapshot`, from an update of this process or from the replay of the
     /// start. After such a head a generation served the zone from its files, and the zone takes no
@@ -985,7 +986,24 @@ impl ConfigManager {
         match self.recorded_generation(snapshot.revision) {
             Ok(Some(record)) => {
                 for listed in &record.unmarked {
-                    if let Ok(id) = zone::ZoneId::new(listed) {
+                    let Ok(id) = zone::ZoneId::new(listed) else {
+                        continue;
+                    };
+                    // A listed zone with an anchor, the last remake made under the revision, takes
+                    // updates (ADR-079). The start names it where it does not.
+                    let anchored =
+                        match self.chain_of_zone(&id, snapshot.revision, None, true, None) {
+                            Ok(chain) => chain.is_some(),
+                            Err(error) => {
+                                tracing::warn!(
+                                    %error,
+                                    zone = %id,
+                                    "the ledger cannot give the chain of a listed zone"
+                                );
+                                false
+                            }
+                        };
+                    if !anchored {
                         name(
                             &id,
                             ZoneState::AtFiles,
@@ -1258,12 +1276,33 @@ impl ConfigManager {
                 move_aside(&directory, &path).map_err(|error| {
                     format!("a header cut short cannot be moved aside: {error}")
                 })?;
+                // The journal was never in place, so it took no append. A zone that the revision
+                // marks now has a missing journal, which keeps its stop until the task of the
+                // applier, as at the next start. A listed zone serves its files and takes no
+                // update. Any other zone takes a first journal at the next update, as `bound`
+                // reads it.
+                tracing::warn!(
+                    zone = %id,
+                    "a header cut short of a journal not in place, moved aside"
+                );
+                if marks.is_some() {
+                    return Err("the journal is missing, and the revision marks it".to_string());
+                }
                 return Ok(OneReplay {
                     cut: Some("a header cut short, moved aside"),
+                    at_files: listed.then_some(
+                        "the journal is missing, and the zone takes no update until its journal \
+                         is made again",
+                    ),
                     ..OneReplay::default()
                 });
             }
         }
+        let current_in_place = anchored.as_ref().is_some_and(|(chain, journals)| {
+            journals
+                .iter()
+                .any(|journal| journal.journal == chain.current() && journal.row.in_place)
+        });
         let chain = anchored.map(|(chain, _)| chain);
         if missing {
             // A missing journal that the revision marks keeps its stop until the task of the
@@ -1271,6 +1310,16 @@ impl ConfigManager {
             // way. A listed zone serves its files (ADR-078).
             if marks.is_some() {
                 return Err("the journal is missing, and the revision marks it".to_string());
+            }
+            // A missing journal of a zone with an anchor that is not lost: the files hold every
+            // known transaction, and `bound` refuses updates until the task of the applier makes
+            // the journal again (ADR-079). A journal never in place took no append, and the next
+            // update of a zone that is neither marked nor listed makes a first journal.
+            if chain.is_some() && (current_in_place || listed) {
+                return Ok(OneReplay::at_files(
+                    "the journal is missing, and the zone takes no update until its journal is \
+                     made again",
+                ));
             }
             if listed {
                 return Ok(OneReplay::at_files(
@@ -1589,7 +1638,8 @@ impl ConfigManager {
     }
 
     /// The journal of a zone, where the zone served under `revision` holds every transaction of
-    /// it. Nothing is written here.
+    /// it. The one write is the record in place of the current journal of a zone with an anchor,
+    /// just before it is given for the append.
     ///
     /// `revision` is the revision of the live snapshot, not the one `generations.current()` names:
     /// the two differ where the commit of a generation did not return, and the rule is about the
@@ -1600,12 +1650,20 @@ impl ConfigManager {
     /// append or start over at zero. `tadoru zone journal cut` and `tadoru zone journal remake`
     /// are the way back (ADR-079).
     ///
+    /// Where the zone has an anchor (ADR-079), the chain and the lost reading decide, without the
+    /// rule of a waiting command. A mark whose pair does not count is no reason for a refusal, a
+    /// missing current journal refuses the update until it is made again, and a journal never in
+    /// place, of a zone that is neither marked nor listed, gives way to a first journal. The
+    /// current journal of a zone with an anchor, whose file is there, is recorded in place before
+    /// the append.
+    ///
     /// The zone served holds its journal in two cases alone. It is the zone that a head of this
     /// process names, while that revision is still live: the zone this process published after its
     /// last append, or the zone that the start published after it replayed the journal
     /// ([`ConfigManager::replay_journals`]). Or it is the file of that revision, and the journal
-    /// holds no transaction past what the file holds: the base of the marks of that revision, or
-    /// the base of the header where no revision marked the journal. A zone listed as `unmarked`
+    /// holds no transaction past what the file holds: the floor of the chain, or with no anchor the
+    /// base of the marks of that revision, or the base of the header where no revision marked the
+    /// journal. A zone listed as `unmarked`
     /// holds an unknown part of it, until a checkpoint, a thaw, a lost, cut or remade journal, or a
     /// rollback or a restore that records its own marks binds the journal to the files again
     /// (ADR-074). The replay in every generation (a later task) makes the other cases hold after a
@@ -1660,7 +1718,61 @@ impl ConfigManager {
             _ => None,
         };
 
-        if !exists {
+        // The chain of the zone and its lost reading (ADR-079), without the rule of a waiting
+        // command, because the update of this call waits at `received` itself.
+        let opened = if exists {
+            Some(Journal::open(&zones_dir, id).map_err(|error| failed(&error))?)
+        } else {
+            None
+        };
+        let header = opened.as_ref().map(|(_, reading)| &reading.header);
+        let anchored = self
+            .chain_of_zone(id, revision, marks, listed, header)
+            .map_err(|error| failed(&error))?;
+        let mut to_record = None;
+        if let Some((chain, journals)) = &anchored {
+            let file = match &opened {
+                Some((journal, reading)) => FileReading::Holds {
+                    header: &reading.header,
+                    end: journal.sequence(),
+                },
+                None => FileReading::Missing,
+            };
+            let pairs = self
+                .known_pairs(id, journals, marks)
+                .map_err(|error| failed(&error))?;
+            let current = chain.current();
+            let in_place = journals
+                .iter()
+                .any(|journal| journal.journal == current && journal.row.in_place);
+            let known = Known {
+                in_place,
+                waiting: false,
+            };
+            if crate::journal::lost::lost(chain, file, pairs, known).is_some() {
+                return Err(lost());
+            }
+            // A missing current journal of a zone with an anchor is made again by the task of
+            // the applier. Until then the zone takes no update. A journal that the ledger never
+            // recorded in place took no append, so the next update of a zone that is neither
+            // marked nor listed makes a first journal.
+            if opened.is_none() && (in_place || marks.is_some() || listed) {
+                return Err(UpdateFailed::failed(format!(
+                    "the journal of zone {id} is missing, and the zone takes no update until its \
+                     journal is made again"
+                )));
+            }
+            // No append goes to a journal that the ledger does not record in place (ADR-079).
+            // Where the file holds the current journal with a header that reads, the writer
+            // records it in place, once every check below passed. A journal with no row, which
+            // only a header names, is read as the file holds it.
+            let recorded = journals.iter().any(|journal| journal.journal == current);
+            if opened.is_some() && recorded && !in_place {
+                to_record = Some(current);
+            }
+        }
+        let chain = anchored.map(|(chain, _)| chain);
+        let Some((journal, reading)) = opened else {
             // Marks name a journal, so a new one could not match them: any marks make a missing
             // journal lost. Review found a header-only journal, marked and then removed, made
             // again, and the next update refusing the new journal as lost.
@@ -1668,9 +1780,7 @@ impl ConfigManager {
                 return Err(lost());
             }
             return Ok(Bound::None);
-        }
-
-        let (journal, reading) = Journal::open(&zones_dir, id).map_err(|error| failed(&error))?;
+        };
         if journal.tail() != Tail::None {
             return Err(UpdateFailed::failed(format!(
                 "the journal of zone {id} ends in a frame that is short or damaged, and the zone \
@@ -1700,12 +1810,30 @@ impl ConfigManager {
         if highest(journal_id)?.is_some_and(|highest| highest > sequence) {
             return Err(lost());
         }
-        if let Some(marks) = marks
-            && !holds_mark(&marks.head)
-        {
-            return Err(lost());
+        // With an anchor, a mark whose pair counts must be held, and a mark whose pair does not
+        // count is no reason for a refusal (ADR-079).
+        let frame = |at: u64| {
+            reading
+                .transactions
+                .iter()
+                .find(|(transaction, _)| transaction.sequence == at)
+                .map(|(_, checksum)| *checksum)
+        };
+        let header_base = (reading.header.base, reading.header.base_checksum);
+        match (&chain, marks) {
+            (Some(chain), Some(marks)) => {
+                let unheld = [&marks.base, &marks.head].into_iter().any(|mark| {
+                    chain.counts(mark.journal, mark.sequence)
+                        && !chain.holds(mark, header_base, frame)
+                });
+                if unheld {
+                    return Err(lost());
+                }
+            }
+            (None, Some(marks)) if !holds_mark(&marks.head) => return Err(lost()),
+            _ => {}
         }
-        if listed {
+        if listed && chain.is_none() {
             return Err(UpdateFailed::failed(format!(
                 "zone {id} is listed as unmarked, so nothing says which transactions of its \
                  journal its files hold. It takes no update until a checkpoint, a thaw, a lost, \
@@ -1727,21 +1855,33 @@ impl ConfigManager {
         {
             return Err(lost());
         }
-        let holds = match (head, marks) {
-            (Some((place, held)), _) => {
+        // The zone served holds its journal where this process published it after its last
+        // append under this revision, or where the current journal holds no transaction past its
+        // floor (ADR-079). With no anchor, past the base mark or the header base.
+        let holds = match (head, &chain, marks) {
+            (Some((place, held)), _, _) => {
                 if place.journal != journal_id || place.sequence != sequence || history != held {
                     return Err(lost());
                 }
                 true
             }
-            (None, Some(marks)) => marks.base.sequence == sequence && holds_mark(&marks.base),
-            (None, None) => sequence == reading.header.base,
+            (None, Some(chain), _) => {
+                let floor = chain.floor();
+                floor.sequence == sequence && chain.holds(&floor, header_base, frame)
+            }
+            (None, None, Some(marks)) => marks.base.sequence == sequence && holds_mark(&marks.base),
+            (None, None, None) => sequence == reading.header.base,
         };
         if !holds {
             return Err(UpdateFailed::failed(format!(
                 "the zone {id} served does not hold every transaction of its journal, and takes no \
                  update until a start replays the journal onto its files"
             )));
+        }
+        if let Some(current) = to_record {
+            self.control
+                .record_in_place(current)
+                .map_err(|error| failed(&error))?;
         }
         Ok(Bound::Journal(OpenJournal {
             journal,
@@ -3315,8 +3455,8 @@ mod tests {
     }
 
     /// A header cut short of a remake that the ledger does not record in place is a create that
-    /// did not finish: the start moves it aside, whatever the marks. In place, it does not read,
-    /// and the zone is stopped.
+    /// did not finish: the start moves it aside, whatever the marks, and the marked zone then keeps
+    /// the stop of a missing journal. In place, it does not read, and the zone is stopped.
     #[test]
     fn a_header_cut_short_moves_aside_unless_its_journal_is_in_place() {
         let short = |zones: &std::path::Path, header: &Header, _: &[u8]| {
@@ -3326,12 +3466,20 @@ mod tests {
             std::fs::create_dir_all(&directory).unwrap();
             std::fs::write(directory.join(FILE), &bytes[..20]).unwrap();
         };
+        // The zone is marked, so once the header is moved aside its journal is missing, and it
+        // keeps the stop of a missing marked journal, as the next start does.
         let (dir, _, _ledger) = remade(false, short);
         let (_manager, _live, replayed) = restarted(&dir);
-        assert!(replayed.stopped.is_empty(), "{:?}", replayed.stopped);
-        assert_eq!(replayed.cut, [example_test()]);
         let torn = journal(&dir).with_file_name(format!("{FILE}.torn"));
         assert!(torn.exists() && !journal(&dir).exists());
+        assert_eq!(replayed.stopped.len(), 1);
+        assert!(
+            replayed.stopped[0].1.contains("the revision marks it"),
+            "{:?}",
+            replayed.stopped
+        );
+        let (_manager, _live, again) = restarted(&dir);
+        assert_eq!(again.stopped, replayed.stopped, "the next start agrees");
 
         let (dir, _, _ledger) = remade(true, short);
         let (_manager, _live, replayed) = restarted(&dir);
@@ -3537,6 +3685,217 @@ mod tests {
             "{}",
             replayed.stopped[0].1
         );
+    }
+
+    /// After a start, a remade journal takes updates: the marks of the journal before it do not
+    /// count, and the zone served holds the remake, which holds nothing past its floor. Once the
+    /// ledger knows a sequence past its end, the next update is refused as lost.
+    #[test]
+    fn a_remade_journal_takes_updates_until_it_is_lost() {
+        let (dir, remake, ledger) = remade(true, |zones, header, _| {
+            drop(Journal::create(zones, header).unwrap());
+        });
+        let (manager, _live, replayed) = restarted(&dir);
+        assert!(replayed.stopped.is_empty(), "{:?}", replayed.stopped);
+        assert_eq!(
+            manager
+                .submit_update(command("u2", add("b", 2)), 300)
+                .unwrap(),
+            UpdateDone::Applied
+        );
+        assert_eq!(
+            manager.control.places_of(&id("u2")).unwrap()[0].journal,
+            remake
+        );
+
+        ledger
+            .lock_for_tests()
+            .execute(
+                "UPDATE journal_highest SET sequence = 9 WHERE journal = ?1",
+                [remake.as_slice()],
+            )
+            .unwrap();
+        let error = manager
+            .submit_update(command("u3", add("c", 3)), 310)
+            .expect_err("the journal is lost");
+        assert!(error.to_string().contains("is lost"), "{error}");
+    }
+
+    /// A missing journal of a zone with an anchor, that the ledger records in place and that is
+    /// not lost, leaves the zone at its files: the health report names it, and the zone takes no
+    /// update until its journal is made again.
+    #[test]
+    fn a_missing_journal_in_place_leaves_its_zone_at_its_files() {
+        let (dir, manager, _live) = serving();
+        let header = Header {
+            zone: example_test(),
+            id: new_id(),
+            base: 0,
+            base_checksum: [0; 32],
+            replacement: None,
+        };
+        let revision = manager.generations.current().unwrap().unwrap();
+        manager
+            .control
+            .record_journal(header.id.octets(), "example-test", 0, [0; 32], revision)
+            .unwrap();
+        let zones = dir.path().join("state").join(crate::zones::DIR);
+        drop(Journal::create(&zones, &header).unwrap());
+        manager.control.record_in_place(header.id.octets()).unwrap();
+        drop(manager);
+        std::fs::remove_file(journal(&dir)).unwrap();
+        let (manager, live, replayed) = restarted(&dir);
+        assert!(replayed.stopped.is_empty(), "{:?}", replayed.stopped);
+        assert_eq!(replayed.at_files.len(), 1, "{:?}", replayed.at_files);
+        let states = manager.zone_states(&live.snapshot());
+        assert_eq!(states.len(), 1);
+        assert_eq!(states[0].1, ZoneState::AtFiles);
+        let error = manager
+            .submit_update(command("u1", add("a", 1)), 300)
+            .expect_err("the zone takes no update");
+        assert!(error.to_string().contains("missing"), "{error}");
+    }
+
+    /// While the server runs, `bound` refuses a file that holds another journal of the zone, a
+    /// file whose header base is not the floor that the ledger records, and a journal that changed
+    /// the transaction that a counting mark names.
+    #[test]
+    fn bound_refuses_a_file_that_differs_from_its_chain() {
+        let replace = |dir: &tempfile::TempDir, header: &Header| {
+            std::fs::remove_file(journal(dir)).unwrap();
+            let zones = dir.path().join("state").join(crate::zones::DIR);
+            drop(Journal::create(&zones, header).unwrap());
+        };
+        // Another journal of the zone in place of the remake.
+        let (dir, _, _ledger) = remade(true, |zones, header, _| {
+            drop(Journal::create(zones, header).unwrap());
+        });
+        let (manager, _live, _) = restarted(&dir);
+        let stranger = Header {
+            zone: example_test(),
+            id: new_id(),
+            base: 0,
+            base_checksum: [0; 32],
+            replacement: None,
+        };
+        replace(&dir, &stranger);
+        let error = manager
+            .submit_update(command("u2", add("b", 2)), 300)
+            .expect_err("another journal");
+        assert!(error.to_string().contains("is lost"), "{error}");
+        drop(manager);
+
+        // The remake with another checksum at its floor.
+        let (dir, _, _ledger) = remade(true, |zones, header, _| {
+            drop(Journal::create(zones, header).unwrap());
+        });
+        let (manager, _live, _) = restarted(&dir);
+        let bytes = std::fs::read(journal(&dir)).unwrap();
+        let (mut header, _) = Header::read(&bytes).unwrap();
+        header.base_checksum = [1; 32];
+        replace(&dir, &header);
+        let error = manager
+            .submit_update(command("u2", add("b", 2)), 300)
+            .expect_err("another floor");
+        assert!(error.to_string().contains("does not hold"), "{error}");
+        drop(manager);
+
+        // A marked journal whose transaction at the head mark changed.
+        let (dir, manager, _live) = serving();
+        manager
+            .submit_update(command("u1", add("a", 1)), 200)
+            .unwrap();
+        generation(&manager, "note", note(), 250);
+        let bytes = std::fs::read(journal(&dir)).unwrap();
+        let mut reading = zone::journal::read(&bytes).unwrap();
+        let header = reading.header.clone();
+        let (mut changed, _) = reading.transactions.remove(0);
+        changed.time += 1;
+        replace(&dir, &header);
+        let zones = dir.path().join("state").join(crate::zones::DIR);
+        let (mut rewritten, _) = Journal::open(&zones, &example_test()).unwrap();
+        rewritten.append(&changed).unwrap();
+        drop(rewritten);
+        let error = manager
+            .submit_update(command("u2", add("b", 2)), 300)
+            .expect_err("a changed mark");
+        assert!(error.to_string().contains("is lost"), "{error}");
+    }
+
+    /// A journal whose file is there and that the ledger does not record in place is recorded in
+    /// place before the append. A row out of place with no file leaves no entry in the health
+    /// report, and the next update makes a first journal.
+    #[test]
+    fn a_journal_not_in_place_is_recorded_before_its_append() {
+        let (dir, manager, _live) = serving();
+        let header = Header {
+            zone: example_test(),
+            id: new_id(),
+            base: 0,
+            base_checksum: [0; 32],
+            replacement: None,
+        };
+        let revision = manager.generations.current().unwrap().unwrap();
+        manager
+            .control
+            .record_journal(header.id.octets(), "example-test", 0, [0; 32], revision)
+            .unwrap();
+        let zones = dir.path().join("state").join(crate::zones::DIR);
+        drop(Journal::create(&zones, &header).unwrap());
+        drop(manager);
+        let (manager, live, replayed) = restarted(&dir);
+        assert!(replayed.stopped.is_empty() && replayed.at_files.is_empty());
+        manager
+            .submit_update(command("u1", add("a", 1)), 300)
+            .unwrap();
+        let row = manager
+            .control
+            .journal(header.id.octets())
+            .unwrap()
+            .unwrap();
+        assert!(row.in_place, "recorded in place before the append");
+        assert!(serves(&live, "a"));
+        drop(manager);
+
+        // The same row out of place, with no file.
+        let (dir, manager, _live) = serving();
+        let revision = manager.generations.current().unwrap().unwrap();
+        manager
+            .control
+            .record_journal(header.id.octets(), "example-test", 0, [0; 32], revision)
+            .unwrap();
+        drop(manager);
+        let (manager, live, replayed) = restarted(&dir);
+        assert!(replayed.stopped.is_empty() && replayed.at_files.is_empty());
+        assert!(manager.zone_states(&live.snapshot()).is_empty());
+        manager
+            .submit_update(command("u1", add("a", 1)), 300)
+            .unwrap();
+        let first = manager.control.places_of(&id("u1")).unwrap()[0].journal;
+        assert_ne!(first, header.id.octets(), "a first journal of its own");
+    }
+
+    /// An update that `bound` refuses records nothing in place: a remake not in place, served by
+    /// the start, whose file then holds another checksum at its floor, is refused, and its row
+    /// stays out of place.
+    #[test]
+    fn a_refused_update_records_nothing_in_place() {
+        let (dir, remake, ledger) = remade(false, |zones, header, _| {
+            drop(Journal::create(zones, header).unwrap());
+        });
+        let (manager, _live, replayed) = restarted(&dir);
+        assert!(replayed.stopped.is_empty(), "{:?}", replayed.stopped);
+        let bytes = std::fs::read(journal(&dir)).unwrap();
+        let (mut header, _) = Header::read(&bytes).unwrap();
+        header.base_checksum = [1; 32];
+        std::fs::remove_file(journal(&dir)).unwrap();
+        let zones = dir.path().join("state").join(crate::zones::DIR);
+        drop(Journal::create(&zones, &header).unwrap());
+        let error = manager
+            .submit_update(command("u2", add("b", 2)), 300)
+            .expect_err("another floor");
+        assert!(error.to_string().contains("does not hold"), "{error}");
+        assert!(!ledger.journal(remake).unwrap().unwrap().in_place);
     }
 
     /// A missing journal that the revision marks and that is not lost keeps its stop until the

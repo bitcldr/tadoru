@@ -1017,6 +1017,19 @@ What is built (`crates/zone/src/journal.rs`, `crates/config/src/journal.rs` and 
   such zone serves its files and takes no update. A header cut short stays where it is and stops
   the zone. A zone with no anchor keeps the rules of ADR-078, and a missing journal that the
   revision marks keeps its stop until the applier's task.
+- `bound` reads the lost journal the same way, without the rule of a waiting command, because its
+  own update waits. A lost journal refuses the update. With an anchor, a mark whose pair does not
+  count is no reason for a refusal, and the zone served holds its journal where this process
+  published it after its last append, or where the current journal holds no transaction past its
+  floor. So a remade or cut journal takes updates. A missing current journal that the ledger
+  records in place, or of a zone that the revision marks or lists, refuses updates until the task
+  of the applier makes it again, and the start names its zone at its files or keeps its stop, so
+  the health report and `bound` agree. A journal never in place took no append, so the next update
+  of a zone that is neither marked nor listed makes a first journal over it. A journal whose file is
+  there and whose row is not in place, of a zone with an anchor, is recorded in place just before
+  the append, once every check passed. The health report names a listed zone that has an anchor
+  only where the start stopped it or left it at its files, because such a zone takes updates.
+  Review found the start, `bound` and the next start reading a moved header three ways.
 - `config::journal::Journal` owns the file for the command applier. `create` takes
   `STATE_ROOT/zones` and a header whose random id the caller made (`journal::new_id`). It makes each
   missing directory, gives it and the one it finds mode 0750 whatever the umask, refuses a file or a
@@ -1350,10 +1363,11 @@ ADR-070, and each file gets a note that names the ADR, in the same commit as thi
       where the ledger can be read and the journal is not lost. A test holds the move. Until the
       applier's task, a missing journal that the revision marks and that is not lost keeps today's
       stop.
-- [ ] `bound` and `zone_states` read a lost journal by ADR-079. `bound` refuses its updates and reads
+- [x] `bound` and `zone_states` read a lost journal by ADR-079. `bound` refuses its updates and reads
       the floor, so a remade or cut journal takes updates. Until the applier's task, `bound` keeps
       refusing a missing journal that the revision marks and that is not lost. The health report
-      names it.
+      names each zone that the start stops or leaves at its files, and a listed zone with an
+      anchor no longer. A journal lost while the server runs is named by the applier's task.
 - [ ] A property test holds the reading, with the update's own row in `bound`, a zone made again, a
       remade journal past a checkpoint, and a cut below the head mark. A test holds a row out of
       place with no file, then a first journal of the same zone that `made_journal` made after it.
