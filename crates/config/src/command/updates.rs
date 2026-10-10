@@ -519,7 +519,7 @@ impl ConfigManager {
         let summary = super::summarize(&command.payload);
         match self
             .control
-            .record_without_revision(&command.id, &command.origin, &summary, now)
+            .record_without_revision(&command.id, &command.origin, &summary, &[id.as_str()], now)
             .map_err(super::CommandError::from)?
         {
             Outcome::Recorded(()) => {}
@@ -1853,6 +1853,10 @@ mod tests {
         assert_eq!(
             manager.control.highest_sequence(places[0].journal).unwrap(),
             Some(1)
+        );
+        assert_eq!(
+            manager.control.zones_of(&id("u1")).unwrap(),
+            ["example-test"]
         );
     }
 
@@ -5419,7 +5423,7 @@ mod tests {
         let (dir, manager) = crate::command::tests::manager();
         manager
             .control
-            .record_without_revision(&id("u1"), &origin(), "update", 100)
+            .record_without_revision(&id("u1"), &origin(), "update", &["example-test"], 100)
             .unwrap();
         let place = journal_naming(&dir, "u1");
         let recovered = manager.recover(200).unwrap();
@@ -5442,7 +5446,7 @@ mod tests {
         journal_naming(&dir, "someone-else");
         manager
             .control
-            .record_without_revision(&id("u1"), &origin(), "update", 100)
+            .record_without_revision(&id("u1"), &origin(), "update", &["example-test"], 100)
             .unwrap();
         manager
             .control
@@ -5466,7 +5470,7 @@ mod tests {
         let place = journal_naming(&dir, "u1");
         manager
             .control
-            .record_without_revision(&id("u0"), &origin(), "update", 90)
+            .record_without_revision(&id("u0"), &origin(), "update", &["example-test"], 90)
             .unwrap();
         manager
             .control
@@ -5474,7 +5478,7 @@ mod tests {
             .unwrap();
         manager
             .control
-            .record_without_revision(&id("u1"), &origin(), "update", 100)
+            .record_without_revision(&id("u1"), &origin(), "update", &["example-test"], 100)
             .unwrap();
         let recovered = manager.recover(200).unwrap();
         assert_eq!(recovered.unfinishable.len(), 1);
@@ -5588,7 +5592,7 @@ mod tests {
         let (dir, manager) = crate::command::tests::manager();
         manager
             .control
-            .record_without_revision(&id("u1"), &origin(), "update", 100)
+            .record_without_revision(&id("u1"), &origin(), "update", &["example-test"], 100)
             .unwrap();
         journal_naming(&dir, "u1");
         let bytes = std::fs::read(journal(&dir)).unwrap();
@@ -5608,7 +5612,7 @@ mod tests {
         let (dir, manager) = crate::command::tests::manager();
         manager
             .control
-            .record_without_revision(&id("u2"), &origin(), "update", 100)
+            .record_without_revision(&id("u2"), &origin(), "update", &["example-test"], 100)
             .unwrap();
         let zones = dir.path().join("state").join(crate::zones::DIR);
         let _ = std::fs::remove_dir_all(&zones);
@@ -5646,7 +5650,7 @@ mod tests {
         let (dir, manager) = crate::command::tests::manager();
         manager
             .control
-            .record_without_revision(&id("u1"), &origin(), "update", 100)
+            .record_without_revision(&id("u1"), &origin(), "update", &["example-test"], 100)
             .unwrap();
         manager
             .control
@@ -5711,7 +5715,7 @@ mod tests {
         let place = journal_naming(&dir, "u1");
         manager
             .control
-            .record_without_revision(&id("u0"), &origin(), "update", 90)
+            .record_without_revision(&id("u0"), &origin(), "update", &["example-test"], 90)
             .unwrap();
         manager
             .control
@@ -5728,7 +5732,7 @@ mod tests {
             .unwrap();
         manager
             .control
-            .record_without_revision(&id("u1"), &origin(), "update", 100)
+            .record_without_revision(&id("u1"), &origin(), "update", &["example-test"], 100)
             .unwrap();
         let recovered = manager.recover(200).unwrap();
         assert_eq!(recovered.waiting, [id("u1")]);
@@ -5775,7 +5779,7 @@ mod tests {
             let (dir, manager) = crate::command::tests::manager();
             manager
                 .control
-                .record_without_revision(&id("u1"), &origin(), "update", 100)
+                .record_without_revision(&id("u1"), &origin(), "update", &["example-test"], 100)
                 .unwrap();
             std::fs::create_dir_all(zones_of(&dir)).unwrap();
             make(&dir, zones_of(&dir), nowhere(&dir));
@@ -5791,7 +5795,7 @@ mod tests {
         let (dir, manager) = crate::command::tests::manager();
         manager
             .control
-            .record_without_revision(&id("u1"), &origin(), "update", 100)
+            .record_without_revision(&id("u1"), &origin(), "update", &["example-test"], 100)
             .unwrap();
         let first = journal_naming(&dir, "u1");
         let header = Header {
@@ -5842,11 +5846,11 @@ mod tests {
             .unwrap();
         manager
             .control
-            .record_without_revision(&id("u1"), &origin(), "update", 100)
+            .record_without_revision(&id("u1"), &origin(), "update", &["example-test"], 100)
             .unwrap();
         manager
             .control
-            .record_without_revision(&id("u2"), &origin(), "update", 110)
+            .record_without_revision(&id("u2"), &origin(), "update", &["example-test"], 110)
             .unwrap();
         journal_naming(&dir, "u1");
         let recovered = manager.recover(200).unwrap();
@@ -5936,7 +5940,7 @@ mod tests {
                 .unwrap();
             manager
                 .control
-                .record_without_revision(&id("u2"), &origin(), "update", 150)
+                .record_without_revision(&id("u2"), &origin(), "update", &["example-test"], 150)
                 .unwrap();
             generation(&manager, "note", note(), 160);
             let running = manager.generations.current().unwrap().unwrap();
@@ -5966,7 +5970,7 @@ mod tests {
             journal_naming(&dir, "u2");
             manager
                 .control
-                .record_without_revision(&id("u2"), &origin(), "update", 150)
+                .record_without_revision(&id("u2"), &origin(), "update", &["example-test"], 150)
                 .unwrap();
             std::fs::write(
                 dir.path().join("state").join("generations").join("current"),
@@ -6005,7 +6009,7 @@ mod tests {
         assert!(scan.complete());
         manager
             .control
-            .record_without_revision(&id("u1"), &origin(), "update", 100)
+            .record_without_revision(&id("u1"), &origin(), "update", &["example-test"], 100)
             .unwrap();
         let recovered = manager.recover(200).unwrap();
         assert_eq!(recovered.discarded, [id("u1")]);
@@ -6035,7 +6039,7 @@ mod tests {
         std::fs::write(journal(&dir), &bytes).unwrap();
         manager
             .control
-            .record_without_revision(&id("u1"), &origin(), "update", 160)
+            .record_without_revision(&id("u1"), &origin(), "update", &["example-test"], 160)
             .unwrap();
         let recovered = manager.recover(200).unwrap();
         assert_eq!(recovered.discarded, [id("u1")]);
@@ -6058,7 +6062,7 @@ mod tests {
         assert!(record.journals.is_empty());
         manager
             .control
-            .record_without_revision(&id("u2"), &origin(), "update", 300)
+            .record_without_revision(&id("u2"), &origin(), "update", &["example-test"], 300)
             .unwrap();
         std::fs::remove_file(journal(&dir)).unwrap();
         let recovered = manager.recover(400).unwrap();
@@ -6076,7 +6080,7 @@ mod tests {
         let place = journal_naming(&dir, "u2");
         manager
             .control
-            .record_without_revision(&id("u2"), &origin(), "update", 150)
+            .record_without_revision(&id("u2"), &origin(), "update", &["example-test"], 150)
             .unwrap();
         let whole = std::fs::read(journal(&dir)).unwrap();
         let reading = zone::journal::read(&whole).unwrap();
@@ -6132,7 +6136,7 @@ mod tests {
         journal_naming(&dir, "u2");
         manager
             .control
-            .record_without_revision(&id("u2"), &origin(), "update", 150)
+            .record_without_revision(&id("u2"), &origin(), "update", &["example-test"], 150)
             .unwrap();
         manager
             .control
@@ -6157,7 +6161,7 @@ mod tests {
         journal_naming(&dir, "u2");
         manager
             .control
-            .record_without_revision(&id("u2"), &origin(), "update", 150)
+            .record_without_revision(&id("u2"), &origin(), "update", &["example-test"], 150)
             .unwrap();
         std::fs::remove_file(dir.path().join("state").join("generations").join("current")).unwrap();
         let recovered = manager.recover(200).unwrap();
@@ -6173,7 +6177,7 @@ mod tests {
         journal_naming(&dir, "u2");
         manager
             .control
-            .record_without_revision(&id("u2"), &origin(), "update", 150)
+            .record_without_revision(&id("u2"), &origin(), "update", &["example-test"], 150)
             .unwrap();
         let store = dir.path().join("state").join("generations");
         let moved = dir.path().join("state").join("generations.moved");
@@ -6196,7 +6200,7 @@ mod tests {
         journal_naming(&dir, "u2");
         manager
             .control
-            .record_without_revision(&id("u2"), &origin(), "update", 150)
+            .record_without_revision(&id("u2"), &origin(), "update", &["example-test"], 150)
             .unwrap();
         let state = dir.path().join("state");
         let moved = dir.path().join("state.moved");
@@ -6221,7 +6225,7 @@ mod tests {
         journal_naming(&dir, "u2");
         manager
             .control
-            .record_without_revision(&id("u2"), &origin(), "update", 150)
+            .record_without_revision(&id("u2"), &origin(), "update", &["example-test"], 150)
             .unwrap();
         let store = dir.path().join("state").join("generations");
         std::fs::remove_file(store.join("current")).unwrap();
