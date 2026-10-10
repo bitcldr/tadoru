@@ -3750,10 +3750,17 @@ mod tests {
         let states = manager.zone_states(&live.snapshot());
         assert_eq!(states.len(), 1);
         assert_eq!(states[0].1, ZoneState::AtFiles);
+        // A command that waits at `received` and names the zone does not make the journal lost
+        // for `bound`, because the update that `bound` binds waits there itself.
+        manager
+            .control
+            .record_without_revision(&id("u0"), &origin(), "update", &["example-test"], 250)
+            .unwrap();
         let error = manager
             .submit_update(command("u1", add("a", 1)), 300)
             .expect_err("the zone takes no update");
         assert!(error.to_string().contains("missing"), "{error}");
+        assert!(!error.to_string().contains("lost"), "{error}");
     }
 
     /// While the server runs, `bound` refuses a file that holds another journal of the zone, a
