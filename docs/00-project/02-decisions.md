@@ -2255,3 +2255,50 @@ Decided 2026-10-09, with the task of the empty journal in
     followed by a cut of the journal to its header, can be marked as empty in the same process too:
     where the parent holds the zone but neither marks nor lists it, the ledger can be read and knows
     no sequence past the base, and no head of this process knows one either.
+
+## ADR-078: The start stops a zone whose files are behind its journal (adds to ADR-070)
+
+Decided 2026-10-09, with the task of a stopped zone in
+`09-authoritative-zones/05-dynamic-updates.md`.
+
+- **Context:** At the start, a zone whose journal does not replay cannot serve both its files and
+  every update that was answered. Serving the files can drop an answered update. Answering SERVFAIL
+  is an outage. The generations of this build still serve each zone from its files, so a zone that
+  took updates and then had its records edited, or was rolled back, is listed as unmarked (ADR-074),
+  and nothing places its files against its journal. Review found the first rule, which stopped every
+  zone whose journal did not replay. It stopped such a zone at every start, and nothing lifted the
+  stop until a later task bound the journal to the files again.
+- **Decision:**
+  - The start stops a zone where its files are known to be behind its journal: the journal is
+    damaged, does not open or read, belongs to another zone, is behind a link to nothing, does not
+    hold the marks of the revision, ends short of a sequence that the ledger or a head knows, holds
+    a transaction that does not replay, or is missing while the revision marks it, and where the
+    replayed zone breaks a check of the set or across the files. Where the journal exists, a ledger
+    that cannot be read is a stop too. A stopped zone answers SERVFAIL and takes no update until the
+    process ends or a generation deletes the zone.
+  - The start leaves a zone at its files, taking no update, where nothing places the files against
+    the journal: the revision lists the zone as unmarked and its journal is whole, torn at its end,
+    or missing, or the ledger places a journal with history that no revision marks under another
+    revision or none. Where the journal exists, neither the ledger nor a head knows a sequence past
+    its end, and the ledger can be read: a known sequence past the end stops the zone. The start
+    cuts no journal of such a zone, and reads the journal of a listed zone without opening it.
+- **Consequences:**
+  - A zone left at its files can lack an answered update. A generation that served the zone from its
+    files after the update leaves such files, and so does a generation whose publish did not return,
+    or a zone stopped for a reason its journal does not show and then edited or rolled back. The
+    task that replays the journal in every generation closes the case of a generation that served
+    the zone from its files, and the case of a zone edited or rolled back after a stop. It does not
+    close the case of a generation whose publish did not return: that generation was made before the
+    journal existed, so a replay in each new generation does not reach it. No task closes it yet.
+  - So does a journal with history whose first revision the ledger does not hold: one made before
+    migration 4, one copied from elsewhere, or one whose ledger was put back from an older copy. An
+    update that this server answered onto an empty journal that the revision served does not mark,
+    and that the ledger does not hold as made under that revision, is such history: the next start
+    leaves the zone at its files without it. A test can run an update before the replay of the
+    start, and the start then takes that update off the query path where it publishes. The binary
+    starts the channel of updates after the replay, so a running server does not do this. A later
+    task makes `bound` refuse such an update.
+  - A zone made again over the damaged journal of the zone it replaces is stopped at the next start,
+    until a later task handles the journal of a deleted zone, or a cut of the journal replaces it.
+  - A stop lasts until the process ends or a generation deletes the zone. The next start decides
+    again from the journal and the ledger.
