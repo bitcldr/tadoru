@@ -4677,7 +4677,7 @@ mod tests {
             };
             manager
                 .control
-                .record_without_revision(&id("u1"), &update, "update", 100)
+                .record_without_revision(&id("u1"), &update, "update", &["example-test"], 100)
                 .unwrap();
             if state != CommandState::Received {
                 manager
