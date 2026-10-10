@@ -334,6 +334,10 @@ pub enum JournalFileError {
     /// append failed and what the disk holds is not known.
     #[error("{path}: the journal takes no append: {tail}")]
     Tail { path: PathBuf, tail: Tail },
+    /// A new journal whose header would not read back as written, such as a journal that names
+    /// itself as the journal it replaces. Nothing is made.
+    #[error("{path}: the header of the new journal would not read back as it is")]
+    Unreadable { path: PathBuf },
 }
 
 /// What follows the last whole transaction of the file.
@@ -383,6 +387,15 @@ impl Journal {
     /// start makes one again. A create that fails takes its file away again where it can.
     pub fn create(zones: &Path, header: &Header) -> Result<Self, JournalFileError> {
         let zone = zones.join(header.zone.as_str());
+        // A header that does not read back as it is would stop the zone at the next start, so it
+        // is refused before anything is made.
+        let mut check = Vec::new();
+        header.write(&mut check);
+        if Header::read(&check).ok().map(|(read, _)| read).as_ref() != Some(header) {
+            return Err(JournalFileError::Unreadable {
+                path: zone.join(FILE),
+            });
+        }
         make_directory(zones)?;
         make_directory(&zone)?;
         let path = zone.join(FILE);
@@ -709,7 +722,7 @@ mod tests {
             id: new_id(),
             base: 0,
             base_checksum: [0; 32],
-            cut: None,
+            replacement: None,
         }
     }
 
@@ -731,6 +744,25 @@ mod tests {
                 how: Addition::New,
             }],
         }
+    }
+
+    /// A header that would not read back as it is, such as a cut of the journal itself, is refused
+    /// before anything is made.
+    #[test]
+    fn a_header_that_does_not_read_back_is_refused() {
+        let dir = tempfile::tempdir().unwrap();
+        let zones = dir.path().join("zones");
+        let mut itself = header();
+        itself.replacement = Some(zone::journal::Replacement::Cut {
+            at: 0,
+            from: itself.id,
+        });
+        assert!(matches!(
+            Journal::create(&zones, &itself),
+            Err(JournalFileError::Unreadable { .. })
+        ));
+        assert!(!zones.exists(), "nothing was made");
+        Journal::create(&zones, &header()).unwrap();
     }
 
     /// A journal created with its header takes transactions in order, and reads them back whole
