@@ -518,7 +518,9 @@ The anchor of a zone is the point that the files of the running revision hold:
 
 A zone with no anchor, listed or not, keeps the rule of ADR-078. The chain starts at the journal of
 the anchor and follows each link out. A header link counts only where the ledger records no link out
-of the journal it names. The last journal of the chain is the current journal of the zone. Its floor
+of the journal it names. It also needs no link of the ledger into the journal of the file, and no
+circle with the links of the ledger, which is the rule of one link in of ADR-079. The last journal
+of the chain is the current journal of the zone. Its floor
 is the point it starts from over the files. The floor is the header base of the last remake in the
 chain after the journal of the anchor, or else the anchor. The file of the zone is `updates.jnl`,
 never `updates.jnl.new`. A missing file is one that is not there, where `zones/` and the directory
@@ -961,6 +963,21 @@ What is built (`crates/zone/src/journal.rs`, `crates/config/src/journal.rs` and 
   `replacement` and `successor` read a link from either end. A random walk of writes holds the
   rules after every step, and that each refusal is a refusal of the ledger that wrote nothing. The
   walk found the rule on a journal with no row.
+- `config::journal::chain::chain` reads no file and no database. It takes the `Standing` of the
+  zone in the running revision (marked with its base mark, listed, or neither), the journals of the
+  ledger in the order of recording (`Recorded`), and the header of the file. It gives the anchor,
+  the journals of the chain from the journal of the anchor to the current one, and the floor, or
+  `None` where the zone has no anchor. The floor of a remake is its header base as the ledger keeps
+  it, because the prune moves it.
+- A header link counts only where the ledger records no link out of the journal it names and no
+  link into the journal of the file, and where it closes no circle with the links of the ledger. A
+  file, a link or a journal of another zone is no part of the zone, and the walk visits each journal
+  once. Review found a header link that gave a journal a second link in, so the walk and the count
+  disagreed.
+- `Chain::counts` says whether a pair counts for the current journal. It walks back through cuts
+  alone, at or below each cut point, inside the chain or behind the journal of the anchor.
+  `Chain::holds` adds that the journal has the sequence and checksum of the mark, as its header
+  base or as a frame.
 - `config::journal::Journal` owns the file for the command applier. `create` takes
   `STATE_ROOT/zones` and a header whose random id the caller made (`journal::new_id`). It makes each
   missing directory, gives it and the one it finds mode 0750 whatever the umask, refuses a file or a
@@ -1273,12 +1290,14 @@ ADR-070, and each file gets a note that names the ADR, in the same commit as thi
       doc comment of `Header::base`. A header says whether its journal is a cut or a remake, and of
       which journal. The reader refuses a remake with a point, a cut of no journal, and a journal
       that replaces itself.
-- [ ] The anchor, the chain, the floor and the rule that holds a pair (ADR-079), in one function of
-      `config::journal`. A property test holds the function over marks, links, headers and ledger
-      rows. Its cases are a cut, a cut of a cut, a remake, a cut after a remake, and a remake after
-      a cut. They also include a mark of an older generation and a header link that the ledger
-      contradicts. Two journals made under one revision, and a link to a journal of another zone,
-      are cases too.
+- [x] The anchor, the chain, the floor and the rule that holds a pair (ADR-079), in one function of
+      `config::journal`, from the standing of the zone in the running revision, the journals of the
+      ledger and the header of the file. A test for each case: a cut, a cut of a cut, a remake, a
+      cut after a remake, and a remake after a cut. Also a mark of an older generation, a header
+      link that the ledger contradicts, two journals made under one revision, and a link to a
+      journal of another zone.
+- [ ] A property test holds that function over random histories of marks, links, headers and
+      ledger rows, against a model that knows the current journal and its floor.
 - [ ] The start, `bound` and `zone_states` read a lost journal by ADR-079. The start stops the zone,
       and `bound` refuses its updates. `bound` reads the floor, so a remade or cut journal takes
       updates. A mark whose pair does not count is no reason for a stop. The start moves a header
