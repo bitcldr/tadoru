@@ -241,6 +241,9 @@ pub struct ConfigManager {
     /// or that an append did not settle. Under the lock of the applier
     /// (`command/updates.rs`).
     heads: Mutex<std::collections::HashMap<zone::ZoneId, updates::Head>>,
+    /// The zones that the replay of the start stopped, with the reason, which every generation of
+    /// this process keeps stopped (`command/updates.rs`).
+    stopped: Mutex<std::collections::HashMap<zone::ZoneId, Arc<str>>>,
     /// The clock gate of the process, for the write-path refusal of a negative trust anchor.
     ///
     /// `None` where nobody handed one in, and then the refusal reads the bounds of `until` alone.
@@ -323,6 +326,7 @@ impl ConfigManager {
             commit: None,
             zones_commit: None,
             heads: Mutex::default(),
+            stopped: Mutex::default(),
             clock: None,
         };
         if ownership == Ownership::Owner {
@@ -853,8 +857,11 @@ impl ConfigManager {
             }
             Ok(Flipped {
                 generation,
-                snapshot,
+                mut snapshot,
             }) => {
+                // A zone that the start stopped stays stopped: this generation reads it from its
+                // files, which its journal can be ahead of.
+                self.keep_stops(&mut snapshot);
                 // Served before the row is written, and before the config root
                 // is. The pointer has moved, so this generation is what the
                 // server runs, and a failure to write the audit row must not

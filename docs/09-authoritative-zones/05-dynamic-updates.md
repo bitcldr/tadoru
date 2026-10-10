@@ -754,28 +754,47 @@ What is built (`crates/zone/src/journal.rs`, `crates/config/src/journal.rs` and 
   is. Where the passes stall, the kept zones with every waiting zone but one are checked, one left
   out at a time, and the first such set that passes is kept. Updates can build zones whose replays
   need each other, one valid update after another, and those pass only together. Each zone still
-  refused serves its files alone, with the reason of its last check, and the zone left out with the
-  refusal of the whole set, which is the set kept with that zone. Where two zones each break a check
-  of their own, a group of zones that need each other can still serve their files alone. A zone also
-  serves its files alone where the revision lists it as unmarked, its journal is missing while the
-  revision marks or lists it, as the binding of an update reads a lost journal, the journal is
-  behind a link to nothing, does not open or read, is damaged, does not hold the marks of the
+  refused is stopped, with the reason of its last check, and the zone left out with the refusal of
+  the whole set, which is the set kept with that zone. Where two zones each break a check of their
+  own, a group of zones that need each other can still be stopped. A zone is also stopped where its
+  journal is missing while the revision marks it, as the binding of an update reads a lost journal,
+  is behind a link to nothing, does not open or read, is damaged, does not hold the marks of the
   revision, ends short of a sequence that the ledger or a head knows, or holds a transaction that
-  does not replay. `Replayed::alone` and the log say why. The next task answers such a zone with
-  SERVFAIL and names it in the health report. No head is set by the replay. The binary calls
-  `ConfigManager::replay_and_publish`, which replays, publishes the replayed snapshot where the
-  revision is not live yet or where `Replayed::replayed` names a zone, and then sets the head of
-  each zone in the snapshot it published. The reconcile of the start can publish the revision first
-  from its files alone, and the replayed zones still have to replace them. So the next update finds
-  the zone served holding its journal, and no head names a zone that is not served. A zone that
-  serves its files alone and has a head from an update before the replay gets an unsettled head at
-  the same place, and a zone whose head is unsettled before the replay keeps it, so neither takes a
-  further update in this process. All of it runs under the lock of the applier, so an update runs
-  before the replay, which then reads its transaction, or after the heads are set. Review found the
-  start keeping the snapshot of the reconcile while the heads named the replay, then that order held
-  by a test helper alone, and then an update between the replay and its publish taken away by the
-  publish while its head stayed. The transaction that the start writes again (`pending.jnl`) and the
-  lost journal remade above every known sequence are tasks of their own.
+  does not replay. Each such zone is stopped, because its files are known to be behind its journal.
+  A zone that the revision lists as unmarked has its journal read, not opened, so nothing is written
+  or cut. The zone is stopped where the journal is damaged, does not read, belongs to another zone,
+  or ends short of a sequence that the ledger or a head knows. Such a listed zone serves its files
+  and takes no update where its journal is whole, torn at its end, or missing. So does a zone whose
+  journal with history the ledger does not place under the running revision. In both, where the
+  journal exists, it does so only where neither the ledger nor a head knows a sequence past its end
+  and the ledger can be read. Otherwise the zone is stopped (ADR-078). Nothing places those files
+  against the journal: an edit of the records or a rollback after an update lists the zone, and a
+  stop there would hold at every start until a later task binds the journal again. Review found that
+  stop. The files of such a zone can lack an answered update, which ADR-078 names.
+  `Replayed::stopped`, `Replayed::at_files` and the log say why. `Zone::with_stopped` marks it with
+  the reason, the query path answers SERVFAIL for every name in it, an alias into it included, the
+  designation of the resolver gives no address from it, the check of rebinding reads a name in it as
+  inside, a DS question under it goes to it, its ANAME owners are not flattened, and an update of it
+  is refused with the reason of the stop. The manager keeps the stop for every later generation of
+  the process (`ConfigManager::keep_stops`), which reads the zone from its files, until a generation
+  deletes the zone and the stop goes with it. The rest of the server starts. The next task names a
+  stopped zone in the health report. No head is set by the replay. The binary calls
+  `ConfigManager::replay_and_publish`, which replays, stops each zone of `Replayed::stopped`,
+  publishes the snapshot where the revision is not live yet or where `Replayed::replayed` or
+  `Replayed::stopped` names a zone, and then sets the head of each zone in the snapshot it
+  published. The reconcile of the start can publish the revision first from its files alone, and the
+  replayed and stopped zones still have to replace them. So the next update finds the zone served
+  holding its journal, and no head names a zone that is not served. A zone that is stopped or at its
+  files and has a head from an update before the replay gets an unsettled head at the same place,
+  and a zone whose head is unsettled before the replay keeps it, so neither takes a further update
+  in this process. All of it runs under the lock of the applier, so an update runs after the heads
+  are set, or before the replay. In the second case the replay reads the journal and replays the
+  transaction where the journal is placed against the files, leaves the zone serving its files
+  without it (ADR-078), or stops the zone. Review found the start keeping the snapshot of the
+  reconcile while the heads named the replay, then that order held by a test helper alone, and then
+  an update between the replay and its publish taken away by the publish while its head stayed. The
+  transaction that the start writes again (`pending.jnl`) and the lost journal remade above every
+  known sequence are tasks of their own.
 - The fuzz target `journal_read` reads its input in one of four modes, which the first octet
   chooses: as it is, sealed as one frame behind a valid header, as up to four valid transactions
   built from the input, or sealed as the fields of a header. So the readers of the fields see more
@@ -822,7 +841,9 @@ decides what a bad transaction is:
   a number either. Rows of an earlier journal of the zone do not count. A short header can lack the
   command id, so the start reads the sequence numbers of the ledger rather than the id. The append
   never finished, so the change was never synced or answered. The start cuts the file before it and
-  logs a warning.
+  logs a warning. It cuts a torn append only after the whole frames before it replayed, so it cuts
+  no journal of a zone that it leaves at its files or stops before the replay (ADR-078). The journal
+  of a listed zone is read, not opened.
 - **A transaction that the start writes again.** A short last frame where the active generation
   names a transaction that the start appends: a rollback, a thaw or a base (the sections below). The
   generation is the commit of that change, and `pending.jnl` holds its bytes. The start cuts the
@@ -1103,10 +1124,27 @@ ADR-070, and each file gets a note that names the ADR, in the same commit as thi
       zone it serves, and cuts a torn tail by the rules above. A journal that does not replay is
       damage. `ConfigManager::replay_and_publish` does it, after the recovery and the reconcile of
       the start: it replays, publishes the replayed snapshot, and then sets the heads of the
-      replayed zones. Until the next task, a zone whose journal does not
-      replay serves its files alone, and the log says why.
-- [ ] A damaged journal stops its zone alone: the zone answers SERVFAIL, the health report names it,
-      and the rest of the server starts.
+      replayed zones. A zone whose journal does not replay is stopped (the next task), and the log
+      says why.
+- [x] A zone whose files are known to be behind its journal is stopped at the start: it answers
+      SERVFAIL, and the rest of the server starts. `Zone::with_stopped` marks the zone with its
+      reason, the query path answers SERVFAIL for a name in it, an alias into it included, the zone
+      takes no update, and the manager keeps the stop until the process ends or a generation deletes
+      the zone, so a later generation does not serve the files either. The reconcile of the start
+      still serves the files until the replay publishes (the task of the checks of a generation). A
+      zone that the revision lists as unmarked, with a journal that is whole, torn at its end, or
+      missing, serves its files and takes no update. So does a zone whose journal with history the
+      ledger places under another revision or none. Each does so only where, if its journal exists,
+      neither the ledger nor a head knows a sequence past its end and the ledger can be read.
+      Otherwise the zone is stopped (ADR-078).
+- [ ] The health report names each stopped zone with its reason, and each zone at its files that
+      takes no update: `/api/health`, the line of `tadoru health`, and the entry in
+      `manual/troubleshooting.md`. The discovery report names the stop where the zone of
+      `tls_server_name` is stopped, rather than asking for an A or AAAA record.
+- [ ] `bound` refuses an update onto an empty journal that the revision served does not mark and
+      that the ledger does not hold as made under that revision, so the applier answers no update
+      onto such a journal that the start would leave at the files (ADR-078). It reverses the rule
+      that an empty journal needs no first revision, and needs its own decision.
 - [x] The ledger records a command that makes no revision: migration 3 of `control.sqlite` lets
       `revision` be empty, and `ControlStore::record_without_revision` records one. ADR-075 makes a
       change of the records of a zone a command that makes no revision, so the revisions count
