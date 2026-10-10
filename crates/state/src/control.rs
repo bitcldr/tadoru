@@ -719,28 +719,187 @@ impl ControlStore {
         base_checksum: [u8; 32],
         first_revision: u64,
     ) -> Result<(), StoreError> {
-        let revision = i64::try_from(first_revision)
-            .ok()
-            .filter(|revision| *revision >= 1)
-            .ok_or_else(|| {
-                StoreError::refused(&"a first revision of 0 or past the range of the ledger")
-            })?;
+        let revision = first_revision_row(first_revision)?;
         let mut connection = self.lock();
         let transaction = connection
             .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)
             .map_err(|error| StoreError::failed("beginning a transaction", &error))?;
         insert_journal(&transaction, journal, zone, base, base_checksum, false)?;
-        transaction
-            .execute(
-                "INSERT INTO journal_first_revision (journal, revision) VALUES (?1, ?2)",
-                params![journal.as_slice(), revision],
-            )
-            .map_err(|error| {
-                StoreError::failed("recording the first revision of a journal", &error)
-            })?;
+        insert_first_revision(&transaction, journal, revision)?;
         transaction
             .commit()
             .map_err(|error| StoreError::failed("recording a journal", &error))
+    }
+
+    /// Record a journal that a cut or a remake makes, with its first revision and its link, in
+    /// one transaction (ADR-079). The journal is not in place yet. The link goes out of the
+    /// journal that `replacement` names and into `journal`.
+    ///
+    /// The ledger refuses a link out of a journal that already has one, and a link into a journal
+    /// that it recorded before. It refuses a link between journals of two zones, and a link of a
+    /// journal to itself or to the id of zeros. A remake keeps no frame, so a remake with a base or
+    /// a checksum is refused. A cut keeps the header base of the journal it replaces, so a cut with
+    /// another base or checksum, or a point below its base, is refused.
+    ///
+    /// Where the journal replaced has a row that names no zone, the row takes `zone`. The writer
+    /// reads the zone of such a journal from the header of its file first, and refuses a link
+    /// where it differs, because only the writer can read the file. Where the journal replaced has
+    /// no row, only the link names it.
+    pub fn record_replacement(
+        &self,
+        journal: [u8; 16],
+        zone: &str,
+        base: u64,
+        base_checksum: [u8; 32],
+        first_revision: u64,
+        replacement: Replacement,
+    ) -> Result<(), StoreError> {
+        let revision = first_revision_row(first_revision)?;
+        let (remake, link) = match replacement {
+            Replacement::Cut { from, at } => {
+                if at < base {
+                    return Err(StoreError::refused(
+                        &"a cut point below the base of the cut",
+                    ));
+                }
+                let at = i64::try_from(at)
+                    .map_err(|_| StoreError::refused(&"a cut point past what the ledger holds"))?;
+                (false, Some((from, at)))
+            }
+            Replacement::Remake { from } => {
+                if base != 0 || base_checksum != [0; 32] {
+                    return Err(StoreError::refused(
+                        &"a remake keeps no frame, so its base is 0 with a checksum of zeros",
+                    ));
+                }
+                (true, from.map(|from| (from, 0)))
+            }
+        };
+        if let Some((from, _)) = link.filter(|(from, _)| *from == journal || *from == [0; 16]) {
+            return Err(StoreError::refused(&format!(
+                "journal {} cannot replace journal {}",
+                hex(&journal),
+                hex(&from)
+            )));
+        }
+        let mut connection = self.lock();
+        let transaction = connection
+            .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)
+            .map_err(|error| StoreError::failed("beginning a transaction", &error))?;
+        insert_journal(&transaction, journal, zone, base, base_checksum, remake)?;
+        insert_first_revision(&transaction, journal, revision)?;
+        if let Some((from, point)) = link {
+            let taken: bool = transaction
+                .query_row(
+                    "SELECT EXISTS (SELECT 1 FROM journal_links WHERE replaces = ?1)",
+                    params![from.as_slice()],
+                    |row| row.get(0),
+                )
+                .map_err(|error| StoreError::failed("reading the links of a journal", &error))?;
+            if taken {
+                return Err(StoreError::refused(&format!(
+                    "journal {} is replaced already",
+                    hex(&from)
+                )));
+            }
+            let replaced: Option<(Option<String>, i64, Vec<u8>)> = transaction
+                .query_row(
+                    "SELECT zone, base, base_checksum FROM journals WHERE journal = ?1",
+                    params![from.as_slice()],
+                    |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
+                )
+                .optional()
+                .map_err(|error| StoreError::failed("reading a journal", &error))?;
+            if let Some((_, from_base, from_checksum)) = &replaced {
+                let kept = i64::try_from(base).ok() == Some(*from_base)
+                    && from_checksum.as_slice() == base_checksum.as_slice();
+                if !remake && !kept {
+                    return Err(StoreError::refused(&format!(
+                        "a cut keeps the header base of journal {}",
+                        hex(&from)
+                    )));
+                }
+            }
+            match replaced.map(|(zone, _, _)| zone) {
+                Some(Some(other)) if other != zone => {
+                    return Err(StoreError::refused(&format!(
+                        "a journal of zone {zone} cannot replace a journal of zone {other}"
+                    )));
+                }
+                Some(None) => {
+                    transaction
+                        .execute(
+                            "UPDATE journals SET zone = ?2 WHERE journal = ?1",
+                            params![from.as_slice(), zone],
+                        )
+                        .map_err(|error| StoreError::failed("recording a zone", &error))?;
+                }
+                _ => {}
+            }
+            transaction
+                .execute(
+                    "INSERT INTO journal_links (journal, remake, replaces, point)
+                     VALUES (?1, ?2, ?3, ?4)",
+                    params![journal.as_slice(), remake, from.as_slice(), point],
+                )
+                .map_err(|error| StoreError::failed("recording a link", &error))?;
+        }
+        transaction
+            .commit()
+            .map_err(|error| StoreError::failed("recording a journal", &error))
+    }
+
+    /// How `journal` replaced another, or `None` where it is no cut and no remake, or the ledger
+    /// holds no row of it. A remake with no journal to replace reads as `Remake { from: None }`.
+    pub fn replacement(&self, journal: [u8; 16]) -> Result<Option<Replacement>, StoreError> {
+        let connection = self.lock();
+        let link: Option<(Vec<u8>, bool, i64)> = connection
+            .query_row(
+                "SELECT replaces, remake, point FROM journal_links WHERE journal = ?1",
+                params![journal.as_slice()],
+                |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
+            )
+            .optional()
+            .map_err(|error| StoreError::failed("reading a link", &error))?;
+        let unreadable =
+            |problem: &str| StoreError::unreadable("journal_links", hex(&journal), problem);
+        if let Some((from, remake, point)) = link {
+            let from = <[u8; 16]>::try_from(from).map_err(|_| unreadable("a bad journal id"))?;
+            let at = u64::try_from(point).map_err(|_| unreadable("a negative point"))?;
+            return Ok(Some(if remake {
+                Replacement::Remake { from: Some(from) }
+            } else {
+                Replacement::Cut { from, at }
+            }));
+        }
+        let remake: Option<bool> = connection
+            .query_row(
+                "SELECT remake FROM journals WHERE journal = ?1",
+                params![journal.as_slice()],
+                |row| row.get(0),
+            )
+            .optional()
+            .map_err(|error| StoreError::failed("reading a journal", &error))?;
+        Ok((remake == Some(true)).then_some(Replacement::Remake { from: None }))
+    }
+
+    /// The journal that replaced `journal`, or `None` where none did.
+    pub fn successor(&self, journal: [u8; 16]) -> Result<Option<[u8; 16]>, StoreError> {
+        let next: Option<Vec<u8>> = self
+            .lock()
+            .query_row(
+                "SELECT journal FROM journal_links WHERE replaces = ?1",
+                params![journal.as_slice()],
+                |row| row.get(0),
+            )
+            .optional()
+            .map_err(|error| StoreError::failed("reading a link", &error))?;
+        next.map(|next| {
+            <[u8; 16]>::try_from(next).map_err(|_| {
+                StoreError::unreadable("journal_links", hex(&journal), "a bad journal id")
+            })
+        })
+        .transpose()
     }
 
     /// Record that the file of `journal` was put in place: the applier syncs it, then records it.
@@ -950,8 +1109,10 @@ fn hex(octets: &[u8]) -> String {
     octets.iter().map(|octet| format!("{octet:02x}")).collect()
 }
 
-/// Insert a journal that is not in place. An id that `journals` holds is refused, and any other
-/// failure of the statement is a failure of the ledger.
+/// Insert a journal that is not in place. An id that `journals` holds is refused. So is an id that
+/// a link names as replaced, because the journal replaced comes before the one that replaces it,
+/// and the id of zeros, which a header uses for no journal.
+/// Any other failure of the statement is a failure of the ledger.
 fn insert_journal(
     transaction: &rusqlite::Transaction<'_>,
     journal: [u8; 16],
@@ -963,18 +1124,24 @@ fn insert_journal(
     if zone.is_empty() {
         return Err(StoreError::refused(&"a journal cannot name an empty zone"));
     }
+    if journal == [0; 16] {
+        return Err(StoreError::refused(
+            &"the id of zeros means no journal, so no journal takes it",
+        ));
+    }
     let base = i64::try_from(base)
         .map_err(|_| StoreError::refused(&"a base past what the ledger holds"))?;
     let known: bool = transaction
         .query_row(
-            "SELECT EXISTS (SELECT 1 FROM journals WHERE journal = ?1)",
+            "SELECT EXISTS (SELECT 1 FROM journals WHERE journal = ?1)
+                 OR EXISTS (SELECT 1 FROM journal_links WHERE replaces = ?1)",
             params![journal.as_slice()],
             |row| row.get(0),
         )
         .map_err(|error| StoreError::failed("reading a journal", &error))?;
     if known {
         return Err(StoreError::refused(&format!(
-            "journal {} was recorded before",
+            "journal {} was recorded before, or another journal replaced it",
             hex(&journal)
         )));
     }
@@ -992,6 +1159,38 @@ fn insert_journal(
         )
         .map_err(|error| StoreError::failed("recording a journal", &error))?;
     Ok(())
+}
+
+/// The first revision as a row holds it: from 1 to `i64::MAX`.
+fn first_revision_row(revision: u64) -> Result<i64, StoreError> {
+    i64::try_from(revision)
+        .ok()
+        .filter(|revision| *revision >= 1)
+        .ok_or_else(|| {
+            StoreError::refused(&"a first revision of 0 or past the range of the ledger")
+        })
+}
+
+fn insert_first_revision(
+    transaction: &rusqlite::Transaction<'_>,
+    journal: [u8; 16],
+    revision: i64,
+) -> Result<(), StoreError> {
+    transaction
+        .execute(
+            "INSERT INTO journal_first_revision (journal, revision) VALUES (?1, ?2)",
+            params![journal.as_slice(), revision],
+        )
+        .map_err(|error| StoreError::failed("recording the first revision of a journal", &error))?;
+    Ok(())
+}
+
+/// How a journal replaces another (ADR-079). A cut keeps the frames of `from` up to `at`, and its
+/// header base. A remake keeps no frame, and it can replace no journal at all.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Replacement {
+    Cut { from: [u8; 16], at: u64 },
+    Remake { from: Option<[u8; 16]> },
 }
 
 /// Where a transaction sits in the journal of a zone: the random id of the journal and the
@@ -2311,6 +2510,323 @@ mod tests {
             .record_journal([7; 16], "a-test", 0, [0; 32], 1)
             .unwrap();
         assert_eq!(recorded(&store), [1, 2, 4], "a number came back");
+    }
+
+    /// Every row of the three tables of journals, each column quoted, in a fixed order, to compare
+    /// a ledger before and after a refused write.
+    fn journal_tables(store: &ControlStore) -> Vec<String> {
+        let connection = store.lock();
+        let mut rows = Vec::new();
+        for query in [
+            "SELECT quote(recorded) || '|' || quote(journal) || '|' || quote(zone) || '|' ||
+                    quote(base) || '|' || quote(base_checksum) || '|' || quote(remake) || '|' ||
+                    quote(in_place)
+             FROM journals ORDER BY recorded",
+            "SELECT quote(journal) || '|' || quote(remake) || '|' || quote(replaces) || '|' ||
+                    quote(point)
+             FROM journal_links ORDER BY journal",
+            "SELECT quote(journal) || '|' || quote(revision) FROM journal_first_revision
+             ORDER BY journal",
+        ] {
+            let mut statement = connection.prepare(query).unwrap();
+            let found = statement
+                .query_map([], |row| row.get::<_, String>(0))
+                .unwrap()
+                .map(Result::unwrap);
+            rows.extend(found);
+        }
+        rows
+    }
+
+    /// A ledger of migration 4 with one journal, `[9; 16]`, that the migration records with no
+    /// zone.
+    fn ledger_with_a_journal_before_migration_5() -> (tempfile::TempDir, ControlStore) {
+        let dir = tempfile::tempdir().unwrap();
+        let connection = open(&dir.path().join(FILE), Durability::Flush, &MIGRATIONS[..4]).unwrap();
+        connection
+            .execute(
+                "INSERT INTO journal_highest (journal, sequence)
+                 VALUES (x'09090909090909090909090909090909', 4)",
+                [],
+            )
+            .unwrap();
+        drop(connection);
+        let store = ControlStore::open(dir.path()).unwrap();
+        (dir, store)
+    }
+
+    /// A cut, a remake of the cut, and a remake with no journal to replace record their journals
+    /// and links, and the two reads give each link from either end.
+    #[test]
+    fn a_cut_and_a_remake_record_their_links() {
+        let (_dir, store) = store();
+        store
+            .record_journal([1; 16], "a-test", 3, [3; 32], 1)
+            .unwrap();
+        let cut = Replacement::Cut {
+            from: [1; 16],
+            at: 6,
+        };
+        store
+            .record_replacement([2; 16], "a-test", 3, [3; 32], 2, cut)
+            .unwrap();
+        let remake = Replacement::Remake {
+            from: Some([2; 16]),
+        };
+        store
+            .record_replacement([3; 16], "a-test", 0, [0; 32], 2, remake)
+            .unwrap();
+        let alone = Replacement::Remake { from: None };
+        store
+            .record_replacement([4; 16], "b-test", 0, [0; 32], 3, alone)
+            .unwrap();
+
+        assert_eq!(store.replacement([1; 16]).unwrap(), None);
+        assert_eq!(store.replacement([2; 16]).unwrap(), Some(cut));
+        assert_eq!(store.replacement([3; 16]).unwrap(), Some(remake));
+        assert_eq!(store.replacement([4; 16]).unwrap(), Some(alone));
+        assert_eq!(store.replacement([5; 16]).unwrap(), None);
+        assert_eq!(store.successor([1; 16]).unwrap(), Some([2; 16]));
+        assert_eq!(store.successor([2; 16]).unwrap(), Some([3; 16]));
+        assert_eq!(store.successor([3; 16]).unwrap(), None);
+        assert_eq!(store.successor([4; 16]).unwrap(), None);
+
+        let row = store.journal([2; 16]).unwrap().unwrap();
+        assert_eq!(
+            (row.base, row.base_checksum, row.remake, row.in_place),
+            (3, [3; 32], false, false)
+        );
+        assert!(store.journal([3; 16]).unwrap().unwrap().remake);
+        assert_eq!(store.first_revision([3; 16]).unwrap(), Some(2));
+        assert_eq!(store.first_revision([4; 16]).unwrap(), Some(3));
+    }
+
+    /// Each refusal of a link writes nothing: not the journal, not its first revision, not the
+    /// link, and not the zone of a journal from before migration 5.
+    #[test]
+    fn a_link_that_breaks_a_rule_writes_nothing() {
+        let (_dir, store) = ledger_with_a_journal_before_migration_5();
+        store
+            .record_journal([1; 16], "a-test", 0, [0; 32], 1)
+            .unwrap();
+        let remake = |from| Replacement::Remake { from: Some(from) };
+        let cut = |from, at| Replacement::Cut { from, at };
+        store
+            .record_replacement([2; 16], "a-test", 0, [0; 32], 1, remake([1; 16]))
+            .unwrap();
+        store
+            .record_journal([5; 16], "b-test", 0, [0; 32], 1)
+            .unwrap();
+        let before = journal_tables(&store);
+
+        let refused = |result: Result<(), StoreError>| {
+            assert!(
+                matches!(result, Err(StoreError::Refused { .. })),
+                "{result:?}"
+            );
+        };
+        let record = |journal: u8, zone: &str, base: u64, checksum: [u8; 32], how: Replacement| {
+            store.record_replacement([journal; 16], zone, base, checksum, 1, how)
+        };
+        // A second link out of 1.
+        refused(record(3, "a-test", 0, [0; 32], remake([1; 16])));
+        // A link into a journal recorded before, with a link or without one.
+        refused(record(2, "a-test", 0, [0; 32], remake([5; 16])));
+        refused(record(5, "b-test", 0, [0; 32], remake([2; 16])));
+        // A link between two zones.
+        refused(record(3, "b-test", 0, [0; 32], remake([2; 16])));
+        // A link of a journal to itself, and to the id of zeros.
+        refused(record(3, "a-test", 0, [0; 32], remake([3; 16])));
+        refused(record(3, "a-test", 0, [0; 32], remake([0; 16])));
+        refused(record(3, "a-test", 0, [0; 32], cut([0; 16], 1)));
+        // A remake that keeps a base or a checksum.
+        refused(record(3, "a-test", 1, [0; 32], remake([2; 16])));
+        refused(record(3, "a-test", 0, [1; 32], remake([2; 16])));
+        refused(record(
+            3,
+            "a-test",
+            1,
+            [0; 32],
+            Replacement::Remake { from: None },
+        ));
+        // A cut that does not keep the base of the journal it replaces, or cuts below it.
+        refused(record(3, "a-test", 1, [0; 32], cut([2; 16], 4)));
+        refused(record(3, "a-test", 0, [1; 32], cut([2; 16], 4)));
+        refused(record(3, "a-test", 5, [0; 32], cut([7; 16], 4)));
+        // Refusals that name the journal from before migration 5 leave it with no zone.
+        refused(record(3, "a-test", 1, [0; 32], cut([9; 16], 4)));
+        refused(record(3, "a-test", 0, [1; 32], remake([9; 16])));
+        refused(record(1, "a-test", 0, [0; 32], remake([9; 16])));
+        // Values outside the ledger.
+        refused(record(3, "", 0, [0; 32], remake([2; 16])));
+        refused(record(
+            0,
+            "a-test",
+            0,
+            [0; 32],
+            Replacement::Remake { from: None },
+        ));
+        refused(record(3, "a-test", 0, [0; 32], cut([2; 16], u64::MAX)));
+        refused(store.record_replacement([3; 16], "a-test", 0, [0; 32], 0, remake([2; 16])));
+        assert_eq!(journal_tables(&store), before);
+        assert_eq!(store.journal([9; 16]).unwrap().unwrap().zone, None);
+    }
+
+    /// A row before migration 5 names no zone, and takes the zone of the journal that replaces
+    /// it. A journal that the ledger never recorded gets no row, only the link names it, and it
+    /// cannot be recorded later.
+    #[test]
+    fn a_link_gives_its_zone_to_a_row_without_one() {
+        let (_dir, store) = ledger_with_a_journal_before_migration_5();
+        let cut = Replacement::Cut {
+            from: [9; 16],
+            at: 4,
+        };
+        store
+            .record_replacement([2; 16], "a-test", 0, [0; 32], 1, cut)
+            .unwrap();
+        let row = store.journal([9; 16]).unwrap().unwrap();
+        assert_eq!((row.zone.as_deref(), row.in_place), (Some("a-test"), true));
+
+        let unknown = Replacement::Remake {
+            from: Some([7; 16]),
+        };
+        store
+            .record_replacement([3; 16], "a-test", 0, [0; 32], 1, unknown)
+            .unwrap();
+        assert_eq!(store.journal([7; 16]).unwrap(), None);
+        assert_eq!(store.successor([7; 16]).unwrap(), Some([3; 16]));
+        // A journal that a link names as replaced comes before its replacement, so it cannot be
+        // recorded after it, in this zone or another.
+        for zone in ["a-test", "b-test"] {
+            assert!(matches!(
+                store.record_journal([7; 16], zone, 0, [0; 32], 1),
+                Err(StoreError::Refused { .. })
+            ));
+        }
+        assert_eq!(store.journal([7; 16]).unwrap(), None);
+        assert!(matches!(
+            store.record_journal([0; 16], "a-test", 0, [0; 32], 1),
+            Err(StoreError::Refused { .. })
+        ));
+    }
+
+    /// The journal, its first revision, its link and the zone it gives land together: where the
+    /// last write fails, the others are gone too.
+    #[test]
+    fn a_replacement_lands_whole_or_not_at_all() {
+        let (_dir, store) = ledger_with_a_journal_before_migration_5();
+        store
+            .lock()
+            .execute_batch(
+                "CREATE TRIGGER no_link BEFORE INSERT ON journal_links
+                 BEGIN SELECT RAISE(ABORT, 'no link'); END;",
+            )
+            .unwrap();
+        let before = journal_tables(&store);
+        let cut = Replacement::Cut {
+            from: [9; 16],
+            at: 4,
+        };
+        assert!(matches!(
+            store.record_replacement([2; 16], "a-test", 0, [0; 32], 1, cut),
+            Err(StoreError::Failed { .. })
+        ));
+        assert_eq!(journal_tables(&store), before);
+    }
+
+    /// A random walk of records and links over many ids and two zones. After every step, a link
+    /// goes from an older journal to a newer one of the same zone, at most one link leaves a
+    /// journal, a remake keeps no point and no base, and a refused step was a refusal of the
+    /// ledger that changed nothing.
+    #[test]
+    fn links_keep_their_rules_over_any_order_of_writes() {
+        let (_dir, store) = store();
+        let mut seed: u64 = 0x5eed_1234_abcd_0001;
+        let mut next = |bound: u64| {
+            seed = seed
+                .wrapping_mul(6_364_136_223_846_793_005)
+                .wrapping_add(1_442_695_040_888_963_407);
+            (seed >> 33) % bound
+        };
+        // An id from 1 to 1,000. Half the links name a journal recorded before, so a second link
+        // out of a journal comes up.
+        let id = |number: u64| {
+            let mut id = [0; 16];
+            id[..8].copy_from_slice(&(number + 1).to_be_bytes());
+            id
+        };
+        let mut recorded: Vec<[u8; 16]> = Vec::new();
+        for _ in 0..1_500 {
+            let journal = id(next(1_000));
+            let from = match recorded.len() {
+                0 => id(next(1_000)),
+                count if next(2) == 0 => recorded[usize::try_from(next(count as u64)).unwrap()],
+                _ => id(next(1_000)),
+            };
+            let zone = ["a-test", "b-test"][usize::try_from(next(2)).unwrap()];
+            let (base, checksum) = if next(4) == 0 {
+                (1, [1; 32])
+            } else {
+                (0, [0; 32])
+            };
+            let before = journal_tables(&store);
+            let result = match next(4) {
+                0 => store.record_journal(journal, zone, base, checksum, 1),
+                1 => {
+                    let cut = Replacement::Cut { from, at: next(3) };
+                    store.record_replacement(journal, zone, base, checksum, 1, cut)
+                }
+                2 => {
+                    let remake = Replacement::Remake { from: Some(from) };
+                    store.record_replacement(journal, zone, base, checksum, 1, remake)
+                }
+                _ => {
+                    let remake = Replacement::Remake { from: None };
+                    store.record_replacement(journal, zone, base, checksum, 1, remake)
+                }
+            };
+            match result {
+                Ok(()) => recorded.push(journal),
+                Err(StoreError::Refused { .. }) => {
+                    assert_eq!(
+                        journal_tables(&store),
+                        before,
+                        "a refusal changed the ledger"
+                    );
+                }
+                Err(error) => panic!("a rule fell to the schema, not the ledger: {error}"),
+            }
+            let connection = store.lock();
+            let broken: i64 = connection
+                .query_row(
+                    "SELECT
+                       (SELECT COUNT(*) FROM journal_links l
+                          JOIN journals a ON a.journal = l.journal
+                          JOIN journals b ON b.journal = l.replaces
+                          WHERE a.zone IS NOT b.zone OR a.recorded <= b.recorded)
+                     + (SELECT COUNT(*) FROM journal_links l
+                          JOIN journals a ON a.journal = l.journal
+                          WHERE a.remake <> l.remake OR (l.remake = 1 AND l.point <> 0))
+                     + (SELECT COUNT(*) FROM journals WHERE remake = 1
+                          AND (base <> 0 OR base_checksum <> zeroblob(32)))
+                     + (SELECT COUNT(*) FROM (SELECT replaces FROM journal_links
+                          GROUP BY replaces HAVING COUNT(*) > 1))
+                     + (SELECT COUNT(*) FROM journal_links WHERE journal = replaces)",
+                    [],
+                    |row| row.get(0),
+                )
+                .unwrap();
+            assert_eq!(broken, 0, "a rule of the links broke");
+        }
+        let links: i64 = store
+            .lock()
+            .query_row("SELECT COUNT(*) FROM journal_links", [], |row| row.get(0))
+            .unwrap();
+        assert!(
+            links > 200,
+            "the walk recorded too few links to prove anything: {links}"
+        );
     }
 
     /// Opening twice is opening the same database, not two.
