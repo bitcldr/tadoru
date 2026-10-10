@@ -120,17 +120,17 @@ pub(super) enum Head {
         revision: u64,
     },
     /// An append failed, or a publish did not return, so the disk or the query path can hold the
-    /// transaction or not. Or the replay of the start sent the zone to its files after an update
-    /// of this process set a head `At` ([`ConfigManager::settle_replayed`]), so the zone served
-    /// lacks that transaction. `known` is the furthest place that this process saw the journal
-    /// hold: the place an append returned whose publish did not return, the place the journal held
-    /// before an append that failed, which can be its header base, or the place of the head `At`
-    /// that the replay took off the query path. `known` witnesses history past a
-    /// sequence only where its own sequence is greater ([`ConfigManager::knows_past`]). A failed
-    /// append is no witness of its own: `Journal::append` cuts the file back where it can, and a
-    /// witness would list the zone at the next generation that changes its records. Review found a
-    /// committed append forgotten once its publish panicked, then an append that wrote nothing
-    /// taken as history, and then a failed append that erased the head before it.
+    /// transaction or not. Or the replay of the start stopped the zone, or left it at its files,
+    /// after an update of this process set a head `At` ([`ConfigManager::settle_replayed`]), so the
+    /// zone served can lack that transaction. `known` is the furthest place that this process saw
+    /// the journal hold: the place an append returned whose publish did not return, the place the
+    /// journal held before an append that failed, which can be its header base, or the place of
+    /// that head `At`. `known` witnesses history past a sequence only where its own sequence is
+    /// greater ([`ConfigManager::knows_past`]). A failed append is no witness of its own:
+    /// `Journal::append` cuts the file back where it can, and a witness would list the zone at the
+    /// next generation that changes its records. Review found a committed append forgotten once its
+    /// publish panicked, then an append that wrote nothing taken as history, and then a failed
+    /// append that erased the head before it.
     Unsettled { known: JournalPlace },
 }
 
@@ -618,6 +618,14 @@ impl ConfigManager {
                 format!("zone {id} is not one this server holds"),
             ));
         };
+        // A stopped zone takes no update, whatever its journal looks like now: its files are known
+        // to be behind its journal. Review found an update accepted onto the files of a stopped
+        // zone once its journal was moved aside.
+        if let Some(reason) = before.stopped() {
+            return Err(UpdateFailed::failed(format!(
+                "zone {id} is stopped, and takes no update in this process: {reason}"
+            )));
+        }
 
         // The zone served must hold every transaction of its journal before anything is decided
         // against it, a change that is no change and a prerequisite that fails included. Review
@@ -723,10 +731,12 @@ impl ConfigManager {
     /// other aside, and logs a warning. The replayed zones go into the set together
     /// ([`zone::Zones::with_zones`]), and the checks across the files run on that set. Where the
     /// set is refused, the zones go in one at a time, in passes, and then with one zone left out at
-    /// a time. Each zone that no such set keeps serves its files alone. A zone serves its files
-    /// alone too for each reason the design of the replay lists, such as a journal that is damaged,
-    /// lost, behind a link to nothing, against its marks, or does not replay. [`Replayed::alone`]
-    /// and the log say why. A later task answers such a zone with SERVFAIL.
+    /// a time. Each zone that no such set keeps is stopped. A zone is stopped too where its files
+    /// are known to be behind its journal: the journal is damaged, lost while marked, behind a link
+    /// to nothing, or against its marks, or it does not replay. A zone serves its files where
+    /// nothing places them against its journal (ADR-078). [`Replayed::stopped`],
+    /// [`Replayed::at_files`] and the log say why. [`ConfigManager::replay_and_publish`] stops each
+    /// zone of [`Replayed::stopped`].
     ///
     /// No head is set here. [`ConfigManager::replay_and_publish`] publishes the snapshot, then
     /// sets the heads, so a head never claims a zone that is not served.
@@ -761,6 +771,14 @@ impl ConfigManager {
                 .find(|marks| marks.zone == id.as_str());
             match self.replay_one(&zones_dir, served, marks, listed, revision) {
                 Ok(one) => {
+                    if let Some(reason) = one.at_files {
+                        tracing::warn!(
+                            zone = %id,
+                            reason,
+                            "the zone serves its files, and takes no update"
+                        );
+                        replayed.at_files.push((id.clone(), reason.to_string()));
+                    }
                     if let Some(cut) = one.cut {
                         tracing::warn!(zone = %id, cut, "the start cut the journal of the zone");
                         replayed.cut.push(id.clone());
@@ -771,8 +789,8 @@ impl ConfigManager {
                     }
                 }
                 Err(reason) => {
-                    tracing::error!(zone = %id, %reason, "the zone serves its files alone");
-                    replayed.alone.push((id, reason));
+                    tracing::error!(zone = %id, %reason, "the zone is stopped");
+                    replayed.stopped.push((id, reason));
                 }
             }
         }
@@ -783,9 +801,9 @@ impl ConfigManager {
         // at a time, in order, each checked with the zones kept before it. The pass runs again over
         // the zones it refused until a pass keeps no zone, so a zone that needs a zone later in the
         // order is kept once that zone is. Then one zone can be left out (below), and it gets the
-        // refusal of the whole set. Each other zone still refused serves its files alone, with
-        // the reason of its last check. Review found one damaged journal sending every replayed
-        // zone to its files, and then a zone refused for a state that the set never held.
+        // refusal of the whole set. Each other zone still refused is stopped, with the reason of
+        // its last check. Review found one damaged journal sending every replayed zone to its
+        // files, and then a zone refused for a state that the set never held.
         let checked = |zones: &[zone::Zone]| -> Result<zone::Zones, String> {
             let set = snapshot.zones.with_zones(zones.to_vec()).map_err(|error| {
                 format!("the replayed zones break a rule of a set of zones: {error}")
@@ -866,8 +884,8 @@ impl ConfigManager {
                     }
                 }
                 for (_, (id, _, _), reason) in waiting {
-                    tracing::error!(zone = %id, %reason, "the zone serves its files alone");
-                    replayed.alone.push((id, reason));
+                    tracing::error!(zone = %id, %reason, "the zone is stopped");
+                    replayed.stopped.push((id, reason));
                 }
                 (set, kept)
             }
@@ -882,14 +900,41 @@ impl ConfigManager {
         Ok((snapshot, replayed))
     }
 
+    /// Keep the stop of each zone in `snapshot` that the replay of the start stopped, for a
+    /// generation of this process: the generation reads the zone from its files, and its journal
+    /// can be ahead of them. The stop of a zone that the snapshot no longer holds goes with the
+    /// zone, so a zone made again answers in this process. The next start reads the journal that it
+    /// finds for the zone made again, and can stop that zone.
+    pub(super) fn keep_stops(&self, snapshot: &mut crate::live::Snapshot) {
+        let mut stopped = self
+            .stopped
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        stopped.retain(|id, _| {
+            snapshot
+                .zones
+                .iter()
+                .any(|zone| zone.origin() == Origin::Operator && zone.id() == id)
+        });
+        if !stopped.is_empty() {
+            let stops: Vec<(zone::ZoneId, Arc<str>)> = stopped
+                .iter()
+                .map(|(id, reason)| (id.clone(), Arc::clone(reason)))
+                .collect();
+            snapshot.zones = Arc::new(snapshot.zones.with_stopped(&stops));
+        }
+    }
+
     /// Set the head of each zone that [`ConfigManager::replay_journals`] replayed, once the
     /// snapshot it gave is published, so the next update finds the zone served holding its
     /// journal. Without this the next update refuses the zone, which is the safe side.
     ///
-    /// A zone with a head `Unsettled` keeps it. A zone that serves its files alone and has a head
-    /// `At` from an update before the replay gets `Unsettled` at the same place: the publish can
-    /// put the zone back at its files, and the place stays a witness of the journal. Review found
-    /// such a head taking the next update onto files that did not hold the update before it.
+    /// Each zone of [`Replayed::stopped`] is kept stopped until the process ends or a generation
+    /// deletes the zone ([`ConfigManager::keep_stops`]). A zone with a head `Unsettled` keeps it. A
+    /// zone of [`Replayed::stopped`] or of [`Replayed::at_files`] with a head `At` from an update
+    /// before the replay gets `Unsettled` at the same place: the zone served can lack the
+    /// transaction of that head, and the place stays a witness of the journal. Review found such a
+    /// head taking the next update onto files that did not hold the update before it.
     fn settle_replayed(&self, replayed: &Replayed) {
         for (id, head) in &replayed.heads {
             // An append or a publish of this process that did not settle before the replay stays
@@ -900,7 +945,19 @@ impl ConfigManager {
                 self.set_head(id, *head);
             }
         }
-        for (id, _) in &replayed.alone {
+        let mut stopped = self
+            .stopped
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        for (id, reason) in &replayed.stopped {
+            stopped.insert(id.clone(), Arc::from(reason.as_str()));
+        }
+        drop(stopped);
+        // A zone at its files can hold a head `At` as a stopped zone can: an update before the
+        // replay onto a journal that held no transaction passes `bound`, and the replay then finds
+        // history that the ledger does not place. Review found the head of such a zone taking the
+        // next update.
+        for (id, _) in replayed.stopped.iter().chain(&replayed.at_files) {
             if let Some(Head::At { place, .. }) = self.head(id) {
                 self.set_head(id, Head::Unsettled { known: place });
             }
@@ -909,17 +966,21 @@ impl ConfigManager {
 
     /// The start's replay of the journals, in the one order the binary and the tests share: the
     /// snapshot of the running revision with each journal replayed onto it
-    /// (`ConfigManager::replay_journals`), published through `publish` where the revision is not
-    /// live yet or [`Replayed::replayed`] names a zone, and then the heads of the replayed zones
-    /// set (`ConfigManager::settle_replayed`). The reconcile of the start can publish the revision
-    /// first from its files alone, and the replayed zones still have to replace them. A head is set
-    /// only once the zone it names is served. Review found the start keeping the reconcile's
-    /// snapshot while the heads named the replay, and then the order held by a test helper alone.
+    /// (`ConfigManager::replay_journals`) and each zone of [`Replayed::stopped`] stopped
+    /// ([`zone::Zone::with_stopped`]), published through `publish` where the revision is not live
+    /// yet or [`Replayed::replayed`] or [`Replayed::stopped`] names a zone, and then the heads of
+    /// the replayed zones set (`ConfigManager::settle_replayed`). The reconcile of the start can
+    /// publish the revision first from its files alone, and the replayed and stopped zones still
+    /// have to replace them. A head is set only once the zone it names is served. Review found the
+    /// start keeping the reconcile's snapshot while the heads named the replay, and then the order
+    /// held by a test helper alone.
     ///
-    /// All of it runs under the lock of the applier, as an update does. An update waits until the
-    /// heads are set, or it runs before the replay, which then reads its transaction. Review found
-    /// an update applied between the replay and its publish, and the publish taking it away while
-    /// its head stayed.
+    /// All of it runs under the lock of the applier, as an update does. An update runs after the
+    /// heads are set, or before the replay. In the second case the replay reads the journal of the
+    /// zone, and one of three things happens. It replays the transaction where the journal is
+    /// placed against the files. It leaves the zone serving its files without the transaction
+    /// (ADR-078). Or it stops the zone. Review found an update applied between the replay and its
+    /// publish, and the publish taking it away while its head stayed.
     pub fn replay_and_publish<E: From<super::CommandError>>(
         &self,
         snapshot: crate::live::Snapshot,
@@ -930,7 +991,16 @@ impl ConfigManager {
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         let revision = snapshot.revision;
-        let (snapshot, replayed) = self.replay_journals(snapshot)?;
+        let (mut snapshot, replayed) = self.replay_journals(snapshot)?;
+        // Each zone of `Replayed::stopped` is stopped: its files are known to be behind its
+        // journal, which can hold an answered update that they lack, or take away a record that
+        // they hold, so the zone answers SERVFAIL rather than either.
+        let stops: Vec<(zone::ZoneId, Arc<str>)> = replayed
+            .stopped
+            .iter()
+            .map(|(id, reason)| (id.clone(), Arc::from(reason.as_str())))
+            .collect();
+        snapshot.zones = Arc::new(snapshot.zones.with_stopped(&stops));
         let live = self
             .live
             .as_ref()
@@ -942,7 +1012,8 @@ impl ConfigManager {
         Ok(replayed)
     }
 
-    /// The journal of `served` replayed onto it, or the reason the zone serves its files alone.
+    /// The journal of `served` replayed onto it, the reason the zone serves its files
+    /// ([`OneReplay::at_files`]), or the reason the zone is stopped.
     fn replay_one(
         &self,
         zones_dir: &std::path::Path,
@@ -965,21 +1036,52 @@ impl ConfigManager {
             if dangling(zones_dir) || dangling(&directory) {
                 return Err("the journal is behind a link to nothing".to_string());
             }
-            // As the binding of an update reads it: a journal that the revision marks or lists
-            // is lost where it is missing (task 939 makes it again).
-            if marks.is_some() || listed {
-                return Err(
-                    "the journal is missing, and the revision marks or lists it".to_string()
-                );
+            // A journal that the revision marks is lost where it is missing, as the binding of an
+            // update reads it (task 939 makes it again), and the zone is stopped. A listed zone
+            // serves its files (ADR-078).
+            if marks.is_some() {
+                return Err("the journal is missing, and the revision marks it".to_string());
+            }
+            if listed {
+                return Ok(OneReplay::at_files(
+                    "the journal is missing, and the revision lists the zone as unmarked",
+                ));
             }
             return Ok(OneReplay::default());
         }
+        // A listed zone is read, not opened, so nothing is written or cut. Its journal stops the
+        // zone where it does not read, belongs to another zone, is damaged, or where the ledger or
+        // a head knows a transaction past its end or the ledger cannot say. Otherwise nothing
+        // places the files against the journal, and the zone serves them and takes no update
+        // (ADR-078). Review found a listed journal that the ledger knew to be short of answered
+        // updates served as the files.
         if listed {
-            return Err(
-                "the revision lists the journal as unmarked, so nothing says which \
-                 transactions its files hold"
-                    .to_string(),
-            );
+            let bytes = std::fs::read(&path)
+                .map_err(|error| format!("the journal cannot be read: {error}"))?;
+            let reading = zone::journal::read(&bytes)
+                .map_err(|error| format!("the header of the journal does not read: {error}"))?;
+            if reading.header.zone != *id {
+                return Err("the journal belongs to another zone".to_string());
+            }
+            let last = reading
+                .transactions
+                .last()
+                .map_or(reading.header.base, |(transaction, _)| transaction.sequence);
+            if let zone::journal::End::Damaged { .. } = reading.end {
+                return Err(format!("the journal is damaged after transaction {last}"));
+            }
+            if self.knows_past(reading.header.id.octets(), last) {
+                return Err(
+                    "the revision lists the zone as unmarked, and either its journal ends short of \
+                     a transaction that the ledger or this process knows, or the ledger cannot say \
+                     where the journal ends"
+                        .to_string(),
+                );
+            }
+            return Ok(OneReplay::at_files(
+                "the revision lists the zone as unmarked, so nothing says which transactions its \
+                 files hold",
+            ));
         }
         let (mut journal, reading) = match Journal::open(zones_dir, id) {
             Ok(opened) => opened,
@@ -1031,20 +1133,35 @@ impl ConfigManager {
                 return Err("the journal does not hold the marks of the revision".to_string());
             }
             Some(marks) => marks.base.sequence,
+            None if reading.transactions.is_empty() => reading.header.base,
             // History past the header that no revision marked was written onto these files only
-            // where the journal was made while this revision was served (ADR-076).
-            None if reading.transactions.is_empty()
-                || self.control.first_revision(journal_id).ok().flatten() == Some(revision) =>
-            {
-                reading.header.base
-            }
-            None => {
-                return Err(
-                    "the ledger does not say, or cannot say, that the journal was made while \
-                     this revision was served"
-                        .to_string(),
-                );
-            }
+            // where the journal was made while this revision was served (ADR-076). Otherwise
+            // nothing places the files against the journal, and the zone serves them (ADR-078).
+            None => match self.control.first_revision(journal_id) {
+                Ok(Some(first)) if first == revision => reading.header.base,
+                // The ledger or a head of this process knows a transaction past the end of the
+                // journal, which the files can lack, or the ledger cannot say.
+                Ok(_) if self.knows_past(journal_id, last) => {
+                    return Err(
+                        "the ledger cannot say where the journal ends, or the ledger or this \
+                         process knows a transaction past its end"
+                            .to_string(),
+                    );
+                }
+                Ok(_) => {
+                    return Ok(OneReplay::at_files(
+                        "the ledger does not say that the journal was made while this revision \
+                         was served, so nothing says which transactions its files hold",
+                    ));
+                }
+                Err(_) => {
+                    return Err(
+                        "the ledger cannot say whether the journal was made while this \
+                         revision was served"
+                            .to_string(),
+                    );
+                }
+            },
         };
         if self.knows_past(journal_id, last) {
             return Err(
@@ -1088,6 +1205,7 @@ impl ConfigManager {
             replayed,
             count,
             cut,
+            at_files: None,
         })
     }
 
@@ -1166,8 +1284,8 @@ impl ConfigManager {
         let failed = |error: &dyn std::fmt::Display| UpdateFailed::failed(error.to_string());
         let lost = || {
             UpdateFailed::failed(format!(
-                "the journal of zone {id} is lost or differs from what is known of it, and a \
-                 start makes it again"
+                "the journal of zone {id} is lost or differs from what is known of it, and the \
+                 zone takes no update until the journal is back as it was, or made again"
             ))
         };
         let record = self
@@ -1224,7 +1342,8 @@ impl ConfigManager {
         if journal.tail() != Tail::None {
             return Err(UpdateFailed::failed(format!(
                 "the journal of zone {id} ends in a frame that is short or damaged, and the zone \
-                 takes no update until the start cuts it or the journal is cut"
+                 takes no update until a start that replays the journal cuts the torn append, or \
+                 the journal is cut"
             )));
         }
         let journal_id = reading.header.id.octets();
@@ -1288,8 +1407,8 @@ impl ConfigManager {
         };
         if !holds {
             return Err(UpdateFailed::failed(format!(
-                "the zone {id} served does not hold every transaction of its journal, which the \
-                 replay at the start and in every generation settles"
+                "the zone {id} served does not hold every transaction of its journal, and takes no \
+                 update until a start replays the journal onto its files"
             )));
         }
         Ok(Bound::Journal(OpenJournal {
@@ -1364,8 +1483,14 @@ pub struct Replayed {
     pub replayed: Vec<(zone::ZoneId, usize)>,
     /// The zones whose journal the start cut: a torn append cut, or a header cut short moved aside.
     pub cut: Vec<zone::ZoneId>,
-    /// The zones that serve their files alone, with the reason.
-    pub alone: Vec<(zone::ZoneId, String)>,
+    /// The zones whose files are known to be behind their journal, with the reason. Each is stopped
+    /// ([`zone::Zone::with_stopped`]) and answers SERVFAIL until the process ends or a generation
+    /// deletes the zone.
+    pub stopped: Vec<(zone::ZoneId, String)>,
+    /// The zones that serve their files and take no update, with the reason: nothing places their
+    /// files against the journal. The files can lack an answered update in the cases that ADR-078
+    /// names.
+    pub at_files: Vec<(zone::ZoneId, String)>,
     /// The head of each replayed zone, which [`ConfigManager::settle_replayed`] sets once the
     /// snapshot is published.
     heads: Vec<(zone::ZoneId, Head)>,
@@ -1373,11 +1498,12 @@ pub struct Replayed {
 
 impl Replayed {
     /// Whether the start publishes the replayed snapshot: where the revision is not live yet, or
-    /// where [`Replayed::replayed`] names a zone, which the snapshot holds after its checks. The
-    /// reconcile of the start can publish the revision first, from its files alone, and the
-    /// replayed zones still have to replace them.
+    /// where [`Replayed::replayed`] names a zone, which the snapshot holds after its checks, or
+    /// where [`Replayed::stopped`] names a zone, which the snapshot holds stopped. The reconcile of
+    /// the start can publish the revision first, from its files alone, and the replayed and stopped
+    /// zones still have to replace them.
     fn needs_publish(&self, live: u64, revision: u64) -> bool {
-        live != revision || !self.replayed.is_empty()
+        live != revision || !self.replayed.is_empty() || !self.stopped.is_empty()
     }
 }
 
@@ -1389,6 +1515,19 @@ struct OneReplay {
     count: usize,
     /// What the start cut from the journal, where it cut something.
     cut: Option<&'static str>,
+    /// Why the zone serves its files and takes no update, where nothing places its files against
+    /// the journal (ADR-078).
+    at_files: Option<&'static str>,
+}
+
+impl OneReplay {
+    /// A zone that serves its files, for `reason`.
+    fn at_files(reason: &'static str) -> Self {
+        Self {
+            at_files: Some(reason),
+            ..Self::default()
+        }
+    }
 }
 
 /// An open journal with the random id of its header, which the ledger records beside the
@@ -2418,7 +2557,7 @@ mod tests {
         drop(manager);
         let (manager, live, replayed) = restarted(&dir);
         assert_eq!(replayed.replayed, [(example_test(), 2)]);
-        assert!(replayed.cut.is_empty() && replayed.alone.is_empty());
+        assert!(replayed.cut.is_empty() && replayed.stopped.is_empty());
         assert!(serves(&live, "a") && serves(&live, "b"));
         assert_eq!(
             manager
@@ -2442,14 +2581,14 @@ mod tests {
         let (manager, live, replayed) =
             restarted_with(&dir, |manager| generation(manager, "note", note(), 250));
         assert_eq!(replayed.replayed, [(example_test(), 1)]);
-        assert!(serves(&live, "a"), "the replayed zone, not the files alone");
+        assert!(serves(&live, "a"), "the replayed zone, not the files");
         manager
             .submit_update(command("u2", add("b", 2)), 300)
             .unwrap();
         assert!(serves(&live, "a") && serves(&live, "b"));
         drop(manager);
         let (_manager, live, replayed) = restarted(&dir);
-        assert!(replayed.alone.is_empty(), "{:?}", replayed.alone);
+        assert!(replayed.stopped.is_empty(), "{:?}", replayed.stopped);
         assert!(
             serves(&live, "a") && serves(&live, "b"),
             "and again after the next start"
@@ -2497,10 +2636,11 @@ mod tests {
         assert!(zone.holds().any(|record| record.name == b));
     }
 
-    /// A journal that the marks name and that is missing is lost, and a journal with history that
-    /// no revision marked, made before the running revision, is not replayed onto its files.
+    /// A journal that the marks name and that is missing is lost, and its zone is stopped. A
+    /// journal with history that no revision marked, made before the running revision, is not
+    /// replayed onto its files: the zone serves them (ADR-078), and takes no update.
     #[test]
-    fn a_lost_or_older_journal_leaves_the_zone_its_files() {
+    fn a_lost_or_older_journal_is_not_replayed() {
         let (dir, manager, _live) = serving();
         manager
             .submit_update(command("u1", add("a", 1)), 200)
@@ -2509,11 +2649,11 @@ mod tests {
         drop(manager);
         std::fs::remove_file(journal(&dir)).unwrap();
         let (_manager, _live, replayed) = restarted(&dir);
-        assert_eq!(replayed.alone.len(), 1);
+        assert_eq!(replayed.stopped.len(), 1);
         assert!(
-            replayed.alone[0].1.contains("missing"),
+            replayed.stopped[0].1.contains("missing"),
             "{}",
-            replayed.alone[0].1
+            replayed.stopped[0].1
         );
 
         // Made under revision 1, aside when revision 2 was made, back for the start.
@@ -2527,14 +2667,21 @@ mod tests {
         generation(&manager, "note", note(), 250);
         std::fs::rename(&aside, &path).unwrap();
         drop(manager);
-        let (_manager, live, replayed) = restarted(&dir);
-        assert_eq!(replayed.alone.len(), 1);
+        let (manager, live, replayed) = restarted(&dir);
+        assert!(replayed.stopped.is_empty(), "{:?}", replayed.stopped);
+        assert_eq!(replayed.at_files.len(), 1);
         assert!(
-            replayed.alone[0].1.contains("made while"),
+            replayed.at_files[0].1.contains("made while"),
             "{}",
-            replayed.alone[0].1
+            replayed.at_files[0].1
         );
         assert!(!serves(&live, "a"));
+        assert_eq!(stop_of(&live), Some(None));
+        assert!(
+            manager
+                .submit_update(command("u2", add("b", 2)), 300)
+                .is_err()
+        );
     }
 
     /// A header cut short in a zone that no revision marks or lists is a create that did not
@@ -2551,7 +2698,7 @@ mod tests {
         std::fs::write(&path, b"TADORUJ1").unwrap();
         let (manager, _live, replayed) = restarted(&dir);
         assert_eq!(replayed.cut, [example_test()]);
-        assert!(replayed.alone.is_empty(), "{:?}", replayed.alone);
+        assert!(replayed.stopped.is_empty(), "{:?}", replayed.stopped);
         assert!(!path.exists());
         assert_eq!(
             std::fs::read(directory.join("updates.jnl.torn")).unwrap(),
@@ -2646,7 +2793,7 @@ mod tests {
             .unwrap();
         drop(manager);
         let (manager, _live, replayed) = restarted(&dir);
-        assert!(replayed.alone.is_empty(), "{:?}", replayed.alone);
+        assert!(replayed.stopped.is_empty(), "{:?}", replayed.stopped);
         assert_eq!(replayed.replayed.len(), 2, "{:?}", replayed.replayed);
         manager
             .submit_update(command("e2", add("a", 1)), 300)
@@ -2662,7 +2809,7 @@ mod tests {
     }
 
     /// Where the replayed set is refused, the zones go in one at a time: the zone that breaks a
-    /// check serves its files alone, and a zone that has nothing to do with it keeps its replay.
+    /// check is stopped, and a zone that has nothing to do with it keeps its replay.
     #[test]
     fn a_refused_set_keeps_the_replay_of_an_unrelated_zone() {
         let (dir, manager, _live) = serving();
@@ -2697,11 +2844,11 @@ mod tests {
         drop(manager);
         let (manager, _live, replayed) = restarted(&dir);
         assert_eq!(replayed.replayed, [(other_test(), 1)]);
-        assert_eq!(replayed.alone.len(), 1);
-        assert_eq!(replayed.alone[0].0, example_test());
+        assert_eq!(replayed.stopped.len(), 1);
+        assert_eq!(replayed.stopped[0].0, example_test());
         assert!(
             manager.head(&example_test()).is_none(),
-            "no head for the zone at its files"
+            "no head for the stopped zone"
         );
         let again = update_in(
             OTHER,
@@ -2780,7 +2927,7 @@ mod tests {
     /// Where two zones each break a check, the pass one zone at a time runs again over the zones it
     /// refused. `example.test` needs the replay of `other.test`, which comes later in the order, so
     /// the first pass refuses it and the second keeps it. With two zones that break a check,
-    /// leaving one zone out cannot do it. Only `third.test` and `fourth.test` serve their files.
+    /// leaving one zone out cannot do it. Only `third.test` and `fourth.test` are stopped.
     #[test]
     fn a_zone_that_needs_a_later_zone_keeps_its_replay() {
         let (dir, manager, _live) = serving();
@@ -2810,10 +2957,15 @@ mod tests {
         let (manager, live, replayed) = restarted(&dir);
         let mut kept: Vec<_> = replayed.replayed.iter().map(|(id, _)| id.clone()).collect();
         kept.sort();
-        assert_eq!(kept, [example_test(), other_test()], "{:?}", replayed.alone);
-        let mut alone: Vec<_> = replayed.alone.iter().map(|(id, _)| id.as_str()).collect();
-        alone.sort_unstable();
-        assert_eq!(alone, ["fourth-test", "third-test"]);
+        assert_eq!(
+            kept,
+            [example_test(), other_test()],
+            "{:?}",
+            replayed.stopped
+        );
+        let mut stopped: Vec<_> = replayed.stopped.iter().map(|(id, _)| id.as_str()).collect();
+        stopped.sort_unstable();
+        assert_eq!(stopped, ["fourth-test", "third-test"]);
         assert!(serves(&live, "mx"));
         manager
             .submit_update(command("e2", add("a", 1)), 300)
@@ -2888,11 +3040,11 @@ mod tests {
         damaged[at] ^= 0x01;
         std::fs::write(&path, &damaged).unwrap();
         let (_manager, _live, replayed) = restarted(&dir);
-        assert_eq!(replayed.alone.len(), 1);
+        assert_eq!(replayed.stopped.len(), 1);
         assert!(
-            replayed.alone[0].1.contains("damaged"),
+            replayed.stopped[0].1.contains("damaged"),
             "{}",
-            replayed.alone[0].1
+            replayed.stopped[0].1
         );
         assert_eq!(std::fs::read(&path).unwrap(), damaged);
     }
@@ -2913,7 +3065,7 @@ mod tests {
         };
         drop(Journal::create(&zones_dir, &header).unwrap());
         let (manager, _live, replayed) = restarted(&dir);
-        assert!(replayed.alone.is_empty(), "{:?}", replayed.alone);
+        assert!(replayed.stopped.is_empty(), "{:?}", replayed.stopped);
         assert!(replayed.replayed.is_empty());
         manager
             .submit_update(command("u1", add("a", 1)), 300)
@@ -2962,9 +3114,14 @@ mod tests {
         let (manager, live, replayed) = restarted(&dir);
         let mut kept: Vec<_> = replayed.replayed.iter().map(|(id, _)| id.clone()).collect();
         kept.sort();
-        assert_eq!(kept, [example_test(), other_test()], "{:?}", replayed.alone);
-        assert_eq!(replayed.alone.len(), 1);
-        assert_eq!(replayed.alone[0].0.as_str(), "third-test");
+        assert_eq!(
+            kept,
+            [example_test(), other_test()],
+            "{:?}",
+            replayed.stopped
+        );
+        assert_eq!(replayed.stopped.len(), 1);
+        assert_eq!(replayed.stopped[0].0.as_str(), "third-test");
         assert!(serves(&live, "mx"));
         manager
             .submit_update(command("e4", add("a", 1)), 300)
@@ -2979,11 +3136,11 @@ mod tests {
             .unwrap();
     }
 
-    /// An update before the replay of the start sets a head. Where the replay then sends that
-    /// zone to its files, the head becomes unsettled, so the next update is refused rather than
-    /// written onto files that do not hold the update before it.
+    /// An update before the replay of the start sets a head. Where the replay then stops that zone,
+    /// the head becomes unsettled, so the next update is refused rather than written onto files
+    /// that do not hold the update before it.
     #[test]
-    fn a_zone_sent_to_its_files_loses_the_head_of_an_update_before_the_replay() {
+    fn a_stopped_zone_loses_the_head_of_an_update_before_the_replay() {
         let (dir, manager, _live) = serving();
         add_other(&manager);
         with_records(&manager, "mail IN A 192.0.2.25\n");
@@ -3018,8 +3175,8 @@ mod tests {
             })
             .unwrap();
         assert_eq!(replayed.replayed, [(example_test(), 2)]);
-        assert_eq!(replayed.alone.len(), 1);
-        assert_eq!(replayed.alone[0].0, other_test());
+        assert_eq!(replayed.stopped.len(), 1);
+        assert_eq!(replayed.stopped[0].0, other_test());
         let next = update_in(
             OTHER,
             &[0, 1, 0, 1, 0, 0, 1, 0x2c, 0, 4, 192, 0, 2, 26],
@@ -3107,9 +3264,9 @@ mod tests {
         forward_under_deleted_cuts(&manager, &["third"]);
         drop(manager);
         let (_manager, _live, replayed) = restarted(&dir);
-        assert_eq!(replayed.alone.len(), 1);
-        assert_eq!(replayed.alone[0].0.as_str(), "third-test");
-        let reason = &replayed.alone[0].1;
+        assert_eq!(replayed.stopped.len(), 1);
+        assert_eq!(replayed.stopped[0].0.as_str(), "third-test");
+        let reason = &replayed.stopped[0].1;
         assert!(reason.contains("across the files"), "{reason}");
         assert!(!reason.contains("alias"), "{reason}");
     }
@@ -3135,7 +3292,7 @@ mod tests {
         forward_under_deleted_cuts(&manager, &["third"]);
         drop(manager);
         let (manager, live, replayed) = restarted(&dir);
-        assert!(holds_name(&live, "k.fourth.test"), "{:?}", replayed.alone);
+        assert!(holds_name(&live, "k.fourth.test"), "{:?}", replayed.stopped);
         assert!(serves(&live, "mx"));
         let k2 = update_in(
             b"\x06fourth\x04test\x00",
@@ -3181,6 +3338,452 @@ mod tests {
         );
     }
 
+    /// Two updates, then one octet flipped inside the second frame, so the start finds the journal
+    /// damaged.
+    fn damaged_journal() -> tempfile::TempDir {
+        let (dir, manager, _live) = serving();
+        manager
+            .submit_update(command("u1", add("a", 1)), 200)
+            .unwrap();
+        manager
+            .submit_update(command("u2", add("b", 2)), 201)
+            .unwrap();
+        drop(manager);
+        let path = journal(&dir);
+        let mut damaged = std::fs::read(&path).unwrap();
+        let at = damaged.len() - 40;
+        damaged[at] ^= 0x01;
+        std::fs::write(&path, &damaged).unwrap();
+        dir
+    }
+
+    /// What the live snapshot says about `example.test`: `None` where it holds no such zone,
+    /// `Some(None)` where the zone answers, and `Some(Some(reason))` where the zone is stopped.
+    fn stop_of(live: &Live) -> Option<Option<String>> {
+        live.load()
+            .zones
+            .iter()
+            .find(|zone| zone.id() == &example_test())
+            .map(|zone| zone.stopped().map(str::to_owned))
+    }
+
+    /// A zone that the start stops keeps the stop, with its reason, through a later generation,
+    /// which reads the zone from its files. The stop goes with the zone once a generation deletes
+    /// it, so a zone made again answers in this process.
+    #[test]
+    fn a_stopped_zone_stays_stopped_through_a_generation() {
+        let dir = damaged_journal();
+        let (manager, live, replayed) = restarted(&dir);
+        assert_eq!(replayed.stopped.len(), 1);
+        let reason = stop_of(&live).flatten().expect("the zone is stopped");
+        assert!(reason.contains("damaged"), "{reason}");
+        generation(&manager, "note", note(), 300);
+        assert_eq!(stop_of(&live), Some(Some(reason)));
+        let files = |name: &str| std::path::PathBuf::from(format!("zones/example-test/{name}"));
+        generation(
+            &manager,
+            "delete",
+            Payload::Batch(vec![
+                Payload::DeleteFile {
+                    path: files("zone.toml"),
+                },
+                Payload::DeleteFile {
+                    path: files("records.zone"),
+                },
+            ]),
+            310,
+        );
+        assert_eq!(stop_of(&live), None);
+        generation(
+            &manager,
+            "again",
+            Payload::Batch(vec![
+                Payload::CreateFile {
+                    path: files("zone.toml"),
+                    content: ZONE_META.into(),
+                },
+                Payload::CreateFile {
+                    path: files("records.zone"),
+                    content: ZONE_RECORDS.into(),
+                },
+            ]),
+            320,
+        );
+        assert_eq!(stop_of(&live), Some(None));
+    }
+
+    /// A stop alone is published: where the reconcile of the start published the revision and no
+    /// zone replayed, the stopped zone still replaces the zone at its files.
+    #[test]
+    fn a_stop_alone_is_published() {
+        let dir = damaged_journal();
+        let (_manager, live, replayed) =
+            restarted_with(&dir, |manager| generation(manager, "note", note(), 250));
+        assert!(replayed.replayed.is_empty());
+        assert_eq!(replayed.stopped.len(), 1);
+        assert!(matches!(stop_of(&live), Some(Some(_))));
+    }
+
+    /// A stopped zone refuses an update with its own reason, even once its journal is gone, so
+    /// nothing is written onto files that can lack an answered update.
+    #[test]
+    fn a_stopped_zone_takes_no_update() {
+        let dir = damaged_journal();
+        let (manager, _live, replayed) = restarted(&dir);
+        assert_eq!(replayed.stopped.len(), 1);
+        std::fs::rename(journal(&dir), journal(&dir).with_extension("aside")).unwrap();
+        let refused = manager.submit_update(command("u3", add("c", 3)), 300);
+        assert!(
+            matches!(&refused, Err(UpdateFailed::Failed { reason }) if reason.contains("stopped")),
+            "{refused:?}"
+        );
+        assert!(!journal(&dir).exists());
+    }
+
+    /// An edit of the records after an update lists the zone as unmarked. The start then serves the
+    /// edited files, which a generation of the process before served, and does not stop it. Two
+    /// updates, so that the end of the journal is its last transaction and not its first.
+    #[test]
+    fn a_records_edit_after_an_update_leaves_the_zone_its_files() {
+        let (dir, manager, _live) = serving();
+        manager
+            .submit_update(command("u1", add("a", 1)), 200)
+            .unwrap();
+        manager
+            .submit_update(command("u2", add("b", 2)), 201)
+            .unwrap();
+        with_records(&manager, "host IN A 192.0.2.80\n");
+        drop(manager);
+        let (manager, live, replayed) = restarted(&dir);
+        assert!(replayed.stopped.is_empty(), "{:?}", replayed.stopped);
+        assert_eq!(replayed.at_files.len(), 1, "{:?}", replayed.at_files);
+        assert!(replayed.at_files[0].1.contains("unmarked"));
+        assert_eq!(stop_of(&live), Some(None));
+        assert!(serves(&live, "host"));
+        assert!(!serves(&live, "a"));
+        generation(&manager, "note", note(), 300);
+        assert_eq!(
+            stop_of(&live),
+            Some(None),
+            "a later generation does not stop it"
+        );
+    }
+
+    /// A journal with history whose first revision the ledger does not hold, and that no revision
+    /// marks, is not replayed: the zone serves its files and takes no update.
+    #[test]
+    fn a_journal_with_no_first_revision_leaves_the_zone_its_files() {
+        let (dir, manager, _live) = serving();
+        let header = Header {
+            zone: example_test(),
+            id: new_id(),
+            base: 0,
+            base_checksum: [0; 32],
+            cut: None,
+        };
+        Journal::create(&dir.path().join("state").join(crate::zones::DIR), &header).unwrap();
+        manager
+            .submit_update(command("u1", add("a", 1)), 200)
+            .unwrap();
+        drop(manager);
+        let (_manager, live, replayed) = restarted(&dir);
+        assert!(replayed.stopped.is_empty(), "{:?}", replayed.stopped);
+        assert_eq!(replayed.at_files.len(), 1, "{:?}", replayed.at_files);
+        assert!(replayed.at_files[0].1.contains("made while"));
+        assert_eq!(stop_of(&live), Some(None));
+        assert!(!serves(&live, "a"));
+    }
+
+    /// A listed journal that the ledger knows to be short of an answered update stops the zone: the
+    /// files can lack that update, whatever the listing says.
+    #[test]
+    fn a_listed_journal_short_of_the_ledger_stops_the_zone() {
+        let (dir, manager, _live) = serving();
+        manager
+            .submit_update(command("u1", add("a", 1)), 200)
+            .unwrap();
+        manager
+            .submit_update(command("u2", add("b", 2)), 201)
+            .unwrap();
+        with_records(&manager, "host IN A 192.0.2.80\n");
+        drop(manager);
+        let path = journal(&dir);
+        let mut bytes = std::fs::read(&path).unwrap();
+        bytes.truncate(bytes.len() - 5);
+        std::fs::write(&path, &bytes).unwrap();
+        let (_manager, live, replayed) = restarted(&dir);
+        assert!(replayed.at_files.is_empty(), "{:?}", replayed.at_files);
+        assert_eq!(replayed.stopped.len(), 1);
+        assert!(
+            replayed.stopped[0].1.contains("ends short"),
+            "{}",
+            replayed.stopped[0].1
+        );
+        assert!(matches!(stop_of(&live), Some(Some(_))));
+        assert_eq!(std::fs::read(&path).unwrap(), bytes, "nothing is cut");
+    }
+
+    /// A journal of `example.test` made by hand, with no row in the ledger.
+    fn hand_made_journal(dir: &tempfile::TempDir) {
+        let header = Header {
+            zone: example_test(),
+            id: new_id(),
+            base: 0,
+            base_checksum: [0; 32],
+            cut: None,
+        };
+        Journal::create(&dir.path().join("state").join(crate::zones::DIR), &header).unwrap();
+    }
+
+    /// An update before the replay onto a journal that held no transaction sets a head. Where the
+    /// replay then leaves the zone at its files, the head becomes unsettled, so the next update is
+    /// refused rather than written onto files that lack the update before it.
+    #[test]
+    fn a_zone_at_its_files_loses_the_head_of_an_update_before_the_replay() {
+        let (dir, manager, _live) = serving();
+        add_other(&manager);
+        let more = update_in(
+            OTHER,
+            &[0, 1, 0, 1, 0, 0, 1, 0x2c, 0, 4, 192, 0, 2, 26],
+            b"\x04more",
+        );
+        manager
+            .submit_update(command_other("o1", more), 200)
+            .unwrap();
+        drop(manager);
+        let (manager, _live, replayed) = restarted_with(&dir, |manager| {
+            generation(manager, "note", note(), 250);
+            hand_made_journal(&dir);
+            manager
+                .submit_update(command("u1", add("a", 1)), 260)
+                .unwrap();
+        });
+        assert_eq!(replayed.replayed, [(other_test(), 1)]);
+        assert_eq!(replayed.at_files.len(), 1, "{:?}", replayed.stopped);
+        assert!(replayed.at_files[0].1.contains("made while"));
+        let refused = manager.submit_update(command("u2", add("b", 2)), 300);
+        assert!(
+            matches!(
+                &refused,
+                Err(UpdateFailed::Failed { reason }) if reason.contains("did not settle")
+            ),
+            "{refused:?}"
+        );
+    }
+
+    /// A journal that the ledger does not place is still stopped where the ledger knows a
+    /// transaction past its end: the files are known to be behind it.
+    #[test]
+    fn an_unplaced_journal_short_of_the_ledger_stops_the_zone() {
+        let (dir, manager, _live) = serving();
+        hand_made_journal(&dir);
+        manager
+            .submit_update(command("u1", add("a", 1)), 200)
+            .unwrap();
+        manager
+            .submit_update(command("u2", add("b", 2)), 201)
+            .unwrap();
+        drop(manager);
+        let path = journal(&dir);
+        let mut bytes = std::fs::read(&path).unwrap();
+        bytes.truncate(bytes.len() - 5);
+        std::fs::write(&path, &bytes).unwrap();
+        let (_manager, _live, replayed) = restarted(&dir);
+        assert!(replayed.at_files.is_empty(), "{:?}", replayed.at_files);
+        assert_eq!(replayed.stopped.len(), 1);
+        assert!(
+            replayed.stopped[0].1.contains("past its end"),
+            "{}",
+            replayed.stopped[0].1
+        );
+    }
+
+    /// A ledger that cannot say whether an unmarked journal was made under the running revision
+    /// stops the zone.
+    #[test]
+    fn a_ledger_that_cannot_be_read_stops_an_unplaced_journal() {
+        let (dir, manager, _live) = serving();
+        hand_made_journal(&dir);
+        manager
+            .submit_update(command("u1", add("a", 1)), 200)
+            .unwrap();
+        drop(manager);
+        let (_manager, _live, replayed) = restarted_with(&dir, |manager| {
+            manager
+                .control
+                .lock_for_tests()
+                .execute(
+                    "ALTER TABLE journal_first_revision RENAME TO journal_first_revision_gone",
+                    [],
+                )
+                .unwrap();
+        });
+        assert!(replayed.at_files.is_empty(), "{:?}", replayed.at_files);
+        assert_eq!(replayed.stopped.len(), 1);
+        assert!(
+            replayed.stopped[0].1.contains("cannot say whether"),
+            "{}",
+            replayed.stopped[0].1
+        );
+    }
+
+    /// The journal of a listed zone is read and never cut: a torn tail stays, and the zone serves
+    /// its files. A listed journal of another zone stops the zone.
+    #[test]
+    fn a_listed_journal_is_not_cut_and_must_be_its_own() {
+        let (dir, manager, _live) = serving();
+        manager
+            .submit_update(command("u1", add("a", 1)), 200)
+            .unwrap();
+        with_records(&manager, "host IN A 192.0.2.80\n");
+        drop(manager);
+        let path = journal(&dir);
+        let mut torn = std::fs::read(&path).unwrap();
+        torn.extend_from_slice(&[0, 0, 1]);
+        std::fs::write(&path, &torn).unwrap();
+        let (manager, _live, replayed) = restarted(&dir);
+        assert!(replayed.stopped.is_empty(), "{:?}", replayed.stopped);
+        assert_eq!(replayed.at_files.len(), 1);
+        assert!(replayed.at_files[0].1.contains("unmarked"));
+        assert!(replayed.cut.is_empty());
+        assert_eq!(std::fs::read(&path).unwrap(), torn, "nothing is cut");
+        drop(manager);
+
+        let elsewhere = tempfile::tempdir().unwrap();
+        let header = Header {
+            zone: other_test(),
+            id: new_id(),
+            base: 0,
+            base_checksum: [0; 32],
+            cut: None,
+        };
+        Journal::create(elsewhere.path(), &header).unwrap();
+        let other = elsewhere.path().join("other-test").join(FILE);
+        std::fs::copy(&other, &path).unwrap();
+        let (_manager, _live, replayed) = restarted(&dir);
+        assert_eq!(replayed.stopped.len(), 1, "{:?}", replayed.at_files);
+        assert!(
+            replayed.stopped[0].1.contains("another zone"),
+            "{}",
+            replayed.stopped[0].1
+        );
+    }
+
+    /// A witness past the end of a journal stops its zone, on the listed path and on the path of
+    /// the ledger alike. The witness is a head of this process, the ledger where it knows a
+    /// sequence past the end, or a ledger that cannot be read. Five cases. A listed journal with a
+    /// head past its end. A listed journal whose ledger cannot be read. A journal that the ledger
+    /// does not place, with a ledger that cannot be read. That journal with a head past its end. A
+    /// journal placed under another revision and cut short of what the ledger knows. The reason
+    /// names "unmarked" on the listed path alone, so each case holds the path too.
+    #[test]
+    fn a_witness_past_the_end_stops_a_journal_at_its_files() {
+        let place_of = |dir: &tempfile::TempDir, sequence: u64| {
+            let (_, reading) = Journal::open(
+                &dir.path().join("state").join(crate::zones::DIR),
+                &example_test(),
+            )
+            .unwrap();
+            JournalPlace {
+                journal: reading.header.id.octets(),
+                sequence,
+            }
+        };
+        let stopped_for = |replayed: &Replayed, words: &str| {
+            assert!(replayed.at_files.is_empty(), "{:?}", replayed.at_files);
+            assert_eq!(replayed.stopped.len(), 1);
+            assert!(
+                replayed.stopped[0].1.contains(words),
+                "{}",
+                replayed.stopped[0].1
+            );
+        };
+
+        // Listed, with a head past the end.
+        let (dir, manager, _live) = serving();
+        manager
+            .submit_update(command("u1", add("a", 1)), 200)
+            .unwrap();
+        with_records(&manager, "host IN A 192.0.2.80\n");
+        drop(manager);
+        let known = place_of(&dir, 5);
+        let (manager, _live, replayed) = restarted_with(&dir, |manager| {
+            manager.set_head(&example_test(), Head::Unsettled { known });
+        });
+        stopped_for(&replayed, "ends short");
+        assert!(replayed.stopped[0].1.contains("unmarked"));
+        drop(manager);
+
+        // Listed, with a ledger that cannot be read.
+        let (_manager, _live, replayed) = restarted_with(&dir, |manager| {
+            manager
+                .control
+                .lock_for_tests()
+                .execute(
+                    "ALTER TABLE journal_highest RENAME TO journal_highest_gone",
+                    [],
+                )
+                .unwrap();
+        });
+        stopped_for(&replayed, "cannot say where the journal ends");
+        assert!(replayed.stopped[0].1.contains("unmarked"));
+
+        // Not placed by the ledger, and the ledger cannot say where the journal ends.
+        let (dir, manager, _live) = serving();
+        hand_made_journal(&dir);
+        manager
+            .submit_update(command("u1", add("a", 1)), 200)
+            .unwrap();
+        drop(manager);
+        let (_manager, _live, replayed) = restarted_with(&dir, |manager| {
+            manager
+                .control
+                .lock_for_tests()
+                .execute(
+                    "ALTER TABLE journal_highest RENAME TO journal_highest_gone",
+                    [],
+                )
+                .unwrap();
+        });
+        stopped_for(&replayed, "cannot say where the journal ends");
+        assert!(!replayed.stopped[0].1.contains("unmarked"));
+
+        // Not placed by the ledger, with a head past the end.
+        let (dir, manager, _live) = serving();
+        hand_made_journal(&dir);
+        manager
+            .submit_update(command("u1", add("a", 1)), 200)
+            .unwrap();
+        drop(manager);
+        let known = place_of(&dir, 5);
+        let (_manager, _live, replayed) = restarted_with(&dir, |manager| {
+            manager.set_head(&example_test(), Head::Unsettled { known });
+        });
+        stopped_for(&replayed, "past its end");
+        assert!(!replayed.stopped[0].1.contains("unmarked"));
+
+        // Placed under another revision, and short of what the ledger knows.
+        let (dir, manager, _live) = serving();
+        manager
+            .submit_update(command("u1", add("a", 1)), 200)
+            .unwrap();
+        manager
+            .submit_update(command("u2", add("b", 2)), 201)
+            .unwrap();
+        let path = journal(&dir);
+        let aside = path.with_extension("aside");
+        std::fs::rename(&path, &aside).unwrap();
+        generation(&manager, "note", note(), 250);
+        std::fs::rename(&aside, &path).unwrap();
+        drop(manager);
+        let mut bytes = std::fs::read(&path).unwrap();
+        bytes.truncate(bytes.len() - 5);
+        std::fs::write(&path, &bytes).unwrap();
+        let (_manager, _live, replayed) = restarted(&dir);
+        stopped_for(&replayed, "past its end");
+        assert!(!replayed.stopped[0].1.contains("unmarked"));
+    }
+
     /// A damaged frame that the ledger does not know is reported as damage, and the journal stays
     /// as it was.
     #[test]
@@ -3202,18 +3805,18 @@ mod tests {
         damaged[at] ^= 0x01;
         std::fs::write(&path, &damaged).unwrap();
         let (_manager, _live, replayed) = restarted(&dir);
-        assert_eq!(replayed.alone.len(), 1);
+        assert_eq!(replayed.stopped.len(), 1);
         assert!(
-            replayed.alone[0].1.contains("damaged"),
+            replayed.stopped[0].1.contains("damaged"),
             "{}",
-            replayed.alone[0].1
+            replayed.stopped[0].1
         );
         assert_eq!(std::fs::read(&path).unwrap(), damaged);
     }
 
-    /// A header cut short is moved aside only where nothing marks the journal. A marked journal
-    /// cut short stays, and its zone serves its files alone. A generation made before the replay,
-    /// as the reconcile makes one, does not list it either.
+    /// A header cut short is moved aside only where the revision neither marks nor lists the
+    /// journal. A marked journal cut short stays, and its zone is stopped. A generation made before
+    /// the replay, as the reconcile makes one, does not list it either.
     #[test]
     fn a_header_cut_short_is_moved_aside_only_where_nothing_marks_it() {
         let (dir, manager, _live) = serving();
@@ -3226,7 +3829,7 @@ mod tests {
         std::fs::write(&path, b"TADORUJ1").unwrap();
         let (_manager, _live, replayed) = restarted(&dir);
         assert!(path.exists(), "a marked journal stays");
-        assert_eq!(replayed.alone.len(), 1);
+        assert_eq!(replayed.stopped.len(), 1);
 
         let (dir, manager, _live) = serving();
         drop(manager);
@@ -3235,7 +3838,7 @@ mod tests {
         std::fs::write(&path, b"TADORUJ1").unwrap();
         let (manager, _live, replayed) =
             restarted_with(&dir, |manager| generation(manager, "note", note(), 250));
-        assert_eq!(replayed.cut, [example_test()], "{:?}", replayed.alone);
+        assert_eq!(replayed.cut, [example_test()], "{:?}", replayed.stopped);
         assert!(!path.exists());
         assert!(path.with_extension("jnl.torn").exists(), "moved aside");
         manager
@@ -3243,11 +3846,11 @@ mod tests {
             .unwrap();
     }
 
-    /// A journal behind a link to nothing is not taken as no journal: the zone serves its files
-    /// alone until the target comes back.
+    /// A journal behind a link to nothing is not taken as no journal: the zone is stopped for the
+    /// rest of the process, and the next start reads the journal again.
     #[cfg(unix)]
     #[test]
-    fn a_journal_behind_a_link_to_nothing_leaves_the_zone_its_files() {
+    fn a_journal_behind_a_link_to_nothing_stops_the_zone() {
         let (dir, manager, _live) = serving();
         manager
             .submit_update(command("u1", add("a", 1)), 200)
@@ -3258,11 +3861,11 @@ mod tests {
         std::fs::rename(&zone_dir, &moved).unwrap();
         std::os::unix::fs::symlink(dir.path().join("nowhere"), &zone_dir).unwrap();
         let (_manager, live, replayed) = restarted(&dir);
-        assert_eq!(replayed.alone.len(), 1);
+        assert_eq!(replayed.stopped.len(), 1);
         assert!(
-            replayed.alone[0].1.contains("link"),
+            replayed.stopped[0].1.contains("link"),
             "{}",
-            replayed.alone[0].1
+            replayed.stopped[0].1
         );
         assert!(!serves(&live, "a"));
     }
@@ -3270,7 +3873,7 @@ mod tests {
     /// The same where the zones directory itself is a link to nothing.
     #[cfg(unix)]
     #[test]
-    fn a_zones_directory_behind_a_link_to_nothing_leaves_the_zone_its_files() {
+    fn a_zones_directory_behind_a_link_to_nothing_stops_the_zone() {
         let (dir, manager, _live) = serving();
         manager
             .submit_update(command("u1", add("a", 1)), 200)
@@ -3280,11 +3883,11 @@ mod tests {
         std::fs::rename(&zones_dir, zones_dir.with_extension("moved")).unwrap();
         std::os::unix::fs::symlink(dir.path().join("nowhere"), &zones_dir).unwrap();
         let (_manager, live, replayed) = restarted(&dir);
-        assert_eq!(replayed.alone.len(), 1);
+        assert_eq!(replayed.stopped.len(), 1);
         assert!(
-            replayed.alone[0].1.contains("link"),
+            replayed.stopped[0].1.contains("link"),
             "{}",
-            replayed.alone[0].1
+            replayed.stopped[0].1
         );
         assert!(!serves(&live, "a"));
     }
@@ -3329,8 +3932,8 @@ mod tests {
             .unwrap();
     }
 
-    /// A whole transaction that does not replay leaves the zone its files, and the journal, its
-    /// torn tail included, as it was.
+    /// A whole transaction that does not replay stops the zone, and leaves the journal, its torn
+    /// tail included, as it was.
     #[test]
     fn a_transaction_that_does_not_replay_leaves_the_journal_as_it_was() {
         let (dir, manager, _live) = serving();
@@ -3353,20 +3956,20 @@ mod tests {
         std::fs::write(&path, &torn).unwrap();
         let (_manager, live, replayed) = restarted(&dir);
         assert!(replayed.replayed.is_empty() && replayed.cut.is_empty());
-        assert_eq!(replayed.alone.len(), 1);
+        assert_eq!(replayed.stopped.len(), 1);
         assert!(
-            replayed.alone[0].1.contains("serial"),
+            replayed.stopped[0].1.contains("serial"),
             "{}",
-            replayed.alone[0].1
+            replayed.stopped[0].1
         );
         assert!(!serves(&live, "a"));
         assert_eq!(std::fs::read(&path).unwrap(), torn, "the journal as it was");
     }
 
-    /// Replayed zones that break a check across the files serve their files alone: an update that
-    /// removed a cut before a `[[forward]]` under it was added.
+    /// Replayed zones that break a check across the files are stopped: an update that removed a cut
+    /// before a `[[forward]]` under it was added.
     #[test]
-    fn a_replay_that_breaks_a_check_across_files_leaves_the_zone_its_files() {
+    fn a_replay_that_breaks_a_check_across_files_stops_the_zone() {
         let (dir, manager, _live) = serving();
         let delegated =
             format!("{ZONE_RECORDS}iot IN NS ns.iot.example.test.\nns.iot IN A 192.0.2.53\n");
@@ -3390,11 +3993,11 @@ mod tests {
         drop(manager);
         let (_manager, _live, replayed) = restarted(&dir);
         assert!(replayed.replayed.is_empty());
-        assert_eq!(replayed.alone.len(), 1);
+        assert_eq!(replayed.stopped.len(), 1);
         assert!(
-            replayed.alone[0].1.contains("across the files"),
+            replayed.stopped[0].1.contains("across the files"),
             "{}",
-            replayed.alone[0].1
+            replayed.stopped[0].1
         );
     }
 
@@ -3426,10 +4029,10 @@ mod tests {
             .unwrap();
     }
 
-    /// A zone whose journal cannot be replayed serves its files alone, with the reason: a journal
-    /// short of a transaction that the ledger knows, and a journal damaged in a whole frame.
+    /// A zone whose journal cannot be replayed is stopped, with the reason: a journal short of a
+    /// transaction that the ledger knows, and a journal damaged in a whole frame.
     #[test]
-    fn a_journal_that_cannot_be_replayed_leaves_the_zone_its_files() {
+    fn a_journal_that_cannot_be_replayed_stops_the_zone() {
         type Damage = fn(&[u8]) -> Vec<u8>;
         let cases: [(&str, Damage); 2] = [
             ("short of the ledger", |whole| {
@@ -3455,9 +4058,9 @@ mod tests {
             std::fs::write(&path, damage(&whole)).unwrap();
             let (_manager, live, replayed) = restarted(&dir);
             assert!(replayed.replayed.is_empty(), "{what}");
-            assert_eq!(replayed.alone.len(), 1, "{what}");
-            assert_eq!(replayed.alone[0].0, example_test(), "{what}");
-            let reason = &replayed.alone[0].1;
+            assert_eq!(replayed.stopped.len(), 1, "{what}");
+            assert_eq!(replayed.stopped[0].0, example_test(), "{what}");
+            let reason = &replayed.stopped[0].1;
             let named = if what == "damaged" {
                 "damaged"
             } else {
@@ -3466,16 +4069,17 @@ mod tests {
             assert!(reason.contains(named), "{what}: {reason}");
             assert!(
                 !serves(&live, "a") && !serves(&live, "b"),
-                "{what}: the files alone"
+                "{what}: the published zone holds neither record"
             );
         }
     }
 
-    /// A journal that does not hold the marks of the revision, and a journal that the revision
-    /// lists as unmarked, leave the zone its files, and so does a listed journal once it is
-    /// missing.
+    /// A journal that does not hold the marks of the revision stops its zone. Where the revision
+    /// lists the zone as unmarked, the zone serves its files (ADR-078), and so it does once the
+    /// journal is missing. A listed journal that is damaged, or whose header is cut short, stops
+    /// the zone and stays as it is.
     #[test]
-    fn a_journal_against_its_marks_leaves_the_zone_its_files() {
+    fn a_journal_against_its_marks_or_listed_is_not_replayed() {
         // Marked at the next generation, then replaced by another journal of the same zone.
         let (dir, manager, _live) = serving();
         manager
@@ -3494,11 +4098,11 @@ mod tests {
         };
         Journal::create(&dir.path().join("state").join(crate::zones::DIR), &header).unwrap();
         let (_manager, live, replayed) = restarted(&dir);
-        assert_eq!(replayed.alone.len(), 1);
+        assert_eq!(replayed.stopped.len(), 1);
         assert!(
-            replayed.alone[0].1.contains("marks"),
+            replayed.stopped[0].1.contains("marks"),
             "{}",
-            replayed.alone[0].1
+            replayed.stopped[0].1
         );
         assert!(!serves(&live, "a"));
 
@@ -3517,33 +4121,61 @@ mod tests {
             .unwrap();
         generation(&manager, "note", note(), 250);
         drop(manager);
+        let listed = std::fs::read(journal(&dir)).unwrap();
         let (manager, live, replayed) = restarted(&dir);
-        assert_eq!(replayed.alone.len(), 1);
+        assert!(replayed.stopped.is_empty(), "{:?}", replayed.stopped);
+        assert_eq!(replayed.at_files.len(), 1);
         assert!(
-            replayed.alone[0].1.contains("unmarked"),
+            replayed.at_files[0].1.contains("unmarked"),
             "{}",
-            replayed.alone[0].1
+            replayed.at_files[0].1
         );
         assert!(!serves(&live, "a"));
+        assert_eq!(stop_of(&live), Some(None));
         drop(manager);
 
-        // Listed as unmarked, and then missing: a lost journal, as the binding reads it.
-        std::fs::remove_file(journal(&dir)).unwrap();
-        let (_manager, _live, replayed) = restarted(&dir);
-        assert_eq!(replayed.alone.len(), 1);
+        // Listed and damaged: the damage stops the zone.
+        let mut damaged = listed.clone();
+        let at = damaged.len() - 40;
+        damaged[at] ^= 0x01;
+        std::fs::write(journal(&dir), &damaged).unwrap();
+        let (manager, _live, replayed) = restarted(&dir);
+        assert_eq!(replayed.stopped.len(), 1);
         assert!(
-            replayed.alone[0].1.contains("missing"),
+            replayed.stopped[0].1.contains("damaged"),
             "{}",
-            replayed.alone[0].1
+            replayed.stopped[0].1
         );
+        assert_eq!(std::fs::read(journal(&dir)).unwrap(), damaged);
+        drop(manager);
+
+        // Listed, with a header cut short: the journal stays, and the zone is stopped.
+        std::fs::write(journal(&dir), b"TADORUJ1").unwrap();
+        let (manager, _live, replayed) = restarted(&dir);
+        assert_eq!(replayed.stopped.len(), 1, "{:?}", replayed.at_files);
+        assert!(replayed.cut.is_empty());
+        assert_eq!(std::fs::read(journal(&dir)).unwrap(), b"TADORUJ1");
+        drop(manager);
+
+        // Listed as unmarked, and then missing: the zone serves its files.
+        std::fs::remove_file(journal(&dir)).unwrap();
+        let (_manager, live, replayed) = restarted(&dir);
+        assert!(replayed.stopped.is_empty(), "{:?}", replayed.stopped);
+        assert_eq!(replayed.at_files.len(), 1);
+        assert!(
+            replayed.at_files[0].1.contains("missing"),
+            "{}",
+            replayed.at_files[0].1
+        );
+        assert_eq!(stop_of(&live), Some(None));
     }
 
-    /// A head of this process is a witness of where the journal ends, as the ledger is: a head
-    /// past the end of the journal sends the zone to its files. The zone takes no head from the
-    /// replay, so its head is never moved back, and a head `At` becomes `Unsettled` at its place,
-    /// so the next update is refused.
+    /// A head of this process is a witness of where the journal ends, as the ledger is: a head past
+    /// the end of the journal stops the zone. The zone takes no head from the replay, so its head
+    /// is never moved back, and a head `At` becomes `Unsettled` at its place, so the next update is
+    /// refused.
     #[test]
-    fn a_head_past_the_end_of_the_journal_leaves_the_zone_its_files() {
+    fn a_head_past_the_end_of_the_journal_stops_the_zone() {
         let (dir, manager, _live) = serving();
         manager
             .submit_update(command("u1", add("a", 1)), 200)
@@ -3569,11 +4201,11 @@ mod tests {
         for head in heads {
             let (manager, live, replayed) =
                 restarted_with(&dir, |manager| manager.set_head(&example_test(), head));
-            assert_eq!(replayed.alone.len(), 1, "{head:?}");
+            assert_eq!(replayed.stopped.len(), 1, "{head:?}");
             assert!(
-                replayed.alone[0].1.contains("past its end"),
+                replayed.stopped[0].1.contains("past its end"),
                 "{}",
-                replayed.alone[0].1
+                replayed.stopped[0].1
             );
             assert!(!serves(&live, "a"));
             assert!(

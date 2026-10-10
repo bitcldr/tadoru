@@ -800,10 +800,11 @@ fn start(args: &Args) -> Result<(), Box<dyn std::error::Error>> {
     // The journal of each zone, replayed onto the zone of the generation, and the result published:
     // an update is answered once its transaction is in the journal, so a zone served without it
     // loses that update at every restart (`09-authoritative-zones/05-dynamic-updates.md`). A zone
-    // whose journal cannot be replayed serves its files alone, and the replay logs why. The publish
-    // runs where the revision is not live yet, or where a zone was replayed: the reconcile above
-    // can have published the revision from its files alone. The heads of the replayed zones are set
-    // after it.
+    // whose files are known to be behind its journal is stopped and answers SERVFAIL, and a zone
+    // that nothing places against its journal serves its files and takes no update. The replay logs
+    // why. The publish runs where the revision is not live yet, or where a zone was replayed or
+    // stopped: the reconcile above can have published the revision from its files alone. The heads
+    // of the replayed zones are set after it.
     let replayed = manager.replay_and_publish(held, |snapshot| {
         // The snapshot read above rather than a second read of the same revision. Validating a
         // revision compiles every group's pattern rules, so a second read paid for that twice at

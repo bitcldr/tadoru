@@ -1004,6 +1004,11 @@ impl Policy {
             .zones
             .covering_in(name, zone::Origin::Operator)
         {
+            // A stopped zone answers SERVFAIL, and its files can lack a record an update added.
+            // What it holds is not known, and refusing is the safe answer.
+            if zone.stopped().is_some() {
+                return LeadsTo::Inside;
+            }
             return match zone.look_up(name, qtype) {
                 zone::Found::Referral(_) => self.forwarded(name).unwrap_or(LeadsTo::Outside),
                 found => read(zone, found),
@@ -1112,7 +1117,9 @@ impl Policy {
                     else {
                         break;
                     };
-                    if holder.cut_at(name).is_some() {
+                    // A stopped zone answers the question itself, with SERVFAIL: its files can lack
+                    // the cut that its journal holds.
+                    if holder.stopped().is_some() || holder.cut_at(name).is_some() {
                         return Route::Zone(holder);
                     }
                     above = holder.apex().parent();
@@ -1550,10 +1557,13 @@ fn background_places(settings: &Settings) -> usize {
 }
 
 /// The ANAME owners of `zones` that this server answers for, each with the zone that holds it. An
-/// owner that a deeper zone covers is left out, because that zone answers its name.
+/// owner that a deeper zone covers is left out, because that zone answers its name, and so is an
+/// owner of a stopped zone, which answers SERVFAIL.
 fn aname_owners_of(zones: &zone::Zones) -> Vec<(zone::ZoneId, zone::AnameOwner)> {
     zones
         .iter()
+        // A stopped zone answers no query, so its owners are not flattened.
+        .filter(|zone| zone.stopped().is_none())
         .flat_map(|zone| {
             zone.anames()
                 .into_iter()
@@ -3377,6 +3387,19 @@ impl DnsService {
         // bounded anyway, because a query path with an unbounded walk in it is one bad
         // validation away from a hang.
         for _ in 0..=zone::MAX_CHAIN {
+            // A zone that the start stopped answers nothing: its files can lack an update that was
+            // answered, or hold a record that an update took away
+            // (`09-authoritative-zones/05-dynamic-updates.md`). An alias into it ends the same way.
+            // The aliases that led here are true, as the arm of an ANAME owner keeps them.
+            if holder.stopped().is_some() {
+                return match answer.is_empty() {
+                    true => Answer::code(Rcode::SERVFAIL),
+                    false => Answer {
+                        rcode: Rcode::SERVFAIL,
+                        ..Answer::authoritative(answer)
+                    },
+                };
+            }
             // The arms that answer return. The arms of an alias give the name to look up next.
             let target = match holder.look_up(&name, question.qtype) {
                 zone::Found::Data(records) => {
@@ -10169,6 +10192,130 @@ mod tests {
             .map(|record| format!("{} {}", record.name, record.rdata))
             .collect();
         assert_eq!(additionals, ["ns.example.test. 192.168.1.1"]);
+    }
+
+    /// A zone that the start stopped answers SERVFAIL for every name in it, and so does an alias
+    /// from another zone into it. The zone beside it still answers.
+    #[tokio::test]
+    async fn a_stopped_zone_answers_servfail() {
+        let example = "$TTL 300\n\
+                       @   IN SOA ns.example.test. admin.example.test. ( 1 3600 600 604800 300 )\n\
+                       @   IN NS  ns.example.test.\n\
+                       ns  IN A   192.168.1.1\n\
+                       www IN CNAME host.other.test.\n";
+        let other = "$TTL 300\n\
+                     @      IN SOA ns.other.test. admin.other.test. ( 1 3600 600 604800 300 )\n\
+                     @      IN NS  ns.other.test.\n\
+                     ns     IN A   192.168.1.2\n\
+                     host   IN A   192.168.1.3\n\
+                     sub    IN NS  ns.sub.other.test.\n\
+                     ns.sub IN A   192.168.1.4\n";
+        let zones = zones_from(&[
+            ("example-test", "example.test.", example),
+            ("other-test", "other.test.", other),
+        ]);
+        let other_id = zone::ZoneId::new("other-test").expect("an id this test wrote");
+        let stopped = Arc::new(zones.with_stopped(&[(other_id, Arc::from("damaged"))]));
+        let service = serving(stopped, Vec::new());
+
+        // Data, no data, no name and a referral alike.
+        for (name, qtype) in [
+            ("host.other.test", RecordType::A),
+            ("host.other.test", RecordType::AAAA),
+            ("missing.other.test", RecordType::A),
+            ("deep.sub.other.test", RecordType::A),
+        ] {
+            let query = query_for(&wire_of(name), qtype);
+            let message = answer_from(&service, &query).await;
+            assert_eq!(message.rcode(), Rcode::SERVFAIL, "{name} {qtype}");
+            assert!(message.answers.is_empty(), "{name} {qtype}");
+        }
+        // The alias that led into the zone stays in the answer.
+        let alias = query_for(b"\x03www\x07example\x04test\x00", RecordType::A);
+        let message = answer_from(&service, &alias).await;
+        assert_eq!(message.rcode(), Rcode::SERVFAIL);
+        assert_eq!(message.answers.len(), 1);
+        let beside = query_for(b"\x02ns\x07example\x04test\x00", RecordType::A);
+        let answered = answer_from(&service, &beside).await;
+        assert_eq!(answered.rcode(), Rcode::NOERROR);
+        assert_eq!(answered.answers.len(), 1);
+    }
+
+    /// The owners of a stopped zone are not flattened: the zone answers no query.
+    #[test]
+    fn a_stopped_zone_has_no_owners_to_flatten() {
+        let text = "$TTL 300\n\
+                    @  IN SOA ns.example.test. admin.example.test. ( 1 3600 600 604800 300 )\n\
+                    @  IN NS  ns.example.test.\n\
+                    ns IN A   192.0.2.53\n\
+                    lb IN ANAME router.example.org.\n";
+        let zones = zones_from(&[("example-test", "example.test.", text)]);
+        assert_eq!(aname_owners_of(&zones).len(), 1);
+        let id = zone::ZoneId::new("example-test").expect("an id this test wrote");
+        let stopped = zones.with_stopped(&[(id, Arc::from("damaged"))]);
+        assert!(aname_owners_of(&stopped).is_empty());
+    }
+
+    /// A DS question at the apex of a zone whose parent is stopped goes to the parent, which
+    /// answers SERVFAIL, whether or not the files of the parent hold the cut: its journal can.
+    #[tokio::test]
+    async fn a_ds_question_under_a_stopped_parent_answers_servfail() {
+        let parent = "$TTL 300\n\
+                      @  IN SOA ns.example.test. admin.example.test. ( 1 3600 600 604800 300 )\n\
+                      @  IN NS  ns.example.test.\n\
+                      ns IN A   192.168.1.1\n";
+        let child = "$TTL 300\n\
+                     @  IN SOA ns admin ( 1 3600 600 604800 300 )\n\
+                     @  IN NS  ns.lab.example.test.\n\
+                     ns IN A   192.168.1.5\n";
+        let zones = zones_from(&[
+            ("example-test", "example.test.", parent),
+            ("lab-example-test", "lab.example.test.", child),
+        ]);
+        let ds = query_for(&wire_of("lab.example.test"), RecordType::DS);
+        let answering = serving(Arc::clone(&zones), Vec::new());
+        assert_eq!(answer_from(&answering, &ds).await.rcode(), Rcode::NOERROR);
+        let parent_id = zone::ZoneId::new("example-test").expect("an id this test wrote");
+        let stopped = Arc::new(zones.with_stopped(&[(parent_id, Arc::from("damaged"))]));
+        let service = serving(stopped, Vec::new());
+        assert_eq!(answer_from(&service, &ds).await.rcode(), Rcode::SERVFAIL);
+    }
+
+    /// An upstream alias into a stopped zone is refused where the check of rebinding is on: the
+    /// files of the zone can lack the record an update added, so what the name leads to is not
+    /// known.
+    #[tokio::test]
+    async fn an_alias_into_a_stopped_zone_is_refused() {
+        let text = "$TTL 300\n\
+                    @  IN SOA ns.example.test. admin.example.test. ( 1 3600 600 604800 300 )\n\
+                    @  IN NS  ns.example.test.\n\
+                    ns IN A   192.0.2.53\n";
+        let zones = zones_from(&[("example-test", "example.test.", text)]);
+        let id = zone::ZoneId::new("example-test").expect("an id this test wrote");
+        for (stopped, rcode) in [(false, Rcode::NOERROR), (true, Rcode::SERVFAIL)] {
+            let zones = match stopped {
+                true => Arc::new(zones.with_stopped(&[(id.clone(), Arc::from("damaged"))])),
+                false => Arc::clone(&zones),
+            };
+            let (upstream, _) =
+                answering_upstream(vec![alias("www.example.com", "new.example.test")]).await;
+            let service = service();
+            service.reload(
+                1,
+                Settings {
+                    forwarding: Forwarding::to(vec![upstream]),
+                    zones,
+                    rebinding: tadoru_core::Rebinding::default(),
+                    ..settings()
+                },
+            );
+            let message = answer_from(
+                &service,
+                &query_for(&wire_of("www.example.com"), RecordType::A),
+            )
+            .await;
+            assert_eq!(message.rcode(), rcode, "stopped: {stopped}");
+        }
     }
 
     /// An ANY answer at an apex that is its own server holds the address set already, so the
