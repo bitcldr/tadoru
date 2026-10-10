@@ -591,7 +591,7 @@ impl ControlStore {
                 Some(holder) if holder == id.as_str() => continue,
                 Some(holder) => {
                     return Err(StoreError::PlaceHeld {
-                        journal: journal.iter().map(|octet| format!("{octet:02x}")).collect(),
+                        journal: hex(&journal),
                         sequence,
                         holder,
                     });
@@ -733,6 +733,105 @@ impl ControlStore {
             .map_err(|error| StoreError::failed("reading the zones of a command", &error))
     }
 
+    /// Record a journal of the command applier, not yet in place. The row holds its zone and the
+    /// base and checksum of its header. The first revision is the revision served (ADR-076). A
+    /// journal that this records has both rows, because they land in one transaction. An id that
+    /// `journals` holds is refused, because an id names one journal. A revision of 0 or past
+    /// `i64::MAX` is refused too.
+    ///
+    /// ADR-079 records a journal after its new file is written and before the move into place.
+    /// The caller records it in place after the move, with `record_in_place`.
+    pub fn record_journal(
+        &self,
+        journal: [u8; 16],
+        zone: &str,
+        base: u64,
+        base_checksum: [u8; 32],
+        first_revision: u64,
+    ) -> Result<(), StoreError> {
+        let revision = i64::try_from(first_revision)
+            .ok()
+            .filter(|revision| *revision >= 1)
+            .ok_or_else(|| {
+                StoreError::refused(&"a first revision of 0 or past the range of the ledger")
+            })?;
+        let mut connection = self.lock();
+        let transaction = connection
+            .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)
+            .map_err(|error| StoreError::failed("beginning a transaction", &error))?;
+        insert_journal(&transaction, journal, zone, base, base_checksum, false)?;
+        transaction
+            .execute(
+                "INSERT INTO journal_first_revision (journal, revision) VALUES (?1, ?2)",
+                params![journal.as_slice(), revision],
+            )
+            .map_err(|error| {
+                StoreError::failed("recording the first revision of a journal", &error)
+            })?;
+        transaction
+            .commit()
+            .map_err(|error| StoreError::failed("recording a journal", &error))
+    }
+
+    /// Record that the file of `journal` was put in place: the applier syncs it, then records it.
+    /// A journal the ledger does not hold is refused, and a second call changes nothing.
+    pub fn record_in_place(&self, journal: [u8; 16]) -> Result<(), StoreError> {
+        let changed = self
+            .lock()
+            .execute(
+                "UPDATE journals SET in_place = 1 WHERE journal = ?1",
+                params![journal.as_slice()],
+            )
+            .map_err(|error| StoreError::failed("recording a journal in place", &error))?;
+        if changed == 0 {
+            return Err(StoreError::refused(&format!(
+                "journal {} is not recorded",
+                hex(&journal)
+            )));
+        }
+        Ok(())
+    }
+
+    /// What the ledger holds of `journal`, or `None` where it holds no row.
+    pub fn journal(&self, journal: [u8; 16]) -> Result<Option<JournalRow>, StoreError> {
+        let raw = self
+            .lock()
+            .query_row(
+                "SELECT zone, base, base_checksum, remake, in_place FROM journals
+                 WHERE journal = ?1",
+                params![journal.as_slice()],
+                |row| {
+                    Ok(RawJournal {
+                        zone: row.get(0)?,
+                        base: row.get(1)?,
+                        base_checksum: row.get(2)?,
+                        remake: row.get(3)?,
+                        in_place: row.get(4)?,
+                    })
+                },
+            )
+            .optional()
+            .map_err(|error| StoreError::failed("reading a journal", &error))?;
+        raw.map(|raw| {
+            Ok(JournalRow {
+                zone: raw.zone,
+                base: u64::try_from(raw.base).map_err(|_| {
+                    StoreError::unreadable("journals", hex(&journal), "a negative base")
+                })?,
+                base_checksum: raw.base_checksum.try_into().map_err(|_| {
+                    StoreError::unreadable(
+                        "journals",
+                        hex(&journal),
+                        "a checksum of the wrong size",
+                    )
+                })?,
+                remake: raw.remake,
+                in_place: raw.in_place,
+            })
+        })
+        .transpose()
+    }
+
     /// One command, or `None` when this identifier has not been seen.
     pub fn get(&self, id: &CommandId) -> Result<Option<Recorded>, StoreError> {
         read_one(&self.lock(), id)
@@ -850,6 +949,79 @@ impl ControlStore {
 
         collect(rows)
     }
+}
+
+/// What the ledger holds of one journal (ADR-079).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct JournalRow {
+    /// `None` for a row from before migration 5. The header of the file gives the zone then.
+    pub zone: Option<String>,
+    /// The base of the header of the journal.
+    pub base: u64,
+    /// The checksum of the header base.
+    pub base_checksum: [u8; 32],
+    /// The journal keeps no frame of the one it replaces.
+    pub remake: bool,
+    /// The file was put in place once, and synced. It says nothing of whether the file is there
+    /// now.
+    pub in_place: bool,
+}
+
+/// A row of `journals` as SQLite gives it, before the checks of `JournalRow`.
+struct RawJournal {
+    zone: Option<String>,
+    base: i64,
+    base_checksum: Vec<u8>,
+    remake: bool,
+    in_place: bool,
+}
+
+fn hex(octets: &[u8]) -> String {
+    octets.iter().map(|octet| format!("{octet:02x}")).collect()
+}
+
+/// Insert a journal that is not in place. An id that `journals` holds is refused, and any other
+/// failure of the statement is a failure of the ledger.
+fn insert_journal(
+    transaction: &rusqlite::Transaction<'_>,
+    journal: [u8; 16],
+    zone: &str,
+    base: u64,
+    base_checksum: [u8; 32],
+    remake: bool,
+) -> Result<(), StoreError> {
+    if zone.is_empty() {
+        return Err(StoreError::refused(&"a journal cannot name an empty zone"));
+    }
+    let base = i64::try_from(base)
+        .map_err(|_| StoreError::refused(&"a base past what the ledger holds"))?;
+    let known: bool = transaction
+        .query_row(
+            "SELECT EXISTS (SELECT 1 FROM journals WHERE journal = ?1)",
+            params![journal.as_slice()],
+            |row| row.get(0),
+        )
+        .map_err(|error| StoreError::failed("reading a journal", &error))?;
+    if known {
+        return Err(StoreError::refused(&format!(
+            "journal {} was recorded before",
+            hex(&journal)
+        )));
+    }
+    transaction
+        .execute(
+            "INSERT INTO journals (journal, zone, base, base_checksum, remake, in_place)
+             VALUES (?1, ?2, ?3, ?4, ?5, 0)",
+            params![
+                journal.as_slice(),
+                zone,
+                base,
+                base_checksum.as_slice(),
+                remake
+            ],
+        )
+        .map_err(|error| StoreError::failed("recording a journal", &error))?;
+    Ok(())
 }
 
 /// Where a transaction sits in the journal of a zone: the random id of the journal and the
@@ -2047,6 +2219,116 @@ mod tests {
             Err(StoreError::Failed { .. })
         ));
         assert!(store.get(&id("u1")).unwrap().is_none(), "the row stayed");
+    }
+
+    /// A journal is recorded out of place with its zone, header and first revision, then in
+    /// place. A second record of the id and a place for an id that is not there are refused.
+    #[test]
+    fn a_journal_is_recorded_before_it_is_in_place() {
+        let (_dir, store) = store();
+        store
+            .record_journal([1; 16], "a-test", 7, [9; 32], 3)
+            .unwrap();
+        assert_eq!(
+            store.journal([1; 16]).unwrap().unwrap(),
+            JournalRow {
+                zone: Some("a-test".into()),
+                base: 7,
+                base_checksum: [9; 32],
+                remake: false,
+                in_place: false
+            }
+        );
+        assert_eq!(store.first_revision([1; 16]).unwrap(), Some(3));
+        store.record_in_place([1; 16]).unwrap();
+        store.record_in_place([1; 16]).unwrap();
+        assert!(store.journal([1; 16]).unwrap().unwrap().in_place);
+
+        let refused = |result: Result<(), StoreError>| {
+            assert!(
+                matches!(result, Err(StoreError::Refused { .. })),
+                "{result:?}"
+            );
+        };
+        refused(store.record_journal([1; 16], "b-test", 0, [0; 32], 5));
+        refused(store.record_in_place([2; 16]));
+        refused(store.record_journal([3; 16], "", 0, [0; 32], 1));
+        refused(store.record_journal([3; 16], "a-test", u64::MAX, [0; 32], 1));
+        assert!(store.journal([3; 16]).unwrap().is_none());
+        assert_eq!(store.first_revision([3; 16]).unwrap(), None);
+        // The refusal of the second record kept the first row whole.
+        assert_eq!(store.first_revision([1; 16]).unwrap(), Some(3));
+        assert_eq!(
+            store.journal([1; 16]).unwrap().unwrap().zone.as_deref(),
+            Some("a-test")
+        );
+    }
+
+    /// The row of a journal and its first revision land together: where the second write fails,
+    /// the first is gone too.
+    #[test]
+    fn the_row_of_a_journal_and_its_first_revision_land_together() {
+        let (_dir, store) = store();
+        store
+            .lock()
+            .execute(
+                "ALTER TABLE journal_first_revision RENAME TO journal_first_revision_gone",
+                [],
+            )
+            .unwrap();
+        assert!(matches!(
+            store.record_journal([1; 16], "a-test", 0, [0; 32], 1),
+            Err(StoreError::Failed { .. })
+        ));
+        assert_eq!(store.journal([1; 16]).unwrap(), None);
+    }
+
+    /// `journal` reads each flag from its own column.
+    #[test]
+    fn a_journal_reads_its_remake_and_its_place_apart() {
+        let (_dir, store) = store();
+        store
+            .lock()
+            .execute(
+                "INSERT INTO journals (journal, zone, base, base_checksum, remake, in_place)
+                 VALUES (x'01010101010101010101010101010101', 'a-test', 0, zeroblob(32), 1, 0)",
+                [],
+            )
+            .unwrap();
+        let row = store.journal([1; 16]).unwrap().unwrap();
+        assert_eq!((row.remake, row.in_place), (true, false));
+    }
+
+    /// The journals come back in the order they were recorded, and a number does not come back
+    /// after a row goes.
+    #[test]
+    fn journals_keep_the_order_they_were_recorded_in() {
+        let (_dir, store) = store();
+        for last in [9u8, 2, 5] {
+            store
+                .record_journal([last; 16], "a-test", 0, [0; 32], 1)
+                .unwrap();
+        }
+        let recorded = |store: &ControlStore| -> Vec<i64> {
+            let connection = store.lock();
+            let mut statement = connection
+                .prepare("SELECT recorded FROM journals ORDER BY recorded")
+                .unwrap();
+            statement
+                .query_map([], |row| row.get(0))
+                .unwrap()
+                .map(Result::unwrap)
+                .collect()
+        };
+        assert_eq!(recorded(&store), [1, 2, 3]);
+        store
+            .lock()
+            .execute("DELETE FROM journals WHERE recorded = 3", [])
+            .unwrap();
+        store
+            .record_journal([7; 16], "a-test", 0, [0; 32], 1)
+            .unwrap();
+        assert_eq!(recorded(&store), [1, 2, 4], "a number came back");
     }
 
     /// Opening twice is opening the same database, not two.
