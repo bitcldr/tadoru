@@ -992,6 +992,17 @@ What is built (`crates/zone/src/journal.rs`, `crates/config/src/journal.rs` and 
   zone are there for the rules that read them: a link of the ledger out of a journal keeps a header
   link out, wherever it goes, and the walk stops at a journal of another zone. Review found the
   first version missing a journal of another zone that only the header names.
+- `config::journal::lost::lost` reads no file and no database either. It takes the chain, the file
+  as it reads (`FileReading`: missing, header cut short, or holding a journal of the zone with its
+  end), the pairs that the reader knows, and `Known`: whether the ledger records the current
+  journal in place and whether a waiting command names the zone or names none. It gives the reason
+  the current journal is lost, or `None`. It adds the point of the cut that made the current
+  journal as a pair (`Chain::cut_point`). The floor is no pair, as ADR-079 lists the pairs: a remake
+  holds its own header base, and the base mark comes with the marks. A pair that does not count is
+  no reason for a stop. A missing file and a header cut short end at the floor. A file that does not read for
+  another reason is stopped by its caller before it asks. A header cut short of a journal in place
+  does not read even where it is not lost. `lost_without_ledger` reads a missing file as lost where
+  the ledger cannot be read. Review found the cut point held by no test of its own.
 - `config::journal::Journal` owns the file for the command applier. `create` takes
   `STATE_ROOT/zones` and a header whose random id the caller made (`journal::new_id`). It makes each
   missing directory, gives it and the one it finds mode 0750 whatever the umask, refuses a file or a
@@ -1316,7 +1327,7 @@ ADR-070, and each file gets a note that names the ADR, in the same commit as thi
       row that names no zone, each row that the header of the file names, and each row of another
       zone that a link joins to them, with its link and its first revision. `chain::recorded` turns
       them into the `Recorded` of the chain function.
-- [ ] The lost reading in `config::journal::chain` (ADR-079). It takes the chain, the file as it
+- [x] The lost reading in `config::journal::lost` (ADR-079). It takes the chain, the file as it
       reads, the pairs from the ledger, the marks and the heads, and whether a waiting command names
       the zone. It says whether the current journal is lost, and why. A test for each case of the
       lost rule. A mark whose pair does not count is no reason for a stop.
