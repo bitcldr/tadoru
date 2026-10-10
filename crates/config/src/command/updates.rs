@@ -197,15 +197,14 @@ pub(super) struct Scan {
     /// Every place of each wanted command, by the digest of its id, with the zone of its
     /// directory, in order and once each.
     pub places: std::collections::HashMap<[u8; 16], Vec<(String, JournalPlace)>>,
-    /// The zones, by the name of their directory, whose journal could not be synced or read; whose
-    /// header is damaged, names another zone, or is cut short while the running generation marks or
-    /// lists the zone; that is damaged after its header; that is behind what the ledger or the
-    /// marks know, or whose place in the ledger cannot be read; whose sequence is past what the
-    /// ledger holds; that is a link to nothing; or that is missing while the running generation
-    /// marks or lists it.
+    /// The zones, by the name of their directory, whose scan is incomplete (ADR-079). The journal
+    /// could not be synced or read, its header is damaged or names another zone, it is damaged
+    /// after its header, its sequence is past what the ledger holds, or it is a link to nothing.
+    /// Or the judge of `journaled_commands` gave a reason: the journal is lost, for example.
     pub unread: std::collections::BTreeSet<String>,
-    /// Whether the directory of the zones could not be synced or listed whole, or a zone in it is a
-    /// link to nothing.
+    /// Whether the directory of the zones could not be synced or listed whole, the kind of an entry
+    /// in it could not be read, or the ledger could not list the zones of its journals where a
+    /// command names no zone.
     pub unlisted: bool,
     /// Whether the pointer or the record of the running generation could not be read, or the
     /// pointer is gone where the store of the generations is not known to be empty, so the marks
@@ -215,11 +214,11 @@ pub(super) struct Scan {
 
 impl Scan {
     /// Whether the scan of each of `zones` is complete, or of every zone where `zones` is empty
-    /// (ADR-079). A reason that names no zone makes every scan incomplete: the directory of the
-    /// zones was not listed whole, or the marks of the running generation are not known. Where the
-    /// scans are complete, a command found nowhere was never written, and a command found has
-    /// every one of its places. An update writes the journal of its own zone alone, which the
-    /// ledger records for the command, so the scan of another zone cannot hide it.
+    /// (ADR-079). A reason that names no zone makes every scan incomplete: `Scan::unlisted`, or the
+    /// marks of the running generation that are not known. Where the scans are complete, a command
+    /// found nowhere was never written, and a command found has every one of its places. An update
+    /// writes the journal of its own zone alone, which the ledger records for the command, so the
+    /// scan of another zone cannot hide it.
     pub fn complete_for(&self, zones: &[String]) -> bool {
         let unread = match zones {
             [] => !self.unread.is_empty(),
@@ -252,26 +251,31 @@ impl Scan {
 /// commands that wait are not decided. A zone directory that is a link is followed, as the writer
 /// follows it.
 ///
-/// `behind` says whether the ledger or the marks of the running generation know a sequence of a
-/// journal past its last whole transaction: the zone, the journal id and that sequence. It answers
-/// yes where the ledger cannot be read. Such a journal is not a torn append, which no answer
-/// depended on, but a journal that lost a transaction, and its zone is unread. Review found a short
-/// frame taken as torn whatever the ledger held. `marked` names the zones whose journal the running
-/// generation marks, or lists as unmarked: such a journal that is missing, or cut below its header,
-/// lost what the marks name. A link whose target is missing makes the scan incomplete, in place of
-/// the zones, a zone or a journal, because the target can come back. Task 939 of the feature file
-/// (the lost journal) widens what `behind` and `marked` read to every kept generation.
+/// `judge` gives the reason that the scan of a zone is incomplete, or none, from what its file
+/// holds: missing, a header cut short, or a journal of the zone with no damage and its end. A
+/// journal that is behind what the ledger knows is not a torn append, but a journal that lost a
+/// transaction, and `judge` names it. Review found a short frame taken as torn whatever the ledger
+/// held. `expected` names the zones whose directory is judged as a missing file where it is absent.
+/// A link whose target is missing makes the scan incomplete, in place of the zones, a zone or a
+/// journal, because the target can come back.
 pub(super) fn journaled_commands(
     zones_dir: &std::path::Path,
     wanted: &std::collections::HashSet<[u8; 16]>,
-    behind: &dyn Fn(&str, [u8; 16], u64) -> bool,
-    marked: &std::collections::BTreeSet<String>,
+    judge: &dyn Fn(&str, FileReading<'_>) -> Option<String>,
+    expected: &std::collections::BTreeSet<String>,
 ) -> Scan {
     use std::io::Read as _;
     let mut scan = Scan::default();
     let unlisted = |scan: &mut Scan, path: &std::path::Path, error: &dyn std::fmt::Display| {
         tracing::error!(path = %path.display(), %error, "the zones cannot be read whole");
         scan.unlisted = true;
+    };
+    // A zone with no directory is judged as a missing file.
+    let absent = |scan: &mut Scan, zone: &String| {
+        if let Some(why) = judge(zone, FileReading::Missing) {
+            tracing::error!(zone, %why, "the scan of a zone with no directory is incomplete");
+            scan.unread.insert(zone.clone());
+        }
     };
     // A name that is there, a link to nothing included.
     let present = |path: &std::path::Path| std::fs::symlink_metadata(path).is_ok();
@@ -280,11 +284,11 @@ pub(super) fn journaled_commands(
         // `present` follows every link above the last name, so a state root that is gone or is a
         // link to nothing reads here as no zones. Where it was gone before the marks were read, the
         // store of the generations, which is under the same state root, could not be read either,
-        // and the marks are unknown. A state root that goes away between the two reads, where the
-        // running generation marks or lists no zone, is the unmarked loss that task 939 owns.
+        // and the marks are unknown.
         Err(error) if error.kind() == std::io::ErrorKind::NotFound && !present(zones_dir) => {
-            // No zones at all: a journal the marks name is lost with them.
-            scan.unread.extend(marked.iter().cloned());
+            for zone in expected {
+                absent(&mut scan, zone);
+            }
             return scan;
         }
         Err(error) => {
@@ -312,20 +316,40 @@ pub(super) fn journaled_commands(
             }
         };
         let directory = entry.path();
+        let name = entry.file_name().to_string_lossy().into_owned();
         // A zone is a directory, or a link to one. A file beside them, such as one an editor
-        // left, is not one. An entry whose kind cannot be read can be a zone.
+        // left, is not one. But a name that is not a directory, in place of a zone that is
+        // judged, and a link to nothing make a journal that does not read (ADR-079): the
+        // directory can come back with the journal. An entry whose kind cannot be read can be
+        // any zone.
         match std::fs::metadata(&directory) {
             Ok(kind) if kind.is_dir() => {}
-            Ok(_) => continue,
+            Ok(_) if !expected.contains(&name) => continue,
+            Ok(_) => {
+                tracing::error!(
+                    zone = name,
+                    "a name that is not a directory stands in place of a zone"
+                );
+                seen.insert(name.clone());
+                scan.unread.insert(name);
+                continue;
+            }
+            Err(error)
+                if error.kind() == std::io::ErrorKind::NotFound
+                    && (expected.contains(&name) || zone::ZoneId::new(&name).is_ok()) =>
+            {
+                tracing::error!(zone = name, "a link to nothing stands in place of a zone");
+                seen.insert(name.clone());
+                scan.unread.insert(name);
+                continue;
+            }
             Err(error) => {
                 unlisted(&mut scan, &directory, &error);
                 continue;
             }
         }
-        let name = entry.file_name().to_string_lossy().into_owned();
         seen.insert(name.clone());
         let path = directory.join(FILE);
-        let is_marked = marked.contains(&name);
         let mut unread = |why: &dyn std::fmt::Display| {
             tracing::error!(path = %path.display(), %why, "a journal cannot be read at the start");
             scan.unread.insert(name.clone());
@@ -333,8 +357,8 @@ pub(super) fn journaled_commands(
         let mut file = match std::fs::File::open(&path) {
             Ok(file) => file,
             Err(error) if error.kind() == std::io::ErrorKind::NotFound && !present(&path) => {
-                if is_marked {
-                    unread(&"the running generation marks a journal that is missing");
+                if let Some(why) = judge(&name, FileReading::Missing) {
+                    unread(&why);
                 }
                 continue;
             }
@@ -357,10 +381,15 @@ pub(super) fn journaled_commands(
         }
         let reading = match zone::journal::read(&bytes) {
             Ok(reading) => reading,
-            // A header shorter than a header, in a zone that the running generation neither marks
-            // nor lists, is treated as holding no transaction: a create syncs its header before
-            // any append, so a crash during a create is the ordinary cause.
-            Err(zone::journal::HeaderError::Short) if !is_marked => continue,
+            // A create syncs its header before any append, so a header cut short of a journal
+            // that the ledger does not record in place holds no transaction. The judge says
+            // whether it is damage instead.
+            Err(zone::journal::HeaderError::Short) => {
+                if let Some(why) = judge(&name, FileReading::HeaderCutShort) {
+                    unread(&why);
+                }
+                continue;
+            }
             Err(error) => {
                 unread(&error);
                 continue;
@@ -381,11 +410,12 @@ pub(super) fn journaled_commands(
             .transactions
             .last()
             .map_or(reading.header.base, |(transaction, _)| transaction.sequence);
-        if behind(&name, journal, last) {
-            unread(
-                &"the ledger cannot say where the journal ends, or the ledger or the marks know a \
-                  transaction past its end",
-            );
+        let file = FileReading::Holds {
+            header: &reading.header,
+            end: last,
+        };
+        if let Some(why) = judge(&name, file) {
+            unread(&why);
             continue;
         }
         // The ledger holds a sequence as an integer of SQLite, so a place past it is a journal
@@ -406,13 +436,8 @@ pub(super) fn journaled_commands(
             }
         }
     }
-    // A zone that the marks name and whose directory is gone lost its journal too.
-    for zone in marked.difference(&seen) {
-        tracing::error!(
-            zone,
-            "the running generation marks a journal of a zone that is missing"
-        );
-        scan.unread.insert(zone.clone());
+    for zone in expected.difference(&seen) {
+        absent(&mut scan, zone);
     }
     for places in scan.places.values_mut() {
         places.sort_by_key(|(_, place)| (place.journal, place.sequence));
@@ -432,12 +457,11 @@ enum Bound {
 
 impl ConfigManager {
     /// The scan of the journals for the commands without a revision that wait at `received`
-    /// (`wanted`), with what the ledger and the marks of the running generation know of each
-    /// journal. A pointer that cannot be read, a pointer that is gone where the store of the
-    /// generations holds an entry named like a revision or cannot be listed, or a record that
-    /// cannot be read leaves the marks unknown, and a ledger read that fails counts as knowing
-    /// more, so the scan is not complete rather than a command discarded. Review found an error of
-    /// the pointer or of the record read as knowing nothing.
+    /// (`wanted`), with a judge of each zone by ADR-079. A pointer that cannot be read, a pointer
+    /// that is gone where the store of the generations holds an entry named like a revision or
+    /// cannot be listed, or a record that cannot be read leaves the marks unknown. A ledger read
+    /// that fails makes the scan of the zone incomplete. So a command waits rather than being
+    /// discarded. Review found an error of the pointer or of the record read as knowing nothing.
     pub(super) fn scan_journals(&self, wanted: &std::collections::HashSet<[u8; 16]>) -> Scan {
         let running = match self.generations.current() {
             // No pointer where the store holds an entry named like a revision, or cannot be
@@ -454,7 +478,7 @@ impl ConfigManager {
                 Err(error) => Err(format!("the pointer of the generations is gone: {error}")),
             },
             Ok(Some(revision)) => match self.recorded_generation(revision) {
-                Ok(Some(generation)) => Ok(Some(generation)),
+                Ok(Some(generation)) => Ok(Some((revision, generation))),
                 Ok(None) => Err(format!("revision {revision} has no record that reads")),
                 Err(error) => Err(format!("revision {revision}: {error}")),
             },
@@ -473,28 +497,12 @@ impl ConfigManager {
         };
         let marks_unknown = running.is_none();
         let running = running.flatten();
-        let behind = |zone: &str, journal: [u8; 16], last: u64| {
-            let ledger = match self.control.highest_sequence(journal) {
-                Ok(highest) => highest.is_some_and(|highest| highest > last),
-                Err(error) => {
-                    tracing::error!(zone, %error, "the ledger cannot say where a journal ends");
-                    true
-                }
-            };
-            let marks = running.as_ref().is_some_and(|generation| {
-                generation.journals.iter().any(|marks| {
-                    marks.zone == zone
-                        && marks.head.journal == journal
-                        && marks.head.sequence > last
-                })
-            });
-            ledger || marks
-        };
-        // The zones whose journal the running generation knows of: marked, or listed as unmarked,
-        // which holds history too (ADR-074).
-        let marked: std::collections::BTreeSet<String> = running
+        // The zones judged where their directory is absent: those that the running generation
+        // marks or lists, and those that a waiting command names. A command that names no zone
+        // waits for every zone, so every zone that the ledger records a journal of is judged too.
+        let mut expected: std::collections::BTreeSet<String> = running
             .as_ref()
-            .map(|generation| {
+            .map(|(_, generation)| {
                 generation
                     .journals
                     .iter()
@@ -503,14 +511,193 @@ impl ConfigManager {
                     .collect()
             })
             .unwrap_or_default();
+        // The zones that a waiting command names, which the lost rule reads. A command that names
+        // no zone, or whose zones the ledger cannot give, names every zone.
+        let mut named = std::collections::BTreeSet::new();
+        let mut every_zone = false;
+        match self.control.unfinished() {
+            Ok(unfinished) => {
+                for command in unfinished.iter().filter(|command| {
+                    command.revision.is_none() && command.state == CommandState::Received
+                }) {
+                    match self.control.zones_of(&command.id) {
+                        Ok(zones) if !zones.is_empty() => named.extend(zones),
+                        _ => every_zone = true,
+                    }
+                }
+            }
+            Err(_) => every_zone = true,
+        }
+        expected.extend(named.iter().cloned());
+        let mut ledger_unlisted = false;
+        if every_zone {
+            match self.control.zones_with_journals() {
+                Ok(zones) => expected.extend(zones),
+                Err(error) => {
+                    tracing::error!(%error, "the ledger cannot list the zones of its journals");
+                    ledger_unlisted = true;
+                }
+            }
+        }
+        let judge = |name: &str, file: FileReading<'_>| {
+            let waiting = every_zone || named.contains(name);
+            self.scan_judge(name, file, running.as_ref(), waiting)
+        };
         let mut scan = journaled_commands(
             &self.roots.state.path.join(crate::zones::DIR),
             wanted,
-            &behind,
-            &marked,
+            &judge,
+            &expected,
         );
+        scan.unlisted |= ledger_unlisted;
         scan.marks_unknown = marks_unknown;
         scan
+    }
+
+    /// The reason that the scan of zone `name` is incomplete, or `None` (ADR-079), from what its
+    /// file holds, the running generation, if there is one, and whether a waiting command names
+    /// the zone. The scan is incomplete where the current journal is lost, or where its header is
+    /// cut short and the ledger records it in place. A zone with no anchor has two more reasons.
+    /// Its file holds a journal, and a pair that counts for that journal is past its end. Or the
+    /// zone is listed, and its last recorded journal is in place, has no link out, and is missing.
+    /// A listed zone with no anchor and a header cut short is incomplete too, because the replay
+    /// stops it.
+    fn scan_judge(
+        &self,
+        name: &str,
+        file: FileReading<'_>,
+        running: Option<&(u64, crate::generation::ConfigGeneration)>,
+        waiting: bool,
+    ) -> Option<String> {
+        let marks = running.and_then(|(_, generation)| {
+            generation.journals.iter().find(|marks| marks.zone == name)
+        });
+        let listed = running
+            .is_some_and(|(_, generation)| generation.unmarked.iter().any(|zone| zone == name));
+        let header = match file {
+            FileReading::Holds { header, .. } => Some(header),
+            FileReading::Missing | FileReading::HeaderCutShort => None,
+        };
+        // A name that is no zone id has no journal in the ledger, and so no anchor. Without a
+        // running generation, no journal was made under it.
+        let anchored = match (zone::ZoneId::new(name), running) {
+            (Ok(id), Some((revision, _))) => {
+                match self.chain_of_zone(&id, *revision, marks, listed, header) {
+                    Ok(anchored) => anchored.map(|anchored| (id, anchored)),
+                    Err(error) => {
+                        return Some(format!(
+                            "the ledger cannot give the chain of the zone: {error}"
+                        ));
+                    }
+                }
+            }
+            _ => None,
+        };
+        if let Some((id, (chain, journals))) = anchored {
+            let pairs = match self.known_pairs(&id, &journals, marks) {
+                Ok(pairs) => pairs,
+                Err(error) => {
+                    return Some(format!(
+                        "the ledger cannot say where the journal ends: {error}"
+                    ));
+                }
+            };
+            let in_place = journals
+                .iter()
+                .any(|journal| journal.journal == chain.current() && journal.row.in_place);
+            let known = Known { in_place, waiting };
+            if let Some(reason) = lost(&chain, file, pairs, known) {
+                return Some(format!("the journal is lost: {reason}"));
+            }
+            return (file == FileReading::HeaderCutShort && in_place).then(|| {
+                "the header of the journal is cut short, and the ledger records the journal in \
+                 place"
+                    .to_string()
+            });
+        }
+        match file {
+            // The journal that the file holds anchors the chain, so a pair counts where it names
+            // that journal, or a journal that it replaces through cuts (ADR-079). The point of the
+            // cut that made it is a pair that `lost` reads, and it covers every pair of a replaced
+            // journal, which counts only at or below that point. So the pairs to give are those of
+            // the journal itself.
+            FileReading::Holds { header, .. } => {
+                let journals = match self.control.journals_of(name, &named_by(Some(header))) {
+                    Ok(journals) => journals,
+                    Err(error) => {
+                        return Some(format!(
+                            "the ledger cannot give the journals of the zone: {error}"
+                        ));
+                    }
+                };
+                let own = crate::generation::JournalMark {
+                    journal: header.id.octets(),
+                    sequence: header.base,
+                    checksum: header.base_checksum,
+                };
+                // A marked standing takes its anchor from the mark alone, so the revision does
+                // not count here.
+                let revision = running.map_or(0, |(revision, _)| *revision);
+                // A link out of the journal that the file holds does not count for a zone with no
+                // anchor (ADR-079), so the file's journal stays the current one.
+                let ledger: Vec<_> = recorded(&journals)
+                    .into_iter()
+                    .map(|mut row| {
+                        if row.replaces.is_some_and(|(from, _)| from == own.journal) {
+                            row.replaces = None;
+                        }
+                        row
+                    })
+                    .collect();
+                let chain = chain(
+                    name,
+                    revision,
+                    &Standing::Marked(own),
+                    &ledger,
+                    Some(header),
+                )?;
+                let pairs = match self.control.highest_sequence(own.journal) {
+                    Ok(highest) => highest.map(|highest| (own.journal, highest)),
+                    Err(error) => {
+                        return Some(format!(
+                            "the ledger cannot say where the journal ends: {error}"
+                        ));
+                    }
+                };
+                let known = Known {
+                    in_place: false,
+                    waiting: false,
+                };
+                lost(&chain, file, pairs, known)
+                    .map(|reason| format!("the journal is behind what the ledger knows: {reason}"))
+            }
+            FileReading::Missing if listed => match self.control.journals_of(name, &[]) {
+                Ok(journals) => {
+                    let linked_out = |id: [u8; 16]| {
+                        journals
+                            .iter()
+                            .any(|journal| journal.replaces.is_some_and(|(from, _)| from == id))
+                    };
+                    journals
+                        .iter()
+                        .rfind(|journal| journal.row.zone.as_deref() == Some(name))
+                        .filter(|last| last.row.in_place && !linked_out(last.journal))
+                        .map(|_| {
+                            "the revision lists the zone, and its last recorded journal is in \
+                             place and missing"
+                                .to_string()
+                        })
+                }
+                Err(error) => Some(format!(
+                    "the ledger cannot give the journals of the zone: {error}"
+                )),
+            },
+            FileReading::Missing => None,
+            FileReading::HeaderCutShort => listed.then(|| {
+                "the header of the journal is cut short, and the revision lists the zone"
+                    .to_string()
+            }),
+        }
     }
 
     /// Apply the update that `command` carries, and answer with what it did.
@@ -6716,21 +6903,16 @@ mod tests {
         let scan = journaled_commands(
             &zones,
             &wanted(&["u1", "u2"]),
-            &|_, _, _| false,
+            &|_, _| None,
             &Default::default(),
         );
         assert_eq!(scan.places_in(&command_digest(&id("u1")), &[]), [place]);
         assert!(scan.places_in(&command_digest(&id("u2")), &[]).is_empty());
         assert!(scan.complete_for(&[]));
         assert!(
-            journaled_commands(
-                &zones,
-                &wanted(&["u9"]),
-                &|_, _, _| false,
-                &Default::default()
-            )
-            .places
-            .is_empty()
+            journaled_commands(&zones, &wanted(&["u9"]), &|_, _| None, &Default::default())
+                .places
+                .is_empty()
         );
 
         // Damage with a whole frame after it can hide a command, so the journal is unread.
@@ -6741,7 +6923,7 @@ mod tests {
         let scan = journaled_commands(
             &zones,
             &wanted(&["u1", "u2"]),
-            &|_, _, _| false,
+            &|_, _| None,
             &Default::default(),
         );
         assert!(scan.places.is_empty());
@@ -6754,12 +6936,7 @@ mod tests {
         std::fs::create_dir_all(zones.join("moved")).unwrap();
         std::fs::copy(journal(&dir), zones.join("moved").join(FILE)).unwrap();
         std::fs::create_dir_all(zones.join("folder").join(FILE)).unwrap();
-        let scan = journaled_commands(
-            &zones,
-            &wanted(&["u1"]),
-            &|_, _, _| false,
-            &Default::default(),
-        );
+        let scan = journaled_commands(&zones, &wanted(&["u1"]), &|_, _| None, &Default::default());
         assert_eq!(
             scan.unread.iter().map(String::as_str).collect::<Vec<_>>(),
             ["broken", "folder", "moved"]
@@ -6814,12 +6991,7 @@ mod tests {
         let elsewhere = dir.path().join("elsewhere");
         std::fs::rename(zones.join("example-test"), &elsewhere).unwrap();
         std::os::unix::fs::symlink(&elsewhere, zones.join("example-test")).unwrap();
-        let scan = journaled_commands(
-            &zones,
-            &wanted(&["u1"]),
-            &|_, _, _| false,
-            &Default::default(),
-        );
+        let scan = journaled_commands(&zones, &wanted(&["u1"]), &|_, _| None, &Default::default());
         assert_eq!(scan.places_in(&command_digest(&id("u1")), &[]), [place]);
         assert!(scan.complete_for(&[]));
     }
@@ -6893,7 +7065,8 @@ mod tests {
     }
 
     /// A journal that ends short of what the ledger knows is not a torn append: it lost a
-    /// transaction, so the scan is not complete and the command waits.
+    /// transaction. The zone has no anchor, because the ledger records no row of the journal, so
+    /// the scan of the zone is not complete and the command waits (ADR-079).
     #[test]
     fn a_journal_behind_the_ledger_makes_the_command_wait() {
         let (dir, manager) = crate::command::tests::manager();
@@ -7007,6 +7180,10 @@ mod tests {
             .unwrap();
         drop(other);
         std::fs::create_dir_all(zones.join("gone-zone").join(FILE)).unwrap();
+        // A link to nothing in place of a zone keeps only that zone undecided.
+        #[cfg(unix)]
+        std::os::unix::fs::symlink(dir.path().join("nowhere"), zones.join("dangling-zone"))
+            .unwrap();
         let recovered = manager.recover(200).unwrap();
         assert_eq!(recovered.journaled, [id("u1")]);
         assert!(recovered.waiting.is_empty(), "{:?}", recovered.waiting);
@@ -7018,6 +7195,333 @@ mod tests {
                 .unwrap(),
             None
         );
+    }
+
+    /// A waiting update of a zone whose current journal is lost waits, and the command of another
+    /// zone is decided. The journal is in place and missing, as a file or with its directory, and a
+    /// waiting command names the zone, or names no zone, which reads every zone of the ledger. A
+    /// file of another journal of the zone is lost too. A name that is not a directory in place of
+    /// the zone does not read. Where the journal was never in place and its file is missing, it
+    /// took no append and is not lost, so the update is decided too.
+    #[test]
+    fn a_waiting_update_of_a_lost_zone_waits() {
+        // What stands in place of the journal of the zone.
+        #[derive(Debug, Clone, Copy)]
+        enum Loss {
+            File,
+            Directory,
+            OtherJournal,
+            NotADirectory,
+        }
+        let cases = [
+            ("in place, file missing", true, Loss::File, false, true),
+            (
+                "never in place, file missing",
+                false,
+                Loss::File,
+                false,
+                false,
+            ),
+            ("directory missing", true, Loss::Directory, false, true),
+            (
+                "directory missing, no zone named",
+                true,
+                Loss::Directory,
+                true,
+                true,
+            ),
+            ("another journal", true, Loss::OtherJournal, false, true),
+            ("not a directory", false, Loss::NotADirectory, false, true),
+        ];
+        for (case, in_place, loss, no_zone, waits) in cases {
+            let (dir, manager, _live) = serving();
+            let header = Header {
+                zone: example_test(),
+                id: new_id(),
+                base: 0,
+                base_checksum: [0; 32],
+                replacement: None,
+            };
+            let revision = manager.generations.current().unwrap().unwrap();
+            // The zone is neither marked nor listed, so the journal made under the running
+            // revision is its anchor, and the lost rule reads it.
+            let record = manager.recorded_generation(revision).unwrap().unwrap();
+            assert!(
+                record.journals.is_empty() && record.unmarked.is_empty(),
+                "{case}"
+            );
+            manager
+                .control
+                .record_journal(header.id.octets(), "example-test", 0, [0; 32], revision)
+                .unwrap();
+            let zones = dir.path().join("state").join(crate::zones::DIR);
+            drop(Journal::create(&zones, &header).unwrap());
+            if in_place {
+                manager.control.record_in_place(header.id.octets()).unwrap();
+            }
+            match loss {
+                Loss::File => std::fs::remove_file(journal(&dir)).unwrap(),
+                Loss::Directory => std::fs::remove_dir_all(zones.join("example-test")).unwrap(),
+                Loss::OtherJournal => {
+                    std::fs::remove_file(journal(&dir)).unwrap();
+                    let other = Header {
+                        id: new_id(),
+                        ..header.clone()
+                    };
+                    drop(Journal::create(&zones, &other).unwrap());
+                }
+                Loss::NotADirectory => {
+                    std::fs::remove_dir_all(zones.join("example-test")).unwrap();
+                    std::fs::write(zones.join("example-test"), b"a file").unwrap();
+                }
+            }
+            manager
+                .control
+                .record_without_revision(&id("u1"), &origin(), "update", &["example-test"], 100)
+                .unwrap();
+            if no_zone {
+                forget_zones(&manager, "u1");
+            }
+            manager
+                .control
+                .record_without_revision(&id("u2"), &origin(), "update", &["other-zone"], 101)
+                .unwrap();
+            let recovered = manager.recover(200).unwrap();
+            if waits {
+                assert_eq!(recovered.waiting, [id("u1")], "{case}");
+                assert_eq!(recovered.discarded, [id("u2")], "{case}");
+            } else {
+                assert!(
+                    recovered.waiting.is_empty(),
+                    "{case}: {:?}",
+                    recovered.waiting
+                );
+                assert_eq!(recovered.discarded, [id("u1"), id("u2")], "{case}");
+            }
+        }
+    }
+
+    /// A listed zone with no anchor whose last recorded journal is in place, has no link out and
+    /// is missing keeps its waiting update (ADR-079), and so does one whose header is cut short.
+    /// With the file there and the ledger not past it, the scan of the zone is complete. Where the
+    /// last journal of the zone is not in place, the update is decided, whatever a journal of
+    /// another zone recorded after it.
+    #[test]
+    fn a_listed_zone_with_its_last_journal_missing_keeps_its_update() {
+        let cases = [
+            ("missing", true),
+            ("there", false),
+            ("missing, a later journal not in place", false),
+            ("header cut short", true),
+        ];
+        for (case, waits) in cases {
+            let (dir, manager, _live) = serving();
+            manager
+                .submit_update(command("u1", add("a", 1)), 200)
+                .unwrap();
+            with_records(&manager, "host IN A 192.0.2.80\n");
+            let revision = manager.generations.current().unwrap().unwrap();
+            let record = manager.recorded_generation(revision).unwrap().unwrap();
+            assert_eq!(record.unmarked, ["example-test"]);
+            match case {
+                "missing" => std::fs::remove_file(journal(&dir)).unwrap(),
+                "there" => {}
+                "missing, a later journal not in place" => {
+                    std::fs::remove_file(journal(&dir)).unwrap();
+                    let later = new_id().octets();
+                    manager
+                        .control
+                        .record_journal(later, "example-test", 0, [0; 32], revision)
+                        .unwrap();
+                    let other = new_id().octets();
+                    manager
+                        .control
+                        .record_journal(other, "other-zone", 0, [0; 32], revision)
+                        .unwrap();
+                    manager.control.record_in_place(other).unwrap();
+                }
+                _ => {
+                    let bytes = std::fs::read(journal(&dir)).unwrap();
+                    std::fs::write(journal(&dir), &bytes[..10]).unwrap();
+                }
+            }
+            manager
+                .control
+                .record_without_revision(&id("u9"), &origin(), "update", &["example-test"], 300)
+                .unwrap();
+            let recovered = manager.recover(400).unwrap();
+            if waits {
+                assert_eq!(recovered.waiting, [id("u9")], "{case}");
+            } else {
+                assert!(
+                    recovered.waiting.is_empty(),
+                    "{case}: {:?}",
+                    recovered.waiting
+                );
+                assert_eq!(recovered.discarded, [id("u9")], "{case}");
+            }
+        }
+    }
+
+    /// A ledger that cannot answer a read of the judge leaves the update waiting, rather than a
+    /// scan read as complete: the zones of its journals where the command names no zone, the links
+    /// that the chain reads, with a file or a missing one, and the highest sequence of the journal
+    /// in the file.
+    #[test]
+    fn a_ledger_that_cannot_answer_the_judge_keeps_the_update_waiting() {
+        for (case, table) in [
+            ("the zones of the journals", "journals"),
+            ("the links", "journal_links"),
+            ("the links, no file", "journal_links"),
+            ("the highest sequences", "journal_highest"),
+        ] {
+            // A running revision, so that the judge builds the chain of the zone.
+            let (dir, manager, _live) = serving();
+            manager
+                .control
+                .record_without_revision(&id("u1"), &origin(), "update", &["example-test"], 100)
+                .unwrap();
+            match case {
+                // No zone is on the disk, so only the ledger can name one.
+                "the zones of the journals" => forget_zones(&manager, "u1"),
+                // The zone that the command names has no directory, so its file is missing.
+                "the links, no file" => {}
+                _ => drop(journal_naming(&dir, "u9")),
+            }
+            manager
+                .control
+                .lock_for_tests()
+                .execute_batch(&format!("ALTER TABLE {table} RENAME TO {table}_gone"))
+                .unwrap();
+            let recovered = manager.recover(200).unwrap();
+            assert_eq!(recovered.waiting, [id("u1")], "{case}");
+        }
+    }
+
+    /// In a zone with no anchor, the point of the cut that made the journal in the file is a pair
+    /// that counts for it (ADR-079). Cut at 7 with the file ending at 3, the journal lost kept
+    /// frames, so the update waits, whether or not the ledger knows sequence 5 of the journal cut.
+    /// Cut at 3, nothing that counts is past the end, so the update is decided. A cut recorded out
+    /// of the journal in the file does not count for a zone with no anchor, so it leaves the update
+    /// decided too.
+    #[test]
+    fn a_pair_through_a_cut_keeps_an_update_of_a_zone_with_no_anchor() {
+        let cases = [
+            (7, true, false, true),
+            (7, false, false, true),
+            (3, true, false, false),
+            (3, true, true, false),
+        ];
+        for (at, known, cut_out, waits) in cases {
+            let (dir, manager) = crate::command::tests::manager();
+            let first = new_id().octets();
+            let second = new_id();
+            // A revision that does not run, so the zone has no anchor.
+            manager
+                .control
+                .record_journal(first, "example-test", 0, [0; 32], 99)
+                .unwrap();
+            manager.control.record_in_place(first).unwrap();
+            if known {
+                manager
+                    .control
+                    .record_without_revision(&id("u0"), &origin(), "update", &["example-test"], 90)
+                    .unwrap();
+                manager
+                    .control
+                    .finish_in_journals(
+                        &id("u0"),
+                        CommandState::Activated,
+                        None,
+                        95,
+                        &[JournalPlace {
+                            journal: first,
+                            sequence: 5,
+                        }],
+                    )
+                    .unwrap();
+            }
+            manager
+                .control
+                .record_replacement(
+                    second.octets(),
+                    "example-test",
+                    0,
+                    [0; 32],
+                    99,
+                    state::Replacement::Cut { from: first, at },
+                )
+                .unwrap();
+            manager.control.record_in_place(second.octets()).unwrap();
+            if cut_out {
+                let third = new_id().octets();
+                manager
+                    .control
+                    .record_replacement(
+                        third,
+                        "example-test",
+                        0,
+                        [0; 32],
+                        99,
+                        state::Replacement::Cut {
+                            from: second.octets(),
+                            at: 1,
+                        },
+                    )
+                    .unwrap();
+                manager.control.record_in_place(third).unwrap();
+            }
+            let header = Header {
+                zone: example_test(),
+                id: second,
+                base: 0,
+                base_checksum: [0; 32],
+                replacement: Some(zone::journal::Replacement::Cut {
+                    at,
+                    from: zone::journal::JournalId::new(first),
+                }),
+            };
+            let zones = dir.path().join("state").join(crate::zones::DIR);
+            let mut journal = Journal::create(&zones, &header).unwrap();
+            for sequence in 1..=3 {
+                journal
+                    .append(&Transaction {
+                        kind: Kind::Change,
+                        sequence,
+                        serial_before: 1,
+                        serial_after: 2,
+                        time: 1,
+                        command: command_digest(&id(&format!("old{sequence}"))),
+                        removed: Vec::new(),
+                        added: Vec::new(),
+                    })
+                    .unwrap();
+            }
+            drop(journal);
+            manager
+                .control
+                .record_without_revision(&id("u1"), &origin(), "update", &["example-test"], 100)
+                .unwrap();
+            let recovered = manager.recover(200).unwrap();
+            if waits {
+                assert_eq!(
+                    recovered.waiting,
+                    [id("u1")],
+                    "cut at {at}, {known}, {cut_out}"
+                );
+            } else {
+                let waiting = &recovered.waiting;
+                assert!(
+                    waiting.is_empty(),
+                    "cut at {at}, {known}, {cut_out}: {waiting:?}"
+                );
+                assert_eq!(
+                    recovered.discarded,
+                    [id("u1")],
+                    "cut at {at}, {known}, {cut_out}"
+                );
+            }
+        }
     }
 
     /// A command that names no zone and wrote to two journals is finished with both places, and
@@ -7234,12 +7738,7 @@ mod tests {
         let bytes = std::fs::read(journal(&dir)).unwrap();
         std::fs::write(journal(&dir), &bytes[..10]).unwrap();
         let zones = dir.path().join("state").join(crate::zones::DIR);
-        let scan = journaled_commands(
-            &zones,
-            &wanted(&["u1"]),
-            &|_, _, _| false,
-            &Default::default(),
-        );
+        let scan = journaled_commands(&zones, &wanted(&["u1"]), &|_, _| None, &Default::default());
         assert!(scan.complete_for(&[]));
         manager
             .control
