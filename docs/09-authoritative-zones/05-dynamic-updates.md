@@ -978,6 +978,12 @@ What is built (`crates/zone/src/journal.rs`, `crates/config/src/journal.rs` and 
   alone, at or below each cut point, inside the chain or behind the journal of the anchor.
   `Chain::holds` adds that the journal has the sequence and checksum of the mark, as its header
   base or as a frame.
+- A property test runs `chain` over 3,000 random histories of cuts and remakes. The zone is marked
+  on one of the journals, listed, or neither. Around each history come journals of another zone, a
+  last link that only the header holds, and a header that names the current journal where the
+  ledger records a link out of it into another zone. A model that reads the history alone gives the
+  anchor, the chain, the floor and the pairs that count, and `None` for a listed zone with no
+  remake. Review found the first version holding no anchor.
 - `config::journal::Journal` owns the file for the command applier. `create` takes
   `STATE_ROOT/zones` and a header whose random id the caller made (`journal::new_id`). It makes each
   missing directory, gives it and the one it finds mode 0750 whatever the umask, refuses a file or a
@@ -1296,7 +1302,7 @@ ADR-070, and each file gets a note that names the ADR, in the same commit as thi
       cut after a remake, and a remake after a cut. Also a mark of an older generation, a header
       link that the ledger contradicts, two journals made under one revision, and a link to a
       journal of another zone.
-- [ ] A property test holds that function over random histories of marks, links, headers and
+- [x] A property test holds that function over random histories of marks, links, headers and
       ledger rows, against a model that knows the current journal and its floor.
 - [ ] The start, `bound` and `zone_states` read a lost journal by ADR-079. The start stops the zone,
       and `bound` refuses its updates. `bound` reads the floor, so a remade or cut journal takes
