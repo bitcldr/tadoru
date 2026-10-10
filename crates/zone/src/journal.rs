@@ -20,8 +20,8 @@ mod layout {
     /// The octets of a checksum, which `blake3` gives (ADR-037).
     pub(super) const CHECKSUM: usize = 32;
     /// The header: the magic, the length of the zone id and the id padded with zeros to the
-    /// longest id, the journal id, the base and its checksum, the flag of a cut, its sequence and
-    /// its journal, and the checksum. One size for every header, so no octet of it can change
+    /// longest id, the journal id, the base and its checksum, the flag of a replacement, its
+    /// point and the journal it replaces, and the checksum. One size for every header, so no octet of it can change
     /// where the checksum is read. Review found a flipped length that made a whole header short.
     pub(super) const HEADER: usize =
         MAGIC.len() + 1 + ZoneId::MAX + 16 + 8 + CHECKSUM + 1 + 8 + 16 + CHECKSUM;
@@ -53,21 +53,26 @@ impl JournalId {
 pub struct Header {
     pub zone: ZoneId,
     pub id: JournalId,
-    /// The sequence number of the transaction before the first frame. A journal made again starts
-    /// above every number that the ledger or a generation knows, so no number is used twice.
+    /// The sequence number of the transaction before the first frame. The first journal of a zone
+    /// starts at 0. A cut keeps the base of the journal that it cuts, so it keeps its numbering. A
+    /// remake starts at 0 again, with a numbering of its own (ADR-079). The prune moves the base
+    /// forward later, of any journal, so the reader holds no rule of the base.
     pub base: u64,
     /// The checksum of the transaction before the first frame, or zeros where there was none.
     pub base_checksum: [u8; 32],
-    /// Where the journal came from a cut: the sequence it was cut at and the journal it was cut
-    /// from (`tadoru zone journal cut`).
-    pub cut: Option<Cut>,
+    /// The journal that this one replaces, and how, or `None` for the first journal of a zone.
+    pub replacement: Option<Replacement>,
 }
 
-/// The cut a journal was made by.
+/// How a journal replaces another (ADR-079).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct Cut {
-    pub at: u64,
-    pub from: JournalId,
+pub enum Replacement {
+    /// A cut keeps the frames of `from` up to the sequence `at`, and its header base
+    /// (`tadoru zone journal cut`).
+    Cut { at: u64, from: JournalId },
+    /// A remake keeps no frame. It is made with a base of 0 and a checksum of zeros, and its point
+    /// is 0. `from` is `None` where it replaces no journal (`tadoru zone journal remake`).
+    Remake { from: Option<JournalId> },
 }
 
 /// What a transaction does.
@@ -217,9 +222,10 @@ impl Header {
         out.extend_from_slice(&self.id.0);
         out.extend_from_slice(&self.base.to_be_bytes());
         out.extend_from_slice(&self.base_checksum);
-        let (flag, at, from) = match self.cut {
+        let (flag, at, from) = match self.replacement {
             None => (0, 0, [0; 16]),
-            Some(cut) => (1, cut.at, cut.from.0),
+            Some(Replacement::Cut { at, from }) => (1, at, from.0),
+            Some(Replacement::Remake { from }) => (2, 0, from.map_or([0; 16], |from| from.0)),
         };
         out.push(flag);
         out.extend_from_slice(&at.to_be_bytes());
@@ -262,12 +268,18 @@ impl Header {
         let id = JournalId(at.array()?);
         let base = at.u64()?;
         let base_checksum = at.array()?;
-        let (flag, cut_at, from) = (at.u8()?, at.u64()?, at.array()?);
-        let cut = match flag {
-            0 if cut_at == 0 && from == [0; 16] => None,
-            1 => Some(Cut {
-                at: cut_at,
+        let (flag, point, from) = (at.u8()?, at.u64()?, at.array()?);
+        // The id of zeros names no journal, and no journal replaces itself. A cut names the
+        // journal it cuts. A remake keeps no frame, so it has no point. The rules of the base hold
+        // when a journal is made, not here, because the prune moves the base of any journal.
+        let replacement = match flag {
+            0 if point == 0 && from == [0; 16] => None,
+            1 if from != [0; 16] && from != id.0 => Some(Replacement::Cut {
+                at: point,
                 from: JournalId(from),
+            }),
+            2 if point == 0 && (from == [0; 16] || from != id.0) => Some(Replacement::Remake {
+                from: (from != [0; 16]).then_some(JournalId(from)),
             }),
             _ => return None,
         };
@@ -276,7 +288,7 @@ impl Header {
             id,
             base,
             base_checksum,
-            cut,
+            replacement,
         })
     }
 }
@@ -527,8 +539,8 @@ mod tests {
             id: JournalId::new([7; 16]),
             base: 41,
             base_checksum: [9; 32],
-            cut: cut.then_some(Cut {
-                at: 40,
+            replacement: cut.then_some(Replacement::Cut {
+                at: 43,
                 from: JournalId::new([3; 16]),
             }),
         }
@@ -864,25 +876,28 @@ mod tests {
 
     /// Behind a checksum that holds, a header whose fields are not ones this module writes is
     /// damage: a zone id of no octets or of 41, octets after the zone id, an id that is no zone
-    /// id, a cut flag of two, and a flag of zero with a cut after it.
+    /// id, a flag of three, a flag of zero with a point or a journal after it, and the flag of a
+    /// remake with a point.
     #[test]
     fn a_broken_header_behind_a_good_checksum_is_damage() {
         let mut bytes = Vec::new();
         header(false).write(&mut bytes);
         // The magic, then the length of the zone id, the id, and after the journal id, the base
-        // and its checksum, the flag and the cut.
+        // and its checksum, the flag, the point and the journal replaced.
         let (length, zone, flag) = (8, 9, 9 + 40 + 16 + 8 + 32);
         let empty: Vec<(usize, u8)> = (0..40)
             .map(|at| (zone + at, 0))
             .chain([(length, 0)])
             .collect();
-        let cases: [&[(usize, u8)]; 6] = [
+        let cases: [&[(usize, u8)]; 8] = [
             &empty,
             &[(length, 41)],
             &[(zone + 20, 1)],
             &[(zone, b'H')],
-            &[(flag, 2)],
+            &[(flag, 3)],
             &[(flag + 3, 1)],
+            &[(flag + 9, 1)],
+            &[(flag, 2), (flag + 8, 1)],
         ];
         for case in cases {
             let mut broken = bytes.clone();
@@ -896,6 +911,74 @@ mod tests {
                 Header::read(&broken).unwrap_err(),
                 HeaderError::Damaged,
                 "{case:?}"
+            );
+        }
+    }
+
+    /// A remake reads back with the journal it replaces or with none, and so does one whose base
+    /// the prune moved. A cut reads back below its base too, which a prune past its point gives. A
+    /// cut of the id of zeros is damage, and so is a cut or a remake of the journal itself.
+    #[test]
+    fn a_header_says_how_its_journal_replaces_another() {
+        let remake = |from: Option<[u8; 16]>| Header {
+            base: 0,
+            base_checksum: [0; 32],
+            replacement: Some(Replacement::Remake {
+                from: from.map(JournalId::new),
+            }),
+            ..header(false)
+        };
+        let pruned = Header {
+            base: 9,
+            base_checksum: [9; 32],
+            ..remake(Some([3; 16]))
+        };
+        let below = Header {
+            replacement: Some(Replacement::Cut {
+                at: 40,
+                from: JournalId::new([3; 16]),
+            }),
+            ..header(true)
+        };
+        // The id of zeros names no journal, so a remake of none whose own id is zeros reads too.
+        let zeros = Header {
+            id: JournalId::new([0; 16]),
+            ..remake(None)
+        };
+        for good in [
+            remake(None),
+            remake(Some([3; 16])),
+            pruned,
+            below,
+            header(true),
+            zeros,
+        ] {
+            let mut bytes = Vec::new();
+            good.write(&mut bytes);
+            assert_eq!(Header::read(&bytes).unwrap().0, good);
+        }
+
+        let of_none = Header {
+            replacement: Some(Replacement::Cut {
+                at: 43,
+                from: JournalId::new([0; 16]),
+            }),
+            ..header(true)
+        };
+        let cut_of_itself = Header {
+            replacement: Some(Replacement::Cut {
+                at: 43,
+                from: JournalId::new([7; 16]),
+            }),
+            ..header(true)
+        };
+        for broken in [of_none, cut_of_itself, remake(Some([7; 16]))] {
+            let mut bytes = Vec::new();
+            broken.write(&mut bytes);
+            assert_eq!(
+                Header::read(&bytes).unwrap_err(),
+                HeaderError::Damaged,
+                "{broken:?}"
             );
         }
     }
@@ -943,7 +1026,8 @@ mod tests {
 
     /// The seeds of the `journal_read` fuzz target: a whole journal, a torn one, a flipped length
     /// and a flipped field, a journal of no transaction, the fields of a transaction to seal, the
-    /// octets of valid transactions to build, and the fields of a header to seal. Written with
+    /// octets of valid transactions to build, the fields of a header to seal, and the header of a
+    /// remake as it is and as fields to seal. Written with
     /// `TADORU_WRITE_FUZZ_SEEDS=1 cargo test -p zone seeds`, and held to that writer here.
     #[test]
     fn seeds_for_the_journal_read_target() {
@@ -954,6 +1038,16 @@ mod tests {
         field[starts[1] + 9] ^= 0x01;
         let mut empty = Vec::new();
         header(false).write(&mut empty);
+        let mut remade = Vec::new();
+        Header {
+            base: 0,
+            base_checksum: [0; 32],
+            replacement: Some(Replacement::Remake {
+                from: Some(JournalId::new([3; 16])),
+            }),
+            ..header(false)
+        }
+        .write(&mut remade);
         // The first octet is the mode of the target: zero reads the rest as it is, one seals the
         // rest as the fields of a frame, here the fields of the first transaction, two builds
         // valid transactions from the rest, and three seals the rest as the fields of a header.
@@ -971,6 +1065,8 @@ mod tests {
                 vec![2, 0, 41, 7, 9, 2, 1, 1, 200, 2, 3, 2, 4, 5, 6, 1, 7, 8],
             ),
             ("header", [&[3], &empty[8..130]].concat()),
+            ("remake", raw(&remade)),
+            ("remake-header", [&[3], &remade[8..130]].concat()),
         ];
         let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("fuzz/seeds/journal_read");
         for (label, bytes) in seeds {
