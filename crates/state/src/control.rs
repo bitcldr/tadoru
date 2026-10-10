@@ -152,6 +152,70 @@ const MIGRATIONS: &[Migration] = &[
             ) STRICT;
         ",
     },
+    // What the start needs to tell a lost journal from one that was never made (ADR-079).
+    // `journals` holds for each journal id its zone, the base and checksum of its header, and
+    // whether its file was put in place. `recorded` orders the rows by when the ledger recorded
+    // them, which the anchor and the remake read. `AUTOINCREMENT` keeps a number from coming
+    // back. `remake` says that the journal keeps no frame of the journal it replaces.
+    //
+    // Each journal that the ledger saw before is in place, with base 0 and a checksum of zeros.
+    // It has no zone, because the header of its file gives the zone. That is what the applier
+    // always wrote, and no release holds a row without its file. Their order of recording is not
+    // known, so they take the order of their ids.
+    //
+    // `command_zones` holds the zones of each command without a revision. The migration writes
+    // none, so such a command with no zone is one from before this migration.
+    //
+    // `journal_links` holds the link from a journal to the journal that replaces it. In the terms
+    // of ADR-079, the link goes out of `replaces` and into `journal`. `UNIQUE` on `replaces` keeps
+    // a journal to at most one link out, and the key on `journal` to at most one link in. The
+    // foreign key ties the link to the row of the journal it goes into, with its `remake`, so the
+    // two flags cannot disagree. A check keeps the point of a remake at 0. A later rebuild of
+    // `journals` must keep `UNIQUE (journal, remake)`, because the foreign key needs it.
+    // `replaces` has no foreign key, because a header can name a journal that the ledger never
+    // recorded. A remake with no journal to replace has no link.
+    //
+    // No column but `recorded` and `zone` has a default, so a writer that forgets `in_place`
+    // fails instead of recording a journal as in place. `zone` is NULL only for a row from before
+    // this migration.
+    Migration {
+        version: 5,
+        statements: "
+            CREATE TABLE journals (
+                recorded       INTEGER PRIMARY KEY AUTOINCREMENT,
+                journal        BLOB    NOT NULL UNIQUE CHECK (length(journal) = 16),
+                zone           TEXT    CHECK (zone <> ''),
+                base           INTEGER NOT NULL CHECK (base >= 0),
+                base_checksum  BLOB    NOT NULL CHECK (length(base_checksum) = 32),
+                remake         INTEGER NOT NULL CHECK (remake IN (0, 1)),
+                in_place       INTEGER NOT NULL CHECK (in_place IN (0, 1)),
+                UNIQUE (journal, remake)
+            ) STRICT;
+            INSERT INTO journals (journal, zone, base, base_checksum, remake, in_place)
+              SELECT journal, NULL, 0, zeroblob(32), 0, 1 FROM (
+                SELECT journal FROM journal_places
+                UNION SELECT journal FROM journal_highest
+                UNION SELECT journal FROM journal_first_revision
+              )
+              ORDER BY journal;
+            CREATE TABLE command_zones (
+                command  TEXT NOT NULL,
+                zone     TEXT NOT NULL CHECK (zone <> ''),
+                PRIMARY KEY (command, zone),
+                FOREIGN KEY (command) REFERENCES commands (id) ON DELETE CASCADE
+            ) STRICT;
+            CREATE TABLE journal_links (
+                journal   BLOB    NOT NULL PRIMARY KEY CHECK (length(journal) = 16),
+                remake    INTEGER NOT NULL CHECK (remake IN (0, 1)),
+                replaces  BLOB    NOT NULL UNIQUE
+                                  CHECK (length(replaces) = 16 AND replaces <> zeroblob(16)),
+                point     INTEGER NOT NULL CHECK (point >= 0),
+                CHECK (remake = 0 OR point = 0),
+                CHECK (journal <> replaces),
+                FOREIGN KEY (journal, remake) REFERENCES journals (journal, remake)
+            ) STRICT;
+        ",
+    },
 ];
 
 /// The query of [`ControlStore::last_failure`]. It names the condition of the index
@@ -1719,6 +1783,186 @@ mod tests {
 
         let next = revision(store.record(&id("c2"), &api(), "another", 200).unwrap());
         assert_eq!(next, 2, "the revision counter restarted");
+    }
+
+    /// Migration 5 records each journal that the ledger saw before as in place, with base 0 and no
+    /// zone, whichever of the three tables holds its id. It keeps every command. The rows take the
+    /// order of their ids, and a journal recorded after them takes the next number.
+    #[test]
+    fn migration_5_records_the_journals_it_finds_in_place() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join(FILE);
+        let connection = open(&path, Durability::Flush, &MIGRATIONS[..4]).unwrap();
+        // 03 has a place and a highest sequence, as `finish_in_journals` writes them. 04 has a
+        // place and nothing else, as a hand edit leaves it.
+        connection
+            .execute_batch(
+                "INSERT INTO commands (id, origin, summary, state, received_at)
+                   VALUES ('u1', 'filesystem', 'one', 'received', 70);
+                 INSERT INTO journal_places (command, journal, sequence)
+                   VALUES ('u1', x'03030303030303030303030303030303', 3);
+                 INSERT INTO journal_places (command, journal, sequence)
+                   VALUES ('u1', x'04040404040404040404040404040404', 1);
+                 INSERT INTO journal_highest (journal, sequence)
+                   VALUES (x'01010101010101010101010101010101', 9);
+                 INSERT INTO journal_highest (journal, sequence)
+                   VALUES (x'03030303030303030303030303030303', 3);
+                 INSERT INTO journal_first_revision (journal, revision)
+                   VALUES (x'02020202020202020202020202020202', 1);",
+            )
+            .unwrap();
+        drop(connection);
+
+        let store = ControlStore::open(dir.path()).unwrap();
+        let connection = store.lock();
+        let mut statement = connection
+            .prepare(
+                "SELECT recorded, journal, zone, base, base_checksum, remake, in_place
+                 FROM journals ORDER BY recorded",
+            )
+            .unwrap();
+        #[allow(clippy::type_complexity)]
+        let rows: Vec<(i64, Vec<u8>, Option<String>, i64, Vec<u8>, bool, bool)> = statement
+            .query_map([], |row| {
+                Ok((
+                    row.get(0)?,
+                    row.get(1)?,
+                    row.get(2)?,
+                    row.get(3)?,
+                    row.get(4)?,
+                    row.get(5)?,
+                    row.get(6)?,
+                ))
+            })
+            .unwrap()
+            .map(Result::unwrap)
+            .collect();
+        let expected: Vec<_> = [1u8, 2, 3, 4]
+            .into_iter()
+            .zip(1i64..)
+            .map(|(last, number)| (number, vec![last; 16], None, 0, vec![0; 32], false, true))
+            .collect();
+        assert_eq!(rows, expected);
+        drop(statement);
+        connection
+            .execute(
+                "INSERT INTO journals (journal, zone, base, base_checksum, remake, in_place)
+                 VALUES (zeroblob(16), 'a-test', 0, zeroblob(32), 0, 0)",
+                [],
+            )
+            .unwrap();
+        let next: i64 = connection
+            .query_row("SELECT MAX(recorded) FROM journals", [], |row| row.get(0))
+            .unwrap();
+        assert_eq!(next, 5, "a new journal takes the next number");
+        drop(connection);
+        let row = store.get(&id("u1")).unwrap().unwrap();
+        assert_eq!(row.summary, "one", "the command stayed");
+        let places: i64 = store
+            .lock()
+            .query_row("SELECT COUNT(*) FROM journal_places", [], |row| row.get(0))
+            .unwrap();
+        assert_eq!(places, 2, "the places stayed");
+    }
+
+    /// The tables refuse a bad row on their own, so a later writer cannot record one. Each table
+    /// first takes a good row, so that a refusal is the rule and not a missing table.
+    #[test]
+    fn the_tables_of_migration_5_hold_their_own_rules() {
+        let (_dir, store) = store();
+        let connection = store.lock();
+        connection
+            .execute(
+                "INSERT INTO commands (id, origin, summary, state, received_at)
+                 VALUES ('u1', 'filesystem', 'one', 'received', 1)",
+                [],
+            )
+            .unwrap();
+        let id = |last: u8| format!("x'{}'", format!("{last:02x}").repeat(16));
+        let journal = |last: u8, tail: &str| {
+            format!(
+                "INSERT INTO journals (journal, zone, base, base_checksum, remake, in_place)
+                 VALUES ({}, {tail})",
+                id(last)
+            )
+        };
+        // A link out of `replaces` and into `journal`, with the remake flag of `journal`.
+        let link = |journal: &str, remake: u8, replaces: &str, point: i64| {
+            format!("INSERT INTO journal_links VALUES ({journal}, {remake}, {replaces}, {point})")
+        };
+        let good = [
+            journal(1, "'a-test', 0, zeroblob(32), 0, 1"),
+            // 2 is a cut of 1 at 5, which keeps the base of 1, and 3 a remake of 2.
+            journal(2, "'a-test', 0, zeroblob(32), 0, 0"),
+            journal(3, "'a-test', 0, zeroblob(32), 1, 0"),
+            journal(4, "'a-test', 0, zeroblob(32), 0, 0"),
+            journal(6, "'a-test', 0, zeroblob(32), 1, 0"),
+            "INSERT INTO command_zones VALUES ('u1', 'a-test')".to_string(),
+            link(&id(2), 0, &id(1), 5),
+            link(&id(3), 1, &id(2), 0),
+        ];
+        for statement in &good {
+            connection.execute(statement, []).expect(statement);
+        }
+        let bad = [
+            // A second link out of 1, and a second link into 2.
+            link(&id(4), 0, &id(1), 5),
+            link(&id(2), 0, &id(5), 5),
+            // A link into a journal that has no row, and one whose flag is not its journal's.
+            link(&id(7), 0, &id(5), 1),
+            link(&id(4), 1, &id(5), 0),
+            link(&id(6), 0, &id(5), 0),
+            // A remake with a point, a link to itself, a negative point, and ids out of shape.
+            link(&id(6), 1, &id(5), 1),
+            link(&id(4), 0, &id(4), 1),
+            link(&id(4), 0, &id(5), -1),
+            link(&id(4), 0, "zeroblob(16)", 0),
+            link(&id(4), 0, "x'0101'", 1),
+            link("x'0404'", 0, &id(5), 1),
+            link(&id(4), 2, &id(5), 0),
+            // The journals: an id recorded before, with either flag.
+            journal(1, "'a-test', 0, zeroblob(32), 0, 1"),
+            journal(1, "'a-test', 0, zeroblob(32), 1, 1"),
+            journal(9, "'', 0, zeroblob(32), 0, 1"),
+            journal(9, "'a-test', -1, zeroblob(32), 0, 1"),
+            journal(9, "'a-test', 0, zeroblob(31), 0, 1"),
+            journal(9, "'a-test', 0, zeroblob(32), 2, 1"),
+            journal(9, "'a-test', 0, zeroblob(32), 0, 2"),
+            "INSERT INTO journals (journal, zone, base, base_checksum, remake, in_place)
+             VALUES (x'0101', 'a-test', 0, zeroblob(32), 0, 1)"
+                .to_string(),
+            // A writer that leaves out `in_place`, `remake`, `base` or `base_checksum` fails.
+            format!(
+                "INSERT INTO journals (journal, zone, base, base_checksum, remake)
+                 VALUES ({}, 'a-test', 0, zeroblob(32), 0)",
+                id(9)
+            ),
+            format!(
+                "INSERT INTO journals (journal, zone, base, base_checksum, in_place)
+                 VALUES ({}, 'a-test', 0, zeroblob(32), 0)",
+                id(9)
+            ),
+            format!(
+                "INSERT INTO journals (journal, zone, base_checksum, remake, in_place)
+                 VALUES ({}, 'a-test', zeroblob(32), 0, 0)",
+                id(9)
+            ),
+            format!(
+                "INSERT INTO journals (journal, zone, base, remake, in_place)
+                 VALUES ({}, 'a-test', 0, 0, 0)",
+                id(9)
+            ),
+            // The zones of a command.
+            "INSERT INTO command_zones VALUES ('u1', '')".to_string(),
+            "INSERT INTO command_zones VALUES ('u1', NULL)".to_string(),
+            "INSERT INTO command_zones VALUES ('u1', 'a-test')".to_string(),
+            "INSERT INTO command_zones VALUES ('nobody', 'a-test')".to_string(),
+            // The row of a journal that a link goes into stays while the link does.
+            format!("DELETE FROM journals WHERE journal = {}", id(3)),
+        ];
+        for statement in &bad {
+            assert!(connection.execute(statement, []).is_err(), "{statement}");
+        }
     }
 
     /// Opening twice is opening the same database, not two.
