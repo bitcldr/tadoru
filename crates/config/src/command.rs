@@ -2496,11 +2496,12 @@ pub struct Recovered {
     /// zone, now activated with its place. The append is the commit of an update, so a crash
     /// after it and before the outcome leaves a change that was made.
     pub journaled: Vec<CommandId>,
-    /// Commands without a revision left at `received` while a journal could not be read whole, lost
-    /// a transaction that the ledger or the marks know, or is missing where the running generation
-    /// marks or lists its zone, the zones could not be listed, or the marks are not known. They
-    /// stay at `received`, because a discard would deny a change that can be on disk, and a later
-    /// start whose scan is complete decides them.
+    /// Commands without a revision left at `received` where the scan of a zone they name is
+    /// incomplete, for example because its journal is lost or does not read (ADR-079), or where the
+    /// ledger cannot give their zones. A command that names no zone waits for every zone. The zones
+    /// not listed whole, or marks that are not known, keep every such command. They stay at
+    /// `received`, because a discard would deny a change that can be on disk, and a later start
+    /// whose scan is complete decides them.
     pub waiting: Vec<CommandId>,
 }
 
@@ -2532,9 +2533,10 @@ impl ConfigManager {
     /// happened to their change gets an answer.
     ///
     /// A command without a revision at `received` is a change of the records of a zone. While the
-    /// scan of the journals is not complete (`updates::Scan::complete`), it stays at `received` for
-    /// a later start. Otherwise, where its transaction is in a journal, the append was its commit,
-    /// and it finishes `activated` with its places, and where no journal holds it, it is discarded.
+    /// scan of a zone that it names is not complete (`updates::Scan::complete_for`), it stays at
+    /// `received` for a later start. A command of another zone is decided. Where its transaction is
+    /// in a journal, the append was its commit, and it finishes `activated` with its places. Where
+    /// no journal holds it, it is discarded.
     pub fn recover(&self, now: i64) -> Result<Recovered, CommandError> {
         let _applying = self
             .applying
@@ -2624,25 +2626,45 @@ impl ConfigManager {
                         recovered.unfinishable.push((command.id, reason));
                     }
                 },
-                // A command without a revision is decided only where the scan is complete
-                // (`updates::Scan::complete`): it can be in any journal, and a discard would deny a
-                // change that can be on disk. It waits for a start whose scan is complete. Then a
-                // transaction in a journal is its commit, which the design in
-                // `09-authoritative-zones/05-dynamic-updates.md` sets out.
+                // A command without a revision is decided only where the scan of each zone it
+                // names is complete (`updates::Scan::complete_for`), or of every zone where it
+                // names none: a discard would deny a change that can be on disk. It waits for a
+                // start whose scan is complete. Then a transaction in a journal is its commit,
+                // which the design in `09-authoritative-zones/05-dynamic-updates.md` sets out.
                 CommandState::Received if command.revision.is_none() => {
                     let scan = scan.get_or_insert_with(|| self.scan_journals(&wanted));
                     let digest = updates::command_digest(&command.id);
-                    if !scan.complete() {
+                    // Where the ledger cannot give the zones of the command, it waits, as a
+                    // decision waits on any other failure of the ledger here.
+                    let zones = match self.control.zones_of(&command.id) {
+                        Ok(zones) => Some(zones),
+                        Err(error) => {
+                            tracing::error!(
+                                command = %command.id,
+                                %error,
+                                "the ledger cannot give the zones of a command"
+                            );
+                            None
+                        }
+                    };
+                    let zones = match zones {
+                        Some(zones) if scan.complete_for(&zones) => Ok(zones),
+                        zones => Err(zones),
+                    };
+                    let Ok(zones) = zones else {
                         tracing::error!(
                             command = %command.id,
+                            zones = ?zones,
                             unread = ?scan.unread,
                             unlisted = scan.unlisted,
                             marks_unknown = scan.marks_unknown,
-                            "a command waits, because the journals or the marks could not all be \
-                             read, so it stays undecided"
+                            "a command waits, because the scan of a zone it names is incomplete, \
+                             or its zones are not known, so it stays undecided"
                         );
                         recovered.waiting.push(command.id);
-                    } else if let Some(places) = scan.places.get(&digest) {
+                        continue;
+                    };
+                    if let places @ [_, ..] = &scan.places_in(&digest, &zones)[..] {
                         match self.control.finish_in_journals(
                             &command.id,
                             CommandState::Activated,
