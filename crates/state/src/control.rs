@@ -941,24 +941,90 @@ impl ControlStore {
             )
             .optional()
             .map_err(|error| StoreError::failed("reading a journal", &error))?;
-        raw.map(|raw| {
-            Ok(JournalRow {
-                zone: raw.zone,
-                base: u64::try_from(raw.base).map_err(|_| {
-                    StoreError::unreadable("journals", hex(&journal), "a negative base")
-                })?,
-                base_checksum: raw.base_checksum.try_into().map_err(|_| {
-                    StoreError::unreadable(
-                        "journals",
-                        hex(&journal),
-                        "a checksum of the wrong size",
-                    )
-                })?,
-                remake: raw.remake,
-                in_place: raw.in_place,
+        raw.map(|raw| journal_row(&journal, raw)).transpose()
+    }
+
+    /// The journals that the chain of `zone` reads, in the order of recording (ADR-079): each
+    /// journal of the zone, each journal that names no zone, each journal that `named` holds, and
+    /// each journal of another zone that a link joins to one of those. `named` holds the journals
+    /// that the header of the file of the zone names: its own, and the one it replaces. Each comes
+    /// with its first revision and the journal it replaces.
+    pub fn journals_of(
+        &self,
+        zone: &str,
+        named: &[[u8; 16]],
+    ) -> Result<Vec<ZoneJournal>, StoreError> {
+        let connection = self.lock();
+        let named_list: String = (0..named.len())
+            .map(|at| format!(", ?{}", at + 2))
+            .collect();
+        let query = format!(
+            "WITH own (journal) AS (
+               SELECT journal FROM journals
+               WHERE zone = ?1 OR zone IS NULL OR journal IN (NULL{named_list})
+             )
+                 SELECT j.journal, j.zone, j.base, j.base_checksum, j.remake, j.in_place,
+                        f.revision, l.replaces, l.point
+                 FROM journals j
+                 LEFT JOIN journal_first_revision f ON f.journal = j.journal
+                 LEFT JOIN journal_links l ON l.journal = j.journal
+                 WHERE j.journal IN (SELECT journal FROM own)
+                    OR j.journal IN (SELECT journal FROM journal_links
+                                     WHERE replaces IN (SELECT journal FROM own))
+                    OR j.journal IN (SELECT replaces FROM journal_links
+                                     WHERE journal IN (SELECT journal FROM own))
+                 ORDER BY j.recorded"
+        );
+        let mut statement = connection
+            .prepare(&query)
+            .map_err(|error| StoreError::failed("reading the journals of a zone", &error))?;
+        let mut values: Vec<&dyn rusqlite::ToSql> = vec![&zone];
+        values.extend(named.iter().map(|id| id as &dyn rusqlite::ToSql));
+        let rows = statement
+            .query_map(rusqlite::params_from_iter(values), |row| {
+                Ok((
+                    row.get::<_, Vec<u8>>(0)?,
+                    RawJournal {
+                        zone: row.get(1)?,
+                        base: row.get(2)?,
+                        base_checksum: row.get(3)?,
+                        remake: row.get(4)?,
+                        in_place: row.get(5)?,
+                    },
+                    row.get::<_, Option<i64>>(6)?,
+                    row.get::<_, Option<Vec<u8>>>(7)?,
+                    row.get::<_, Option<i64>>(8)?,
+                ))
             })
-        })
-        .transpose()
+            .map_err(|error| StoreError::failed("reading the journals of a zone", &error))?;
+        let mut journals = Vec::new();
+        for row in rows {
+            let (id, raw, revision, replaces, point) =
+                row.map_err(|error| StoreError::failed("reading the journals of a zone", &error))?;
+            let unreadable = |problem: &str| StoreError::unreadable("journals", hex(&id), problem);
+            let journal = <[u8; 16]>::try_from(id.as_slice())
+                .map_err(|_| unreadable("a journal id that is not 16 octets"))?;
+            let row = journal_row(&journal, raw)?;
+            let first_revision = revision
+                .map(u64::try_from)
+                .transpose()
+                .map_err(|_| unreadable("a negative first revision"))?;
+            let replaces = match (replaces, point) {
+                (Some(from), Some(point)) => Some((
+                    <[u8; 16]>::try_from(from.as_slice())
+                        .map_err(|_| unreadable("a link to a journal id that is not 16 octets"))?,
+                    u64::try_from(point).map_err(|_| unreadable("a negative point"))?,
+                )),
+                _ => None,
+            };
+            journals.push(ZoneJournal {
+                journal,
+                row,
+                first_revision,
+                replaces,
+            });
+        }
+        Ok(journals)
     }
 
     /// One command, or `None` when this identifier has not been seen.
@@ -1094,6 +1160,31 @@ pub struct JournalRow {
     /// The file was put in place once, and synced. It says nothing of whether the file is there
     /// now.
     pub in_place: bool,
+}
+
+/// The checks of `JournalRow` on a row of `journals`.
+fn journal_row(journal: &[u8; 16], raw: RawJournal) -> Result<JournalRow, StoreError> {
+    Ok(JournalRow {
+        zone: raw.zone,
+        base: u64::try_from(raw.base)
+            .map_err(|_| StoreError::unreadable("journals", hex(journal), "a negative base"))?,
+        base_checksum: raw.base_checksum.try_into().map_err(|_| {
+            StoreError::unreadable("journals", hex(journal), "a checksum of the wrong size")
+        })?,
+        remake: raw.remake,
+        in_place: raw.in_place,
+    })
+}
+
+/// One journal that the chain of a zone reads, from `ControlStore::journals_of`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ZoneJournal {
+    pub journal: [u8; 16],
+    pub row: JournalRow,
+    /// The revision served when the applier made it, where the ledger holds it.
+    pub first_revision: Option<u64>,
+    /// The journal that it replaces, and the point of the cut, which is 0 for a remake.
+    pub replaces: Option<([u8; 16], u64)>,
 }
 
 /// A row of `journals` as SQLite gives it, before the checks of `JournalRow`.
@@ -2827,6 +2918,73 @@ mod tests {
             links > 200,
             "the walk recorded too few links to prove anything: {links}"
         );
+    }
+
+    /// `journals_of` gives the journals of the zone in the order of recording, the rows from
+    /// before migration 5, the journals that the header names, and the journals of another zone
+    /// that a link joins to them, each with its first revision and its link. A journal of another
+    /// zone with no link to the zone stays out.
+    #[test]
+    fn the_journals_of_a_zone_come_with_what_links_to_them() {
+        let (_dir, store) = ledger_with_a_journal_before_migration_5();
+        store
+            .record_journal([1; 16], "a-test", 0, [0; 32], 2)
+            .unwrap();
+        let cut = Replacement::Cut {
+            from: [1; 16],
+            at: 4,
+        };
+        store
+            .record_replacement([2; 16], "a-test", 0, [0; 32], 3, cut)
+            .unwrap();
+        store
+            .record_journal([5; 16], "b-test", 0, [0; 32], 1)
+            .unwrap();
+        // A journal of another zone that names one of the zone: the ledger refuses the link
+        // between two zones, so the row is written by hand, as a hand edit or an old build would.
+        store
+            .lock()
+            .execute_batch(
+                "INSERT INTO journals (journal, zone, base, base_checksum, remake, in_place)
+                   VALUES (x'06060606060606060606060606060606', 'b-test', 0, zeroblob(32), 0, 0);
+                 INSERT INTO journal_links (journal, remake, replaces, point)
+                   VALUES (x'06060606060606060606060606060606', 0,
+                           x'02020202020202020202020202020202', 7);",
+            )
+            .unwrap();
+        // A journal of the zone that names one of another zone, written by hand for the same
+        // reason.
+        store
+            .lock()
+            .execute_batch(
+                "INSERT INTO journals (journal, zone, base, base_checksum, remake, in_place)
+                   VALUES (x'08080808080808080808080808080808', 'a-test', 0, zeroblob(32), 1, 0);
+                 INSERT INTO journal_links (journal, remake, replaces, point)
+                   VALUES (x'08080808080808080808080808080808', 1,
+                           x'05050505050505050505050505050505', 0);",
+            )
+            .unwrap();
+        let found = store.journals_of("a-test", &[]).unwrap();
+        let ids: Vec<u8> = found.iter().map(|journal| journal.journal[0]).collect();
+        assert_eq!(ids, [9, 1, 2, 5, 6, 8]);
+        assert_eq!(found[0].row.zone, None);
+        assert_eq!(found[0].first_revision, None);
+        assert_eq!(
+            (found[1].first_revision, found[1].replaces),
+            (Some(2), None)
+        );
+        assert_eq!(
+            (found[2].first_revision, found[2].replaces),
+            (Some(3), Some(([1; 16], 4)))
+        );
+        assert_eq!(found[4].replaces, Some(([2; 16], 7)));
+        assert_eq!(found[4].row.zone.as_deref(), Some("b-test"));
+        let unrelated = store.journals_of("c-test", &[]).unwrap();
+        assert!(unrelated.iter().all(|journal| journal.row.zone.is_none()));
+        // A journal of another zone that the header of the file names comes along.
+        let named = store.journals_of("c-test", &[[5; 16]]).unwrap();
+        let ids: Vec<u8> = named.iter().map(|journal| journal.journal[0]).collect();
+        assert_eq!(ids, [9, 5, 8]);
     }
 
     /// Opening twice is opening the same database, not two.
