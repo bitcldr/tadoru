@@ -194,8 +194,9 @@ pub(super) fn command_digest(id: &tadoru_core::CommandId) -> [u8; 16] {
 /// What a scan of the journals of the zones found for the commands that wait at `received`.
 #[derive(Debug, Default)]
 pub(super) struct Scan {
-    /// Every place of each wanted command, by the digest of its id, in order and once each.
-    pub places: std::collections::HashMap<[u8; 16], Vec<JournalPlace>>,
+    /// Every place of each wanted command, by the digest of its id, with the zone of its
+    /// directory, in order and once each.
+    pub places: std::collections::HashMap<[u8; 16], Vec<(String, JournalPlace)>>,
     /// The zones, by the name of their directory, whose journal could not be synced or read; whose
     /// header is damaged, names another zone, or is cut short while the running generation marks or
     /// lists the zone; that is damaged after its header; that is behind what the ledger or the
@@ -213,22 +214,31 @@ pub(super) struct Scan {
 }
 
 impl Scan {
-    /// Whether no known obstacle stands before a decision: the directory of the zones is not there,
-    /// with no link to nothing in its place, or was synced and listed whole, the marks of the
-    /// running generation were read, and every journal that is there, or that the running
-    /// generation marks or lists, was synced and read to its end with at most a short last frame,
-    /// names the zone of its directory in its header, ends at a sequence that the ledger can hold,
-    /// the ledger gave its highest sequence for the journal without an error, and the journal ends
-    /// at or past every sequence of it that the ledger or the marks know. A header shorter than a
-    /// header, in a zone that the running generation neither marks nor lists, counts as a journal
-    /// with no transaction. Then a command found nowhere is taken as never written, and a command
-    /// found is taken to have every one of its places. A journal that nothing marks and that went
-    /// missing or was cut below its header is not known, which task 939 of the feature file owns. A
-    /// command of an update names the zone it writes only in its payload, so no other journal can
-    /// be ruled out. Review found a decision from the zone of the origin, which nothing ties to the
-    /// journal.
-    pub fn complete(&self) -> bool {
-        !self.unlisted && !self.marks_unknown && self.unread.is_empty()
+    /// Whether the scan of each of `zones` is complete, or of every zone where `zones` is empty
+    /// (ADR-079). A reason that names no zone makes every scan incomplete: the directory of the
+    /// zones was not listed whole, or the marks of the running generation are not known. Where the
+    /// scans are complete, a command found nowhere was never written, and a command found has
+    /// every one of its places. An update writes the journal of its own zone alone, which the
+    /// ledger records for the command, so the scan of another zone cannot hide it.
+    pub fn complete_for(&self, zones: &[String]) -> bool {
+        let unread = match zones {
+            [] => !self.unread.is_empty(),
+            zones => zones.iter().any(|zone| self.unread.contains(zone)),
+        };
+        !self.unlisted && !self.marks_unknown && !unread
+    }
+
+    /// The places of the command with `digest` in the journals of `zones`, or of every zone where
+    /// `zones` is empty. An update writes the journal of its own zone alone, so a transaction of it
+    /// in the journal of another zone is a copy made by hand, and no place of it.
+    pub fn places_in(&self, digest: &[u8; 16], zones: &[String]) -> Vec<JournalPlace> {
+        self.places
+            .get(digest)
+            .into_iter()
+            .flatten()
+            .filter(|(zone, _)| zones.is_empty() || zones.contains(zone))
+            .map(|(_, place)| *place)
+            .collect()
     }
 }
 
@@ -386,13 +396,13 @@ pub(super) fn journaled_commands(
         }
         for (transaction, _) in &reading.transactions {
             if wanted.contains(&transaction.command) {
-                scan.places
-                    .entry(transaction.command)
-                    .or_default()
-                    .push(JournalPlace {
+                scan.places.entry(transaction.command).or_default().push((
+                    name.clone(),
+                    JournalPlace {
                         journal,
                         sequence: transaction.sequence,
-                    });
+                    },
+                ));
             }
         }
     }
@@ -405,7 +415,7 @@ pub(super) fn journaled_commands(
         scan.unread.insert(zone.clone());
     }
     for places in scan.places.values_mut() {
-        places.sort_by_key(|place| (place.journal, place.sequence));
+        places.sort_by_key(|(_, place)| (place.journal, place.sequence));
         places.dedup();
     }
     scan
@@ -6572,6 +6582,17 @@ mod tests {
         }
     }
 
+    /// Take away the zones of `command`, as a command recorded before migration 5 has none.
+    fn forget_zones(manager: &ConfigManager, command: &str) {
+        manager
+            .control
+            .lock_for_tests()
+            .execute_batch(&format!(
+                "DELETE FROM command_zones WHERE command = '{command}'"
+            ))
+            .unwrap();
+    }
+
     fn origin() -> tadoru_core::ChangeOrigin {
         ChangeOrigin::DynamicUpdate {
             zone: "example-test".into(),
@@ -6698,9 +6719,9 @@ mod tests {
             &|_, _, _| false,
             &Default::default(),
         );
-        assert_eq!(scan.places[&command_digest(&id("u1"))], [place]);
-        assert!(!scan.places.contains_key(&command_digest(&id("u2"))));
-        assert!(scan.complete());
+        assert_eq!(scan.places_in(&command_digest(&id("u1")), &[]), [place]);
+        assert!(scan.places_in(&command_digest(&id("u2")), &[]).is_empty());
+        assert!(scan.complete_for(&[]));
         assert!(
             journaled_commands(
                 &zones,
@@ -6724,7 +6745,7 @@ mod tests {
             &Default::default(),
         );
         assert!(scan.places.is_empty());
-        assert!(!scan.complete());
+        assert!(!scan.complete_for(&[]));
         std::fs::write(journal(&dir), &whole).unwrap();
 
         std::fs::write(zones.join(".DS_Store"), b"a file beside the zones").unwrap();
@@ -6744,7 +6765,7 @@ mod tests {
             ["broken", "folder", "moved"]
         );
         assert!(!scan.unlisted);
-        assert!(!scan.complete());
+        assert!(!scan.complete_for(&[]));
     }
 
     /// A command whose journal could not be read stays at `received`, and the next start that
@@ -6799,21 +6820,23 @@ mod tests {
             &|_, _, _| false,
             &Default::default(),
         );
-        assert_eq!(scan.places[&command_digest(&id("u1"))], [place]);
-        assert!(scan.complete());
+        assert_eq!(scan.places_in(&command_digest(&id("u1")), &[]), [place]);
+        assert!(scan.complete_for(&[]));
     }
 
-    /// A command found in one journal while another journal is unread waits: its other places
-    /// can be in the journal not read. The next start that reads both finishes it with both, and
-    /// the highest sequence of each journal moves. A change of the configuration left at
-    /// `received` is discarded whatever the journals say.
+    /// A command that names no zone, as one from before migration 5, waits for every zone. Found
+    /// in one journal while another journal is unread, it waits: its other places can be in the
+    /// journal not read. The next start that reads both finishes it with both, and the highest
+    /// sequence of each journal moves. A change of the configuration left at `received` waits for
+    /// no zone, and is discarded whatever the journals say.
     #[test]
-    fn a_command_found_while_a_journal_is_unread_waits() {
+    fn a_command_that_names_no_zone_waits_for_every_zone() {
         let (dir, manager) = crate::command::tests::manager();
         manager
             .control
             .record_without_revision(&id("u1"), &origin(), "update", &["example-test"], 100)
             .unwrap();
+        forget_zones(&manager, "u1");
         manager
             .control
             .record(&id("c1"), &origin(), "a change", 110)
@@ -6920,15 +6943,15 @@ mod tests {
                 std::os::unix::fs::symlink(nowhere, zones).unwrap();
             }),
             ("zone", |_, zones, nowhere| {
-                std::os::unix::fs::symlink(nowhere, zones.join("gone-zone")).unwrap();
+                std::os::unix::fs::symlink(nowhere, zones.join("example-test")).unwrap();
             }),
             ("journal", |_, zones, nowhere| {
-                std::fs::create_dir_all(zones.join("gone-zone")).unwrap();
-                std::os::unix::fs::symlink(nowhere, zones.join("gone-zone").join(FILE)).unwrap();
+                std::fs::create_dir_all(zones.join("example-test")).unwrap();
+                std::os::unix::fs::symlink(nowhere, zones.join("example-test").join(FILE)).unwrap();
             }),
             ("sequence", |_, zones, _| {
                 let header = Header {
-                    zone: zone::ZoneId::new("high-zone").unwrap(),
+                    zone: example_test(),
                     id: new_id(),
                     base: u64::MAX,
                     base_checksum: [0; 32],
@@ -6950,8 +6973,55 @@ mod tests {
         }
     }
 
-    /// A command that wrote to two journals is finished with both places, and the highest
-    /// sequence of each moves.
+    /// A command waits for the zones it names alone. A journal of another zone that does not read
+    /// leaves it decided, and a copy of its transaction in the journal of another zone gives it no
+    /// place there, because an update writes the journal of its own zone alone (ADR-079).
+    #[test]
+    fn a_command_of_another_zone_is_decided() {
+        let (dir, manager) = crate::command::tests::manager();
+        manager
+            .control
+            .record_without_revision(&id("u1"), &origin(), "update", &["example-test"], 100)
+            .unwrap();
+        let first = journal_naming(&dir, "u1");
+        let zones = dir.path().join("state").join(crate::zones::DIR);
+        let header = Header {
+            zone: zone::ZoneId::new("other-zone").unwrap(),
+            id: new_id(),
+            base: 0,
+            base_checksum: [0; 32],
+            replacement: None,
+        };
+        let mut other = Journal::create(&zones, &header).unwrap();
+        other
+            .append(&Transaction {
+                kind: Kind::Change,
+                sequence: 1,
+                serial_before: 1,
+                serial_after: 2,
+                time: 1,
+                command: command_digest(&id("u1")),
+                removed: Vec::new(),
+                added: Vec::new(),
+            })
+            .unwrap();
+        drop(other);
+        std::fs::create_dir_all(zones.join("gone-zone").join(FILE)).unwrap();
+        let recovered = manager.recover(200).unwrap();
+        assert_eq!(recovered.journaled, [id("u1")]);
+        assert!(recovered.waiting.is_empty(), "{:?}", recovered.waiting);
+        assert_eq!(manager.control.places_of(&id("u1")).unwrap(), [first]);
+        assert_eq!(
+            manager
+                .control
+                .highest_sequence(header.id.octets())
+                .unwrap(),
+            None
+        );
+    }
+
+    /// A command that names no zone and wrote to two journals is finished with both places, and
+    /// the highest sequence of each moves.
     #[test]
     fn a_command_in_two_journals_gets_both_places() {
         let (dir, manager) = crate::command::tests::manager();
@@ -6959,6 +7029,7 @@ mod tests {
             .control
             .record_without_revision(&id("u1"), &origin(), "update", &["example-test"], 100)
             .unwrap();
+        forget_zones(&manager, "u1");
         let first = journal_naming(&dir, "u1");
         let header = Header {
             zone: zone::ZoneId::new("other-zone").unwrap(),
@@ -7169,7 +7240,7 @@ mod tests {
             &|_, _, _| false,
             &Default::default(),
         );
-        assert!(scan.complete());
+        assert!(scan.complete_for(&[]));
         manager
             .control
             .record_without_revision(&id("u1"), &origin(), "update", &["example-test"], 100)
