@@ -915,6 +915,11 @@ What is built (`crates/zone/src/journal.rs`, `crates/config/src/journal.rs` and 
   cannot disagree with that journal. A check keeps the point of a remake at 0. A header can name a journal that the ledger never recorded, so `replaces` has no
   foreign key. The table refuses a link to itself and a link out of the id of zeros. A remake with
   no journal to replace has no link.
+- `record_without_revision` takes the zones of the command and writes them in the transaction of
+  its row. It refuses an empty list, so a command with no revision and no zone is one from before
+  migration 5. The recovery reads commands with no revision alone, so a command with a revision
+  needs no zone. A later command with a revision that writes a journal, such as a freeze, needs
+  `record` to take zones too. `zones_of` reads the zones of a command.
 - `config::journal::Journal` owns the file for the command applier. `create` takes
   `STATE_ROOT/zones` and a header whose random id the caller made (`journal::new_id`). It makes each
   missing directory, gives it and the one it finds mode 0750 whatever the umask, refuses a file or a
@@ -1204,10 +1209,11 @@ ADR-070, and each file gets a note that names the ADR, in the same commit as thi
       base and checksum, the order of recording, the remake flag and the in-place flag,
       `command_zones`, and `journal_links`. Each journal row before the migration is in place, with
       base 0.
-- [ ] The zones and the journal rows of migration 5 (ADR-079). `record_without_revision` takes
-      the zones of a command and refuses an empty list. `record_journal` writes the row of a
-      journal with its zone, header base and first revision in one transaction, and `made_journal`
-      records the journal in place once `Journal::create` returns.
+- [x] The zones of migration 5 (ADR-079). `record_without_revision` takes the zones of a command,
+      writes them in the transaction of its row, and refuses an empty list. `zones_of` reads them.
+- [ ] The journal rows of migration 5 (ADR-079). `record_journal` writes the row of a journal with
+      its zone, header base and first revision in one transaction, and `made_journal` records the
+      journal in place once `Journal::create` returns.
 - [ ] The links of migration 5 (ADR-079). One call records a journal that replaces another, with
       its link and its kind, in one transaction. A remake with no journal to replace records the
       journal as a remake and no link. It refuses a second link out of a journal, a link
@@ -1234,8 +1240,9 @@ ADR-070, and each file gets a note that names the ADR, in the same commit as thi
       cut below the head mark. The design text of the replay, of `bound` and of `zone_states`
       follows, and `manual/troubleshooting.md` names the lost journal.
 - [ ] The recovery keeps the commands of a zone whose scan is incomplete, by ADR-079, and decides
-      the others. Tests: a waiting update of a lost zone, a command of another zone, a command that
-      names no zone, and the two reasons of a zone with no anchor.
+      the others. It reads commands with no revision alone. Tests: a waiting update of a lost zone,
+      a command of another zone, a command with no revision that names no zone, a command with a
+      revision that waits for no zone, and the two reasons of a zone with no anchor.
 - [ ] `journal::marks` marks each zone by the chain under the parent, in the five cases of ADR-079.
       A marked zone moves its marks to a current journal that reads and is not lost. That journal
       must hold each mark of the parent whose pair counts. Otherwise it keeps the parent's marks. An

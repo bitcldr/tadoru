@@ -6382,7 +6382,13 @@ mod tests {
         for at in 0..250 {
             let id = tadoru_core::CommandId::new(format!("record-{at}")).unwrap();
             ledger
-                .record_without_revision(&id, &api, "add a record", i64::MAX / 2 + at)
+                .record_without_revision(
+                    &id,
+                    &api,
+                    "add a record",
+                    &["example-test"],
+                    i64::MAX / 2 + at,
+                )
                 .unwrap();
         }
         drop(ledger);
