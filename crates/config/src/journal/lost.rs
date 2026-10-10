@@ -401,3 +401,209 @@ mod tests {
         );
     }
 }
+
+/// A property test of `lost` over random histories. A history is a line of journals of one zone,
+/// each a cut or a remake of the one before. The zone is marked on one of them or neither. The file
+/// is missing, cut short, the current journal with a random end, an older journal of the line, or a
+/// journal of no line. The pairs are random: of the line, of another journal, past the end or not.
+/// A model that reads the line alone gives the reason, or none.
+#[cfg(test)]
+#[allow(clippy::unwrap_used)]
+mod property {
+    use super::*;
+    use crate::generation::JournalMark;
+    use crate::journal::chain::{Recorded, Standing, chain};
+    use zone::ZoneId;
+    use zone::journal::JournalId;
+
+    const ZONE: &str = "a-test";
+
+    /// A journal of the line: its id, its base, and the point of the cut that made it, or `None`
+    /// for a remake. The first journal has neither.
+    #[derive(Debug, Clone, Copy)]
+    struct Made {
+        id: [u8; 16],
+        base: u64,
+        cut: Option<Option<u64>>,
+    }
+
+    struct Random(u64);
+
+    impl Random {
+        fn below(&mut self, bound: u64) -> u64 {
+            self.0 = self
+                .0
+                .wrapping_mul(6_364_136_223_846_793_005)
+                .wrapping_add(1_442_695_040_888_963_407);
+            (self.0 >> 33) % bound
+        }
+    }
+
+    fn id(number: u64) -> [u8; 16] {
+        let mut id = [0; 16];
+        id[..8].copy_from_slice(&(number + 1).to_be_bytes());
+        id
+    }
+
+    fn line(random: &mut Random) -> Vec<Made> {
+        let mut line = vec![Made {
+            id: id(0),
+            base: random.below(3),
+            cut: None,
+        }];
+        for number in 1..=random.below(6) {
+            let before = line[line.len() - 1];
+            line.push(match random.below(2) {
+                0 => Made {
+                    id: id(number),
+                    base: before.base,
+                    cut: Some(Some(before.base + random.below(8))),
+                },
+                _ => Made {
+                    id: id(number),
+                    base: random.below(2) * random.below(4),
+                    cut: Some(None),
+                },
+            });
+        }
+        line
+    }
+
+    fn ledger(line: &[Made]) -> Vec<Recorded<'static>> {
+        line.iter()
+            .enumerate()
+            .map(|(at, made)| Recorded {
+                id: made.id,
+                zone: Some(ZONE),
+                base: made.base,
+                base_checksum: [u8::try_from(made.base).unwrap(); 32],
+                remake: made.cut == Some(None),
+                first_revision: Some(1),
+                replaces: made.cut.map(|cut| (line[at - 1].id, cut.unwrap_or(0))),
+            })
+            .collect()
+    }
+
+    fn header(id: [u8; 16]) -> Header {
+        Header {
+            zone: ZoneId::new(ZONE).unwrap(),
+            id: JournalId::new(id),
+            base: 0,
+            base_checksum: [0; 32],
+            replacement: None,
+        }
+    }
+
+    /// Whether the pair counts for the last journal of `line`, read from the line itself.
+    fn counts(line: &[Made], journal: [u8; 16], sequence: u64) -> bool {
+        for at in (0..line.len()).rev() {
+            if line[at].id == journal {
+                return true;
+            }
+            match line[at].cut {
+                Some(Some(point)) if sequence <= point => {}
+                _ => return false,
+            }
+        }
+        false
+    }
+
+    #[test]
+    fn the_reading_follows_the_history_whatever_the_file_and_the_pairs() {
+        let mut random = Random(0x1057_0000_feed_0001);
+        let stranger = id(90);
+        for round in 0..3_000 {
+            let line = line(&mut random);
+            let last = line[line.len() - 1];
+            let ledger = ledger(&line);
+            let start = usize::try_from(random.below(line.len() as u64)).unwrap();
+            let marked = random.below(2) == 0;
+            // A mark at or above the header base of its journal, as a checkpoint leaves it.
+            let mark = JournalMark {
+                journal: line[start].id,
+                sequence: line[start].base + random.below(3),
+                checksum: [9; 32],
+            };
+            let standing = match marked {
+                true => Standing::Marked(mark),
+                false => Standing::Neither,
+            };
+            let start = if marked { start } else { 0 };
+            let anchor = if marked { mark.sequence } else { line[0].base };
+            let floor = line[start + 1..]
+                .iter()
+                .rev()
+                .find(|made| made.cut == Some(None))
+                .map_or(anchor, |made| made.base);
+
+            let held = [last.id, line[0].id, stranger][usize::try_from(random.below(3)).unwrap()];
+            let file_header = header(held);
+            let end = floor + random.below(10);
+            let file = match random.below(4) {
+                0 => FileReading::Missing,
+                1 => FileReading::HeaderCutShort,
+                _ => FileReading::Holds {
+                    header: &file_header,
+                    end,
+                },
+            };
+            let mut pairs: Vec<([u8; 16], u64)> = (0..random.below(4))
+                .map(|_| {
+                    let journal = match random.below(3) {
+                        0 => stranger,
+                        _ => line[usize::try_from(random.below(line.len() as u64)).unwrap()].id,
+                    };
+                    (journal, random.below(14))
+                })
+                .collect();
+            // The callers give the marks among the pairs.
+            if marked {
+                pairs.push((mark.journal, mark.sequence));
+            }
+            let known = Known {
+                in_place: random.below(2) == 0,
+                waiting: random.below(2) == 0,
+            };
+
+            let model = {
+                let other = match file {
+                    FileReading::Holds { header, .. } if header.id.octets() != last.id => {
+                        Some(Lost::OtherJournal {
+                            journal: header.id.octets(),
+                        })
+                    }
+                    _ => None,
+                };
+                let end = match file {
+                    FileReading::Holds { end, .. } => end,
+                    _ => floor,
+                };
+                let cut_point = match last.cut {
+                    Some(Some(point)) => Some((line[line.len() - 2].id, point)),
+                    _ => None,
+                };
+                let past = pairs
+                    .iter()
+                    .copied()
+                    .chain(cut_point)
+                    .find(|(journal, sequence)| {
+                        *sequence > end && counts(&line, *journal, *sequence)
+                    })
+                    .map(|(journal, sequence)| Lost::PastTheEnd { journal, sequence });
+                let waited = matches!(file, FileReading::Missing | FileReading::HeaderCutShort)
+                    && known.in_place
+                    && known.waiting;
+                other
+                    .or(past)
+                    .or(waited.then_some(Lost::MissingAndWaitedFor))
+            };
+            let chain = chain(ZONE, 1, &standing, &ledger, None).unwrap();
+            assert_eq!(chain.journals().last(), Some(&last.id), "round {round}");
+            assert_eq!(
+                lost(&chain, file, pairs.clone(), known),
+                model,
+                "round {round}: {line:?} {file:?} {pairs:?} {known:?}"
+            );
+        }
+    }
+}
