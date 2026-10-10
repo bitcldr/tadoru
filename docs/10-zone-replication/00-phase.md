@@ -45,6 +45,9 @@ external servers (ADR-007).
   the XFR path only. Only the zone's *definition* (primary addresses, TSIG key name,
   refresh clamps) is configuration.
 - Dynamic updates received for a secondary zone forward to its primary.
+- A cut or a remake of the journal of a zone can move its SOA serial back (ADR-079). A later update
+  can then repeat a serial with other records. `02-ixfr.md` moves the serial past every serial that
+  the server sent to a secondary.
 - A TSIG shared secret is a secret, so it lives in the secret store rather than in a
   configuration file (ADR-012, ADR-023). A zone definition names the key, and the name is
   configuration. So a key travels as a secret command, and the zone that uses it travels as
