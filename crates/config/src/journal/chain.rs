@@ -275,6 +275,19 @@ impl Chain {
         self.journals.last().copied().unwrap_or(self.anchor.journal)
     }
 
+    /// The pair of the cut that made the current journal: the journal it cut and the point, or
+    /// `None` where the current journal is no cut.
+    pub fn cut_point(&self) -> Option<([u8; 16], u64)> {
+        let current = self.current();
+        self.links
+            .iter()
+            .find(|link| link.to == current)
+            .and_then(|link| match link.step {
+                Step::Cut { at } => Some((link.from, at)),
+                Step::Remake => None,
+            })
+    }
+
     /// Whether a pair of a journal id and a sequence counts for the current journal. It counts
     /// where it names the current journal. It also counts where it names a journal that the
     /// current journal replaces through cuts alone, at or below each cut point, inside the chain
