@@ -252,8 +252,8 @@ impl Zone {
     }
 
     /// This zone with `records` in place of its own: the same id, apex, ANAME sets, warnings about
-    /// its files and policy, and the checks of a zone. An update and a replay of the journal both
-    /// change records and nothing else.
+    /// its files, policy and stop, and the checks of a zone. An update and a replay of the journal
+    /// both change records and nothing else.
     pub(crate) fn with_records(&self, records: Vec<Record<'static>>) -> Result<Zone, ZoneError> {
         let anames: Vec<Aname> = self
             .anames
@@ -277,6 +277,7 @@ impl Zone {
         zone.warnings.extend(about_files);
         zone.check_targets()?;
         zone.policy = self.policy.clone();
+        zone.stopped = self.stopped.clone();
         Ok(zone)
     }
 

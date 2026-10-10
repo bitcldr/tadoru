@@ -1275,6 +1275,10 @@ pub struct Zone {
     /// Who can change the zone with an update. `None` takes no update (ADR-071). `config` sets it
     /// from `zone.toml`, and an update keeps it.
     policy: Option<UpdatePolicy>,
+    /// Why the zone answers SERVFAIL for every name in it, or `None` where it answers. `config`
+    /// stops a zone whose files are known to be behind its journal at the start
+    /// (`09-authoritative-zones/05-dynamic-updates.md`).
+    stopped: Option<Arc<str>>,
 }
 
 impl Zone {
@@ -1619,6 +1623,7 @@ impl Zone {
             origin: Origin::Operator,
             anames,
             policy: None,
+            stopped: None,
         };
         zone.check_chains()?;
         zone.check_aname_places()?;
@@ -2272,6 +2277,17 @@ impl Zone {
         self.policy.as_ref()
     }
 
+    /// The zone stopped with `reason`: the query path answers SERVFAIL for every name in it.
+    pub fn with_stopped(mut self, reason: Arc<str>) -> Self {
+        self.stopped = Some(reason);
+        self
+    }
+
+    /// Why the zone answers SERVFAIL for every name in it, or `None` where it answers.
+    pub fn stopped(&self) -> Option<&str> {
+        self.stopped.as_deref()
+    }
+
     /// Who put this zone in the set.
     pub fn origin(&self) -> Origin {
         self.origin
@@ -2746,6 +2762,22 @@ impl Zones {
             _ => return Err(ZoneError::NotHeld { id: zone.id }),
         }
         Self::from_shared(zones, self.served)
+    }
+
+    /// This set with each operator's zone that `stops` names stopped with its reason
+    /// ([`Zone::with_stopped`]). The records stay as they are, so no rule of a set runs again. An
+    /// id that the set does not hold is passed over.
+    pub fn with_stopped(&self, stops: &[(ZoneId, Arc<str>)]) -> Self {
+        let mut set = self.clone();
+        for held in &mut set.zones {
+            if held.origin != Origin::Operator {
+                continue;
+            }
+            if let Some((_, reason)) = stops.iter().find(|(id, _)| *id == held.id) {
+                *held = Arc::new(Zone::clone(held).with_stopped(Arc::clone(reason)));
+            }
+        }
+        set
     }
 
     /// This set with each of `zones` in place of the operator's zone of the same id, as
@@ -5905,6 +5937,48 @@ ns.iot     IN A  192.168.6.2
             live.with_zones(vec![zone("other", "other.test", "")]),
             Err(ZoneError::NotHeld { .. })
         ));
+    }
+
+    /// A set stops the operator's zones it is given, with their reasons, and no other: not a zone
+    /// this build serves, and not an id it does not hold. A zone made again from new records, as an
+    /// update and a replay make it, stays stopped.
+    #[test]
+    fn a_set_stops_the_zones_it_is_given() {
+        let zone = |id_text: &str, apex: &str| {
+            let text = "$TTL 300\n@ IN SOA ns admin ( 1 3600 600 604800 300 )\n@ IN NS ns\n\
+                        ns IN A 192.0.2.1\n";
+            Zone::read(id(id_text), name(apex), text).expect("a zone this test wrote")
+        };
+        let live = Zones::new(
+            vec![zone("lab", "lab.test"), zone("home", "home.arpa")],
+            Served::Locally,
+        )
+        .unwrap();
+        let built_in = live
+            .iter()
+            .find(|zone| zone.origin() == Origin::BuiltIn)
+            .expect("a zone this build serves")
+            .id()
+            .clone();
+        let stopped = live.with_stopped(&[
+            (id("home"), Arc::from("damaged")),
+            (built_in.clone(), Arc::from("never")),
+            (id("other"), Arc::from("never")),
+        ]);
+        assert_eq!(stopped.len(), live.len());
+        for zone in stopped.iter() {
+            let expected = (zone.id() == &id("home")).then_some("damaged");
+            assert_eq!(zone.stopped(), expected, "{}", zone.id());
+        }
+        let home = stopped
+            .iter()
+            .find(|zone| zone.id() == &id("home"))
+            .expect("the zone stopped above");
+        let again = home
+            .with_records(home.holds().cloned().collect())
+            .expect("the same records");
+        assert_eq!(again.stopped(), Some("damaged"));
+        assert_eq!(live.with_stopped(&[]), live);
     }
 
     /// A set with one zone changed shares each other zone of an operator, keeps their order and

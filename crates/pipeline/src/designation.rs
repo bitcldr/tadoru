@@ -226,12 +226,16 @@ impl Designation {
 }
 
 /// The addresses the local zones of this node answer for `name`, A and AAAA together, with no
-/// upstream asked. A public record of the name can give a WAN address, so nothing else is read.
-/// An alias gives no address here: the answer is not one address of the name.
+/// upstream asked. A public record of the name can give a WAN address, so nothing else is read. An
+/// alias gives no address here: the answer is not one address of the name. A stopped zone gives
+/// none either, because it answers SERVFAIL for the name.
 pub fn local_answer(zones: &zone::Zones, name: &Name<'_>) -> Vec<IpAddr> {
     let Some(zone) = zones.covering(name) else {
         return Vec::new();
     };
+    if zone.stopped().is_some() {
+        return Vec::new();
+    }
     let mut addresses = Vec::new();
     for rtype in [RecordType::A, RecordType::AAAA] {
         let records: Vec<Record<'static>> = match zone.look_up(name, rtype) {
@@ -655,7 +659,7 @@ mod tests {
     }
 
     /// The local answer is the A and AAAA records of the name in the local zones, and nothing for
-    /// an alias or a name no zone holds.
+    /// an alias, a name no zone holds, or a name in a stopped zone.
     #[test]
     fn the_local_answer_reads_the_addresses_of_the_name() {
         let name = Name::from_text("dns.home.arpa").unwrap();
@@ -670,6 +674,9 @@ mod tests {
         let alias = zones_with("dns IN CNAME nas\nnas IN A 192.168.1.2\n");
         assert!(local_answer(&alias, &name).is_empty());
         assert!(local_answer(&zones_with(""), &name).is_empty());
+        let home = zone::ZoneId::new("home").unwrap();
+        let stopped = zones.with_stopped(&[(home, std::sync::Arc::from("damaged"))]);
+        assert!(local_answer(&stopped, &name).is_empty());
         assert!(local_answer(&zones, &Name::from_text("dns.example.net").unwrap()).is_empty());
     }
 
