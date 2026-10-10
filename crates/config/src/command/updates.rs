@@ -130,7 +130,9 @@ pub(super) enum Head {
     /// `Journal::append` cuts the file back where it can, and a witness would list the zone at the
     /// next generation that changes its records. Review found a committed append forgotten once its
     /// publish panicked, then an append that wrote nothing taken as history, and then a failed
-    /// append that erased the head before it.
+    /// append that erased the head before it. Or the ledger did not record a journal that this
+    /// process made in place, and its file can still be there ([`ConfigManager::give_up_journal`]).
+    /// `known` is then the header base of that journal.
     Unsettled { known: JournalPlace },
 }
 
@@ -596,8 +598,9 @@ impl ConfigManager {
             .ok_or_else(|| UpdateFailed::failed(format!("the clock reads {now}, before 1970")))?;
         if matches!(self.head(id), Some(Head::Unsettled { .. })) {
             return Err(UpdateFailed::failed(format!(
-                "an append to the journal of zone {id}, the publish after it, or the replay of the \
-                 start did not settle, and the zone takes no further update in this process"
+                "an append to the journal of zone {id}, the publish after it, the replay of the \
+                 start, or the record of a new journal did not settle, and the zone takes no \
+                 further update in this process"
             )));
         }
         let published = live.snapshot();
@@ -1336,8 +1339,8 @@ impl ConfigManager {
 
     /// Whether the ledger, or a head of this process, knows a sequence of `journal` past `last`:
     /// the place of an append that this process published or that the start replayed, or the
-    /// furthest place that this process saw the journal hold where an append, its publish, or the
-    /// replay of the start did not settle. Where the outcome of an update was not written, a head
+    /// furthest place that this process saw the journal hold where an append, its publish, the
+    /// replay of the start, or the record of a new journal did not settle. Where the outcome of an update was not written, a head
     /// can be the only witness in this process. Where the ledger cannot be read, this answers yes.
     pub(super) fn knows_past(&self, journal: [u8; 16], last: u64) -> bool {
         let in_heads = self
@@ -1559,16 +1562,73 @@ impl ConfigManager {
             base_checksum: [0; 32],
             cut: None,
         };
+        // The row names the zone, the header base and the first revision, and stays out of place
+        // until the file is there and synced. ADR-079 puts the row after the new file. The task
+        // of the applier moves it there. Until then a `Journal::create` that fails leaves the row
+        // out of place, with no file.
         self.control
-            .record_first_revision(header.id.octets(), revision)
+            .record_journal(
+                header.id.octets(),
+                id.as_str(),
+                header.base,
+                header.base_checksum,
+                revision,
+            )
             .map_err(super::CommandError::from)?;
         let journal = Journal::create(&zones_dir, &header)
             .map_err(|error| UpdateFailed::failed(error.to_string()))?;
+        if let Err(error) = self.control.record_in_place(header.id.octets()) {
+            self.give_up_journal(id, journal, &header);
+            return Err(super::CommandError::from(error).into());
+        }
         Ok(OpenJournal {
             journal,
             id: header.id.octets(),
             history: history_start(&header),
         })
+    }
+
+    /// Answer for a journal that `made_journal` made, where the ledger returned an error for its
+    /// record in place. In this process, no append goes to a journal that the ledger does not
+    /// record in place (ADR-079). A record can land and still return an error, so the row is read.
+    /// A row in place keeps its file. A row out of place loses its file, which holds only its
+    /// header. Where the row cannot be read, or the removal fails, the file can stay. The zone then
+    /// takes no update in this process, and a later start reads the file as the applier task says.
+    ///
+    /// ADR-079 does not need this step, because its applier writes `updates.jnl.new` and records
+    /// the journal in place after the move. The applier task replaces it.
+    fn give_up_journal(&self, id: &zone::ZoneId, journal: Journal, header: &Header) {
+        let journal_id = header.id.octets();
+        let unsettled = Head::Unsettled {
+            known: JournalPlace {
+                journal: journal_id,
+                sequence: header.base,
+            },
+        };
+        match self.control.journal(journal_id) {
+            Ok(Some(row)) if row.in_place => {}
+            Ok(Some(_)) => {
+                if let Err(removal) = journal.remove() {
+                    tracing::error!(
+                        zone = %id,
+                        %removal,
+                        "a new journal that the ledger does not record in place was not removed, \
+                         or its removal was not synced, and the zone takes no update until the \
+                         next start"
+                    );
+                    self.set_head(id, unsettled);
+                }
+            }
+            read => {
+                tracing::error!(
+                    zone = %id,
+                    error = ?read.err(),
+                    "the ledger did not say whether a new journal is in place, so its file stays, \
+                     and the zone takes no update until the next start"
+                );
+                self.set_head(id, unsettled);
+            }
+        }
     }
 }
 
@@ -1854,9 +1914,21 @@ mod tests {
             manager.control.highest_sequence(places[0].journal).unwrap(),
             Some(1)
         );
+        // The ledger names the zone of the command and of the journal it made, with the header
+        // base, and records the journal in place (ADR-079).
         assert_eq!(
             manager.control.zones_of(&id("u1")).unwrap(),
             ["example-test"]
+        );
+        let row = manager.control.journal(places[0].journal).unwrap().unwrap();
+        assert_eq!(
+            (
+                row.zone.as_deref(),
+                row.base,
+                row.base_checksum,
+                row.in_place
+            ),
+            (Some("example-test"), 0, [0; 32], true)
         );
     }
 
@@ -2043,6 +2115,182 @@ mod tests {
         Payload::CreateFile {
             path: std::path::PathBuf::from("notes/a.md"),
             content: "x\n".into(),
+        }
+    }
+
+    /// The ledger records a new journal before its file exists and in place after it. A create
+    /// that fails leaves the row out of place with its zone and first revision, and no file.
+    #[cfg(unix)]
+    #[test]
+    fn a_journal_whose_create_fails_stays_out_of_place() {
+        let (dir, manager, _live) = serving();
+        let zones = dir.path().join("state").join(crate::zones::DIR);
+        // The state root takes no new entry, so `zones/` cannot be made. Reading finds no journal.
+        // `Journal::create` sets the mode of a directory that it finds, so a `zones/` that is
+        // there would be opened up again.
+        let _ = std::fs::remove_dir_all(&zones);
+        let state = dir.path().join("state");
+        let mode = |mode| std::os::unix::fs::PermissionsExt::from_mode(mode);
+        std::fs::set_permissions(&state, mode(0o555)).unwrap();
+        // A user that the mode does not stop, such as root, cannot run this test.
+        if std::fs::create_dir(&zones).is_ok() {
+            std::fs::remove_dir(&zones).unwrap();
+            std::fs::set_permissions(&state, mode(0o755)).unwrap();
+            return;
+        }
+        let result = manager.submit_update(command("u1", add_host()), 200);
+        std::fs::set_permissions(&state, mode(0o755)).unwrap();
+        let error = result.expect_err("the journal cannot be made");
+        assert_eq!(error.rcode(), Rcode::SERVFAIL, "{error}");
+
+        let rows: Vec<([u8; 16], Option<String>, bool)> = {
+            let connection = manager.control.lock_for_tests();
+            let mut statement = connection
+                .prepare("SELECT journal, zone, in_place FROM journals")
+                .unwrap();
+            statement
+                .query_map([], |row| {
+                    Ok((
+                        row.get::<_, Vec<u8>>(0)?.try_into().unwrap(),
+                        row.get(1)?,
+                        row.get(2)?,
+                    ))
+                })
+                .unwrap()
+                .map(Result::unwrap)
+                .collect()
+        };
+        assert_eq!(rows.len(), 1, "{rows:?}");
+        let (journal, zone, in_place) = &rows[0];
+        assert_eq!((zone.as_deref(), *in_place), (Some("example-test"), false));
+        assert_eq!(
+            manager.control.first_revision(*journal).unwrap(),
+            Some(manager.generations.current().unwrap().unwrap())
+        );
+        assert!(!zones.exists(), "nothing was made");
+    }
+
+    /// A journal that the ledger cannot record in place takes no append: its file goes, and the
+    /// next update makes a journal of its own.
+    #[test]
+    fn a_journal_not_recorded_in_place_takes_no_append() {
+        let (dir, manager, _live) = serving();
+        manager
+            .control
+            .lock_for_tests()
+            .execute_batch(
+                "CREATE TRIGGER no_place BEFORE UPDATE ON journals
+                 BEGIN SELECT RAISE(ABORT, 'no place'); END;",
+            )
+            .unwrap();
+        let error = manager
+            .submit_update(command("u1", add_host()), 200)
+            .expect_err("the journal is not recorded in place");
+        assert_eq!(error.rcode(), Rcode::SERVFAIL, "{error}");
+        assert!(!journal(&dir).exists(), "the file went");
+        manager
+            .control
+            .lock_for_tests()
+            .execute_batch("DROP TRIGGER no_place")
+            .unwrap();
+
+        manager
+            .submit_update(command("u2", add("a", 1)), 210)
+            .unwrap();
+        let places = manager.control.places_of(&id("u2")).unwrap();
+        assert_eq!(places.len(), 1);
+        let row = manager.control.journal(places[0].journal).unwrap().unwrap();
+        assert!(row.in_place, "the journal that took the append is in place");
+        let ids: Vec<Vec<u8>> = {
+            let connection = manager.control.lock_for_tests();
+            let mut statement = connection
+                .prepare("SELECT journal FROM journals WHERE in_place = 0")
+                .unwrap();
+            statement
+                .query_map([], |row| row.get(0))
+                .unwrap()
+                .map(Result::unwrap)
+                .collect()
+        };
+        assert_eq!(ids.len(), 1, "the first journal stays out of place");
+        assert_ne!(ids[0], places[0].journal.to_vec());
+    }
+
+    /// A journal that the ledger did not record in place goes. A journal in place stays. Where the
+    /// row cannot be read, or the file cannot go, the file stays and the zone takes no update.
+    #[cfg(unix)]
+    #[test]
+    fn a_journal_given_up_goes_or_stops_its_zone() {
+        let id = zone::ZoneId::new("example-test").unwrap();
+        let header = || Header {
+            zone: id.clone(),
+            id: new_id(),
+            base: 0,
+            base_checksum: [0; 32],
+            cut: None,
+        };
+        let record = |manager: &ConfigManager, header: &Header| {
+            manager
+                .control
+                .record_journal(header.id.octets(), "example-test", 0, [0; 32], 1)
+                .unwrap();
+        };
+        let zones = |dir: &tempfile::TempDir| dir.path().join("state").join(crate::zones::DIR);
+        let unsettled = |header: &Header| {
+            Some(Head::Unsettled {
+                known: JournalPlace {
+                    journal: header.id.octets(),
+                    sequence: header.base,
+                },
+            })
+        };
+
+        let (dir, manager, _live) = serving();
+        let first = header();
+        record(&manager, &first);
+        manager.give_up_journal(&id, Journal::create(&zones(&dir), &first).unwrap(), &first);
+        assert!(!journal(&dir).exists(), "the file went");
+        assert_eq!(manager.head(&id), None);
+
+        let placed = header();
+        record(&manager, &placed);
+        let made = Journal::create(&zones(&dir), &placed).unwrap();
+        manager.control.record_in_place(placed.id.octets()).unwrap();
+        manager.give_up_journal(&id, made, &placed);
+        assert!(journal(&dir).exists(), "a journal in place stays");
+        assert_eq!(manager.head(&id), None);
+        std::fs::remove_file(journal(&dir)).unwrap();
+
+        // No row to read: the file stays, and the zone takes no update.
+        let unread = header();
+        manager.give_up_journal(
+            &id,
+            Journal::create(&zones(&dir), &unread).unwrap(),
+            &unread,
+        );
+        assert!(
+            journal(&dir).exists(),
+            "a journal whose row is not known stays"
+        );
+        assert_eq!(manager.head(&id), unsettled(&unread));
+        let error = manager
+            .submit_update(command("u1", add_host()), 200)
+            .expect_err("the zone takes no update");
+        assert!(error.to_string().contains("did not settle"), "{error}");
+
+        // The removal fails.
+        let (dir, manager, _live) = serving();
+        let stuck = header();
+        record(&manager, &stuck);
+        let made = Journal::create(&zones(&dir), &stuck).unwrap();
+        let directory = journal(&dir).parent().unwrap().to_path_buf();
+        let mode = |mode| std::os::unix::fs::PermissionsExt::from_mode(mode);
+        std::fs::set_permissions(&directory, mode(0o555)).unwrap();
+        manager.give_up_journal(&id, made, &stuck);
+        std::fs::set_permissions(&directory, mode(0o750)).unwrap();
+        // A user that the mode does not stop, such as root, removes the file anyway.
+        if journal(&dir).exists() {
+            assert_eq!(manager.head(&id), unsettled(&stuck));
         }
     }
 
@@ -5197,8 +5445,9 @@ mod tests {
         let served = manager.generations.current().unwrap().unwrap();
         manager
             .control
-            .record_first_revision(header.id.octets(), served)
+            .record_journal(header.id.octets(), "example-test", 0, [0; 32], served)
             .unwrap();
+        manager.control.record_in_place(header.id.octets()).unwrap();
         generation(&manager, "note", note(), 250);
         let running = manager.generations.current().unwrap().unwrap();
         let record = manager.recorded_generation(running).unwrap().unwrap();
@@ -5936,8 +6185,9 @@ mod tests {
             let served = manager.generations.current().unwrap().unwrap();
             manager
                 .control
-                .record_first_revision(place.journal, served)
+                .record_journal(place.journal, "example-test", 0, [0; 32], served)
                 .unwrap();
+            manager.control.record_in_place(place.journal).unwrap();
             manager
                 .control
                 .record_without_revision(&id("u2"), &origin(), "update", &["example-test"], 150)
