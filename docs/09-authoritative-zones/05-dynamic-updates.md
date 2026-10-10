@@ -1003,6 +1003,20 @@ What is built (`crates/zone/src/journal.rs`, `crates/config/src/journal.rs` and 
   another reason is stopped by its caller before it asks. A header cut short of a journal in place
   does not read even where it is not lost. `lost_without_ledger` reads a missing file as lost where
   the ledger cannot be read. Review found the cut point held by no test of its own.
+- The start reads the lost journal (`replay_one`). A file behind a link to nothing does not read,
+  and it is checked first. Where the zone has an anchor, the start builds its chain from
+  `journals_of` and the header of the file, and asks `lost` with the highest sequence of each
+  journal, the marks of the running revision, a head of this process, and whether a command left
+  at `received` names the zone. A lost journal stops the zone, and nothing is written for it. A
+  damaged file, or a file of another zone, is no reading for `lost`, and it stops the zone for its
+  own reason. A header cut short of a current journal that the ledger records in place stops the
+  zone. Not in place, it moves to `updates.jnl.torn`, whatever the marks. A mark whose pair does
+  not count is no reason for a stop. The file must hold the current journal and its floor, and the
+  replay starts at the floor. Where the ledger cannot be read, a missing file stops only a zone that
+  the revision marks or lists, that a head names, or whose directory is there (ADR-080). Any other
+  such zone serves its files and takes no update. A header cut short stays where it is and stops
+  the zone. A zone with no anchor keeps the rules of ADR-078, and a missing journal that the
+  revision marks keeps its stop until the applier's task.
 - `config::journal::Journal` owns the file for the command applier. `create` takes
   `STATE_ROOT/zones` and a header whose random id the caller made (`journal::new_id`). It makes each
   missing directory, gives it and the one it finds mode 0750 whatever the umask, refuses a file or a
@@ -1331,7 +1345,7 @@ ADR-070, and each file gets a note that names the ADR, in the same commit as thi
       reads, the pairs from the ledger, the marks and the heads, and whether a waiting command names
       the zone. It says whether the current journal is lost, and why. A test for each case of the
       lost rule. A mark whose pair does not count is no reason for a stop.
-- [ ] The start reads a lost journal by ADR-079: it stops the zone and writes nothing for it. It
+- [x] The start reads a lost journal by ADR-079: it stops the zone and writes nothing for it. It
       moves a header cut short of a journal not in place to `updates.jnl.torn` whatever the marks,
       where the ledger can be read and the journal is not lost. A test holds the move. Until the
       applier's task, a missing journal that the revision marks and that is not lost keeps today's
@@ -1491,7 +1505,9 @@ ADR-070, and each file gets a note that names the ADR, in the same commit as thi
       it rewrites. The recovery finds a command by the digest of its id alone, so once the ledger
       drops old rows and an id can come back, the prune decides how a stale frame in a journal that
       no prune reaches is told from the new command: the time of the transaction against the time of
-      the row, or places kept for pruned rows.
+      the row, or places kept for pruned rows. The ledger records the new base of a journal before
+      the file with that base takes its place, because the start stops a journal whose file does
+      not hold the floor that the ledger records.
 - [ ] Aging: the refresh time, `refresh_after`, the hourly sweep, and `;refreshed=` in the file. The
       sweep goes through `submit_update`, or moves the head of the applier, because a head of the
       live revision reads any other append as a lost journal.

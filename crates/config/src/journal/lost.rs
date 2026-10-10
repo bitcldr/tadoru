@@ -118,10 +118,13 @@ pub fn lost(
     }
 }
 
-/// Whether the journal of a zone is lost where the ledger cannot be read, so no chain is known: a
-/// missing file is, and any other file is not by this rule.
-pub fn lost_without_ledger(file: FileReading<'_>) -> Option<Lost> {
-    (file == FileReading::Missing).then_some(Lost::MissingWithNoLedger)
+/// Whether the journal of a zone is lost where the ledger cannot be read, so no chain is known. A
+/// missing file is, where something says that the zone had a journal (`had_one`): the running
+/// revision marks or lists it, a head of this process names it, or the directory of the zone is
+/// there, which only the create of a journal makes (ADR-080). Any other file is not lost by this
+/// rule.
+pub fn lost_without_ledger(file: FileReading<'_>, had_one: bool) -> Option<Lost> {
+    (file == FileReading::Missing && had_one).then_some(Lost::MissingWithNoLedger)
 }
 
 #[cfg(test)]
@@ -280,20 +283,22 @@ mod tests {
         );
     }
 
-    /// Where the ledger cannot be read, a missing file is lost and any other file is not.
+    /// Where the ledger cannot be read, a missing file of a zone that had a journal is lost, and
+    /// any other file is not.
     #[test]
     fn a_missing_file_with_no_ledger_is_lost() {
         assert_eq!(
-            lost_without_ledger(FileReading::Missing),
+            lost_without_ledger(FileReading::Missing, true),
             Some(Lost::MissingWithNoLedger)
         );
-        assert_eq!(lost_without_ledger(FileReading::HeaderCutShort), None);
+        assert_eq!(lost_without_ledger(FileReading::Missing, false), None);
+        assert_eq!(lost_without_ledger(FileReading::HeaderCutShort, true), None);
         let file = header(1, None);
         let holds = FileReading::Holds {
             header: &file,
             end: 0,
         };
-        assert_eq!(lost_without_ledger(holds), None);
+        assert_eq!(lost_without_ledger(holds, true), None);
     }
 
     /// A mark of the running revision is a pair like any other.
