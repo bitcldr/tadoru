@@ -984,6 +984,14 @@ What is built (`crates/zone/src/journal.rs`, `crates/config/src/journal.rs` and 
   ledger records a link out of it into another zone. A model that reads the history alone gives the
   anchor, the chain, the floor and the pairs that count, and `None` for a listed zone with no
   remake. Review found the first version holding no anchor.
+- `ControlStore::journals_of` reads what the chain of a zone needs, in the order of recording: each
+  journal of the zone, each journal that names no zone, each journal that the header of the file
+  names (`chain::named_by`), and each journal of another zone that a link joins to one of those.
+  Each comes with its first revision and the journal it replaces. `chain::recorded` turns the rows
+  into the `Recorded` of the chain function. The rows of another
+  zone are there for the rules that read them: a link of the ledger out of a journal keeps a header
+  link out, wherever it goes, and the walk stops at a journal of another zone. Review found the
+  first version missing a journal of another zone that only the header names.
 - `config::journal::Journal` owns the file for the command applier. `create` takes
   `STATE_ROOT/zones` and a header whose random id the caller made (`journal::new_id`). It makes each
   missing directory, gives it and the one it finds mode 0750 whatever the umask, refuses a file or a
@@ -1304,17 +1312,28 @@ ADR-070, and each file gets a note that names the ADR, in the same commit as thi
       journal of another zone.
 - [x] A property test holds that function over random histories of marks, links, headers and
       ledger rows, against a model that knows the current journal and its floor.
-- [ ] The start, `bound` and `zone_states` read a lost journal by ADR-079. The start stops the zone,
-      and `bound` refuses its updates. `bound` reads the floor, so a remade or cut journal takes
-      updates. A mark whose pair does not count is no reason for a stop. The start moves a header
-      cut short of a journal not in place to `updates.jnl.torn` whatever the marks. It does so where
-      the ledger can be read and the journal is not lost. A test holds the move. Until the applier's
-      task, a missing journal that the revision marks and that is not lost keeps today's stop, and
-      `bound` keeps refusing it. The health report names it. A property test holds the reading, with
-      the update's own row in `bound`, a zone made again, a remade journal past a checkpoint, and a
-      cut below the head mark. A test holds a row out of place with no file, then a first journal
-      of the same zone that `made_journal` made after it. The design text of the replay, of `bound`
-      and of `zone_states` follows, and `manual/troubleshooting.md` names the lost journal.
+- [x] `ControlStore::journals_of` reads the journals of a zone in the order of recording, with each
+      row that names no zone, each row that the header of the file names, and each row of another
+      zone that a link joins to them, with its link and its first revision. `chain::recorded` turns
+      them into the `Recorded` of the chain function.
+- [ ] The lost reading in `config::journal::chain` (ADR-079). It takes the chain, the file as it
+      reads, the pairs from the ledger, the marks and the heads, and whether a waiting command names
+      the zone. It says whether the current journal is lost, and why. A test for each case of the
+      lost rule. A mark whose pair does not count is no reason for a stop.
+- [ ] The start reads a lost journal by ADR-079: it stops the zone and writes nothing for it. It
+      moves a header cut short of a journal not in place to `updates.jnl.torn` whatever the marks,
+      where the ledger can be read and the journal is not lost. A test holds the move. Until the
+      applier's task, a missing journal that the revision marks and that is not lost keeps today's
+      stop.
+- [ ] `bound` and `zone_states` read a lost journal by ADR-079. `bound` refuses its updates and reads
+      the floor, so a remade or cut journal takes updates. Until the applier's task, `bound` keeps
+      refusing a missing journal that the revision marks and that is not lost. The health report
+      names it.
+- [ ] A property test holds the reading, with the update's own row in `bound`, a zone made again, a
+      remade journal past a checkpoint, and a cut below the head mark. A test holds a row out of
+      place with no file, then a first journal of the same zone that `made_journal` made after it.
+- [ ] The design text of the replay, of `bound` and of `zone_states` follows the lost reading, and
+      `manual/troubleshooting.md` names the lost journal.
 - [ ] The recovery keeps the commands of a zone whose scan is incomplete, by ADR-079, and decides
       the others. It reads commands with no revision alone. Tests: a waiting update of a lost zone,
       a command of another zone, a command with no revision that names no zone, a command with a
