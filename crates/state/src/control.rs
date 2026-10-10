@@ -661,36 +661,6 @@ impl ControlStore {
             .transpose()
     }
 
-    /// Record that the command applier makes `journal` while `revision` is served. The applier
-    /// writes it before the file of the journal exists, so every transaction of the journal comes
-    /// after it (ADR-076). A second record of the same journal changes nothing, and a revision of 0
-    /// or past `i64::MAX` is refused.
-    pub fn record_first_revision(
-        &self,
-        journal: [u8; 16],
-        revision: u64,
-    ) -> Result<(), StoreError> {
-        let revision = i64::try_from(revision)
-            .ok()
-            .filter(|revision| *revision >= 1)
-            .ok_or_else(|| {
-                StoreError::failed(
-                    "recording the first revision of a journal",
-                    &"a revision of 0 or past the range of the ledger",
-                )
-            })?;
-        self.lock()
-            .execute(
-                "INSERT INTO journal_first_revision (journal, revision) VALUES (?1, ?2)
-                 ON CONFLICT (journal) DO NOTHING",
-                params![journal.as_slice(), revision],
-            )
-            .map_err(|error| {
-                StoreError::failed("recording the first revision of a journal", &error)
-            })?;
-        Ok(())
-    }
-
     /// The revision that was served when the command applier made `journal`, or `None` where
     /// nothing is recorded: a journal this ledger did not see made, or one made before the record
     /// existed.
@@ -1585,21 +1555,33 @@ mod tests {
         }
     }
 
-    /// The first revision recorded for a journal stays: a later record of the same journal changes
-    /// nothing, and a journal with no record reads as `None`.
+    /// The first revision recorded for a journal stays, because a second record of the id is
+    /// refused. A journal with no record reads as `None`, and a revision outside the range writes
+    /// neither row.
     #[test]
     fn the_first_revision_of_a_journal_stays() {
         let (_dir, store) = store();
         assert_eq!(store.first_revision([1; 16]).unwrap(), None);
-        store.record_first_revision([1; 16], 4).unwrap();
-        store.record_first_revision([1; 16], 2).unwrap();
-        store.record_first_revision([1; 16], 9).unwrap();
-        store.record_first_revision([2; 16], 7).unwrap();
+        store
+            .record_journal([1; 16], "a-test", 0, [0; 32], 4)
+            .unwrap();
+        store
+            .record_journal([2; 16], "a-test", 0, [0; 32], 7)
+            .unwrap();
+        assert!(matches!(
+            store.record_journal([1; 16], "a-test", 0, [0; 32], 9),
+            Err(StoreError::Refused { .. })
+        ));
         assert_eq!(store.first_revision([1; 16]).unwrap(), Some(4));
         assert_eq!(store.first_revision([2; 16]).unwrap(), Some(7));
-        assert!(store.record_first_revision([3; 16], u64::MAX).is_err());
-        assert!(store.record_first_revision([3; 16], 0).is_err());
+        for revision in [u64::MAX, 0] {
+            assert!(matches!(
+                store.record_journal([3; 16], "a-test", 0, [0; 32], revision),
+                Err(StoreError::Refused { .. })
+            ));
+        }
         assert_eq!(store.first_revision([3; 16]).unwrap(), None);
+        assert_eq!(store.journal([3; 16]).unwrap(), None);
     }
 
     #[test]

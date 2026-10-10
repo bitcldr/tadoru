@@ -4166,10 +4166,11 @@ mod tests {
             let served = manager.generations.current().unwrap().unwrap();
             manager
                 .control
-                .record_first_revision(header.id.octets(), served)
+                .record_journal(header.id.octets(), "example-test", 0, [0; 32], served)
                 .unwrap();
             let zones_dir = state.join(crate::zones::DIR);
             let mut journal = Journal::create(&zones_dir, &header).unwrap();
+            manager.control.record_in_place(header.id.octets()).unwrap();
             journal
                 .append(&Transaction {
                     kind: Kind::Freeze,

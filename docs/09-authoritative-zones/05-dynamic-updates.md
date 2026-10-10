@@ -685,7 +685,7 @@ What is built (`crates/zone/src/journal.rs`, `crates/config/src/journal.rs` and 
   checks across the files, because an update makes no generation and nothing else runs them; one
   transaction appended and synced, in a journal made where the zone never had one, whose id the
   ledger records with the revision served before the file exists
-  (`ControlStore::record_first_revision`, ADR-076); the new zones published; and the outcome with
+  (`ControlStore::record_journal`, ADR-076); the new zones published; and the outcome with
   its place through `finish_in_journals`. Every rule below reads the revision of the live snapshot,
   not the one the pointer of the generations names, because the rule is about the zone served. A
   mark is a journal id, a sequence and a checksum: the base of the header, or a whole transaction.
@@ -895,10 +895,10 @@ What is built (`crates/zone/src/journal.rs`, `crates/config/src/journal.rs` and 
   stays. Both tables are STRICT and refuse an id of another length and a negative sequence. Review
   found the first version writing the place apart from the state, in columns of `commands` that one
   command could overwrite. Migration 4 adds `journal_first_revision`, the revision that was served
-  when the applier made each journal id (ADR-076). `record_first_revision` writes it before the file
-  of the journal exists, a second record of the same id changes nothing, and `first_revision` reads
-  it. Its rows do not go with the rows of commands, and nothing deletes them. Every path that makes
-  a journal records its id, or a journal with history that it made is listed at its first marking.
+  when the applier made each journal id (ADR-076). `record_journal` writes it with the row of the
+  journal (migration 5), and `first_revision` reads it. Its rows do not go with the rows of
+  commands, and nothing deletes them. Every path that makes a journal records its id, or a journal
+  with history that it made is listed at its first marking.
   The table is STRICT and refuses an id of another length and a revision below 1.
 - Migration 5 of `control.sqlite` (ADR-079) adds three tables, all STRICT. `journals` holds for each
   journal id its zone, the base and the checksum of its header, whether it is a remake, and whether
@@ -922,7 +922,21 @@ What is built (`crates/zone/src/journal.rs`, `crates/config/src/journal.rs` and 
   `record` to take zones too. `zones_of` reads the zones of a command.
 - `record_journal` writes the row of a journal and its first revision (ADR-076) in one transaction.
   It refuses an id that `journals` holds. `record_in_place` records the file in place, and `journal`
-  reads the row.
+  reads the row. `made_journal` calls `record_journal`, then `Journal::create`, then
+  `record_in_place`.
+- Where `record_in_place` returns an error, `give_up_journal` reads the row, because a record can
+  land and still return an error. A row in place keeps its file. A row out of place loses its file,
+  which holds only its header. Where the row cannot be read, or the removal fails, the file stays
+  and the zone takes no update until the next start. So in this process no append goes to a journal
+  that the ledger does not record in place. After a restart, the applier task finishes such a
+  journal before its next append.
+- That order and that removal are an interim, which ADR-079 does not name. ADR-079 records the
+  journal after `updates.jnl.new` is written, and in place after the move. The applier task brings
+  that order. Until then a `Journal::create` that fails leaves a row out of place with no file.
+  ADR-079 reads such a row as a missing journal. For now, the next update makes a first
+  journal with no link, so the ledger holds both rows for the zone. The reading tasks read that
+  case. Under ADR-079, a zone with an anchor makes a remake instead, which names no transaction
+  that is gone. The links, and the refusals that read the ledger, are the next task.
 - `config::journal::Journal` owns the file for the command applier. `create` takes
   `STATE_ROOT/zones` and a header whose random id the caller made (`journal::new_id`). It makes each
   missing directory, gives it and the one it finds mode 0750 whatever the umask, refuses a file or a
@@ -1218,9 +1232,11 @@ ADR-070, and each file gets a note that names the ADR, in the same commit as thi
       journal with its zone, header base and first revision in one transaction, and refuses an id
       that `journals` holds. `record_in_place` records the file in place, and `journal` reads the
       row.
-- [ ] `made_journal` records each journal that it makes with `record_journal`, and in place once
-      `Journal::create` returns. Where the record in place fails, it removes the file.
-      `record_first_revision` goes, and its callers use `record_journal`.
+- [x] `made_journal` records each journal that it makes with `record_journal`, and in place once
+      `Journal::create` returns. Where the record in place fails, `give_up_journal` removes the
+      file of a row out of place. Where the row cannot be read or the removal fails, the zone takes
+      no update until the next start. `record_first_revision` goes, and its callers use
+      `record_journal`.
 - [ ] The links of migration 5 (ADR-079). One call records a journal that replaces another, with
       its link and its kind, in one transaction. A remake with no journal to replace records the
       journal as a remake and no link. It refuses a second link out of a journal, a link
@@ -1244,8 +1260,9 @@ ADR-070, and each file gets a note that names the ADR, in the same commit as thi
       task, a missing journal that the revision marks and that is not lost keeps today's stop, and
       `bound` keeps refusing it. The health report names it. A property test holds the reading, with
       the update's own row in `bound`, a zone made again, a remade journal past a checkpoint, and a
-      cut below the head mark. The design text of the replay, of `bound` and of `zone_states`
-      follows, and `manual/troubleshooting.md` names the lost journal.
+      cut below the head mark. A test holds a row out of place with no file, then a first journal
+      of the same zone that `made_journal` made after it. The design text of the replay, of `bound`
+      and of `zone_states` follows, and `manual/troubleshooting.md` names the lost journal.
 - [ ] The recovery keeps the commands of a zone whose scan is incomplete, by ADR-079, and decides
       the others. It reads commands with no revision alone. Tests: a waiting update of a lost zone,
       a command of another zone, a command with no revision that names no zone, a command with a
@@ -1273,8 +1290,10 @@ ADR-070, and each file gets a note that names the ADR, in the same commit as thi
       generation, then a start, then an update. Also a retry of an activated update whose remake
       fails. Also a refusal for a kept command and a remake that fails, which `zone_states` names
       until the next update that passes the check. `manual/troubleshooting.md` names that entry. A
-      journal that task 1 recorded but not in place is finished before its next append. The design
-      text of the create, of `submit_update` and of `bound` follows.
+      journal that `made_journal` recorded but not in place is finished before its next append, and
+      `give_up_journal` goes. A test holds a journal that `give_up_journal` left, then a restart,
+      then an update. The design text of the create, of `submit_update` and of `bound`
+      follows.
 - [ ] `tadoru zone journal remake <zone-id>` (ADR-079), run with the server stopped, on a zone with
       no anchor or stopped for its journal. It takes the order of ADR-079. It refuses while
       `pending.jnl` exists or a staged command waits. Tests: a crash after each step, a remake of a
