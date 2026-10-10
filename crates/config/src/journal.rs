@@ -14,6 +14,8 @@ use std::path::{Path, PathBuf};
 use zone::ZoneId;
 use zone::journal::{End, Header, HeaderError, JournalError, JournalId, Reading, Transaction};
 
+pub mod chain;
+
 /// The name of the journal in the directory of its zone.
 pub const FILE: &str = "updates.jnl";
 
