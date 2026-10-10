@@ -843,13 +843,15 @@ What is built (`crates/zone/src/journal.rs`, `crates/config/src/journal.rs` and 
   refused is stopped, with the reason of its last check, and the zone left out with the refusal of
   the whole set, which is the set kept with that zone. Where two zones each break a check of their
   own, a group of zones that need each other can still be stopped. A zone is also stopped where its
-  journal is missing while the revision marks it, as the binding of an update reads a lost journal,
-  is behind a link to nothing, does not open or read, is damaged, does not hold the marks of the
-  revision, ends short of a sequence that the ledger or a head knows, or holds a transaction that
-  does not replay. Each such zone is stopped, because its files are known to be behind its journal.
-  A zone that the revision lists as unmarked has its journal read, not opened, so nothing is written
-  or cut. The zone is stopped where the journal is damaged, does not read, belongs to another zone,
-  or ends short of a sequence that the ledger or a head knows. Such a listed zone serves its files
+  journal is lost (ADR-079, the bullets on the lost reading below), or is missing while the revision
+  marks it. It is also stopped where its journal is behind a link to nothing, does not open or read,
+  or is damaged. Other stops are a journal that does not hold the marks whose pairs count, or its
+  floor, and a transaction that does not replay. With no anchor, a journal that ends short of a
+  sequence that the ledger or a head knows is a stop too. Each such zone is stopped, because its
+  files are known to be behind its journal. A zone with no anchor that the revision lists as
+  unmarked has its journal read, not opened, so nothing is written or cut. The zone is stopped
+  where the journal is damaged, does not read, belongs to another zone, or ends short of a
+  sequence that the ledger or a head knows. Such a listed zone serves its files
   and takes no update where its journal is whole, torn at its end, or missing. So does a zone whose
   journal with history the ledger does not place under the running revision. In both, where the
   journal exists, it does so only where neither the ledger nor a head knows a sequence past its end
@@ -866,8 +868,9 @@ What is built (`crates/zone/src/journal.rs`, `crates/config/src/journal.rs` and 
   deletes the zone and the stop goes with it. The rest of the server starts.
   `ConfigManager::zone_states` gives the health report each zone that takes no update as its journal
   says. The first source that names a zone gives its reason. A zone is stopped where the snapshot it
-  answers with holds it stopped. A zone is at its files where the revision lists it as unmarked,
-  where the replay left it so, or where it holds a head of an earlier revision than the one served,
+  answers with holds it stopped. A zone is at its files where the revision lists it as unmarked and
+  it has no anchor, or where the replay left it so. The replay leaves a missing journal in place so.
+  A zone is at its files too where it holds a head of an earlier revision than the one served,
   from an update or from the replay. A zone is unsettled where an append or its publish did not
   finish. It stays unsettled after a later generation, because the head of an append that did not
   finish holds no revision, and the zone takes no update in the process either way. A zone that
@@ -888,8 +891,8 @@ What is built (`crates/zone/src/journal.rs`, `crates/config/src/journal.rs` and 
   serving its files without it (ADR-078), or stops the zone. Review found the start keeping the
   snapshot of the reconcile while the heads named the replay, then that order held by a test helper
   alone, and then an update between the replay and its publish taken away by the publish while its
-  head stayed. The transaction that the start writes again (`pending.jnl`) and the lost journal
-  (ADR-079) are tasks of their own.
+  head stayed. The lost journal of ADR-079 is read as the bullets below on `lost` and `bound` say.
+  The transaction that the start writes again (`pending.jnl`) is a task of its own.
 - The fuzz target `journal_read` reads its input in one of four modes, which the first octet
   chooses: as it is, sealed as one frame behind a valid header, as up to four valid transactions
   built from the input, or sealed as the fields of a header. So the readers of the fields see more
@@ -1379,7 +1382,7 @@ ADR-070, and each file gets a note that names the ADR, in the same commit as thi
       base, and the marks are among the pairs. The test
       `a_journal_not_in_place_is_recorded_before_its_append` holds a row out of place with no file,
       then a first journal of the same zone that `made_journal` made after it.
-- [ ] The design text of the replay, of `bound` and of `zone_states` follows the lost reading, and
+- [x] The design text of the replay, of `bound` and of `zone_states` follows the lost reading, and
       `manual/troubleshooting.md` names the lost journal.
 - [ ] The recovery keeps the commands of a zone whose scan is incomplete, by ADR-079, and decides
       the others. It reads commands with no revision alone. Tests: a waiting update of a lost zone,
