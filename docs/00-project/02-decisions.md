@@ -2536,3 +2536,25 @@ Decided 2026-10-10, with the tasks of a lost journal in
     journal does not open or read. That now leaves out a header cut short of a journal not in place.
     ADR-078 leaves at its files a zone whose file holds a journal with history that the ledger
     places under another revision. That now holds only where no current journal is lost.
+
+## ADR-080: A missing journal with no ledger stops only a zone that had a journal (refines ADR-079)
+
+Decided 2026-10-10, with the task of the start in `09-authoritative-zones/05-dynamic-updates.md`.
+
+- **Context:** ADR-079 reads a journal as lost where the file of the zone is missing and the
+  ledger cannot be read. At the start, every operator zone that never had a journal has no file.
+  So one failed read of the ledger stopped every such zone, static zones that never took an update
+  included. Review found it, and the maintainer chose the narrower rule.
+- **Decision:** Where the ledger cannot be read, a missing file stops a zone only where something
+  says that the zone had a journal: the running revision marks or lists it, a head of this process
+  names it, or the directory of the zone in `STATE_ROOT/zones/` is there, which only the create of
+  a journal makes. Any other zone with a missing file serves its files and takes no update until a
+  start that can read the ledger, so no update makes a journal over one that only the ledger knows.
+  A header cut short is not moved aside where the ledger cannot be read, because only the ledger
+  says that its journal is not in place. It stops the zone.
+- **Consequences:** A zone whose journal took an update since the last generation keeps its
+  directory, so it stops while the ledger cannot be read. A zone whose directory went with its
+  journal, and that nothing else names, serves its files and takes no update, and the next start
+  that can read the ledger decides. The recovery keeps its commands waiting, so no answered update
+  is decided while the ledger cannot be read. Review found an update in the same process making a
+  new journal over a lost one, before the rule kept such a zone from updates.
