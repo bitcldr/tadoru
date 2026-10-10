@@ -777,24 +777,33 @@ What is built (`crates/zone/src/journal.rs`, `crates/config/src/journal.rs` and 
   inside, a DS question under it goes to it, its ANAME owners are not flattened, and an update of it
   is refused with the reason of the stop. The manager keeps the stop for every later generation of
   the process (`ConfigManager::keep_stops`), which reads the zone from its files, until a generation
-  deletes the zone and the stop goes with it. The rest of the server starts. The next task names a
-  stopped zone in the health report. No head is set by the replay. The binary calls
-  `ConfigManager::replay_and_publish`, which replays, stops each zone of `Replayed::stopped`,
-  publishes the snapshot where the revision is not live yet or where `Replayed::replayed` or
-  `Replayed::stopped` names a zone, and then sets the head of each zone in the snapshot it
-  published. The reconcile of the start can publish the revision first from its files alone, and the
-  replayed and stopped zones still have to replace them. So the next update finds the zone served
-  holding its journal, and no head names a zone that is not served. A zone that is stopped or at its
-  files and has a head from an update before the replay gets an unsettled head at the same place,
-  and a zone whose head is unsettled before the replay keeps it, so neither takes a further update
-  in this process. All of it runs under the lock of the applier, so an update runs after the heads
-  are set, or before the replay. In the second case the replay reads the journal and replays the
-  transaction where the journal is placed against the files, leaves the zone serving its files
-  without it (ADR-078), or stops the zone. Review found the start keeping the snapshot of the
-  reconcile while the heads named the replay, then that order held by a test helper alone, and then
-  an update between the replay and its publish taken away by the publish while its head stayed. The
-  transaction that the start writes again (`pending.jnl`) and the lost journal remade above every
-  known sequence are tasks of their own.
+  deletes the zone and the stop goes with it. The rest of the server starts.
+  `ConfigManager::zone_states` gives the health report each zone that takes no update as its journal
+  says. The first source that names a zone gives its reason. A zone is stopped where the snapshot it
+  answers with holds it stopped. A zone is at its files where the revision lists it as unmarked,
+  where the replay left it so, or where it holds a head of an earlier revision than the one served,
+  from an update or from the replay. A zone is unsettled where an append or its publish did not
+  finish. It stays unsettled after a later generation, because the head of an append that did not
+  finish holds no revision, and the zone takes no update in the process either way. A zone that
+  `bound` accepts leaves what the replay decided, and a later task that binds a journal to its files
+  again ends the listing. `/api/health` names each in `zones`, `tadoru health` counts them, and the
+  discovery report names a stopped zone of `tls_server_name`. No head is set by the replay. The
+  binary calls `ConfigManager::replay_and_publish`, which replays, stops each zone of
+  `Replayed::stopped`, publishes the snapshot where the revision is not live yet or where
+  `Replayed::replayed` or `Replayed::stopped` names a zone, and then sets the head of each zone in
+  the snapshot it published. The reconcile of the start can publish the revision first from its
+  files alone, and the replayed and stopped zones still have to replace them. So the next update
+  finds the zone served holding its journal, and no head names a zone that is not served. A zone
+  that is stopped or at its files and has a head from an update before the replay gets an unsettled
+  head at the same place, and a zone whose head is unsettled before the replay keeps it, so neither
+  takes a further update in this process. All of it runs under the lock of the applier, so an update
+  runs after the heads are set, or before the replay. In the second case the replay reads the
+  journal and replays the transaction where the journal is placed against the files, leaves the zone
+  serving its files without it (ADR-078), or stops the zone. Review found the start keeping the
+  snapshot of the reconcile while the heads named the replay, then that order held by a test helper
+  alone, and then an update between the replay and its publish taken away by the publish while its
+  head stayed. The transaction that the start writes again (`pending.jnl`) and the lost journal
+  remade above every known sequence are tasks of their own.
 - The fuzz target `journal_read` reads its input in one of four modes, which the first octet
   chooses: as it is, sealed as one frame behind a valid header, as up to four valid transactions
   built from the input, or sealed as the fields of a header. So the readers of the fields see more
@@ -1137,7 +1146,7 @@ ADR-070, and each file gets a note that names the ADR, in the same commit as thi
       ledger places under another revision or none. Each does so only where, if its journal exists,
       neither the ledger nor a head knows a sequence past its end and the ledger can be read.
       Otherwise the zone is stopped (ADR-078).
-- [ ] The health report names each stopped zone with its reason, and each zone at its files that
+- [x] The health report names each stopped zone with its reason, and each zone at its files that
       takes no update: `/api/health`, the line of `tadoru health`, and the entry in
       `manual/troubleshooting.md`. The discovery report names the stop where the zone of
       `tls_server_name` is stopped, rather than asking for an A or AAAA record.

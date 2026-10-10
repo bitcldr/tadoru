@@ -22,8 +22,8 @@ pub(crate) fn of(snapshot: &config::Snapshot) -> Option<Designation> {
 /// for `tls_server_name`. A client that follows the records can look the name up again and use any
 /// address of the answer, so the server builds the designation from its own answer, and the
 /// client lands on the address it asked. No local record, two addresses, one A and one AAAA
-/// record, and an address with no set each give no designation. The report names each of them,
-/// each set the local answer leaves out, and a path that gives no DoH record.
+/// record, an address with no set, and a stopped zone each give no designation. The report names
+/// each of them, each set the local answer leaves out, and a path that gives no DoH record.
 pub(crate) fn built(snapshot: &config::Snapshot) -> (Option<Designation>, DiscoveryReport) {
     let node = &snapshot.node;
     let Some(target) = node
@@ -49,7 +49,19 @@ pub(crate) fn built(snapshot: &config::Snapshot) -> (Option<Designation>, Discov
             designation::LONGEST_PATH
         ));
     }
+    let stopped = snapshot.zones.covering(target).and_then(|zone| {
+        zone.stopped()
+            .map(|reason| (zone.id().to_string(), reason.to_owned()))
+    });
     let kept = match local_answer[..] {
+        // The zone that covers the name answers SERVFAIL, so a record in its files does not help.
+        [] if let Some((zone, reason)) = stopped => {
+            problems.push(format!(
+                "the zone {zone} covers {name}, and the start stopped it, so it answers SERVFAIL: \
+                 {reason}"
+            ));
+            None
+        }
         [] => {
             problems.push(format!(
                 "the local zones answer {name} with no address, and the answer names the set of \
@@ -369,6 +381,34 @@ mod tests {
                 "both sets are named as left out: {lines:?}"
             );
         }
+    }
+
+    /// Where the zone that covers the name is stopped, the report names the stop and its reason
+    /// rather than asking for a record, which the files of the zone hold.
+    #[test]
+    fn the_report_names_a_stopped_zone() {
+        let mut stopped = snapshot(BOTH, "dns IN A 192.168.1.2\n");
+        let home = zone::ZoneId::new("home").unwrap();
+        stopped.zones = std::sync::Arc::new(
+            stopped
+                .zones
+                .with_stopped(&[(home, std::sync::Arc::from("the journal is damaged"))]),
+        );
+        let (designation, report) = built(&stopped);
+        assert!(designation.is_none());
+        assert!(
+            report.problems[0]
+                .contains("the zone home covers dns.home.arpa, and the start stopped it"),
+            "{:?}",
+            report.problems
+        );
+        assert!(report.problems[0].contains("the journal is damaged"));
+        assert!(
+            !report
+                .problems
+                .iter()
+                .any(|problem| problem.contains("Write an A"))
+        );
     }
 
     /// A path that gives no DoH record is named, and the DoT record stays.

@@ -153,6 +153,56 @@ pub struct Health {
     /// `node.toml` names no `tls_server_name`, or turns `advertise_encrypted` off.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub discovery: Option<DiscoveryHealth>,
+    /// Each zone that takes no dynamic update as its journal says, with the reason. A stopped zone
+    /// answers SERVFAIL for every name in it, a zone at its files answers from its files, and the
+    /// answers of an unsettled zone can hold an update that did not finish. None of them takes a
+    /// dynamic update. Absent where every zone takes updates.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub zones: Vec<ZoneHealth>,
+}
+
+/// A zone that takes no dynamic update as its journal says.
+#[derive(Debug, PartialEq, Eq, Serialize, utoipa::ToSchema)]
+pub struct ZoneHealth {
+    /// The id of the zone, the name of its directory under `zones/`.
+    pub zone: String,
+    /// What the zone answers, and why it takes no update.
+    pub state: ZoneState,
+    /// Why, in plain words.
+    pub reason: String,
+}
+
+/// What a zone that takes no dynamic update as its journal says answers, and why.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, utoipa::ToSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum ZoneState {
+    /// SERVFAIL for every name in the zone: its files are known to be behind its journal.
+    Stopped,
+    /// Its files, as they are: nothing says which updates of its journal they hold, or a change of
+    /// the configuration served the files after an update.
+    AtFiles,
+    /// An append to its journal, or the publish after it, did not finish. The answers can hold that
+    /// update or not, and come from the files once a later change of the configuration served the
+    /// files.
+    Unsettled,
+}
+
+/// The `zones` list of the health answer, in the order given.
+fn zone_health<I: ToString>(
+    statuses: Vec<(I, config::ZoneState, std::sync::Arc<str>)>,
+) -> Vec<ZoneHealth> {
+    statuses
+        .into_iter()
+        .map(|(zone, status, reason)| ZoneHealth {
+            zone: zone.to_string(),
+            state: match status {
+                config::ZoneState::Stopped => ZoneState::Stopped,
+                config::ZoneState::AtFiles => ZoneState::AtFiles,
+                config::ZoneState::Unsettled => ZoneState::Unsettled,
+            },
+            reason: reason.to_string(),
+        })
+        .collect()
 }
 
 /// What a client that asks for the encrypted endpoints of this node is told.
@@ -459,6 +509,17 @@ async fn health(State(state): State<ApiState>) -> axum::response::Response {
         }
     };
 
+    // On a blocking thread too: the zones read the record of the revision from the disk.
+    let config = std::sync::Arc::clone(&state.config);
+    let served = std::sync::Arc::clone(&snapshot);
+    let zones = match tokio::task::spawn_blocking(move || config.zone_states(&served)).await {
+        Ok(states) => zone_health(states),
+        Err(error) => {
+            tracing::warn!(%error, "the read of the zones for /health did not finish");
+            Vec::new()
+        }
+    };
+
     // One reading of each clock for the whole answer, so the state of an entry and the `clock`
     // object never disagree about the time.
     let (wall, instant) = (std::time::SystemTime::now(), std::time::Instant::now());
@@ -525,6 +586,7 @@ async fn health(State(state): State<ApiState>) -> axum::response::Response {
                 .discovery
                 .as_ref()
                 .and_then(|report| discovery_health(&report.load())),
+            zones,
             blocking_disabled: {
                 // One reading of the clock for the test and for the body. Two readings let a
                 // disable expire between them, which put `state: "on"` inside a field that is
@@ -6726,6 +6788,91 @@ mod tests {
             "{after}"
         );
         assert_eq!(health["revision"], 1, "a refusal moved the revision");
+    }
+
+    /// A zone whose journal does not read is stopped by the replay of the start, and the health
+    /// answer names it with its state and its reason.
+    #[tokio::test]
+    async fn health_names_a_zone_that_the_start_stopped() {
+        let (dir, state, manager, _) = crate::testing::served();
+        let live = std::sync::Arc::clone(&state.live);
+        let file = |name: &str, content: &str| Payload::CreateFile {
+            path: PathBuf::from(format!("zones/lab-test/{name}")),
+            content: content.into(),
+        };
+        let add = Command {
+            id: tadoru_core::CommandId::new("add-zone").unwrap(),
+            origin: config::ChangeOrigin::Api {
+                user: "admin".into(),
+            },
+            revision: None,
+            payload: Payload::Batch(vec![
+                file("zone.toml", "name = \"lab.test\"\nkind = \"primary\"\n"),
+                file(
+                    "records.zone",
+                    "$TTL 300\n@ IN SOA ns admin ( 1 3600 600 604800 300 )\n@ IN NS ns\n\
+                     ns IN A 192.0.2.1\n",
+                ),
+            ]),
+        };
+        manager.submit(add, 200).unwrap();
+        let journal = dir.path().join("state/zones/lab-test/updates.jnl");
+        std::fs::create_dir_all(journal.parent().unwrap()).unwrap();
+        std::fs::write(&journal, [0xaa; 200]).unwrap();
+        let snapshot = manager.snapshot_of(live.revision()).unwrap();
+        manager
+            .replay_and_publish(snapshot, |snapshot| {
+                live.publish(snapshot);
+                Ok::<(), CommandError>(())
+            })
+            .unwrap();
+
+        let router = crate::router(state);
+        let (_, body) = call(&router, get("/api/health")).await;
+        let health: serde_json::Value = serde_json::from_str(&body).unwrap();
+        assert_eq!(health["zones"][0]["zone"], "lab-test", "{body}");
+        assert_eq!(health["zones"][0]["state"], "stopped", "{body}");
+        assert!(
+            health["zones"][0]["reason"]
+                .as_str()
+                .is_some_and(|reason| !reason.is_empty()),
+            "{body}"
+        );
+    }
+
+    /// The `zones` list names each zone with its state and its reason, in order, and the answer
+    /// leaves it out where it is empty.
+    #[tokio::test]
+    async fn health_names_each_zone_that_takes_no_update() {
+        let listed = zone_health(vec![
+            (
+                "example-test",
+                config::ZoneState::Stopped,
+                std::sync::Arc::from("damaged"),
+            ),
+            (
+                "other-test",
+                config::ZoneState::AtFiles,
+                std::sync::Arc::from("unmarked"),
+            ),
+            (
+                "third-test",
+                config::ZoneState::Unsettled,
+                std::sync::Arc::from("did not finish"),
+            ),
+        ]);
+        let json = serde_json::to_value(&listed).unwrap();
+        assert_eq!(
+            json,
+            serde_json::json!([
+                {"zone": "example-test", "state": "stopped", "reason": "damaged"},
+                {"zone": "other-test", "state": "at_files", "reason": "unmarked"},
+                {"zone": "third-test", "state": "unsettled", "reason": "did not finish"},
+            ])
+        );
+        let (_dir, router, _) = served();
+        let (_, body) = call(&router, get("/api/health")).await;
+        assert!(!body.contains("\"zones\""), "{body}");
     }
 
     /// Every method the schema documents is a method the router accepts, and every

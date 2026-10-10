@@ -775,7 +775,8 @@ recursion lists decide who the server resolves for: `allow_recursion` for plain 
 address of this server it asked.
 
 `discovery` in `GET /api/health` names the problems in plain sentences: a name the zones do not give
-one address, a set of listeners that the answer leaves out, and a DoH path that gives no record.
+one address, a zone of the name that the start stopped, a set of listeners that the answer leaves
+out, and a DoH path that gives no record.
 
 ## What a stranger gets
 
