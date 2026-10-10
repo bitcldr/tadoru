@@ -37,6 +37,40 @@ pub struct Recorded<'a> {
     pub replaces: Option<([u8; 16], u64)>,
 }
 
+/// The journals that the header of the file names, for `ControlStore::journals_of`: its own id,
+/// and the id of the journal it replaces.
+/// It reads no zone. A file of another zone adds rows that `chain` then leaves out with the file.
+pub fn named_by(file: Option<&Header>) -> Vec<[u8; 16]> {
+    let Some(header) = file else {
+        return Vec::new();
+    };
+    let replaced = match header.replacement {
+        Some(Replacement::Cut { from, .. }) => Some(from),
+        Some(Replacement::Remake { from }) => from,
+        None => None,
+    };
+    std::iter::once(header.id)
+        .chain(replaced)
+        .map(|id| id.octets())
+        .collect()
+}
+
+/// The journals that `ControlStore::journals_of` read, as `chain` takes them, in the same order.
+pub fn recorded(journals: &[state::ZoneJournal]) -> Vec<Recorded<'_>> {
+    journals
+        .iter()
+        .map(|journal| Recorded {
+            id: journal.journal,
+            zone: journal.row.zone.as_deref(),
+            base: journal.row.base,
+            base_checksum: journal.row.base_checksum,
+            remake: journal.row.remake,
+            first_revision: journal.first_revision,
+            replaces: journal.replaces,
+        })
+        .collect()
+}
+
 /// How a journal of the chain replaces the one before it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Step {
@@ -615,6 +649,66 @@ mod tests {
         let file = header(3, cut(1, 5));
         let chain = chain_of(&[other], &Standing::Marked(mark(1, 1)), Some(&file));
         assert_eq!(ids(&chain), [1]);
+    }
+
+    /// The rows that the ledger records, read back through `journals_of`, give the chain that
+    /// the same journals give by hand.
+    #[test]
+    fn the_ledger_gives_the_chain_its_journals() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = state::ControlStore::open(dir.path()).unwrap();
+        store.record_journal([1; 16], ZONE, 2, [2; 32], 1).unwrap();
+        let cut = state::Replacement::Cut {
+            from: [1; 16],
+            at: 5,
+        };
+        store
+            .record_replacement([2; 16], ZONE, 2, [2; 32], 1, cut)
+            .unwrap();
+        let remake = state::Replacement::Remake {
+            from: Some([2; 16]),
+        };
+        store
+            .record_replacement([3; 16], ZONE, 0, [0; 32], 1, remake)
+            .unwrap();
+        store
+            .record_journal([9; 16], "b-test", 0, [0; 32], 1)
+            .unwrap();
+        let journals = store.journals_of(ZONE, &[]).unwrap();
+        let ledger = recorded(&journals);
+        let chain = chain_of(&ledger, &Standing::Neither, None);
+        assert_eq!(ids(&chain), [1, 2, 3]);
+        let anchor = JournalMark {
+            journal: [1; 16],
+            sequence: 2,
+            checksum: [2; 32],
+        };
+        assert_eq!((chain.anchor(), chain.floor()), (anchor, base(3)));
+        assert!(!chain.counts([1; 16], 5));
+    }
+
+    /// A journal of another zone that only the header of the file names comes from the ledger
+    /// too, so the chain read through `journals_of` is the chain of every row.
+    #[test]
+    fn the_ledger_gives_the_journals_that_the_header_names() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = state::ControlStore::open(dir.path()).unwrap();
+        store.record_journal([1; 16], ZONE, 0, [0; 32], 1).unwrap();
+        store
+            .record_journal([9; 16], "b-test", 0, [0; 32], 1)
+            .unwrap();
+        let mut foreign = row(9, 1, None, false);
+        foreign.zone = Some("b-test");
+        let every = [row(1, 1, None, false), foreign];
+        for (file, standing) in [
+            (header(3, cut(9, 5)), Standing::Marked(mark(9, 1))),
+            (header(9, cut(1, 5)), Standing::Neither),
+        ] {
+            let journals = store.journals_of(ZONE, &named_by(Some(&file))).unwrap();
+            let read = chain_of(&recorded(&journals), &standing, Some(&file));
+            let by_hand = chain_of(&every, &standing, Some(&file));
+            assert_eq!(ids(&read), ids(&by_hand));
+        }
     }
 
     /// A journal holds a mark whose pair counts, where its header base or a frame has the same
