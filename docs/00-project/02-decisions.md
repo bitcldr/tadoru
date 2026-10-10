@@ -2302,3 +2302,237 @@ Decided 2026-10-09, with the task of a stopped zone in
     until a later task handles the journal of a deleted zone, or a cut of the journal replaces it.
   - A stop lasts until the process ends or a generation deletes the zone. The next start decides
     again from the journal and the ledger.
+
+## ADR-079: A lost journal stops its zone until it comes back, or an operator cuts or makes it again (adds to ADR-070 and ADR-077, supersedes part of ADR-074, ADR-076 and ADR-078)
+
+Decided 2026-10-10, with the tasks of a lost journal in
+`09-authoritative-zones/05-dynamic-updates.md`.
+
+- **Context:** The design under "The journal (ADR-070)" has the start make a lost journal again on
+  its own, above every known sequence number. Review found that design fragile:
+  - The start cannot tell from the kept generations which journal is the current one of a zone. A
+    journal made again then reads as lost at the next start.
+  - A file that is there can hold the only copy of answered updates.
+  - A missing journal is often a state that a person can undo. A journal made again at once takes
+    updates that the old one can never be merged with.
+  - The ledger records the journal id and the sequence of each place, but not the zone. A journal
+    made after the last generation and then lost is taken as never made, and its updates go without
+    a word.
+
+  Several rounds of review then found a rule per class of journal: marked, made since the last
+  generation, cut, and made again. The readers of the marks did not agree on these rules.
+- **Decision:**
+  - The running revision is the revision that the server serves. At the start it is the active
+    generation. In the command applier it is the revision of the live snapshot. The two journal
+    commands read the active generation, and refuse while a staged command waits.
+  - The ledger records for each journal id:
+    - its zone
+    - the base and checksum of its header, which the prune keeps up to date
+    - its first revision (ADR-076)
+    - its link
+    - whether its file is in place
+  - The ledger records the zones of each command that writes to journals. A command row or a journal
+    row written before migration 5 names no zone. The header of the file then gives the zone of a
+    journal. Migration 5 records each journal row as in place, with base 0 and a checksum of zeros.
+    That is what the applier always wrote, and no release holds a row without its file.
+  - A journal that replaces another names it in its header, and the ledger records the same link.
+    The flag of the header tells the two kinds apart:
+    - A cut keeps the frames up to a point, each with its sequence number and checksum, and names
+      that point. It keeps the header base of the journal it replaces, so it keeps its numbering.
+    - A remake keeps no frame. Its header base and its point are 0, with a checksum of zeros, so it
+      starts a numbering of its own. A remake with no link names an id of zeros.
+  - The ledger refuses a link out of a journal that already has one, and a link into a journal that
+    it recorded before. It also refuses a link between journals of two zones. For a journal row that
+    names no zone, the writer of the link gives the zone, from the header of its file. Without a
+    file, it gives the zone of the other journal of the link. The ledger records that zone on the
+    row. The walk of a chain stops at a journal of another zone.
+  - A pair of a journal id and a sequence counts for a journal J where the pair names J. It also
+    counts where it names a journal that J replaces through cuts alone, at or below each cut point.
+    A pair behind a remake never counts. J holds a mark where the pair of the mark counts for J. J
+    must also hold the same sequence and checksum, as a frame or as its header base.
+  - Every reader of the marks uses this rule. The readers are the replay at the start, the recovery,
+    `bound` and `zone_states`. They are also `journal::marks`, the rollback, the prune, the checks
+    of a generation, and the two journal commands.
+  - The anchor of a zone is the point that the files of the running revision hold:
+    - Where the revision marks the zone, the anchor is its base mark.
+    - Where the revision neither marks nor lists the zone, the anchor is the header base of a
+      journal made under that revision. It is the journal that no link from another journal of that
+      revision reaches. Of several with no link between them, it is the one the file holds, or else
+      the last one recorded.
+    - Where the revision lists the zone, the anchor is the header base of the last remake made under
+      that revision. Without such a remake, the zone has no anchor.
+    - A zone with no anchor, listed or not, keeps the rule of ADR-078 at the start and in `bound`.
+      The applier makes its first journal with no link, as today.
+  - The chain starts at the journal of the anchor and follows each link out. A header link counts
+    only where the ledger records no link out of the journal that it names. The walk visits each
+    journal once. The current journal of the zone is the last of the chain. A journal outside the
+    chain does not count for the zone.
+  - The floor of the current journal is the point it starts from over the files. It is the header
+    base of the last remake in the chain after the journal of the anchor. Where the chain holds no
+    such remake, the floor is the anchor.
+  - The end of a file is its last whole frame. A missing file, and a file whose header is cut short,
+    end at the floor. A file with no ledger row, which only a header link reaches, is read as the
+    file holds it. The file of the zone is `updates.jnl`, and `updates.jnl.new` is never read as it.
+    A missing file is one that is not there, where `zones/` and the directory of the zone are each a
+    directory or absent. A link to a directory counts as a directory, as the scan reads it today. An
+    absent directory of the zone, or an absent `zones/`, makes the file missing. Such a file is not
+    a reason that names no zone. A link to nothing, or a name that is not a directory, in place of
+    either makes a file that does not read. A file also does not read where it cannot be opened or
+    is damaged, or where it belongs to another zone. Where the ledger records the current journal in
+    place, a header cut short does not read. Where the ledger does not record it in place, the
+    header reads like a missing file. Where the ledger can be read and the journal is not lost, the
+    start moves such a header to `updates.jnl.torn`, whatever the marks. A listed zone with no
+    anchor keeps the rule of ADR-078.
+  - The current journal is lost where one of these holds:
+    - A pair that counts for it is past the end of its file. The pairs come from the places and the
+      highest sequences of the ledger, and from the marks of the running revision. The point of the
+      cut that made it, and a head of this process, are pairs too.
+    - Its file holds a journal outside the chain, or one that the chain replaced.
+    - Its file is missing or its header is cut short, the ledger records it in place, and a command
+      names the zone. The command is one that an earlier run left at `received`. A command that
+      names no zone counts for every zone. `bound` does not read this rule, because its own update
+      is at `received`.
+    - The file of the zone is missing, and the ledger cannot be read.
+  - A header cut short is a create that did not finish only where the ledger does not record the
+    journal in place. Otherwise it is damage.
+  - The start stops a zone whose current journal is lost, and writes nothing for it. `bound` refuses
+    its updates, and the health report names it with the reason. A mark whose pair does not count
+    for the current journal is no reason for a stop (ADR-078).
+  - `bound` takes the zone served as holding its journal in two cases. This process published the
+    zone after its last append, and that revision is live. Or the current journal holds no
+    transaction past its floor.
+  - The recovery keeps at `received` each command of a zone whose scan is incomplete, and decides
+    the others. The scan of a zone is incomplete where its current journal is lost. It is also
+    incomplete where the file of the zone does not read. For a zone with no anchor, the scan is
+    incomplete in two more cases. The file of the zone is there, and a pair that counts for the
+    journal it holds is past its end. Or the zone is listed, and its last recorded journal is in
+    place, has no link out, and is missing. A reason that names no zone makes every scan incomplete.
+    Such a reason is a directory of the zones that cannot be read whole, or a running record that
+    cannot be read. A command that names no zone waits for every zone.
+  - Where the file of the current journal is missing and it is not lost, the files hold every known
+    transaction. The start serves them. At the next update, the applier makes the next journal as a
+    remake of the current one, under its lock. Before it records the row of the update, it checks
+    without a write:
+    - that the zone is held, published, not stopped and settled
+    - that no `pending.jnl` exists
+    - that the ledger holds no row of the identifier of the update
+    - that the journal is not lost by the lost rule above, with the commands that the recovery of
+      this start kept at `received`
+
+    Where each holds, it makes the remake there, before the row, and logs one line. So a crash
+    during the remake leaves no waiting command of its own. After the remake, and for an update that
+    needs none, the update takes the path of today, with its row and its refusals. A remake that
+    fails instead answers SERVFAIL, writes no row, and logs one line. Where the check reads the
+    journal as lost, or a remake fails, `zone_states` names the zone with the reason. The entry ends
+    at the next update that passes the check, or at the next start. `bound` refuses a missing
+    current journal of a zone with an anchor where no remake was made. The first journal of a zone
+    is made after the row, as today.
+  - The applier, `tadoru zone journal cut` and `tadoru zone journal remake` make a journal in one
+    order:
+    1. They write the new journal to `updates.jnl.new`, and sync it and the directory of the zone.
+       They sync the directory above each directory that they make, as `Journal::create` does. They
+       make no directory through a link, as today.
+    2. In one transaction of the ledger, they record the journal and its link. A journal command
+       records its audit row there too, as `activated`. Only the run that records the journal writes
+       the audit row.
+    3. They move the old file, where there is one, to `updates.jnl.replaced`.
+    4. They move the new journal into place, and sync the directory of the zone.
+    5. They record it in place.
+  - No append goes to a journal before the ledger records it in place. A writer can find the current
+    journal recorded but not in place. Where `updates.jnl.new` holds it, the writer finishes the
+    steps that remain. Where `updates.jnl` holds it with a header that reads, the writer records it
+    in place. Where no file holds it, the writer finishes nothing and reads it as a missing journal.
+    A writer does this first: the applier before its check, and a command before its refusals. It
+    then reads the zone again before it acts. A command whose work is finished this way stops there.
+    A `.new` that holds no recorded journal, or one that is not the current journal, is moved to
+    `updates.jnl.replaced` first.
+  - A generation marks each zone by the chain under the parent:
+    - A zone with no anchor under the parent takes the rules of ADR-074, ADR-076 and ADR-077, as
+      today.
+    - The parent marks the zone, and the current journal reads and is not lost. It also holds each
+      mark of the parent whose pair counts for it. The marks then move to the current journal. The
+      base is its floor, with the same sequence and checksum, and the head is its last whole frame.
+    - The parent marks the zone, and the current journal is lost or does not read, or it does not
+      hold such a mark. The generation then keeps the parent's marks.
+    - The parent does not mark the zone, and the current journal is lost or does not read. The
+      generation then keeps the anchor as base and head, naming the journal of the anchor. Where the
+      records or the apex of the zone differ from the parent's, it lists the zone instead.
+    - Any other current journal takes the first marking of ADR-074, ADR-076 and ADR-077 from its
+      floor. A listing parent does not stop that first marking where the floor is the header base of
+      a remake made under that parent.
+  - A rollback and a restore keep no anchor. Their generation lists each zone that the parent marked
+    or listed, and each zone whose current journal under the parent is lost. It takes no first
+    marking of a journal with history. An empty journal is marked at its base, as today.
+  - `tadoru zone journal remake <zone-id>` runs with the server stopped, on a zone that the running
+    revision holds. It runs where the zone has no anchor, or is stopped for its journal:
+    - the lost reading above
+    - a journal that does not read
+    - a journal that does not hold a mark whose pair counts, or holds a transaction that does not
+      replay
+
+    A stop for a check of the set is not a stop for its journal. The remake writes no transaction
+    and decides no waiting command. It names each waiting command of the zone. With an anchor, it
+    says how many known transactions past the floor are gone. With no anchor, it names the journal
+    that it replaces and the highest sequence that the ledger knows of it. It links from the current
+    journal. With no anchor, it links from the journal of the zone that the file holds, where that
+    has no link out. Without such a journal, it links from the last journal that the ledger records
+    for the zone, where that has no link out. Otherwise it links from none.
+  - `tadoru zone journal cut` takes a damaged journal, or one that ends short with no damage. It
+    refuses a point below the floor, a missing file, and a zone with no anchor. It also refuses a
+    file whose header does not read, and one that holds a journal other than the current one. It
+    names the remake for each.
+  - Both commands refuse while `pending.jnl` exists.
+- **Consequences:**
+  - No start loses an answered update on its own. A lost journal is an outage of its zone until the
+    journal comes back, or an operator cuts or makes it again.
+  - The two commands need the server stopped. That is an outage of every zone for the seconds they
+    take. An API route that runs them under the lock of the applier is a later task.
+  - A missing journal that is not lost is made again by the next update that passes the check, with
+    no command. Where `zones/` is a mount that did not come up, each such zone makes a new journal
+    under the mount point. When the mount comes back, each of those zones stops, and the updates
+    taken between are under the mount point.
+  - A zone deleted, its directory removed, and made again under the same id has no journal in its
+    chain. It serves its files and takes updates. Where the old file is still there, the generation
+    that makes the zone again lists it, as before.
+  - A command row written before migration 5 at `received` names no zone. It stops every zone whose
+    current journal is missing or cut short and is in place. A remake of each lifts it, because the
+    remade journal is whole. No release holds such a row, because the binary takes no update yet.
+  - A generation that changes the records of an unmarked zone whose journal is lost lists the zone.
+    It then serves its files and takes no update. The journal that comes back later is not replayed.
+    The remake is the way back, and it drops that journal. That guard holds for the generation that
+    keeps the anchor. Later generations treat the zone as marked, and only the refusal of the freeze
+    task guards it, as for any marked zone. A static zone with a journal has no such guard.
+  - A rollback lists a zone whose journal is lost, as it lists each zone that its parent marked. A
+    restore on the same machine does the same, and the updates of a journal missing at that time are
+    gone from service. The backup task that copies the journals decides how a restore keeps them.
+  - A cut or a remake can move the SOA serial of the zone back. A later update can then repeat a
+    serial with other records. The rollback starts from the serial served now. Nothing else in this
+    phase compares serials over time. Phase 10 moves the serial past every serial sent to a
+    secondary.
+  - A remake drops the frames past the floor where damage is at or below it.
+  - A remade journal of a marked zone moves its marks forward over an edit of the records, as any
+    marked journal does. For a dynamic zone, the refusal of the freeze task is the guard for both.
+    This supersedes, for a remade journal, the records match of ADR-074 and the parent condition of
+    ADR-076.
+  - ADR-078 reads the journal of a listed zone without opening it. A listed zone with the anchor of
+    a remake made under its revision is read and opened as any zone with an anchor.
+  - Today's archive carries no journal. On a new machine, the generation of a restore lists each
+    zone that the archive's revision marked or listed. It also lists each zone whose journal made
+    under that revision is lost. Such a zone serves its files and takes no update until a remake,
+    and the health report names it. The updates that the restored ledger knows for it are gone,
+    because the archive does not hold them.
+  - A journal made while the publish of a generation did not return records the revision served.
+    After a restart, the active generation is another, so that journal gives no anchor. The gap of
+    ADR-078 for that case stays, and the remake is its way back.
+  - ADR-074 says a lost, cut or remade journal binds a listed zone again. A lost journal binds
+    nothing, and a cut binds nothing of its own. A remake made under the revision that lists the
+    zone binds.
+  - ADR-076 writes the row of a journal before its file. The row now comes after `updates.jnl.new`
+    exists and before the file is in place. The first marking now starts from the floor.
+  - ADR-077 applies to a remade journal of a listed zone too.
+  - ADR-078 stops a zone whose journal is missing while the revision marks it. That now holds only
+    where the journal is lost. ADR-078 stops a zone whose journal does not hold the marks of the
+    revision. That now holds only for a mark whose pair counts for it. ADR-078 stops a zone whose
+    journal does not open or read. That now leaves out a header cut short of a journal not in place.
+    ADR-078 leaves at its files a zone whose file holds a journal with history that the ledger
+    places under another revision. That now holds only where no current journal is lost.
