@@ -1776,10 +1776,11 @@ pub fn regex_running(roots: &Roots, words: &[String], qtype: &str) -> std::proce
 /// server is serving a revision. Non-zero where nothing answers, where the socket is missing, or
 /// where the answer says no revision is current.
 ///
-/// Two things in that answer do not fail it. `last_failure` is the newest change that was refused,
-/// and it stays there after the server recovers, so a command that failed on it would report a
-/// server as unhealthy for ever because of one bad edit last week. A blocklist serving no rules is
-/// the other: the server keeps answering, and the source keeps whatever it held.
+/// Some things in that answer do not fail it. `last_failure` is the newest change that was
+/// refused, and it stays there after the server recovers, so a command that failed on it would
+/// report a server as unhealthy for ever because of one bad edit last week. A blocklist serving no
+/// rules does not either: the server keeps answering, and the source keeps whatever it held. Nor
+/// do the clock and the zones that take no update, because the rest of the server answers.
 pub fn health(roots: &Roots, json: bool) -> std::process::ExitCode {
     match healthy(roots, json) {
         Ok(line) => {
@@ -1859,6 +1860,38 @@ fn health_line(revision: u64, health: &serde_json::Value) -> String {
             said.push_str(", clock wrong: signed names fail, and time servers answer unvalidated");
         }
         _ => {}
+    }
+    // Each zone that takes no dynamic update as its journal says, counted by what it answers. The
+    // `zones` list of `--json` names each one with its reason.
+    if let Some(zones) = health.get("zones").and_then(serde_json::Value::as_array) {
+        let count = |state: &str| {
+            zones
+                .iter()
+                .filter(|zone| zone.get("state").and_then(serde_json::Value::as_str) == Some(state))
+                .count()
+        };
+        let zones_of = |count: usize| match count {
+            1 => String::from("1 zone"),
+            more => format!("{more} zones"),
+        };
+        match count("stopped") {
+            0 => {}
+            stopped => said.push_str(&format!(", {} stopped", zones_of(stopped))),
+        }
+        match count("at_files") {
+            0 => {}
+            at_files => said.push_str(&format!(
+                ", {} serving files and taking no update",
+                zones_of(at_files)
+            )),
+        }
+        match count("unsettled") {
+            0 => {}
+            unsettled => said.push_str(&format!(
+                ", {} unsettled and taking no update",
+                zones_of(unsettled)
+            )),
+        }
     }
     if health.get("last_failure").is_some() {
         said.push_str(", and a past change was refused");
@@ -4622,6 +4655,65 @@ mod tests {
         assert_eq!(
             super::health_line(12, &serde_json::json!({})),
             "ok, revision 12"
+        );
+    }
+
+    /// The line reads the zones as the health route writes them: a `Health` of the route,
+    /// serialized, with each state of `api::routes::ZoneState`, is counted in its parts.
+    #[test]
+    fn the_health_line_reads_the_states_the_route_writes() {
+        let zone = |state: api::routes::ZoneState| api::routes::ZoneHealth {
+            zone: String::from("z"),
+            state,
+            reason: String::from("r"),
+        };
+        let health = serde_json::to_value(api::routes::Health {
+            live: true,
+            revision: 12,
+            listen: Vec::new(),
+            upstreams: 0,
+            last_failure: None,
+            blocking: None,
+            blocking_disabled: None,
+            dnssec: None,
+            clock: None,
+            certificates: Vec::new(),
+            discovery: None,
+            zones: vec![
+                zone(api::routes::ZoneState::Stopped),
+                zone(api::routes::ZoneState::AtFiles),
+                zone(api::routes::ZoneState::Unsettled),
+            ],
+        })
+        .unwrap();
+        assert_eq!(
+            super::health_line(12, &health),
+            "ok, revision 12, 1 zone stopped, 1 zone serving files and taking no update, 1 zone \
+             unsettled and taking no update"
+        );
+    }
+
+    /// The line counts the zones by what they answer, each part only where it has a zone.
+    #[test]
+    fn the_health_line_counts_the_zones_that_take_no_update() {
+        let zones = |states: &[&str]| {
+            let list: Vec<serde_json::Value> = states
+                .iter()
+                .map(|state| serde_json::json!({"zone": "z", "state": state, "reason": "r"}))
+                .collect();
+            serde_json::json!({ "zones": list })
+        };
+        assert_eq!(
+            super::health_line(12, &zones(&["stopped"])),
+            "ok, revision 12, 1 zone stopped"
+        );
+        assert_eq!(
+            super::health_line(12, &zones(&["stopped", "stopped", "at_files"])),
+            "ok, revision 12, 2 zones stopped, 1 zone serving files and taking no update"
+        );
+        assert_eq!(
+            super::health_line(12, &zones(&["at_files", "at_files"])),
+            "ok, revision 12, 2 zones serving files and taking no update"
         );
     }
 
