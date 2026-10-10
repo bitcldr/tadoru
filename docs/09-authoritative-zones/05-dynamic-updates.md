@@ -900,6 +900,21 @@ What is built (`crates/zone/src/journal.rs`, `crates/config/src/journal.rs` and 
   it. Its rows do not go with the rows of commands, and nothing deletes them. Every path that makes
   a journal records its id, or a journal with history that it made is listed at its first marking.
   The table is STRICT and refuses an id of another length and a revision below 1.
+- Migration 5 of `control.sqlite` (ADR-079) adds three tables, all STRICT. `journals` holds for each
+  journal id its zone, the base and the checksum of its header, whether it is a remake, and whether
+  its file was put in place. A column `recorded` orders the rows by when the ledger recorded them.
+  The anchor and the remake need that order ("the last one recorded"). Each journal that the ledger
+  saw before is in place, with base 0, a checksum of zeros and no zone. It takes the order of its
+  id, because the real order is not known. No column but `recorded` and `zone` has a default, so a
+  writer that forgets `in_place` fails. `zone` is NULL only for a row from before the migration.
+- `command_zones` holds the zones of a command, and goes with the command. `journal_links` holds
+  the link out of a journal and into the journal that replaces it, with the point of a cut.
+  `UNIQUE` on `replaces` keeps a journal to at most one link out, and the key on `journal` to at
+  most one link in. A foreign key ties each link to the row of the journal that it goes into, with
+  its remake flag. So a link cannot go into a journal that the ledger does not hold, and its flag
+  cannot disagree with that journal. A check keeps the point of a remake at 0. A header can name a journal that the ledger never recorded, so `replaces` has no
+  foreign key. The table refuses a link to itself and a link out of the id of zeros. A remake with
+  no journal to replace has no link.
 - `config::journal::Journal` owns the file for the command applier. `create` takes
   `STATE_ROOT/zones` and a header whose random id the caller made (`journal::new_id`). It makes each
   missing directory, gives it and the one it finds mode 0750 whatever the umask, refuses a file or a
@@ -1185,14 +1200,22 @@ ADR-070, and each file gets a note that names the ADR, in the same commit as thi
 - [x] The random journal id in the header, and in the ledger beside the sequence of each
       transaction that a command wrote, with the highest sequence of each journal id. The outcome
       of an update writes them in the task of `Payload::ZoneUpdate`.
-- [ ] Migration 5 of `control.sqlite` (ADR-079). It records for each journal id its zone, its header
-      base and checksum, and whether its file is in place. It records the zones of each command that
-      writes to journals, and the links between journals with the kind and the point. It refuses a
-      second link out of a journal, a link into a journal it recorded before, and a link between two
-      zones. For a journal row with no zone, the writer of the link gives the zone, and the ledger
-      records it. `made_journal` fills the zone and the header base, and records the journal in
-      place once `Journal::create` returns. `record_without_revision` fills the zones of an update.
-      Each journal row before the migration is in place, with base 0.
+- [x] The tables of migration 5 of `control.sqlite` (ADR-079): `journals` with the zone, the header
+      base and checksum, the order of recording, the remake flag and the in-place flag,
+      `command_zones`, and `journal_links`. Each journal row before the migration is in place, with
+      base 0.
+- [ ] The zones and the journal rows of migration 5 (ADR-079). `record_without_revision` takes
+      the zones of a command and refuses an empty list. `record_journal` writes the row of a
+      journal with its zone, header base and first revision in one transaction, and `made_journal`
+      records the journal in place once `Journal::create` returns.
+- [ ] The links of migration 5 (ADR-079). One call records a journal that replaces another, with
+      its link and its kind, in one transaction. A remake with no journal to replace records the
+      journal as a remake and no link. It refuses a second link out of a journal, a link
+      into a journal it recorded before, and a link between two zones. For a journal row with no
+      zone, the writer of the link gives the zone, and the ledger records it. It refuses a remake
+      that keeps a base, a checksum or a point. The rule on the base and the checksum belongs to
+      the writer. The prune moves both, so no check of the table can hold it. Two reads give the
+      journal that replaced another and the journal that another replaced.
 - [ ] The anchor, the chain, the floor and the rule that holds a pair (ADR-079), in one function of
       `config::journal`. The flag of a remake goes in the header of `zone::journal`, with its fuzz
       seeds and the doc comment of `Header::base`. A property test holds the function over marks,
