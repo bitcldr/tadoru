@@ -186,7 +186,7 @@ pub enum CommandError {
 }
 
 mod updates;
-pub use updates::{Replayed, UpdateDone, UpdateFailed};
+pub use updates::{Replayed, UpdateDone, UpdateFailed, ZoneState};
 
 /// The one writer of every config file.
 pub struct ConfigManager {
@@ -244,6 +244,10 @@ pub struct ConfigManager {
     /// The zones that the replay of the start stopped, with the reason, which every generation of
     /// this process keeps stopped (`command/updates.rs`).
     stopped: Mutex<std::collections::HashMap<zone::ZoneId, Arc<str>>>,
+    /// The zones that the replay of the start left serving their files, with the reason: one source
+    /// of the zones the health report names at their files. A zone leaves it when `bound` accepts
+    /// it for an update, or when a generation deletes it (`command/updates.rs`).
+    at_files: Mutex<std::collections::HashMap<zone::ZoneId, Arc<str>>>,
     /// The clock gate of the process, for the write-path refusal of a negative trust anchor.
     ///
     /// `None` where nobody handed one in, and then the refusal reads the bounds of `until` alone.
@@ -327,6 +331,7 @@ impl ConfigManager {
             zones_commit: None,
             heads: Mutex::default(),
             stopped: Mutex::default(),
+            at_files: Mutex::default(),
             clock: None,
         };
         if ownership == Ownership::Owner {
@@ -898,7 +903,9 @@ impl ConfigManager {
                 // with the zone, so a zone made again is another zone (`command/updates.rs`).
                 // After the publish: a commit hook that panics leaves the snapshot before served,
                 // and the heads of its zones must stay. Review found the heads dropped before the
-                // publish, and a missing journal of a zone still served made again at zero.
+                // publish, and a missing journal of a zone still served made again at zero. The
+                // stops and the reasons at the files go the same way.
+                self.forget_gone_zones(&snapshot);
                 self.heads
                     .lock()
                     .unwrap_or_else(std::sync::PoisonError::into_inner)

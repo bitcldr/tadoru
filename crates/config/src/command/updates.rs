@@ -631,6 +631,12 @@ impl ConfigManager {
         // against it, a change that is no change and a prerequisite that fails included. Review
         // found a deletion answered `Unchanged` against a zone that lacked the add it deleted.
         let bound = self.bound(id, published.revision)?;
+        // The zone serves its journal now, so the start's reason to keep it at its files is over,
+        // whether or not the update changes anything.
+        self.at_files
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .remove(id);
 
         // The scheme of the serial is the default until the zone defaults carry one
         // (`08-zone-defaults.md`).
@@ -902,20 +908,15 @@ impl ConfigManager {
 
     /// Keep the stop of each zone in `snapshot` that the replay of the start stopped, for a
     /// generation of this process: the generation reads the zone from its files, and its journal
-    /// can be ahead of them. The stop of a zone that the snapshot no longer holds goes with the
-    /// zone, so a zone made again answers in this process. The next start reads the journal that it
-    /// finds for the zone made again, and can stop that zone.
+    /// can be ahead of them. A zone that the snapshot no longer holds is passed over, and
+    /// [`ConfigManager::forget_gone_zones`] drops its stop once the snapshot is published, so a
+    /// zone made again answers in this process. The next start reads the journal that it finds
+    /// for the zone made again, and can stop that zone.
     pub(super) fn keep_stops(&self, snapshot: &mut crate::live::Snapshot) {
-        let mut stopped = self
+        let stopped = self
             .stopped
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        stopped.retain(|id, _| {
-            snapshot
-                .zones
-                .iter()
-                .any(|zone| zone.origin() == Origin::Operator && zone.id() == id)
-        });
         if !stopped.is_empty() {
             let stops: Vec<(zone::ZoneId, Arc<str>)> = stopped
                 .iter()
@@ -923,6 +924,122 @@ impl ConfigManager {
                 .collect();
             snapshot.zones = Arc::new(snapshot.zones.with_stopped(&stops));
         }
+    }
+
+    /// Forget the stop and the reason at its files of each zone that `snapshot` no longer holds,
+    /// once it is published, as the heads are: a zone made again is another zone. Before the
+    /// publish, a commit hook that panics leaves the zones before served, with their stops.
+    pub(super) fn forget_gone_zones(&self, snapshot: &crate::live::Snapshot) {
+        let held = |id: &zone::ZoneId| {
+            snapshot
+                .zones
+                .iter()
+                .any(|zone| zone.origin() == Origin::Operator && zone.id() == id)
+        };
+        self.stopped
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .retain(|id, _| held(id));
+        self.at_files
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .retain(|id, _| held(id));
+    }
+
+    /// Each operator's zone of `snapshot` that takes no update as its journal says, with what it
+    /// answers and why, in the order of the zone ids. The health report names them.
+    ///
+    /// A zone that `snapshot` holds stopped is [`ZoneState::Stopped`]. A zone is
+    /// [`ZoneState::AtFiles`] where the revision of `snapshot` lists it as unmarked, where the
+    /// replay of the start left it at its files, or where it holds a head of an earlier revision
+    /// than the one of `snapshot`, from an update of this process or from the replay of the
+    /// start. After such a head a generation served the zone from its files, and the zone takes no
+    /// update until the next start replays its journal. A zone whose append or publish did not
+    /// settle is [`ZoneState::Unsettled`]. The first source that names a zone gives its reason, in
+    /// that order. A record that cannot be read names no listed zone, and the log says so. A zone
+    /// that `bound` accepts leaves the reasons of the start.
+    pub fn zone_states(
+        &self,
+        snapshot: &crate::live::Snapshot,
+    ) -> Vec<(zone::ZoneId, ZoneState, Arc<str>)> {
+        let mut named: Vec<(zone::ZoneId, ZoneState, Arc<str>)> = Vec::new();
+        let mut name = |id: &zone::ZoneId, state: ZoneState, reason: Arc<str>| {
+            let held = snapshot
+                .zones
+                .iter()
+                .any(|zone| zone.origin() == Origin::Operator && zone.id() == id);
+            if held && !named.iter().any(|(known, _, _)| known == id) {
+                named.push((id.clone(), state, reason));
+            }
+        };
+        for zone in snapshot.zones.iter() {
+            if let Some(reason) = zone.stopped() {
+                name(zone.id(), ZoneState::Stopped, Arc::from(reason));
+            }
+        }
+        match self.recorded_generation(snapshot.revision) {
+            Ok(Some(record)) => {
+                for listed in &record.unmarked {
+                    if let Ok(id) = zone::ZoneId::new(listed) {
+                        name(
+                            &id,
+                            ZoneState::AtFiles,
+                            Arc::from(
+                                "the revision lists the zone as unmarked, so nothing says which \
+                                 transactions its files hold",
+                            ),
+                        );
+                    }
+                }
+            }
+            Ok(None) => {}
+            Err(error) => {
+                tracing::warn!(
+                    %error,
+                    revision = snapshot.revision,
+                    "the record of the revision cannot be read, so the health report names no \
+                     zone that it lists"
+                );
+            }
+        }
+        for (id, reason) in self
+            .at_files
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .iter()
+        {
+            name(id, ZoneState::AtFiles, Arc::clone(reason));
+        }
+        let heads: Vec<(zone::ZoneId, bool)> = self
+            .heads
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .iter()
+            .filter_map(|(id, head)| match head {
+                Head::At { revision, .. } if *revision < snapshot.revision => {
+                    Some((id.clone(), false))
+                }
+                Head::Unsettled { .. } => Some((id.clone(), true)),
+                Head::At { .. } => None,
+            })
+            .collect();
+        for (id, unsettled) in &heads {
+            let (state, reason) = match unsettled {
+                false => (
+                    ZoneState::AtFiles,
+                    "a change of the configuration served the zone from its files after an \
+                     update, and the zone takes no update until the next start replays its journal",
+                ),
+                true => (
+                    ZoneState::Unsettled,
+                    "an append to the journal, or the publish after it, did not finish, and the \
+                     zone takes no update until the next start replays its journal",
+                ),
+            };
+            name(id, state, Arc::from(reason));
+        }
+        named.sort_by(|one, other| one.0.cmp(&other.0));
+        named
     }
 
     /// Set the head of each zone that [`ConfigManager::replay_journals`] replayed, once the
@@ -953,6 +1070,14 @@ impl ConfigManager {
             stopped.insert(id.clone(), Arc::from(reason.as_str()));
         }
         drop(stopped);
+        let mut at_files = self
+            .at_files
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        for (id, reason) in &replayed.at_files {
+            at_files.insert(id.clone(), Arc::from(reason.as_str()));
+        }
+        drop(at_files);
         // A zone at its files can hold a head `At` as a stopped zone can: an update before the
         // replay onto a journal that held no transaction passes `bound`, and the replay then finds
         // history that the ledger does not place. Review found the head of such a zone taking the
@@ -1474,6 +1599,21 @@ fn move_aside(directory: &std::path::Path, path: &std::path::Path) -> std::io::R
     };
     std::fs::rename(path, &aside)?;
     std::fs::File::open(directory)?.sync_all()
+}
+
+/// What a zone that takes no update as its journal says answers (ADR-078).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ZoneState {
+    /// The zone answers SERVFAIL and takes no update: its files are known to be behind its
+    /// journal.
+    Stopped,
+    /// The zone serves its files and takes no update: nothing places its files against its
+    /// journal, or a change of the configuration served the files after an update.
+    AtFiles,
+    /// An append to the journal, or the publish after it, did not finish. The answers of the zone
+    /// can hold that update or not, and come from its files once a later change of the
+    /// configuration served the files. It takes no update in this process.
+    Unsettled,
 }
 
 /// What the start did with the journal of each zone (`ConfigManager::replay_and_publish`).
@@ -3378,7 +3518,15 @@ mod tests {
         let reason = stop_of(&live).flatten().expect("the zone is stopped");
         assert!(reason.contains("damaged"), "{reason}");
         generation(&manager, "note", note(), 300);
-        assert_eq!(stop_of(&live), Some(Some(reason)));
+        assert_eq!(stop_of(&live), Some(Some(reason.clone())));
+        assert_eq!(
+            manager.zone_states(&live.snapshot()),
+            [(
+                example_test(),
+                ZoneState::Stopped,
+                Arc::from(reason.as_str())
+            )]
+        );
         let files = |name: &str| std::path::PathBuf::from(format!("zones/example-test/{name}"));
         generation(
             &manager,
@@ -3394,6 +3542,7 @@ mod tests {
             310,
         );
         assert_eq!(stop_of(&live), None);
+        assert!(manager.zone_states(&live.snapshot()).is_empty());
         generation(
             &manager,
             "again",
@@ -3467,6 +3616,32 @@ mod tests {
             Some(None),
             "a later generation does not stop it"
         );
+        let statuses = manager.zone_states(&live.snapshot());
+        assert_eq!(statuses.len(), 1);
+        assert_eq!(statuses[0].0, example_test());
+        assert_eq!(statuses[0].1, ZoneState::AtFiles);
+        let files = |name: &str| std::path::PathBuf::from(format!("zones/example-test/{name}"));
+        generation(
+            &manager,
+            "delete",
+            Payload::Batch(vec![
+                Payload::DeleteFile {
+                    path: files("zone.toml"),
+                },
+                Payload::DeleteFile {
+                    path: files("records.zone"),
+                },
+            ]),
+            310,
+        );
+        assert!(
+            manager.zone_states(&live.snapshot()).is_empty(),
+            "the zone went with its status"
+        );
+        assert!(
+            manager.at_files.lock().unwrap().is_empty(),
+            "the reason of the start went with the zone"
+        );
     }
 
     /// A journal with history whose first revision the ledger does not hold, and that no revision
@@ -3486,12 +3661,32 @@ mod tests {
             .submit_update(command("u1", add("a", 1)), 200)
             .unwrap();
         drop(manager);
-        let (_manager, live, replayed) = restarted(&dir);
+        let (manager, live, replayed) = restarted(&dir);
         assert!(replayed.stopped.is_empty(), "{:?}", replayed.stopped);
         assert_eq!(replayed.at_files.len(), 1, "{:?}", replayed.at_files);
         assert!(replayed.at_files[0].1.contains("made while"));
         assert_eq!(stop_of(&live), Some(None));
         assert!(!serves(&live, "a"));
+        let states = manager.zone_states(&live.snapshot());
+        assert_eq!(states.len(), 1, "{states:?}");
+        assert!(states[0].2.contains("made while"), "{}", states[0].2);
+        // An update that the zone refuses leaves the state.
+        assert!(
+            manager
+                .submit_update(command("u2", add("b", 2)), 290)
+                .is_err()
+        );
+        assert_eq!(manager.zone_states(&live.snapshot()).len(), 1);
+
+        // An update that the zone accepts ends the state, even one that changes nothing: here the
+        // journal is gone.
+        std::fs::remove_file(journal(&dir)).unwrap();
+        let nothing = update(&[0, 1, 0, 255, 0, 0, 0, 0, 0, 0], b"\x04none");
+        assert!(matches!(
+            manager.submit_update(command("u3", nothing), 300),
+            Ok(UpdateDone::Unchanged)
+        ));
+        assert!(manager.zone_states(&live.snapshot()).is_empty());
     }
 
     /// A listed journal that the ledger knows to be short of an answered update stops the zone: the
@@ -3782,6 +3977,163 @@ mod tests {
         let (_manager, _live, replayed) = restarted(&dir);
         stopped_for(&replayed, "past its end");
         assert!(!replayed.stopped[0].1.contains("unmarked"));
+    }
+
+    /// A generation after an update serves the zone from its files, so the zone takes no update
+    /// until the next start: the states name it at its files, once, in the order of the ids. An
+    /// edit of the records after it names each zone once too.
+    #[test]
+    fn a_generation_after_an_update_names_the_zone_at_its_files() {
+        let (_dir, manager, live) = serving();
+        add_other(&manager);
+        assert!(manager.zone_states(&live.snapshot()).is_empty());
+        let more = update_in(
+            OTHER,
+            &[0, 1, 0, 1, 0, 0, 1, 0x2c, 0, 4, 192, 0, 2, 26],
+            b"\x04more",
+        );
+        manager
+            .submit_update(command_other("o1", more), 200)
+            .unwrap();
+        manager
+            .submit_update(command("u1", add("a", 1)), 201)
+            .unwrap();
+        assert!(manager.zone_states(&live.snapshot()).is_empty());
+        generation(&manager, "note", note(), 250);
+        let states = manager.zone_states(&live.snapshot());
+        let ids: Vec<&str> = states.iter().map(|(id, _, _)| id.as_str()).collect();
+        assert_eq!(ids, ["example-test", "other-test"]);
+        for (_, state, reason) in &states {
+            assert_eq!(*state, ZoneState::AtFiles);
+            assert!(
+                reason.contains("a change of the configuration served"),
+                "{reason}"
+            );
+        }
+        with_records(&manager, "host IN A 192.0.2.80\n");
+        let states = manager.zone_states(&live.snapshot());
+        assert_eq!(states.len(), 2, "{states:?}");
+
+        // A zone made again over its kept journal: no head and no reason of the start name it,
+        // and the revision lists it.
+        let files = |name: &str| std::path::PathBuf::from(format!("zones/example-test/{name}"));
+        generation(
+            &manager,
+            "delete",
+            Payload::Batch(vec![
+                Payload::DeleteFile {
+                    path: files("zone.toml"),
+                },
+                Payload::DeleteFile {
+                    path: files("records.zone"),
+                },
+            ]),
+            300,
+        );
+        generation(
+            &manager,
+            "again",
+            Payload::Batch(vec![
+                Payload::CreateFile {
+                    path: files("zone.toml"),
+                    content: ZONE_META.into(),
+                },
+                Payload::CreateFile {
+                    path: files("records.zone"),
+                    content: ZONE_RECORDS.into(),
+                },
+            ]),
+            310,
+        );
+        let states = manager.zone_states(&live.snapshot());
+        let example = states
+            .iter()
+            .find(|(id, _, _)| *id == example_test())
+            .expect("the zone made again is named");
+        assert_eq!(example.1, ZoneState::AtFiles);
+        assert!(example.2.contains("unmarked"), "{}", example.2);
+    }
+
+    /// A later listing gives its own reason ahead of the reason the start gave a zone at its files.
+    #[test]
+    fn a_later_listing_names_its_own_reason() {
+        let (dir, manager, _live) = serving();
+        hand_made_journal(&dir);
+        manager
+            .submit_update(command("u1", add("a", 1)), 200)
+            .unwrap();
+        drop(manager);
+        let (manager, live, replayed) = restarted(&dir);
+        assert_eq!(replayed.at_files.len(), 1);
+        assert!(replayed.at_files[0].1.contains("made while"));
+        with_records(&manager, "host IN A 192.0.2.80\n");
+        let states = manager.zone_states(&live.snapshot());
+        assert_eq!(states.len(), 1, "{states:?}");
+        assert_eq!(states[0].1, ZoneState::AtFiles);
+        assert!(states[0].2.contains("unmarked"), "{}", states[0].2);
+    }
+
+    /// The listing of the revision names the reason of a zone that a rollback put back over an
+    /// update, ahead of the head of that update: a start does not lift a listing.
+    #[test]
+    fn a_listed_zone_is_named_for_its_listing() {
+        let (_dir, manager, live) = serving();
+        manager
+            .submit_update(command("u1", add("a", 1)), 200)
+            .unwrap();
+        generation(&manager, "note", note(), 250);
+        generation(&manager, "back", Payload::Rollback { to: 1 }, 300);
+        let states = manager.zone_states(&live.snapshot());
+        assert_eq!(states.len(), 1, "{states:?}");
+        assert_eq!(states[0].1, ZoneState::AtFiles);
+        assert!(states[0].2.contains("unmarked"), "{}", states[0].2);
+    }
+
+    /// A head names a zone at its files only where the update came under an earlier revision
+    /// than the one of the snapshot: a snapshot older than the update names nothing.
+    #[test]
+    fn a_head_names_the_zone_only_under_a_later_revision() {
+        let (_dir, manager, live) = serving();
+        let first = live.revision();
+        generation(&manager, "note", note(), 250);
+        manager
+            .submit_update(command("u1", add("a", 1)), 300)
+            .unwrap();
+        assert!(manager.zone_states(&live.snapshot()).is_empty());
+        let older = manager.snapshot_of(first).unwrap();
+        assert!(manager.zone_states(&older).is_empty());
+    }
+
+    /// An append whose publish did not return leaves a head `Unsettled`: the zone takes no
+    /// update in this process, and the states name it.
+    #[test]
+    fn an_unsettled_zone_is_named() {
+        let (_dir, manager) = crate::command::tests::manager();
+        let live = Arc::new(Live::starting());
+        let manager = manager
+            .with_live(Arc::clone(&live))
+            .with_zones_commit(Box::new(|_| panic!("a zones hook that fails")));
+        let files = |name: &str, content: &str| Payload::CreateFile {
+            path: std::path::PathBuf::from(format!("zones/example-test/{name}")),
+            content: content.into(),
+        };
+        generation(
+            &manager,
+            "add-zone",
+            Payload::Batch(vec![
+                files("zone.toml", ZONE_META),
+                files("records.zone", ZONE_RECORDS),
+            ]),
+            100,
+        );
+        let first = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            manager.submit_update(command("u1", add("a", 1)), 200)
+        }));
+        assert!(first.is_err());
+        let states = manager.zone_states(&live.snapshot());
+        assert_eq!(states.len(), 1, "{states:?}");
+        assert_eq!(states[0].1, ZoneState::Unsettled);
+        assert!(states[0].2.contains("did not finish"), "{}", states[0].2);
     }
 
     /// A damaged frame that the ledger does not know is reported as damage, and the journal stays

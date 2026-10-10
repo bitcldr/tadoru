@@ -547,10 +547,10 @@ lines about the file and asks a socket under the flags and the built-in defaults
 second line names that directory. Read it where you run two servers on one machine: the socket
 it names belongs to whichever server put it there.
 
-Two things in the answer do not make it fail. A change that was refused in the past stays in
+Some things in the answer do not make it fail. A change that was refused in the past stays in
 the answer after the server recovers. A check that failed on it calls a server unhealthy for
-ever, because of one bad edit. A blocklist serving no rules is the other, because the server keeps
-answering and the list keeps whatever it held. The line says both where they are there, so you
+ever, because of one bad edit. A blocklist serving no rules does not either, because the server
+keeps answering and the list keeps whatever it held. The line says each where it is there, so you
 read them without the exit code changing.
 
 The line also names the clock, where no time client set it yet or where it reads earlier than this
@@ -564,6 +564,19 @@ The names of the time servers then answer without DNSSEC validation, so a time c
 them and set the clock. With `clock wrong`, other signed names fail until the clock is right. The
 exit code stays zero in both cases, because a restart does not set a clock. The `clock` object of
 `--json` holds the whole report.
+
+The line also counts each zone that takes no dynamic update as its journal says:
+
+```
+ok, revision 12, 3 of 3 blocklists serving, 1 zone stopped
+```
+
+A stopped zone answers SERVFAIL for every name in it. A zone that the line names as serving files
+answers from its files, and the answers of an unsettled zone can hold an update that did not
+finish. None of them takes a dynamic update. The `zones` list of `--json` names each
+zone and the reason. The exit code stays zero, because the rest of the server answers.
+[A zone that answers SERVFAIL, or takes no update](troubleshooting.md#a-zone-that-answers-servfail-or-takes-no-update)
+says what each state means.
 
 So this answers "is it running", and the endpoint answers "is it doing its job". Read
 `blocking.ok` from `--json`, or the health route over the API, for the second question. A

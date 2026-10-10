@@ -2029,6 +2029,7 @@ Whether the server is answering, and what it is answering with.
 | `live` | boolean | yes | Always `true` in a response: a server that cannot answer this does not answer at all, which is the only honest liveness check. |
 | `revision` | integer | yes | The generation the query path is using. |
 | `upstreams` | integer | yes | How many upstreams are configured. |
+| `zones` | array of [`ZoneHealth`](#schema-zonehealth) | no | Each zone that takes no dynamic update as its journal says, with the reason. A stopped zone answers SERVFAIL for every name in it, a zone at its files answers from its files, and the answers of an unsettled zone can hold an update that did not finish. None of them takes a dynamic update. Absent where every zone takes updates. |
 
 <a id="schema-hour"></a>
 
@@ -2577,3 +2578,23 @@ What DNSSEC says of a value. `unchecked` where validation is off, and the four s
 `bogus`: a chain has to, and it is broken. `indeterminate`: the server cannot decide now.
 
 One of `unchecked`, `secure`, `insecure`, `bogus`, `indeterminate`.
+
+<a id="schema-zonehealth"></a>
+
+### ZoneHealth
+
+A zone that takes no dynamic update as its journal says.
+
+| Field | Type | Required | Description |
+| --- | --- | --- | --- |
+| `reason` | string | yes | Why, in plain words. |
+| `state` | [`ZoneState`](#schema-zonestate) | yes | What the zone answers, and why it takes no update. |
+| `zone` | string | yes | The id of the zone, the name of its directory under `zones/`. |
+
+<a id="schema-zonestate"></a>
+
+### ZoneState
+
+What a zone that takes no dynamic update as its journal says answers, and why.
+
+One of `stopped`, `at_files`, `unsettled`.
