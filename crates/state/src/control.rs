@@ -703,6 +703,20 @@ impl ControlStore {
             .map_err(|error| StoreError::failed("reading the zones of a command", &error))
     }
 
+    /// The zones that the ledger records a journal of, in name order and once each. A row from
+    /// before migration 5 names no zone, so it gives none.
+    pub fn zones_with_journals(&self) -> Result<Vec<String>, StoreError> {
+        let connection = self.lock();
+        let mut statement = connection
+            .prepare("SELECT DISTINCT zone FROM journals WHERE zone IS NOT NULL ORDER BY zone")
+            .map_err(|error| StoreError::failed("reading the zones of the journals", &error))?;
+        let rows = statement
+            .query_map([], |row| row.get(0))
+            .map_err(|error| StoreError::failed("reading the zones of the journals", &error))?;
+        rows.collect::<rusqlite::Result<Vec<String>>>()
+            .map_err(|error| StoreError::failed("reading the zones of the journals", &error))
+    }
+
     /// Record a journal of the command applier, not yet in place. The row holds its zone and the
     /// base and checksum of its header. The first revision is the revision served (ADR-076). A
     /// journal that this records has both rows, because they land in one transaction. An id that
@@ -2690,6 +2704,19 @@ mod tests {
         assert!(store.journal([3; 16]).unwrap().unwrap().remake);
         assert_eq!(store.first_revision([3; 16]).unwrap(), Some(2));
         assert_eq!(store.first_revision([4; 16]).unwrap(), Some(3));
+    }
+
+    /// The zones of the journals come once each, and a row from before migration 5 gives none.
+    #[test]
+    fn the_zones_of_the_journals_leave_out_a_row_with_no_zone() {
+        let (_dir, store) = ledger_with_a_journal_before_migration_5();
+        assert!(store.zones_with_journals().unwrap().is_empty());
+        for (journal, zone) in [(1, "b-test"), (2, "a-test"), (3, "b-test")] {
+            store
+                .record_journal([journal; 16], zone, 0, [0; 32], 1)
+                .unwrap();
+        }
+        assert_eq!(store.zones_with_journals().unwrap(), ["a-test", "b-test"]);
     }
 
     /// Each refusal of a link writes nothing: not the journal, not its first revision, not the
