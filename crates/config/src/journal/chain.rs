@@ -1,0 +1,620 @@
+//! The anchor, the chain, the floor and the pairs that count for the current journal of a zone
+//! (ADR-079).
+//!
+//! The function reads no file and no database. Its caller gives it what the running revision says
+//! of the zone, the journals that the ledger records, and the header of the file of the zone. Every
+//! reader of the marks asks it the same question, so they all agree on which journal is current.
+
+use std::collections::HashSet;
+
+use zone::journal::{Header, Replacement};
+
+use crate::generation::JournalMark;
+
+/// What the running revision says of a zone.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Standing {
+    /// The revision marks the zone. This is its base mark.
+    Marked(JournalMark),
+    /// The revision lists the zone in `ConfigGeneration::unmarked` (ADR-074).
+    Listed,
+    /// The revision neither marks nor lists the zone.
+    Neither,
+}
+
+/// One journal that the ledger records. The caller gives them in the order of recording.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Recorded<'a> {
+    pub id: [u8; 16],
+    /// `None` for a row from before migration 5.
+    pub zone: Option<&'a str>,
+    pub base: u64,
+    pub base_checksum: [u8; 32],
+    pub remake: bool,
+    /// The revision served when the journal was made, where the ledger holds it.
+    pub first_revision: Option<u64>,
+    /// The journal that this one replaces, and the point of the cut, which is 0 for a remake.
+    pub replaces: Option<([u8; 16], u64)>,
+}
+
+/// How a journal of the chain replaces the one before it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Step {
+    Cut { at: u64 },
+    Remake,
+}
+
+/// A link out of `from` and into `to`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct Link {
+    from: [u8; 16],
+    to: [u8; 16],
+    step: Step,
+}
+
+/// The chain of a zone, from the journal of its anchor to its current journal. The chain always
+/// holds the journal of the anchor, so it is never empty.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Chain {
+    anchor: JournalMark,
+    journals: Vec<[u8; 16]>,
+    floor: JournalMark,
+    links: Vec<Link>,
+}
+
+/// The chain of `zone` under the running revision `revision`, or `None` where the zone has no
+/// anchor and keeps the rule of ADR-078.
+///
+/// The anchor follows `standing`. A marked zone has its base mark. A zone that the revision neither
+/// marks nor lists has the header base of a journal made under the revision that no link from
+/// another such journal reaches. Of several, it is the journal that `file` holds, or else the last
+/// one recorded. A listed zone has the header base of the last remake made under the revision.
+///
+/// The chain follows each link out of a journal, and visits each journal once. The floor is the
+/// header base of the last remake of the chain after the journal of the anchor, or else the anchor.
+/// A file of another zone is no part of the zone.
+pub fn chain(
+    zone: &str,
+    revision: u64,
+    standing: &Standing,
+    ledger: &[Recorded<'_>],
+    file: Option<&Header>,
+) -> Option<Chain> {
+    let file = file.filter(|header| header.zone.as_str() == zone);
+    let links = links(zone, ledger, file);
+    let of_zone = |row: &&Recorded<'_>| match row.zone {
+        Some(other) => other == zone,
+        None => file.is_some_and(|header| header.id.octets() == row.id),
+    };
+    let made_now = |row: &&Recorded<'_>| of_zone(row) && row.first_revision == Some(revision);
+    let point = |row: &Recorded<'_>| JournalMark {
+        journal: row.id,
+        sequence: row.base,
+        checksum: row.base_checksum,
+    };
+    let anchor = match standing {
+        Standing::Marked(base) => *base,
+        Standing::Listed => point(ledger.iter().filter(made_now).rfind(|row| row.remake)?),
+        Standing::Neither => {
+            let made: Vec<&Recorded<'_>> = ledger.iter().filter(made_now).collect();
+            let reached = |id: [u8; 16]| {
+                links
+                    .iter()
+                    .any(|link| link.to == id && made.iter().any(|row| row.id == link.from))
+            };
+            let roots: Vec<&Recorded<'_>> = made
+                .iter()
+                .copied()
+                .filter(|row| !reached(row.id))
+                .collect();
+            let held = roots
+                .iter()
+                .find(|row| file.is_some_and(|header| header.id.octets() == row.id));
+            point(held.or(roots.last())?)
+        }
+    };
+
+    // The header base of a remake: the ledger keeps it up to date, and a header that the ledger
+    // does not record gives its own.
+    let base_of = |id: [u8; 16]| {
+        let recorded = ledger
+            .iter()
+            .find(|row| row.id == id)
+            .map(|row| (row.base, row.base_checksum));
+        let held = file
+            .filter(|header| header.id.octets() == id)
+            .map(|header| (header.base, header.base_checksum));
+        let (sequence, checksum) = recorded.or(held).unwrap_or((0, [0; 32]));
+        JournalMark {
+            journal: id,
+            sequence,
+            checksum,
+        }
+    };
+    let mut journals = vec![anchor.journal];
+    let mut floor = anchor;
+    let mut seen: HashSet<[u8; 16]> = HashSet::from([anchor.journal]);
+    let mut current = anchor.journal;
+    while let Some(link) = links.iter().find(|link| link.from == current) {
+        if !seen.insert(link.to) {
+            break;
+        }
+        if link.step == Step::Remake {
+            floor = base_of(link.to);
+        }
+        journals.push(link.to);
+        current = link.to;
+    }
+    Some(Chain {
+        anchor,
+        journals,
+        floor,
+        links,
+    })
+}
+
+/// The links of `zone`. Each link of the ledger counts where neither of its journals belongs to
+/// another zone. The link of the header of `file` counts where the ledger records no link out of
+/// the journal it names and no link into the journal of the file, where neither journal belongs to
+/// another zone, and where it closes no circle with the links of the ledger.
+fn links(zone: &str, ledger: &[Recorded<'_>], file: Option<&Header>) -> Vec<Link> {
+    let other_zone = |id: [u8; 16]| {
+        ledger
+            .iter()
+            .any(|row| row.id == id && row.zone.is_some_and(|other| other != zone))
+    };
+    let recorded: Vec<Link> = ledger
+        .iter()
+        .filter_map(|row| {
+            let (from, at) = row.replaces?;
+            let step = match row.remake {
+                true => Step::Remake,
+                false => Step::Cut { at },
+            };
+            Some(Link {
+                from,
+                to: row.id,
+                step,
+            })
+        })
+        .collect();
+    let mut links: Vec<Link> = recorded
+        .iter()
+        .copied()
+        .filter(|link| !other_zone(link.from) && !other_zone(link.to))
+        .collect();
+    let header_link = file.and_then(|header| {
+        let (from, step) = match header.replacement? {
+            Replacement::Cut { at, from } => (from.octets(), Step::Cut { at }),
+            Replacement::Remake { from } => (from?.octets(), Step::Remake),
+        };
+        Some(Link {
+            from,
+            to: header.id.octets(),
+            step,
+        })
+    });
+    if let Some(link) = header_link {
+        let out_of_from = recorded.iter().any(|known| known.from == link.from);
+        let into_to = recorded.iter().any(|known| known.to == link.to);
+        // Where the ledger's links out of the journal of the file reach the journal it names, the
+        // header link would close a circle.
+        let mut ahead = link.to;
+        let mut seen: HashSet<[u8; 16]> = HashSet::from([ahead]);
+        let mut circle = false;
+        while let Some(next) = recorded.iter().find(|known| known.from == ahead) {
+            if next.to == link.from {
+                circle = true;
+                break;
+            }
+            if !seen.insert(next.to) {
+                break;
+            }
+            ahead = next.to;
+        }
+        if !out_of_from && !into_to && !circle && !other_zone(link.from) && !other_zone(link.to) {
+            links.push(link);
+        }
+    }
+    links
+}
+
+impl Chain {
+    /// The point that the files of the running revision hold.
+    pub fn anchor(&self) -> JournalMark {
+        self.anchor
+    }
+
+    /// The journals of the chain, in order. The first is the journal of the anchor, and the last
+    /// is the current journal.
+    pub fn journals(&self) -> &[[u8; 16]] {
+        &self.journals
+    }
+
+    /// The point that the current journal starts from over the files.
+    pub fn floor(&self) -> JournalMark {
+        self.floor
+    }
+
+    /// The current journal of the zone: the last of the chain.
+    pub fn current(&self) -> [u8; 16] {
+        self.journals.last().copied().unwrap_or(self.anchor.journal)
+    }
+
+    /// Whether a pair of a journal id and a sequence counts for the current journal. It counts
+    /// where it names the current journal. It also counts where it names a journal that the
+    /// current journal replaces through cuts alone, at or below each cut point, inside the chain
+    /// or behind the journal of the anchor. A pair behind a remake never counts.
+    pub fn counts(&self, journal: [u8; 16], sequence: u64) -> bool {
+        let mut at = self.current();
+        let mut seen: HashSet<[u8; 16]> = HashSet::from([at]);
+        loop {
+            if at == journal {
+                return true;
+            }
+            let Some(link) = self.links.iter().find(|link| link.to == at) else {
+                return false;
+            };
+            match link.step {
+                Step::Cut { at: point } if sequence <= point => {}
+                _ => return false,
+            }
+            if !seen.insert(link.from) {
+                return false;
+            }
+            at = link.from;
+        }
+    }
+
+    /// Whether the current journal holds `mark`: the pair of the mark counts, and the journal has
+    /// the same sequence and checksum as its header base (`base`) or as a frame (`frame`).
+    pub fn holds(
+        &self,
+        mark: &JournalMark,
+        base: (u64, [u8; 32]),
+        frame: impl Fn(u64) -> Option<[u8; 32]>,
+    ) -> bool {
+        self.counts(mark.journal, mark.sequence)
+            && ((mark.sequence, mark.checksum) == base
+                || frame(mark.sequence) == Some(mark.checksum))
+    }
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used)]
+mod tests {
+    use super::*;
+    use zone::ZoneId;
+    use zone::journal::JournalId;
+
+    const ZONE: &str = "a-test";
+
+    /// A journal of `ZONE` made under `revision`. A cut keeps the base 0 of the journal it cuts.
+    fn row(id: u8, revision: u64, replaces: Option<(u8, u64)>, remake: bool) -> Recorded<'static> {
+        Recorded {
+            id: [id; 16],
+            zone: Some(ZONE),
+            base: 0,
+            base_checksum: [0; 32],
+            remake,
+            first_revision: Some(revision),
+            replaces: replaces.map(|(from, at)| ([from; 16], at)),
+        }
+    }
+
+    fn header(id: u8, replacement: Option<Replacement>) -> Header {
+        Header {
+            zone: ZoneId::new(ZONE).unwrap(),
+            id: JournalId::new([id; 16]),
+            base: 0,
+            base_checksum: [0; 32],
+            replacement,
+        }
+    }
+
+    fn cut(from: u8, at: u64) -> Option<Replacement> {
+        Some(Replacement::Cut {
+            at,
+            from: JournalId::new([from; 16]),
+        })
+    }
+
+    fn mark(id: u8, sequence: u64) -> JournalMark {
+        JournalMark {
+            journal: [id; 16],
+            sequence,
+            checksum: [7; 32],
+        }
+    }
+
+    fn base(id: u8) -> JournalMark {
+        JournalMark {
+            journal: [id; 16],
+            sequence: 0,
+            checksum: [0; 32],
+        }
+    }
+
+    fn ids(chain: &Chain) -> Vec<u8> {
+        chain.journals().iter().map(|id| id[0]).collect()
+    }
+
+    fn chain_of(ledger: &[Recorded<'_>], standing: &Standing, file: Option<&Header>) -> Chain {
+        super::chain(ZONE, 1, standing, ledger, file).unwrap()
+    }
+
+    /// A cut keeps the numbering of the journal it cuts: a pair of that journal counts up to the
+    /// point, through a cut of a cut too, and the floor stays the anchor.
+    #[test]
+    fn a_cut_keeps_the_numbering_of_the_journal_it_cuts() {
+        let ledger = [row(1, 1, None, false), row(2, 1, Some((1, 5)), false)];
+        let chain = chain_of(&ledger, &Standing::Neither, None);
+        assert_eq!(ids(&chain), [1, 2]);
+        assert_eq!((chain.anchor(), chain.floor()), (base(1), base(1)));
+        assert!(chain.counts([2; 16], 9) && chain.counts([1; 16], 5));
+        assert!(!chain.counts([1; 16], 6));
+
+        let ledger = [
+            ledger[0].clone(),
+            ledger[1].clone(),
+            row(3, 1, Some((2, 7)), false),
+        ];
+        let chain = chain_of(&ledger, &Standing::Neither, None);
+        assert_eq!(ids(&chain), [1, 2, 3]);
+        assert!(chain.counts([2; 16], 7) && chain.counts([1; 16], 5));
+        assert!(!chain.counts([2; 16], 8) && !chain.counts([1; 16], 6));
+        assert_eq!(chain.floor(), base(1));
+    }
+
+    /// A remake keeps no frame: the floor moves to its header base, which the ledger keeps, and no
+    /// pair behind it counts, with a cut after it or not.
+    #[test]
+    fn a_remake_moves_the_floor_and_drops_the_pairs_behind_it() {
+        let mut pruned = row(2, 1, Some((1, 0)), true);
+        (pruned.base, pruned.base_checksum) = (4, [4; 32]);
+        let remade = [row(1, 1, None, false), pruned];
+        let chain = chain_of(&remade, &Standing::Neither, None);
+        assert_eq!(ids(&chain), [1, 2]);
+        let floor = JournalMark {
+            journal: [2; 16],
+            sequence: 4,
+            checksum: [4; 32],
+        };
+        assert_eq!(chain.floor(), floor);
+        assert!(!chain.counts([1; 16], 0) && chain.counts([2; 16], 5));
+
+        // A cut of the remake keeps its base, 4.
+        let mut cut_of_remake = row(3, 1, Some((2, 6)), false);
+        (cut_of_remake.base, cut_of_remake.base_checksum) = (4, [4; 32]);
+        let after = [remade[0].clone(), remade[1].clone(), cut_of_remake];
+        let chain = chain_of(&after, &Standing::Neither, None);
+        assert_eq!((ids(&chain), chain.floor()), (vec![1, 2, 3], floor));
+        assert!(chain.counts([2; 16], 6) && !chain.counts([1; 16], 1));
+
+        let before = [
+            row(1, 1, None, false),
+            row(2, 1, Some((1, 5)), false),
+            row(3, 1, Some((2, 0)), true),
+        ];
+        let chain = chain_of(&before, &Standing::Neither, None);
+        assert_eq!((ids(&chain), chain.floor()), (vec![1, 2, 3], base(3)));
+        assert!(!chain.counts([2; 16], 1) && !chain.counts([1; 16], 1));
+    }
+
+    /// A mark of an older generation anchors the chain at the journal it names, whatever revision
+    /// made the journals after it. A listed zone anchors at its last remake made under the
+    /// revision, and has no anchor without one.
+    #[test]
+    fn the_anchor_follows_the_standing_of_the_zone() {
+        let ledger = [row(1, 1, None, false), row(2, 3, Some((1, 5)), false)];
+        let marked = Standing::Marked(mark(1, 4));
+        let chain = super::chain(ZONE, 9, &marked, &ledger, None).unwrap();
+        assert_eq!((ids(&chain), chain.anchor()), (vec![1, 2], mark(1, 4)));
+        assert_eq!(chain.floor(), mark(1, 4));
+        let unknown = Standing::Marked(mark(8, 1));
+        assert_eq!(ids(&chain_of(&ledger, &unknown, None)), [8]);
+
+        assert!(super::chain(ZONE, 9, &Standing::Neither, &ledger, None).is_none());
+        assert!(super::chain(ZONE, 3, &Standing::Listed, &ledger, None).is_none());
+        let listed = [
+            ledger[0].clone(),
+            row(4, 3, Some((2, 0)), true),
+            row(5, 3, None, true),
+        ];
+        let chain = super::chain(ZONE, 3, &Standing::Listed, &listed, None).unwrap();
+        assert_eq!(ids(&chain), [5]);
+    }
+
+    /// A journal reached only from a journal of an older revision is a root of its own revision.
+    #[test]
+    fn a_link_from_an_older_revision_leaves_a_root() {
+        let ledger = [row(1, 1, None, false), row(2, 2, Some((1, 5)), false)];
+        let chain = super::chain(ZONE, 2, &Standing::Neither, &ledger, None).unwrap();
+        assert_eq!(ids(&chain), [2]);
+        assert!(
+            chain.counts([1; 16], 5),
+            "a pair behind the anchor counts through a cut"
+        );
+    }
+
+    /// Two journals made under one revision with no link between them: the one the file holds
+    /// wins, or else the last one recorded. A file of another zone chooses nothing.
+    #[test]
+    fn of_two_roots_the_file_or_the_last_recorded_wins() {
+        let ledger = [row(1, 1, None, false), row(2, 1, None, false)];
+        assert_eq!(ids(&chain_of(&ledger, &Standing::Neither, None)), [2]);
+        let file = header(1, None);
+        assert_eq!(
+            ids(&chain_of(&ledger, &Standing::Neither, Some(&file))),
+            [1]
+        );
+        let mut stranger = header(1, None);
+        stranger.zone = ZoneId::new("b-test").unwrap();
+        assert_eq!(
+            ids(&chain_of(&ledger, &Standing::Neither, Some(&stranger))),
+            [2]
+        );
+    }
+
+    /// A header link counts only where the ledger records no link out of the journal it names
+    /// and no link into the journal of the file, and where it closes no circle.
+    #[test]
+    fn a_header_link_counts_only_where_the_ledger_has_none() {
+        let alone = [row(1, 1, None, false)];
+        let file = header(3, cut(1, 5));
+        let chain = chain_of(&alone, &Standing::Neither, Some(&file));
+        assert_eq!(ids(&chain), [1, 3]);
+        assert!(chain.counts([1; 16], 5) && !chain.counts([1; 16], 6));
+
+        // A link out of 1 in the ledger: the header link does not count, so 3 is a root of its
+        // own and the file chooses it.
+        let ledger = [
+            row(1, 1, None, false),
+            row(2, 1, Some((1, 5)), false),
+            row(3, 1, None, false),
+        ];
+        let chain = chain_of(&ledger, &Standing::Neither, Some(&file));
+        assert_eq!(ids(&chain), [3]);
+        assert!(!chain.counts([1; 16], 1));
+
+        // A link into 3 in the ledger: the header link would be a second link in.
+        let into = [
+            row(1, 1, None, false),
+            row(2, 1, None, false),
+            row(3, 1, Some((1, 5)), false),
+        ];
+        let second = header(3, cut(2, 7));
+        let chain = chain_of(&into, &Standing::Marked(mark(2, 3)), Some(&second));
+        assert_eq!(ids(&chain), [2]);
+        assert!(chain.counts([2; 16], 3) && !chain.counts([1; 16], 3));
+
+        // A header that would close a circle with the ledger's link out of 1.
+        let ledger = [row(1, 1, None, false), row(2, 1, Some((1, 5)), false)];
+        let circle = header(1, cut(2, 0));
+        let chain = chain_of(&ledger, &Standing::Neither, Some(&circle));
+        assert_eq!(ids(&chain), [1, 2]);
+    }
+
+    /// A header remake moves the floor to the header base of the journal of the file.
+    #[test]
+    fn a_header_remake_moves_the_floor() {
+        let from = Some(JournalId::new([1; 16]));
+        let mut file = header(3, Some(Replacement::Remake { from }));
+        (file.base, file.base_checksum) = (2, [2; 32]);
+        let chain = chain_of(&[row(1, 1, None, false)], &Standing::Neither, Some(&file));
+        assert_eq!(ids(&chain), [1, 3]);
+        let floor = JournalMark {
+            journal: [3; 16],
+            sequence: 2,
+            checksum: [2; 32],
+        };
+        assert_eq!(chain.floor(), floor);
+        assert!(!chain.counts([1; 16], 0));
+    }
+
+    /// The walk stops at a journal of another zone, whether the ledger or a header links to it,
+    /// or links from it.
+    #[test]
+    fn the_walk_stops_at_a_journal_of_another_zone() {
+        let mut stranger = row(2, 1, Some((1, 5)), false);
+        stranger.zone = Some("b-test");
+        let ledger = [row(1, 1, None, false), stranger];
+        assert_eq!(ids(&chain_of(&ledger, &Standing::Neither, None)), [1]);
+
+        let mut file = header(3, cut(1, 5));
+        file.zone = ZoneId::new("b-test").unwrap();
+        assert_eq!(
+            ids(&chain_of(&ledger[..1], &Standing::Neither, Some(&file))),
+            [1]
+        );
+
+        let mut foreign = row(9, 1, None, false);
+        foreign.zone = Some("b-test");
+        let with_foreign = [row(1, 1, None, false), foreign];
+        let from_foreign = header(3, cut(9, 5));
+        let chain = chain_of(
+            &with_foreign,
+            &Standing::Marked(mark(9, 1)),
+            Some(&from_foreign),
+        );
+        assert_eq!(ids(&chain), [9]);
+        let into_foreign = header(9, cut(1, 5));
+        let chain = chain_of(&with_foreign[..1], &Standing::Neither, Some(&into_foreign));
+        assert_eq!(ids(&chain), [1, 9]);
+        let chain = chain_of(&with_foreign, &Standing::Neither, Some(&into_foreign));
+        assert_eq!(ids(&chain), [1]);
+    }
+
+    /// A row from before migration 5 names no zone. It belongs to the zone where the file holds
+    /// it, and to no zone otherwise.
+    #[test]
+    fn a_row_with_no_zone_belongs_where_the_file_holds_it() {
+        let mut old = row(1, 1, None, false);
+        old.zone = None;
+        let alone = [old];
+        assert!(super::chain(ZONE, 1, &Standing::Neither, &alone, None).is_none());
+        let file = header(1, None);
+        assert_eq!(ids(&chain_of(&alone, &Standing::Neither, Some(&file))), [1]);
+    }
+
+    /// Rows that the ledger refuses, a circle of links, end the walk and the count all the same.
+    #[test]
+    fn a_circle_of_links_ends_the_walk() {
+        let ledger = [
+            row(1, 1, Some((2, 5)), false),
+            row(2, 1, Some((1, 5)), false),
+        ];
+        let chain = chain_of(&ledger, &Standing::Marked(mark(1, 1)), None);
+        assert_eq!(ids(&chain), [1, 2]);
+        assert!(!chain.counts([3; 16], 1));
+        // The check of a header link for a circle ends on the circle of the ledger too.
+        let file = header(1, cut(9, 0));
+        let chain = chain_of(&ledger, &Standing::Marked(mark(1, 1)), Some(&file));
+        assert_eq!(ids(&chain), [1, 2]);
+    }
+
+    /// The floor of a remake comes from the ledger, which the prune keeps up to date, before the
+    /// header of the file.
+    #[test]
+    fn the_floor_of_a_remake_comes_from_the_ledger_before_the_file() {
+        let mut remade = row(3, 1, Some((1, 0)), true);
+        (remade.base, remade.base_checksum) = (4, [4; 32]);
+        let ledger = [row(1, 1, None, false), remade];
+        let from = Some(JournalId::new([1; 16]));
+        let mut file = header(3, Some(Replacement::Remake { from }));
+        (file.base, file.base_checksum) = (6, [6; 32]);
+        let chain = chain_of(&ledger, &Standing::Neither, Some(&file));
+        assert_eq!(chain.floor().sequence, 4);
+    }
+
+    /// The ledger's link out of a journal blocks a header link out of it, even where that link
+    /// goes into a journal of another zone.
+    #[test]
+    fn a_header_link_from_a_journal_cut_in_another_zone_does_not_count() {
+        let mut other = row(2, 1, Some((1, 5)), false);
+        other.zone = Some("b-test");
+        let file = header(3, cut(1, 5));
+        let chain = chain_of(&[other], &Standing::Marked(mark(1, 1)), Some(&file));
+        assert_eq!(ids(&chain), [1]);
+    }
+
+    /// A journal holds a mark whose pair counts, where its header base or a frame has the same
+    /// sequence and checksum.
+    #[test]
+    fn a_journal_holds_a_mark_whose_pair_counts() {
+        let ledger = [row(1, 1, None, false), row(2, 1, Some((1, 5)), false)];
+        let chain = chain_of(&ledger, &Standing::Neither, None);
+        let frame = |sequence: u64| (sequence <= 9).then_some([7; 32]);
+        assert!(chain.holds(&mark(1, 4), (0, [0; 32]), frame));
+        assert!(chain.holds(&mark(2, 9), (0, [0; 32]), frame));
+        assert!(
+            !chain.holds(&mark(1, 6), (0, [0; 32]), frame),
+            "past the cut"
+        );
+        assert!(
+            !chain.holds(&mark(2, 10), (0, [0; 32]), frame),
+            "past the end"
+        );
+        assert!(chain.holds(&base(2), (0, [0; 32]), |_| None));
+    }
+}
