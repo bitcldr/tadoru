@@ -384,13 +384,22 @@ impl ControlStore {
     /// A repeated identifier writes nothing and answers with what happened the first time, as
     /// [`ControlStore::record`] does. That row can hold a revision, where the identifier names a
     /// change of the configuration, and the caller refuses it.
+    ///
+    /// `zones` are the zones whose journals the command writes. They land in the transaction of
+    /// the row (ADR-079). An empty list, or an empty name, is refused before anything is written.
     pub fn record_without_revision(
         &self,
         id: &CommandId,
         origin: &ChangeOrigin,
         summary: &str,
+        zones: &[&str],
         now: i64,
     ) -> Result<Outcome<()>, StoreError> {
+        if zones.is_empty() || zones.iter().any(|zone| zone.is_empty()) {
+            return Err(StoreError::refused(
+                &"a command without a revision names the zones it writes to",
+            ));
+        }
         let mut connection = self.lock();
         // `BEGIN IMMEDIATE` for the reason `record` gives: a read, then a write against it.
         let transaction = connection
@@ -413,6 +422,15 @@ impl ControlStore {
                 ],
             )
             .map_err(|error| StoreError::failed("recording a command", &error))?;
+        for zone in zones {
+            transaction
+                .execute(
+                    "INSERT INTO command_zones (command, zone) VALUES (?1, ?2)
+                     ON CONFLICT (command, zone) DO NOTHING",
+                    params![id.as_str(), zone],
+                )
+                .map_err(|error| StoreError::failed("recording the zones of a command", &error))?;
+        }
         transaction
             .commit()
             .map_err(|error| StoreError::failed("committing a command", &error))?;
@@ -699,6 +717,20 @@ impl ControlStore {
                 })
             })
             .transpose()
+    }
+
+    /// The zones whose journals a command writes, in name order. Empty for a command that makes
+    /// a revision, and for a command recorded before migration 5.
+    pub fn zones_of(&self, id: &CommandId) -> Result<Vec<String>, StoreError> {
+        let connection = self.lock();
+        let mut statement = connection
+            .prepare("SELECT zone FROM command_zones WHERE command = ?1 ORDER BY zone")
+            .map_err(|error| StoreError::failed("reading the zones of a command", &error))?;
+        let rows = statement
+            .query_map(params![id.as_str()], |row| row.get(0))
+            .map_err(|error| StoreError::failed("reading the zones of a command", &error))?;
+        rows.collect::<rusqlite::Result<Vec<String>>>()
+            .map_err(|error| StoreError::failed("reading the zones of a command", &error))
     }
 
     /// One command, or `None` when this identifier has not been seen.
@@ -1012,7 +1044,7 @@ mod tests {
         };
         assert_eq!(
             store
-                .record_without_revision(&id("u1"), &update, "update", 110)
+                .record_without_revision(&id("u1"), &update, "update", &["example-test"], 110)
                 .unwrap(),
             Outcome::Recorded(())
         );
@@ -1022,7 +1054,7 @@ mod tests {
         );
 
         let Outcome::AlreadyRecorded(again) = store
-            .record_without_revision(&id("u1"), &update, "update", 130)
+            .record_without_revision(&id("u1"), &update, "update", &["example-test"], 130)
             .unwrap()
         else {
             panic!("recorded before");
@@ -1046,13 +1078,13 @@ mod tests {
         // The audit leaves out an RFC 2136 update and keeps a change of records through the API.
         // The last failure is a change of the configuration, so it is neither.
         store
-            .record_without_revision(&id("u2"), &update, "refused", 150)
+            .record_without_revision(&id("u2"), &update, "refused", &["example-test"], 150)
             .unwrap();
         store
             .set_state(&id("u2"), CommandState::Failed, Some("refused"), 160)
             .unwrap();
         store
-            .record_without_revision(&id("a1"), &api(), "add a record", 170)
+            .record_without_revision(&id("a1"), &api(), "add a record", &["example-test"], 170)
             .unwrap();
         store
             .set_state(&id("a1"), CommandState::Failed, Some("refused"), 180)
@@ -1138,7 +1170,7 @@ mod tests {
             zone: "home-arpa".into(),
         };
         store
-            .record_without_revision(&id("u1"), &update, "update", 10)
+            .record_without_revision(&id("u1"), &update, "update", &["example-test"], 10)
             .unwrap();
         // The clock stepped back between the two changes.
         store.record(&id("c1"), &api(), "one", 300).unwrap();
@@ -1963,6 +1995,58 @@ mod tests {
         for statement in &bad {
             assert!(connection.execute(statement, []).is_err(), "{statement}");
         }
+    }
+
+    /// The zones of a command go in with its row, and go with it. A repeated identifier writes
+    /// none. An empty list and an empty name write nothing at all.
+    #[test]
+    fn a_command_records_its_zones_with_its_row() {
+        let (_dir, store) = store();
+        let update = ChangeOrigin::DynamicUpdate {
+            zone: "home-arpa".into(),
+        };
+        let zones = ["b-test", "a-test", "a-test"];
+        store
+            .record_without_revision(&id("u1"), &update, "update", &zones, 100)
+            .unwrap();
+        assert_eq!(store.zones_of(&id("u1")).unwrap(), ["a-test", "b-test"]);
+        store
+            .record_without_revision(&id("u1"), &update, "update", &["c-test"], 110)
+            .unwrap();
+        assert_eq!(store.zones_of(&id("u1")).unwrap(), ["a-test", "b-test"]);
+
+        for zones in [&["a-test", ""][..], &[][..]] {
+            assert!(matches!(
+                store.record_without_revision(&id("u2"), &update, "update", zones, 120),
+                Err(StoreError::Refused { .. })
+            ));
+            assert!(store.get(&id("u2")).unwrap().is_none(), "the row stayed");
+        }
+
+        store
+            .lock()
+            .execute("DELETE FROM commands WHERE id = 'u1'", [])
+            .unwrap();
+        assert!(store.zones_of(&id("u1")).unwrap().is_empty());
+    }
+
+    /// The zones of a command land with its row: where they cannot be written, the row is gone
+    /// too.
+    #[test]
+    fn the_zones_of_a_command_land_with_its_row() {
+        let (_dir, store) = store();
+        store
+            .lock()
+            .execute("ALTER TABLE command_zones RENAME TO command_zones_gone", [])
+            .unwrap();
+        let update = ChangeOrigin::DynamicUpdate {
+            zone: "a-test".into(),
+        };
+        assert!(matches!(
+            store.record_without_revision(&id("u1"), &update, "update", &["a-test"], 100),
+            Err(StoreError::Failed { .. })
+        ));
+        assert!(store.get(&id("u1")).unwrap().is_none(), "the row stayed");
     }
 
     /// Opening twice is opening the same database, not two.
