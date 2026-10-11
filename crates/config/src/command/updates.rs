@@ -2512,7 +2512,7 @@ impl ConfigManager {
 /// the journal at one of the two names, and at worst an empty reserved file. Review found a second
 /// torn create replacing the octets of the first, and then a hard link, which some file systems
 /// lack.
-fn move_aside(
+pub(super) fn move_aside(
     directory: &std::path::Path,
     path: &std::path::Path,
     name: &str,
@@ -6578,6 +6578,232 @@ mod tests {
             };
             assert_eq!(remake.waiting, waiting, "{case}");
         }
+    }
+
+    /// A remake of a lost marked journal: decided and made with the server stopped, as the command
+    /// runs it. `last` stops after that step of ADR-079, as a crash would. Gives the decision.
+    fn remake_lost(dir: &tempfile::TempDir, name: &str, last: u8) -> RemakeDecision {
+        let manager = stopped(dir);
+        let decided = manager.decide_remake(&example_test()).unwrap();
+        if let RemakeDecision::Remake(remake) = &decided {
+            // A command of the command line records the user, as the other commands do.
+            let origin = tadoru_core::ChangeOrigin::Api {
+                user: "operator".into(),
+            };
+            let id = id(name);
+            let command = state::JournalCommand {
+                id: &id,
+                origin: &origin,
+                summary: "zone journal remake example-test",
+                now: 500,
+            };
+            manager.make_remake_through(remake, &command, last).unwrap();
+        }
+        decided
+    }
+
+    /// The audit rows of the remake commands.
+    fn remake_rows(dir: &tempfile::TempDir) -> i64 {
+        stopped(dir)
+            .control
+            .lock_for_tests()
+            .query_row(
+                "SELECT count(*) FROM commands WHERE summary = 'zone journal remake example-test'",
+                [],
+                |row| row.get(0),
+            )
+            .unwrap()
+    }
+
+    /// A remake that a crash stops after each step of ADR-079 is finished by the next run of the
+    /// command, or by a start and then the command where the start stops the zone, with one audit
+    /// row. The zone then takes an update. After step 1 the `.new` is no recorded journal, so the
+    /// next run moves it aside and makes the remake again. After step 2 or 3 the next run puts the
+    /// recorded remake in place, and after step 4 it records it in place.
+    #[test]
+    fn a_remake_stopped_after_each_step_is_finished_with_one_row() {
+        for last in 1..=4 {
+            for then in ["again", "start"] {
+                let (dir, first) = marked();
+                stopped(&dir)
+                    .control
+                    .lock_for_tests()
+                    .execute(
+                        "UPDATE journal_highest SET sequence = 9 WHERE journal = ?1",
+                        [first.as_slice()],
+                    )
+                    .unwrap();
+                let case = format!("after step {last}, {then}");
+                assert!(matches!(
+                    remake_lost(&dir, "remake-1", last),
+                    RemakeDecision::Remake(_)
+                ));
+                if then == "start" {
+                    // After step 1 the start reads the lost zone as before, and after step 2 the
+                    // file holds the journal that the recorded remake replaced: both stop the zone.
+                    // From step 3 on it serves it.
+                    let (_manager, _live, replayed) = restarted(&dir);
+                    assert_eq!(replayed.stopped.len(), usize::from(last < 3), "{case}");
+                }
+                let decided = remake_lost(&dir, "remake-2", 5);
+                if last == 1 {
+                    assert!(matches!(decided, RemakeDecision::Remake(_)), "{case}");
+                } else {
+                    assert!(
+                        matches!(decided, RemakeDecision::Finished { .. }),
+                        "{case}: {decided:?}"
+                    );
+                }
+                assert_eq!(remake_rows(&dir), 1, "{case}");
+                // The command leaves its journal in place and recorded so, with no `.new`.
+                let bytes = std::fs::read(journal(&dir)).unwrap();
+                let (header, _) = Header::read(&bytes).unwrap();
+                let row = stopped(&dir).control.journal(header.id.octets()).unwrap();
+                assert!(row.is_some_and(|row| row.remake && row.in_place), "{case}");
+                assert!(
+                    !journal(&dir).with_file_name(format!("{FILE}.new")).exists(),
+                    "{case}"
+                );
+                let (manager, _live, replayed) = restarted(&dir);
+                assert!(
+                    replayed.stopped.is_empty(),
+                    "{case}: {:?}",
+                    replayed.stopped
+                );
+                manager
+                    .submit_update(command("u2", add("b", 2)), 600)
+                    .unwrap();
+                let place = manager.control.places_of(&id("u2")).unwrap()[0].journal;
+                assert_ne!(place, first, "{case}: the update goes to the remake");
+            }
+        }
+    }
+
+    /// The remake names the journal it replaces in its header, and moves the old file aside only
+    /// where there is one: a lost journal in place goes to `updates.jnl.replaced`, and a missing
+    /// one leaves no such file.
+    #[test]
+    fn a_remake_links_from_its_journal_and_moves_aside_only_a_file() {
+        for missing in [false, true] {
+            let (dir, first) = marked();
+            stopped(&dir)
+                .control
+                .lock_for_tests()
+                .execute(
+                    "UPDATE journal_highest SET sequence = 9 WHERE journal = ?1",
+                    [first.as_slice()],
+                )
+                .unwrap();
+            if missing {
+                std::fs::remove_file(journal(&dir)).unwrap();
+            }
+            let manager = stopped(&dir);
+            let RemakeDecision::Remake(remake) = manager.decide_remake(&example_test()).unwrap()
+            else {
+                panic!("missing {missing}: a remake is decided");
+            };
+            let origin = tadoru_core::ChangeOrigin::Api {
+                user: "operator".into(),
+            };
+            let command = state::JournalCommand {
+                id: &id("remake-1"),
+                origin: &origin,
+                summary: "zone journal remake example-test",
+                now: 500,
+            };
+            let made = manager.make_remake(remake, &command).unwrap();
+            let bytes = std::fs::read(journal(&dir)).unwrap();
+            let (header, _) = Header::read(&bytes).unwrap();
+            assert_eq!(header.id.octets(), made, "missing {missing}");
+            assert_eq!(
+                header.replacement,
+                Some(zone::journal::Replacement::Remake {
+                    from: Some(zone::journal::JournalId::new(first))
+                }),
+                "missing {missing}"
+            );
+            let replaced = journal(&dir).with_file_name(format!("{FILE}.replaced"));
+            assert_eq!(replaced.exists(), !missing, "missing {missing}");
+            if !missing {
+                let old = std::fs::read(&replaced).unwrap();
+                assert_eq!(Header::read(&old).unwrap().0.id.octets(), first);
+            }
+        }
+    }
+
+    /// A crash at step 2, a start and an update: the start stops the zone, the update finishes
+    /// the remake and is refused for the stop, the next start serves the zone, and the next run
+    /// of the command is refused, because the start does not stop it. One row stays.
+    #[test]
+    fn an_update_that_finishes_a_remake_leaves_the_command_nothing_to_do() {
+        let (dir, first) = marked();
+        stopped(&dir)
+            .control
+            .lock_for_tests()
+            .execute(
+                "UPDATE journal_highest SET sequence = 9 WHERE journal = ?1",
+                [first.as_slice()],
+            )
+            .unwrap();
+        assert!(matches!(
+            remake_lost(&dir, "remake-1", 2),
+            RemakeDecision::Remake(_)
+        ));
+        let (manager, _live, replayed) = restarted(&dir);
+        assert_eq!(replayed.stopped.len(), 1, "{:?}", replayed.stopped);
+        let error = manager
+            .submit_update(command("u2", add("b", 2)), 600)
+            .expect_err("the zone is stopped");
+        assert!(error.to_string().contains("stopped"), "{error}");
+        assert!(
+            !journal(&dir).with_file_name(format!("{FILE}.new")).exists(),
+            "the update finished the remake"
+        );
+        drop(manager);
+        let (manager, _live, replayed) = restarted(&dir);
+        assert!(replayed.stopped.is_empty(), "{:?}", replayed.stopped);
+        drop(manager);
+        let error = stopped(&dir)
+            .decide_remake(&example_test())
+            .expect_err("the zone takes updates");
+        assert!(error.to_string().contains("does not stop it"), "{error}");
+        assert_eq!(remake_rows(&dir), 1);
+    }
+
+    /// A listed zone with no anchor takes a remake, and then takes updates past a generation and
+    /// a restart. An update after the remake is kept by a restart.
+    #[test]
+    fn a_remade_listed_zone_takes_updates_past_a_generation() {
+        let (dir, manager, _live) = serving();
+        manager
+            .submit_update(command("u1", add("a", 1)), 200)
+            .unwrap();
+        with_records(&manager, "host IN A 192.0.2.80\n");
+        assert_eq!(running_record(&manager).1, ["example-test"]);
+        drop(manager);
+        let RemakeDecision::Remake(remake) = remake_lost(&dir, "remake-1", 5) else {
+            panic!("a listed zone takes a remake");
+        };
+        assert!(matches!(remake.gone, Gone::Replaced { .. }), "{remake:?}");
+        let (manager, live, replayed) = restarted(&dir);
+        assert!(replayed.stopped.is_empty(), "{:?}", replayed.stopped);
+        manager
+            .submit_update(command("u2", add("b", 2)), 600)
+            .unwrap();
+        drop(manager);
+        drop(live);
+        let (manager, live, _replayed) = restarted(&dir);
+        assert!(serves(&live, "b"), "a restart keeps the update");
+        generation(&manager, "note", note(), 650);
+        drop(manager);
+        let (manager, live, replayed) = restarted(&dir);
+        assert!(replayed.stopped.is_empty(), "{:?}", replayed.stopped);
+        assert!(serves(&live, "b"));
+        manager
+            .submit_update(command("u3", add("c", 3)), 700)
+            .unwrap();
+        assert!(serves(&live, "c"));
+        assert_eq!(remake_rows(&dir), 1);
     }
 
     /// A remake that an earlier run left past step 2 is finished first, and nothing is left to

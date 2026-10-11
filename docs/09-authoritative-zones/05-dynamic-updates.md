@@ -1054,6 +1054,24 @@ What is built (`crates/zone/src/journal.rs`, `crates/config/src/journal.rs` and 
   records for another zone names none either, because the ledger refuses a link from it, and a
   header with the id of zeros does not read. The waiting commands are read after the reading of
   the start, so a ledger that fails there answers as unreadable first.
+- `ConfigManager::make_remake` makes the remake that `decide_remake` decided, in the order of
+  ADR-079: the new journal in `updates.jnl.new`, then `record_journal_command` with the journal, its
+  link and the audit row in one transaction, then the old file to `updates.jnl.replaced`, the new
+  journal in place, and its record in place. A crash after step 1 leaves a `.new` that no row names,
+  which the next run moves aside before it makes the remake again. After step 2 or 3 the next run
+  puts the recorded remake in place, and after step 4 it records it in place, each through the
+  finish of `decide_remake`, with no second row. A start after step 1 reads the zone as before the
+  remake. After step 2 and before step 3 it stops the zone, because the file holds the journal that
+  the recorded remake replaced, and from step 3 on it serves it. Two cases differ. For a zone with
+  no anchor whose old file is not in place when a generation runs, after a crash at step 3 or at
+  step 2 where no file was there, the `.new` is no current journal under the new revision, with the
+  server stopped too. The next run then moves it aside and makes a remake of its own, with a second
+  row. A marked zone keeps its marks through the generation, and a zone whose old file is still in
+  place has its recorded remake marked, so each finishes with one row. And an update after a start
+  can finish the remake first: after a crash at step 2 the start stops the zone, the update finishes
+  the remake and is refused for the stop, and the next start serves the zone. The next run of the
+  command is then refused, because the start does not stop the zone. Nothing answered is lost either
+  way.
 - `replay_one` gives a `Stop`: `Journal` for a journal that is lost, does not read, does not hold
   its marks or does not replay, and `Failed` where a read of the ledger, or a write of the reading
   such as the cut of a torn append or a move aside, failed, so nothing says whether the journal is
@@ -1585,11 +1603,11 @@ ADR-070, and each file gets a note that names the ADR, in the same commit as thi
       that a generation marked from it, and a remake would then link from it, which the ledger
       refuses. Tests: the reader, a generation, the start, an update and the remake over such a
       file, and the remake of a marked zone whose file holds a cut with that id.
-- [ ] The remake goes through the order of ADR-079, with its audit row. Only the run that records
-      the journal writes the row, and a refused run writes none, because the terminal shows the
-      refusal. Tests: a crash after each step, then the remake again or a start, with one row, a
-      remake of a listed zone that then takes updates past a generation, and a restart after the
-      remake that keeps an update.
+- [x] The remake goes through the order of ADR-079, with its audit row (`make_remake`). Only the
+      run that records the journal writes the row, and a refused run writes none, because the
+      terminal shows the refusal. Tests: a crash after each step, then the remake again or a start
+      and then the remake, with one row, a remake of a listed zone that then takes updates past a
+      generation, and a restart after the remake that keeps an update.
 - [ ] `tadoru zone journal remake <zone-id>` runs the remake with the server stopped, and prints
       what it names. Its row has a new identifier for each run, and the origin `Api` with the name
       of the user. `manual/cli.md`, `manual/troubleshooting.md` and the storage layout follow.
