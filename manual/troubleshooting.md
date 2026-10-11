@@ -268,9 +268,9 @@ configuration deletes the zone. A start reads the journal again and decides agai
 names a rule with the rest of the configuration, change that configuration and start the server
 again. Where the reason names a change of the configuration after an update, a start replays the
 journal again, and serves the updates where they still fit the rest of the configuration. Otherwise
-keep the journal as it is: it holds the updates that the zone answered, and this build has no
-command that repairs it. This build takes no dynamic update yet, so a journal comes only from
-another build.
+keep the journal as it is, because it holds the updates that the zone answered. Where it cannot come
+back, `tadoru zone journal remake` makes a new, empty one. This build takes no dynamic update yet,
+so a journal comes only from another build.
 
 ### A lost journal
 
@@ -289,8 +289,16 @@ The server stops a zone whose journal is lost, and writes nothing for it. The re
   something says that the zone had a journal.
 
 Put the right file back as `zones/<zone-id>/updates.jnl`, and start the server. If `control.sqlite`
-cannot be read, fix that first. Where the file is gone for good, the zone stays stopped: this build
-has no command that makes a journal again.
+cannot be read, fix that first. Where the file is gone for good, stop the server and make a new
+journal:
+
+```bash
+tadoru zone journal remake home-arpa
+```
+
+The command says how many updates that the server knew are gone, and names each update that waits
+for the zone. The zone then serves its files without those updates, and takes updates again. Send
+the lost updates again where you know them.
 
 Three other reasons stop a zone for the file alone: `the journal does not hold the point that its
 files start from`, `the header of the journal is cut short, and the ledger records the journal in

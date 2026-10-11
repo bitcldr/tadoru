@@ -174,10 +174,11 @@ enum Command {
         #[arg(long, conflicts_with = "running")]
         invert: bool,
     },
-    /// Write a record that a tool computes, and take a zone out of the configuration or put one in.
+    /// Write a record that a tool computes, take a zone out of the configuration or put one in, or
+    /// make the journal of a zone again.
     ///
     /// `zone tlsa` reads no root and needs no server. `zone export` reads the running
-    /// configuration, and `zone import` needs the server stopped.
+    /// configuration. `zone import` and `zone journal remake` need the server stopped.
     // The design is `09-authoritative-zones/02-record-catalog.md` and `04-zone-files.md`. It is not
     // in the doc comment above, because that comment is what `--help` prints.
     Zone {
