@@ -2974,6 +2974,146 @@ mod tests {
         assert_eq!(transactions(&dir), [(1, 1, 2)]);
     }
 
+    /// A rollback and a restore list a zone whose current journal under the parent is lost
+    /// (ADR-079), though the parent neither marks nor lists it. The journal was made under the
+    /// parent and is missing, and the ledger knows sequence 1 of it. A missing journal that took
+    /// no update is not lost, and the generation records nothing for its zone, unless a command
+    /// that names the zone waits. A file that holds another empty journal of the zone is lost, and
+    /// so is a header cut short in place while a command waits. A restore submits
+    /// `Payload::Adopt` over the generation that it put back.
+    #[test]
+    fn a_rollback_and_a_restore_list_a_zone_whose_journal_is_lost() {
+        // What stands in place of the journal at the rollback.
+        #[derive(Debug, Clone, Copy)]
+        enum Left {
+            Missing,
+            AnotherEmptyJournal,
+            HeaderCutShort,
+        }
+        // The put-back command, whether the journal took an update, what is left of it, whether a
+        // command waits for the zone, and whether the generation lists the zone.
+        let cases = [
+            (
+                Payload::Rollback { to: 1 },
+                true,
+                Left::Missing,
+                false,
+                true,
+            ),
+            (
+                Payload::Rollback { to: 1 },
+                false,
+                Left::Missing,
+                false,
+                false,
+            ),
+            (
+                Payload::Rollback { to: 1 },
+                false,
+                Left::Missing,
+                true,
+                true,
+            ),
+            (
+                Payload::Rollback { to: 1 },
+                true,
+                Left::AnotherEmptyJournal,
+                false,
+                true,
+            ),
+            (
+                Payload::Rollback { to: 1 },
+                false,
+                Left::HeaderCutShort,
+                true,
+                true,
+            ),
+            (Payload::Adopt, true, Left::Missing, false, true),
+        ];
+        for (put_back, updated, left, waits, lost) in cases {
+            let (dir, manager, _live) = serving();
+            generation(&manager, "n1", note_at("one"), 150);
+            let revision = manager.generations.current().unwrap().unwrap();
+            if updated {
+                manager
+                    .submit_update(command("u1", add("a", 1)), 200)
+                    .unwrap();
+            } else {
+                let header = Header {
+                    zone: example_test(),
+                    id: new_id(),
+                    base: 0,
+                    base_checksum: [0; 32],
+                    replacement: None,
+                };
+                let zones = dir.path().join("state").join(crate::zones::DIR);
+                manager
+                    .control
+                    .record_journal(header.id.octets(), "example-test", 0, [0; 32], revision)
+                    .unwrap();
+                drop(Journal::create(&zones, &header).unwrap());
+                manager.control.record_in_place(header.id.octets()).unwrap();
+            }
+            let (journals, unmarked) = running_record(&manager);
+            assert!(
+                journals.is_empty() && unmarked.is_empty(),
+                "{journals:?} {unmarked:?}"
+            );
+            let bytes = std::fs::read(journal(&dir)).unwrap();
+            std::fs::remove_file(journal(&dir)).unwrap();
+            match left {
+                Left::Missing => {}
+                // An empty journal that the ledger does not know: the old rules mark an empty
+                // journal at its base, so only the lost reading lists the zone.
+                Left::AnotherEmptyJournal => {
+                    let (header, _) = Header::read(&bytes).unwrap();
+                    let other = Header {
+                        id: new_id(),
+                        ..header
+                    };
+                    let zones = dir.path().join("state").join(crate::zones::DIR);
+                    drop(Journal::create(&zones, &other).unwrap());
+                }
+                Left::HeaderCutShort => std::fs::write(journal(&dir), &bytes[..10]).unwrap(),
+            }
+            manager.heads.lock().unwrap().clear();
+            if waits {
+                // A command at `received` that names the zone can be in the journal in place.
+                manager
+                    .control
+                    .record_without_revision(&id("u9"), &origin(), "update", &["example-test"], 290)
+                    .unwrap();
+            }
+            generation(&manager, "back", put_back.clone(), 300);
+            let (journals, unmarked) = running_record(&manager);
+            assert!(journals.is_empty(), "{put_back:?} {left:?}: {journals:?}");
+            if lost {
+                assert_eq!(unmarked, ["example-test"], "{put_back:?} {left:?}");
+            } else {
+                assert!(unmarked.is_empty(), "{put_back:?} {left:?}: {unmarked:?}");
+            }
+        }
+    }
+
+    /// A rollback over a ledger that cannot give the chain lists a zone whose journal is missing
+    /// and whose directory is there, as a generation that follows the parent does.
+    #[test]
+    fn a_rollback_over_a_ledger_that_cannot_answer_lists_a_missing_journal() {
+        let (dir, manager, _live) = serving();
+        generation(&manager, "n1", note_at("one"), 150);
+        let zones = dir.path().join("state").join(crate::zones::DIR);
+        std::fs::create_dir_all(zones.join("example-test")).unwrap();
+        manager
+            .control
+            .lock_for_tests()
+            .execute_batch("ALTER TABLE journal_links RENAME TO journal_links_gone")
+            .unwrap();
+        generation(&manager, "back", Payload::Rollback { to: 1 }, 300);
+        let (journals, unmarked) = running_record(&manager);
+        assert!(journals.is_empty(), "{journals:?}");
+        assert_eq!(unmarked, ["example-test"]);
+    }
+
     /// A zone that the running generation lists as unmarked, whose journal is gone, is a lost
     /// journal too.
     #[test]
