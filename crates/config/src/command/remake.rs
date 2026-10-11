@@ -50,14 +50,14 @@ pub enum RemakeDecision {
     Remake(Remake),
 }
 
-/// Why no remake is decided.
+/// Why a journal command decides or makes nothing.
 #[derive(Debug, thiserror::Error)]
-pub enum RemakeError {
-    /// The remake does not run on this zone now.
+pub enum JournalCommandError {
+    /// The journal command does not run on this zone now.
     #[error("{0}")]
     Refused(String),
-    /// What an earlier writer left could not be finished, or a step of this remake on the files
-    /// failed. A failed write of the ledger is [`RemakeError::Failed`].
+    /// What an earlier writer left could not be finished, or a step of this command on the files
+    /// failed. A failed write of the ledger is [`JournalCommandError::Failed`].
     #[error("{0}")]
     Unfinished(String),
     /// A read of the ledger, or a write of the reading of the start such as the cut of a torn
@@ -69,42 +69,69 @@ pub enum RemakeError {
     Failed(#[from] CommandError),
 }
 
-impl From<state::StoreError> for RemakeError {
+impl From<state::StoreError> for JournalCommandError {
     fn from(error: state::StoreError) -> Self {
         Self::Failed(CommandError::from(error))
     }
 }
 
+/// What a journal command makes (ADR-079), which says when the finish of an earlier writer left
+/// its work done.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum Work {
+    Remake,
+}
+
+/// What [`ConfigManager::prepare_journal_command`] found.
+pub(super) enum Prepared {
+    /// The finish put or recorded in place a journal of the work of the command, which the start
+    /// does not stop: nothing is left to do.
+    Finished([u8; 16]),
+    /// The zone as the command reads it, past the refusals that every journal command shares.
+    Read(Box<Read>),
+}
+
+/// A zone as a journal command reads it, once what an earlier writer left is finished.
+pub(super) struct Read {
+    /// The running revision, checked against its record.
+    pub(super) revision: u64,
+    /// The zone that the revision serves.
+    pub(super) served: zone::Zone,
+    /// The marks of the zone in the revision.
+    pub(super) marks: Option<crate::generation::ZoneMarks>,
+    /// Whether the revision lists the zone as unmarked.
+    pub(super) listed: bool,
+    /// `STATE_ROOT/zones`.
+    pub(super) zones_dir: std::path::PathBuf,
+    /// The octets of `updates.jnl`, where it reads.
+    pub(super) bytes: Option<Vec<u8>>,
+    /// The chain of the zone and the rows that it read, where the zone has an anchor.
+    pub(super) anchored: Option<(crate::journal::chain::Chain, Vec<state::ZoneJournal>)>,
+    /// The commands that the ledger holds unfinished, none with a revision.
+    pub(super) unfinished: Vec<state::Recorded>,
+}
+
 impl ConfigManager {
-    /// Decide a remake of the journal of zone `id`, with the server stopped and its root claimed
-    /// (ADR-079).
+    /// What a journal command reads of zone `id` before it decides (ADR-079), with the server
+    /// stopped and its root claimed.
     ///
     /// It finishes first what an earlier writer left, as the applier does: a `.new` that holds the
     /// current journal goes into place, and any other `.new` to `updates.jnl.replaced`. Where
     /// `updates.jnl` holds the current journal and the ledger does not record it in place, it is
     /// recorded in place, where its reading is not damaged, which is narrower than the header
-    /// that reads of ADR-079. Both come before the refusals. Where either finished a remake and
-    /// the start does not stop the zone, there is nothing left to do, before the refusals too.
+    /// that reads of ADR-079. Both come before the refusals. Where either finished the `work` of
+    /// this command and the start does not stop the zone, there is nothing left to do, before the
+    /// refusals too.
     ///
     /// It refuses a zone that the running revision does not hold, a command with a revision that
     /// a start has not settled, a name that is not a directory in place of the zone or of `zones/`,
-    /// a `pending.jnl`, and a zone with an anchor that the start does not stop for its journal. A
-    /// stop for a check of the set is no stop for the journal. With an anchor the remake replaces
-    /// the current journal. With no anchor it replaces the journal of the zone that the file
-    /// holds, where that has no link out, or else the last journal that the ledger records for the
-    /// zone, where that has no link out, or none. With an anchor, a journal that the ledger records
-    /// with no zone is refused where the file holds it under another zone. With no anchor, a file
-    /// whose header or ledger row names another zone names no journal of this zone, and the header
-    /// reader refuses a journal with the id of zeros.
-    ///
-    /// A read of the ledger, or a write of the reading, that fails inside that reading is no stop
-    /// for the journal, and answers [`RemakeError::Unreadable`].
-    ///
-    /// It writes no transaction, runs no recovery and decides no waiting command. The reading of
-    /// the start writes what the start writes: it cuts a torn append, and moves a header cut short
-    /// of a journal not in place aside.
-    pub fn decide_remake(&self, id: &zone::ZoneId) -> Result<RemakeDecision, RemakeError> {
-        let refused = |problem: String| Err(RemakeError::Refused(problem));
+    /// and a `pending.jnl`.
+    pub(super) fn prepare_journal_command(
+        &self,
+        id: &zone::ZoneId,
+        work: Work,
+    ) -> Result<Prepared, JournalCommandError> {
+        let refused = |problem: String| Err(JournalCommandError::Refused(problem));
         let Some(revision) = self.verified_current()? else {
             return refused("no revision is running, so no zone is held".to_string());
         };
@@ -117,27 +144,34 @@ impl ConfigManager {
         else {
             return refused(format!("revision {revision} holds no zone {id}"));
         };
-        // A remake that the finish put in place or recorded in place, which leaves nothing to
-        // do where the start does not stop the zone.
-        let mut placed_remake = None;
+        // The work of this command that the finish put in place or recorded in place, which
+        // leaves nothing to do where the start does not stop the zone.
+        let is_work = |journal: [u8; 16]| -> Result<bool, JournalCommandError> {
+            let replacement = self.control.replacement(journal)?;
+            Ok(match work {
+                Work::Remake => matches!(replacement, Some(state::Replacement::Remake { .. })),
+            })
+        };
+        let mut placed = None;
         let finished = self
             .finish_journal(id, revision)
             .map_err(|failure| match failure {
-                super::UpdateFailed::Command(error) => RemakeError::Failed(error),
-                other => RemakeError::Unfinished(other.to_string()),
+                super::UpdateFailed::Command(error) => JournalCommandError::Failed(error),
+                other => JournalCommandError::Unfinished(other.to_string()),
             })?;
         if let Some(journal) = finished
-            && self.control.journal(journal)?.is_some_and(|row| row.remake)
+            && is_work(journal)?
         {
-            placed_remake = Some(journal);
+            placed = Some(journal);
         }
-        let record = self
-            .recorded_generation(revision)?
-            .ok_or_else(|| RemakeError::Refused(format!("revision {revision} has no record")))?;
+        let record = self.recorded_generation(revision)?.ok_or_else(|| {
+            JournalCommandError::Refused(format!("revision {revision} has no record"))
+        })?;
         let marks = record
             .journals
             .iter()
-            .find(|marks| marks.zone == id.as_str());
+            .find(|marks| marks.zone == id.as_str())
+            .cloned();
         let listed = record.unmarked.iter().any(|zone| zone == id.as_str());
         let zones_dir = self.roots.state.path.join(crate::zones::DIR);
         let directory = zones_dir.join(id.as_str());
@@ -151,7 +185,7 @@ impl ConfigManager {
             .filter(|reading| !matches!(reading.end, zone::journal::End::Damaged { .. }))
             .map(|reading| reading.header);
         let anchored = self
-            .chain_of_zone(id, revision, marks, listed, header.as_ref())
+            .chain_of_zone(id, revision, marks.as_ref(), listed, header.as_ref())
             .map_err(CommandError::from)?;
         if let Some((chain, journals)) = &anchored {
             let current = chain.current();
@@ -160,19 +194,27 @@ impl ConfigManager {
             if file_holds && row.is_some_and(|row| !row.row.in_place) {
                 self.control.record_in_place(current)?;
                 tracing::warn!(zone = %id, "recorded in place a journal that the last writer left");
-                if row.is_some_and(|row| row.row.remake) {
-                    placed_remake = Some(current);
+                if is_work(current)? {
+                    placed = Some(current);
                 }
             }
         }
+        let read = Read {
+            revision,
+            served,
+            marks,
+            listed,
+            zones_dir,
+            bytes,
+            anchored,
+            unfinished: Vec::new(),
+        };
         // A command whose work is finished this way stops there, before its refusals (ADR-079),
-        // where the start does not stop the zone. A remake damaged or lost since is made again.
-        if let Some(journal) = placed_remake
-            && self
-                .replay_one(&zones_dir, &served, marks, listed, revision)
-                .is_ok()
+        // where the start does not stop the zone. Work damaged or lost since is made again.
+        if let Some(journal) = placed
+            && self.read_of_start(&read).is_ok()
         {
-            return Ok(RemakeDecision::Finished { journal });
+            return Ok(Prepared::Finished(journal));
         }
         let unfinished = self.control.unfinished()?;
         if let Some((command, revision)) = unfinished
@@ -191,10 +233,10 @@ impl ConfigManager {
             std::fs::symlink_metadata(at).is_ok()
                 && !std::fs::metadata(at).is_ok_and(|kind| kind.is_dir())
         };
-        if not_a_directory(&zones_dir) || not_a_directory(&directory) {
+        if not_a_directory(&read.zones_dir) || not_a_directory(&directory) {
             return refused(format!(
                 "a name that is not a directory, or a link to nothing, stands in place of the \
-                 directory of zone {id}, and a remake makes no directory through it"
+                 directory of zone {id}, and a journal command makes no directory through it"
             ));
         }
         match std::fs::symlink_metadata(directory.join("pending.jnl")) {
@@ -214,30 +256,80 @@ impl ConfigManager {
                 ));
             }
         }
-        // The commands that wait at `received` and name the zone or none, read after the reading
-        // of the start, so a ledger that fails there answers as unreadable first.
-        let waiting = || -> Result<Vec<CommandId>, RemakeError> {
-            let mut waiting = Vec::new();
-            for command in &unfinished {
-                if command.revision.is_none() && command.state == CommandState::Received {
-                    let zones = self.control.zones_of(&command.id)?;
-                    if zones.is_empty() || zones.iter().any(|zone| zone == id.as_str()) {
-                        waiting.push(command.id.clone());
-                    }
+        Ok(Prepared::Read(Box::new(Read { unfinished, ..read })))
+    }
+
+    /// The reading of the start of the zone of `read`, as `replay_one` gives it.
+    pub(super) fn read_of_start(
+        &self,
+        read: &Read,
+    ) -> Result<super::updates::OneReplay, super::updates::Stop> {
+        self.replay_one(
+            &read.zones_dir,
+            &read.served,
+            read.marks.as_ref(),
+            read.listed,
+            read.revision,
+        )
+    }
+
+    /// The commands of `read` that wait at `received` with no revision and name zone `id` or
+    /// none, read after the reading of the start, so a ledger that fails there answers as
+    /// unreadable first.
+    pub(super) fn waiting_for(
+        &self,
+        id: &zone::ZoneId,
+        read: &Read,
+    ) -> Result<Vec<CommandId>, JournalCommandError> {
+        let mut waiting = Vec::new();
+        for command in &read.unfinished {
+            if command.revision.is_none() && command.state == CommandState::Received {
+                let zones = self.control.zones_of(&command.id)?;
+                if zones.is_empty() || zones.iter().any(|zone| zone == id.as_str()) {
+                    waiting.push(command.id.clone());
                 }
             }
-            Ok(waiting)
+        }
+        Ok(waiting)
+    }
+
+    /// Decide a remake of the journal of zone `id`, with the server stopped and its root claimed
+    /// (ADR-079).
+    ///
+    /// It reads the zone through [`ConfigManager::prepare_journal_command`], which finishes what
+    /// an earlier writer left and refuses what every journal command refuses. It refuses a zone
+    /// with an anchor that the start does not stop for its journal. A stop for a check of the set
+    /// is no stop for the journal. With an anchor the remake replaces the current journal. With
+    /// no anchor it replaces the journal of the zone that the file holds, where that has no link
+    /// out, or else the last journal that the ledger records for the zone, where that has no link
+    /// out, or none. With an anchor, a journal that the ledger records
+    /// with no zone is refused where the file holds it under another zone. With no anchor, a file
+    /// whose header or ledger row names another zone names no journal of this zone, and the header
+    /// reader refuses a journal with the id of zeros.
+    ///
+    /// A read of the ledger, or a write of the reading, that fails inside that reading is no stop
+    /// for the journal, and answers [`JournalCommandError::Unreadable`].
+    ///
+    /// It writes no transaction, runs no recovery and decides no waiting command. The reading of
+    /// the start writes what the start writes: it cuts a torn append, and moves a header cut short
+    /// of a journal not in place aside.
+    pub fn decide_remake(&self, id: &zone::ZoneId) -> Result<RemakeDecision, JournalCommandError> {
+        let refused = |problem: String| Err(JournalCommandError::Refused(problem));
+        let read = match self.prepare_journal_command(id, Work::Remake)? {
+            Prepared::Finished(journal) => return Ok(RemakeDecision::Finished { journal }),
+            Prepared::Read(read) => read,
         };
-        let Some((chain, journals)) = anchored else {
+        let revision = read.revision;
+        let bytes = read.bytes.as_deref();
+        let Some((chain, journals)) = &read.anchored else {
             // With no anchor, the remake replaces the journal of the zone that the file holds,
             // where that has no link out, or else the last journal that the ledger records for
             // the zone, where that has no link out (ADR-079). A damaged file still names its
             // journal.
-            let open = |journal: [u8; 16]| -> Result<bool, RemakeError> {
+            let open = |journal: [u8; 16]| -> Result<bool, JournalCommandError> {
                 Ok(self.control.successor(journal)?.is_none())
             };
             let in_file = bytes
-                .as_deref()
                 .and_then(|bytes| Header::read(bytes).ok())
                 .map(|(header, _)| header)
                 .filter(|header| header.zone == *id)
@@ -245,7 +337,7 @@ impl ConfigManager {
             // The journal of the file is of this zone where the ledger records it for this zone,
             // with no zone, or not at all. The ledger refuses a link from a journal of another
             // zone, so such a file names no journal of this zone.
-            let of_zone = |journal: [u8; 16]| -> Result<bool, RemakeError> {
+            let of_zone = |journal: [u8; 16]| -> Result<bool, JournalCommandError> {
                 Ok(self
                     .control
                     .journal(journal)?
@@ -276,13 +368,13 @@ impl ConfigManager {
                 zone: id.clone(),
                 revision,
                 from,
-                waiting: waiting()?,
+                waiting: self.waiting_for(id, &read)?,
                 gone,
             }));
         };
-        let reading = self.replay_one(&zones_dir, &served, marks, listed, revision);
+        let reading = self.read_of_start(&read);
         if let Err(super::updates::Stop::Failed(reason)) = reading {
-            return Err(RemakeError::Unreadable(reason));
+            return Err(JournalCommandError::Unreadable(reason));
         }
         if let Ok(one) = reading {
             let reason = one.at_files.map_or_else(String::new, |reason| {
@@ -296,7 +388,7 @@ impl ConfigManager {
         // made the current journal.
         let floor = chain.floor().sequence;
         let known = self
-            .known_pairs(id, &chain, &journals, marks)
+            .known_pairs(id, chain, journals, read.marks.as_ref())
             .map_err(CommandError::from)?
             .into_iter()
             .chain(chain.cut_point())
@@ -311,7 +403,6 @@ impl ConfigManager {
             .iter()
             .any(|journal| journal.journal == from && journal.row.zone.is_none());
         let other_zone = bytes
-            .as_deref()
             .and_then(|bytes| Header::read(bytes).ok())
             .is_some_and(|(header, _)| header.id.octets() == from && header.zone != *id);
         if no_zone && other_zone {
@@ -325,7 +416,7 @@ impl ConfigManager {
             zone: id.clone(),
             revision,
             from: Some(from),
-            waiting: waiting()?,
+            waiting: self.waiting_for(id, &read)?,
             gone: Gone::PastTheFloor {
                 count: known.saturating_sub(floor),
             },
@@ -346,7 +437,7 @@ impl ConfigManager {
         &self,
         remake: Remake,
         command: &state::JournalCommand<'_>,
-    ) -> Result<[u8; 16], RemakeError> {
+    ) -> Result<[u8; 16], JournalCommandError> {
         self.make_remake_through(&remake, command, 5)
     }
 
@@ -357,7 +448,7 @@ impl ConfigManager {
         remake: &Remake,
         command: &state::JournalCommand<'_>,
         last: u8,
-    ) -> Result<[u8; 16], RemakeError> {
+    ) -> Result<[u8; 16], JournalCommandError> {
         let zone = &remake.zone;
         let zones_dir = self.roots.state.path.join(crate::zones::DIR);
         let directory = zones_dir.join(zone.as_str());
@@ -372,7 +463,7 @@ impl ConfigManager {
         };
         let journal = header.id.octets();
         let unfinished = |step: &str, error: &dyn std::fmt::Display| {
-            RemakeError::Unfinished(format!(
+            JournalCommandError::Unfinished(format!(
                 "the remake of zone {zone} could not {step}: {error}"
             ))
         };
