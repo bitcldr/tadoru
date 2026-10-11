@@ -244,9 +244,10 @@ pub struct ConfigManager {
     /// The zones that the replay of the start stopped, with the reason, which every generation of
     /// this process keeps stopped (`command/updates.rs`).
     stopped: Mutex<std::collections::HashMap<zone::ZoneId, Arc<str>>>,
-    /// The zones that the replay of the start left serving their files, with the reason: one source
-    /// of the zones the health report names at their files. A zone leaves it when `bound` accepts
-    /// it for an update, or when a generation deletes it (`command/updates.rs`).
+    /// The zones that the replay of the start left serving their files, or whose missing journal an
+    /// update could not make again, with the reason: one source of the zones the health report
+    /// names at their files. A zone leaves it when the check of a remake passes, when `bound`
+    /// accepts it for an update, or when a generation deletes it (`command/updates.rs`).
     at_files: Mutex<std::collections::HashMap<zone::ZoneId, Arc<str>>>,
     /// The clock gate of the process, for the write-path refusal of a negative trust anchor.
     ///
