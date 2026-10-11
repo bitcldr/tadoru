@@ -77,9 +77,10 @@ fn sealed(body: &[u8]) -> Vec<u8> {
 
 /// Whether the 162 octets of a header are one this format writes, read without `zone`: the
 /// magic, the checksum, a zone id of 1 to 40 octets of lower case letters, digits and hyphens with
-/// zeros after it, and a flag. A flag of zero has zeros after it. A flag of one, a cut, names a
-/// journal that is neither the id of zeros nor the journal itself. A flag of two, a remake, has a
-/// point of zero and does not name the journal itself. No rule of the base, which the prune moves.
+/// zeros after it, a journal id that is not the id of zeros, and a flag. A flag of zero has zeros
+/// after it. A flag of one, a cut, names a journal that is neither the id of zeros nor the journal
+/// itself. A flag of two, a remake, has a point of zero and does not name the journal itself. No
+/// rule of the base, which the prune moves.
 fn valid_header(header: &[u8]) -> bool {
     let (signed, checksum) = header.split_at(HEADER - 32);
     let length = usize::from(signed[8]);
@@ -102,6 +103,7 @@ fn valid_header(header: &[u8]) -> bool {
         && checksum == blake3::hash(signed).as_bytes()
         && (1..=40).contains(&length)
         && padding.iter().all(|octet| *octet == 0)
+        && !zeros(49..65)
         && zone
             .iter()
             .all(|octet| octet.is_ascii_lowercase() || octet.is_ascii_digit() || *octet == b'-')
@@ -115,7 +117,8 @@ fn built(rest: &[u8]) -> (Header, Vec<Transaction>) {
     let base = u64::from(next()) << 8 | u64::from(next());
     let header = Header {
         zone: ZoneId::new("fuzz").expect("an id this target writes"),
-        id: JournalId::new([next(); 16]),
+        // The id of zeros names no journal, so the reader refuses it as an own id.
+        id: JournalId::new([next().max(1); 16]),
         base,
         base_checksum: [next(); 32],
         replacement: None,
