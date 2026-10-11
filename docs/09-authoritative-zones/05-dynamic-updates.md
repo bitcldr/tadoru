@@ -586,7 +586,11 @@ No append goes to a journal before the last step. A writer can find the current 
 not in place. Where `updates.jnl.new` holds it, the writer finishes the steps that remain. Where
 `updates.jnl` holds it with a header that reads, the writer records it in place. Where no file holds
 it, the writer reads it as a missing journal. A writer does this first: the applier before its
-check, and a command before its refusals. It then reads the zone again before it acts.
+check, and a command before its refusals. It then reads the zone again before it acts. The applier
+finishes a `.new` first (`finish_journal`), with `updates.jnl` as the file of the chain and never
+the `.new`. It records in place a journal that `updates.jnl` holds in `bound`, after the checks of
+the file, with an anchor or without one, so an update that `bound` refuses records nothing in
+place.
 
 After the header, the file holds transactions, each written whole:
 
@@ -713,8 +717,8 @@ What is built (`crates/zone/src/journal.rs`, `crates/config/src/journal.rs` and 
   `Zone::update`; `Zones::with_zone` for the checks of a zone set and `cross_file::check` for the
   checks across the files, because an update makes no generation and nothing else runs them; one
   transaction appended and synced, in a journal made where the zone never had one, whose id the
-  ledger records with the revision served before the file exists
-  (`ControlStore::record_journal`, ADR-076); the new zones published; and the outcome with
+  ledger records with the revision served after its file is written and before it moves into place
+  (`ControlStore::record_journal`, ADR-076, ADR-079); the new zones published; and the outcome with
   its place through `finish_in_journals`. Every rule below reads the revision of the live snapshot,
   not the one the pointer of the generations names, because the rule is about the zone served. A
   mark is a journal id, a sequence and a checksum: the base of the header, or a whole transaction.
@@ -965,21 +969,23 @@ What is built (`crates/zone/src/journal.rs`, `crates/config/src/journal.rs` and 
   `record` to take zones too. `zones_of` reads the zones of a command.
 - `record_journal` writes the row of a journal and its first revision (ADR-076) in one transaction.
   It refuses an id that `journals` holds. `record_in_place` records the file in place, and `journal`
-  reads the row. `made_journal` calls `record_journal`, then `Journal::create`, then
-  `record_in_place`.
-- Where `record_in_place` returns an error, `give_up_journal` reads the row, because a record can
-  land and still return an error. A row in place keeps its file. A row out of place loses its file,
-  which holds only its header. Where the row cannot be read, or the removal fails, the file stays
-  and the zone takes no update until the next start. So in this process no append goes to a journal
-  that the ledger does not record in place. After a restart, the applier task finishes such a
-  journal before its next append.
-- That order and that removal are an interim, which ADR-079 does not name. ADR-079 records the
-  journal after `updates.jnl.new` is written, and in place after the move. The applier task brings
-  that order. Until then a `Journal::create` that fails leaves a row out of place with no file.
-  ADR-079 reads such a row as a missing journal. For now, the next update makes a first
-  journal with no link, so the ledger holds both rows for the zone. The reading tasks read that
-  case. Under ADR-079, a zone with an anchor makes a remake instead, which names no transaction
-  that is gone. The links, and the refusals that read the ledger, are the next task.
+  reads the row.
+- `made_journal` makes the first journal of a zone in the order of ADR-079. `Journal::write_new`
+  writes and syncs `updates.jnl.new`, `record_journal` writes the row, `Journal::place` moves the
+  file into place and syncs the directory, and `record_in_place` records it. A step that fails
+  leaves what the steps before it made, and nothing undoes it. A name in place of `updates.jnl` that
+  holds no journal, such as a link to nothing, refuses the update before anything is written. Before
+  its check, the applier runs `finish_journal` under the live revision. A `.new` that holds the
+  current journal of the chain under that revision, out of place, moves into place after the old
+  file moves to `updates.jnl.replaced`, and the ledger records it in place. Any other `.new` moves
+  to `updates.jnl.replaced`, so no writer meets it again: a first journal left in `.new` under an
+  earlier revision has no anchor after a generation, and the update makes a journal of its own. A
+  journal that `updates.jnl` holds, recorded and out of place, is recorded in place by `bound`, with
+  an anchor or without one, once every check passed. So no append goes to a journal that the ledger
+  records out of place. A journal that the ledger does not record at all is read as the file holds
+  it, as before. A crash after any step is finished by the next update, with a start between them or
+  not. A torn `.new`, cut short before its row, moves aside the same way. The remake of a missing
+  journal that is not lost is the next task.
 - `record_replacement` records a journal that a cut or a remake makes, with its first revision and
   its link, in one transaction. `Replacement` says which: a cut of a journal at a point, or a remake
   of a journal or of none. The ledger refuses a link out of a journal that already has one, and a
@@ -1442,21 +1448,24 @@ ADR-070, and each file gets a note that names the ADR, in the same commit as thi
       takes no first marking of a journal with history, and marks an empty journal at its base.
       Tests: a rollback and a restore over a lost journal. `manual/backup.md` says what a restore
       does to a zone with updates.
-- [ ] The applier makes a journal in the order of ADR-079, and finishes a journal that a crash left
-      past step 2. It makes a missing journal that is not lost again as a remake, and logs it. The
+- [x] The applier makes its first journal in the order of ADR-079: `updates.jnl.new`, the row, the
+      move into place, and the record in place. Before its check it finishes a journal that a crash
+      left past step 2, and moves any other `updates.jnl.new` to `updates.jnl.replaced`. A journal
+      that `made_journal` recorded but not in place is finished before its next append, and
+      `give_up_journal` goes. Tests: a crash after each step, with a start before the update or
+      not, a new journal that is not the current one, a write that fails, a journal that the ledger
+      did not record in place, then a restart, then an update, and a torn create met by a
+      generation, then a start, then an update. The design text of the create follows.
+- [ ] The applier makes a missing journal that is not lost again as a remake, and logs it. The
       remake comes after a check that writes nothing, and before the row of the update. Where no
       remake is made, `bound` refuses a missing current journal of a zone with an anchor. This ends
-      the interims of the reading task and of the marking task. Tests: a crash after each step, a
-      header cut short of a journal in place and of one not in place, and a deleted journal of a
-      checkpointed zone. Also a stopped zone and an unsettled head that get no remake, a waiting
-      command that blocks it, and a remake that fails and writes no row. Also a torn create met by a
-      generation, then a start, then an update. Also a retry of an activated update whose remake
+      the interims of the reading task and of the marking task. Tests: a header cut short of a
+      journal in place and of one not in place, and a deleted journal of a checkpointed zone. Also
+      a stopped zone and an unsettled head that get no remake, a waiting command that blocks it,
+      and a remake that fails and writes no row. Also a retry of an activated update whose remake
       fails. Also a refusal for a kept command and a remake that fails, which `zone_states` names
-      until the next update that passes the check. `manual/troubleshooting.md` names that entry. A
-      journal that `made_journal` recorded but not in place is finished before its next append, and
-      `give_up_journal` goes. A test holds a journal that `give_up_journal` left, then a restart,
-      then an update. The design text of the create, of `submit_update` and of `bound`
-      follows.
+      until the next update that passes the check. `manual/troubleshooting.md` names that entry.
+      The design text of `submit_update` and of `bound` follows.
 - [ ] `tadoru zone journal remake <zone-id>` (ADR-079), run with the server stopped, on a zone with
       no anchor or stopped for its journal. It takes the order of ADR-079. It refuses while
       `pending.jnl` exists or a staged command waits. Tests: a crash after each step, a remake of a

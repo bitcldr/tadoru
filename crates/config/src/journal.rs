@@ -727,14 +727,49 @@ pub struct Journal {
 }
 
 impl Journal {
-    /// Create the journal of the zone that `header` names, in its directory under `zones`, which is
-    /// `STATE_ROOT/zones`. Each of the two directories, made or found, gets the mode of a directory
-    /// of this server, and the directory above it is synced. Something other than a directory in
-    /// their place is an error, and keeps its mode. The file, the directory of the zone and `zones`
-    /// are synced before this returns, so the first update that the zone answers never sits in a
-    /// file whose name the disk did not keep. An existing journal is an error, because only the
-    /// start makes one again. A create that fails takes its file away again where it can.
-    pub fn create(zones: &Path, header: &Header) -> Result<Self, JournalFileError> {
+    /// Create the journal of the zone that `header` names in place, for a test. The applier writes
+    /// `updates.jnl.new` and moves it into place instead (`Journal::write_new`, `Journal::place`).
+    /// The file goes in the directory of the zone under `zones`, which is `STATE_ROOT/zones`. Each
+    /// of the two directories, made or found, gets the mode of a directory of this server, and the
+    /// directory above it is synced. Something other than a directory in their place is an error,
+    /// and keeps its mode. The file, the directory of the zone and `zones` are synced before this
+    /// returns, so the first update that the zone answers never sits in a file whose name the disk
+    /// did not keep. An existing journal is an error, because only the start makes one again. A
+    /// create that fails takes its file away again where it can.
+    #[cfg(test)]
+    pub(crate) fn create(zones: &Path, header: &Header) -> Result<Self, JournalFileError> {
+        Self::create_named(zones, header, FILE)
+    }
+
+    /// Write the new journal that `header` names to `updates.jnl.new` in the directory of its
+    /// zone, as `Journal::create` writes a journal, synced with both directories: step 1 of the
+    /// order of ADR-079. An existing `updates.jnl.new` is an error.
+    pub(crate) fn write_new(zones: &Path, header: &Header) -> Result<(), JournalFileError> {
+        Self::create_named(zones, header, &format!("{FILE}.new")).map(drop)
+    }
+
+    /// Move `updates.jnl.new` of zone `zone` into place, sync the directory of the zone, and open
+    /// the journal: step 4 of the order of ADR-079. A journal in place is an error, because only
+    /// step 3 moves it.
+    pub(crate) fn place(zones: &Path, zone: &ZoneId) -> Result<(Self, Reading), JournalFileError> {
+        let directory = zones.join(zone.as_str());
+        let path = directory.join(FILE);
+        if std::fs::symlink_metadata(&path).is_ok() {
+            return Err(io(
+                &path,
+                "move the new journal into place",
+                std::io::Error::from(std::io::ErrorKind::AlreadyExists),
+            ));
+        }
+        let new = directory.join(format!("{FILE}.new"));
+        std::fs::rename(&new, &path)
+            .map_err(|source| io(&path, "move the new journal into place", source))?;
+        sync_directory(&directory)?;
+        Self::open(zones, zone)
+    }
+
+    /// `Journal::create`, with the file named `name` in the directory of the zone.
+    fn create_named(zones: &Path, header: &Header, name: &str) -> Result<Self, JournalFileError> {
         let zone = zones.join(header.zone.as_str());
         // A header that does not read back as it is would stop the zone at the next start, so it
         // is refused before anything is made.
@@ -747,7 +782,7 @@ impl Journal {
         }
         make_directory(zones)?;
         make_directory(&zone)?;
-        let path = zone.join(FILE);
+        let path = zone.join(name);
         // Made with its mode, which the umask can only narrow, and then given it through the
         // handle, which the umask does not touch, as `generation.rs` writes a file.
         let mut options = OpenOptions::new();
@@ -783,16 +818,6 @@ impl Journal {
             end: offset(bytes.len()),
             tail: Tail::None,
         })
-    }
-
-    /// Remove a journal that holds only its header, where the ledger did not record it in place.
-    /// The directory of the zone is synced after, so the removal is on the disk. Only the command
-    /// applier calls it, on a journal that it made and did not append to.
-    pub(crate) fn remove(self) -> Result<(), JournalFileError> {
-        let Self { file, path, .. } = self;
-        drop(file);
-        std::fs::remove_file(&path).map_err(|source| io(&path, "remove the journal", source))?;
-        sync_directory(parent_of(&path))
     }
 
     /// Open the journal of `zone` in its directory under `zones`, and read it. The journal stands
@@ -1118,6 +1143,26 @@ mod tests {
                 how: Addition::New,
             }],
         }
+    }
+
+    /// The move of a new journal into place refuses a journal in place, and leaves both files.
+    #[test]
+    fn a_new_journal_does_not_replace_a_journal_in_place() {
+        let dir = tempfile::tempdir().unwrap();
+        let zones = dir.path().join("zones");
+        let old = header();
+        drop(Journal::create(&zones, &old).unwrap());
+        let new = header();
+        Journal::write_new(&zones, &new).unwrap();
+        assert!(Journal::place(&zones, &zone()).is_err());
+        let directory = zones.join(zone().as_str());
+        let held = |name: &str| {
+            Header::read(&std::fs::read(directory.join(name)).unwrap())
+                .unwrap()
+                .0
+        };
+        assert_eq!(held(FILE).id, old.id);
+        assert_eq!(held(&format!("{FILE}.new")).id, new.id);
     }
 
     /// A header that would not read back as it is, such as a cut of the journal itself, is refused
