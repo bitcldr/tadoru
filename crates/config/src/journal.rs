@@ -37,10 +37,14 @@ pub enum Lineage<'a> {
     /// journal made since the parent applies to them.
     /// `first_revision` gives the revision that was served when the applier made a journal, by its
     /// id, from the ledger, or `None` where the ledger does not hold it or cannot be read.
+    /// `chain_of` gives what the ledger says of the journal of a zone that the parent marks, from
+    /// its marks and the header of its file, or `None` where the ledger cannot answer.
     Follow {
         parent: &'a crate::generation::ConfigGeneration,
         unchanged: &'a dyn Fn(&ZoneId) -> bool,
         first_revision: &'a dyn Fn([u8; 16]) -> Option<u64>,
+        chain_of:
+            &'a dyn Fn(&ZoneId, &crate::generation::ZoneMarks, &Header) -> Option<ChainReading>,
     },
     /// The files of another generation, put back by a rollback or a restore. The marks of the
     /// running generation, `parent`, say nothing about them, and its lists still name the zones
@@ -48,6 +52,63 @@ pub enum Lineage<'a> {
     PutBack {
         parent: &'a crate::generation::ConfigGeneration,
     },
+}
+
+/// What the ledger says of the journal of a zone that the parent marks: the chain under the
+/// parent's base mark (ADR-079), and the pairs that the ledger and this process know.
+pub struct ChainReading {
+    pub chain: chain::Chain,
+    pub pairs: Vec<([u8; 16], u64)>,
+}
+
+/// The base that the marks of a marked zone move to (ADR-079): the floor of the current journal.
+/// The file must hold the current journal, which is not lost, and hold the floor and each mark of
+/// the parent whose pair counts. Otherwise the reason, and the zone keeps the parent's marks.
+fn moved_base(
+    read: &ChainReading,
+    reading: &Reading,
+    parent: &crate::generation::ZoneMarks,
+) -> Result<crate::generation::JournalMark, String> {
+    let chain = &read.chain;
+    let end = reading
+        .transactions
+        .last()
+        .map_or(reading.header.base, |(transaction, _)| transaction.sequence);
+    let file = lost::FileReading::Holds {
+        header: &reading.header,
+        end,
+    };
+    // A file that holds a journal reads no more than the chain and the pairs, so the rest of
+    // what a reader knows does not count here.
+    let known = lost::Known {
+        in_place: true,
+        waiting: false,
+    };
+    if let Some(reason) = lost::lost(chain, file, read.pairs.iter().copied(), known) {
+        return Err(format!("the journal is lost: {reason}"));
+    }
+    let base = (reading.header.base, reading.header.base_checksum);
+    let frame = |sequence: u64| {
+        reading
+            .transactions
+            .iter()
+            .find(|(transaction, _)| transaction.sequence == sequence)
+            .map(|(_, checksum)| *checksum)
+    };
+    let unheld = [&parent.base, &parent.head]
+        .into_iter()
+        .find(|mark| chain.counts(mark.journal, mark.sequence) && !chain.holds(mark, base, frame));
+    if let Some(mark) = unheld {
+        return Err(format!(
+            "the journal does not hold sequence {} of the parent's marks",
+            mark.sequence
+        ));
+    }
+    let floor = chain.floor();
+    if !chain.holds(&floor, base, frame) {
+        return Err("the journal does not hold the point that its files start from".to_string());
+    }
+    Ok(floor)
 }
 
 /// The marks of the zones of a new generation (`docs/09-authoritative-zones/05-dynamic-updates.md`,
@@ -60,9 +121,11 @@ pub enum Lineage<'a> {
 /// - Where the parent does not hold the zone, the journal is unmarked, empty or not. No journal is
 ///   made for a zone that does not exist, so the journal is left from a state that the parent knows
 ///   nothing about: a zone made again over a kept journal, or a lineage that is `Unknown`.
-/// - Where the parent marked it, the marks move forward: the parent's base and head must still be
-///   in the journal, each with its checksum, and the head moves to the last transaction. A journal
-///   that disagrees keeps the parent's marks.
+/// - Where the parent marked it, the marks move along the chain under the parent's base mark
+///   (ADR-079): the base to the floor of the current journal, and the head to its last
+///   transaction. The file must hold the current journal, which is not lost, and hold the floor
+///   and each mark of the parent whose pair counts, each with its checksum. A journal that is lost
+///   or disagrees, and a ledger that cannot answer, keep the parent's marks.
 /// - Where the parent listed the zone as unmarked, it stays unmarked, until the task that binds the
 ///   journal to the files again clears the entry: a checkpoint, a thaw, a lost, cut or remade
 ///   journal, or a rollback or a restore that records its own marks.
@@ -212,24 +275,26 @@ pub fn marks(
             head,
         };
         if let Some(parent_marks) = &parent_marks {
-            // A mark is in this journal where it is the header's base, or a whole transaction of
-            // it with the same checksum.
-            let holds = |mark: &JournalMark| {
-                mark.journal == journal
-                    && (*mark == header_base
-                        || reading.transactions.iter().any(|(transaction, checksum)| {
-                            transaction.sequence == mark.sequence && *checksum == mark.checksum
-                        }))
+            // Only a lineage that follows the parent reaches here with the parent's marks.
+            let moved = match &lineage {
+                Lineage::Follow { chain_of, .. } => chain_of(zone, parent_marks, &reading.header)
+                    .ok_or_else(|| "the ledger cannot give the chain".to_string())
+                    .and_then(|read| moved_base(&read, &reading, parent_marks)),
+                // Neither reaches here: no parent, or the files were put back above.
+                Lineage::Unknown | Lineage::PutBack { .. } => {
+                    Err("the lineage does not follow the parent".into())
+                }
             };
-            if holds(&parent_marks.base) && holds(&parent_marks.head) {
-                out.zones.push(mark(parent_marks.base));
-            } else {
-                tracing::warn!(
-                    path = %path.display(),
-                    "the journal does not agree with the marks of the parent, which the new \
-                     generation keeps"
-                );
-                out.zones.push(parent_marks.clone());
+            match moved {
+                Ok(base) => out.zones.push(mark(base)),
+                Err(why) => {
+                    tracing::warn!(
+                        path = %path.display(),
+                        why,
+                        "the new generation keeps the marks of the parent"
+                    );
+                    out.zones.push(parent_marks.clone());
+                }
             }
             continue;
         }
@@ -259,6 +324,7 @@ pub fn marks(
                 parent,
                 unchanged,
                 first_revision,
+                ..
             } if !parent_unmarked && unchanged(zone) => {
                 let first = first_revision(journal);
                 let since = first == Some(parent.revision);
@@ -719,6 +785,21 @@ mod tests {
         ZoneId::new("home-arpa").unwrap()
     }
 
+    /// The chain of a marked zone from an empty ledger: the parent's base mark and the header of
+    /// the file alone.
+    fn chain_of(
+        zone: &ZoneId,
+        marks: &crate::generation::ZoneMarks,
+        header: &Header,
+    ) -> Option<ChainReading> {
+        let standing = chain::Standing::Marked(marks.base);
+        let chain = chain::chain(zone.as_str(), 1, &standing, &[], Some(header))?;
+        Some(ChainReading {
+            chain,
+            pairs: Vec::new(),
+        })
+    }
+
     fn header() -> Header {
         Header {
             zone: zone(),
@@ -1059,6 +1140,7 @@ mod tests {
                     parent: generation,
                     unchanged,
                     first_revision: &known,
+                    chain_of: &chain_of,
                 },
                 &ledger,
             )
@@ -1276,6 +1358,7 @@ mod tests {
             parent: &theirs,
             unchanged: &same,
             first_revision: &known,
+            chain_of: &chain_of,
         };
         let kept = marks(&zones, std::slice::from_ref(&other), lineage, &ledger);
         assert_eq!(kept.zones, theirs.journals, "a journal of another zone");
@@ -1345,6 +1428,7 @@ mod tests {
                     parent,
                     unchanged: &same,
                     first_revision: &known,
+                    chain_of: &chain_of,
                 },
                 &ledger,
             )
