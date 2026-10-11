@@ -1135,6 +1135,27 @@ impl ConfigManager {
                 .ok()
                 .flatten()
         };
+        // The chain of a zone that the parent marks, for its marks to move along (ADR-079). A
+        // ledger that cannot answer leaves `None`, and the zone keeps the parent's marks.
+        let parent_revision = parent.as_ref().map(|parent| parent.revision);
+        let chain_of = |zone: &zone::ZoneId,
+                        parent_marks: &crate::generation::ZoneMarks,
+                        header: &zone::journal::Header| {
+            let revision = parent_revision?;
+            let read = self.chain_of_zone(zone, revision, Some(parent_marks), false, Some(header));
+            let (chain, journals) = read
+                .inspect_err(|error| {
+                    tracing::warn!(zone = %zone, %error, "the ledger cannot give the chain of a zone");
+                })
+                .ok()??;
+            let pairs = self
+                .known_pairs(zone, &journals, Some(parent_marks))
+                .inspect_err(|error| {
+                    tracing::warn!(zone = %zone, %error, "the ledger cannot say where a journal ends");
+                })
+                .ok()?;
+            Some(crate::journal::ChainReading { chain, pairs })
+        };
         let lineage = match &parent {
             // No generation runs, or its record cannot be read. The second reaches here only
             // through a rollback, because the check of the base refuses every other command first.
@@ -1144,6 +1165,7 @@ impl ConfigManager {
                 parent,
                 unchanged: &unchanged,
                 first_revision: &first_revision,
+                chain_of: &chain_of,
             },
         };
         let behind = |journal: [u8; 16], last: u64| self.knows_past(journal, last);

@@ -1725,7 +1725,7 @@ impl ConfigManager {
     /// The chain of zone `id` under `revision` (ADR-079), from the ledger and the header of its
     /// file, or `None` where the zone has no anchor and keeps the rule of ADR-078. An error where
     /// the ledger cannot be read.
-    fn chain_of_zone(
+    pub(super) fn chain_of_zone(
         &self,
         id: &zone::ZoneId,
         revision: u64,
@@ -1747,7 +1747,7 @@ impl ConfigManager {
     /// The pairs that the start knows of zone `id`: the highest sequence that the ledger records
     /// for each journal it reads, the marks of the running revision, and a head of this process.
     /// An error where the ledger cannot say.
-    fn known_pairs(
+    pub(super) fn known_pairs(
         &self,
         id: &zone::ZoneId,
         journals: &[state::ZoneJournal],
@@ -3616,6 +3616,253 @@ mod tests {
             &old,
         );
         (dir, header.id.octets(), ledger)
+    }
+
+    /// A note at `name`, a change of the configuration that touches no zone.
+    fn note_at(name: &str) -> Payload {
+        Payload::CreateFile {
+            path: std::path::PathBuf::from(format!("notes/{name}.md")),
+            content: "x\n".into(),
+        }
+    }
+
+    /// The marks of the zone in the running generation.
+    fn running_marks(manager: &ConfigManager) -> crate::generation::ZoneMarks {
+        let revision = manager.generations.current().unwrap().unwrap();
+        let record = manager.recorded_generation(revision).unwrap().unwrap();
+        assert!(record.unmarked.is_empty(), "{:?}", record.unmarked);
+        assert_eq!(record.journals.len(), 1, "{:?}", record.journals);
+        record.journals[0].clone()
+    }
+
+    /// A cut below the head mark moves the head to the cut journal (ADR-079). The head mark is
+    /// above the point of the cut, so its pair does not count and the cut need not hold it. The
+    /// base stays the floor, the parent's base in the journal cut, so base and head name two
+    /// journals. A restart, an update, the next generation and another restart read them so.
+    #[test]
+    fn a_cut_below_the_head_mark_moves_the_marks() {
+        let (dir, manager, _live) = serving();
+        for (name, label, at) in [("u1", "a", 200), ("u2", "b", 201), ("u3", "c", 202)] {
+            manager
+                .submit_update(command(name, add(label, 1)), at)
+                .unwrap();
+        }
+        generation(&manager, "n1", note_at("one"), 250);
+        let parent = running_marks(&manager);
+        assert_eq!(parent.head.sequence, 3);
+        let revision = manager.generations.current().unwrap().unwrap();
+        let zones = dir.path().join("state").join(crate::zones::DIR);
+        let (_, reading) = Journal::open(&zones, &example_test()).unwrap();
+        let first = reading.header.id;
+        let cut = Header {
+            zone: example_test(),
+            id: new_id(),
+            base: 0,
+            base_checksum: [0; 32],
+            replacement: Some(zone::journal::Replacement::Cut { at: 1, from: first }),
+        };
+        manager
+            .control
+            .record_replacement(
+                cut.id.octets(),
+                "example-test",
+                0,
+                [0; 32],
+                revision,
+                state::Replacement::Cut {
+                    from: first.octets(),
+                    at: 1,
+                },
+            )
+            .unwrap();
+        std::fs::remove_file(journal(&dir)).unwrap();
+        let mut kept = Journal::create(&zones, &cut).unwrap();
+        let checksum = kept.append(&reading.transactions[0].0).unwrap();
+        drop(kept);
+        manager.control.record_in_place(cut.id.octets()).unwrap();
+        generation(&manager, "n2", note_at("two"), 300);
+        let marks = running_marks(&manager);
+        assert_eq!(marks.base, parent.base);
+        assert_eq!(
+            marks.head,
+            crate::generation::JournalMark {
+                journal: cut.id.octets(),
+                sequence: 1,
+                checksum,
+            }
+        );
+        drop(manager);
+        let (manager, live, replayed) = restarted(&dir);
+        assert!(replayed.stopped.is_empty(), "{:?}", replayed.stopped);
+        assert!(replayed.at_files.is_empty(), "{:?}", replayed.at_files);
+        assert!(serves(&live, "a") && !serves(&live, "b"));
+        manager
+            .submit_update(command("u4", add("d", 4)), 400)
+            .unwrap();
+        generation(&manager, "n3", note_at("three"), 450);
+        let marks = running_marks(&manager);
+        assert_eq!(marks.base, parent.base);
+        assert_eq!(
+            (marks.head.journal, marks.head.sequence),
+            (cut.id.octets(), 2)
+        );
+        drop(manager);
+        let (_manager, live, replayed) = restarted(&dir);
+        assert!(replayed.stopped.is_empty(), "{:?}", replayed.stopped);
+        assert!(serves(&live, "a") && serves(&live, "d"));
+    }
+
+    /// A ledger that cannot give the chain or the pairs keeps the parent's marks, even where the
+    /// header of the file names a remake.
+    #[test]
+    fn a_ledger_that_cannot_answer_keeps_the_marks() {
+        for table in ["journals", "journal_highest"] {
+            let (dir, _remake, ledger) = remade(true, |zones, header, _| {
+                drop(Journal::create(zones, header).unwrap());
+            });
+            drop(ledger);
+            let (manager, _live, replayed) = restarted(&dir);
+            assert!(replayed.stopped.is_empty(), "{:?}", replayed.stopped);
+            let parent = running_marks(&manager);
+            manager
+                .control
+                .lock_for_tests()
+                .execute_batch(&format!("ALTER TABLE {table} RENAME TO {table}_gone"))
+                .unwrap();
+            generation(&manager, "n2", note_at("two"), 300);
+            assert_eq!(running_marks(&manager), parent, "{table}");
+        }
+    }
+
+    /// A cut that holds fewer frames than its point is lost, so the generation keeps the parent's
+    /// marks (ADR-079). The cut at 2 holds frame 1 alone, and the point of the cut, the ledger and
+    /// the head of this process know sequence 2. Each mark of the parent is held, so only the lost
+    /// rule keeps the marks off the cut.
+    #[test]
+    fn a_cut_short_of_its_point_keeps_the_marks() {
+        let (dir, manager, _live) = serving();
+        manager
+            .submit_update(command("u1", add("a", 1)), 200)
+            .unwrap();
+        generation(&manager, "n1", note_at("one"), 250);
+        let parent = running_marks(&manager);
+        // A start replays the journal onto the files, and the zone takes updates again.
+        drop(manager);
+        let (manager, _live, _replayed) = restarted(&dir);
+        manager
+            .submit_update(command("u2", add("b", 2)), 260)
+            .unwrap();
+        let revision = manager.generations.current().unwrap().unwrap();
+        let zones = dir.path().join("state").join(crate::zones::DIR);
+        let (_, reading) = Journal::open(&zones, &example_test()).unwrap();
+        let first = reading.header.id;
+        let cut = Header {
+            zone: example_test(),
+            id: new_id(),
+            base: 0,
+            base_checksum: [0; 32],
+            replacement: Some(zone::journal::Replacement::Cut { at: 2, from: first }),
+        };
+        manager
+            .control
+            .record_replacement(
+                cut.id.octets(),
+                "example-test",
+                0,
+                [0; 32],
+                revision,
+                state::Replacement::Cut {
+                    from: first.octets(),
+                    at: 2,
+                },
+            )
+            .unwrap();
+        std::fs::remove_file(journal(&dir)).unwrap();
+        let mut kept = Journal::create(&zones, &cut).unwrap();
+        kept.append(&reading.transactions[0].0).unwrap();
+        drop(kept);
+        manager.control.record_in_place(cut.id.octets()).unwrap();
+        generation(&manager, "n2", note_at("two"), 300);
+        assert_eq!(running_marks(&manager), parent);
+        // The start reads the cut as lost too.
+        drop(manager);
+        let (_manager, _live, replayed) = restarted(&dir);
+        assert_eq!(replayed.stopped.len(), 1, "{:?}", replayed.stopped);
+    }
+
+    /// A remake that ends short of a sequence that the ledger knows of it is lost, so the
+    /// generation keeps the parent's marks. Only the ledger's pair is past the end here.
+    #[test]
+    fn a_remake_short_of_the_ledger_keeps_the_marks() {
+        let (dir, remake, ledger) = remade(true, |zones, header, _| {
+            drop(Journal::create(zones, header).unwrap());
+        });
+        drop(ledger);
+        let (manager, _live, replayed) = restarted(&dir);
+        assert!(replayed.stopped.is_empty(), "{:?}", replayed.stopped);
+        let parent = running_marks(&manager);
+        manager
+            .control
+            .lock_for_tests()
+            .execute(
+                "INSERT INTO journal_highest (journal, sequence) VALUES (?1, 3)",
+                [remake.as_slice()],
+            )
+            .unwrap();
+        generation(&manager, "n2", note_at("two"), 300);
+        assert_eq!(running_marks(&manager), parent);
+    }
+
+    /// A remake of a marked zone moves the marks to the remake through two generations and a
+    /// restart (ADR-079). The first generation after the remake moves the base to the floor, the
+    /// header base of the remake, and the second keeps it there. The restart stops nothing.
+    #[test]
+    fn a_remake_of_a_marked_zone_moves_the_marks() {
+        let (dir, remake, _ledger) = remade(true, |zones, header, _| {
+            drop(Journal::create(zones, header).unwrap());
+        });
+        let floor = crate::generation::JournalMark {
+            journal: remake,
+            sequence: 0,
+            checksum: [0; 32],
+        };
+        let (manager, _live, replayed) = restarted(&dir);
+        assert!(replayed.stopped.is_empty(), "{:?}", replayed.stopped);
+        generation(&manager, "n2", note_at("two"), 300);
+        assert_eq!(running_marks(&manager).base, floor);
+        assert_eq!(running_marks(&manager).head, floor);
+        generation(&manager, "n3", note_at("three"), 310);
+        assert_eq!(running_marks(&manager).base, floor);
+        drop(manager);
+        let (manager, _live, replayed) = restarted(&dir);
+        assert!(replayed.stopped.is_empty(), "{:?}", replayed.stopped);
+        assert!(replayed.at_files.is_empty(), "{:?}", replayed.at_files);
+        assert_eq!(running_marks(&manager).base, floor);
+    }
+
+    /// A remake whose file does not hold its floor keeps the parent's marks: the ledger records the
+    /// remake at base 5, and its header says 0.
+    #[test]
+    fn a_remake_that_does_not_hold_its_floor_keeps_the_marks() {
+        let (dir, remake, ledger) = remade(true, |zones, header, _| {
+            drop(Journal::create(zones, header).unwrap());
+        });
+        let hex: String = remake.iter().map(|octet| format!("{octet:02x}")).collect();
+        ledger
+            .lock_for_tests()
+            .execute_batch(&format!(
+                "UPDATE journals SET base = 5 WHERE journal = x'{hex}'"
+            ))
+            .unwrap();
+        drop(ledger);
+        let (manager, _live, replayed) = restarted(&dir);
+        assert_eq!(replayed.stopped.len(), 1, "{:?}", replayed.stopped);
+        let reason = &replayed.stopped[0].1;
+        assert!(reason.contains("does not hold the point"), "{reason}");
+        let parent = running_marks(&manager);
+        assert_ne!(parent.base.journal, remake);
+        generation(&manager, "n2", note_at("two"), 300);
+        assert_eq!(running_marks(&manager), parent);
     }
 
     /// A remake of a marked journal: the marks name the journal before it, so their pairs do not
