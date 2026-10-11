@@ -1,6 +1,6 @@
-//! The decision of `tadoru zone journal remake` (ADR-079), for a run with the server stopped: whether
-//! a zone takes a remake, which journal it replaces, and what it names. The steps of the remake are
-//! the next task of `09-authoritative-zones/05-dynamic-updates.md`.
+//! The decision of `tadoru zone journal remake` (ADR-079), for a run with the server stopped:
+//! whether a zone takes a remake, which journal it replaces, and what it names. The steps of the
+//! remake are a later task of `09-authoritative-zones/05-dynamic-updates.md`.
 
 use tadoru_core::{CommandId, CommandState};
 use zone::Origin;
@@ -31,6 +31,14 @@ pub enum Gone {
     /// The zone has an anchor. Its files hold the floor of the current journal, and `count`
     /// known transactions past it are gone.
     PastTheFloor { count: u64 },
+    /// The zone has no anchor, and the remake replaces `journal`, of which the ledger knows the
+    /// sequence `highest`, where it knows one.
+    Replaced {
+        journal: [u8; 16],
+        highest: Option<u64>,
+    },
+    /// The zone has no anchor, and no journal is replaced.
+    Nothing,
 }
 
 /// What [`ConfigManager::decide_remake`] found.
@@ -80,9 +88,13 @@ impl ConfigManager {
     /// It refuses a zone that the running revision does not hold, a command with a revision that
     /// a start has not settled, a name that is not a directory in place of the zone or of `zones/`,
     /// a `pending.jnl`, and a zone with an anchor that the start does not stop for its journal. A
-    /// stop for a check of the set is no stop for the journal. With an anchor the remake replaces the current journal. A
-    /// zone with no anchor is refused until the next task gives its link. A journal that the
-    /// ledger records with no zone is refused where the file holds it under another zone.
+    /// stop for a check of the set is no stop for the journal. With an anchor the remake replaces
+    /// the current journal. With no anchor it replaces the journal of the zone that the file
+    /// holds, where that has no link out, or else the last journal that the ledger records for the
+    /// zone, where that has no link out, or none. With an anchor, a journal that the ledger records
+    /// with no zone is refused where the file holds it under another zone. With no anchor, a file
+    /// whose header or ledger row names another zone, or whose header has the id of zeros, names no
+    /// journal of this zone.
     ///
     /// A read of the ledger, or a write of the reading, that fails inside that reading is no stop
     /// for the journal, and answers [`RemakeError::Unreadable`].
@@ -201,10 +213,72 @@ impl ConfigManager {
                 ));
             }
         }
+        // The commands that wait at `received` and name the zone or none, read after the reading
+        // of the start, so a ledger that fails there answers as unreadable first.
+        let waiting = || -> Result<Vec<CommandId>, RemakeError> {
+            let mut waiting = Vec::new();
+            for command in &unfinished {
+                if command.revision.is_none() && command.state == CommandState::Received {
+                    let zones = self.control.zones_of(&command.id)?;
+                    if zones.is_empty() || zones.iter().any(|zone| zone == id.as_str()) {
+                        waiting.push(command.id.clone());
+                    }
+                }
+            }
+            Ok(waiting)
+        };
         let Some((chain, journals)) = anchored else {
-            return refused(format!(
-                "zone {id} has no anchor, and the remake of such a zone is the next task"
-            ));
+            // With no anchor, the remake replaces the journal of the zone that the file holds,
+            // where that has no link out, or else the last journal that the ledger records for
+            // the zone, where that has no link out (ADR-079). A damaged file still names its
+            // journal.
+            let open = |journal: [u8; 16]| -> Result<bool, RemakeError> {
+                Ok(self.control.successor(journal)?.is_none())
+            };
+            let in_file = bytes
+                .as_deref()
+                .and_then(|bytes| Header::read(bytes).ok())
+                .map(|(header, _)| header)
+                .filter(|header| header.zone == *id)
+                .map(|header| header.id.octets())
+                .filter(|journal| *journal != [0; 16]);
+            // The journal of the file is of this zone where the ledger records it for this zone,
+            // with no zone, or not at all. The ledger refuses a link from a journal of another
+            // zone, so such a file names no journal of this zone.
+            let of_zone = |journal: [u8; 16]| -> Result<bool, RemakeError> {
+                Ok(self
+                    .control
+                    .journal(journal)?
+                    .is_none_or(|row| row.zone.is_none_or(|zone| zone == id.as_str())))
+            };
+            let from = match in_file {
+                Some(journal) if of_zone(journal)? && open(journal)? => Some(journal),
+                _ => {
+                    let journals = self.control.journals_of(id.as_str(), &[])?;
+                    match journals
+                        .iter()
+                        .rev()
+                        .find(|journal| journal.row.zone.as_deref() == Some(id.as_str()))
+                    {
+                        Some(journal) if open(journal.journal)? => Some(journal.journal),
+                        _ => None,
+                    }
+                }
+            };
+            let gone = match from {
+                Some(journal) => Gone::Replaced {
+                    journal,
+                    highest: self.control.highest_sequence(journal)?,
+                },
+                None => Gone::Nothing,
+            };
+            return Ok(RemakeDecision::Remake(Remake {
+                zone: id.clone(),
+                revision,
+                from,
+                waiting: waiting()?,
+                gone,
+            }));
         };
         let reading = self.replay_one(&zones_dir, &served, marks, listed, revision);
         if let Err(super::updates::Stop::Failed(reason)) = reading {
@@ -247,20 +321,11 @@ impl ConfigManager {
                 hex(&from)
             ));
         }
-        let mut waiting = Vec::new();
-        for command in &unfinished {
-            if command.revision.is_none() && command.state == CommandState::Received {
-                let zones = self.control.zones_of(&command.id)?;
-                if zones.is_empty() || zones.iter().any(|zone| zone == id.as_str()) {
-                    waiting.push(command.id.clone());
-                }
-            }
-        }
         Ok(RemakeDecision::Remake(Remake {
             zone: id.clone(),
             revision,
             from: Some(from),
-            waiting,
+            waiting: waiting()?,
             gone: Gone::PastTheFloor {
                 count: known.saturating_sub(floor),
             },
