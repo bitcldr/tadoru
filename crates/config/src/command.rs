@@ -187,7 +187,7 @@ pub enum CommandError {
 
 mod remake;
 mod updates;
-pub use remake::{Gone, Remake, RemakeDecision, RemakeError};
+pub use remake::{Gone, JournalCommandError, Remake, RemakeDecision};
 pub use updates::{Replayed, UpdateDone, UpdateFailed, ZoneState};
 
 /// The one writer of every config file.

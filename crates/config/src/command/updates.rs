@@ -2730,7 +2730,7 @@ impl OpenJournal {
 #[cfg(test)]
 #[allow(clippy::unwrap_used, clippy::expect_used)]
 mod tests {
-    use super::super::{Gone, RemakeDecision, RemakeError};
+    use super::super::{Gone, JournalCommandError, RemakeDecision};
     use super::*;
     use crate::command::tests::{ZONE_META, ZONE_RECORDS, id, manager};
     use crate::live::Live;
@@ -5938,7 +5938,10 @@ mod tests {
             ("a link to nothing", "link to nothing"),
         ] {
             let error = decide(case).0.expect_err("refused");
-            assert!(matches!(error, RemakeError::Refused(_)), "{case}: {error}");
+            assert!(
+                matches!(error, JournalCommandError::Refused(_)),
+                "{case}: {error}"
+            );
             assert!(error.to_string().contains(words), "{case}: {error}");
         }
     }
@@ -5997,7 +6000,7 @@ mod tests {
                 .decide_remake(&example_test())
                 .expect_err("the ledger cannot say");
             assert!(
-                matches!(error, RemakeError::Unreadable(_)),
+                matches!(error, JournalCommandError::Unreadable(_)),
                 "{case}: {error}"
             );
             let words = match case {
@@ -6165,7 +6168,10 @@ mod tests {
             let error = manager
                 .decide_remake(&example_test())
                 .expect_err("a file that cannot be opened decides no remake");
-            assert!(matches!(error, RemakeError::Unreadable(_)), "{error}");
+            assert!(
+                matches!(error, JournalCommandError::Unreadable(_)),
+                "{error}"
+            );
         }
 
         // Missing, in place, and waited for, with a ledger that reads: a stop for the journal.
@@ -6729,6 +6735,24 @@ mod tests {
                 assert_eq!(Header::read(&old).unwrap().0.id.octets(), first);
             }
         }
+    }
+
+    /// A remake with no journal to replace, which a crash left in `updates.jnl.new` after its row,
+    /// is finished by the next run, which answers that the work is done: the ledger reads it as a
+    /// remake of none, though no link names it.
+    #[test]
+    fn a_remake_of_none_left_in_its_new_file_is_finished() {
+        let (dir, manager, _live) = serving();
+        drop(manager);
+        let RemakeDecision::Remake(remake) = remake_lost(&dir, "remake-1", 2) else {
+            panic!("a zone with no anchor takes a remake");
+        };
+        assert_eq!((remake.from, remake.gone), (None, Gone::Nothing));
+        assert!(matches!(
+            remake_lost(&dir, "remake-2", 5),
+            RemakeDecision::Finished { .. }
+        ));
+        assert_eq!(remake_rows(&dir), 1);
     }
 
     /// A crash at step 2, a start and an update: the start stops the zone, the update finishes
