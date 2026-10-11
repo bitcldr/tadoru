@@ -1149,9 +1149,11 @@ impl ConfigManager {
             else {
                 return Ok(None);
             };
-            let pairs = self.known_pairs(zone, &journals, marks).map_err(|error| {
-                format!("the ledger cannot say where the journal ends: {error}")
-            })?;
+            let pairs = self
+                .known_pairs(zone, &chain, &journals, marks)
+                .map_err(|error| {
+                    format!("the ledger cannot say where the journal ends: {error}")
+                })?;
             let in_place = journals
                 .iter()
                 .any(|journal| journal.journal == chain.current() && journal.row.in_place);

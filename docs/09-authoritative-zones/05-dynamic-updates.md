@@ -984,8 +984,29 @@ What is built (`crates/zone/src/journal.rs`, `crates/config/src/journal.rs` and 
   an anchor or without one, once every check passed. So no append goes to a journal that the ledger
   records out of place. A journal that the ledger does not record at all is read as the file holds
   it, as before. A crash after any step is finished by the next update, with a start between them or
-  not. A torn `.new`, cut short before its row, moves aside the same way. The remake of a missing
-  journal that is not lost is the next task.
+  not. A torn `.new`, cut short before its row, moves aside the same way.
+- `remake_missing` makes a missing current journal again as a remake, before the row of the update,
+  so a remake that fails writes no row and answers SERVFAIL (ADR-079). The finish of a `.new` that
+  an earlier writer left comes first (`finish_journal`), so a remake that failed or stopped after
+  step 1 or 2 is finished or moved aside by the next update. The finish runs for every update of a
+  held zone, and a finish that fails answers SERVFAIL with no row. Then a check that writes nothing:
+  the zone is held, published, not stopped and settled; no `pending.jnl` is there, and no name that
+  is not a directory, a link to nothing included, stands in place of the directory of the zone or of
+  `zones/`; the ledger holds no row of the update; the zone has an anchor under the live revision,
+  and its current journal is missing, in place or marked or listed, and not lost by the lost rule
+  with the commands that wait at `received`. The pairs (`known_pairs`, which the start, `bound`, the
+  recovery and the marks of a generation read too) include the highest sequence of each journal of
+  the chain, a journal that the ledger places with no row of its own too. The remake has no frame,
+  base 0 and a checksum of zeros, and replaces the current journal by a link. It goes through the
+  steps of `made_journal`, and logs one line. Where a check fails, nothing is written, and the
+  update takes the path of today: `bound` refuses a missing current journal of a zone with an
+  anchor. The start serves the files of such a zone, marked or not, with the reason that the next
+  update makes the journal again. The waiting commands that the check reads are every command at
+  `received` with no revision, not only those that the recovery of this start kept, as ADR-079 says.
+  An update of this process whose last write of its state failed then keeps the remake of a journal
+  that the ledger records in place off until the next start, which is the safe side. A name that is
+  not a directory in place of the zone holds no `.new`, and the update is refused for its own
+  reason.
 - `record_replacement` records a journal that a cut or a remake makes, with its first revision and
   its link, in one transaction. `Replacement` says which: a cut of a journal at a point, or a remake
   of a journal or of none. The ledger refuses a link out of a journal that already has one, and a
@@ -1052,21 +1073,23 @@ What is built (`crates/zone/src/journal.rs`, `crates/config/src/journal.rs` and 
   replay starts at the floor. Where the ledger cannot be read, a missing file stops only a zone that
   the revision marks or lists, that a head names, or whose directory is there (ADR-080). Any other
   such zone serves its files and takes no update. A header cut short stays where it is and stops
-  the zone. A zone with no anchor keeps the rules of ADR-078, and a missing journal that the
-  revision marks keeps its stop until the applier's task.
+  the zone. A zone with no anchor keeps the rules of ADR-078. A missing journal of a zone with an
+  anchor that is not lost, marked or not, leaves the zone at its files, and the next update makes
+  the journal again (`remake_missing`).
 - `bound` reads the lost journal the same way, without the rule of a waiting command, because its
   own update waits. A lost journal refuses the update. With an anchor, a mark whose pair does not
   count is no reason for a refusal, and the zone served holds its journal where this process
   published it after its last append, or where the current journal holds no transaction past its
-  floor. So a remade or cut journal takes updates. A missing current journal that the ledger
-  records in place, or of a zone that the revision marks or lists, refuses updates until the task
-  of the applier makes it again, and the start names its zone at its files or keeps its stop, so
-  the health report and `bound` agree. A journal never in place took no append, so the next update
-  of a zone that is neither marked nor listed makes a first journal over it. A journal whose file is
-  there and whose row is not in place, of a zone with an anchor, is recorded in place just before
-  the append, once every check passed. The health report names a listed zone that has an anchor
-  only where the start stopped it or left it at its files, because such a zone takes updates.
-  Review found the start, `bound` and the next start reading a moved header three ways.
+  floor. So a remade or cut journal takes updates. A missing current journal that the ledger records
+  in place, or of a zone that the revision marks or lists, is made again before the row of the
+  update (`remake_missing`). `bound` refuses it only where the check of the remake refused or the
+  remake failed, and the start names its zone at its files. A journal never in place took no append,
+  so the next update of a zone that is neither marked nor listed makes a first journal over it. A
+  journal whose file is there and whose row is not in place, of a zone with an anchor, is recorded
+  in place just before the append, once every check passed. The health report names a listed zone
+  that has an anchor only where the start stopped it or left it at its files, because such a zone
+  takes updates. Review found the start, `bound` and the next start reading a moved header three
+  ways.
 - A property test runs `lost` over 3,000 random lines of cuts and remakes, marked on one of the
   journals or neither, with a file that is missing, cut short, the current journal at a random end,
   an older journal, or a journal of no line, and random pairs and `Known`. A model that reads the
@@ -1456,16 +1479,19 @@ ADR-070, and each file gets a note that names the ADR, in the same commit as thi
       not, a new journal that is not the current one, a write that fails, a journal that the ledger
       did not record in place, then a restart, then an update, and a torn create met by a
       generation, then a start, then an update. The design text of the create follows.
-- [ ] The applier makes a missing journal that is not lost again as a remake, and logs it. The
+- [x] The applier makes a missing journal that is not lost again as a remake, and logs it. The
       remake comes after a check that writes nothing, and before the row of the update. Where no
-      remake is made, `bound` refuses a missing current journal of a zone with an anchor. This ends
-      the interims of the reading task and of the marking task. Tests: a header cut short of a
-      journal in place and of one not in place, and a deleted journal of a checkpointed zone. Also
-      a stopped zone and an unsettled head that get no remake, a waiting command that blocks it,
-      and a remake that fails and writes no row. Also a retry of an activated update whose remake
-      fails. Also a refusal for a kept command and a remake that fails, which `zone_states` names
-      until the next update that passes the check. `manual/troubleshooting.md` names that entry.
+      remake is made, `bound` refuses a missing current journal of a zone with an anchor. The start
+      serves the files of a marked zone whose journal is missing and not lost, which ends the
+      interim of the reading task. Tests: a header cut short of a journal not in place, a marked
+      empty journal, a stopped zone and an unsettled head that get no remake, a waiting command
+      that blocks it, a remake that fails and writes no row, and a retry of an activated update.
       The design text of `submit_update` and of `bound` follows.
+- [ ] `zone_states` names a zone whose remake the check refused for a kept command, or whose
+      remake failed, until the next update that passes the check, or the next start.
+      `manual/troubleshooting.md` names that entry. Tests: a refusal for a kept command and a
+      remake that fails, each named and then cleared. A deleted journal of a checkpointed zone
+      waits for the checkpoint task.
 - [ ] `tadoru zone journal remake <zone-id>` (ADR-079), run with the server stopped, on a zone with
       no anchor or stopped for its journal. It takes the order of ADR-079. It refuses while
       `pending.jnl` exists or a staged command waits. Tests: a crash after each step, a remake of a
