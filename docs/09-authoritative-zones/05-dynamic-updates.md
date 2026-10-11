@@ -1072,6 +1072,11 @@ What is built (`crates/zone/src/journal.rs`, `crates/config/src/journal.rs` and 
   the remake and is refused for the stop, and the next start serves the zone. The next run of the
   command is then refused, because the start does not stop the zone. Nothing answered is lost either
   way.
+- `tadoru zone journal remake <zone-id>` (`cli::remake_journal`) claims the state root, runs
+  `decide_remake`, prints each waiting command and what the remake drops, and runs `make_remake`.
+  Where the decision finds a remake that an earlier run left, it says so and makes no other. The
+  identifier of its row is new for each run, from the time to the nanosecond, and its origin is
+  `Api` with the name of the user, as the other commands of the command line record.
 - `replay_one` gives a `Stop`: `Journal` for a journal that is lost, does not read, does not hold
   its marks or does not replay, and `Failed` where a read of the ledger, or a write of the reading
   such as the cut of a torn append or a move aside, failed, so nothing says whether the journal is
@@ -1608,9 +1613,11 @@ ADR-070, and each file gets a note that names the ADR, in the same commit as thi
       terminal shows the refusal. Tests: a crash after each step, then the remake again or a start
       and then the remake, with one row, a remake of a listed zone that then takes updates past a
       generation, and a restart after the remake that keeps an update.
-- [ ] `tadoru zone journal remake <zone-id>` runs the remake with the server stopped, and prints
+- [x] `tadoru zone journal remake <zone-id>` runs the remake with the server stopped, and prints
       what it names. Its row has a new identifier for each run, and the origin `Api` with the name
       of the user. `manual/cli.md`, `manual/troubleshooting.md` and the storage layout follow.
+      Tests: a remake with one audit row, a second run refused, a zone that is not held, and a
+      root that another process holds.
 - [ ] The quiet checkpoint of a zone without an update policy, scheduled again at the start.
 - [x] The journal format in `zone`: the header with the random journal id, and each transaction
       with its length check and its checksum, written and read as bytes, with the fuzz target
