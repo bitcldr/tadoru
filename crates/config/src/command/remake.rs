@@ -51,6 +51,10 @@ pub enum RemakeError {
     /// What an earlier writer left could not be finished.
     #[error("{0}")]
     Unfinished(String),
+    /// A read of the ledger, or a write of the reading of the start such as the cut of a torn
+    /// append, failed inside that reading, so nothing says whether the journal is whole.
+    #[error("{0}")]
+    Unreadable(String),
     /// A read or a write of the ledger or of the configuration failed.
     #[error(transparent)]
     Failed(#[from] CommandError),
@@ -79,6 +83,9 @@ impl ConfigManager {
     /// stop for a check of the set is no stop for the journal. With an anchor the remake replaces the current journal. A
     /// zone with no anchor is refused until the next task gives its link. A journal that the
     /// ledger records with no zone is refused where the file holds it under another zone.
+    ///
+    /// A read of the ledger, or a write of the reading, that fails inside that reading is no stop
+    /// for the journal, and answers [`RemakeError::Unreadable`].
     ///
     /// It writes no transaction, runs no recovery and decides no waiting command. The reading of
     /// the start writes what the start writes: it cuts a torn append, and moves a header cut short
@@ -199,7 +206,11 @@ impl ConfigManager {
                 "zone {id} has no anchor, and the remake of such a zone is the next task"
             ));
         };
-        if let Ok(one) = self.replay_one(&zones_dir, &served, marks, listed, revision) {
+        let reading = self.replay_one(&zones_dir, &served, marks, listed, revision);
+        if let Err(super::updates::Stop::Failed(reason)) = reading {
+            return Err(RemakeError::Unreadable(reason));
+        }
+        if let Ok(one) = reading {
             let reason = one.at_files.map_or_else(String::new, |reason| {
                 format!(". The start serves its files: {reason}")
             });
