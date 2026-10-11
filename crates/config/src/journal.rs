@@ -48,9 +48,11 @@ pub enum Lineage<'a> {
     },
     /// The files of another generation, put back by a rollback or a restore. The marks of the
     /// running generation, `parent`, say nothing about them, and its lists still name the zones
-    /// it knew.
+    /// it knew. `chain_of` is that of `Lineage::Follow`, for a zone whose journal is lost under
+    /// the parent.
     PutBack {
         parent: &'a crate::generation::ConfigGeneration,
+        chain_of: &'a ChainOf<'a>,
     },
 }
 
@@ -70,6 +72,91 @@ pub struct ChainReading {
     pub chain: chain::Chain,
     pub pairs: Vec<([u8; 16], u64)>,
     pub known: lost::Known,
+}
+
+/// The file of a zone as the chain reads it: the journal it holds, whole up to a short last frame,
+/// of this zone and with no damage, or whether it is missing or its header is cut short.
+struct ChainFile {
+    reading: Option<Reading>,
+    missing: bool,
+    short: bool,
+}
+
+impl ChainFile {
+    fn read(zone: &ZoneId, path: &Path) -> Self {
+        let read = std::fs::read(path);
+        // A link to nothing in place of the journal, of the directory of the zone or of `zones/`
+        // makes a file that does not read, not a missing one (ADR-079): the target can come back
+        // with the journal.
+        let dangling = |at: Option<&Path>| {
+            at.is_some_and(|at| {
+                std::fs::symlink_metadata(at).is_ok() && std::fs::metadata(at).is_err()
+            })
+        };
+        let directory = path.parent();
+        let missing = matches!(&read, Err(error) if error.kind() == std::io::ErrorKind::NotFound)
+            && !dangling(Some(path))
+            && !dangling(directory)
+            && !dangling(directory.and_then(Path::parent));
+        let bytes = read.ok();
+        let reading = bytes
+            .as_deref()
+            .and_then(|bytes| zone::journal::read(bytes).ok())
+            .filter(|reading| reading.header.zone == *zone)
+            .filter(|reading| !matches!(reading.end, End::Damaged { .. }));
+        let short = bytes
+            .as_deref()
+            .is_some_and(|bytes| matches!(Header::read(bytes), Err(HeaderError::Short)));
+        Self {
+            reading,
+            missing,
+            short,
+        }
+    }
+
+    /// The reading of the lost rule, or `None` for a file that does not read.
+    fn file(&self) -> Option<lost::FileReading<'_>> {
+        match (&self.reading, self.missing, self.short) {
+            (Some(reading), _, _) => Some(lost::FileReading::Holds {
+                header: &reading.header,
+                end: reading
+                    .transactions
+                    .last()
+                    .map_or(reading.header.base, |(transaction, _)| transaction.sequence),
+            }),
+            (None, true, _) => Some(lost::FileReading::Missing),
+            (None, false, true) => Some(lost::FileReading::HeaderCutShort),
+            (None, false, false) => None,
+        }
+    }
+}
+
+/// Why the current journal of zone `zone`, at `path`, is lost under the parent, for a rollback
+/// that lists such a zone (ADR-079). A ledger that cannot answer over a missing journal of a zone
+/// whose directory is there counts as lost. `None` where it is not lost, where the zone has no
+/// anchor, and where the ledger cannot answer otherwise, which the rollback reads as the rules
+/// of today.
+fn lost_under(zone: &ZoneId, path: &Path, chain_of: &ChainOf<'_>) -> Option<String> {
+    let file = ChainFile::read(zone, path);
+    let header = file.reading.as_ref().map(|reading| &reading.header);
+    let found = match chain_of(zone, None, false, header) {
+        Ok(found) => found?,
+        // A missing journal of a zone whose directory is there can be one that the ledger knows
+        // in place, so it counts as lost, as for a generation that follows the parent (ADR-080).
+        Err(why)
+            if file.missing
+                && path
+                    .parent()
+                    .is_some_and(|at| std::fs::symlink_metadata(at).is_ok()) =>
+        {
+            return Some(format!(
+                "the ledger cannot say whether the journal is lost: {why}"
+            ));
+        }
+        Err(_) => return None,
+    };
+    let reason = lost::lost(&found.chain, file.file()?, found.pairs, found.known)?;
+    Some(reason.to_string())
 }
 
 /// What the chain decides for a zone that the parent holds and does not mark (ADR-079).
@@ -99,26 +186,10 @@ fn unmarked_by_chain(
     chain_of: &ChainOf<'_>,
 ) -> Option<ByChain> {
     use crate::generation::ZoneMarks;
-    let read = std::fs::read(path);
-    // A link to nothing in place of `zones/` or of the directory of the zone makes a file that
-    // does not read, not a missing one (ADR-079): the directory can come back with the journal.
-    let dangling = |at: Option<&Path>| {
-        at.is_some_and(|at| std::fs::symlink_metadata(at).is_ok() && std::fs::metadata(at).is_err())
-    };
+    let chain_file = ChainFile::read(zone, path);
+    let reading = &chain_file.reading;
+    let missing = chain_file.missing;
     let directory = path.parent();
-    let missing = matches!(&read, Err(error) if error.kind() == std::io::ErrorKind::NotFound)
-        && !dangling(Some(path))
-        && !dangling(directory)
-        && !dangling(directory.and_then(Path::parent));
-    let bytes = read.ok();
-    let reading = bytes
-        .as_deref()
-        .and_then(|bytes| zone::journal::read(bytes).ok())
-        .filter(|reading| reading.header.zone == *zone)
-        .filter(|reading| !matches!(reading.end, End::Damaged { .. }));
-    let short = bytes
-        .as_deref()
-        .is_some_and(|bytes| matches!(Header::read(bytes), Err(HeaderError::Short)));
     let found = match chain_of(
         zone,
         None,
@@ -168,17 +239,8 @@ fn unmarked_by_chain(
             false => ByChain::List,
         })
     };
-    let file = match (&reading, missing, short) {
-        (Some(reading), _, _) => lost::FileReading::Holds {
-            header: &reading.header,
-            end: reading
-                .transactions
-                .last()
-                .map_or(reading.header.base, |(transaction, _)| transaction.sequence),
-        },
-        (None, true, _) => lost::FileReading::Missing,
-        (None, false, true) => lost::FileReading::HeaderCutShort,
-        (None, false, false) => return keep_anchor("the journal does not read"),
+    let Some(file) = chain_file.file() else {
+        return keep_anchor("the journal does not read");
     };
     if let Some(reason) = lost::lost(chain, file, found.pairs.iter().copied(), found.known) {
         return keep_anchor(&format!("the journal is lost: {reason}"));
@@ -289,8 +351,10 @@ fn moved_base(
 /// ADR-070), and the zones whose journal it cannot mark (ADR-074).
 ///
 /// Where a rollback or a restore puts back other files, each zone that the parent marked or listed
-/// is unmarked, whatever its journal holds. The rollback and restore tasks replace this with marks
-/// of their own. Otherwise a journal that reads whole and belongs to its zone is marked this way:
+/// is unmarked, whatever its journal holds, and so is each zone whose current journal under the
+/// parent is lost (ADR-079, `lost_under`). A journal with history is never marked, and an empty
+/// one is marked at its base. Otherwise a journal that reads whole and belongs to its zone is
+/// marked this way:
 ///
 /// - Where the parent does not hold the zone, the journal is unmarked, empty or not. No journal is
 ///   made for a zone that does not exist, so the journal is left from a state that the parent knows
@@ -322,8 +386,9 @@ fn moved_base(
 ///   one whose first revision is past the parent's, which no ordinary path makes.
 /// - Any other journal with history is unmarked: under files put back, and for a zone whose
 ///   records or apex changed.
-/// - Where the parent holds the zone and does not mark it, and the zone has an anchor under the
-///   parent, its chain decides before the rules above (ADR-079, `unmarked_by_chain`). A journal
+/// - Where the files follow the parent, the parent holds the zone and does not mark it, and the
+///   zone has an anchor under the parent, its chain decides before the rules above (ADR-079,
+///   `unmarked_by_chain`). A journal
 ///   that is lost or does not read keeps the anchor as base and head where the records and the
 ///   apex match the parent's, and lists the zone otherwise. A missing journal that is not lost
 ///   records nothing, and a listed zone stays listed. Any other journal takes the first marking
@@ -346,7 +411,7 @@ pub fn marks(
         let path = zones_dir.join(zone.as_str()).join(FILE);
         let parent = match &lineage {
             Lineage::Unknown => None,
-            Lineage::Follow { parent, .. } | Lineage::PutBack { parent } => Some(*parent),
+            Lineage::Follow { parent, .. } | Lineage::PutBack { parent, .. } => Some(*parent),
         };
         let parent_marks = parent.and_then(|parent| {
             parent
@@ -371,6 +436,20 @@ pub fn marks(
             .join(crate::zones::META);
         let held =
             parent.is_some_and(|parent| parent.manifest.iter().any(|entry| entry.path == meta));
+        // A rollback also lists a zone whose current journal under the parent is lost (ADR-079):
+        // its files are put back, and its journal holds updates that they can lack.
+        if let Lineage::PutBack { chain_of, .. } = &lineage
+            && held
+            && let Some(why) = lost_under(zone, &path, chain_of)
+        {
+            tracing::warn!(
+                path = %path.display(),
+                why,
+                "the new generation puts back other files, and the journal of this zone is lost"
+            );
+            out.unmarked.push(zone.as_str().to_string());
+            continue;
+        }
         // A zone that the parent holds and does not mark, with an anchor under the parent, is
         // marked by its chain (ADR-079). With no anchor it keeps the rules below.
         if let Lineage::Follow {
@@ -1360,7 +1439,10 @@ mod tests {
             marks(
                 &zones,
                 one,
-                Lineage::PutBack { parent: generation },
+                Lineage::PutBack {
+                    parent: generation,
+                    chain_of: &chain_of,
+                },
                 &ledger,
             )
         };

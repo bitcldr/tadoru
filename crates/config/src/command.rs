@@ -1114,10 +1114,10 @@ impl ConfigManager {
             before == after && matches!((parent_apex, apex), (Some(old), Some(new)) if old == new)
         };
         // A rollback and a restore put back the files of another generation, so neither lets a
-        // journal with history be marked, and the parent's lists still hold. The rollback task
-        // marks its own (`09-authoritative-zones/05-dynamic-updates.md`), and the restore task
-        // replaces the journals. Review found both taking the marks of the files, and then both
-        // dropping the parent's lists.
+        // journal with history be marked, the parent's lists still hold, and a zone whose journal
+        // is lost under the parent is listed too (ADR-079). A restore submits `Payload::Adopt`
+        // over the generation it put back. Review found both taking the marks of the files, and
+        // then both dropping the parent's lists.
         let put_back = matches!(command.payload, Payload::Rollback { .. } | Payload::Adopt);
         // A first revision that cannot be read is not known, so the journal is not marked.
         let first_revision = |journal: [u8; 16]| {
@@ -1168,7 +1168,10 @@ impl ConfigManager {
             // No generation runs, or its record cannot be read. The second reaches here only
             // through a rollback, because the check of the base refuses every other command first.
             None => crate::journal::Lineage::Unknown,
-            Some(parent) if put_back => crate::journal::Lineage::PutBack { parent },
+            Some(parent) if put_back => crate::journal::Lineage::PutBack {
+                parent,
+                chain_of: &chain_of,
+            },
             Some(parent) => crate::journal::Lineage::Follow {
                 parent,
                 unchanged: &unchanged,

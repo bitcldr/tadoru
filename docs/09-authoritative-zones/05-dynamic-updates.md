@@ -646,21 +646,24 @@ What is built (`crates/zone/src/journal.rs`, `crates/config/src/journal.rs` and 
   `unmarked` the zones whose journal it cannot mark (ADR-074). The command applier reads both with
   `config::journal::marks` when it makes a generation, with the running generation as the parent. A
   rollback and a restore put back the files of another generation, so their generation lists each
-  zone that the parent marked or listed, and takes no first marking. A journal of a zone that the
-  parent does not hold is listed, empty or not, because no journal is made for a zone that does not
-  exist. This covers a zone made again over a kept journal, a generation made where no generation is
-  running, and a rollback whose running record cannot be read. Otherwise, where the parent marked
-  the journal, the marks move along the chain under the parent's base mark (ADR-079). The base moves
-  to the floor of the current journal, and the head to its last whole frame. The file must hold the
-  current journal, which is not lost, and hold the floor and each mark of the parent whose pair
-  counts, each with its checksum. So a cut below the head mark moves the head to the cut, and the
-  base stays the floor, a mark in the journal that was cut. A remake moves the base to its header
-  base. A journal that is lost or disagrees keeps the parent's marks, and so does a ledger that
-  cannot give the chain or the pairs (`ChainReading`, which the command applier builds as the start
-  does). A zone that the parent listed stays listed until its journal binds to the files again. A
-  checkpoint, a thaw or a remake under the revision that lists it binds it (ADR-079). So does a
-  rollback or a restore that records its own marks. A journal that holds no transaction past the
-  base of its header gets that base as base and head, because it replays nothing, where nothing
+  zone that the parent marked or listed, and each zone whose current journal under the parent is
+  lost (ADR-079, `lost_under`), and takes no first marking. A ledger that cannot answer over a
+  missing journal of a zone whose directory is there counts as lost. A restore submits
+  `Payload::Adopt` over the generation that it put back, so it reads the same way. A journal of a
+  zone that the parent does not hold is listed, empty or not, because no journal is made for a zone
+  that does not exist. This covers a zone made again over a kept journal, a generation made where no
+  generation is running, and a rollback whose running record cannot be read. Otherwise, where the
+  parent marked the journal, the marks move along the chain under the parent's base mark (ADR-079).
+  The base moves to the floor of the current journal, and the head to its last whole frame. The file
+  must hold the current journal, which is not lost, and hold the floor and each mark of the parent
+  whose pair counts, each with its checksum. So a cut below the head mark moves the head to the cut,
+  and the base stays the floor, a mark in the journal that was cut. A remake moves the base to its
+  header base. A journal that is lost or disagrees keeps the parent's marks, and so does a ledger
+  that cannot give the chain or the pairs (`ChainReading`, which the command applier builds as the
+  start does). A zone that the parent listed stays listed until its journal binds to the files
+  again. A checkpoint, a thaw or a remake under the revision that lists it binds it (ADR-079). So
+  does a rollback or a restore that records its own marks. A journal that holds no transaction past
+  the base of its header gets that base as base and head, because it replays nothing, where nothing
   knows a sequence of its id past that base: the ledger's highest sequence, or the place in a head
   of this process, which can be the only witness where the outcome of an update was not written
   (ADR-077). An append that failed is no witness of its own, because `Journal::append` cuts the file
@@ -1434,7 +1437,7 @@ ADR-070, and each file gets a note that names the ADR, in the same commit as thi
       lost unmarked zone, a remake of a listed zone with its file edited or missing, a journal of
       an anchored zone that does not read or is missing, a lost remake that keeps the anchor, and a
       ledger that cannot answer over a missing journal.
-- [ ] A rollback and a restore keep no anchor (ADR-079). Their generation lists each zone that the
+- [x] A rollback and a restore keep no anchor (ADR-079). Their generation lists each zone that the
       parent marked or listed, and each zone whose current journal under the parent is lost. It
       takes no first marking of a journal with history, and marks an empty journal at its base.
       Tests: a rollback and a restore over a lost journal. `manual/backup.md` says what a restore

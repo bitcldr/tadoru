@@ -120,6 +120,15 @@ behind.
 After it writes, the restored configuration becomes a revision of its own, which is also
 what writes your config root.
 
+A zone that took dynamic updates keeps them in its journal, and the archive carries no journal.
+So the revision of a restore cannot say which updates the restored files hold. It lists such a
+zone where the archive's revision marked or listed it. It also lists a zone whose journal ends
+short of what the restored `control.sqlite` knows, or is gone, as on a new machine. A listed
+zone serves the records of the restored files and takes no update. Every update in its journal
+that the restored files do not hold is gone from it. A rollback reads a zone with updates the same
+way. [A zone that answers SERVFAIL, or takes no update](troubleshooting.md#a-zone-that-answers-servfail-or-takes-no-update)
+says what each state of a zone means.
+
 Without the passphrase it restores everything else, leaves the sealed secrets alone on
 disk, and says how many stayed in the archive.
 
