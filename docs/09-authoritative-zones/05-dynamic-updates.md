@@ -902,8 +902,13 @@ What is built (`crates/zone/src/journal.rs`, `crates/config/src/journal.rs` and 
   says. The first source that names a zone gives its reason. A zone is stopped where the snapshot it
   answers with holds it stopped. A zone is at its files where the revision lists it as unmarked and
   it has no anchor, or where the replay left it so. The replay leaves a missing journal in place so.
-  A zone is at its files too where it holds a head of an earlier revision than the one served,
-  from an update or from the replay. A zone is unsettled where an append or its publish did not
+  So does an update whose check of a remake reads the missing journal as lost, or whose remake
+  fails, each with its own reason, until the next update that passes the check, an update that
+  `bound` accepts, or the next start. ADR-079 names the first and the last. An update that `bound`
+  accepts ends it too, because the zone then takes updates. A finish of a `.new` that fails names
+  it too. A zone is at
+  its files too where it holds a head of an earlier revision than the one served, from an update
+  or from the replay. A zone is unsettled where an append or its publish did not
   finish. It stays unsettled after a later generation, because the head of an append that did not
   finish holds no revision, and the zone takes no update in the process either way. A zone that
   `bound` accepts leaves what the replay decided, and a later task that binds a journal to its files
@@ -1083,7 +1088,8 @@ What is built (`crates/zone/src/journal.rs`, `crates/config/src/journal.rs` and 
   floor. So a remade or cut journal takes updates. A missing current journal that the ledger records
   in place, or of a zone that the revision marks or lists, is made again before the row of the
   update (`remake_missing`). `bound` refuses it only where the check of the remake refused or the
-  remake failed, and the start names its zone at its files. A journal never in place took no append,
+  remake failed. The start names its zone at its files, and the refusal or the failure names it
+  with its own reason. A journal never in place took no append,
   so the next update of a zone that is neither marked nor listed makes a first journal over it. A
   journal whose file is there and whose row is not in place, of a zone with an anchor, is recorded
   in place just before the append, once every check passed. The health report names a listed zone
@@ -1487,11 +1493,11 @@ ADR-070, and each file gets a note that names the ADR, in the same commit as thi
       empty journal, a stopped zone and an unsettled head that get no remake, a waiting command
       that blocks it, a remake that fails and writes no row, and a retry of an activated update.
       The design text of `submit_update` and of `bound` follows.
-- [ ] `zone_states` names a zone whose remake the check refused for a kept command, or whose
-      remake failed, until the next update that passes the check, or the next start.
-      `manual/troubleshooting.md` names that entry. Tests: a refusal for a kept command and a
-      remake that fails, each named and then cleared. A deleted journal of a checkpointed zone
-      waits for the checkpoint task.
+- [x] `zone_states` names a zone whose remake the check refused for a kept command, or whose
+      remake failed, until the next update that passes the check, an update that `bound` accepts,
+      or the next start. `manual/troubleshooting.md` names that entry. Tests: a refusal for a kept
+      command and a remake that fails, each named and then cleared. A deleted journal of a
+      checkpointed zone waits for the checkpoint task.
 - [ ] `tadoru zone journal remake <zone-id>` (ADR-079), run with the server stopped, on a zone with
       no anchor or stopped for its journal. It takes the order of ADR-079. It refuses while
       `pending.jnl` exists or a staged command waits. Tests: a crash after each step, a remake of a
@@ -1584,7 +1590,8 @@ ADR-070, and each file gets a note that names the ADR, in the same commit as thi
 - [ ] The checkpoint through `Document::apply`, with its two triggers. A checkpoint moves the base
       of the zone to its head, and `journal::marks` then gives the current journal its floor as the
       base. It clears the zone's entry in `unmarked`. A test holds the lost reading of a remade
-      journal past a real checkpoint.
+      journal past a real checkpoint, and a test of the next update that makes the deleted journal
+      of a checkpointed zone again.
 - [ ] The rollback: the six rows of the table, the base transaction, the generation as the commit,
       the transaction appended at the start where it is missing, and the refusal where the journal
       no longer reaches. The current journal must hold the marks of the generation (ADR-079).

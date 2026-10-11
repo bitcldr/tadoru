@@ -258,7 +258,7 @@ and the `zones` list of the health route names each zone with the reason.
 | State       | The zone answers           | Why                                                                                   |
 | ----------- | -------------------------- | ------------------------------------------------------------------------------------- |
 | `stopped`   | SERVFAIL                   | For example, the journal is lost, is damaged, does not read, ends short of what the server recorded, or holds an update that does not apply to the files. Or the updates break a rule with the rest of the configuration, such as a `[[forward]]` under a delegation that an update removed |
-| `at_files`  | From its files             | Nothing says which updates of the journal the files hold, for example after a rollback or an edit of the records. Or a change of the configuration served the files after an update. Or the journal is missing, the files hold every update that the server knows, and the next update makes the journal again. Or `control.sqlite` cannot be read, so nothing says whether the zone had a journal |
+| `at_files`  | From its files             | Nothing says which updates of the journal the files hold, for example after a rollback or an edit of the records. Or a change of the configuration served the files after an update. Or the journal is missing, the files hold every update that the server knows, and the next update makes the journal again. Or an update could not make the missing journal again. Or `control.sqlite` cannot be read, so nothing says whether the zone had a journal |
 | `unsettled` | With or without the update | An update did not finish: its write to the journal, or the change of the answers after it. The answers can hold that update or not, and come from the files after a later change of the configuration |
 
 No state takes a dynamic update, with one exception. Where the journal of a zone at its files is
@@ -299,6 +299,27 @@ is in place`. A header cut short of a journal that the server never finished mak
 `updates.jnl.torn`, or the first free name of `updates.jnl.torn.2` and on. A zone that the running
 configuration neither marks nor lists then takes updates again. A zone that it marks or lists serves
 its files, and the next update makes its journal again.
+
+### A journal that an update cannot make again
+
+Where the journal of a zone is missing, the next update makes the journal again before the server
+applies the update. First the server reads `control.sqlite` to learn whether the files hold every
+update that it knows. If they can lack one, or the server cannot make the journal, it answers the
+update with SERVFAIL. The zone stays `at_files` with one of these reasons:
+
+- `the journal is lost, and no update makes it again while this holds: R`. R is a reason of a lost
+  journal above. For example, the server could not record the outcome of an update of this run that
+  names the zone, and that update can be in the missing file. Or the file was deleted after an
+  update of this run. The zone answers what it served before, which can hold updates that its files
+  lack, and the next start stops it as lost.
+- `the remake of the missing journal did not finish: E`. The server could not write the new journal
+  or record it in `control.sqlite`, and E says why. The log names the zone too.
+- `a journal that an earlier writer left cannot be finished: E`. The server could not read or move
+  `updates.jnl.new`, the journal that a remake left, and E says why.
+
+The reason stays until an update makes the journal, an update finds the journal in place, or the
+server starts again. For the first reason, follow the steps for a lost journal above. For the
+others, fix what E names, for example a full disk, and send the update again.
 
 ## An `$INCLUDE` that is refused
 
