@@ -768,6 +768,58 @@ impl ControlStore {
         first_revision: u64,
         replacement: Replacement,
     ) -> Result<(), StoreError> {
+        self.replace(
+            None,
+            journal,
+            zone,
+            base,
+            base_checksum,
+            first_revision,
+            replacement,
+        )
+    }
+
+    /// Record a journal that a journal command makes, as [`ControlStore::record_replacement`]
+    /// does, with the audit row of `command` in the same transaction (ADR-079), so only the run
+    /// that records the journal writes it. The row is `activated`, so it waits for nothing, and it
+    /// names `zone`, as the row of an update does. An identifier that the ledger holds already, and
+    /// the origin of a dynamic update, which the audit leaves out and the prune of old rows takes,
+    /// are refused with nothing written.
+    #[allow(clippy::too_many_arguments)]
+    pub fn record_journal_command(
+        &self,
+        command: &JournalCommand<'_>,
+        journal: [u8; 16],
+        zone: &str,
+        base: u64,
+        base_checksum: [u8; 32],
+        first_revision: u64,
+        replacement: Replacement,
+    ) -> Result<(), StoreError> {
+        self.replace(
+            Some(command),
+            journal,
+            zone,
+            base,
+            base_checksum,
+            first_revision,
+            replacement,
+        )
+    }
+
+    /// The transaction of [`ControlStore::record_replacement`], with the audit row of `command`
+    /// where there is one.
+    #[allow(clippy::too_many_arguments)]
+    fn replace(
+        &self,
+        command: Option<&JournalCommand<'_>>,
+        journal: [u8; 16],
+        zone: &str,
+        base: u64,
+        base_checksum: [u8; 32],
+        first_revision: u64,
+        replacement: Replacement,
+    ) -> Result<(), StoreError> {
         let revision = first_revision_row(first_revision)?;
         let (remake, link) = match replacement {
             Replacement::Cut { from, at } => {
@@ -796,10 +848,23 @@ impl ControlStore {
                 hex(&from)
             )));
         }
+        if let Some(ChangeOrigin::DynamicUpdate { .. }) = command.map(|command| command.origin) {
+            return Err(StoreError::refused(
+                &"a journal command is no dynamic update, and the audit leaves those out",
+            ));
+        }
         let mut connection = self.lock();
         let transaction = connection
             .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)
             .map_err(|error| StoreError::failed("beginning a transaction", &error))?;
+        if let Some(command) = command
+            && read_one(&transaction, command.id)?.is_some()
+        {
+            return Err(StoreError::refused(&format!(
+                "command {} is recorded already",
+                command.id.as_str()
+            )));
+        }
         insert_journal(&transaction, journal, zone, base, base_checksum, remake)?;
         insert_first_revision(&transaction, journal, revision)?;
         if let Some((from, point)) = link {
@@ -857,6 +922,32 @@ impl ControlStore {
                     params![journal.as_slice(), remake, from.as_slice(), point],
                 )
                 .map_err(|error| StoreError::failed("recording a link", &error))?;
+        }
+        if let Some(command) = command {
+            transaction
+                .execute(
+                    "INSERT INTO commands
+                       (id, origin, actor, summary, state, received_at, finished_at)
+                     VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?6)",
+                    params![
+                        command.id.as_str(),
+                        command.origin.label(),
+                        command
+                            .origin
+                            .actor()
+                            .map(|actor| truncated(actor, MAX_TEXT)),
+                        truncated(command.summary, MAX_TEXT),
+                        CommandState::Activated.label(),
+                        command.now,
+                    ],
+                )
+                .map_err(|error| StoreError::failed("recording a command", &error))?;
+            transaction
+                .execute(
+                    "INSERT INTO command_zones (command, zone) VALUES (?1, ?2)",
+                    params![command.id.as_str(), zone],
+                )
+                .map_err(|error| StoreError::failed("recording the zones of a command", &error))?;
         }
         transaction
             .commit()
@@ -1342,6 +1433,21 @@ pub enum Outcome<T = u64> {
     /// This identifier was already used. Nothing was written, and here is what
     /// happened the first time.
     AlreadyRecorded(Recorded),
+}
+
+/// The audit row of a journal command, such as `tadoru zone journal remake`, which the ledger
+/// writes in the transaction that records its journal (ADR-079).
+#[derive(Debug, Clone, Copy)]
+pub struct JournalCommand<'a> {
+    /// The identifier of the command, new for each run.
+    pub id: &'a CommandId,
+    /// Who ran it. A command run at the terminal records `ChangeOrigin::Api` with the name of the
+    /// user, as the other commands of the command line do. A dynamic update is refused.
+    pub origin: &'a ChangeOrigin,
+    /// What it did, as the audit log shows it.
+    pub summary: &'a str,
+    /// When it ran, in seconds since 1970. The row is received and finished then.
+    pub now: i64,
 }
 
 fn read_one(connection: &Connection, id: &CommandId) -> Result<Option<Recorded>, StoreError> {
@@ -2658,6 +2764,86 @@ mod tests {
         drop(connection);
         let store = ControlStore::open(dir.path()).unwrap();
         (dir, store)
+    }
+
+    /// A journal command records its audit row in the transaction of its journal and link
+    /// (ADR-079): `activated`, so it waits for nothing, finished when it ran, naming the zone, and
+    /// in the audit. A link that the ledger refuses writes no row and no journal. An identifier
+    /// recorded already, and the origin of a dynamic update, are refused with nothing written.
+    #[test]
+    fn a_journal_command_records_its_row_with_its_journal() {
+        let (_dir, store) = store();
+        store
+            .record_journal([1; 16], "a-test", 0, [0; 32], 1)
+            .unwrap();
+        let origin = api();
+        let command = |name| JournalCommand {
+            id: name,
+            origin: &origin,
+            summary: "zone journal remake a-test",
+            now: 400,
+        };
+        let remake = Replacement::Remake {
+            from: Some([1; 16]),
+        };
+        let first = id("remake-1");
+        store
+            .record_journal_command(&command(&first), [2; 16], "a-test", 0, [0; 32], 1, remake)
+            .unwrap();
+        let row = store.get(&first).unwrap().unwrap();
+        assert_eq!(row.state, CommandState::Activated);
+        assert_eq!(row.revision, None);
+        assert_eq!((row.received_at, row.finished_at), (400, Some(400)));
+        assert_eq!(row.summary, "zone journal remake a-test");
+        assert_eq!(row.origin, api());
+        assert_eq!(store.zones_of(&first).unwrap(), vec!["a-test".to_string()]);
+        let audit = store.audit(0, 10).unwrap();
+        assert!(audit.iter().any(|row| row.id == first), "{audit:?}");
+        assert_eq!(store.successor([1; 16]).unwrap(), Some([2; 16]));
+        assert!(store.unfinished().unwrap().is_empty());
+
+        // A second link out of journal 1 is refused, and its row goes with it.
+        let refused = id("remake-2");
+        store
+            .record_journal_command(&command(&refused), [3; 16], "a-test", 0, [0; 32], 1, remake)
+            .expect_err("journal 1 is replaced already");
+        assert!(store.get(&refused).unwrap().is_none());
+        assert!(store.journal([3; 16]).unwrap().is_none());
+
+        // The identifier of the first run is refused, with no journal written.
+        let again = Replacement::Remake {
+            from: Some([2; 16]),
+        };
+        let error = store
+            .record_journal_command(&command(&first), [4; 16], "a-test", 0, [0; 32], 1, again)
+            .expect_err("the identifier is recorded already");
+        assert!(error.to_string().contains("recorded already"), "{error}");
+        assert!(store.journal([4; 16]).unwrap().is_none());
+        assert_eq!(store.successor([2; 16]).unwrap(), None);
+
+        let update = ChangeOrigin::DynamicUpdate {
+            zone: "a-test".into(),
+        };
+        let hidden = id("remake-3");
+        let error = store
+            .record_journal_command(
+                &JournalCommand {
+                    id: &hidden,
+                    origin: &update,
+                    summary: "zone journal remake a-test",
+                    now: 400,
+                },
+                [5; 16],
+                "a-test",
+                0,
+                [0; 32],
+                1,
+                again,
+            )
+            .expect_err("a journal command is no dynamic update");
+        assert!(error.to_string().contains("no dynamic update"), "{error}");
+        assert!(store.get(&hidden).unwrap().is_none());
+        assert!(store.journal([5; 16]).unwrap().is_none());
     }
 
     /// A cut, a remake of the cut, and a remake with no journal to replace record their journals

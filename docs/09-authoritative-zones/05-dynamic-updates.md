@@ -1018,7 +1018,12 @@ What is built (`crates/zone/src/journal.rs`, `crates/config/src/journal.rs` and 
   link into a journal that it recorded before. It refuses a link between two zones, and a link of a
   journal to itself or to the id of zeros. It refuses a remake with a base or a checksum. A cut must
   keep the header base and checksum of a journal that the ledger holds, and its point is not below
-  its base. A new journal with the id of zeros is refused.
+  its base. A new journal with the id of zeros is refused. `record_journal_command` does the same
+  for a journal command, with its audit row in that transaction: `activated`, so it waits for
+  nothing, received and finished when it ran, and naming the zone. An identifier that the ledger
+  holds is refused, and a refused link writes no row. The origin is that of the other commands of
+  the command line, `Api` with the name of the user, so the audit shows the row and the prune of old
+  rows, which takes the rows of updates, keeps it. A dynamic update as origin is refused.
 - A row before migration 5 takes the zone of the journal that replaces it. The writer reads the zone
   of such a journal from the header of its file first, and refuses a link where that zone differs,
   because only the writer can read the file. A journal that the ledger never recorded gets no row.
@@ -1498,14 +1503,32 @@ ADR-070, and each file gets a note that names the ADR, in the same commit as thi
       or the next start. `manual/troubleshooting.md` names that entry. Tests: a refusal for a kept
       command and a remake that fails, each named and then cleared. A deleted journal of a
       checkpointed zone waits for the checkpoint task.
-- [ ] `tadoru zone journal remake <zone-id>` (ADR-079), run with the server stopped, on a zone with
-      no anchor or stopped for its journal. It takes the order of ADR-079. It refuses while
-      `pending.jnl` exists or a staged command waits. Tests: a crash after each step, a remake of a
-      listed zone that then takes updates past a generation, and a restart after the remake that
-      keeps an update. Also a file that holds a journal of another zone. The remake reads the zone
-      of a journal that the ledger records with no zone from its header, and refuses the link
-      where it differs. `manual/cli.md`, `manual/troubleshooting.md` and the storage layout
-      follow.
+- [x] The ledger writes the audit row of a journal command in the transaction that records its
+      journal and link (ADR-079), so only the run that records the journal writes it. The row is
+      `activated` and names the zone. Tests: the row lands with the journal and in the audit, a
+      refused link writes no row, and an identifier recorded already and the origin of a dynamic
+      update are refused.
+- [ ] `ConfigManager` decides a remake of a zone (ADR-079), for a run with the server stopped. It
+      finishes first what an earlier writer left, as the applier does, and stops where that
+      finished a remake. A `.new` that holds no recorded journal, or not the current one, moves to
+      `updates.jnl.replaced`. It then reads the zone again. It writes no transaction, runs no
+      recovery and decides no waiting command. It refuses a zone that the running revision does
+      not hold, a `pending.jnl`, a command with a revision that a start has not settled, and a
+      zone with an anchor that the start does not stop for its journal. A stop
+      for a check of the set is no stop for the journal. It chooses the link of ADR-079. It reads
+      the zone of a journal that the ledger records with no zone from its header, and refuses the
+      link where it differs. It names each waiting command of the zone. With an anchor it counts
+      the known transactions past the floor that are gone. With no anchor it names the journal
+      that it replaces and the highest sequence that the ledger knows of it. Tests: each refusal,
+      each link, a file that holds a journal of another zone, and a row with no zone.
+- [ ] The remake goes through the order of ADR-079, with its audit row. Only the run that records
+      the journal writes the row, and a refused run writes none, because the terminal shows the
+      refusal. Tests: a crash after each step, then the remake again or a start, with one row, a
+      remake of a listed zone that then takes updates past a generation, and a restart after the
+      remake that keeps an update.
+- [ ] `tadoru zone journal remake <zone-id>` runs the remake with the server stopped, and prints
+      what it names. Its row has a new identifier for each run, and the origin `Api` with the name
+      of the user. `manual/cli.md`, `manual/troubleshooting.md` and the storage layout follow.
 - [ ] The quiet checkpoint of a zone without an update policy, scheduled again at the start.
 - [x] The journal format in `zone`: the header with the random journal id, and each transaction
       with its length check and its checksum, written and read as bytes, with the fuzz target

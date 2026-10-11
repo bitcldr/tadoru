@@ -176,7 +176,9 @@ number by thousands between two edits of a file.
 
 The audit leaves out the rows of RFC 2136 updates, so the renewals do not push
 what an operator did out of a page of it, and it keeps a change of records
-through the API and an ACME record. No route reads the audit
+through the API and an ACME record. A journal command, such as `tadoru zone journal remake`
+(ADR-079), records its row `activated` with the journal it makes, with no revision and no place,
+and the audit keeps it too. No route reads the audit
 yet. A later task of `09-authoritative-zones/05-dynamic-updates.md` gives each
 update a row in the query log. The last failure reads the rows with a revision,
 because `/health` reports a refused change of the configuration. Each of the two
